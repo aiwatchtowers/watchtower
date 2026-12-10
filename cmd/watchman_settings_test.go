@@ -1,0 +1,230 @@
+package cmd
+
+import (
+	"database/sql"
+	"encoding/json"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+)
+
+// settingsCLI runs a `watchman` verb with its flags reset before and after
+// (cobra keeps a flag's value and Changed between runs of one process).
+func settingsCLI(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	reset := func() {
+		for _, path := range [][]string{{"watchman", "settings", "get"}, {"watchman", "settings", "set"}, {"watchman", "merged"}} {
+			c, _, err := rootCmd.Find(path)
+			require.NoError(t, err)
+			c.Flags().VisitAll(func(f *pflag.Flag) {
+				require.NoError(t, f.Value.Set(f.DefValue))
+				f.Changed = false
+			})
+		}
+	}
+	reset()
+	t.Cleanup(reset)
+	return runWatchman(t, args...)
+}
+
+// storedSetup is workbench wb's stored auto_merge ("" = no row) and goal.
+func storedSetup(t *testing.T, d *db.DB, wb int64) (autoMerge, goal string) {
+	t.Helper()
+	require.NoError(t, d.QueryRow(`SELECT COALESCE((SELECT value FROM watchman_project_settings
+		WHERE workbench_id = ? AND key = 'auto_merge'), '')`, wb).Scan(&autoMerge))
+	goal, err := d.WatchmanInstruction("workbench", wb)
+	require.NoError(t, err)
+	return autoMerge, goal
+}
+
+func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
+	wb := strconv.FormatInt(agentsFixture(t), 10)
+	out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"armed", "auto_merge", "last_saved", "pre_fill", "sources", "workbench_id"}, jsonKeys(t, out))
+	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","sources":{"auto_merge":"default"},
+		"last_saved":{"auto_merge":""},"armed":false,"pre_fill":{"auto_merge":"umbrella",
+		"hint":"Skip it and the first hand-over asks. Anything else — tell it in the chat below."}}`, out)
+
+	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--value", "off")
+	require.NoError(t, err)
+	out, err = settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
+	require.NoError(t, err, out)
+	var got struct {
+		AutoMerge string            `json:"auto_merge"`
+		Sources   map[string]string `json:"sources"`
+		LastSaved map[string]string `json:"last_saved"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, "off", got.AutoMerge)
+	assert.Equal(t, map[string]string{"auto_merge": "project"}, got.Sources)
+	assert.Equal(t, map[string]string{"auto_merge": "off"}, got.LastSaved)
+
+	_, err = settingsCLI(t, "settings", "get", "--workbench", "999", "--json")
+	assert.EqualError(t, err, "there is no workbench 999")
+}
+
+func TestWatchmanSettingsSet_SavesAndPrintsPrevious(t *testing.T) {
+	id := agentsFixture(t)
+	wb := strconv.FormatInt(id, 10)
+	var path string
+	d := openAgentsTestMain(t, &path)
+
+	out, err := settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--value", "umbrella", "--goal", "Ship billing")
+	require.NoError(t, err)
+	assert.Equal(t, "Watchman settings of workbench "+wb+" saved.\nauto_merge was not set\ngoal was not set\n", out)
+	merge, goal := storedSetup(t, d, id)
+	assert.Equal(t, "umbrella", merge)
+	assert.Equal(t, "Ship billing", goal)
+
+	// No --goal leaves the goal; --inherit deletes the row.
+	out, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--inherit")
+	require.NoError(t, err)
+	assert.Equal(t, "Watchman settings of workbench "+wb+" saved.\nauto_merge was \"umbrella\"\n", out)
+	merge, goal = storedSetup(t, d, id)
+	assert.Empty(t, merge)
+	assert.Equal(t, "Ship billing", goal)
+
+	// An empty --goal clears it and touches no setting.
+	out, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--goal", "")
+	require.NoError(t, err)
+	assert.Equal(t, "Watchman settings of workbench "+wb+" saved.\ngoal was \"Ship billing\"\n", out)
+	_, goal = storedSetup(t, d, id)
+	assert.Empty(t, goal)
+}
+
+func TestWatchmanSettingsSet_RefusesBadInput(t *testing.T) {
+	id := agentsFixture(t)
+	wb := strconv.FormatInt(id, 10)
+	for _, args := range [][]string{
+		{"--workbench", wb},
+		{"--workbench", wb, "--key", "auto_merge"},
+		{"--workbench", wb, "--key", "auto_merge", "--value", ""},
+		{"--workbench", wb, "--key", "auto_merge", "--value", "off", "--inherit"},
+		{"--workbench", wb, "--value", "off", "--goal", "Ship billing"},
+		{"--workbench", wb, "--inherit", "--goal", "Ship billing"},
+		{"--workbench", wb, "--key", "auto_merge", "--value", "sometimes", "--goal", "Ship billing"},
+		{"--workbench", wb, "--key", "nope", "--inherit", "--goal", "Ship billing"},
+	} {
+		_, err := settingsCLI(t, append([]string{"settings", "set"}, args...)...)
+		require.Error(t, err, args)
+	}
+	for _, args := range [][]string{{"--key", "auto_merge", "--value", "off"}, {"--key", "auto_merge", "--inherit"}, {"--goal", "x"}} {
+		_, err := settingsCLI(t, append([]string{"settings", "set", "--workbench", "999"}, args...)...)
+		assert.EqualError(t, err, "there is no workbench 999", args)
+	}
+	var path string
+	merge, goal := storedSetup(t, openAgentsTestMain(t, &path), id)
+	assert.Empty(t, merge)
+	assert.Empty(t, goal)
+}
+
+func TestWatchmanSettingsSet_RefusedUnderAgent(t *testing.T) {
+	id := agentsFixture(t)
+	t.Setenv(agentEnvMarkers[0], "1")
+	_, err := settingsCLI(t, "settings", "set", "--workbench", strconv.FormatInt(id, 10),
+		"--key", "auto_merge", "--value", "off", "--goal", "Ship billing")
+	require.ErrorContains(t, err, agentEnvMarkers[0])
+	var path string
+	merge, goal := storedSetup(t, openAgentsTestMain(t, &path), id)
+	assert.Empty(t, merge)
+	assert.Empty(t, goal)
+}
+
+func TestWatchmanSettingsSet_MergeAndGoalOneTx(t *testing.T) {
+	id := agentsFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	_, err := d.Exec(`CREATE TRIGGER goal_fails BEFORE INSERT ON watchman_instructions BEGIN SELECT RAISE(ABORT, 'goal write failed'); END`)
+	require.NoError(t, err)
+	_, err = settingsCLI(t, "settings", "set", "--workbench", strconv.FormatInt(id, 10),
+		"--key", "auto_merge", "--value", "off", "--goal", "Ship billing")
+	require.ErrorContains(t, err, "goal write failed")
+	merge, goal := storedSetup(t, d, id)
+	assert.Empty(t, merge, "the merge choice is rolled back with the goal")
+	assert.Empty(t, goal)
+}
+
+// ownerMergeItem queues a merge item of wb; a card (JSON) marks it as waiting
+// for the owner.
+func ownerMergeItem(t *testing.T, d *db.DB, wb int64, card string) (id int64) {
+	t.Helper()
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
+		id, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 7,
+			Question: "feature/billing", CreatedAt: time.Now()})
+		return err
+	}))
+	if card != "" {
+		_, err := d.Exec(`UPDATE watchman_items SET owner_merge_since = '2026-12-01T10:00:00Z', owner_merge_card = ? WHERE id = ?`, card, id)
+		require.NoError(t, err)
+	}
+	return id
+}
+
+const (
+	taskMergeCard = `{"pr":0,"base":"feature/billing","branch":"wt/7-invoices","title":"Invoices"}`
+	// failedTaskMergeCard: the check after "I merged it" found nothing.
+	failedTaskMergeCard = `{"pr":0,"base":"feature/billing","branch":"wt/7-invoices","title":"Invoices","not_landed_at":"2026-12-01T11:00:00Z"}`
+)
+
+func ownerMergeAsk(t *testing.T, d *db.DB, item int64) string {
+	t.Helper()
+	var ask string
+	require.NoError(t, d.QueryRow(`SELECT COALESCE(owner_merge_ask, '') FROM watchman_items WHERE id = ?`, item).Scan(&ask))
+	return ask
+}
+
+func TestWatchmanMerged_RefusedUnderAgent(t *testing.T) {
+	wb := agentsFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	item := ownerMergeItem(t, d, wb, failedTaskMergeCard)
+	t.Setenv(agentEnvMarkers[0], "1")
+	for _, args := range [][]string{{}, {"--anyway"}} {
+		_, err := settingsCLI(t, append([]string{"merged", "--item", strconv.FormatInt(item, 10)}, args...)...)
+		require.ErrorContains(t, err, agentEnvMarkers[0])
+	}
+	assert.Empty(t, ownerMergeAsk(t, d, item))
+}
+
+func TestWatchmanMerged_RefusedWithoutMarker(t *testing.T) {
+	wb := agentsFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	item := ownerMergeItem(t, d, wb, "")
+	_, err := settingsCLI(t, "merged", "--item", strconv.FormatInt(item, 10))
+	require.ErrorContains(t, err, "isn't waiting for you")
+	assert.Empty(t, ownerMergeAsk(t, d, item))
+}
+
+func TestWatchmanMerged_WritesCheck(t *testing.T) {
+	wb := agentsFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	item := ownerMergeItem(t, d, wb, taskMergeCard)
+	_, err := settingsCLI(t, "merged", "--item", strconv.FormatInt(item, 10))
+	require.NoError(t, err)
+	assert.Equal(t, "check", ownerMergeAsk(t, d, item))
+}
+
+func TestWatchmanMerged_AnywayWritesSettle(t *testing.T) {
+	wb := agentsFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	item := ownerMergeItem(t, d, wb, taskMergeCard)
+	_, err := settingsCLI(t, "merged", "--item", strconv.FormatInt(item, 10), "--anyway")
+	require.Error(t, err, "no check has failed yet")
+	assert.Empty(t, ownerMergeAsk(t, d, item))
+
+	_, err = d.Exec(`UPDATE watchman_items SET owner_merge_card = ? WHERE id = ?`, failedTaskMergeCard, item)
+	require.NoError(t, err)
+	_, err = settingsCLI(t, "merged", "--item", strconv.FormatInt(item, 10), "--anyway")
+	require.NoError(t, err)
+	assert.Equal(t, "settle", ownerMergeAsk(t, d, item))
+}

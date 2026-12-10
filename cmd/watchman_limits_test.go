@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"os"
 	"strconv"
 	"testing"
 
@@ -112,4 +113,21 @@ func TestWatchmanLimits_RefusedUnderAgent(t *testing.T) {
 	// list only reads: it stays open under an agent.
 	out, err := limitsCLI(t, "list", "--json")
 	require.NoError(t, err, out)
+}
+
+// A sidecar that cannot be rewritten is a warning: the change stands and the
+// verb succeeds.
+func TestWatchmanLimits_SidecarFailureIsAWarning(t *testing.T) {
+	agentsFixture(t)
+	require.NoError(t, os.MkdirAll(testSidecarPath(t)+".lock", 0o755)) // a folder: the lock cannot be taken
+	out, err := limitsCLI(t, "add", "--kind", "command", "--pattern", "terraform apply")
+	require.NoError(t, err)
+	rows := ownerLimits(t)
+	require.Len(t, rows, 1)
+	id := strconv.FormatInt(rows[0].ID, 10)
+	assert.Equal(t, "Limit "+id+": Watchman leaves command \"terraform apply\" to you.\n", out)
+	out, err = limitsCLI(t, "remove", "--id", id)
+	require.NoError(t, err)
+	assert.Equal(t, "Limit "+id+" removed.\n", out)
+	assert.Empty(t, ownerLimits(t))
 }

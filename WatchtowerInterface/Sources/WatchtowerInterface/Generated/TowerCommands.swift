@@ -68,6 +68,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case tracksRestore = "tracks.restore"
     case tracksStop = "tracks.stop"
     case tracksSubItems = "tracks.sub_items"
+    case watchmanMerged = "watchman.merged"
+    case watchmanSettingsSet = "watchman.settings_set"
     case watchmanUndoRelevance = "watchman.undo_relevance"
 
     /// True for a read: it carries no request_id and is never ledgered.
@@ -137,6 +139,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .tracksRestore: false
         case .tracksStop: false
         case .tracksSubItems: false
+        case .watchmanMerged: false
+        case .watchmanSettingsSet: false
         case .watchmanUndoRelevance: false
         }
     }

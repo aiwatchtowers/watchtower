@@ -73,7 +73,8 @@ type watchmanOwnerLimit struct {
 	Pattern string `json:"pattern"`
 }
 
-// openWatchmanLimitsDB opens the workspace database for the limits verbs.
+// openWatchmanLimitsDB opens the workspace database for the limits, settings
+// and merged verbs.
 func openWatchmanLimitsDB() (*config.Config, *db.DB, error) {
 	cfg, err := workspaceConfigFromFlags()
 	if err != nil {
@@ -86,14 +87,15 @@ func openWatchmanLimitsDB() (*config.Config, *db.DB, error) {
 	return cfg, database, nil
 }
 
-// refreshLimitsSidecar rewrites the arm sidecar after a change of the
-// owner's limits, so the guard applies them when it cannot read the
-// database; a failure is a warning (the daemon's upkeep rewrites it next
-// cycle).
-func refreshLimitsSidecar(cmd *cobra.Command, cfg *config.Config, database *db.DB) {
-	if _, err := watchmanact.RefreshSidecar(cmd.Context(), cfg.WorkspaceDir(), database); err != nil {
-		sidecarWarning(cmd, err.Error())
+// limitsSidecarWarning prints err when it is only the sidecar's (the change
+// stands) and returns any other.
+func limitsSidecarWarning(cmd *cobra.Command, err error) error {
+	var w *watchmanact.SidecarWarning
+	if errors.As(err, &w) {
+		sidecarWarning(cmd, w.Error())
+		return nil
 	}
+	return err
 }
 
 func runWatchmanLimitsList(cmd *cobra.Command, _ []string) error {
@@ -135,19 +137,15 @@ func runWatchmanLimitsAdd(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	kind, pattern := strings.TrimSpace(watchmanLimitsAddFlagKind), strings.TrimSpace(watchmanLimitsAddFlagPat)
-	if err := watchman.ValidateLimitPattern(kind, pattern); err != nil {
-		return err
-	}
 	cfg, database, err := openWatchmanLimitsDB()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
-	id, _, err := database.AddWatchmanExtraLimit(kind, pattern, "cli")
-	if err != nil {
+	id, _, err := watchmanact.AddOwnerLimit(cmd.Context(), cfg.WorkspaceDir(), database, kind, pattern, "cli")
+	if err := limitsSidecarWarning(cmd, err); err != nil {
 		return err
 	}
-	refreshLimitsSidecar(cmd, cfg, database)
 	fmt.Fprintf(cmd.OutOrStdout(), "Limit %d: Watchman leaves %s %q to you.\n", id, kind, pattern)
 	return nil
 }
@@ -164,14 +162,13 @@ func runWatchmanLimitsRemove(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer database.Close()
-	removed, err := database.DeleteWatchmanExtraLimit(watchmanLimitsRemoveFlagID)
-	if err != nil {
+	removed, err := watchmanact.RemoveOwnerLimit(cmd.Context(), cfg.WorkspaceDir(), database, watchmanLimitsRemoveFlagID)
+	if err := limitsSidecarWarning(cmd, err); err != nil {
 		return err
 	}
 	if !removed {
 		return fmt.Errorf("no limit of yours has id %d (a built-in limit has no id and cannot be removed)", watchmanLimitsRemoveFlagID)
 	}
-	refreshLimitsSidecar(cmd, cfg, database)
 	fmt.Fprintf(cmd.OutOrStdout(), "Limit %d removed.\n", watchmanLimitsRemoveFlagID)
 	return nil
 }

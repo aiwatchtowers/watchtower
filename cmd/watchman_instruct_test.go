@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 // instructionFile writes text to a temp file and returns its path.
@@ -234,7 +236,7 @@ func TestWatchmanInstruct_OversizedInputRefused(t *testing.T) {
 	id := strconv.FormatInt(s1, 10)
 	_, out, err := instructCLI(t, "--session", id, "--text-file", instructionFile(t, "keep me"))
 	require.NoError(t, err, out)
-	big := instructionFile(t, strings.Repeat(" ", watchmanInstructionMaxBytes)+"tail")
+	big := instructionFile(t, strings.Repeat(" ", db.WatchmanInstructionMaxBytes)+"tail")
 
 	r, out, err := instructCLI(t, "--session", id, "--text-file", big, "--json")
 	require.Error(t, err)
@@ -248,7 +250,7 @@ func TestWatchmanInstruct_OversizedInputRefused(t *testing.T) {
 	assert.Equal(t, "keep me", storedInstruction(t, "session", s1))
 
 	// Exactly at the cap is read.
-	_, out, err = instructCLI(t, "--session", id, "--text-file", instructionFile(t, strings.Repeat(" ", watchmanInstructionMaxBytes-1)+"x"))
+	_, out, err = instructCLI(t, "--session", id, "--text-file", instructionFile(t, strings.Repeat(" ", db.WatchmanInstructionMaxBytes-1)+"x"))
 	require.NoError(t, err, out)
 	assert.Equal(t, "x", storedInstruction(t, "session", s1))
 }

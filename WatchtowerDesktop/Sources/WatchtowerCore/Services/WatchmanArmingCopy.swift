@@ -119,7 +119,7 @@ package enum WatchmanArmingCopy {
     /// The count shows past this many characters.
     package static let instructionCounterFrom = 1800
     /// The most UTF-8 bytes a text may have before any trim or clip: Go's
-    /// `watchmanInstructionMaxBytes` refuses a bigger instruction file, and
+    /// `db.WatchmanInstructionMaxBytes` refuses a bigger instruction file, and
     /// the Settings Goal Save refuses the same text (#2727).
     package static let instructionMaxBytes = 64 << 10
     /// The blanks Go trims (`strings.TrimSpace`, `unicode.IsSpace`), so a
