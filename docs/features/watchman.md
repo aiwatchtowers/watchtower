@@ -304,9 +304,11 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   "gone" when their item leaves the record. A reached goal shows **Finish** / **New goal…** / **Progress** over the
   workchat. An armed session with no goal stays in the workchat and opens **Goal and criteria…** as
   `watchman_goal_edit`; **Instruction…** sends `watchman_instruction_edit` (go-hub.md, Watchman kinds). A session held
-  through a target above it shows that target's goal (the Mac's `shownGoalTarget`) and opens the Watchman screen;
-  **Goal and criteria…** then writes that target's goal. After **Take back**, a session still held through a target
-  above gets the Mac's "#N is still handed over…" line instead of the **Undo** toast.
+  through a target above it shows that target's goal (`watchmangoal.ShownGoalTarget`, the Mac's `shownGoalTarget`)
+  with that goal's progress and Watchman chat, and opens the Watchman screen; **Goal and criteria…** then writes that
+  target's goal. The chat pane is keyed on the shown goal's target, so a move starts the new chat. After **Take
+  back**, a session still held through a target above gets the Mac's "#N is still handed over…" line instead of the
+  **Undo** toast; the Undo ends 30 s after the applied Take back (the tower keeps it 38 s), later the toast has none.
 - **Merging on the phone's hand-over.** The sheet never arms past a merging choice nobody made: `merging` unset →
   the sheet asks **Who merges on this project** and sends `auto_merge`, no pick means no **Hand over**; `merging`
   stored → read-only, nothing sent; no `merging` (an older Mac, unreadable) → no **Hand over**, one line says why.

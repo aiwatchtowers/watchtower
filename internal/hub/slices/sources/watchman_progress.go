@@ -135,9 +135,14 @@ func (s *watchmanSessionSource) addProgress(ctx context.Context, records []watch
 	return nil
 }
 
-// progressKey is shared by the sessions on one target.
+// progressKey is shared by the sessions on one target. It is the target of
+// the goal the record shows (watchmangoal.ShownGoalTarget), so a session covered by an
+// armed ancestor gets that goal's counters, tasks and timeline.
 func (r watchmanSessionPayload) progressKey() watchmangoal.ProgressKey {
 	key := watchmangoal.ProgressKey{Workbench: r.workbenchID, Target: r.TargetID}
+	if r.Goal != nil {
+		key.Target = r.Goal.TargetID
+	}
 	if key.Target == 0 {
 		key.Session = r.SessionID
 	}

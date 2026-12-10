@@ -29,7 +29,7 @@ final class InboxTuneSession: Identifiable {
     /// The artifact the viewer shows (a reply's artifact button).
     var artifact: ChatArtifactContent?
     @ObservationIgnored private weak var center: ChatsCenter?
-    @ObservationIgnored private var visible = false
+    @ObservationIgnored private(set) var visible = false
     @ObservationIgnored private var starting = false
     /// The last `tune_start` was refused or failed: its reason is the composer's line, and Send starts it again.
     @ObservationIgnored private var startFailed = false

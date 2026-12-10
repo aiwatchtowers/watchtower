@@ -128,7 +128,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			}
 			if p.targetID != nil {
 				out.TargetID = *p.targetID
-				shown, err := shownGoalTarget(tx, out.TargetID)
+				shown, err := watchmangoal.ShownGoalTarget(tx, out.TargetID)
 				if err != nil {
 					return err
 				}
@@ -169,40 +169,6 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 		items = append(items, hubslices.Item{ID: strconv.FormatInt(r.SessionID, 10), Payload: b})
 	}
 	return items, nil
-}
-
-// shownGoalTarget is the target whose goal the session's Watchman screen
-// shows, the Mac's rule (WatchmanGoalQueries.shownGoalTarget): when an armed
-// target on the way up from target covers it, the nearest target from target
-// up that has a goal; otherwise target itself, where a hand-over writes. The
-// walk stops at a target seen before, so a parent cycle ends it.
-func shownGoalTarget(tx *sql.Tx, target int64) (int64, error) {
-	var nearest int64
-	covered := false
-	seen := map[int64]bool{}
-	for id := target; id != 0 && !seen[id]; {
-		seen[id] = true
-		var hasGoal, armed bool
-		var parent sql.NullInt64
-		err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = t.id),
-				EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = t.id), t.parent_id
-			FROM targets t WHERE t.id = ?`, id).Scan(&hasGoal, &armed, &parent)
-		if errors.Is(err, sql.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return 0, fmt.Errorf("reading the goal above target %d: %w", target, err)
-		}
-		if nearest == 0 && hasGoal {
-			nearest = id
-		}
-		covered = covered || armed
-		id = parent.Int64
-	}
-	if covered && nearest != 0 {
-		return nearest, nil
-	}
-	return target, nil
 }
 
 // readWatchmanGoal is target's goal; nil when it has none.

@@ -1160,11 +1160,15 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   **`watchman_instruction_edit`** (`watchmangoal.SetSessionInstruction`: the session's instruction row only, under the
   session's own arming in the same transaction; the goal, its revision, `reached_at` and `judge_due_at` stay,
   `TestHubWatchmanInstructionEdit_LeavesTheGoal`). An older tower refuses both as unknown kinds, so nothing arms.
-  The instruction is last-writer-wins; the goal edit is refused `stale` on an old revision.
+  The instruction is last-writer-wins; the goal edit is refused `stale` on an old revision. Both edits are claimed
+  begun (`NonIdempotentKinds`): one cut off mid-apply is `outcome_unknown`, never replayed over a newer edit from the
+  Mac or the terminal (`TestWatchmanActions_Replay`).
 - **Draft** is one model call the owner asked for (at most 90 s; past the 30 s deadline it is `held`). It fails with
   "Couldn't draft — write them yourself"; a process stop in the middle is `outcome_unknown`, and the phone asks again.
-- **The Watchman chat** is the `watchman_goal` conversation of the session's target, the Mac's own.
-  `watchman_chat_start` opens it (`conflict` / `stale` when the session is on another target by now); from there it is
+- **The Watchman chat** is the `watchman_goal` conversation of the goal the record shows
+  (`watchmangoal.ShownGoalTarget`: the session's target, or the armed ancestor whose goal covers it), the Mac's own.
+  `watchman_chat_start` opens it (`conflict` / `stale` when the shown goal is another target's by now,
+  `TestHubWatchmanChat_StartsTheShownGoalsChat`); the record's `progress` is that goal's too; from there it is
   the Tune path: `tune_turn`, `tune_cancel`, `tune_feed_request` and the `tune_feed` record. Its child runs
   `--compose watchman_goal --tools chat --surface watchman` bound to the target, so it has the surface's three tools and
   nothing else, and no `--purpose` (`composedChats` in `tune_runner.go`, `TestTuneRunner_WatchmanTurnArgv`,

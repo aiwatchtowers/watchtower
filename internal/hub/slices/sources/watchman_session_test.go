@@ -169,11 +169,15 @@ func TestWatchmanSessionSlice_GoalOfTheArmedAncestor(t *testing.T) {
 	r := newWatchmanRig(t)
 	root := insertTarget(t, r.d, r.bench, targetSeed{})
 	exec(t, r.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, r.target)
-	if _, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+	rootGoal, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
 		TargetID: root, Goal: "Ship the release", Criteria: []string{"Tagged"}, By: "owner_ui",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	exec(t, r.d, `DELETE FROM watchman_criterion_events`)
+	exec(t, r.d, `INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, by) VALUES (?, ?, ?, 'met', 'judge')`,
+		root, rootGoal.Criteria[0].ID, dbStamp(r.now.Add(-time.Hour)))
 	if p := r.record(); p.Goal != nil {
 		t.Fatalf("not covered, yet the parent's goal is shown: %+v", p.Goal)
 	}
@@ -181,6 +185,15 @@ func TestWatchmanSessionSlice_GoalOfTheArmedAncestor(t *testing.T) {
 	p := r.record()
 	if p.Goal == nil || p.Goal.TargetID != root || p.Goal.Text != "Ship the release" || p.TargetID != r.target {
 		t.Fatalf("covered by the parent: target %d, goal %+v", p.TargetID, p.Goal)
+	}
+	// The counters, the tasks and the timeline beside that goal are its own:
+	// the parent's plan, where the session's target is one task.
+	if g := p.Progress; g == nil || g.TargetID != root || g.Total != 1 || g.Tasks != 1 || len(g.Items) != 1 || g.Items[0].TargetID != r.target ||
+		len(g.Timeline) != 1 || g.Timeline[0].Kind != "criterion" || g.Timeline[0].Ref != "criterion:"+strconv.FormatInt(rootGoal.Criteria[0].ID, 10) {
+		t.Fatalf("covered by the parent: progress %+v", g)
+	}
+	if last := r.loads[len(r.loads)-1]; last.Target != root {
+		t.Fatalf("progress read for %+v", last)
 	}
 	r.setGoal(0, "Tests pass")
 	if p := r.record(); p.Goal == nil || p.Goal.TargetID != r.target {

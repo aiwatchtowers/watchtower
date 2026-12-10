@@ -94,6 +94,9 @@ public final class WatchmanSessionViewModel {
     public static let kinds = writeKinds.union([.watchmanGoalDraft])
 
     static let toastTime: TimeInterval = 8
+    /// How long after the applied Take back its Undo is offered: the tower keeps the Take back for its undo 38 s
+    /// (`db.WatchmanTakebackKeep`) from its own clock, and the undo needs its way there.
+    static let undoWait: TimeInterval = 30
     /// How long an applied change waits for a record that shows it.
     static let appliedWait: TimeInterval = 60
     /// How long a draft may take: the tower gives the model 90 s.
@@ -115,7 +118,7 @@ public final class WatchmanSessionViewModel {
     @ObservationIgnored private var keptInstruction: Kept<String>?
     @ObservationIgnored private var draft: (id: String, limit: Date)?
     /// A Take back the tower applied, until the record says whether the session is the owner's now.
-    @ObservationIgnored private var takenBack: (takenAt: String?, limit: Date)?
+    @ObservationIgnored private var takenBack: (takenAt: String?, undoBy: Date, limit: Date)?
     /// Drafts taken back once.
     @ObservationIgnored private var withdrawnDrafts: Set<String> = []
     /// Actions whose applied echo came: an older list of rows must not bring one back.
@@ -310,7 +313,8 @@ public final class WatchmanSessionViewModel {
             if action.kind == .watchmanTakeBack {
                 // The toast waits for the record: a target above may still hand the session to Watchman.
                 let takenAt: String? = if case let .string(value)? = action.result?["taken_at"] { value } else { nil }
-                takenBack = (takenAt, now().addingTimeInterval(Self.appliedWait))
+                let time = now()
+                takenBack = (takenAt, time.addingTimeInterval(Self.undoWait), time.addingTimeInterval(Self.appliedWait))
             }
         }
         settle()
@@ -543,7 +547,11 @@ public final class WatchmanSessionViewModel {
                 if record.armed {
                     notice = WatchmanText.stillHandedOver(target: record.armedTargetID)
                 } else {
-                    toast = Toast(takenAt: taken.takenAt, until: time.addingTimeInterval(Self.toastTime))
+                    // Past the undo window the toast still says the session is the owner's, with no Undo.
+                    let shown = time.addingTimeInterval(Self.toastTime)
+                    toast = time < taken.undoBy
+                        ? Toast(takenAt: taken.takenAt, until: min(shown, taken.undoBy))
+                        : Toast(takenAt: nil, until: shown)
                 }
             } else if time >= taken.limit {
                 takenBack = nil

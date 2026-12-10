@@ -380,6 +380,31 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(phone.model.toast)
     }
 
+    /// The tower keeps a Take back for its undo 38 s (`db.WatchmanTakebackKeep`): a record that comes late never offers
+    /// an Undo the tower would refuse as too late. The toast's Undo ends by `undoWait` after the applied echo; past
+    /// it the toast says the session is the owner's, with no Undo.
+    func testTakeBackUndoEndsBeforeTheTowerForgetsIt() async throws {
+        for (late, undo) in [(25.0, true), (35.0, false)] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record(armed: true, revision: 1))
+            phone.model.takeBack()
+            await phone.model.sending?.value
+            phone.model.receiveApplied(phone.action(result: ["taken_at": .string("2026-12-10T09:30:00Z")]))
+            // The clock moves by hand: nothing the model waits for is due yet, so `pass` would wait forever.
+            phone.clock.advance(late)
+            phone.model.receive(record: Phone.record(revision: 1))
+            let toast = try XCTUnwrap(phone.model.toast, "after \(late) s")
+            XCTAssertEqual(toast.takenAt != nil, undo, "after \(late) s")
+            XCTAssertLessThanOrEqual(WatchmanSessionViewModel.undoWait, 38 - 5, "margin for the undo's way to the tower")
+            if undo {
+                // A new record settles the model at the end of the window: the Undo is gone, not left until the toast's 8 s.
+                phone.clock.advance(WatchmanSessionViewModel.undoWait - late)
+                phone.model.receive(record: Phone.record(instruction: "next", revision: 1))
+                XCTAssertNil(phone.model.toast?.takenAt, "no Undo past the window")
+            }
+        }
+    }
+
     // MARK: - The draft
 
     func testDraftFillsOnlyWhatIsUntouched() async throws {

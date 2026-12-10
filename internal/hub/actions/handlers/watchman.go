@@ -267,14 +267,16 @@ func (h *Handlers) watchmanGoalEdit(ctx context.Context, r actions.Request, deps
 }
 
 // watchmanInstructionEdit is `watchman_instruction_edit` (entity: the
-// session; params {instruction}, "" = none). It writes the session's
+// session; params {instruction}, "" = none, null is invalid_params). It writes the session's
 // instruction and nothing else: the goal's revision, reached_at and judge
 // stay. A session without an arming row of its own by the write is
 // taken_back. Result {}.
 func (h *Handlers) watchmanInstructionEdit(_ context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
 	sessionID, ok := entityID(r)
+	// stringParam reads a JSON null as "": here clearing is only "", so a
+	// null (a client bug) never clears the instruction.
 	text, okText := stringParam(r, "instruction")
-	if !ok || !okText {
+	if !ok || !okText || isNull(r, "instruction") {
 		return failed(reasonInvalidParams, "watchman_instruction_edit needs a session id and an instruction")
 	}
 	if err := watchmangoal.SetSessionInstruction(deps, sessionID, text); err != nil {

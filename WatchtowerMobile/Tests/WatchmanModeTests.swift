@@ -1,3 +1,6 @@
+import QuartzCore
+import SwiftUI
+import UIKit
 import WatchtowerKit
 @testable import WatchtowerSync
 import XCTest
@@ -282,6 +285,53 @@ final class WatchmanSessionScreenTests: XCTestCase {
             sessionID: record.sessionID, targetID: 900, armed: true, since: record.since, goal: nil,
             merging: record.merging, progress: record.progress)
         XCTAssertEqual(WatchmanChatView.newChatKey(current: first, record: moved), Key(sessionID: record.sessionID, targetID: 900))
+        // Covered by an armed ancestor, the screen shows that goal: the chat is the ancestor's, as the hub takes it.
+        let inherited = WatchmanSession(
+            sessionID: record.sessionID, targetID: 900, armed: true, since: record.since,
+            goal: .init(targetID: 77, text: "Ship the release", revision: 1, criteria: []),
+            merging: record.merging, progress: record.progress)
+        XCTAssertEqual(WatchmanChatView.newChatKey(current: first, record: inherited), Key(sessionID: record.sessionID, targetID: 77))
+    }
+
+    /// A new key swaps the pane: the old chat leaves the screen and the new one is on it, so it follows the gate and
+    /// starts (`watchman_chat_start` for the new target).
+    func testANewChatKeySwapsThePane() async throws {
+        let recorder = RecordingChatSender()
+        let sleeper = TickSleeper()
+        defer { sleeper.cancelAll() }
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let device = "phone-1"
+        let first = center.watchmanChat(sessionID: 412, targetID: 318, deviceID: device)
+        let second = center.watchmanChat(sessionID: 412, targetID: 77, deviceID: device)
+        let shown = PaneSwap(chat: first, key: .init(sessionID: 412, targetID: 318))
+        let inbox = InboxCenter(transport: FakeInboxHub().transport)
+        let shot = InboxTuneShot(
+            gate: ChatFixture.inputs(grant: ChatFixture.grant(chat: true, device: device)),
+            inbox: InboxInputs(capability: "on", hubName: "Acme Mac", grants: .all, now: Date()))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        // The pane reads the app's environment; the shot inputs keep it off the live hub.
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: try XCTUnwrap(UserDefaults(suiteName: "pane-swap-\(UUID())")))
+        window.rootViewController = UIHostingController(
+            rootView: PaneSwapView(swap: shown, chats: center, inbox: inbox, shot: shot).environment(env))
+        window.makeKeyAndVisible()
+        func turn(until: () -> Bool) -> Bool {
+            for _ in 0..<20 where !until() {
+                CATransaction.flush()
+                RunLoop.main.run(mode: .default, before: .distantPast)
+            }
+            return until()
+        }
+        XCTAssertTrue(turn { first.visible }, "the first chat is on screen")
+        shown.chat = second
+        shown.key = .init(sessionID: 412, targetID: 77)
+        XCTAssertTrue(turn { second.visible && !first.visible }, "first \(first.visible), second \(second.visible)")
+        try await pollBounded({
+            recorder.sent.contains {
+                $0.kind == .watchmanChatStart && (try? WatchmanChatStartParams(wireParams: $0.params).targetID) == 77
+            }
+        }, "watchman_chat_start for the new target")
     }
 
     func testTheWatchmanChatOpensForTheSession() async throws {
@@ -300,5 +350,28 @@ final class WatchmanSessionScreenTests: XCTestCase {
         XCTAssertEqual(start.entity, "terminal_session-412")
         XCTAssertEqual(try WatchmanChatStartParams(wireParams: start.params).targetID, 318)
         XCTAssertTrue(try recorder.params(TuneStartParams.self).isEmpty, "never Tune's own start")
+    }
+}
+
+/// The chat the pane swap test shows, changed by the test.
+@MainActor @Observable
+private final class PaneSwap {
+    var chat: InboxTuneSession
+    var key: WatchmanChatView.ChatKey
+
+    init(chat: InboxTuneSession, key: WatchmanChatView.ChatKey) {
+        self.chat = chat
+        self.key = key
+    }
+}
+
+private struct PaneSwapView: View {
+    let swap: PaneSwap
+    let chats: ChatsCenter
+    let inbox: InboxCenter
+    let shot: InboxTuneShot
+
+    var body: some View {
+        WatchmanChatView.pane(swap.chat, key: swap.key, chats: chats, inbox: inbox, shot: shot) { EmptyView() }
     }
 }

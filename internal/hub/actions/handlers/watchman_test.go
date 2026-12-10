@@ -539,7 +539,19 @@ func TestHubWatchmanInstructionEdit_LeavesTheGoal(t *testing.T) {
 	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "" || e.armings() != 0 {
 		t.Fatalf("the edit wrote after the Take back: %q", got)
 	}
-	wantOutcome(t, e.act("watchman_instruction_edit", e.sid, map[string]any{"instruction": 3}), wire.StatusFailed, reasonInvalidParams)
+	// A finished session keeps its row (the Mac's Undo may need it), but an
+	// edit of it is refused as HandOver refuses it.
+	finished := e.agentSession()
+	e.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, '2026-12-01T00:00:00Z', 'phone')`, finished)
+	e.exec(`UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, finished)
+	wantCode(t, e.act("watchman_instruction_edit", finished, edit), "finished")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", finished); got != "" {
+		t.Fatalf("the edit wrote on a finished session: %q", got)
+	}
+	// Clearing is only "": a null is a client bug, never a silent clear.
+	for _, bad := range []map[string]any{{"instruction": 3}, {"instruction": nil}, {}} {
+		wantOutcome(t, e.act("watchman_instruction_edit", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
+	}
 }
 
 // The later hand-over arms while the superseded one still prepares.

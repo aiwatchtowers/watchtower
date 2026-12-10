@@ -11,16 +11,40 @@ struct WatchmanChatView: View {
     @State private var chat: InboxTuneSession?
     @State private var chatKey: ChatKey?
 
-    /// What the chat was started for: a session moved to another target gets a new chat, started on that target.
-    struct ChatKey: Equatable {
+    /// What the chat was started for: the goal the screen shows (the session's target's, or an armed ancestor's, as
+    /// the hub's `watchman_chat_start` takes it). A session moved to another target, or a goal now shown from another
+    /// target, gets a new chat, started on that target.
+    struct ChatKey: Hashable {
         let sessionID: Int64
         let targetID: Int64
+
+        init(sessionID: Int64, targetID: Int64) {
+            self.sessionID = sessionID
+            self.targetID = targetID
+        }
+
+        init(_ record: WatchmanSession) {
+            self.init(sessionID: record.sessionID, targetID: record.goal?.targetID ?? record.targetID)
+        }
+    }
+
+    /// The chat under the status card, one pane per key: a new key is a new pane, so the old chat leaves the screen
+    /// (its subscriptions stop, its draft is kept) and the new one appears, follows the gate and starts.
+    static func pane<Header: View>(
+        _ chat: InboxTuneSession,
+        key: ChatKey,
+        chats: ChatsCenter,
+        inbox: InboxCenter,
+        shot: InboxTuneShot? = nil,
+        @ViewBuilder header: @escaping () -> Header
+    ) -> some View {
+        TuneChatPane(session: chat, chats: chats, inbox: inbox, shot: shot, header: header).id(key)
     }
 
     var body: some View {
         Group {
-            if let chat {
-                TuneChatPane(session: chat, chats: env.chats, inbox: env.inbox, shot: nil) { statusCard }
+            if let chat, let chatKey {
+                Self.pane(chat, key: chatKey, chats: env.chats, inbox: env.inbox) { statusCard }
             } else {
                 VStack(spacing: 0) {
                     statusCard
@@ -30,7 +54,7 @@ struct WatchmanChatView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: model.record.map { ChatKey(sessionID: $0.sessionID, targetID: $0.targetID) }, initial: true) {
+        .onChange(of: model.record.map(ChatKey.init), initial: true) {
             guard let key = Self.newChatKey(current: chatKey, record: model.record) else { return }
             chatKey = key
             chat = env.chats.watchmanChat(
@@ -38,11 +62,11 @@ struct WatchmanChatView: View {
         }
     }
 
-    /// The key of the chat to start now, or nil to keep the one there is: none yet, or the session's target changed.
+    /// The key of the chat to start now, or nil to keep the one there is: none yet, or the shown goal's target changed.
     /// A record that is gone for a moment keeps the chat.
     static func newChatKey(current: ChatKey?, record: WatchmanSession?) -> ChatKey? {
         guard let record else { return nil }
-        let key = ChatKey(sessionID: record.sessionID, targetID: record.targetID)
+        let key = ChatKey(record)
         return key == current ? nil : key
     }
 

@@ -243,7 +243,8 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 
 // SetSessionInstruction writes sessionID's own instruction ("" = none) and
 // nothing else: the goal, its revision and reached_at stay as they are, and
-// the arming is not touched, so no arming effect runs. A session without an
+// the arming is not touched, so no arming effect runs. A finished session is
+// ErrSessionFinished, as for HandOver. A session without an
 // arming row of its own inside the write is ErrTakenBack: an instruction
 // never lands on a session taken back. Last writer wins against the Mac and
 // the terminal, as for any instruction.
@@ -261,6 +262,11 @@ func SetSessionInstruction(deps Deps, sessionID int64, text string) error {
 			if err := deps.InWrite(); err != nil {
 				return err
 			}
+		}
+		// A finished, deleted or shell session is refused as HandOver
+		// refuses it.
+		if _, err := readSession(tx, sessionID); err != nil {
+			return err
 		}
 		if err := ownArming(tx, sessionID); err != nil {
 			return err
