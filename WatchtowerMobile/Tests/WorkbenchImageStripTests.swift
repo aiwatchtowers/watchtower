@@ -282,6 +282,25 @@ extension WorkbenchImageStripTests {
         XCTAssertFalse(after.changed.contains { $0.recordName == "chatupload-" + frozen.uploadID })
     }
 
+    /// A relaunch hands the stored link to the session's init, with no `setLinkedDevice` after it: the chat uploads
+    /// still name the phone.
+    func testAChatUploadAfterARelaunchNamesTheStoredPhone() async throws {
+        let inner = InMemoryCloudTransport()
+        let session = try HubSession(
+            transport: inner, replicaPath: try makeReplicaPath(), backend: .live, hubID: TestHub.acme, linkedDevice: phone,
+            keys: try TestHub.keys(TestHub.acme), defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory(),
+            remoteFetch: { _ in }, sleep: { _ in try await sleepUntilCancelled() }
+        )
+        defer { session.stop() }
+        let payload = chatPayload()
+        try await session.chatUploads.upload(payload, file: try chatPhoto())
+
+        let batch = try await TestHub.hub(over: inner, TestHub.acme).changes(in: .relay, since: nil)
+        let opened = try XCTUnwrap(batch.changed.first { $0.recordName == "chatupload-" + payload.uploadID })
+        let sent = try RelayCoder.makeDecoder().decode(ChatAttachmentUploadPayload.self, from: opened.payload)
+        XCTAssertEqual(sent.deviceID, phone.deviceID)
+    }
+
     /// Over our relay a chat upload pushes the send queue after its record is in it, as a workbench upload does.
     func testAChatUploadOverTheRelayPushesTheSendQueue() async throws {
         let file = try chatPhoto()

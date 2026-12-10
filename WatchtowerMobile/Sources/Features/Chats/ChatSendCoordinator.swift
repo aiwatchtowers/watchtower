@@ -215,6 +215,8 @@ actor ChatUploadLedger: ChatAttachmentAcking {
             record = try await ChatAttachmentUploader.seal(stamped, file: file, sealedFile: target, transport: transport)
             sealed[payload.uploadID] = record
         }
+        // The seal awaited: a freeze meanwhile sends nothing either.
+        guard self.deviceID != nil else { throw ChatUploadNotLinked() }
         try await ChatAttachmentUploader.send(record, transport: transport)
         // Not awaited, as the workbench ledger's: the send waits for the echo, not for the push.
         if let sendNow { Task { await sendNow() } }
