@@ -140,14 +140,14 @@ func (r *composeRefusal) Error() string { return r.event.Message }
 // (waiting at most composeLockWait), checks the turn id is new, and
 // composes the turn's prompts from the database. It writes nothing (no lock
 // file for any other chat); the caller's BeginEmbedded runs under the lock,
-// which the returned turn holds until release.
-func beginCompose(dbPath, text string) (*composedTurn, error) {
+// which the returned turn holds until release. ctx ending (a Stop) ends the
+// wait and the composing, and lets go of the lock.
+func beginCompose(ctx context.Context, dbPath, text string) (*composedTurn, error) {
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
-	ctx := context.Background()
 	kind := composeKinds[aiFlagCompose]
 	contextID, err := kind.ContextID(ctx, database, aiFlagConversation)
 	if err != nil {
