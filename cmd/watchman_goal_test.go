@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentfiles"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/watchmangoal"
@@ -460,35 +461,76 @@ func TestWatchmanGoalDraft_JSON(t *testing.T) {
 
 	// A session without a target drafts from its title and first prompt, read
 	// from its transcript; with no transcript yet, from the title alone.
-	loose, _ := armSession(t, wb, "claude", nil, false)
-	sql := func(q string, a ...any) {
-		_, err := openAgentsTestMain(t, new(string)).Exec(q, a...)
-		require.NoError(t, err)
-	}
-	sql(`UPDATE terminal_sessions SET title = 'Fix redirect', claude_session_id = ? WHERE id = ?`, terminalTestSessionUUID, loose)
-	claudeDir := t.TempDir()
-	prev := terminalClaudeDir
-	t.Cleanup(func() { terminalClaudeDir = prev })
-	terminalClaudeDir = func() string { return claudeDir }
+	home := draftFeedHome(t)
+	loose, folder := draftFeedSession(t, wb, "claude")
 	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
 	require.NoError(t, err, out)
 	assert.Contains(t, gen.user, "Fix redirect")
 	assert.NotContains(t, gen.user, "login redirect")
 
-	sub := filepath.Join(claudeDir, "projects", "-tmp-acme")
+	sub := filepath.Join(home, "projects", agentfiles.Slug(folder))
 	require.NoError(t, os.MkdirAll(sub, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(sub, terminalTestSessionUUID+".jsonl"), []byte(terminalOwnerLine), 0o600))
-	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
-	require.NoError(t, err, out)
-	assert.Contains(t, gen.user, "Fix redirect")
-	assert.Contains(t, gen.user, "fix the login redirect")
-
-	// Only the first owner turn is the source, not the later ones.
 	two := terminalOwnerLine + "\n" + `{"type":"user","message":{"role":"user","content":"second turn about billing"}}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(sub, terminalTestSessionUUID+".jsonl"), []byte(two), 0o600))
 	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
 	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "Fix redirect")
 	assert.Contains(t, gen.user, "fix the login redirect")
+	assert.NotContains(t, gen.user, "billing") // only the first owner turn
+}
+
+// draftFeedSession is a session without a target, titled "Fix redirect", whose
+// transcript is read through the session's ledger (a trigger fills it from
+// claude_session_id): the real feed seam.
+func draftFeedSession(t *testing.T, wb int64, kind string) (id int64, folder string) {
+	t.Helper()
+	id, folder = armSession(t, wb, kind, nil, false)
+	_, err := openAgentsTestMain(t, new(string)).Exec(`UPDATE terminal_sessions SET title = 'Fix redirect', claude_session_id = ? WHERE id = ?`, terminalTestSessionUUID, id)
+	require.NoError(t, err)
+	return id, folder
+}
+
+func draftFeedHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	prevC, prevX := agentsClaudeDir, terminalCodexHome
+	agentsClaudeDir = func() string { return home }
+	terminalCodexHome = func() string { return home }
+	t.Cleanup(func() { agentsClaudeDir, terminalCodexHome = prevC, prevX })
+	return home
+}
+
+// Codex: Watchtower's own brief comes first; the owner's prompt is the one drafted from.
+func TestWatchmanGoalDraft_CodexSkipsTheBrief(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, _ := draftFeedSession(t, wb, "codex")
+	dir := filepath.Join(home, "sessions", "2026", "12", "01")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	src, err := os.ReadFile("../internal/sessionfeed/testdata/codex/mixed.jsonl")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "rollout-2026-12-01T10-00-00-"+terminalTestSessionUUID+".jsonl"), src, 0o600))
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "please add a flag")
+	assert.NotContains(t, gen.user, "brief: start here")
+}
+
+// Claude: a first prompt that is a paste still is the first prompt.
+func TestWatchmanGoalDraft_ClaudePastedFirstPrompt(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	paste := `{"type":"user","message":{"role":"user","content":"<pasted_content id=\"p1\">\nlogin fails on redirect\n</pasted_content id=\"p1\">"}}` + "\n" +
+		`{"type":"user","message":{"role":"user","content":"second turn about billing"}}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(paste), 0o600))
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "login fails on redirect")
 	assert.NotContains(t, gen.user, "billing")
 }
 
@@ -496,22 +538,21 @@ func TestWatchmanGoalDraft_JSON(t *testing.T) {
 // goes on from it (warning on stderr, no content); with a blank title it fails.
 func TestWatchmanGoalDraft_TranscriptReadFails(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	loose, _ := armSession(t, wb, "claude", nil, false)
+	home := draftFeedHome(t)
+	loose, folder := draftFeedSession(t, wb, "claude")
 	sql := func(q string, a ...any) {
 		_, err := openAgentsTestMain(t, new(string)).Exec(q, a...)
 		require.NoError(t, err)
 	}
-	claudeDir := t.TempDir()
-	prev := terminalClaudeDir
-	t.Cleanup(func() { terminalClaudeDir = prev })
-	terminalClaudeDir = func() string { return claudeDir }
-	// The transcript path is a directory: opening it succeeds, reading fails.
-	sub := filepath.Join(claudeDir, "projects", "-tmp-acme")
-	require.NoError(t, os.MkdirAll(filepath.Join(sub, terminalTestSessionUUID+".jsonl"), 0o700))
+	// The transcript is found but cannot be opened.
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	file := filepath.Join(dir, terminalTestSessionUUID+".jsonl")
+	require.NoError(t, os.WriteFile(file, []byte(terminalOwnerLine), 0o000))
+	t.Cleanup(func() { _ = os.Chmod(file, 0o600) })
 	id := strconv.FormatInt(loose, 10)
 	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
 
-	sql(`UPDATE terminal_sessions SET title = 'Fix redirect', claude_session_id = ? WHERE id = ?`, terminalTestSessionUUID, loose)
 	var stderr bytes.Buffer
 	prevErr := watchmanDraftWarn
 	watchmanDraftWarn = &stderr

@@ -249,14 +249,6 @@ func (t codexTranscript) OwnerText(capChars int) (string, error) {
 	return tr.OwnerText(capChars)
 }
 
-func (t codexTranscript) FirstOwnerText(capChars int) (string, error) {
-	tr, err := terminal.OpenCodexRollout(t.row.Home, t.row.SessionID, t.row.TranscriptPath)
-	if err != nil {
-		return "", err
-	}
-	return tr.FirstOwnerText(capChars)
-}
-
 // ImportFile finds the session's rollout under AGENTLOG-04 as amended in
 // ask #507: the stored path, else home/sessions/<y>/<m>/<d>/rollout-*-<id>.jsonl,
 // else (codex archived it) home/archived_sessions/rollout-*-<id>.jsonl. The

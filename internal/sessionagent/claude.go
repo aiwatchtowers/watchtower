@@ -218,14 +218,6 @@ func (t claudeTranscript) OwnerText(capChars int) (string, error) {
 	return tr.OwnerText(capChars)
 }
 
-func (t claudeTranscript) FirstOwnerText(capChars int) (string, error) {
-	tr, err := terminal.OpenClaudeTranscript(t.row.Home, t.row.SessionID)
-	if err != nil {
-		return "", err
-	}
-	return tr.FirstOwnerText(capChars)
-}
-
 func (t claudeTranscript) ImportFile() (string, bool) {
 	path, err := terminal.FindTranscript(t.row.Home, t.row.SessionID)
 	return path, err == nil

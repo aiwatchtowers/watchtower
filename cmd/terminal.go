@@ -266,23 +266,10 @@ func terminalOwnerText(cmd *cobra.Command, kind agentkind.Kind, sessionID, store
 }
 
 func readTerminalOwnerText(kind agentkind.Kind, sessionID, storedPath string) (string, error) {
-	return readTerminalTranscript(kind, sessionID, storedPath, func(t terminal.Transcript) (string, error) {
-		return t.OwnerText(terminalTitleOwnerChars)
-	})
-}
-
-// readTerminalFirstOwnerText reads only the owner's first typed turn.
-func readTerminalFirstOwnerText(kind agentkind.Kind, sessionID, storedPath string) (string, error) {
-	return readTerminalTranscript(kind, sessionID, storedPath, func(t terminal.Transcript) (string, error) {
-		return t.FirstOwnerText(terminalTitleOwnerChars)
-	})
-}
-
-func readTerminalTranscript(kind agentkind.Kind, sessionID, storedPath string, read func(terminal.Transcript) (string, error)) (string, error) {
 	a, ok := sessionagent.For(kind)
 	if !ok {
 		return "", fmt.Errorf("not an agent kind: %q", kind)
 	}
 	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: storedPath, Home: a.Home(terminalAgentHomes())}
-	return read(a.Transcript(row))
+	return a.Transcript(row).OwnerText(terminalTitleOwnerChars)
 }

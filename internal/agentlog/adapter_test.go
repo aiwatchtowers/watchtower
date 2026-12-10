@@ -35,8 +35,7 @@ func (a *fakeCodexAdapter) Transcript(row sessionagent.Row) sessionagent.Transcr
 
 type fakeTranscript struct{ a *fakeCodexAdapter }
 
-func (fakeTranscript) OwnerText(int) (string, error)      { return "", nil }
-func (fakeTranscript) FirstOwnerText(int) (string, error) { return "", nil }
+func (fakeTranscript) OwnerText(int) (string, error) { return "", nil }
 
 func (t fakeTranscript) ImportFile() (string, bool) { return t.a.path, true }
 

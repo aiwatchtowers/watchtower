@@ -108,25 +108,3 @@ func TestFindTranscript_EmptyClaudeDirIsAnErrorNotCwd(t *testing.T) {
 		t.Fatalf("want a hard error, got %v", err)
 	}
 }
-
-func TestFirstOwnerText_OnlyTheFirstTurn(t *testing.T) {
-	const src = `{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}
-{"type":"user","message":{"role":"user","content":"first ask"}}
-{"type":"user","message":{"role":"user","content":"second ask"}}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "s.jsonl")
-	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tr := claudeTranscript{path: path}
-	if got, err := tr.FirstOwnerText(2000); err != nil || got != "first ask" {
-		t.Fatalf("FirstOwnerText = %q, %v", got, err)
-	}
-	if got, _ := tr.FirstOwnerText(5); got != "first" {
-		t.Fatalf("cap: %q", got)
-	}
-	if got, _ := tr.OwnerText(2000); got != "first ask\nsecond ask" {
-		t.Fatalf("OwnerText must still join every turn: %q", got)
-	}
-}

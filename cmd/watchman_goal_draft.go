@@ -15,7 +15,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/prompts"
 	"watchtower/internal/sessionagent"
-	"watchtower/internal/terminal"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -45,14 +45,10 @@ func init() {
 		if err != nil {
 			return "", err
 		}
-		kind, isAgent := agentkind.Parse(sess.Kind)
-		if !isAgent || !sess.ClaudeSessionID.Valid {
+		if _, isAgent := agentkind.Parse(sess.Kind); !isAgent {
 			return "", nil
 		}
-		owner, err := readTerminalFirstOwnerText(kind, sess.ClaudeSessionID.String, sess.TranscriptPath.String)
-		if errors.Is(err, terminal.ErrNoTranscript) || errors.Is(err, terminal.ErrUnsupportedTranscript) {
-			return "", nil // nothing written yet, or a rollout that cannot be read: draft from the title
-		}
+		owner, err := firstOwnerPrompt(ctx, d, sess)
 		if err != nil {
 			if strings.TrimSpace(sess.Title) == "" {
 				return "", err
@@ -119,4 +115,29 @@ func runWatchmanGoalDraft(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(w, "  - %s\n", c)
 	}
 	return nil
+}
+
+// firstOwnerPrompt is the text of the first owner entry of the session's
+// feed, the one the owner typed (the feed already sets apart Watchtower's
+// brief, ask answers and its own lines, and unwraps pastes), cut to the title
+// reader's rune cap. "" when no transcript or no owner entry exists yet.
+func firstOwnerPrompt(ctx context.Context, d *db.DB, sess *db.TerminalSession) (string, error) {
+	convs, err := sessionFeedConversations(ctx, d, sess)
+	if err != nil {
+		return "", err
+	}
+	if len(convs) == 0 {
+		return "", nil
+	}
+	feed, err := sessionfeed.Build(convs, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range feed.Entries {
+		if e.Kind == sessionfeed.KindOwner {
+			r := []rune(strings.TrimSpace(e.Text))
+			return string(r[:min(len(r), terminalTitleOwnerChars)]), nil
+		}
+	}
+	return "", nil
 }
