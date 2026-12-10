@@ -1,0 +1,90 @@
+# Plan: Watchtower never opens links from synced content
+
+**Spec:** `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md` (approved in ask #1168)
+**Board:** #1251 under group #1250. **Branch:** `feature/no-link-fetch` (from main; one PR into main).
+
+No Desktop, Kit or phone code changes: the Swift bundle parser (`CompanyBundle.swift`) and the purpose label (`LLMPurposeNames.swift`) stay as they are.
+
+Inner loop per task: `go test` of the touched packages only, `make lint-diff`. The full gate runs once before the PR.
+
+---
+
+## Task 1 — Storage: refuse, sweep and delete link media
+
+**Depends on:** none
+
+**Files:** new `internal/db/migrations/00222_drop_link_media.sql` (the next free number at implementation time), `internal/db/media.go`, `internal/db/media_test.go`, migration test next to the existing 00156 tests.
+
+**Interfaces:**
+- Migration Up: `DELETE FROM media_items WHERE kind = 'link' OR locator LIKE 'url:%';` (the 00156 delete triggers mark `kb_dirty`). Down: no-op comment (deleted rows are not restored).
+- `db.RecordMedia` (and every other writer of `media_items` in `internal/db`) refuses a `kind = 'link'` item and an image whose locator starts with `url:`: the item is skipped, nothing is written, and no error is returned for the rest of the batch.
+- New `func (db *DB) SweepLinkMedia(ctx) (int64, error)`: the migration's `DELETE`, one autocommit statement; returns the rows removed.
+- `ListPendingMedia` never returns such a row (a `WHERE` guard, even if one is present).
+
+**Tests:**
+- Migration on a file with pending, `ok` and `failed` link rows, `url:` image rows, Slack-file and Confluence-attachment image rows: only the first group is gone; the parents of the deleted `ok` rows are in `kb_dirty`.
+- `RecordMedia` with a mixed batch: link and `url:` image skipped, the file image written.
+- `SweepLinkMedia` on directly inserted rows returns the count and leaves file images.
+- `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema'` passes unchanged (no schema change).
+
+---
+
+## Task 2 — Discovery: Slack and Confluence record no links
+
+**Depends on:** Task 1
+
+**Files:** `internal/sync/media.go`, `internal/confluence/storage.go`, `internal/media/confluence.go`, `internal/sync/orchestrator.go` (deny-host wiring), their tests.
+
+**Interfaces:**
+- Slack discovery records image files only; `<url|label>` tokens are ignored. The per-sync plan (refused hosts) is gone; `Orchestrator.SetDenyHosts` and its callers (`cmd/root.go`, `cmd/sync.go`, `cmd/slack_backfill.go`, `internal/repl`) are removed.
+- The Confluence converter stops listing `a href` and external `ac:image ri:url`; `att:` images and attachment items stay. `extsync.MediaRef.Kind` keeps only `"image"`.
+
+**Tests:**
+- A Slack message with several links and one image file records one image row.
+- A Confluence page with links, an external `ri:url` image and an attachment image records only the attachment image (and its inline `att:` row).
+- A re-upsert of a message that used to have link rows (inserted directly) leaves no link rows.
+
+---
+
+## Task 3 — Pipeline: delete the fetch and summary path
+
+**Depends on:** Task 1, Task 2
+
+**Files:** delete `internal/media/webfetch/`; `internal/media/pipeline.go`, `describe.go`, `errclass.go`, `policy.go`, `internal/media/linkrule/linkrule.go`; `internal/prompts/defaults.go`, `store.go`; `internal/digest/models.go`; `internal/chat/connectorpolicy/builtin.go` (inline `IsWebScheme` as a local `http`/`https` check); `cmd/confluence.go`, `cmd/company_bridge.go`; `internal/daemon` media wiring; their tests.
+
+**Interfaces:**
+- `Pipeline.Run` calls `SweepLinkMedia` first (logged count when non-zero, an error logged and the run continues), then works images only. No link opener, no `summarize_link` call, no URL fetch anywhere in `internal/media`.
+- `linkrule` keeps `NormalizeHostSet` and whatever non-media code still imports; `Fetchable`, `SyncedHosts`, the secret/capability tables and their tests go. `media.DenyHosts`, `DenySource`, `RefusedHosts`, `OrgDomains` go.
+- `media.summarize_link` leaves the prompt defaults and the digest purpose list; an existing `prompts` row with that id is ignored.
+- `cmd/company_bridge.go` stops emitting `LinkDenyHosts` into new bundles; `companybundle` parsing is unchanged.
+- `config.LinkFetchDenyHosts` stays (parsed, unused), with a comment saying so.
+
+**Tests:**
+- `Pipeline.Run` with a link row and a `url:` image row inserted directly: both deleted, no opener called, file images still described.
+- New KB-04 guard `TestKB04_NoMediaPackageOpensArbitraryURLs`: a package-import scan that no package under `internal/media` (outside the source openers' own clients) imports `net/http`, and `internal/media/webfetch` does not exist.
+- Company bridge test: a built bundle carries no `link_deny_hosts`; an old bundle carrying it still parses (Go side).
+- `go test ./internal/media/... ./internal/sync ./internal/confluence ./internal/companybundle ./internal/chat/connectorpolicy ./internal/prompts ./internal/digest ./internal/daemon`, and `go test ./cmd -run 'CompanyBridge|Confluence'`.
+
+---
+
+## Task 4 — Readers: drop the link-summary half
+
+**Depends on:** none
+
+**Files:** `internal/kb/media.go` (`MediaReaderLine`, the link section renderer), `internal/chat/blocks/blocks.go` (the literal copy), the `search_knowledge` tool description, the workbench skill (`.agents/skills/watchtower-workbench/SKILL.md` and the embedded pack in `internal/devpack`, with a new pack version and its `testdata` golden).
+
+**Interfaces:**
+- `kb.MediaReaderLine` names only `Image (AI description of an attached image)` sections. The link label constant and renderer go; a stray link row (none should exist) renders nothing.
+- `TestPromptBlocks_MediaSectionsAreData` keeps tying the two copies together.
+
+**Tests:** `go test ./internal/kb ./internal/chat/blocks ./internal/tools ./internal/devpack`.
+
+---
+
+## Task 5 — Docs and inventory
+
+**Depends on:** Task 1, Task 2, Task 3, Task 4
+
+**Files:** `docs/features/media-knowledge.md` and its line in `docs/features/README.md`; `docs/guide/features/search-and-knowledge.md` (per `docs/guide/WRITING.md`); `docs/features/company-setup.md` (`link_deny_hosts`: accepted, no effect); the config reference for `link_fetch_deny_hosts`; `docs/security/surfaces.md` (link-fetch surface removed); `docs/inventory/knowledge-search.md` (KB-04 replaced, guards listed, changelog line citing ask #1168); the "and link summaries" wording in `account-purge.md`, `source-deletions.md`, `chat.md` notes (changelog line each, no contract change).
+
+**Tests:** `make lint-diff`; `scripts/leak-check.sh` over the branch.
