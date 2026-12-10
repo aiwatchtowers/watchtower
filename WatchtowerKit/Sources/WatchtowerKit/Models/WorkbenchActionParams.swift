@@ -184,14 +184,22 @@ public struct SessionStartParams: ActionParams {
     }
 }
 
-/// `session_input`, entity: the session id. `text` at most 4000 (PROJ-16).
+/// `session_input`, entity: the session id. `text` at most 4000 with the images' paths (PROJ-16); it may be empty
+/// when `uploadIDs` names the line's images (`workbench_upload`). No images: the key is left out.
 public struct SessionInputParams: ActionParams {
     public static let actionKind = ActionKind.sessionInput
 
     public let text: String
+    public let uploadIDs: [String]?
 
-    public init(text: String) {
+    public init(text: String, uploadIDs: [String]? = nil) {
         self.text = text
+        self.uploadIDs = uploadIDs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case uploadIDs = "uploadIds"
     }
 }
 
