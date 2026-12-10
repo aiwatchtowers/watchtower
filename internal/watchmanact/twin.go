@@ -153,9 +153,14 @@ type Twin struct {
 	merging sync.Mutex
 	// settingsUnread holds the merge items whose unreadable auto_merge was
 	// logged, unknownSince when GitHub first said UNKNOWN on a merge item's PR
-	// since it last knew its mergeability (both guarded by merging).
+	// since it last knew its mergeability, stopOwed the fix session a merge
+	// item has yet to tell that the owner merges (all guarded by merging).
 	settingsUnread map[int64]bool
 	unknownSince   map[int64]time.Time
+	stopOwed       map[int64]int64
+	// mergeDropped holds the merge items whose held merge request was dropped
+	// untyped (mergeStillOurs): the next pass takes the request back.
+	mergeDropped sync.Map
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -185,7 +190,7 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}}
+	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}}
 }
 
 // twinKinds are the item kinds this worker leases, each with the ref kind
@@ -364,6 +369,8 @@ type job struct {
 	// folderMoved: mergeOwed found a final merge item's target moved to
 	// another folder (supersede marks it).
 	folderMoved bool
+	// place is what a merge item works on, nil until it was read.
+	place *mergePlace
 }
 
 func (j *job) now() time.Time { return j.t.d.Clock() }
@@ -443,6 +450,12 @@ func (j *job) finishTx(tx *sql.Tx, o db.WatchmanOutcome) error {
 	if err == nil && o.Error == pendingStart {
 		// From here attempts counts the owed start's tries (startNext).
 		err = j.t.d.DB.ResetWatchmanItemAttemptsTx(tx, j.it.ID)
+	}
+	if err == nil && j.it.Kind == "merge" { // a rollback only loses memory
+		delete(j.t.settingsUnread, j.it.ID)
+		delete(j.t.unknownSince, j.it.ID)
+		delete(j.t.stopOwed, j.it.ID)
+		j.t.mergeDropped.Delete(j.it.ID)
 	}
 	return err
 }
@@ -578,9 +591,11 @@ func (j *job) drop() {
 // fail is an attempt that did not decide: queued again now, or parked once
 // it was the MaxAttempts-th. A merge item is queued again after mergeRetry
 // and parks reasonPROpenFailed (a failed gh pr create/ready),
-// reasonGitHubDown (another gh or git failure) or failedReason; one that waits
-// for the owner's merge is held for mergeRetry on a gh or git failure, however
-// many there are. A stopping worker releases the item instead
+// reasonGitHubDown (another gh or git failure) or failedReason; one whose
+// owner-merge card is up is held for mergeRetry on a failed gh or git read,
+// however many there are, while the setting leaves the merge to the owner or
+// cannot be read. What a pass established (no branch, no PR to open) is an
+// attempt like any other. A stopping worker releases the item instead
 // (no park, the attempt given back). A park whose answer cannot be written
 // is queued again, and from the MaxAttempts-th attempt finished parked
 // without its answer (the ask stays the owner's).
@@ -590,8 +605,13 @@ func (j *job) fail(ctx context.Context, err error) {
 		return
 	}
 	text := watchman.Clip(err.Error(), errorTextLimit)
+	ownersWait := false
+	if j.it.OwnerMergeSince != nil && errors.Is(err, errGitHub) {
+		owner, rerr := j.leftToOwner()
+		ownersWait = owner || rerr != nil
+	}
 	switch {
-	case j.it.OwnerMergeSince != nil && (errors.Is(err, errGitHub) || errors.Is(err, errPROpen)):
+	case ownersWait:
 		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, text)
 		j.holdFor(mergeRetry)
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:

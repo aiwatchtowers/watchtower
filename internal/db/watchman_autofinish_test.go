@@ -86,7 +86,7 @@ func TestWaitFix_CountsRequests(t *testing.T) {
 	// A defer moves not_before but never fix_requested_at.
 	_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', lease_until = ? WHERE id = ?`, wmTime(lease), id)
 	require.NoError(t, err)
-	moved, err := d.DeferWatchmanItem(id, lease, lease.Add(48*time.Hour), 0, false, none, lease)
+	moved, err := d.DeferWatchmanItem(id, lease, lease.Add(48*time.Hour), 0, false, false, none, lease)
 	require.NoError(t, err)
 	require.True(t, moved)
 	var at2 string

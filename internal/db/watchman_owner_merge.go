@@ -150,8 +150,9 @@ func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, al
 // NoteWatchmanOwnerMerge records that the merge waits for the owner: the
 // marker is set at now if it was not (first reports that, for the once-only
 // line to the agent), the card's facts are rewritten but a stored
-// not_landed_at is kept while it is about the same PR, base and branch, a fix
-// request left on the item ends, and the item goes back to the queue with its
+// not_landed_at is kept, unless card brings its own, while it is about the
+// same PR, base and branch, a fix request left on the item ends and the ones
+// made so far no longer count, and the item goes back to the queue with its
 // attempts given back (the pass judged it, so earlier failures do not add up
 // over a long wait) — until notBefore, or until now when a gesture other than served
 // (the one the pass read) is pending, so a gesture made during the pass is
@@ -174,7 +175,8 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 			var old OwnerMergeCard
 			if err := json.Unmarshal([]byte(stored.String), &old); err != nil {
 				slog.Warn("watchman: rewriting an unreadable owner-merge card", "item", item, "err", err)
-			} else if old.PR == -1 || (old.PR == card.PR && old.Base == card.Base && old.Branch == card.Branch) {
+			} else if card.NotLandedAt == "" &&
+				(old.PR == -1 || (old.PR == card.PR && old.Base == card.Base && old.Branch == card.Branch)) {
 				// -1: NotLanded just replaced a garbled card in this pass.
 				card.NotLandedAt = old.NotLandedAt
 			}
@@ -184,7 +186,7 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 			return err
 		}
 		res, err := tx.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = 0,
-			fix_head = '', fix_reason = '', fix_requested_at = NULL,
+			fix_head = '', fix_reason = '', fix_requested_at = NULL, fix_requests = 0,
 			owner_merge_since = COALESCE(owner_merge_since, ?), owner_merge_card = ?,
 			`+ownerMergeNotBefore+`, `+clearServedAsk+`
 			WHERE `+watchmanLeaseHeld,

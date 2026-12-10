@@ -40,6 +40,9 @@ type heldLine struct {
 	notAfter time.Time
 	// once marks a line that is never kept for later (DeliverLineOnce).
 	once bool
+	// still, when set, is asked right before every try to type the line:
+	// false drops it (DeliverLineUnsure).
+	still func() bool
 }
 
 // heldRecord is a held answer as Held keeps it.
