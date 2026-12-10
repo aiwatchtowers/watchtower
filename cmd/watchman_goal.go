@@ -198,6 +198,7 @@ func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, er
 func watchmanGoalDeps(cmd *cobra.Command, cfg *config.Config, database *db.DB) watchmangoal.Deps {
 	return watchmangoal.Deps{
 		DB:         database,
+		Git:        watchmanGit,
 		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
 		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
 			return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, func() { watchmanArmingNudge(cmd, cfg) })

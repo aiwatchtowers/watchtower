@@ -46,7 +46,8 @@ func written(t *testing.T, d *db.DB) int {
 		+ (SELECT COUNT(*) FROM watchman_criterion_events) + (SELECT COUNT(*) FROM watchman_arming)
 		+ (SELECT COUNT(*) FROM watchman_takebacks) + (SELECT COUNT(*) FROM watchman_instructions)
 		+ (SELECT COUNT(*) FROM watchman_project_settings) + (SELECT COUNT(*) FROM targets)
-		+ (SELECT COUNT(*) FROM terminal_sessions WHERE target_id IS NOT NULL)`)
+		+ (SELECT COUNT(*) FROM terminal_sessions WHERE target_id IS NOT NULL)
+		+ (SELECT COUNT(*) FROM watchman_workbenches) + (SELECT COUNT(*) FROM projects WHERE agent_analytics = 1)`)
 }
 
 func armedBy(t *testing.T, d *db.DB, session int64) string {
@@ -78,7 +79,7 @@ func refuse(t *testing.T, d *db.DB, op, table string) {
 
 func TestHandOver_AtomicOnFailure(t *testing.T) {
 	for _, table := range []string{"targets", "watchman_goals", "watchman_criteria", "watchman_criterion_events",
-		"watchman_instructions", "watchman_project_settings", "watchman_arming"} {
+		"watchman_instructions", "watchman_project_settings", "watchman_arming", "watchman_workbenches"} {
 		t.Run(table, func(t *testing.T) {
 			d, wb := board(t)
 			session := newSession(t, d, wb, "claude", 0)

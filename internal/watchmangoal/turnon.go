@@ -1,0 +1,93 @@
+package watchmangoal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"watchtower/internal/db"
+	"watchtower/internal/watchman"
+)
+
+// TurnedOn is what a first hand-over (or `learn --start`) found off and
+// turned on.
+type TurnedOn struct{ Watchman, Analytics bool }
+
+// FirstTime is the workbenches Watchman is not on for or has not learned:
+// the ones a hand-over turns it on for.
+func FirstTime(d *db.DB, workbenches []int64) ([]int64, error) {
+	var first []int64
+	for _, wb := range workbenches {
+		state, err := d.WatchmanWorkbench(wb)
+		if err != nil {
+			return nil, err
+		}
+		if state == nil || state.LearnedThrough == nil {
+			first = append(first, wb)
+		}
+	}
+	return first, nil
+}
+
+// TurnOnPlan is the learning estimate of each workbench to turn on, taken
+// before the transaction (it runs git).
+type TurnOnPlan []turnOn
+
+type turnOn struct {
+	workbench int64
+	decisions int
+}
+
+// PlanTurnOn estimates workbenches; it writes nothing. git nil =
+// watchman.ExecGit.
+func PlanTurnOn(ctx context.Context, d *db.DB, git watchman.GitRunner, workbenches []int64) (TurnOnPlan, error) {
+	if git == nil {
+		git = watchman.ExecGit
+	}
+	var plan TurnOnPlan
+	for _, wb := range workbenches {
+		est, err := watchman.Estimate(ctx, d, git, wb)
+		if err != nil {
+			return nil, err
+		}
+		plan = append(plan, turnOn{wb, est.Decisions})
+	}
+	return plan, nil
+}
+
+// WriteTx turns Watchman and Agent analytics on in the caller's
+// transaction, so a hand-over that is refused leaves both as they were. What
+// is on already stays as it is. It runs no learning pass: the caller wakes
+// the daemon's learner after the commit.
+func (p TurnOnPlan) WriteTx(tx *sql.Tx, at time.Time) (TurnedOn, error) {
+	var on TurnedOn
+	for _, w := range p {
+		wm, analytics, err := db.TurnOnWatchmanTx(tx, w.workbench, at, w.decisions)
+		if err != nil {
+			return TurnedOn{}, err
+		}
+		on.Watchman = on.Watchman || wm
+		on.Analytics = on.Analytics || analytics
+	}
+	return on, nil
+}
+
+// planSession is the turn-on of sessionID's workbench, 0 = the session has
+// none or is gone (readSession refuses both).
+func (deps Deps) planSession(ctx context.Context, sessionID int64) (workbench int64, plan TurnOnPlan, err error) {
+	err = deps.DB.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ? AND project_id IS NOT NULL`, sessionID).Scan(&workbench)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil, nil
+	}
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading the workbench of session %d: %w", sessionID, err)
+	}
+	first, err := FirstTime(deps.DB, []int64{workbench})
+	if err != nil {
+		return 0, nil, err
+	}
+	plan, err = PlanTurnOn(ctx, deps.DB, deps.Git, first)
+	return workbench, plan, err
+}

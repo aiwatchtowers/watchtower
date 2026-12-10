@@ -52,7 +52,7 @@ func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map
 	if !res.ArmedUnknown {
 		res.Armed = watchman.ArmedEntries(arming)
 	}
-	res.HooksWarning = ensureArmedHooks(ctx, workspace, d)
+	res.HooksWarning, res.HooksFailed = ensureArmedHooks(ctx, workspace, d)
 	restoreHooks(ctx, workspace, d, armedBefore)
 	if nudge != nil {
 		nudge()
@@ -62,12 +62,14 @@ func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map
 
 // ensureArmedHooks gives every armed session's worktree Watchman's git hooks
 // (spec 2026-11-16-watchman-design §5 item 1) and returns a line for each
-// repository the guard cannot be installed in.
-func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB) string {
+// repository the guard cannot be installed in; failed is whether an install
+// failed in a repository that can have it (a folder that is no git worktree
+// has no hooks to install).
+func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB) (warning string, failed bool) {
 	sessions, err := d.WatchmanArmedSessions()
 	if err != nil {
 		log.Printf("watchman arming: the git hooks were not installed (the daemon installs them at its next cycle): %v", err)
-		return ""
+		return "", true
 	}
 	var warnings []string
 	done := map[string]bool{}
@@ -85,9 +87,12 @@ func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB) string {
 			}
 		case err != nil:
 			log.Printf("watchman arming: the git hooks for session %d were not installed (the daemon installs them at its next cycle): %v", s.SessionID, err)
+			if _, rerr := WorktreeRoot(ctx, s.Folder); rerr == nil {
+				failed = true
+			}
 		}
 	}
-	return strings.Join(warnings, "\n")
+	return strings.Join(warnings, "\n"), failed
 }
 
 // restoreHooks gives the worktree roots armed before and not now their

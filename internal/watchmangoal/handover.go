@@ -21,15 +21,20 @@ type Deps struct {
 	// Sync runs after the commit, and only then. Nil (as a nil ArmedRoots)
 	// is ErrNoArmingSync before any write.
 	Sync func(ctx context.Context, armedBefore map[string]bool) SyncResult
+	// Git is the first hand-over's learning estimate (nil = watchman.ExecGit).
+	Git watchman.GitRunner
 }
 
 // SyncResult is what the arming effects left behind: the rows are written
 // whatever it says, and the daemon's upkeep repairs a failure. ArmedUnknown:
 // the rows could not be read back, so a nil Armed does not mean "nothing".
+// HooksWarning is a line per repository the guard cannot be installed in;
+// HooksFailed: an install failed in a repository that can have it.
 type SyncResult struct {
 	Armed                      []watchman.ArmedEntry
 	ArmedUnknown               bool
 	SidecarError, HooksWarning string
+	HooksFailed                bool
 }
 
 // HandOverRequest hands SessionID to Watchman with a goal. TargetID is the
@@ -51,7 +56,10 @@ type HandOverResult struct {
 	TargetID      int64
 	TargetCreated bool
 	Goal          Goal
-	Sync          SyncResult
+	// TurnedOn: the first hand-over of the workbench. The caller wakes the
+	// learner when Watchman is set.
+	TurnedOn TurnedOn
+	Sync     SyncResult
 }
 
 // TakeBackResult is the arming row that was removed.
@@ -120,9 +128,7 @@ func readSession(tx *sql.Tx, id int64) (session, error) {
 	return s, nil
 }
 
-// Validate refuses what HandOver refuses without reading the database, so a
-// caller with writes of its own (the first hand-over turns Watchman on) can
-// ask first.
+// Validate refuses what HandOver refuses without reading the database.
 func (r HandOverRequest) Validate() error {
 	if _, ok := origins[r.Origin]; !ok {
 		return fmt.Errorf("unknown hand-over origin %q", r.Origin)
@@ -141,18 +147,29 @@ func (r HandOverRequest) Validate() error {
 
 // HandOver writes the goal, the instruction, the project's merge setting
 // and the arming row in one transaction, then runs the arming effects. An
-// armed session keeps its arming row and gets the goal.
+// armed session keeps its arming row and gets the goal. The first hand-over
+// of a workbench turns Watchman and Agent analytics on there in the same
+// transaction.
 func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
 	if err := r.Validate(); err != nil {
 		return HandOverResult{}, err
 	}
+	workbench, plan, err := deps.planSession(ctx, r.SessionID)
+	if err != nil {
+		return HandOverResult{}, err
+	}
 	by := origins[r.Origin]
 	var res HandOverResult
-	var err error
 	res.Sync, err = deps.write(ctx, func(tx *sql.Tx) error {
 		now := time.Now()
 		s, err := readSession(tx, r.SessionID)
 		if err != nil {
+			return err
+		}
+		if s.workbench != workbench {
+			return ErrStale // moved since the plan
+		}
+		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
 			return err
 		}
 		if res.TargetID, res.TargetCreated, err = handOverTarget(deps.DB, tx, s, r); err != nil {

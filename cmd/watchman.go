@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/instructions"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 var watchmanCmd = &cobra.Command{Use: "watchman", Short: "Watchman: learns how the owner decides in a workbench"}
@@ -237,23 +239,24 @@ func watchmanStart(cmd *cobra.Command, cfg *config.Config) error {
 const watchmanAnalyticsLine = "Agent analytics turned on — Watchman learns from your sessions"
 
 // watchmanTurnOn turns Watchman on for workbench wb (no-op when it already
-// is) and Agent analytics there; analyticsTurnedOn is whether analytics was
-// off, and then the D21 line is printed when say is set. `learn --start` and
-// the first arm share it; neither the estimate nor this runs a learning pass.
+// is) and Agent analytics there, the write the first arm does in its own
+// transaction; analyticsTurnedOn is whether analytics was off, and then the
+// D21 line is printed when say is set. It runs no learning pass.
 func watchmanTurnOn(cmd *cobra.Command, database *db.DB, al *agentlogdb.DB, alPath string, wb int64, say bool) (analyticsTurnedOn bool, err error) {
-	est, err := watchman.Estimate(cmd.Context(), database, watchmanGit, wb)
+	plan, err := watchmangoal.PlanTurnOn(cmd.Context(), database, watchmanGit, []int64{wb})
 	if err != nil {
 		return false, err
 	}
-	if err := database.EnableWatchmanWorkbench(wb, time.Now(), est.Decisions); err != nil {
+	var turned watchmangoal.TurnedOn
+	err = database.WithTx(func(tx *sql.Tx) (err error) {
+		turned, err = plan.WriteTx(tx, time.Now())
+		return err
+	})
+	if err != nil || !turned.Analytics {
 		return false, err
 	}
-	on, err := database.WorkbenchAgentAnalytics(wb)
-	if err != nil || on {
-		return false, err
-	}
-	if err := enableAgentAnalytics(cmd, database, al, alPath, wb); err != nil {
-		return false, err
+	if err := moveAgentLogRows(cmd, database, al, alPath); err != nil {
+		return false, fmt.Errorf("%w; Watchman and analytics stay on for workbench %d and the move retries on the next daemon start or agents scan", err, wb)
 	}
 	if say {
 		fmt.Fprintln(cmd.OutOrStdout(), watchmanAnalyticsLine)

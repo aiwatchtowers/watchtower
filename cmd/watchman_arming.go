@@ -461,19 +461,9 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	if err := watchmanArmGoal(cmd.Context(), database, rows, targets, handOver, out); err != nil {
 		return err
 	}
-	var first []int64 // workbenches Watchman is not on for or has not learned
-	var notOn []int64 // of those, the ones it is not on for
-	for _, wb := range workbenches {
-		state, err := database.WatchmanWorkbench(wb)
-		if err != nil {
-			return err
-		}
-		if state == nil || state.LearnedThrough == nil {
-			first = append(first, wb)
-		}
-		if state == nil {
-			notOn = append(notOn, wb)
-		}
+	first, err := watchmangoal.FirstTime(database, workbenches)
+	if err != nil {
+		return err
 	}
 	out.FirstTime = len(first) > 0
 	repos, err := watchmanScopeRepos(cmd.Context(), database, rows, workbenches)
@@ -508,19 +498,6 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		return nil
 	}
 
-	if out.FirstTime {
-		turned, err := watchmanTurnOnAll(cmd, cfg, database, first)
-		out.AnalyticsTurnedOn = turned
-		if err != nil {
-			return err
-		}
-		out.LearningStarted = len(notOn) > 0
-		if out.LearningStarted {
-			// Watchman is on now, whatever the arming below does: the
-			// daemon's learner starts at once.
-			defer watchmanLearnerWake(cmd, cfg)
-		}
-	}
 	if handOver != nil {
 		res, err := watchmangoal.HandOver(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), *handOver)
 		if err != nil {
@@ -528,7 +505,12 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		}
 		out.Goal = &res.Goal
 		out.synced(res.Sync)
+		watchmanTurnedOn(cmd, cfg, database, res.TurnedOn, out)
 		return nil
+	}
+	turnOn, err := watchmangoal.PlanTurnOn(cmd.Context(), database, watchmanGit, first)
+	if err != nil {
+		return err
 	}
 	armedBefore, err := watchmanact.ArmedRoots(cmd.Context(), database)
 	if err != nil {
@@ -544,9 +526,14 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		rows[i].ArmedAt, rows[i].ArmedBy = now, "cli"
 	}
 	// The goals are checked again there: a session may have moved to another
-	// target since watchmanArmGoal.
+	// target since watchmanArmGoal. Watchman is turned on in the same
+	// transaction, so a refused arm leaves it off.
 	var changed bool
+	var turned watchmangoal.TurnedOn
 	err = database.WithTx(func(tx *sql.Tx) (err error) {
+		if turned, err = turnOn.WriteTx(tx, now); err != nil {
+			return err
+		}
 		if err := watchmanNeedGoals(tx, rows); err != nil {
 			return err
 		}
@@ -559,10 +546,11 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	// The daemon's upkeep takes the hold and its learner does the backfill,
 	// woken now on the first hand-over; arm never runs either.
 	var nudge func()
-	if changed || out.LearningStarted {
+	if changed || turned.Watchman {
 		nudge = func() { watchmanArmingNudge(cmd, cfg) }
 	}
 	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
+	watchmanTurnedOn(cmd, cfg, database, turned, out)
 	return nil
 }
 
@@ -670,23 +658,29 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 	}
 }
 
-// watchmanTurnOnAll turns Watchman and Agent analytics on for each
-// workbench, through the code `learn --start` uses; turned is whether
-// analytics was turned on anywhere (the D21 line is said once).
-func watchmanTurnOnAll(cmd *cobra.Command, cfg *config.Config, database *db.DB, workbenches []int64) (turned bool, err error) {
-	al, err := agentlogdb.Open(agentlogdb.PathFor(cfg.DBPath()))
-	if err != nil {
-		return false, err
-	}
-	defer al.Close()
-	for _, wb := range workbenches {
-		t, err := watchmanTurnOn(cmd, database, al, agentlogdb.PathFor(cfg.DBPath()), wb, !watchmanArmFlagJSON && !turned)
-		turned = turned || t
+// watchmanTurnedOn follows a committed arm that turned Watchman or Agent
+// analytics on: the D21 line, the one-time move of the analytics rows (the
+// arm stands when it fails, and the daemon retries it) and the learner's
+// wake-up.
+func watchmanTurnedOn(cmd *cobra.Command, cfg *config.Config, database *db.DB, turned watchmangoal.TurnedOn, out *watchmanArmJSON) {
+	out.AnalyticsTurnedOn, out.LearningStarted = turned.Analytics, turned.Watchman
+	if turned.Analytics {
+		if !watchmanArmFlagJSON {
+			fmt.Fprintln(cmd.OutOrStdout(), watchmanAnalyticsLine)
+		}
+		path := agentlogdb.PathFor(cfg.DBPath())
+		al, err := agentlogdb.Open(path)
+		if err == nil {
+			err = moveAgentLogRows(cmd, database, al, path)
+			al.Close()
+		}
 		if err != nil {
-			return turned, err
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; the daemon tries again at its next cycle\n", err)
 		}
 	}
-	return turned, nil
+	if turned.Watchman {
+		watchmanLearnerWake(cmd, cfg)
+	}
 }
 
 func runWatchmanDisarm(cmd *cobra.Command, _ []string) error {

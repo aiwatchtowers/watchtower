@@ -333,8 +333,9 @@ func TestWatchmanArm_DropsUndoCopy(t *testing.T) {
 }
 
 // A session that loses its goal between the check and the write refuses the
-// whole batch. The trigger moves it at the first-time turn-on, which runs
-// between the two.
+// whole batch, the first-time turn-on included. The trigger moves it at the
+// turn-on, the transaction's first write: the check before it saw the goal,
+// and the rollback gave it back, so only the one inside can have refused.
 func TestWatchmanArm_GoalRecheckedInTransaction(t *testing.T) {
 	for _, to := range []string{"goalless target", "no target"} {
 		for _, all := range []bool{false, true} {
@@ -356,8 +357,11 @@ func TestWatchmanArm_GoalRecheckedInTransaction(t *testing.T) {
 				}
 				_, _, err = armCLI(t, args...)
 				require.ErrorIs(t, err, watchmangoal.ErrEmpty)
-				enabled, _, _ := watchmanState(t, wb)
-				require.True(t, enabled, "the early check passed")
+				enabled, _, analytics := watchmanState(t, wb)
+				assert.False(t, enabled, "a refused arm leaves Watchman off")
+				assert.False(t, analytics, "a refused arm leaves Agent analytics off")
+				assert.Equal(t, 1, countIn(t, `SELECT COUNT(*) FROM terminal_sessions WHERE id = `+id+`
+					AND target_id IN (SELECT target_id FROM watchman_goals)`), "the goal was there before the transaction")
 				assert.Empty(t, armingRows(t))
 				assert.Zero(t, countIn(t, `SELECT COUNT(*) FROM watchman_instructions`))
 			})
