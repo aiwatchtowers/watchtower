@@ -3,10 +3,10 @@ import SwiftUI
 /// A card's look, the Desktop's `.card()` at phone size (mockups 1–5):
 /// `plain` for blocks and row groups, `waiting` for an approval or another
 /// waiting-for-you element that is a card of its own, `highlighted` for the
-/// selected board card or the meeting in focus. A card never contains
+/// selected board card or the meeting in focus, `watchman` for Watchman's setup. A card never contains
 /// another card; rows inside one are flat.
 enum CardStyle: Equatable {
-    case plain, waiting, highlighted
+    case plain, waiting, highlighted, watchman
 }
 
 enum Card {
@@ -37,6 +37,8 @@ enum Card {
             )
         case .highlighted:
             Paint(fill: Fill.selected, stroke: .accentColor, lineWidth: Stroke.selection)
+        case .watchman:
+            Paint(fill: Fill.card, stroke: PhoneTone.purple.color.opacity(0.35), lineWidth: 1)
         }
     }
 }

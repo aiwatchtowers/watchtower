@@ -196,11 +196,11 @@ final class HubSession {
     /// The Workbench slices as the Inbox root, the Workbench tab and the tab badge
     /// draw them: one observation for the app's lifetime.
     let workbenchReplica = WorkbenchReplicaModel()
-    /// This hub's AI chats (iPhone chat spec §6): the chat records, the chat sender, the list's search and row
-    /// actions.
+    /// This hub's AI chats (iPhone chat spec §6): the chat records, the sender, the list's search and row actions.
     let chats: ChatsCenter
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
+    let watchmanSettings: WatchmanSettingsCenter
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
     /// Takes settled work alerts out of Notification Center after each successful fetch or engine apply.
@@ -574,6 +574,7 @@ final class HubSession {
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
+        watchmanSettings = WatchmanSettingsCenter(store: store, outbox: outbox)
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
         // change at the same moment.
@@ -873,12 +874,11 @@ final class HubSession {
         await outbox.setFlushReportObserver { [weak self] report in
             Task { @MainActor in self?.outboxBacklog.lastFlushStopped = report.stoppedOn != nil }
         }
-        // Before any fetch, so no applied echo goes unseen: an ask answer's
-        // delivery, a start's session id.
+        // Before any fetch, so no applied echo goes unseen: an ask answer's delivery, a start's session id.
         await outbox.setAppliedObserver(
             Self.appliedObserver(
                 askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-                chats: chats, inbox: inbox, overlays: overlays
+                chats: chats, inbox: inbox, watchmanSettings: watchmanSettings, overlays: overlays
             )
         )
         // The chats' prefetch asks this session whether the hub answers, never a screen.
