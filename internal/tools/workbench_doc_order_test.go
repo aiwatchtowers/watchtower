@@ -282,13 +282,29 @@ func TestAskOwner_EarlierDocBesideLater(t *testing.T) {
 		prev := seedDocRow(t, fx.d, fx.a, session, docRow{docType: "spec", path: orderSpec, state: "open"}, 0)
 		mustApply(t, fx.reg, fx.a, "ask_owner", typedRound(orderSpec, "design", prev))
 	})
-	t.Run("a superseded round leaves the sent-back one before it", func(t *testing.T) {
+	t.Run("a revision never moves to a later document", func(t *testing.T) {
+		for _, c := range []struct{ from, to string }{{"spec", "plan"}, {"design", "spec"}, {"design", "plan"}} {
+			fx, session := orderFixture(t)
+			prev := seedDocRow(t, fx.d, fx.a, session, docRow{docType: c.from, path: paths[c.from], state: "open"}, 0)
+			before := countAsks(t, fx.d)
+			_, err := proposeIn(t, fx.reg, fx.a, "ask_owner", typedRound(paths[c.to], c.to, prev))
+			after := "it is approved"
+			if c.from == "spec" {
+				after = "the owner approves the spec"
+			}
+			assert.Equal(t, fmt.Sprintf("doc_type: the %s in ask #%d is not answered yet — file the %s for review after %s",
+				c.from, prev, c.to, after), refusal(t, err), c.from+"→"+c.to)
+			assert.Equal(t, before, countAsks(t, fx.d))
+			assert.Equal(t, "open", storedAsk(t, fx.d, fx.a, prev).Status)
+		}
+	})
+	t.Run("a spec named as the next round of an open design after a sent-back one", func(t *testing.T) {
 		fx, session := orderFixture(t)
 		sentBack := seedDocRow(t, fx.d, fx.a, session, docRow{docType: "design", path: orderDesign, state: changesAnswer}, 0)
 		next := seedDocRow(t, fx.d, fx.a, session, docRow{docType: "design", path: orderDesign, state: "open"}, sentBack)
 		_, err := proposeIn(t, fx.reg, fx.a, "ask_owner", typedRound(orderSpec, "spec", next))
-		assert.Equal(t, fmt.Sprintf("doc_type: the design in ask #%d was sent back — file its next round, and the spec after that is approved",
-			sentBack), refusal(t, err))
+		assert.Equal(t, fmt.Sprintf("doc_type: the design in ask #%d is not answered yet — file the spec for review after it is approved",
+			next), refusal(t, err))
 	})
 }
 
@@ -333,4 +349,51 @@ func TestDocAfterEarlier_ReadsTheTransaction(t *testing.T) {
 		assert.Error(t, docAfterEarlier(tx, session, specreview.Spec, 0))
 		return nil
 	}))
+}
+
+// A document is its folder plus its path: the same relative path in another
+// bench folder is another document, and a row filed before 00209 (no folder)
+// is the home folder's.
+func TestDocAfterEarlier_FolderIsPartOfTheDocument(t *testing.T) {
+	fx, session := orderFixture(t)
+	res, err := fx.d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, ?, 1, 'owner', 'other')`, fx.a, t.TempDir())
+	require.NoError(t, err)
+	other, err := res.LastInsertId()
+	require.NoError(t, err)
+	home, err := fx.d.HomeFolderID(context.Background(), fx.a)
+	require.NoError(t, err)
+
+	open := seedDocRow(t, fx.d, fx.a, session, docRow{docType: "spec", path: orderSpec, state: "open"}, 0)
+	setFolder(t, fx.d, open, home)
+	approved := seedDocRow(t, fx.d, fx.a, session, docRow{docType: "spec", path: orderSpec, state: approvedAnswer}, 0)
+	setFolder(t, fx.d, approved, other)
+	err = docAfterEarlier(fx.d, session, specreview.Plan, 0)
+	assert.Equal(t, fmt.Sprintf("doc_type: the spec in ask #%d is not answered yet — file the plan for review after the owner approves the spec", open),
+		refusal(t, err))
+
+	// No folder = home: one document with the home folder's approved round.
+	_, err = fx.d.Exec(`UPDATE owner_asks SET doc_folder_id = NULL WHERE id = ?`, open)
+	require.NoError(t, err)
+	setFolder(t, fx.d, approved, home)
+	require.NoError(t, docAfterEarlier(fx.d, session, specreview.Plan, 0))
+}
+
+func setFolder(t *testing.T, d *db.DB, ask, folder int64) {
+	t.Helper()
+	_, err := d.Exec(`UPDATE owner_asks SET doc_folder_id = ? WHERE id = ?`, folder, ask)
+	require.NoError(t, err)
+}
+
+// An unrelated other review of the spec's file is no round of the spec: the
+// open spec still holds the plan.
+func TestDocAfterEarlier_OtherNeverDecidesADocument(t *testing.T) {
+	for _, state := range []string{"open", approvedAnswer} {
+		fx, session := orderFixture(t)
+		spec := seedDocRow(t, fx.d, fx.a, session, docRow{docType: "spec", path: orderSpec, state: "open"}, 0)
+		seedDocRow(t, fx.d, fx.a, session, docRow{docType: "other", path: orderSpec, state: state}, 0)
+		_, err := proposeIn(t, fx.reg, fx.a, "ask_owner", typedReview(orderPlan, "plan"))
+		assert.Equal(t, fmt.Sprintf("doc_type: the spec in ask #%d is not answered yet — file the plan for review after the owner approves the spec", spec),
+			refusal(t, err))
+	}
 }

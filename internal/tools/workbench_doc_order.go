@@ -28,10 +28,12 @@ func docAfterEarlier(q db.Querier, sessionID int64, docType specreview.DocType, 
 		return err
 	}
 	for i := range list {
-		if list[i].ID == superseding && list[i].Status == "open" {
-			list[i].Status = "withdrawn" // the insert withdraws it
-		}
 		list[i].DocType = string(specreview.ClassifyDoc(list[i].DocType, list[i].DocPath))
+		// The insert withdraws it; a revision may only keep its place or move
+		// earlier (a spec round that becomes a design), never later.
+		if list[i].ID == superseding && list[i].Status == "open" && docPlace(specreview.DocType(list[i].DocType)) >= place {
+			list[i].Status = "withdrawn"
+		}
 	}
 	deciding := decidingDocAsks(list)
 	for _, earlier := range docOrder[:place] {
@@ -81,8 +83,11 @@ func docHolds(a db.SessionDocAsk, next specreview.DocType) error {
 }
 
 // decidingDocAsks groups list (oldest first) into documents — asks with the
-// same doc_path or linked by previous_ask_id, transitively — and returns each
-// document's newest ask that is not withdrawn, oldest first.
+// same folder and doc_path or linked by previous_ask_id, transitively — and
+// returns each document's newest ask that is not withdrawn, oldest first.
+// An ask outside docOrder (other) is never one: it neither joins a document
+// by its path nor decides one, so an unrelated review of the spec's file
+// cannot stand in for the spec.
 func decidingDocAsks(list []db.SessionDocAsk) []db.SessionDocAsk {
 	// A union-find over the asks' ids and paths: next leads to the document's root key.
 	next := map[string]string{}
@@ -98,8 +103,11 @@ func decidingDocAsks(list []db.SessionDocAsk) []db.SessionDocAsk {
 		}
 	}
 	askKey := func(id int64) string { return fmt.Sprintf("ask:%d", id) }
+	list = slices.DeleteFunc(slices.Clone(list), func(a db.SessionDocAsk) bool {
+		return docPlace(specreview.DocType(a.DocType)) < 0
+	})
 	for _, a := range list {
-		join(askKey(a.ID), "path:"+a.DocPath)
+		join(askKey(a.ID), fmt.Sprintf("path:%d:%s", a.DocFolderID, a.DocPath))
 		if a.PreviousAskID != 0 {
 			join(askKey(a.ID), askKey(a.PreviousAskID))
 		}

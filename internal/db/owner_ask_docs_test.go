@@ -22,14 +22,23 @@ func TestSessionDocAsks(t *testing.T) {
 	_, err := d.Exec(`UPDATE owner_asks SET status = 'delivered', answer = '{"verdict":"changes"}' WHERE id = ?`, second)
 	require.NoError(t, err)
 	legacy := mustInsertAsk(t, d, review(mine, "docs/specs/a.md", "", 0))
+	// A stored folder is read as is; NULL (before 00209) as the home folder.
+	home := homeFolderID(t, d, pid)
+	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, ?, 1, 'owner', 'hub')`, pid, t.TempDir())
+	require.NoError(t, err)
+	hub, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE owner_asks SET doc_folder_id = ? WHERE id = ?`, hub, legacy)
+	require.NoError(t, err)
 	mustInsertAsk(t, d, review(other, "docs/plans/a.md", "plan", 0))
 	mustInsertAsk(t, d, review(0, "docs/plans/a.md", "plan", 0))
 	mustInsertAsk(t, d, OwnerAsk{WorkbenchID: pid, SessionID: nullID(mine), Kind: AskKindQuestion, Title: "Q"})
 
 	want := []SessionDocAsk{
-		{ID: first, DocType: "design", DocPath: "docs/m.md", Status: "withdrawn"},
-		{ID: second, PreviousAskID: first, DocType: "design", DocPath: "docs/m.md", Status: "delivered", Answer: `{"verdict":"changes"}`},
-		{ID: legacy, DocPath: "docs/specs/a.md", Status: "open"},
+		{ID: first, DocFolderID: home, DocType: "design", DocPath: "docs/m.md", Status: "withdrawn"},
+		{ID: second, PreviousAskID: first, DocFolderID: home, DocType: "design", DocPath: "docs/m.md", Status: "delivered", Answer: `{"verdict":"changes"}`},
+		{ID: legacy, DocFolderID: hub, DocPath: "docs/specs/a.md", Status: "open"},
 	}
 	got, err := SessionDocAsks(d, mine)
 	require.NoError(t, err)
@@ -41,7 +50,7 @@ func TestSessionDocAsks(t *testing.T) {
 		require.NoError(t, err)
 		got, err := SessionDocAsks(tx, mine)
 		require.NoError(t, err)
-		assert.Equal(t, append(want, SessionDocAsk{ID: id, DocType: "plan", DocPath: "docs/plans/b.md", Status: "open"}), got)
+		assert.Equal(t, append(want, SessionDocAsk{ID: id, DocFolderID: home, DocType: "plan", DocPath: "docs/plans/b.md", Status: "open"}), got)
 		return nil
 	}))
 }
