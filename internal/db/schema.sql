@@ -2869,7 +2869,7 @@ CREATE TABLE IF NOT EXISTS owner_asks (
     chat_asked_at    TEXT NOT NULL DEFAULT '',   -- origin chat only: when it was asked in the terminal; '' otherwise
     withdrawn_at     TEXT NOT NULL DEFAULT '',   -- when it was withdrawn (00107); '' while not, and for asks withdrawn before 00107
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, -- the automation run the ask belongs to (00122); NULL = not an automation's
-    doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: spec | plan | other (00158); '' for any other ask
+    doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: design | spec | plan | other (00158); '' for any other ask
     doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- review asks: the folder doc_path is relative to; NULL = the home folder (00209)
     CHECK ((kind = 'review') = (doc_path != '')),
     CHECK ((status IN ('answered','delivered')) = (answer != ''))

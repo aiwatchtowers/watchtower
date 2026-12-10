@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -245,4 +246,99 @@ func TestWatchmanMergedCommand_LedgerFailureLeavesNoGesture(t *testing.T) {
 	require.Equal(t, api.StatusRefused, resp.Status)
 	ask, _ := mergeGesture(t, d, item)
 	assert.Empty(t, ask)
+}
+
+// storedSettings is workbench wb's stored settings by key.
+func storedSettings(t *testing.T, d *db.DB, wb int64) map[string]string {
+	t.Helper()
+	rows, err := d.Query(`SELECT key, value FROM watchman_project_settings WHERE workbench_id = ?`, wb)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		require.NoError(t, rows.Scan(&key, &value))
+		out[key] = value
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestSaveProjectSetup_SeveralKeysAtomic(t *testing.T) {
+	_, d, wb := settingsTower(t)
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	goal, next := "Ship billing", "Ship reports"
+	first := map[string]string{"auto_merge": "umbrella", "review_design": "me", "review_spec": "me", "review_plan": "watchman"}
+	prev, err := SaveProjectSetup(d, wb, first, &goal, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"auto_merge": "", "review_design": "", "review_spec": "", "review_plan": "", "goal": ""}, prev)
+	unchanged := func() {
+		t.Helper()
+		assert.Equal(t, first, storedSettings(t, d, wb))
+		_, g := setup(t, d, wb)
+		assert.Equal(t, goal, g)
+	}
+	unchanged()
+
+	_, err = SaveProjectSetup(d, wb, map[string]string{"auto_merge": "all", "review_design": "watchman", "review_spec": "sometimes"}, &next, now)
+	require.Error(t, err)
+	unchanged()
+	_, err = SaveProjectSetup(d, wb, map[string]string{"auto_merge": "all", "review_code": "me"}, &next, now)
+	require.Error(t, err)
+	unchanged()
+
+	_, err = d.Exec(`CREATE TRIGGER goal_fails BEFORE INSERT ON watchman_instructions BEGIN SELECT RAISE(ABORT, 'goal write failed'); END`)
+	require.NoError(t, err)
+	_, err = SaveProjectSetup(d, wb, map[string]string{"auto_merge": "all", "review_design": "watchman", "review_plan": ""}, &next, now)
+	require.ErrorContains(t, err, "goal write failed")
+	unchanged()
+
+	prev, err = SaveProjectSetup(d, wb, map[string]string{"review_plan": "", "review_spec": "watchman"}, nil, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"review_plan": "watchman", "review_spec": "me"}, prev)
+	assert.Equal(t, map[string]string{"auto_merge": "umbrella", "review_design": "me", "review_spec": "watchman"}, storedSettings(t, d, wb))
+}
+
+func TestSettingsSet_RefusesKeyTwice(t *testing.T) {
+	tw, d, wb := settingsTower(t)
+	me, umbrella := "me", "umbrella"
+	req := settingsParams("r1", wb, "review_spec", &me, nil)
+	req.Settings = map[string]string{"review_spec": "me", "review_plan": "me"}
+	requireRefused(t, callSettings(t, tw, phoneAllowed, "watchman.settings_set", req), api.CodeUnsupported)
+	assert.Empty(t, storedSettings(t, d, wb))
+
+	req = settingsParams("r2", wb, "", nil, nil)
+	req.Settings = map[string]string{"review_plan": "me", "review_spec": "sometimes"}
+	requireRefused(t, callSettings(t, tw, phoneAllowed, "watchman.settings_set", req), api.CodeUnsupported)
+	assert.Empty(t, storedSettings(t, d, wb))
+
+	req = settingsParams("r3", wb, "auto_merge", &umbrella, nil)
+	req.Settings = map[string]string{"review_design": "me", "review_spec": "me", "review_plan": "watchman"}
+	resp := callSettings(t, tw, phoneAllowed, "watchman.settings_set", req)
+	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
+	assert.JSONEq(t, `{"prev":{"auto_merge":"","review_design":"","review_spec":"","review_plan":""}}`, string(resp.Result))
+	assert.Equal(t, map[string]string{"auto_merge": "umbrella", "review_design": "me", "review_spec": "me", "review_plan": "watchman"}, storedSettings(t, d, wb))
+}
+
+// A null in the batch is a missing value, not "back to the default": it is
+// refused before anything of the batch is saved, and the refusal names the
+// key. An explicit "" still goes back to the default.
+func TestSettingsSet_RefusesNullInBatch(t *testing.T) {
+	tw, d, wb := settingsTower(t)
+	_, err := db.SetWatchmanProjectSetting(d, wb, "review_spec", "me", time.Now())
+	require.NoError(t, err)
+	for i, settings := range []string{
+		`{"review_spec":null}`,
+		`{"review_design":"watchman","review_spec":null}`,
+	} {
+		raw := json.RawMessage(fmt.Sprintf(`{"request_id":"r%d","workbench_id":%d,"settings":%s}`, i, wb, settings))
+		resp := callSettings(t, tw, phoneAllowed, "watchman.settings_set", raw)
+		requireRefused(t, resp, api.CodeUnsupported)
+		assert.Contains(t, resp.Refusal.Sentence, "review_spec")
+		assert.Equal(t, map[string]string{"review_spec": "me"}, storedSettings(t, d, wb), settings)
+	}
+	raw := json.RawMessage(fmt.Sprintf(`{"request_id":"r9","workbench_id":%d,"settings":{"review_spec":""}}`, wb))
+	resp := callSettings(t, tw, macDesktop, "watchman.settings_set", raw)
+	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
+	assert.Empty(t, storedSettings(t, d, wb), "an explicit empty value goes back to the default")
 }

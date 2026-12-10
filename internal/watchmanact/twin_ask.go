@@ -206,12 +206,9 @@ func (j *job) closeHeld(ctx context.Context, ask *db.OwnerAsk, err error) {
 // learning, it closes owner_first, superseded or goes with no model call
 // (handle, closeHeld for a held handover). A handover beside the twin's own
 // earlier answer is not: it would be decided, so it waits for the learning.
-// A read error is not closed (the item stays queued).
-func (t *Twin) ownerClosed(it db.WatchmanItem) bool {
-	if it.RefKind != "ask" {
-		return false
-	}
-	ask, err := t.d.DB.GetOwnerAskByID(it.RefID)
+// ask and err are the lease filter's one read of the ask (readLeaseAsk); a
+// read error is not closed (the item stays queued).
+func (t *Twin) ownerClosed(it db.WatchmanItem, ask *db.OwnerAsk, err error) bool {
 	switch {
 	case errors.Is(err, db.ErrAskNotFound):
 		return true
@@ -340,7 +337,7 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 		j.park(ctx, askLimitReason(l))
 		return false
 	}
-	if j.labelParks(ctx, watchman.Redact(text)) {
+	if j.labelParks(ctx, watchman.Redact(text)) || j.reviewLeftToOwner(ctx) {
 		return false
 	}
 	if it.Situation != "" { // the goal's criteria not met, for the model only; first, past any clip

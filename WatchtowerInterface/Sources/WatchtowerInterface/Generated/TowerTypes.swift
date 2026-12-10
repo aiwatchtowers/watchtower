@@ -3047,6 +3047,7 @@ public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
     public var workbenchID: Int64
     public var key: String?
     public var value: String?
+    public var settings: [String: String]?
     public var goal: String?
 
     public init(
@@ -3054,12 +3055,14 @@ public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
         workbenchID: Int64,
         key: String? = nil,
         value: String? = nil,
+        settings: [String: String]? = nil,
         goal: String? = nil
     ) {
         self.requestID = requestID
         self.workbenchID = workbenchID
         self.key = key
         self.value = value
+        self.settings = settings
         self.goal = goal
     }
 
@@ -3068,6 +3071,7 @@ public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
         case workbenchID = "workbench_id"
         case key
         case value
+        case settings
         case goal
     }
 }

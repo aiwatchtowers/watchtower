@@ -124,7 +124,8 @@ var mergeTables = []mergeTable{
 	{table: "watchman_cursors", column: "workbench_id", op: opDrop},
 	{table: "watchman_backtests", column: "workbench_id", op: opMove},
 	// The project's settings (00222): the stricter of the two was written onto
-	// the surviving bench first (stricterWatchmanSettings), so its row stays.
+	// the surviving bench first (stricterWatchmanSettings), so its row stays;
+	// a lone review left to Watchman is gone by now.
 	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
 	// A merge item's NULL folder means B's home, as a target's does
 	// (#2568 X3).
@@ -281,7 +282,9 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 // Both are stored rows, ranked as stored: "" or an unlisted value reads as the
 // strictest. The row keeps from's updated_at — a merge is not a save, so it
 // must not become the last saved value. A key only from stores moves with the
-// dedupe: it is never looser than into's missing row, the loosest.
+// dedupe, as into's missing row reads as the loosest. A review left to
+// Watchman is the exception and is dropped: a missing row there also means
+// the owner did not choose yet, which a new hand-over asks for.
 func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, f.updated_at, i.value FROM watchman_project_settings f
 		JOIN watchman_project_settings i ON i.workbench_id = ? AND i.key = f.key
@@ -314,6 +317,13 @@ func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64)
 	for _, p := range picks {
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
 			WHERE workbench_id = ? AND key = ?`, p.value, p.at, into, p.key); err != nil {
+			return err
+		}
+	}
+	for _, key := range db.WatchmanReviewKeys {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchman_project_settings
+			WHERE workbench_id = ?1 AND key = ?2 AND value = 'watchman'
+				AND NOT EXISTS (SELECT 1 FROM watchman_project_settings i WHERE i.workbench_id = ?3 AND i.key = ?2)`, from, key, into); err != nil {
 			return err
 		}
 	}

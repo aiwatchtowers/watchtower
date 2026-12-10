@@ -1116,7 +1116,10 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
   session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
   armed_target_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
-  evidence}]}, merging{value, source}, progress}`. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back
+  evidence}]}, merging{value, source}, reviews{design, spec, plan}, reviews_hint, progress, journal}`. Each `reviews`
+  entry is `{value, source, pre_fill}` (`value` `me` or `watchman`, `source` `project` or `default`, `pre_fill` what the
+  sheet starts from while the project has no row); `reviews_hint` says where the pre-fill comes from, `""` when the
+  project stored all three. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back
   in the actions. `armed_target_id` is set when the session is armed only through a target, which the phone cannot take
   back. `instruction` is the session's own text, absent when empty. `reached_at` is set once every criterion was met and
   goes away with the next goal edit (`TestWatchmanSessionSlice_PublishesOnInstructionChange`, `_GoalReached`).
@@ -1142,7 +1145,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
-  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
   | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
   | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
@@ -1188,7 +1191,9 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   read. Once the supervisor has stopped the grant cannot be read, and the action is `write_failed`.
 - **Refusals.** `conflict` names its cause in `result.code`: `stale` (the goal or the session's target changed since
   the phone read them, or the undo names an older Take back), `finished`, `not_agent`, `too_late`, `already_armed`,
-  `through_target`, `taken_back` (below). A refused hand-over
+  `through_target`, `taken_back` (below), `reviews_unset` (a new hand-over while the project has not chosen who
+  approves the design, the spec and the plan, and `reviews` does not bring the missing ones), `reviews_changed` (a
+  choice sent differs from one stored since the phone read it: read again; WATCHMAN-09). A refused hand-over
   writes nothing, the first-time turn-on of Watchman included.
 - **After the commit.** A sidecar or git hook failure does not undo a hand-over: the echo is `applied` with a
   `warning` sentence, and the daemon's upkeep repairs both at its next cycle, as it does when the hub stops between

@@ -86,8 +86,17 @@ func (e *watchmanEnv) act(kind string, entity int64, params map[string]any) acti
 	return e.h.watchmanKinds()[kind](context.Background(), e.request(kind, &entity, params))
 }
 
+// goalOf is a hand-over's params, with the review choices a new one needs.
 func goalOf(target int64, revision int) map[string]any {
-	return map[string]any{"target_id": target, "goal": "Ship it", "criteria": []string{"Tests pass"}, "revision": revision}
+	return map[string]any{"target_id": target, "goal": "Ship it", "criteria": []string{"Tests pass"}, "revision": revision,
+		"reviews": map[string]string{"design": "me", "spec": "me", "plan": "watchman"}}
+}
+
+// reviewRows is the env's stored review choices, "key=value" in key order.
+func (e *watchmanEnv) reviewRows() string {
+	e.t.Helper()
+	return e.scalar(`SELECT COALESCE((SELECT group_concat(key || '=' || value, ' ') FROM
+		(SELECT key, value FROM watchman_project_settings WHERE workbench_id = ? AND key LIKE 'review%' ORDER BY key)), '')`, e.wb)
 }
 
 // handOver hands the env's session over and returns its new target.
@@ -195,6 +204,70 @@ func TestHubWatchmanHandOver_OriginPhone(t *testing.T) {
 	if e.count(`SELECT COUNT(*) FROM watchman_workbenches`) != 1 || e.learns != 1 {
 		t.Fatalf("not turned on, learner woken %d times", e.learns)
 	}
+}
+
+// WATCHMAN-09 on the phone's path: a new hand-over needs the three choices,
+// stored or sent, and never changes a stored one.
+func TestHubWatchmanHandOver_Reviews(t *testing.T) {
+	t.Run("sent and stored", func(t *testing.T) {
+		e := newWatchmanSessionEnv(t)
+		e.handOver()
+		if got := e.reviewRows(); got != "review_design=me review_plan=watchman review_spec=me" {
+			t.Fatalf("stored %q", got)
+		}
+		// All stored: the next hand-over sends none.
+		for _, none := range []any{nil, map[string]string{}} {
+			params := goalOf(0, 0)
+			params["reviews"] = none
+			wantOutcome(t, e.act("watchman_hand_over", e.agentSession(), params), wire.StatusApplied, "")
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		for _, reviews := range []any{nil, map[string]string{"design": "me", "spec": "me"}} {
+			e := newWatchmanSessionEnv(t)
+			params := goalOf(0, 0)
+			params["auto_merge"], params["reviews"] = "off", reviews
+			if reviews == nil {
+				delete(params, "reviews") // an app that does not know them
+			}
+			out := e.act("watchman_hand_over", e.sid, params)
+			wantCode(t, out, "reviews_unset")
+			wantMessage(t, out, "Choose who approves the design, the spec and the plan first")
+			e.wantNothingWritten()
+		}
+	})
+	t.Run("set elsewhere", func(t *testing.T) {
+		e := newWatchmanSessionEnv(t)
+		if _, err := db.SetWatchmanProjectSetting(e.db, e.wb, "review_plan", "me", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		out := e.act("watchman_hand_over", e.sid, goalOf(0, 0))
+		wantCode(t, out, "reviews_changed")
+		wantMessage(t, out, "Who approves was set elsewhere. Check it, then hand over again")
+		if got := e.reviewRows(); got != "review_plan=me" {
+			t.Fatalf("stored %q", got)
+		}
+		if n := e.armings() + e.count(`SELECT COUNT(*) FROM targets`) + e.count(`SELECT COUNT(*) FROM watchman_goals`) +
+			e.count(`SELECT COUNT(*) FROM watchman_workbenches`) + e.nudges + e.learns; n != 0 {
+			t.Fatalf("%d rows or effects", n)
+		}
+	})
+	t.Run("no grant", func(t *testing.T) {
+		e := newWatchmanSessionEnv(t)
+		e.grant(true, false)
+		wantOutcome(t, e.act("watchman_hand_over", e.sid, goalOf(0, 0)), wire.StatusFailed, reasonNotPermitted)
+		e.wantNothingWritten()
+	})
+	t.Run("not a choice", func(t *testing.T) {
+		for _, reviews := range []any{"me", []string{"me"}, map[string]any{"design": 1}, map[string]any{"design": nil},
+			map[string]string{"design": "acme"}, map[string]string{"code": "me"}} {
+			e := newWatchmanSessionEnv(t)
+			params := goalOf(0, 0)
+			params["reviews"] = reviews
+			wantOutcome(t, e.act("watchman_hand_over", e.sid, params), wire.StatusFailed, reasonInvalidParams)
+			e.wantNothingWritten()
+		}
+	})
 }
 
 func TestHubWatchmanHandOver_InstallsHooks(t *testing.T) {
