@@ -56,8 +56,13 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         package let history: [Event]
 
         package init(
-            id: Int64, text: String, verdict: Verdict = .open, why: String = "", evidence: [Evidence]? = [],
-            judgedAt: Date? = nil, history: [Event] = []
+            id: Int64,
+            text: String,
+            verdict: Verdict = .open,
+            why: String = "",
+            evidence: [Evidence]? = [],
+            judgedAt: Date? = nil,
+            history: [Event] = []
         ) {
             self.id = id
             self.text = text
@@ -112,9 +117,19 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
     }
 
     package init(
-        session: Int64, workbenchID: Int64?, targetID: Int64, goal: String, revision: Int = 1,
-        criteria: [Criterion], reachedAt: Date? = nil, judgeDue: Bool = false, judgeFailures: Int = 0,
-        judgeRunsDay: String = "", judgeRuns: Int = 0, sessions: [Session] = [], autoMerge: String? = nil
+        session: Int64,
+        workbenchID: Int64?,
+        targetID: Int64,
+        goal: String,
+        revision: Int = 1,
+        criteria: [Criterion],
+        reachedAt: Date? = nil,
+        judgeDue: Bool = false,
+        judgeFailures: Int = 0,
+        judgeRunsDay: String = "",
+        judgeRuns: Int = 0,
+        sessions: [Session] = [],
+        autoMerge: String? = nil
     ) {
         self.session = session
         self.workbenchID = workbenchID

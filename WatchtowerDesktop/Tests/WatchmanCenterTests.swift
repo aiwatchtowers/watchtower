@@ -975,4 +975,44 @@ final class WatchmanCenterTests: XCTestCase {
         XCTAssertEqual(model.rows?.name, "acme-7")
         XCTAssertTrue(model.needsSetup)
     }
+
+    // MARK: - Progress (spec 2026-12-09-watchman-mode §4)
+
+    func testProgressReadsGosReply() async throws {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.neverRun)
+        runner.gate.release()
+        runner.setVerbResult(CLICapturedResult(stdout: Data("""
+            {"ok":true,"progress":{"target_id":4,"met":1,"total":3,"merged":0,"tasks":1,"running":1,"rounds_today":0,
+            "decisions":0,"corrections":0,"items":null,"timeline":null}}
+            """.utf8), exitCode: 0))
+        let center = WatchmanCenter(runner: runner)
+        let progress = try await center.progress(workbench: 1, session: 42).get()
+        XCTAssertEqual(progress.met, 1)
+        XCTAssertEqual(runner.invocations.last,
+                       ["watchman", "progress", "--workbench", "1", "--session", "42", "--json"])
+    }
+
+    /// The CLI ended half-way: its reply cut off reads as no reply, a line — never the raw command.
+    func testProgressCutOffHalfWayIsALine() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.neverRun)
+        runner.gate.release()
+        runner.setVerbResult(CLICapturedResult(stdout: Data(#"{"ok":true,"progress":{"target_id":4,"met"#.utf8),
+                                               exitCode: 0))
+        let center = WatchmanCenter(runner: runner)
+        let cut = await center.progress(workbench: 1, session: 42)
+        XCTAssertEqual(cut, .failure(.init(line: WatchmanSessionCopy.progressUnreadable)))
+    }
+
+    func testProgressRefusedOrFailedIsItsLine() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.neverRun)
+        runner.gate.release()
+        runner.setVerbResult(CLICapturedResult(stdout: Data(#"{"ok":false,"error":"session 42 has no goal"}"#.utf8),
+                                               exitCode: 1))
+        let center = WatchmanCenter(runner: runner)
+        let refused = await center.progress(workbench: 1, session: 42)
+        XCTAssertEqual(refused, .failure(.init(line: "session 42 has no goal")))
+        runner.setVerbResult(CLICapturedResult(stdout: Data(), exitCode: 2, stderr: "database is locked\nmore"))
+        let failed = await center.progress(workbench: 1, session: 42)
+        XCTAssertEqual(failed, .failure(.init(line: "database is locked")))
+    }
 }

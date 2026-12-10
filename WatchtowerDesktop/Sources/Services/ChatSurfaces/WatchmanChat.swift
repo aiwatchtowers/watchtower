@@ -52,7 +52,7 @@ enum WatchmanChatSurface {
             },
             emptyHint: emptyHint,
             starterPrompts: [],
-            runOptions: { ChatRunOptions() }
+            runOptions: { ChatRunOptions() } // swiftlint:disable:this trailing_closure
         )
     }
 }
@@ -104,7 +104,7 @@ final class WatchmanChat {
         let willSend = WillSend()
         self.willSend = willSend
         engine = center.engine(for: WatchmanChatSurface.spec(
-            target: targetID, conversationID: conversationID, tools: tools, onWillSend: { willSend.run() }))
+            target: targetID, conversationID: conversationID, tools: tools) { willSend.run() })
         // Only the daemon can run what this chat proposes: a decision never goes to the `watchtower actions` child.
         engine.actionFeed?.towerDecide = decide
         engine.onTurnFinished = { [weak self] _ in Task { @MainActor in await self?.follow() } }
@@ -146,7 +146,7 @@ final class WatchmanChat {
         guard tools != toolsAvailable else { return }
         toolsAvailable = tools
         engine = center.engine(for: WatchmanChatSurface.spec(
-            target: targetID, conversationID: conversationID, tools: tools, onWillSend: { [willSend] in willSend.run() }))
+            target: targetID, conversationID: conversationID, tools: tools) { [willSend] in willSend.run() })
     }
 
     /// One look at the conversation as other processes left it: the daemon's notes, the phone's turn. While another
@@ -185,10 +185,11 @@ final class WatchmanChat {
 
     private func readRememberMarks() {
         guard let remember else { return }
-        let ids = engine.messages.filter { item in
+        let owners = engine.messages.filter { item in
             item.message.isUser && !rememberRead.contains(item.id)
                 && RememberCommand.parse(ChatOwnerText.displayParts(item.message.text).body) != nil
-        }.map(\.id)
+        }
+        let ids = owners.map(\.id)
         guard !ids.isEmpty else { return }
         rememberRead.formUnion(ids)
         remember.loadOutcomes(messageIDs: ids, announcing: [])

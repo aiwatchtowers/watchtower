@@ -1,0 +1,119 @@
+import ChatWire
+import GRDB
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+import XCTest
+
+/// The Watchman view's chat (spec 2026-12-09-watchman-mode §4): an Approve on its cards goes to the daemon
+/// (`towerDecide` → `inbox.act`), never to the `watchtower actions` child; a refusal or a daemon that is down comes back
+/// as a sentence on the card, which stays pending. Watchman's notes are read back as decision lines and the report.
+@MainActor
+final class WatchmanSessionChatTests: XCTestCase {
+    private var dbManager: DatabaseManager!
+    private var dbPath: String!
+    private var runner: FakeCLIRunner!
+    private var decided: [(AgentActionFeed.TowerDecision, Int64)] = []
+    private var answer: String?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        ProviderCatalogFixture.seedShared()
+        (dbManager, dbPath) = try TestDatabase.createDatabaseManager()
+        runner = FakeCLIRunner(stdout: Data(#"{"ok":true,"applied_ok":true,"error":""}"#.utf8))
+    }
+
+    override func tearDown() async throws {
+        TestDatabase.cleanup(path: dbPath)
+        try await super.tearDown()
+    }
+
+    private var pool: DatabasePool { dbManager.dbPool }
+
+    private func chat() throws -> WatchmanChat {
+        let pool = self.pool
+        let runner = try XCTUnwrap(self.runner)
+        try pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+                VALUES (1, 'Ship the cache layer', 'watchman_goal', '4', '2026-12-10T08:00:00Z', '2026-12-10T08:00:00Z')
+                """)
+        }
+        let center = EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, gate in
+            let engine = makeSurfaceEngine(spec, dbPool: pool, ai: ScriptedAIService(), gate: gate)
+            // The chat's own feed would run `watchtower actions …` through this runner.
+            engine.attach(actionFeed: AgentActionFeed(dbPool: pool, cliRunner: runner))
+            return engine
+        }
+        return WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center,
+                            decide: { [weak self] decision, id in
+                                self?.decided.append((decision, id))
+                                return self?.answer
+                            },
+                            decideTools: { true }, lockHeld: { _ in false })
+    }
+
+    private func pending() throws -> Int64 {
+        try pool.write { db in
+            try TestDatabase.insertAgentAction(db, tool: "edit_goal", argsJSON: #"{"goal":"Ship it"}"#,
+                                               surface: WatchmanChatSurface.surface, conversationID: 1,
+                                               contextType: WatchmanChatSurface.contextType, contextID: "4")
+        }
+    }
+
+    private func status(_ id: Int64) throws -> String? {
+        try pool.read { try String.fetchOne($0, sql: "SELECT status FROM agent_actions WHERE id = ?", arguments: [id]) }
+    }
+
+    func testApproveGoesToTheDaemonNeverTheCLI() async throws {
+        let chat = try chat()
+        let id = try pending()
+        let feed = try XCTUnwrap(chat.engine.actionFeed)
+        await feed.approve(id, shownArgs: #"{"goal":"Ship it"}"#)
+        XCTAssertEqual(decided.map(\.1), [id])
+        if case .approve = decided.first?.0 {} else { XCTFail("an approve, got \(String(describing: decided.first?.0))") }
+        XCTAssertTrue(runner.invocations.isEmpty, "this chat's Approve never reaches the CLI")
+        await feed.reject(id)
+        XCTAssertTrue(runner.invocations.isEmpty)
+    }
+
+    func testRefusedApproveShowsItsSentenceAndStaysPending() async throws {
+        let chat = try chat()
+        let id = try pending()
+        answer = "The goal changed since this was proposed — ask again."
+        let feed = try XCTUnwrap(chat.engine.actionFeed)
+        await feed.approve(id, shownArgs: #"{"goal":"Ship it"}"#)
+        XCTAssertEqual(feed.rowErrors[id]?.message, answer)
+        XCTAssertEqual(feed.rowErrors[id]?.isApprove, true, "its Approve becomes Retry")
+        XCTAssertEqual(try status(id), "pending")
+        XCTAssertTrue(runner.invocations.isEmpty)
+    }
+
+    func testDaemonDownApproveFailsWithALine() async throws {
+        let chat = try chat()
+        let id = try pending()
+        answer = "Watchtower's background service isn't running."
+        let feed = try XCTUnwrap(chat.engine.actionFeed)
+        await feed.approve(id, shownArgs: #"{"goal":"Ship it"}"#)
+        XCTAssertNotNil(feed.rowErrors[id])
+        XCTAssertFalse(feed.inFlight.contains(id))
+        XCTAssertEqual(try status(id), "pending")
+        XCTAssertTrue(runner.invocations.isEmpty, "no fallback to the CLI")
+    }
+
+    func testNotesReadBackAsMarks() async throws {
+        let chat = try chat()
+        try await pool.write { db in
+            for (id, key) in [(1, "watchman:item:7"), (2, "watchman:reached:2:99"), (3, "watchman:reached:3:5")] {
+                try db.execute(sql: """
+                    INSERT INTO chat_messages (id, conversation_id, role, text, created_at, client_key)
+                    VALUES (?, 1, 'assistant', 'note', '2026-12-10T09:00:00Z', ?)
+                    """, arguments: [id, key])
+            }
+        }
+        await chat.follow()
+        XCTAssertEqual(chat.message(ofItem: 7), 1)
+        XCTAssertNil(chat.message(ofItem: 8))
+        XCTAssertEqual(chat.reachedMessage, 3, "only the newest report draws as the card")
+    }
+}

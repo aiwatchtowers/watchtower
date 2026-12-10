@@ -114,8 +114,8 @@ final class WatchmanJournalQueriesTests: XCTestCase {
 
     /// The owner's merges are named by Go's constants.
     func testOwnerMergeRationalesMatchGo() throws {
-        let go = try String(contentsOf: WatchmanStartMarkersTests.goGolden.deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("watchman_autofinish.go"), encoding: .utf8)
+        let cmdDir = WatchmanStartMarkersTests.goGolden.deletingLastPathComponent().deletingLastPathComponent()
+        let go = try String(contentsOf: cmdDir.appendingPathComponent("watchman_autofinish.go"), encoding: .utf8)
         for rationale in WatchmanJournalQueries.ownerMerges { XCTAssertTrue(go.contains("= \"\(rationale)\""), rationale) }
     }
 

@@ -55,8 +55,9 @@ struct WatchmanSidePanel: View {
     }
 
     @ViewBuilder private func goal(_ panel: WatchmanGoalPanel) -> some View {
-        WatchmanPanelHeader(title: WatchmanSessionCopy.goal, link: WatchmanSessionCopy.goalLink(panel.targetID),
-                            action: { actions.showTarget(panel.targetID) })
+        WatchmanPanelHeader(title: WatchmanSessionCopy.goal, link: WatchmanSessionCopy.goalLink(panel.targetID)) {
+            actions.showTarget(panel.targetID)
+        }
         Text(panel.goal)
             .font(.callout.weight(.medium))
             .lineLimit(4)

@@ -15,8 +15,10 @@ struct WatchmanTaskDetail: View {
             let item = model.tasks[index]
             WatchmanPanelHeader(
                 title: WatchmanSessionCopy.taskTitle(index: index + 1, total: model.tasks.count, session: item.sessionID),
-                link: item.sessionID > 0 ? WatchmanSessionCopy.open : nil,
-                action: { actions.openSession(item.sessionID) })
+                link: item.sessionID > 0 ? WatchmanSessionCopy.open : nil
+            ) {
+                actions.openSession(item.sessionID)
+            }
             WatchmanDetailText(text: item.title, emphasized: true)
             HStack(spacing: Spacing.regular) {
                 WatchmanStageBar(item: item)
@@ -38,8 +40,9 @@ struct WatchmanTaskDetail: View {
                 }
             }
             if item.sessionID > 0 {
-                WatchmanPanelHeader(title: WatchmanSessionCopy.changes, link: WatchmanSessionCopy.diff,
-                                    action: { actions.openChanges(item.sessionID) })
+                WatchmanPanelHeader(title: WatchmanSessionCopy.changes, link: WatchmanSessionCopy.diff) {
+                    actions.openChanges(item.sessionID)
+                }
             }
         }
     }

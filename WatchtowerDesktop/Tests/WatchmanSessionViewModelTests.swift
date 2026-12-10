@@ -1,0 +1,305 @@
+import ChatUI
+import ChatWire
+import Foundation
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import XCTest
+
+/// The session's Watchman view model (spec 2026-12-09-watchman-mode §4): what the side panel lists, where its rows
+/// lead, Progress and back, OK on a decision line, the judging banners, the goal-reached report, and each read or
+/// write that fails or changes under an open drill-in.
+@MainActor
+final class WatchmanSessionViewModelTests: XCTestCase {
+    private struct Boom: Error {}
+
+    /// The reads the model makes, answered in order; the last answer repeats.
+    private final class Reads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answers: [Result<WatchmanSessionSnapshot?, Error>]
+        private(set) var count = 0
+
+        init(_ answers: [Result<WatchmanSessionSnapshot?, Error>]) { self.answers = answers }
+
+        func next() throws -> WatchmanSessionSnapshot? {
+            lock.lock()
+            defer { lock.unlock() }
+            count += 1
+            let answer = answers.count > 1 ? answers.removeFirst() : answers[0]
+            return try answer.get()
+        }
+
+        func set(_ answer: Result<WatchmanSessionSnapshot?, Error>) {
+            lock.lock()
+            answers = [answer]
+            lock.unlock()
+        }
+    }
+
+    private final class Recorder {
+        var progressReads = 0
+        var progress: [Result<WatchmanProgress, WatchmanCenter.EditProblem>] = []
+        var oks: [Int64] = []
+        var okLine: String?
+        var corrected: [Int64] = []
+    }
+
+    private let now = Date(timeIntervalSince1970: 1_796_895_600) // 2026-12-10T09:40:00Z
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        return calendar
+    }
+
+    // MARK: - Fixtures
+
+    private func panel(
+        criteria: [WatchmanGoalPanel.Criterion]? = nil,
+        reachedAt: Date? = nil,
+        judgeDue: Bool = false,
+        judgeFailures: Int = 0,
+        judgeRunsDay: String = "",
+        judgeRuns: Int = 0
+    ) -> WatchmanGoalPanel {
+        WatchmanGoalPanel(
+            session: 42, workbenchID: 1, targetID: 4, goal: "Ship the cache layer", revision: 2,
+            criteria: criteria ?? [
+                .init(id: 1, text: "Hit rate over 80%", verdict: .met, why: "Measured 86%",
+                      evidence: [.init(kind: "test", ref: "TestHitRate", label: "TestHitRate")]),
+                .init(id: 2, text: "No stale reads", verdict: .notMet, why: "One stale read in the soak"),
+                .init(id: 3, text: "Docs updated")
+            ],
+            reachedAt: reachedAt, judgeDue: judgeDue, judgeFailures: judgeFailures, judgeRunsDay: judgeRunsDay,
+            judgeRuns: judgeRuns, autoMerge: "off"
+        )
+    }
+
+    private func item(_ id: Int64, outcome: String = "answered", feedback: String = "") -> WatchmanItem {
+        WatchmanItem(id: id, sessionID: 42, targetID: 4, outcome: outcome, question: "Per workbench or global?",
+                     choice: "Per workbench", rationale: "You split settings per workbench.", confidence: "low",
+                     createdAt: now, decidedAt: now, feedback: feedback)
+    }
+
+    private func snapshot(_ panel: WatchmanGoalPanel? = nil, items: [WatchmanItem]? = nil) -> WatchmanSessionSnapshot {
+        let items = items ?? [item(7), item(8, outcome: "parked")]
+        return WatchmanSessionSnapshot(panel: panel ?? self.panel(),
+                                       decisions: WatchmanDecisions(items: items, total: items.count, new: 1))
+    }
+
+    private func progress(now line: String = "running tests") throws -> WatchmanProgress {
+        let json = Data("""
+            {"target_id":4,"met":1,"total":3,"merged":1,"tasks":2,"running":1,"rounds_today":2,"decisions":2,
+            "corrections":0,"items":[{"target_id":5,"title":"Store","stage":"merged","blocked":false,"now":"",
+            "since_change_ns":0,"session_id":0,"rounds":null},{"target_id":6,"title":"Evict","stage":"code",
+            "blocked":false,"now":"\(line)","since_change_ns":60000000000,"session_id":42,"rounds":null}],
+            "timeline":[{"at":"2026-12-10T08:00:00Z","kind":"criterion","text":"Hit rate: met","ref":"criterion:1"}]}
+            """.utf8)
+        return try JSONDecoder().decode(WatchmanProgress.self, from: json)
+    }
+
+    private func model(_ reads: Reads, _ recorder: Recorder) -> WatchmanSessionViewModel {
+        WatchmanSessionViewModel(sessionID: 42, deps: .init(
+            read: { _ in try reads.next() },
+            progress: { _, _ in
+                recorder.progressReads += 1
+                return recorder.progress.count > 1 ? recorder.progress.removeFirst()
+                    : recorder.progress.first ?? .failure(.init(line: "no fake answer"))
+            },
+            ok: { item in
+                recorder.oks.append(item.id)
+                return recorder.okLine
+            },
+            correct: { recorder.corrected.append($0.id) },
+            tick: { _ in throw CancellationError() },
+            now: { [now] in now },
+            calendar: utc
+        ))
+    }
+
+    private func ready(_ snapshot: WatchmanSessionSnapshot? = nil,
+                       progress: Result<WatchmanProgress, WatchmanCenter.EditProblem>? = nil)
+        async throws -> (WatchmanSessionViewModel, Reads, Recorder) {
+        let reads = Reads([.success(snapshot ?? self.snapshot())])
+        let recorder = Recorder()
+        recorder.progress = [try progress ?? .success(self.progress())]
+        let model = model(reads, recorder)
+        await model.watch()
+        XCTAssertEqual(model.phase, .ready)
+        return (model, reads, recorder)
+    }
+
+    // MARK: - The panel
+
+    func testPanelRowsFromGoal() async throws {
+        let (model, _, recorder) = try await ready()
+        XCTAssertEqual(model.panel?.goal, "Ship the cache layer")
+        XCTAssertEqual(model.panel?.criteria.map(\.verdict), [.met, .notMet, .open])
+        XCTAssertEqual(model.snapshot?.decisions.items.map(\.id), [7, 8])
+        XCTAssertEqual(recorder.progressReads, 1, "the tasks come from Progress, read once on open")
+        XCTAssertEqual(model.tasks.map(\.targetID), [5, 6])
+        XCTAssertEqual(model.liveLine, WatchmanSessionCopy.liveLine("running tests"), "this session's task is live")
+        XCTAssertEqual(model.leftForOwner.map(\.id), [8], "a parked decision is left for the owner")
+        XCTAssertEqual(WatchmanSessionCopy.leftMerge(model.panel?.autoMerge),
+                       "merge each task's reviewed branch (project setting)")
+    }
+
+    func testGoalLessSessionKeepsThePlainLook() async {
+        let model = model(Reads([.success(nil)]), Recorder())
+        await model.watch()
+        XCTAssertEqual(model.phase, .legacy)
+        XCTAssertNil(model.progress, "no goal, no Progress read")
+    }
+
+    func testCriterionRowOpensDetail() async throws {
+        let (model, _, _) = try await ready()
+        model.open(.criterion(2))
+        XCTAssertEqual(model.route, .criterion(2))
+        XCTAssertEqual(model.criterion(2)?.why, "One stale read in the soak")
+        model.back()
+        XCTAssertEqual(model.route, .status)
+        model.open(.criterion(99))
+        XCTAssertEqual(model.route, .status, "a row that is not there opens nothing")
+        model.open(.task(6))
+        XCTAssertEqual(model.route, .task(6))
+        model.open(.decision(7))
+        XCTAssertEqual(model.route, .decision(7))
+    }
+
+    func testProgressRouteAndBack() async throws {
+        let (model, _, recorder) = try await ready()
+        model.openProgress()
+        XCTAssertTrue(model.showsProgress)
+        await model.readProgress()
+        XCTAssertGreaterThanOrEqual(recorder.progressReads, 2, "opening Progress reads it afresh")
+        XCTAssertEqual(model.progress?.timeline.first?.ref, .criterion(1))
+        model.closeProgress()
+        XCTAssertFalse(model.showsProgress)
+    }
+
+    // MARK: - Failures under the view
+
+    func testProgressReadFailureKeepsTheLastGood() async throws {
+        let (model, _, recorder) = try await ready()
+        recorder.progress = [.failure(.init(line: "watchman progress: workbench 1 not found"))]
+        await model.readProgress()
+        XCTAssertEqual(model.progressError, "watchman progress: workbench 1 not found")
+        XCTAssertEqual(model.tasks.map(\.targetID), [5, 6], "the last good Progress stays")
+        recorder.progress = [try .success(progress(now: ""))]
+        await model.readProgress()
+        XCTAssertNil(model.progressError, "a good read clears the error")
+        XCTAssertNil(model.liveLine, "an empty Now shows nothing")
+    }
+
+    func testFirstProgressReadFailsShowsTheLine() async throws {
+        let (model, _, _) = try await ready(progress: .failure(.init(line: "Couldn't read Progress")))
+        XCTAssertNil(model.progress)
+        XCTAssertEqual(model.progressError, "Couldn't read Progress")
+        XCTAssertTrue(model.tasks.isEmpty)
+    }
+
+    func testFirstReadFailsThenALaterOneMarksStale() async throws {
+        let reads = Reads([.failure(Boom())])
+        let model = model(reads, Recorder())
+        await model.load()
+        XCTAssertEqual(model.phase, .failed(WatchmanSessionCopy.readFailed))
+        reads.set(.success(snapshot()))
+        await model.load()
+        XCTAssertEqual(model.phase, .ready, "Retry reads again")
+        reads.set(.failure(Boom()))
+        await model.load()
+        XCTAssertEqual(model.phase, .ready, "a later failure keeps what is shown")
+        XCTAssertTrue(model.stale)
+        reads.set(.success(snapshot()))
+        await model.load()
+        XCTAssertFalse(model.stale)
+    }
+
+    func testGoalEditedElsewhereClosesAGoneCriterion() async throws {
+        let (model, reads, _) = try await ready()
+        model.open(.criterion(2))
+        reads.set(.success(snapshot(panel(criteria: [.init(id: 1, text: "Hit rate over 80%", verdict: .met)]))))
+        await model.load()
+        XCTAssertEqual(model.route, .status, "the criterion is gone from the edited goal")
+        model.open(.criterion(1))
+        reads.set(.success(snapshot(panel(criteria: [.init(id: 1, text: "Hit rate over 90%")]))))
+        await model.load()
+        XCTAssertEqual(model.route, .criterion(1), "a criterion still there stays open, with its new text")
+        XCTAssertEqual(model.criterion(1)?.text, "Hit rate over 90%")
+    }
+
+    func testTakenBackElsewhereWhileADrillInIsOpen() async throws {
+        let (model, reads, _) = try await ready()
+        model.open(.decision(7))
+        model.openProgress()
+        reads.set(.success(nil))
+        await model.load()
+        XCTAssertEqual(model.phase, .legacy, "the goal is gone with the session")
+        XCTAssertEqual(model.route, .status)
+        XCTAssertFalse(model.showsProgress)
+    }
+
+    // MARK: - OK and Correct…
+
+    func testDecisionLineOKWritesFeedback() async throws {
+        let (model, reads, recorder) = try await ready()
+        let before = reads.count
+        await model.ok(item(7))
+        XCTAssertEqual(recorder.oks, [7])
+        XCTAssertNil(model.feedbackLines[7])
+        XCTAssertEqual(reads.count, before + 1, "a stored OK reads the panel again")
+        await model.ok(item(9, feedback: "ok"))
+        XCTAssertEqual(recorder.oks, [7], "a decision already judged offers no OK")
+        model.correct(item(7))
+        XCTAssertEqual(recorder.corrected, [7])
+    }
+
+    func testOKRefusedOrNotSavedShowsItsLine() async throws {
+        let (model, reads, recorder) = try await ready()
+        recorder.okLine = WatchmanJournalCopy.judgedElsewhere
+        let before = reads.count
+        await model.ok(item(7))
+        XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.judgedElsewhere)
+        XCTAssertEqual(reads.count, before, "nothing stored, nothing to read again")
+        XCTAssertTrue(model.savingOK.isEmpty, "the button comes back")
+        recorder.okLine = WatchmanJournalCopy.saveFailed("disk full")
+        await model.ok(item(7))
+        XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.saveFailed("disk full"))
+        model.correct(item(7))
+        XCTAssertNil(model.feedbackLines[7], "Correct… starts over")
+    }
+
+    // MARK: - Banners and the report
+
+    func testJudgingPausedBanner() async throws {
+        let paused = panel(judgeDue: true, judgeRunsDay: "2026-12-10", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
+        let (model, _, _) = try await ready(snapshot(paused))
+        XCTAssertEqual(model.judgeTrouble, .paused)
+        XCTAssertEqual(WatchmanSessionCopy.judgingPaused, "Judging paused until tomorrow")
+        let yesterday = panel(judgeDue: true, judgeRunsDay: "2026-12-09", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
+        let (fresh, _, _) = try await ready(snapshot(yesterday))
+        XCTAssertNil(fresh.judgeTrouble, "yesterday's runs do not pause today")
+    }
+
+    func testCouldntJudgeBanner() async throws {
+        let (model, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown)))
+        XCTAssertEqual(model.judgeTrouble, .failing)
+        XCTAssertEqual(WatchmanSessionCopy.couldntJudge, "Couldn't judge · retry")
+        let (fine, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown - 1)))
+        XCTAssertNil(fine.judgeTrouble)
+    }
+
+    func testGoalReachedShowsReport() async throws {
+        let (model, _, _) = try await ready(snapshot(panel(reachedAt: now, judgeFailures: 5)))
+        XCTAssertTrue(model.isReached)
+        XCTAssertNil(model.judgeTrouble, "a reached goal shows no judging trouble")
+        let messages = [10, 11, 12, 13].map {
+            ChatFeed.Message(id: $0, role: "assistant", text: "note \($0)", createdAt: now)
+        }
+        let marks: [Int64: WatchmanChatMark] = [10: .goalReached, 11: .decision(item: 7), 12: .goalReached]
+        let shown = WatchmanFeed.messages(messages, marks: marks, reached: 12)
+        XCTAssertEqual(shown.map(\.role), ["assistant", ChatMessageRow.systemRole, ChatMessageRow.systemRole, "assistant"],
+                       "the newest report is the card, an older one stays a note, a decision is its line")
+        let notReached = WatchmanFeed.messages(messages, marks: marks, reached: nil)
+        XCTAssertEqual(notReached.map(\.role), ["assistant", ChatMessageRow.systemRole, "assistant", "assistant"],
+                       "once the goal is written again the report is a note")
+    }
+}

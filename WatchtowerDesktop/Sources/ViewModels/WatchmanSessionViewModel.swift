@@ -112,8 +112,8 @@ final class WatchmanSessionViewModel {
             await load()
             ticks += 1
             let moved = snapshot != before
-            if moved || ticks % Self.progressEvery == 0 { await readProgress() }
-            if moved || ticks % Self.followEvery == 0 { await follow?() }
+            if moved || ticks.isMultiple(of: Self.progressEvery) { await readProgress() }
+            if moved || ticks.isMultiple(of: Self.followEvery) { await follow?() }
         }
     }
 

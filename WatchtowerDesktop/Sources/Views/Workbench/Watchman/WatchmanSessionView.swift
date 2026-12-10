@@ -17,10 +17,13 @@ struct WatchmanSessionView: View {
     @State private var chat: WatchmanChat?
     @State private var chatFailed = false
 
-    static let panelWidth = PanelSplitWidth(key: "watchman.sessionPanelWidth", range: 240...440, ideal: 300)
-
-    init(vm: WorkbenchesViewModel, center: WatchmanCenter, projectID: Int64, sessionID: Int64,
-         state: WatchmanArmedState) {
+    init(
+        vm: WorkbenchesViewModel,
+        center: WatchmanCenter,
+        projectID: Int64,
+        sessionID: Int64,
+        state: WatchmanArmedState
+    ) {
         self.vm = vm
         self.center = center
         self.projectID = projectID
@@ -55,36 +58,8 @@ struct WatchmanSessionView: View {
     }
 
     private var ready: some View {
-        PanelSplit(isPanelShown: true, width: Self.panelWidth) {
-            VStack(spacing: 0) {
-                banners
-                if model.showsProgress {
-                    WatchmanProgressView(model: model, actions: actions, since: state.since)
-                } else if let chat {
-                    WatchmanChatPane(chat: chat, model: model, actions: actions)
-                } else if chatFailed {
-                    Text(WatchmanSessionCopy.noChat)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-        } panel: {
-            WatchmanSidePanel(model: model, actions: actions,
-                              otherTargets: state.targets.filter { $0 != model.panel?.targetID })
-        }
-    }
-
-    @ViewBuilder private var banners: some View {
-        if model.stale {
-            WriteErrorBanner(message: WatchmanSessionCopy.stale, onClose: nil)
-                .padding(.horizontal, Spacing.regular)
-        }
-        if let trouble = model.judgeTrouble {
-            WatchmanJudgeBanner(trouble: trouble)
-        }
+        WatchmanReadyPane(model: model, chat: chat, chatFailed: chatFailed, actions: actions, since: state.since,
+                          otherTargets: state.targets.filter { $0 != model.panel?.targetID })
     }
 
     // MARK: - The chat
@@ -162,6 +137,50 @@ struct WatchmanSessionView: View {
                 journal.beginCorrect(item.id, origin: session)
             }
         )
+    }
+}
+
+/// The goal's view once read: the chat — or Progress — beside the side panel, the banners over the chat.
+struct WatchmanReadyPane: View {
+    let model: WatchmanSessionViewModel
+    let chat: WatchmanChat?
+    let chatFailed: Bool
+    let actions: WatchmanSessionActions
+    let since: Date?
+    let otherTargets: [Int64]
+
+    static let panelWidth = PanelSplitWidth(key: "watchman.sessionPanelWidth", range: 240...440, ideal: 300)
+
+    var body: some View {
+        PanelSplit(isPanelShown: true, width: Self.panelWidth) {
+            VStack(spacing: 0) {
+                banners
+                if model.showsProgress {
+                    WatchmanProgressView(model: model, actions: actions, since: since)
+                } else if let chat {
+                    WatchmanChatPane(chat: chat, model: model, actions: actions)
+                } else if chatFailed {
+                    Text(WatchmanSessionCopy.noChat)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        } panel: {
+            WatchmanSidePanel(model: model, actions: actions, otherTargets: otherTargets)
+        }
+    }
+
+    @ViewBuilder private var banners: some View {
+        if model.stale {
+            WriteErrorBanner(message: WatchmanSessionCopy.stale, onClose: nil)
+                .padding(.horizontal, Spacing.regular)
+        }
+        if let trouble = model.judgeTrouble {
+            WatchmanJudgeBanner(trouble: trouble)
+        }
     }
 }
 

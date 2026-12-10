@@ -36,9 +36,8 @@ struct WatchmanChatPane: View {
     }
 
     private var feed: EmbeddedChatFeed<EmptyView> {
-        var feed = EmbeddedChatFeed(engine: chat.engine, density: .regular, accessory: { _ in EmptyView() }) {
-            artifact = $0
-        }
+        var feed = EmbeddedChatFeed(
+            engine: chat.engine, density: .regular, accessory: { _ in EmptyView() }, openArtifact: { artifact = $0 })
         feed.runningElsewhereLine = WatchmanChatSurface.runningElsewhere
         return feed
     }
@@ -97,8 +96,11 @@ struct WatchmanChatPane: View {
 /// How Watchman's own notes enter the feed: a decision line and the newest goal-reached report draw as rows of their
 /// own (`ChatFeedContext.systemRow`); every other note and reply stays a message.
 enum WatchmanFeed {
-    static func messages(_ messages: [ChatFeed.Message], marks: [Int64: WatchmanChatMark],
-                         reached: Int64?) -> [ChatFeed.Message] {
+    static func messages(
+        _ messages: [ChatFeed.Message],
+        marks: [Int64: WatchmanChatMark],
+        reached: Int64?
+    ) -> [ChatFeed.Message] {
         messages.map { message in
             switch marks[message.id] {
             case .decision: row(message)

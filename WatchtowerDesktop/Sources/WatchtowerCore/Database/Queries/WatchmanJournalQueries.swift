@@ -28,7 +28,11 @@ package enum WatchmanJournalQueries {
     /// `since`/`before` keep only items created in that range, `session`
     /// only those of that session.
     package static func nights(
-        _ db: Database, limit: Int, session: Int64? = nil, since: Date? = nil, before: Date? = nil,
+        _ db: Database,
+        limit: Int,
+        session: Int64? = nil,
+        since: Date? = nil,
+        before: Date? = nil,
         calendar: Calendar = .current
     ) throws -> [WatchmanNight] {
         guard limit > 0 else { return [] }

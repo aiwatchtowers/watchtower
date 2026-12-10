@@ -162,9 +162,10 @@ package enum WatchmanGoalQueries {
             WHERE e.target_id = ? ORDER BY e.at DESC, e.id DESC
             """, arguments: [target])
         let history = Dictionary(grouping: events) { row -> Int64 in row["criterion_id"] }
-        return try Row.fetchAll(db, sql: """
+        let rows = try Row.fetchAll(db, sql: """
             SELECT id, text, verdict, why, evidence, judged_at FROM watchman_criteria WHERE target_id = ? ORDER BY pos, id
-            """, arguments: [target]).map { row in
+            """, arguments: [target])
+        return rows.map { row in
             WatchmanGoalPanel.Criterion(
                 id: row["id"], text: row["text"], verdict: .init(rawValue: row["verdict"]) ?? .open, why: row["why"],
                 evidence: try? JSONDecoder().decode([WatchmanGoalPanel.Evidence].self, from: Data((row["evidence"] as String).utf8)),
@@ -181,12 +182,13 @@ package enum WatchmanGoalQueries {
     private static func sessions(
         _ db: Database, under target: Int64, workbench: Int64?
     ) throws -> [WatchmanGoalPanel.Session] {
-        try Row.fetchAll(db, sql: """
+        let rows = try Row.fetchAll(db, sql: """
             WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id)
             SELECT id, title, target_id FROM terminal_sessions
             WHERE target_id IN (SELECT id FROM sub) AND project_id IS ? AND delete_requested_at IS NULL
               AND finished_at IS NULL AND kind <> 'shell' ORDER BY id
-            """, arguments: [target, workbench]).map { .init(id: $0["id"], title: $0["title"], targetID: $0["target_id"]) }
+            """, arguments: [target, workbench])
+        return rows.map { .init(id: $0["id"], title: $0["title"], targetID: $0["target_id"]) }
     }
 
     /// The newest chat of `target`'s goal: Go's `watchmangoal.ConversationFor` picks the same one.
