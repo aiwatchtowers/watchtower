@@ -63,7 +63,7 @@ struct NowStackDestination: View {
             AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: id).accessibilityIdentifier(ScreenID.ask)
         case let .session(id):
             // A permission request's row opens its session (#517).
-            WorkchatView(replica: replica, sessionID: id, store: env.store, requester: env.chatRequests)
+            SessionScreen(replica: replica, sessionID: id, store: env.store, requester: env.chatRequests)
                 .accessibilityIdentifier(ScreenID.session)
         case let .sessionChat(route):
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)

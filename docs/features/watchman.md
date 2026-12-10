@@ -291,6 +291,26 @@ Both are idempotent and check the caller themselves: a socket caller must be the
 - **Mac model**: `WatchmanProjectSetupModel`, one per workbench (`WatchmanCenter.setup(workbench:)`), reads the database and writes through the CLI verbs; `merged(item:anyway:)` backs the card's gestures. The section's Goal keeps its direct compare-and-set write. Copy in `WatchmanSetupCopy` and `WatchmanSettingsCopy`.
 - **iPhone** (`WatchmanSetupCardView`, `WatchmanSettingsView`, `WatchmanSettingsCenter`; Kit `WatchmanSettingsModel`, `WatchmanFieldSaves`): **Who merges?** (**Me** / **Tasks: Watchman** / **All: Watchman**) and **Goal**; limits and learning are read-only. A save shows at once and rolls back on a refusal or after 10 minutes with no answer. Nothing is editable before the first record arrives.
 - The Watchman tab (#2731) hosts the Mac views and draws the owner-merge card.
+- **iPhone session mode** (#2732 Task 10; wire in [go-hub.md](go-hub.md) "Watchman from the phone"). Kit
+  `WatchmanSession` decodes the `watchman_session-<session>` record; `WatchmanSessionViewModel` (one per session,
+  `WatchmanSessionCenter` on the phone) and `WatchmanGoalForm` hold the screen. `SessionScreen` replaces the bare
+  workchat everywhere a session opens: the **Watchman chat** (`WatchmanChatView`: a status card over the target's
+  `watchman_goal` chat on the Tune path, composer "Message Watchman…") while the session is armed with a goal, else
+  the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed; the toolbar's **◈**
+  (while armed) opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** (today's
+  timeline events of kind `watchman`) and **Take back** (8 s **Undo** toast, `taken_at` sent back unchanged). Drill-ins
+  (Progress, task, criterion) hang off the session screen, so a take-back elsewhere keeps them open and they say
+  "gone" when their item leaves the record. A reached goal shows **Finish** / **New goal…** / **Progress** over the
+  workchat. An armed session with no goal stays in the workchat and opens **Goal and criteria…** as `only_armed`.
+- **Merging on the phone's hand-over.** The sheet never arms past a merging choice nobody made: `merging` unset →
+  the sheet asks **Who merges on this project** and sends `auto_merge`, no pick means no **Hand over**; `merging`
+  stored → read-only, nothing sent; no `merging` (an older Mac, unreadable) → no **Hand over**, one line says why.
+  Go's `HandOver` does not check it yet: a setting stored elsewhere between the phone's send and Go's write wins
+  over the pick (check planned after Task 12a).
+- **Who wins on the phone.** The record is the truth: a hand-over, take-back or goal written on the Mac, the CLI or
+  the daemon (goal reached) moves the screen when the record arrives. A goal edit carries the revision it was made
+  on; an older one is refused `stale` and the sheet says "Changed elsewhere — reload". A refusal that lands after
+  the sheet closed shows over the screen with the hub's message, and **Dismiss** drops the outbox row.
 
 ## The goal's chat: how a turn is built (#2732)
 

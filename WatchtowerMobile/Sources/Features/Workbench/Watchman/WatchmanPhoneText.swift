@@ -1,0 +1,99 @@
+import Foundation
+import WatchtowerKit
+
+/// The Watchman mode's words on the phone (watchman-mode mockup 7); the sheet's own sentences are the Kit's
+/// `WatchmanText`, the Mac's.
+enum WatchmanPhoneText {
+    static let mark = "◈"
+    static let placeholder = "Message Watchman…"
+    static let handToWatchman = "Hand to Watchman"
+    static let progress = "Progress"
+    static let goalAndCriteria = "Goal and criteria…"
+    static let instruction = "Instruction…"
+    static let journal = "Journal for this session"
+    static let takeBack = "Take back"
+    static let handOver = "Hand over"
+    static let save = "Save"
+    static let cancel = "Cancel"
+    static let reload = "Reload"
+    static let add = "Add"
+    static let remove = "Remove"
+    static let doneWhen = "Done when"
+    static let goal = "Goal"
+    static let criterionPlaceholder = "What must be true"
+    static let instructionTitle = "Instruction"
+    static let instructionPlaceholder = "How Watchman should work on this session"
+    static let goalTitle = "Goal and criteria"
+    static let savedElsewhere = "Saved elsewhere meanwhile:"
+    static let sessionYours = "Session is yours"
+    static let undo = "Undo"
+    static let dismiss = "Dismiss"
+    static let tasks = "Tasks"
+    static let today = "Today"
+    static let now = "Now"
+    static let nothingNow = "Nothing running"
+    static let rounds = "Rounds"
+    static let why = "Why"
+    static let evidence = "Evidence"
+    static let gone = "No longer in Watchman's progress"
+    static let goneDetail = "It was taken back or replaced on your tower."
+    static let finish = "Finish"
+    static let newGoal = "New goal…"
+    static let noEvents = "Nothing yet today"
+    static let watchmanAccessibility = "Watchman"
+
+    static func handOverTitle(_ session: Int64) -> String { "Hand #\(session) to Watchman?" }
+
+    static func criteria(met: Int, total: Int) -> String { "\(met)/\(total)" }
+
+    static func tasks(merged: Int, total: Int) -> String { "\(merged)/\(total) tasks" }
+
+    static func working(_ since: Date?, criteria: String, tasks: String, now: Date) -> String {
+        let parts = [since.map { "Working \(duration(now.timeIntervalSince($0)))" }, "criteria \(criteria)", tasks]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func duration(_ seconds: TimeInterval) -> String {
+        let minutes = max(0, Int(seconds) / 60)
+        return minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) m" : "\(minutes) m"
+    }
+
+    static func stage(_ item: WatchmanProgress.Item) -> String {
+        if item.blocked { return "waits" }
+        switch item.stage {
+        case .review: return "review \(max(1, item.rounds.count))"
+        case .code: return "coding"
+        case .plan: return "planning"
+        case .merged: return "merged"
+        default: return item.stage.rawValue
+        }
+    }
+
+    static func verdict(_ verdict: WatchmanSession.Verdict) -> String {
+        switch verdict {
+        case .met: "Met"
+        case .notMet: "Not met"
+        default: "Open"
+        }
+    }
+
+    static func criterionTitle(_ number: Int) -> String { "Criterion \(number)" }
+
+    static func taskTitle(_ item: WatchmanProgress.Item) -> String {
+        item.sessionID == 0 ? "Task #\(item.targetID)" : "Task #\(item.targetID) · #\(item.sessionID)"
+    }
+
+    static func round(_ number: Int, _ round: WatchmanProgress.Round) -> String {
+        let outcome = round.end == nil ? "running" : round.sentBack ? "sent back" : "passed"
+        return "\(number) · \(outcome)"
+    }
+
+    static func reached(_ goal: WatchmanSession.Goal, progress: WatchmanProgress?) -> String {
+        let met = goal.criteria.filter { $0.verdict == .met }.count
+        var facts = ["\(met)/\(goal.criteria.count) criteria"]
+        if let progress, progress.tasks > 0 { facts.append("\(progress.tasks) tasks") }
+        return "Goal reached. " + facts.joined(separator: ", ") + "."
+    }
+
+    static let reachedHeader = "the session is yours again"
+}

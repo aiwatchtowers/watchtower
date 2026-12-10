@@ -1,0 +1,105 @@
+import SwiftUI
+import WatchtowerDesign
+import WatchtowerKit
+import XCTest
+@testable import WatchtowerMobile
+
+/// The Watchman mode's session screens for the by-eye comparison with `docs/design/mockups/watchman-mode/` section 7.
+/// Synthetic data only; the session is the demo's session 10 on target 430.
+extension ScreenshotTourTests {
+    func testTheWatchmanModeShots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_DIR"],
+              ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_ONLY"] == "watchman-mode" else {
+            throw XCTSkip("Only with make mobile-shots SHOTS_ONLY=watchman-mode")
+        }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let (root, demo) = try makeDemoRoot()
+        let host = ScreenshotHost(directory: dir, env: root.env, linking: root.linking)
+        let env = root.env
+        try await wakeDemoMac(demo, env: env)
+        try await poll({ env.workbenchReplica.snapshot.sessions.contains { $0.id == 10 } }, "the demo session 10 arrived")
+        let now = Date()
+
+        let armed = Self.model(Self.record(now: now, armed: true))
+        func screen(_ model: WatchmanSessionViewModel) -> some View {
+            NavigationStack {
+                SessionScreenContent(model: model, replica: env.workbenchReplica, store: env.store, requester: env.chatRequests)
+            }
+        }
+        try await host.captureThree("watchman-mode-1-chat", screen(armed))
+        let record = try XCTUnwrap(armed.record)
+        let progress = try XCTUnwrap(record.progress)
+        try await host.captureThree(
+            "watchman-mode-2-progress", NavigationStack { WatchmanProgressView(record: record, progress: progress) { _ in } })
+        try await host.captureThree("watchman-mode-3-task", NavigationStack { WatchmanTaskView(item: progress.items[1]) })
+        let criterion = try XCTUnwrap(armed.criterion(3))
+        try await host.captureThree(
+            "watchman-mode-4-criterion",
+            NavigationStack { WatchmanCriterionView(number: criterion.number, criterion: criterion.criterion) })
+        try await host.captureThree("watchman-mode-4b-gone", NavigationStack { WatchmanDetailView(model: armed, route: .item(999)) { _ in } })
+
+        let idle = Self.model(Self.record(now: now, armed: false))
+        idle.openHandOver(targetText: "")
+        let form = try XCTUnwrap(idle.form)
+        try await host.captureThree("watchman-mode-6-hand-over", WatchmanGoalSheet(model: idle, form: form, sessionID: 10))
+        let unset = Self.model(Self.record(now: now, armed: false, merging: .notSet))
+        unset.openHandOver(targetText: "")
+        try await host.captureThree(
+            "watchman-mode-6b-who-merges", WatchmanGoalSheet(model: unset, form: try XCTUnwrap(unset.form), sessionID: 10))
+
+        let reached = Self.model(Self.record(now: now, armed: false, reachedAt: now))
+        try await host.captureThree("watchman-mode-7-reached", screen(reached))
+    }
+
+    private static func model(_ record: WatchmanSession) -> WatchmanSessionViewModel {
+        let model = WatchmanSessionViewModel(
+            sessionID: record.sessionID,
+            link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }),
+            now: { Date() },
+            wait: { _ in try await sleepUntilCancelled() })
+        model.receive(record: record)
+        return model
+    }
+
+    private static func record(
+        now: Date, armed: Bool, merging: WatchmanSession.Merging = .stored(.umbrella), reachedAt: Date? = nil
+    ) -> WatchmanSession {
+        let at = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
+        let verdicts: [(String, WatchmanSession.Verdict, String)] = [
+            ("Export writes one file", .met, "TestExportOneFile passes."),
+            ("Older files still import", .met, "TestImportV1 passes."),
+            ("A broken file never overwrites current settings", .notMet, "Review round 3: the importer writes before it validates."),
+            ("Menu has Export / Import", .open, ""),
+            ("Guide explains the file", .open, "")
+        ]
+        let criteria = verdicts.enumerated().map { index, entry in
+            WatchmanSession.Criterion(
+                id: Int64(index + 1), text: entry.0, verdict: reachedAt == nil ? entry.1 : .met, why: entry.2,
+                evidence: entry.1 == .notMet ? [.init(kind: "test", ref: "TestImportBrokenFile", label: "TestImportBrokenFile — fails")] : [])
+        }
+        let items: [WatchmanProgress.Item] = [
+            .init(targetID: 431, title: "Settings file format", stage: .merged, changedAt: at(240)),
+            .init(targetID: 435, title: "Atomic apply", stage: .review, now: "Fixing the importer: validate the whole file before writing.",
+                  changedAt: at(32), sessionID: 10,
+                  rounds: [.init(start: at(150), end: at(140), sentBack: true), .init(start: at(100), end: at(90), sentBack: true),
+                           .init(start: at(40), end: at(38), sentBack: true)]),
+            .init(targetID: 437, title: "Guide page", stage: .code, now: "Writing the page", changedAt: at(10), sessionID: 11),
+            .init(targetID: 436, title: "Menu items", stage: .plan, blocked: true)
+        ]
+        let timeline: [WatchmanProgress.Event] = [
+            .init(at: at(20), kind: "status", text: "#11 started task 437", ref: "item:437"),
+            .init(at: at(32), kind: "watchman", text: "Kept the v1 settings reader", ref: "target:430"),
+            .init(at: at(38), kind: "status", text: "Task 435 round 3 sent back", ref: "item:435"),
+            .init(at: at(130), kind: "criterion", text: "Criterion 2 met", ref: "criterion:2")
+        ]
+        return WatchmanSession(
+            sessionID: 10, targetID: 430, armed: armed, since: armed ? at(385) : nil,
+            goal: .init(targetID: 430, text: "Users can export and re-import all app settings as one file", revision: 3,
+                        reachedAt: reachedAt, criteria: criteria),
+            merging: merging,
+            progress: WatchmanProgress(
+                met: criteria.filter { $0.verdict == .met }.count, total: criteria.count, merged: reachedAt == nil ? 1 : 4,
+                tasks: items.count, items: items, timeline: timeline))
+    }
+}

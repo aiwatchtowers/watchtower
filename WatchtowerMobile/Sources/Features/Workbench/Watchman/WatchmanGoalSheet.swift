@@ -1,0 +1,128 @@
+import SwiftUI
+import WatchtowerKit
+
+/// The hand-over sheet (mockup 6) and its siblings: the goal of a session Watchman has, and the instruction. The
+/// form is the Kit's; the sheet only draws it. A refusal that comes back while it is open shows in it; a change made
+/// elsewhere stops the button until Reload.
+struct WatchmanGoalSheet: View {
+    let model: WatchmanSessionViewModel
+    @Bindable var form: WatchmanGoalForm
+    let sessionID: Int64
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let line = form.limitsLineIfHandOver {
+                    Section { Text(line).font(.footnote).foregroundStyle(.secondary) }
+                }
+                if form.isStale {
+                    Section {
+                        HStack {
+                            Text(WatchmanText.changedElsewhere).font(.footnote)
+                            Spacer()
+                            if model.canReload { Button(WatchmanPhoneText.reload) { model.reload() } }
+                        }
+                        if let saved = form.savedElsewhere {
+                            VStack(alignment: .leading, spacing: Spacing.small) {
+                                Text(WatchmanPhoneText.savedElsewhere).font(.footnote.weight(.semibold))
+                                Text(saved.goal).font(.footnote)
+                                ForEach(Array(saved.criteria.enumerated()), id: \.offset) { _, text in
+                                    Text("• \(text)").font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if form.purpose == .instruction {
+                    Section {
+                        TextField(WatchmanPhoneText.instructionPlaceholder, text: $form.instruction, axis: .vertical)
+                            .lineLimit(3...10)
+                    } footer: {
+                        problemText(form.instructionProblem)
+                    }
+                } else {
+                    goalSections
+                }
+                if let problem = form.problem {
+                    Section { Text(problem).font(.footnote).foregroundStyle(PhoneTone.red.color) }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(WatchmanPhoneText.cancel) { model.closeForm() }
+                }
+                if form.offersSubmit {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(submitTitle) { model.submit() }
+                            .disabled(!form.canSubmit)
+                            .accessibilityIdentifier("watchman.submit")
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    @ViewBuilder private var goalSections: some View {
+        Section {
+            TextField(WatchmanPhoneText.goal, text: $form.goal, axis: .vertical).lineLimit(2...6)
+            if form.draft == .running {
+                Label(WatchmanText.drafting, systemImage: "sparkles").font(.footnote).foregroundStyle(.secondary)
+            } else if form.draft == .failed {
+                Text(WatchmanText.draftFailed).font(.footnote).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(WatchmanPhoneText.goal)
+        } footer: {
+            problemText(form.goalProblem)
+        }
+        Section {
+            ForEach($form.criteria) { $criterion in
+                TextField(WatchmanPhoneText.criterionPlaceholder, text: $criterion.text, axis: .vertical)
+            }
+            .onDelete { form.criteria.remove(atOffsets: $0) }
+            Button(WatchmanPhoneText.add, systemImage: "plus") { form.criteria.append(.init()) }
+        } header: {
+            Text(WatchmanPhoneText.doneWhen)
+        } footer: {
+            if let problem = form.criteriaProblem {
+                problemText(problem)
+            } else if !form.isFilled, form.purpose == .handOver {
+                Text(WatchmanText.needsGoal)
+            }
+        }
+        if form.asksMerging {
+            Section(WatchmanText.mergingQuestion) {
+                Picker(WatchmanText.mergingQuestion, selection: $form.mergePick) {
+                    ForEach(WatchmanAutoMerge.allCases, id: \.self) { choice in
+                        Text(WatchmanText.mergingChoice(choice)).tag(Optional(choice))
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        } else if let line = form.mergingLine {
+            Section { Text(line).font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+
+    @ViewBuilder private func problemText(_ text: String?) -> some View {
+        if let text { Text(text).foregroundStyle(PhoneTone.red.color) }
+    }
+
+    private var title: String {
+        switch form.purpose {
+        case .handOver: WatchmanPhoneText.handOverTitle(sessionID)
+        case .goalOfArmed, .goal: WatchmanPhoneText.goalTitle
+        case .instruction: WatchmanPhoneText.instructionTitle
+        }
+    }
+
+    private var submitTitle: String { form.purpose == .handOver ? WatchmanPhoneText.handOver : WatchmanPhoneText.save }
+}
+
+private extension WatchmanGoalForm {
+    var limitsLineIfHandOver: String? { purpose == .handOver ? limitsLine : nil }
+}

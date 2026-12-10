@@ -74,7 +74,7 @@ struct WorkbenchView: View {
             StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { openSession = SessionRoute(id: $0) }
         }
         .navigationDestination(item: $openSession) { route in
-            WorkchatView(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+            SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
         }
     }
 

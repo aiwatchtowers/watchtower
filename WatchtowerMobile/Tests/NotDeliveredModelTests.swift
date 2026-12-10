@@ -87,6 +87,23 @@ final class NotDeliveredModelTests: XCTestCase {
         }
     }
 
+    func testTheWatchmanModeSummaries() throws {
+        let snapshot = try demoSnapshot(now: now)
+        let edit: [String: JSONValue] = ["only_armed": .bool(true), "target_id": .integer(415), "goal": .string("g"),
+                                         "criteria": .array([.string("c")]), "revision": .integer(1)]
+        let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
+            (.watchmanHandOver, "terminal_session-10", [:], "Hand “Session report” to Watchman"),
+            (.watchmanHandOver, "terminal_session-10", edit, "Change Watchman's work on “Session report”"),
+            (.watchmanTakeBack, "terminal_session-10", [:], "Take back “Session report”"),
+            (.watchmanUndoTakeBack, "terminal_session-999", [:], "Hand a session back to Watchman"),
+            (.watchmanGoalSet, "workbench_target-415", [:], "Set the goal of “Archive Closed Targets Now”")
+        ]
+        for (kind, entity, params, expected) in cases {
+            let row = item("a", kind, entity: entity, params: params)
+            XCTAssertEqual(ActionSummary.text(for: row, snapshot: snapshot), expected, "\(kind.rawValue) \(entity ?? "-")")
+        }
+    }
+
     func testAShortInputIsQuotedWhole() throws {
         let input = try SessionInputParams(text: "Run the tests\nagain").wireParams()
         let row = item("a", .sessionInput, entity: "terminal_session-10", params: input)

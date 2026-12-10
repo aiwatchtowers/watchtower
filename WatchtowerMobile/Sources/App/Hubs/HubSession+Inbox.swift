@@ -13,6 +13,8 @@ extension HubSession {
         inbox.hubName = hubName
         watchmanSettings.hubName = hubName
         watchmanSettings.observe()
+        watchmanSessions.hubName = hubName
+        watchmanSessions.observe()
         inbox.observe(store: store, outbox: outbox)
         inbox.start()
         phoneRecordings.start(store: store)

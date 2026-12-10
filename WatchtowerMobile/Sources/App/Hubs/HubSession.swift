@@ -201,6 +201,7 @@ final class HubSession {
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
     let watchmanSettings: WatchmanSettingsCenter
+    let watchmanSessions: WatchmanSessionCenter
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
     /// Takes settled work alerts out of Notification Center after each successful fetch or engine apply.
@@ -575,9 +576,9 @@ final class HubSession {
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         watchmanSettings = WatchmanSettingsCenter(store: store, outbox: outbox, now: now, sleep: sleep)
-        // An `applied` echo clears the queued row; hydrating right behind it
-        // (from what the same fetch buffered) lands the Mac's authoritative
-        // change at the same moment.
+        watchmanSessions = WatchmanSessionCenter(store: store, outbox: outbox, now: now, sleep: sleep)
+        // An `applied` echo clears the queued row; hydrating right behind it (from what the same fetch buffered) lands
+        // the Mac's authoritative change at the same moment.
         let hydrateAfterEcho: @Sendable () async -> Void = { [hydrator] in
             do {
                 _ = try await hydrator.hydrateFresh()
@@ -855,8 +856,7 @@ final class HubSession {
         launchFetchTask = startFetch(.launch, depth: depth)
     }
 
-    /// Returns once the boot has ended (a silent push keeps its own work
-    /// until then).
+    /// Returns once the boot has ended (a silent push keeps its own work until then).
     func waitForBoot() async {
         await bootstrapTask?.value
     }
@@ -878,7 +878,7 @@ final class HubSession {
         await outbox.setAppliedObserver(
             Self.appliedObserver(
                 askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-                chats: chats, inbox: inbox, watchmanSettings: watchmanSettings, overlays: overlays
+                chats: chats, inbox: inbox, watchmanSettings: watchmanSettings, watchmanSessions: watchmanSessions, overlays: overlays
             )
         )
         // The chats' prefetch asks this session whether the hub answers, never a screen.

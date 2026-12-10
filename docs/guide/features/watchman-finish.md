@@ -95,6 +95,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 1. Hand a session or target to Watchman. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or in the session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks (with **Undo**) and finished targets are cards of their own.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
+4. On the iPhone, **Hand to Watchman** in a session's **⋯** menu asks for the goal, at least one **Done when** line and, if the workbench never chose, who merges. With a goal the session opens as Watchman's chat with a status card; **◈** opens **Progress**, the goal, the instruction, today's journal and **Take back**. A reached goal hands the session back with **Finish** and **New goal…**. Your Mac must be on and the phone allowed to decide; a refusal says why.
 
 ## When it's empty or wrong
 <!-- learn: none -->
@@ -103,6 +104,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 - A **Target** card that says "the target keeps restarting" (`cap`): 10 starts in 24 hours were used; a `start_failed` card names the failure. Start the session yourself or wait.
 - A pull request you merge by hand in the workbench's home repository is learned as yours; a local merge with no PR and one Watchman made are not.
 - A finished target you hand over again does not go to main a second time.
+- "Can't hand over here: your Mac didn't say who merges" on the iPhone: the Mac runs an older Watchtower. Hand the session over on the Mac, or update it.
 
 ## Related
 <!-- learn: none -->

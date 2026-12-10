@@ -1,0 +1,289 @@
+import WatchtowerKit
+@testable import WatchtowerSync
+import XCTest
+@testable import WatchtowerMobile
+
+/// One hub's Watchman mode over a real replica and outbox: the center's model sends through the outbox, and a row's
+/// echo comes back to the session it was made for. Records are handed in as the observation would.
+@MainActor
+private final class WatchmanHub {
+    static let sessionID: Int64 = 412
+    static let targetID: Int64 = 318
+
+    let store: ReplicaStore
+    let outbox: ActionOutbox
+    let center: WatchmanSessionCenter
+    private var records: [Int64: WatchmanSession] = [:]
+
+    init() throws {
+        store = try TestPhone.replica()
+        outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        center = WatchmanSessionCenter(store: store, outbox: outbox, now: { Date() }, sleep: { _ in await untilCancelled() })
+    }
+
+    var model: WatchmanSessionViewModel { center.model(sessionID: Self.sessionID) }
+
+    func publish(_ record: WatchmanSession?) throws {
+        records[Self.sessionID] = record
+        try refresh()
+    }
+
+    /// What the observation hands the center after the store changed.
+    func refresh() throws {
+        center.receive(.init(records: records, rows: try store.pendingActions()))
+    }
+
+    func row(_ kind: ActionKind) throws -> PendingAction? {
+        try store.pendingActions().first { $0.action.kind == kind }
+    }
+
+    /// The tower's refusal of a row, with its own sentence.
+    func refuse(_ row: PendingAction, reason: ActionReason?, message: String) async throws {
+        var echo = row.action
+        echo.status = .failed
+        echo.reason = reason
+        echo.errorMessage = message
+        _ = try await outbox.applyEcho(echo)
+        try refresh()
+    }
+
+    static func record(
+        armed: Bool = false,
+        goal: Bool = false,
+        reachedAt: Date? = nil,
+        merging: WatchmanSession.Merging = .stored(.umbrella),
+        items: [WatchmanProgress.Item] = []
+    ) -> WatchmanSession {
+        WatchmanSession(
+            sessionID: sessionID, targetID: targetID, armed: armed, since: armed ? Date() : nil,
+            goal: goal ? .init(targetID: targetID, text: "Export settings", revision: 1, reachedAt: reachedAt,
+                               criteria: [.init(id: 7, text: "Tests pass", verdict: .open)]) : nil,
+            merging: merging,
+            progress: armed ? WatchmanProgress(met: 0, total: 1, merged: 0, tasks: items.count, items: items) : nil)
+    }
+}
+
+/// The hand-over sheet's button (watchman-mode mockup 6).
+@MainActor
+final class WatchmanSheetTests: XCTestCase {
+    func testHandOverDisabledUntilGoalAndCriterion() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record())
+        hub.model.openHandOver(targetText: "")
+        let form = try XCTUnwrap(hub.model.form)
+        XCTAssertEqual(form.purpose, .handOver)
+        XCTAssertFalse(form.canSubmit, "an empty sheet")
+        form.goal = "Export settings"
+        XCTAssertFalse(form.canSubmit, "a goal without a criterion")
+        form.criteria = [.init(text: "  ")]
+        XCTAssertFalse(form.canSubmit, "a blank criterion is none")
+        form.criteria = [.init(text: "Tests pass")]
+        XCTAssertTrue(form.canSubmit)
+        form.goal = " "
+        XCTAssertFalse(form.canSubmit, "a criterion without a goal")
+    }
+
+    /// Unset: the picker shows, no pick means no Hand over, and the pick goes out with the hand-over.
+    func testUnsetMergingAsksAndSendsThePick() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(merging: .notSet))
+        let form = try filled(hub)
+        XCTAssertTrue(form.asksMerging)
+        XCTAssertFalse(form.canSubmit, "nobody chose who merges")
+        form.mergePick = .umbrella
+        XCTAssertTrue(form.canSubmit)
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanHandOver))
+        XCTAssertEqual(row.entityRecordName, "terminal_session-412")
+        XCTAssertEqual(try WatchmanHandOverParams(wireParams: row.action.params).autoMerge, "umbrella")
+    }
+
+    /// Stored: read-only, nothing sent for it.
+    func testStoredMergingIsReadOnlyAndNotSent() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(merging: .stored(.all)))
+        let form = try filled(hub)
+        XCTAssertFalse(form.asksMerging)
+        XCTAssertNotNil(form.mergingLine)
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        XCTAssertNil(try WatchmanHandOverParams(wireParams: XCTUnwrap(try hub.row(.watchmanHandOver)).action.params).autoMerge)
+    }
+
+    /// No merging state (an older Mac, an unreadable setting): no Hand over, the reason in one line.
+    func testUnknownMergingOffersNoHandOver() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(merging: .unknown))
+        let form = try filled(hub)
+        XCTAssertFalse(form.offersSubmit)
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertEqual(form.mergingLine, WatchmanText.mergingUnknown)
+        hub.model.submit()
+        XCTAssertNil(try hub.row(.watchmanHandOver), "nothing goes out")
+    }
+
+    private func filled(_ hub: WatchmanHub) throws -> WatchmanGoalForm {
+        hub.model.openHandOver(targetText: "")
+        let form = try XCTUnwrap(hub.model.form)
+        form.goal = "Export settings"
+        form.criteria = [.init(text: "Tests pass")]
+        return form
+    }
+}
+
+/// A refusal of the hand-over shows the hub's own sentence: in the sheet while it is open, over the screen after.
+@MainActor
+final class HandOverSheetTests: XCTestCase {
+    private static let refusal = "This phone is not allowed to hand sessions to Watchman. Allow it in Settings on your Mac."
+
+    func testNotPermittedShowsReason() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record())
+        hub.model.openHandOver(targetText: "")
+        let form = try XCTUnwrap(hub.model.form)
+        form.goal = "Export settings"
+        form.criteria = [.init(text: "Tests pass")]
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanHandOver))
+        // not_permitted is newer than this build's reasons: the sentence is what counts.
+        try await hub.refuse(row, reason: nil, message: Self.refusal)
+        try await pollBounded({ hub.model.form?.problem != nil }, "the refusal in the sheet")
+        XCTAssertEqual(hub.model.form?.problem, Self.refusal)
+        XCTAssertEqual(hub.model.form?.goal, "Export settings", "the typed goal is kept")
+        XCTAssertNil(hub.model.problem, "said once, in the sheet")
+    }
+
+    /// Refused after the sheet closed: the reason shows over the session until Dismiss, which clears the row.
+    func testRefusedAfterTheSheetClosedShowsOverTheScreen() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record())
+        hub.model.openHandOver(targetText: "")
+        let form = try XCTUnwrap(hub.model.form)
+        form.goal = "Export settings"
+        form.criteria = [.init(text: "Tests pass")]
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        try hub.refresh()
+        XCTAssertEqual(hub.model.waitingText, WatchmanText.sentWaits, "the Mac is asleep: the change waits for it")
+        hub.model.closeForm()
+        let row = try XCTUnwrap(try hub.row(.watchmanHandOver))
+        try await hub.refuse(row, reason: .deviceNotAllowed, message: Self.refusal)
+        try await pollBounded({ hub.model.problem != nil }, "the refusal over the screen")
+        XCTAssertEqual(hub.model.problem, Self.refusal)
+        hub.model.dismissProblem()
+        XCTAssertNil(hub.model.problem)
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) == nil }, "the row dismissed")
+    }
+
+    /// The app restarted with a hand-over in flight: a new center over the same store shows it on its way.
+    func testARestartKeepsTheHandOverOnItsWay() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record())
+        hub.model.openHandOver(targetText: "")
+        let form = try XCTUnwrap(hub.model.form)
+        form.goal = "Export settings"
+        form.criteria = [.init(text: "Tests pass")]
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        let restarted = WatchmanSessionCenter(store: hub.store, outbox: hub.outbox, now: { Date() }, sleep: { _ in await untilCancelled() })
+        restarted.receive(.init(records: [WatchmanHub.sessionID: WatchmanHub.record()], rows: try hub.store.pendingActions()))
+        let model = restarted.model(sessionID: WatchmanHub.sessionID)
+        XCTAssertEqual(model.waitingText, WatchmanText.sentWaits)
+        XCTAssertFalse(model.canHandOver, "no second hand-over while one is on its way")
+    }
+}
+
+/// The session screen's choices: the workchat or the Watchman chat, the ⋯ entry, the drill-ins and the summaries.
+@MainActor
+final class WatchmanSessionScreenTests: XCTestCase {
+    /// An older Mac publishes no record: the workchat, no ◈ button, no hand-over entry.
+    func testAnOlderMacKeepsTheWorkchatWithoutAnEntry() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(nil)
+        XCTAssertEqual(hub.model.screen, .workchat)
+        XCTAssertFalse(hub.model.showsWatchmanButton)
+        XCTAssertFalse(hub.model.canHandOver, "the ⋯ menu gets no Hand to Watchman")
+    }
+
+    func testTheTowerOffersTheHandOverForAnUnarmedSession() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record())
+        XCTAssertTrue(hub.model.canHandOver)
+        XCTAssertFalse(hub.model.showsWatchmanButton)
+    }
+
+    func testAnArmedSessionWithAGoalOpensTheWatchmanChat() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(armed: true, goal: true))
+        XCTAssertEqual(hub.model.screen, .watchman)
+        XCTAssertTrue(hub.model.showsWatchmanButton)
+        XCTAssertTrue(hub.model.canTakeBack)
+    }
+
+    /// Armed without a goal: the workchat with the ◈ menu's "Goal and criteria…", which never hands over again.
+    func testAnArmedSessionWithoutAGoalStaysInTheWorkchat() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(armed: true))
+        XCTAssertEqual(hub.model.screen, .workchat)
+        XCTAssertTrue(hub.model.showsWatchmanButton)
+        XCTAssertTrue(hub.model.canEditGoal)
+        hub.model.openGoal(targetText: "")
+        XCTAssertEqual(hub.model.form?.purpose, .goalOfArmed)
+    }
+
+    /// Taken back elsewhere while a task's drill-in is open: the item is gone, so the drill-in says so.
+    func testTakenBackElsewhereEmptiesAnOpenDrillIn() throws {
+        let hub = try WatchmanHub()
+        let item = WatchmanProgress.Item(targetID: 501, title: "Atomic apply", stage: .review, sessionID: 415)
+        try hub.publish(WatchmanHub.record(armed: true, goal: true, items: [item]))
+        XCTAssertEqual(hub.model.item(501)?.title, "Atomic apply")
+        XCTAssertEqual(hub.model.criterion(7)?.number, 1)
+        try hub.publish(WatchmanHub.record(goal: true))
+        XCTAssertEqual(hub.model.screen, .workchat, "back to the workchat")
+        XCTAssertNil(hub.model.item(501), "the task drill-in shows its gone state")
+    }
+
+    /// Goal reached: the card over the workchat, Watchman's chat gone.
+    func testAReachedGoalShowsItsCardOverTheWorkchat() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(goal: true, reachedAt: Date()))
+        XCTAssertEqual(hub.model.screen, .workchat)
+        XCTAssertNotNil(hub.model.reachedGoal)
+        XCTAssertTrue(WatchmanPhoneText.reached(try XCTUnwrap(hub.model.reachedGoal), progress: nil).hasPrefix("Goal reached. 0/1 criteria"))
+    }
+
+    func testEmptyNowSaysNothingRuns() {
+        let item = WatchmanProgress.Item(targetID: 501, title: "Atomic apply", stage: .code, now: "")
+        XCTAssertTrue(item.now.isEmpty)
+        XCTAssertEqual(WatchmanPhoneText.stage(item), "coding")
+        XCTAssertEqual(WatchmanPhoneText.nothingNow, "Nothing running")
+    }
+
+    func testEventRefsOpenTheirDetail() {
+        XCTAssertEqual(WatchmanEventRows.route("criterion:7"), .criterion(7))
+        XCTAssertEqual(WatchmanEventRows.route("item:501"), .item(501))
+        XCTAssertNil(WatchmanEventRows.route("target:318"))
+        XCTAssertNil(WatchmanEventRows.route("item:x"))
+        XCTAssertNil(WatchmanEventRows.route(""))
+    }
+
+    func testTheWatchmanChatOpensForTheSession() async throws {
+        let recorder = RecordingChatSender()
+        let sleeper = TickSleeper()
+        defer { sleeper.cancelAll() }
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let session = center.watchmanChat(sessionID: 412, targetID: 318, deviceID: "PHONE-0000-4000-8000-000000000001")
+        session.setVisible(true)
+        defer { session.setVisible(false) }
+        let grant = ChatFixture.grant(chat: true, device: "PHONE-0000-4000-8000-000000000001")
+        session.follow(ChatFixture.inputs(heartbeat: nil, grant: grant, mac: .online))
+        XCTAssertEqual(session.fieldConfig.placeholder, WatchmanPhoneText.placeholder)
+        try await pollBounded({ recorder.sent.contains { $0.kind == .watchmanChatStart } }, "watchman_chat_start sent")
+        let start = try XCTUnwrap(recorder.sent.first { $0.kind == .watchmanChatStart })
+        XCTAssertEqual(start.entity, "terminal_session-412")
+        XCTAssertEqual(try WatchmanChatStartParams(wireParams: start.params).targetID, 318)
+        XCTAssertTrue(try recorder.params(TuneStartParams.self).isEmpty, "never Tune's own start")
+    }
+}
