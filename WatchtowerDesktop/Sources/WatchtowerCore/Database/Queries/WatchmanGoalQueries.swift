@@ -1,6 +1,8 @@
+import Foundation
 import GRDB
 
-/// What the hand-over sheet opens with. Read only: the goal is written by
+/// What the hand-over sheet opens with, and what the session's Watchman view
+/// shows. Read only: the goal is written by
 /// Go alone (`internal/watchmangoal`), each write a compare-and-set on the
 /// revision.
 package enum WatchmanGoalQueries {
@@ -93,5 +95,115 @@ package enum WatchmanGoalQueries {
             next = try Int64.fetchOne(db, sql: "SELECT parent_id FROM targets WHERE id = ?", arguments: [id])
         }
         return covered ? nearest ?? target : target
+    }
+
+    // MARK: - The session's Watchman view
+
+    /// The goal of `session`'s Watchman view: the one it is held by, or the
+    /// one it just reached (`reachedGoal`). nil: the session, its target or
+    /// the goal is gone, and the view has nothing to show.
+    package static func panel(_ db: Database, session: Int64) throws -> WatchmanGoalPanel? {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT project_id, target_id FROM terminal_sessions
+            WHERE id = ? AND delete_requested_at IS NULL AND kind <> 'shell' AND target_id IS NOT NULL
+            """, arguments: [session]) else { return nil }
+        let own: Int64 = row["target_id"]
+        let target = try reachedGoal(db, from: own) ?? shownGoalTarget(db, from: own)
+        guard let goal = try Row.fetchOne(db, sql: """
+            SELECT goal, revision, reached_at, judge_due_at, judge_failures, judge_runs_day, judge_runs
+            FROM watchman_goals WHERE target_id = ?
+            """, arguments: [target]) else { return nil }
+        let workbench: Int64? = row["project_id"]
+        return try WatchmanGoalPanel(
+            session: session, workbenchID: workbench, targetID: target, goal: goal["goal"], revision: goal["revision"],
+            criteria: criteria(db, target: target),
+            reachedAt: (goal["reached_at"] as String?).flatMap(AutomationDates.parse),
+            judgeDue: (goal["judge_due_at"] as String?) != nil, judgeFailures: goal["judge_failures"],
+            judgeRunsDay: goal["judge_runs_day"] ?? "", judgeRuns: goal["judge_runs"],
+            sessions: sessions(db, under: target, workbench: workbench),
+            autoMerge: String.fetchOne(db, sql: """
+                SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'
+                """, arguments: [workbench]))
+    }
+
+    /// The live agent sessions whose goal is reached and that Watchman gave
+    /// back: their pane stays on the Watchman chat (spec §5).
+    package static func reachedSessions(_ db: Database) throws -> Set<Int64> {
+        guard try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE reached_at IS NOT NULL)") == true else { return [] }
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, target_id FROM terminal_sessions
+            WHERE delete_requested_at IS NULL AND finished_at IS NULL AND kind <> 'shell' AND target_id IS NOT NULL
+            """)
+        return try Set(rows.compactMap { row -> Int64? in
+            try reachedGoal(db, from: row["target_id"]) == nil ? nil : row["id"]
+        })
+    }
+
+    /// The nearest goal from `target` up, when it is reached.
+    private static func reachedGoal(_ db: Database, from target: Int64) throws -> Int64? {
+        let row = try Row.fetchOne(db, sql: """
+            WITH RECURSIVE up(id, depth) AS (
+              SELECT ?, 0 UNION ALL
+              SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+              WHERE t.parent_id IS NOT NULL AND up.depth < 64
+            )
+            SELECT up.id, g.reached_at IS NOT NULL AS reached FROM up JOIN watchman_goals g ON g.target_id = up.id
+            ORDER BY up.depth LIMIT 1
+            """, arguments: [target])
+        guard let row, row["reached"] else { return nil }
+        return row["id"]
+    }
+
+    private static func criteria(_ db: Database, target: Int64) throws -> [WatchmanGoalPanel.Criterion] {
+        let events = try Row.fetchAll(db, sql: """
+            SELECT e.id, e.criterion_id, e.at, e.verdict, e.why, e.by FROM watchman_criterion_events e
+            JOIN watchman_criteria c ON c.id = e.criterion_id
+            WHERE e.target_id = ? ORDER BY e.at DESC, e.id DESC
+            """, arguments: [target])
+        let history = Dictionary(grouping: events) { row -> Int64 in row["criterion_id"] }
+        return try Row.fetchAll(db, sql: """
+            SELECT id, text, verdict, why, evidence, judged_at FROM watchman_criteria WHERE target_id = ? ORDER BY pos, id
+            """, arguments: [target]).map { row in
+            WatchmanGoalPanel.Criterion(
+                id: row["id"], text: row["text"], verdict: .init(rawValue: row["verdict"]) ?? .open, why: row["why"],
+                evidence: try? JSONDecoder().decode([WatchmanGoalPanel.Evidence].self, from: Data((row["evidence"] as String).utf8)),
+                judgedAt: (row["judged_at"] as String?).flatMap(AutomationDates.parse),
+                history: (history[row["id"]] ?? []).map { event in
+                    WatchmanGoalPanel.Event(
+                        id: event["id"], at: AutomationDates.parse(event["at"]),
+                        verdict: .init(rawValue: event["verdict"]) ?? .open, why: event["why"],
+                        byOwner: event["by"] == "owner_edit")
+                })
+        }
+    }
+
+    private static func sessions(
+        _ db: Database, under target: Int64, workbench: Int64?
+    ) throws -> [WatchmanGoalPanel.Session] {
+        try Row.fetchAll(db, sql: """
+            WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id)
+            SELECT id, title, target_id FROM terminal_sessions
+            WHERE target_id IN (SELECT id FROM sub) AND project_id IS ? AND delete_requested_at IS NULL
+              AND finished_at IS NULL AND kind <> 'shell' ORDER BY id
+            """, arguments: [target, workbench]).map { .init(id: $0["id"], title: $0["title"], targetID: $0["target_id"]) }
+    }
+
+    /// The newest chat of `target`'s goal: Go's `watchmangoal.ConversationFor` picks the same one.
+    package static func conversation(_ db: Database, target: Int64) throws -> Int64? {
+        try Int64.fetchOne(db, sql: """
+            SELECT id FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = ?
+            ORDER BY updated_at DESC, id DESC LIMIT 1
+            """, arguments: [String(target)])
+    }
+
+    /// Which messages of `conversation` are Watchman's own notes, by message id.
+    package static func chatMarks(_ db: Database, conversation: Int64) throws -> [Int64: WatchmanChatMark] {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, client_key FROM chat_messages WHERE conversation_id = ? AND client_key LIKE 'watchman:%'
+            """, arguments: [conversation])
+        return Dictionary(uniqueKeysWithValues: rows.compactMap { row in
+            WatchmanChatMark(clientKey: row["client_key"]).map { (row["id"], $0) }
+        })
     }
 }

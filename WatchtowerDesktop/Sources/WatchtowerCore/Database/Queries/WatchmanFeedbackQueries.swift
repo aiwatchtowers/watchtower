@@ -12,10 +12,10 @@ package enum WatchmanFeedbackQueries {
     /// A finished twin decision the owner has not judged yet: what OK and
     /// Correct… may write on. A parked, handed or owner-first item and a
     /// check are not the twin's decisions.
-    private static let undecidedTwinDecision = """
-        id = ? AND feedback = '' AND state = 'done' AND kind != 'check'
-            AND outcome IN ('answered', 'approved', 'changes')
-        """
+    private static let undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"
+
+    /// `WatchmanItem.isJudgeable` in SQL, alias-free.
+    package static let judgeableSQL = "state = 'done' AND kind != 'check' AND outcome IN ('answered', 'approved', 'changes')"
 
     /// OK: the twin's decision stands and becomes a precedent.
     @discardableResult
