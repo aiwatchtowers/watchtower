@@ -1,6 +1,6 @@
 # Plan: Watchtower never opens links from synced content
 
-**Spec:** `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md` (approved in ask #1168)
+**Spec:** `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md` (approved in ask #1168; wizard amendment approved in ask #1176)
 **Board:** #1251 under group #1250. **Branch:** `feature/no-link-fetch` (from main; one PR into main).
 
 Desktop changes are limited to the company setup wizard (Task 6). The Swift bundle parser (`CompanyBundle.swift`) and the purpose label (`LLMPurposeNames.swift`) stay as they are. No Kit or phone changes.
