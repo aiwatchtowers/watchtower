@@ -123,6 +123,7 @@ public struct PastingTextField: UIViewRepresentable {
         context.coordinator.parent = self
         view.placeholder = placeholder
         view.onPasteImages = onPasteImages
+        if view.isEditable != context.environment.isEnabled { view.isEditable = context.environment.isEnabled }
         guard view.text != text else { return }
         context.coordinator.isUpdating = true
         let caret = Self.setText(text, in: view)
@@ -132,8 +133,8 @@ public struct PastingTextField: UIViewRepresentable {
     }
 
     /// Sets a text that came from outside (a send clears it, the picker completes a name) and moves the owner's caret
-    /// with it: before the changed part it stays, after it it shifts by the length change, inside it it goes to the
-    /// end of the new part (where the picker's edit leaves it). Returns that UTF-16 offset.
+    /// with it: an edit before the caret (the picker's, a dropped sent prefix) keeps the text after the caret after it,
+    /// one behind the caret leaves it, one around it puts it at the end of the new part. Returns that UTF-16 offset.
     public static func setText(_ text: String, in view: UITextView) -> Int {
         let caret = view.selectedRange.location
         let old = Array((view.text ?? "").utf16)
@@ -144,8 +145,9 @@ public struct PastingTextField: UIViewRepresentable {
         while suffix < min(old.count, new.count) - prefix, old[old.count - 1 - suffix] == new[new.count - 1 - suffix] {
             suffix += 1
         }
-        let moved = caret <= prefix ? caret
-            : caret >= old.count - suffix ? caret + new.count - old.count
+        let tail = old[caret...]
+        let moved = new.count >= tail.count && new.suffix(tail.count) == tail ? new.count - tail.count
+            : caret <= prefix ? caret
             : new.count - suffix
         view.text = text
         view.selectedRange = NSRange(location: moved, length: 0)

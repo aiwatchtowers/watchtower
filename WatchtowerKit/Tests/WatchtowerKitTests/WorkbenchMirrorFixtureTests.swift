@@ -975,6 +975,21 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
                 params: #"{"intent":"CSV first","priority":"high","text":"Export","workbench_id":7}"#
             )
         )
+        try assertParams(
+            BoardTargetCreateParams(workbenchID: 7, text: "Export", intent: "", priority: .high, uploadIDs: ["u1", "u2"]),
+            entityID: nil,
+            wire(
+                "board_target_create",
+                entity: nil,
+                params: #"{"intent":"","priority":"high","text":"Export","upload_ids":["u1","u2"],"workbench_id":7}"#
+            )
+        )
+    }
+
+    /// A line without images is the same bytes as before images existed (#2764).
+    func testSessionInputParamsOmitUploadIdsWhenNone() throws {
+        XCTAssertEqual(try SessionInputParams(text: "Go on").wireParams(), ["text": .string("Go on")])
+        XCTAssertNil(try SessionInputParams(wireParams: ["text": .string("Go on")]).uploadIDs)
     }
 
     func testSessionParamsRoundTrip() throws {
@@ -997,9 +1012,23 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             )
         )
         try assertParams(
+            SessionStartParams(workbenchID: 7, mode: .new, planFirst: false, bringForward: true, uploadIDs: ["u-1", "u-2"]),
+            entityID: "415",
+            wire(
+                "session_start",
+                entity: "415",
+                params: #"{"bring_forward":true,"mode":"new","plan_first":false,"upload_ids":["u-1","u-2"],"workbench_id":7}"#
+            )
+        )
+        try assertParams(
             SessionInputParams(text: "Use the second option"),
             entityID: "31",
             wire("session_input", entity: "31", params: #"{"text":"Use the second option"}"#)
+        )
+        try assertParams(
+            SessionInputParams(text: "", uploadIDs: ["u1", "u2"]),
+            entityID: "31",
+            wire("session_input", entity: "31", params: #"{"text":"","upload_ids":["u1","u2"]}"#)
         )
         try assertParams(
             SessionInputCancelParams(),

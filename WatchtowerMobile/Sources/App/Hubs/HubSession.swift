@@ -571,7 +571,7 @@ final class HubSession {
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
-        workbenchUploads = WorkbenchUploadLedger(transport: secure, directory: WorkbenchUploadLedger.directory(hubID: hubID))
+        workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
@@ -1965,6 +1965,7 @@ final class HubSession {
     /// Stops the loop for good (tests' teardown; the app never stops).
     func stop() {
         stopped = true
+        chats.closeFiles()
         inbox.stop()
         unlockObserver = nil
         transportStartTask?.cancel()

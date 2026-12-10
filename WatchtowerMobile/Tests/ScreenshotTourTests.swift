@@ -1785,7 +1785,7 @@ final class ScreenshotTourTests: XCTestCase {
                 ) { _ in }
             }),
             Shot(number: "19", slug: "new-target", source: source + "NewBoardTargetSheet.swift", reached: .sheet, make: leaf {
-                NewBoardTargetSheet(replica: $0.workbenchReplica, writer: $0.boardWriter, workbenchID: acme)
+                NewBoardTargetSheet(replica: $0.workbenchReplica, writer: $0.boardWriter, images: $0.activeSession.stagedImages(workbenchID: acme))
             })
         ]
     }

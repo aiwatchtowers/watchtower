@@ -12,7 +12,8 @@ enum ImagePick {
 }
 
 /// The round + left of a text field (phone images mockups 3): a system menu with Photo Library (up to `remaining`),
-/// Camera, and Files when `allowsFiles`; off when there is no room left.
+/// Camera, and Files when `allowsFiles`; off when there is no room left or while picked photos load. `asButtons`: the sheets' separate photo and
+/// camera buttons instead of the menu (mockup 6).
 struct ImageAddMenu: View {
     static let library = "Photo Library"
     static let camera = "Camera"
@@ -23,41 +24,54 @@ struct ImageAddMenu: View {
 
     let remaining: Int
     let allowsFiles: Bool
+    let asButtons: Bool
     let onPick: (ImagePick) -> Void
     /// Set while the camera covers the screen (the chat keeps its queued messages under the cover).
     let cameraShown: Binding<Bool>?
+    /// Set from a library pick until its photos are loaded (a sheet holds its send meanwhile).
+    let loading: Binding<Bool>?
 
     @State private var showsLibrary = false
     @State private var showsCamera = false
     @State private var showsFiles = false
     @State private var photos: [PhotosPickerItem] = []
+    @State private var loadTask: Task<Void, Never>?
 
-    init(remaining: Int, allowsFiles: Bool, cameraShown: Binding<Bool>? = nil, onPick: @escaping (ImagePick) -> Void) {
+    init(
+        remaining: Int,
+        allowsFiles: Bool,
+        asButtons: Bool = false,
+        cameraShown: Binding<Bool>? = nil,
+        loading: Binding<Bool>? = nil,
+        onPick: @escaping (ImagePick) -> Void
+    ) {
         self.remaining = remaining
         self.allowsFiles = allowsFiles
+        self.asButtons = asButtons
         self.cameraShown = cameraShown
+        self.loading = loading
         self.onPick = onPick
     }
 
-    var isDisabled: Bool { remaining <= 0 }
+    /// `loading` outlives this view: a composer rebuilt during a load must not start a second one over it.
+    var isDisabled: Bool { remaining <= 0 || loading?.wrappedValue == true }
 
     var body: some View {
-        Menu {
-            Button(Self.library, systemImage: "photo.on.rectangle") { showsLibrary = true }
-            Button(Self.camera, systemImage: "camera") { camera.wrappedValue = true }
-                .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
-            if allowsFiles {
-                Button(Self.files, systemImage: "doc") { showsFiles = true }
+        Group {
+            if asButtons {
+                HStack(spacing: 0) {
+                    libraryButton
+                    cameraButton
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+            } else {
+                menu
             }
-        } label: {
-            Image(systemName: "plus")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: PhoneMetrics.addButton, height: PhoneMetrics.addButton)
-                .background(Fill.rest, in: Circle())
         }
-        .disabled(isDisabled)
-        .accessibilityLabel(Self.label)
+        .disabled(isDisabled || loadTask != nil)
+        // A sheet's draft ends with it. A chat's outlives a screen pushed over it, so its photos still land there.
+        .onDisappear { if asButtons { cancelLoad() } }
         .photosPicker(isPresented: $showsLibrary, selection: $photos, maxSelectionCount: max(remaining, 1), matching: .images)
         .onChange(of: photos) { _, items in load(items) }
         .fullScreenCover(isPresented: camera) {
@@ -72,17 +86,70 @@ struct ImageAddMenu: View {
         }
     }
 
+    private var libraryButton: some View {
+        Button { showsLibrary = true } label: { label(Self.library, systemImage: "photo.on.rectangle") }
+    }
+
+    private var cameraButton: some View {
+        Button { camera.wrappedValue = true } label: { label(Self.camera, systemImage: "camera") }
+            .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
+    }
+
+    /// A button's whole touch square takes the tap; a menu row sizes itself.
+    @ViewBuilder
+    private func label(_ title: String, systemImage: String) -> some View {
+        if asButtons {
+            Label(title, systemImage: systemImage)
+                .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
+                .contentShape(Rectangle())
+        } else {
+            Label(title, systemImage: systemImage)
+        }
+    }
+
+    private var menu: some View {
+        Menu {
+            libraryButton
+            cameraButton
+            if allowsFiles {
+                Button(Self.files, systemImage: "doc") { showsFiles = true }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: PhoneMetrics.addButton, height: PhoneMetrics.addButton)
+                .background(Fill.rest, in: Circle())
+        }
+        .accessibilityLabel(Self.label)
+    }
+
     private var camera: Binding<Bool> { cameraShown ?? $showsCamera }
 
     private func load(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         photos = []
-        Task {
+        loading?.wrappedValue = true
+        loadTask = Task {
             var images: [Data] = []
             for item in items {
                 if let data = try? await item.loadTransferable(type: Data.self) { images.append(data) }
             }
+            // The sheet is gone: `cancelLoad` already reset the state, and the photos have no draft to go to.
+            guard !Task.isCancelled else { return }
             if !images.isEmpty { onPick(.library(images)) }
+            endLoad()
         }
+    }
+
+    private func cancelLoad() {
+        guard let loadTask else { return }
+        loadTask.cancel()
+        endLoad()
+    }
+
+    private func endLoad() {
+        loadTask = nil
+        loading?.wrappedValue = false
     }
 }

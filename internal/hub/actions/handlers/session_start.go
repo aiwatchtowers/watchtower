@@ -20,8 +20,9 @@ import (
 const (
 	// StartBriefLimit is the phone's task description cap for a start
 	// without a target, in characters.
-	StartBriefLimit     = 4000
-	startTimeoutMessage = "Your tower did not finish this in time — check the session there"
+	StartBriefLimit         = 4000
+	startTimeoutMessage     = "Your tower did not finish this in time — check the session there"
+	uploadIDsInvalidMessage = "upload_ids must be a list of upload ids"
 	// workbenchUnreadableMessage answers a workbench the tower could not read.
 	workbenchUnreadableMessage = "Your tower could not read this workbench — try again"
 	// sessionRestartedMessage answers a stop whose session relaunched
@@ -61,6 +62,9 @@ var startStopKinds = []string{"session_start", "session_stop"}
 // the port's to add after either. open_existing answers the target's session
 // when it has one. With no entity (#1189) it is New Session: mode new, the
 // phone's brief required (1–StartBriefLimit characters after trimming).
+// upload_ids? are the phone's images (phone image paste spec), honoured as
+// the brief is: only from a device allowed to type; with at least one, New
+// Session needs no brief.
 // bring_forward true, once the start is applied, tells Deps.BringForward the
 // workbench and the session (Desktop brings them forward; a headless host
 // has no window and ignores it); false moves nothing on the Mac's screen.
@@ -116,6 +120,10 @@ func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID 
 		}
 		brief = text
 	}
+	uploadIDs, ok := startUploadIDs(r)
+	if !ok {
+		return failed(reasonInvalidParams, uploadIDsInvalidMessage)
+	}
 	mayStart, typing, err := h.startGrant(r)
 	if err != nil {
 		return writeFailed("session_start: reading the device", err, grantsUnreadableMessage)
@@ -131,9 +139,16 @@ func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID 
 	if !typing || strings.TrimSpace(brief) == "" {
 		brief = ""
 	}
+	var images []string
+	if typing {
+		if images, err = ResolveUploads(h.d.Store, h.d.UploadsDir, r.Device, uploadIDs); err != nil {
+			return uploadRefusal(err)
+		}
+	}
 	target := targetID
 	o, _ := h.launch(ctx, StartRequest{
 		Workbench: workbenchID, Target: &target, Brief: brief, PlanFirst: planFirst, OpenExisting: mode == "open_existing",
+		Images: images,
 	})
 	return o
 }
@@ -146,12 +161,16 @@ func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workb
 	if mode != "new" {
 		return failed(reasonInvalidParams, "a start without a target is always mode new")
 	}
-	raw, ok := stringParam(r, "brief")
+	uploadIDs, ok := startUploadIDs(r)
 	if !ok {
+		return failed(reasonInvalidParams, uploadIDsInvalidMessage)
+	}
+	raw, ok := stringParam(r, "brief")
+	if !ok && (len(uploadIDs) == 0 || !isNull(r, "brief")) {
 		return failed(reasonInvalidParams, "a start without a target needs a brief")
 	}
 	brief := strings.TrimSpace(raw)
-	if brief == "" {
+	if brief == "" && len(uploadIDs) == 0 {
 		return failed(reasonInvalidParams, "The task description is empty")
 	}
 	if uniseg.GraphemeClusterCount(brief) > StartBriefLimit {
@@ -171,16 +190,31 @@ func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workb
 	if !exists {
 		return failed(reasonNotFound, "This workbench no longer exists on your tower")
 	}
-	o, id := h.launch(ctx, StartRequest{Workbench: workbenchID, Brief: brief, PlanFirst: planFirst})
+	images, err := ResolveUploads(h.d.Store, h.d.UploadsDir, r.Device, uploadIDs)
+	if err != nil {
+		return uploadRefusal(err)
+	}
+	o, id := h.launch(ctx, StartRequest{Workbench: workbenchID, Brief: brief, PlanFirst: planFirst, Images: images})
 	// Only the Mac's title poll names a session, and only one its window
 	// runs: a run the hub started stays "New session · HH:MM" until opened
 	// there (#2720). The brief is the owner's first message, so it names the
 	// session now, without its transcript; a target's start is named after
-	// the target.
-	if id > 0 && h.d.NameSession != nil {
+	// the target, and one with images only keeps the provisional title.
+	if id > 0 && brief != "" && h.d.NameSession != nil {
 		h.d.NameSession(id, brief)
 	}
 	return o
+}
+
+// startUploadIDs is the start's upload_ids (none when missing); false when
+// they are not a list of strings.
+func startUploadIDs(r actions.Request) ([]string, bool) {
+	if isNull(r, "upload_ids") {
+		return nil, true
+	}
+	var ids []string
+	err := json.Unmarshal(r.Action.Params["upload_ids"], &ids)
+	return ids, err == nil
 }
 
 // launch starts the session through the port and answers its echo, with
