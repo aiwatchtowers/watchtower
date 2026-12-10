@@ -17,7 +17,6 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/prompts"
-	"watchtower/internal/specreview"
 	"watchtower/internal/watchman"
 )
 
@@ -209,9 +208,10 @@ var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask
 // workbench Watchman is still learning, only permission prompts and items
 // whose ask the owner closed himself (the rest wait queued, spec 2026-11-21
 // D5), and document reviews the project leaves to the owner (parked with no
-// model call, WATCHMAN-09) — and decides each in its own goroutine. A merge item makes no model
-// call: it takes no MaxDeciding slot and is leased even while the slots are
-// full. It returns how many it started; Wait waits for them.
+// model call, WATCHMAN-09) — and decides each in its own goroutine. A merge
+// item makes no model call: it takes no MaxDeciding slot and is leased even
+// while the slots are full. It returns how many it started; Wait waits for
+// them.
 func (t *Twin) RunOnce(ctx context.Context) int {
 	if ctx.Err() != nil {
 		return 0
@@ -276,7 +276,14 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		// end (D5) unless the owner already closed its ask himself, or it is a
 		// document review the project leaves to the owner (read only here,
 		// while learning: it needs no learning to be parked).
-		return it.Kind == "permission" || !learning(it.WorkbenchID) || t.ownerClosed(it) || t.ownersReview(it)
+		if it.Kind == "permission" || !learning(it.WorkbenchID) {
+			return true
+		}
+		if it.RefKind != "ask" {
+			return false
+		}
+		ask, err := readLeaseAsk(t.d.DB, it.RefID) // ownerClosed logs a failed read
+		return t.ownerClosed(it, ask, err) || t.ownersReview(it, ask, err)
 	}
 	// A merge makes no model call: it takes no slot of the MaxDeciding pool
 	// and is leased even while the pool is full.
@@ -376,9 +383,6 @@ type job struct {
 	folderMoved bool
 	// place is what a merge item works on, nil until it was read.
 	place *mergePlace
-	// ownersKind is the document type of a review the answer's transaction
-	// found left to the owner (errReviewIsOwners): its park's reason.
-	ownersKind specreview.DocType
 }
 
 func (j *job) now() time.Time { return j.t.d.Clock() }
@@ -423,6 +427,7 @@ func (j *job) answer(ctx context.Context, ans *askanswer.AnswerRequest, o db.Wat
 		return j.finishTx(tx, o)
 	}
 	res, err := j.t.d.Answerer.Answer(ctx, *ans)
+	var owners *reviewIsOwnersError
 	switch {
 	case errors.Is(err, errLeaseLost):
 		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
@@ -430,8 +435,8 @@ func (j *job) answer(ctx context.Context, ans *askanswer.AnswerRequest, o db.Wat
 	case errors.Is(err, errKindChanged):
 		j.release()
 		return false
-	case errors.Is(err, errReviewIsOwners):
-		j.park(ctx, ownersReason(j.ownersKind))
+	case errors.As(err, &owners):
+		j.park(ctx, ownersReason(owners.kind))
 		return false
 	case err != nil:
 		j.fail(ctx, err)

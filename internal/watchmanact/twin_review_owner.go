@@ -3,7 +3,6 @@ package watchmanact
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log"
 
@@ -16,14 +15,17 @@ import (
 // spec and a plan (review_design, review_spec, review_plan). A review left to
 // the owner is parked with no model call, whatever the goal, an instruction or
 // a learned rule says — read before the decision (decideReviewDoc), again
-// inside the answer's transaction (answer: errReviewIsOwners), and by the
-// lease filter while the project is still learning (RunOnce: ownersReview).
+// after the label call before the model (decide: reviewLeftToOwner), inside
+// the answer's transaction (answer: reviewIsOwnersError), and by the lease
+// filter while the project is still learning (RunOnce: ownersReview).
 // A review already parked stays the owner's when the setting changes back.
 
-// errReviewIsOwners: the answer's transaction found the review left to the
-// owner (the setting was switched during the model call); the answer is
-// rolled back and the item parked (answer).
-var errReviewIsOwners = errors.New("the review is left to the owner")
+// reviewIsOwnersError: the answer's transaction found the review of kind left
+// to the owner (the setting was switched during the model call); the answer
+// is rolled back and the item parked with ownersReason(kind) (answer).
+type reviewIsOwnersError struct{ kind specreview.DocType }
+
+func (e *reviewIsOwnersError) Error() string { return "the owner approves the " + string(e.kind) }
 
 // ownerApproves is the park reason's plural of each document type.
 var ownerApproves = map[specreview.DocType]string{
@@ -68,7 +70,7 @@ func (j *job) reviewIsTwins(ctx context.Context) bool {
 		j.park(ctx, ownersReason(kind))
 		return false
 	}
-	learning, err := j.t.d.DB.WatchmanStillLearning(j.it.WorkbenchID)
+	learning, err := stillLearning(j.t.d.DB, j.it.WorkbenchID)
 	if err != nil {
 		// Read as learning, as RunOnce does: never decided on a guess.
 		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
@@ -80,10 +82,34 @@ func (j *job) reviewIsTwins(ctx context.Context) bool {
 	return true
 }
 
+// stillLearning reads whether a workbench is still learning for
+// reviewIsTwins (a seam: tests make only this read fail).
+var stillLearning = (*db.DB).WatchmanStillLearning
+
+// reviewLeftToOwner re-reads, between the label call and the model, whether
+// a document review is now left to the owner (switched while the label call
+// ran, spec C9): it parks it, or fails the attempt when the setting cannot be
+// read. True when the item was handled; other kinds are never.
+func (j *job) reviewLeftToOwner(ctx context.Context) bool {
+	if j.it.Kind != "review_doc" {
+		return false
+	}
+	owners, kind, err := reviewIsOwners(j.t.d.DB, j.it.WorkbenchID, j.ask.DocType, j.ask.DocPath)
+	switch {
+	case err != nil:
+		j.fail(ctx, err)
+		return true
+	case owners:
+		j.park(ctx, ownersReason(kind))
+		return true
+	}
+	return false
+}
+
 // reviewStillTwinsTx re-reads, inside the answer's transaction, whether a
-// document review is still the twin's: errReviewIsOwners when the project
-// now leaves it to the owner (the kind is kept for the park's reason); a read
-// error fails the answer. Other kinds pass.
+// document review is still the twin's: a *reviewIsOwnersError when the
+// project now leaves it to the owner; a read error fails the answer. Other
+// kinds pass.
 func (j *job) reviewStillTwinsTx(tx *sql.Tx) error {
 	if j.it.Kind != "review_doc" {
 		return nil
@@ -93,27 +119,23 @@ func (j *job) reviewStillTwinsTx(tx *sql.Tx) error {
 		return err
 	}
 	if owners {
-		j.ownersKind = kind
-		return errReviewIsOwners
+		return &reviewIsOwnersError{kind: kind}
 	}
 	return nil
 }
 
-// readReviewAsk reads a review item's ask for the lease filter (a seam:
-// tests make only this read fail).
-var readReviewAsk = (*db.DB).GetOwnerAskByID
+// readLeaseAsk reads an ask-bound item's ask for the lease filter, once per
+// probe and without its document snapshot (a seam: tests count it and make
+// it fail).
+var readLeaseAsk = (*db.DB).GetOwnerAskMetaByID
 
 // ownersReview is the lease filter's way through for a document review of a
 // project still learning: true when the project leaves it to the owner (it
-// is parked with no model call). An ask or a setting that cannot be read is
-// not (the item stays queued, no attempt spent).
-func (t *Twin) ownersReview(it db.WatchmanItem) bool {
-	if it.Kind != "review_doc" {
-		return false
-	}
-	ask, err := readReviewAsk(t.d.DB, it.RefID)
-	if err != nil {
-		log.Printf("watchman twin: item %d: %v", it.ID, err)
+// is parked with no model call). ask and err are the filter's one read of
+// the ask; an ask or a setting that cannot be read is not (the item stays
+// queued, no attempt spent).
+func (t *Twin) ownersReview(it db.WatchmanItem, ask *db.OwnerAsk, err error) bool {
+	if it.Kind != "review_doc" || err != nil {
 		return false
 	}
 	owners, _, err := reviewIsOwners(t.d.DB, it.WorkbenchID, ask.DocType, ask.DocPath)

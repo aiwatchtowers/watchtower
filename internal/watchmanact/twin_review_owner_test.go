@@ -12,6 +12,8 @@ import (
 
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/llmusage"
 	"watchtower/internal/watchman"
 )
 
@@ -202,6 +204,9 @@ func TestReviewDoc_SettingsUnread(t *testing.T) {
 	if status, _ := e.askAnswer(askID); status != "open" {
 		t.Fatalf("ask = %s, want open", status)
 	}
+	if lines := e.lines(); len(lines) != 1 || lines[0] != docParkLine(askID, it.ParkReason) {
+		t.Fatalf("lines = %q, want the last attempt's park told once", lines)
+	}
 	if e.decideCalls() != 0 || len(e.labelled) != 0 {
 		t.Fatalf("model calls: %d decide, %d label; want none", e.decideCalls(), len(e.labelled))
 	}
@@ -214,15 +219,23 @@ func TestWATCHMAN09_SwitchDuringTheDecision(t *testing.T) {
 	e := newTwinEnv(t)
 	askID, itemID := e.docAsk("plan", "docs/plans/export.md")
 	e.specReview(askID, "done", "", specResult(t))
+	cost := 0.25
 	e.decideFn = func(ctx context.Context, it watchman.Item) (watchman.Decision, error) {
 		e.setReview("review_plan", "me")
-		return approveDoc(ctx, it)
+		d, err := approveDoc(ctx, it)
+		d.Usage = &digest.Usage{Tokens: llmusage.Tokens{ReportedCostUSD: &cost}}
+		return d, err
 	}
 	e.run()
 	reason := "the owner approves plans on this project"
 	e.wantOwnersPark(askID, itemID, reason)
 	if it := e.item(itemID); it.Choice != ReviewApprove {
 		t.Fatalf("choice = %q, want the model's decision kept in the journal", it.Choice)
+	}
+	var got float64
+	e.must(e.db.QueryRow(`SELECT cost_usd FROM watchman_items WHERE id = ?`, itemID).Scan(&got))
+	if got < cost-1e-9 || got > cost+1e-9 {
+		t.Fatalf("cost_usd = %v, want the model call's %v kept", got, cost)
 	}
 	if e.decideCalls() != 1 {
 		t.Fatalf("decide calls = %d, want 1", e.decideCalls())
@@ -323,9 +336,9 @@ func TestReviewDoc_OwnersReviewWhileLearning(t *testing.T) {
 	})
 	t.Run("ask unreadable", func(t *testing.T) {
 		e, askID, itemID := setup(t, "me")
-		was := readReviewAsk
-		t.Cleanup(func() { readReviewAsk = was })
-		readReviewAsk = func(*db.DB, int64) (*db.OwnerAsk, error) { return nil, errors.New("disk I/O error") }
+		was := readLeaseAsk
+		t.Cleanup(func() { readLeaseAsk = was })
+		readLeaseAsk = func(*db.DB, int64) (*db.OwnerAsk, error) { return nil, errors.New("disk I/O error") }
 		if n := e.run(); n != 0 {
 			t.Fatalf("RunOnce = %d, want 0", n)
 		}
@@ -359,4 +372,110 @@ func TestReviewDoc_OwnersReviewWhileLearning(t *testing.T) {
 		}
 		noModel(t, e)
 	})
+}
+
+// The settings cannot be read inside the answer's transaction (the table
+// went during the model call): nothing is answered or marked, no line is
+// typed, and the attempt fails — the item queued again with it spent.
+func TestReviewDoc_SettingsUnreadInTheAnswer(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.docAsk("plan", "docs/plans/export.md")
+	e.specReview(askID, "done", "", specResult(t))
+	e.decideFn = func(ctx context.Context, it watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`DROP TABLE watchman_project_settings`)
+		e.must(err)
+		return approveDoc(ctx, it)
+	}
+	if n := e.run(); n != 1 {
+		t.Fatalf("RunOnce = %d, want 1", n)
+	}
+	if status, _ := e.askAnswer(askID); status != "open" {
+		t.Fatalf("ask = %s, want open", status)
+	}
+	if m := e.marks(askID); len(m) != 0 {
+		t.Fatalf("marks = %+v, want none", m)
+	}
+	if it := e.item(itemID); it.State != "queued" || it.Attempts != 1 {
+		t.Fatalf("item %s/%d attempts, want queued with 1 attempt", it.State, it.Attempts)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want none", lines)
+	}
+	if e.decideCalls() != 1 {
+		t.Fatalf("decide calls = %d, want 1", e.decideCalls())
+	}
+}
+
+// WATCHMAN-09, spec C9: the owner takes the plans back while the label call
+// runs — the verdict call never starts; the item parks for the owner.
+func TestWATCHMAN09_SwitchDuringTheLabel(t *testing.T) {
+	e := newTwinEnv(t)
+	e.decideFn = approveDoc
+	askID, itemID := e.docAsk("plan", "docs/plans/export.md")
+	e.specReview(askID, "done", "", specResult(t))
+	e.parkedFn = func(context.Context, string) (bool, string, error) {
+		e.setReview("review_plan", "me")
+		return false, "", nil
+	}
+	e.run()
+	e.wantOwnersPark(askID, itemID, "the owner approves plans on this project")
+	if e.decideCalls() != 0 || len(e.labelled) != 1 {
+		t.Fatalf("model calls: %d decide, %d label; want the label call only", e.decideCalls(), len(e.labelled))
+	}
+}
+
+// A learning read that fails before the decision counts as learning: the
+// item goes back to the queue, its attempt returned, with no model call.
+func TestReviewDoc_LearningUnread(t *testing.T) {
+	e := newTwinEnv(t)
+	e.decideFn = approveDoc
+	askID, itemID := e.docAsk("plan", "docs/plans/export.md")
+	e.specReview(askID, "done", "", specResult(t))
+	was := stillLearning
+	t.Cleanup(func() { stillLearning = was })
+	stillLearning = func(*db.DB, int64) (bool, error) { return false, errors.New("disk I/O error") }
+	if n := e.run(); n != 1 {
+		t.Fatalf("RunOnce = %d, want 1", n)
+	}
+	e.wantUntouched(askID, itemID)
+	if e.decideCalls() != 0 || len(e.labelled) != 0 {
+		t.Fatalf("model calls: %d decide, %d label; want none", e.decideCalls(), len(e.labelled))
+	}
+}
+
+// While learning, the lease filter reads each ask-bound item's ask once per
+// probe, without its document snapshot — one read shared by the owner-closed
+// and the owner's-review checks.
+func TestReviewDoc_LeaseReadsTheAskOnce(t *testing.T) {
+	e := newTwinEnv(t)
+	e.unlearn(false)
+	e.setReview("review_plan", "me")
+	askID, itemID := e.docAsk("plan", "docs/plans/export.md")
+	e.specReview(askID, "done", "", specResult(t))
+	qAsk, qItem := e.question("Which store?")
+	_, err := e.db.Exec(`UPDATE owner_asks SET status = 'withdrawn' WHERE id = ?`, qAsk)
+	e.must(err)
+	was := readLeaseAsk
+	t.Cleanup(func() { readLeaseAsk = was })
+	reads := map[int64]int{}
+	readLeaseAsk = func(d *db.DB, id int64) (*db.OwnerAsk, error) {
+		a, err := was(d, id)
+		if err == nil && a.DocSnapshot != "" {
+			t.Errorf("ask %d read with its snapshot", id)
+		}
+		reads[id]++
+		return a, err
+	}
+	if n := e.run(); n != 2 {
+		t.Fatalf("RunOnce = %d, want 2", n)
+	}
+	if reads[askID] != 1 || reads[qAsk] != 1 {
+		t.Fatalf("reads = %v, want one per ask", reads)
+	}
+	e.wantOwnersPark(askID, itemID, "the owner approves plans on this project")
+	var open int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE id = ? AND state != 'done'`, qItem).Scan(&open))
+	if open != 0 {
+		t.Fatal("the withdrawn question's item is still open, want it gone or closed")
+	}
 }

@@ -354,7 +354,18 @@ func (db *DB) OwnerAskOpenTx(tx *sql.Tx, id int64) (bool, error) {
 // GetOwnerAskByID returns ask id of any workbench, snapshot included, or
 // ErrAskNotFound: for a caller that knows only the id (the spec reviewer).
 func (db *DB) GetOwnerAskByID(id int64) (*OwnerAsk, error) {
-	cols, err := db.askCols(true)
+	return db.getOwnerAskByID(id, true)
+}
+
+// GetOwnerAskMetaByID is GetOwnerAskByID with the document snapshot left
+// empty: for a caller that needs only the status, the type and the path
+// (Watchman's lease filter, once per probe).
+func (db *DB) GetOwnerAskMetaByID(id int64) (*OwnerAsk, error) {
+	return db.getOwnerAskByID(id, false)
+}
+
+func (db *DB) getOwnerAskByID(id int64, withSnapshot bool) (*OwnerAsk, error) {
+	cols, err := db.askCols(withSnapshot)
 	if err != nil {
 		return nil, err
 	}
