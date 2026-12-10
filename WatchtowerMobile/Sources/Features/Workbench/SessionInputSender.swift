@@ -101,15 +101,22 @@ final class SessionInputSender {
     /// limit, or while another line to it is on its way.
     @discardableResult
     func send(sessionID: Int64, text: String) async throws -> Bool {
-        guard SessionInputText.isSendable(text) else { return false }
-        let params = try SessionInputParams(text: SessionInputText.normalize(text)).wireParams()
+        try await sendLine(sessionID: sessionID, text: text, uploadIDs: []) != nil
+    }
+
+    /// `send` with the line's images (`workbench_upload` ids), which let the text be empty; returns the action's id,
+    /// nil when nothing was sent. The Mac counts its limit with the images' paths, so it may still refuse a long text.
+    func sendLine(sessionID: Int64, text: String, uploadIDs: [String]) async throws -> String? {
+        let line = SessionInputText.normalize(text)
+        guard SessionInputText.isSendable(text) || (line.isEmpty && !uploadIDs.isEmpty) else { return nil }
+        let params = try SessionInputParams(text: line, uploadIDs: uploadIDs.isEmpty ? nil : uploadIDs).wireParams()
         return try await run(.sessionInput, sessionID: sessionID, params: params)
     }
 
     /// Finish: the Mac types its fixed wrap-up line.
     @discardableResult
     func finish(sessionID: Int64) async throws -> Bool {
-        try await run(.sessionFinishRequest, sessionID: sessionID, params: try SessionFinishRequestParams().wireParams())
+        try await run(.sessionFinishRequest, sessionID: sessionID, params: try SessionFinishRequestParams().wireParams()) != nil
     }
 
     /// Allow once or Deny on the session's prompt `requestID`; nothing
@@ -174,13 +181,15 @@ final class SessionInputSender {
         }
     }
 
-    private func run(_ kind: ActionKind, sessionID: Int64, params: [String: JSONValue]) async throws -> Bool {
+    private func run(_ kind: ActionKind, sessionID: Int64, params: [String: JSONValue]) async throws -> String? {
         delivered[sessionID] = nil
         finishDeliveries[sessionID] = nil
         let entity = SessionStarter.sessionRecordName(sessionID)
-        return try await sendGuard.run(Self.sendKey(sessionID)) {
-            _ = try await enqueue(kind, entity, params)
+        var id: String?
+        _ = try await sendGuard.run(Self.sendKey(sessionID)) {
+            id = try await enqueue(kind, entity, params)
         }
+        return id
     }
 }
 
@@ -259,7 +268,9 @@ struct SessionInputModel: Equatable {
         }
 
         var id: String { pending.id }
+        /// The owner's words; "2 images" for a line of images only.
         let text: String
+        let uploadIDs: [String]
         let state: State
         let pending: PendingAction
     }
@@ -333,10 +344,14 @@ struct SessionInputModel: Equatable {
     }
 
     private static func row(_ row: PendingAction, online: Bool) -> LineRow {
+        let line = row.action.kind == .sessionInput ? try? SessionInputParams(wireParams: row.action.params) : nil
+        let uploadIDs = line?.uploadIDs ?? []
         let text: String = if row.action.kind == .sessionFinishRequest {
             "Finish"
-        } else if case let .string(line)? = row.action.params["text"] {
-            line
+        } else if let line, !line.text.isEmpty || uploadIDs.isEmpty {
+            line.text
+        } else if !uploadIDs.isEmpty {
+            uploadIDs.count == 1 ? "1 image" : "\(uploadIDs.count) images"
         } else {
             ""
         }
@@ -351,7 +366,7 @@ struct SessionInputModel: Equatable {
         case (.pending, _):
             state = .waiting(online ? "Sending…" : BoardWriteText.waitingForMac)
         }
-        return LineRow(text: text, state: state, pending: row)
+        return LineRow(text: text, uploadIDs: uploadIDs, state: state, pending: row)
     }
 
     /// A refused line or Finish whose echo named no reason the phone words.

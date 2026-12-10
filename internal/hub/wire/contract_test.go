@@ -624,7 +624,7 @@ func TestHubContractFixture_ActionControl(t *testing.T) {
 	var f fixture
 	require.NoError(t, json.Unmarshal(raw, &f))
 	require.Equal(t, []string{"ordered_pending", "legacy_pending", "ordered_echo_applied",
-		"session_start_with_images", "unknown_future_key"}, names(f.Action))
+		"session_start_with_images", "unknown_future_key", "session_input_images"}, names(f.Action))
 	require.Equal(t, []string{"skip_to", "resend_from", "transport_switch_rejected",
 		"transport_switched_with_keybox", "unknown_kind"}, names(f.Control))
 	for _, c := range f.Action {
