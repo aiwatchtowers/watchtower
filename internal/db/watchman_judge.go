@@ -53,26 +53,23 @@ func judgeWorthy(from, to string) bool {
 }
 
 // MarkWatchmanGoalsDueAtIdle makes the judge due for the goals over targetID
-// when its agent stopped at stoppedAt and nothing under targetID is left to
-// do (todo, in progress, blocked or snoozed; targetID itself does not count
-// while it has tasks). One stop gives one run: a goal that is already due, or
-// was judged after the stop, is left alone.
+// when its agent stopped at stoppedAt. Each goal is checked over its own plan
+// (WatchmanGoalTasks): with a task left to do there (todo, in progress,
+// blocked or snoozed), the agent's own one included, it waits. A goal without
+// tasks has only the agent's stop to go by. One stop gives one run: a goal
+// that is already due, or was judged after the stop, is left alone.
 func (db *DB) MarkWatchmanGoalsDueAtIdle(ctx context.Context, targetID int64, stoppedAt, now time.Time) error {
-	if _, err := db.ExecContext(ctx, `WITH RECURSIVE up(id, depth) AS (
-			SELECT ?1, 0
+	if _, err := db.ExecContext(ctx, watchmanUpCTE+`, tree(root, id) AS (
+			SELECT target_id, target_id FROM watchman_goals WHERE target_id IN (SELECT id FROM up)
 			UNION
-			SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
-			WHERE t.parent_id IS NOT NULL AND up.depth < 64
-		), down(id) AS (
-			SELECT id FROM targets WHERE parent_id = ?1
-			UNION
-			SELECT t.id FROM targets t JOIN down ON t.parent_id = down.id
+			SELECT tree.root, t.id FROM targets t JOIN tree ON t.parent_id = tree.id
 		)
 		UPDATE watchman_goals SET judge_due_at = ?2
 		WHERE target_id IN (SELECT id FROM up) AND reached_at IS NULL AND judge_due_at IS NULL
 		  AND (judged_at IS NULL OR judged_at <= ?3)
-		  AND NOT EXISTS (SELECT 1 FROM targets WHERE id IN (SELECT id FROM down)
-			AND status IN ('todo', 'in_progress', 'blocked', 'snoozed') AND `+watchmanLeafSQL+`)`,
+		  AND NOT EXISTS (SELECT 1 FROM tree JOIN targets ON targets.id = tree.id
+			WHERE tree.root = watchman_goals.target_id AND tree.id <> tree.root
+			  AND targets.status IN ('todo', 'in_progress', 'blocked', 'snoozed') AND `+watchmanLeafSQL+`)`,
 		targetID, wmTime(now.Add(WatchmanJudgeDelay)), wmTime(stoppedAt)); err != nil {
 		return fmt.Errorf("making the judge due for the idle session of target %d: %w", targetID, err)
 	}
@@ -81,8 +78,9 @@ func (db *DB) MarkWatchmanGoalsDueAtIdle(ctx context.Context, targetID int64, st
 
 // CatchUpWatchmanGoalsDue makes the judge due for every goal something moved
 // under since its last run and no trigger saw: a task's status written past
-// setTargetStatusOn (the Desktop), or a merge of Watchman's that moved no
-// task (the umbrella landed).
+// setTargetStatusOn (the Desktop), a merge of Watchman's that moved no task
+// (the umbrella landed), or a review round that ended and left its task in
+// review (a round of a session on the tree, or of a branch of the tree).
 func (db *DB) CatchUpWatchmanGoalsDue(ctx context.Context, now time.Time) error {
 	if _, err := db.ExecContext(ctx, `WITH RECURSIVE tree(root, id) AS (
 			SELECT target_id, target_id FROM watchman_goals WHERE judge_due_at IS NULL AND reached_at IS NULL AND judged_at IS NOT NULL
@@ -96,7 +94,12 @@ func (db *DB) CatchUpWatchmanGoalsDue(ctx context.Context, now time.Time) error 
 				  AND (h.to_status = 'done' OR h.from_status = 'in_review') AND h.to_status IS NOT h.from_status)
 			OR EXISTS (SELECT 1 FROM tree JOIN watchman_items i ON i.target_id = tree.id
 				WHERE tree.root = watchman_goals.target_id AND i.kind = 'merge' AND i.outcome = 'merged'
-				  AND i.decided_at >= watchman_goals.judged_at))`,
+				  AND i.decided_at >= watchman_goals.judged_at)
+			OR EXISTS (SELECT 1 FROM review_rounds r WHERE r.status IN ('sent', 'delivered') AND r.sent_at >= watchman_goals.judged_at
+				  AND (r.session_id IN (SELECT id FROM terminal_sessions WHERE `+NotDeletingSQL+` AND target_id IN (
+						SELECT id FROM tree WHERE tree.root = watchman_goals.target_id))
+					OR (r.branch <> '' AND EXISTS (SELECT 1 FROM tree JOIN targets t ON t.id = tree.id
+						WHERE tree.root = watchman_goals.target_id AND t.project_id = r.project_id AND t.branch = r.branch)))))`,
 		wmTime(now.Add(WatchmanJudgeDelay))); err != nil {
 		return fmt.Errorf("catching up on the goals to judge: %w", err)
 	}
@@ -126,28 +129,33 @@ func (db *DB) WatchmanDueGoals(ctx context.Context, now time.Time) ([]int64, err
 	}
 	var out []int64
 	for _, id := range ids {
-		armed, err := db.WatchmanGoalArming(ctx, id)
+		armed, err := WatchmanGoalArmed(ctx, db, id)
 		if err != nil {
 			return nil, err
 		}
-		above := int64(0)
-		if len(armed) == 0 {
-			if above, err = watchmanArmedAncestorOn(ctx, db, id); err != nil {
-				return nil, err
-			}
-		}
-		if len(armed) > 0 || above != 0 {
+		if armed {
 			out = append(out, id)
 		}
 	}
 	return out, nil
 }
 
+// WatchmanGoalArmed reports whether work of targetID's goal is handed to
+// Watchman: one of WatchmanGoalArming's rows, or a target above it.
+func WatchmanGoalArmed(ctx context.Context, q Querier, targetID int64) (bool, error) {
+	rows, err := WatchmanGoalArming(ctx, q, targetID)
+	if err != nil || len(rows) > 0 {
+		return len(rows) > 0, err
+	}
+	above, err := watchmanArmedAncestorOn(ctx, q, targetID)
+	return above != 0, err
+}
+
 // WatchmanGoalArming is the arming rows reaching targetID's goal deletes:
 // its own, its tasks' and those of the sessions bound to any of them. A task
 // with a goal of its own keeps its rows, and so does a target above.
-func (db *DB) WatchmanGoalArming(ctx context.Context, targetID int64) ([]WatchmanArming, error) {
-	rows, err := db.QueryContext(ctx, watchmanGoalOwnCTE+` SELECT scope, ref_id, armed_at, armed_by FROM watchman_arming
+func WatchmanGoalArming(ctx context.Context, q Querier, targetID int64) ([]WatchmanArming, error) {
+	rows, err := q.QueryContext(ctx, watchmanGoalOwnCTE+` SELECT scope, ref_id, armed_at, armed_by FROM watchman_arming
 		WHERE (scope = 'target' AND ref_id IN (SELECT id FROM own))
 		   OR (scope = 'session' AND ref_id IN (SELECT id FROM terminal_sessions WHERE target_id IN (SELECT id FROM own) AND `+NotDeletingSQL+`))
 		ORDER BY id`, targetID)
@@ -284,16 +292,28 @@ func WatchmanItemChatKey(itemID int64) string {
 	return fmt.Sprintf("%sitem:%d", WatchmanChatKeyPrefix, itemID)
 }
 
+// roundFolderSQL is the workbench folder of round alias's session (0 = the
+// home folder); NULL when the session is gone.
+func roundFolderSQL(alias string) string {
+	return `(SELECT COALESCE(workbench_folder_id, 0) FROM terminal_sessions WHERE id = ` + alias + `.session_id AND ` + NotDeletingSQL + `)`
+}
+
 // WatchmanReviewConverged reports whether the review of head converged on
 // the workbench: a round (or a merge Watchman queued from one) approved that
-// head, and the round's session has no newer round.
-func (db *DB) WatchmanReviewConverged(ctx context.Context, workbenchID int64, head string) (bool, error) {
+// head, and the same work has no newer round, open ones included. The same
+// work is the same branch (a namesake in another folder of the workbench is
+// not), the same folder for two folder rounds, or the same session unless it
+// went on to another branch.
+func WatchmanReviewConverged(ctx context.Context, q Querier, workbenchID int64, head string) (bool, error) {
 	var ok bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM review_rounds r
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM review_rounds r
 		WHERE r.project_id = ?1 AND r.status IN ('sent', 'delivered') AND r.outcome = 'approved'
 		  AND (r.head_sha = ?2 OR EXISTS (SELECT 1 FROM watchman_items i
 			WHERE i.kind = 'merge' AND i.ref_kind = 'round' AND i.ref_id = r.id AND i.approved_head = ?2))
-		  AND NOT EXISTS (SELECT 1 FROM review_rounds n WHERE n.project_id = r.project_id AND n.session_id = r.session_id AND n.id > r.id))`,
+		  AND NOT EXISTS (SELECT 1 FROM review_rounds n WHERE n.project_id = r.project_id AND n.id > r.id AND (
+			(n.branch = r.branch AND r.branch <> '' AND (`+roundFolderSQL("n")+` <> `+roundFolderSQL("r")+`) IS NOT TRUE)
+			OR (n.branch = '' AND r.branch = '' AND n.folder_root = r.folder_root)
+			OR (n.session_id = r.session_id AND (n.branch = r.branch OR n.branch = '' OR r.branch = '')))))`,
 		workbenchID, head).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("reading the review of %s: %w", head, err)

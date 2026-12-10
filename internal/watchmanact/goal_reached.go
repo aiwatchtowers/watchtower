@@ -62,7 +62,7 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 	if p.sessions, err = r.DB.WatchmanGoalSessions(ctx, r.goal.TargetID, judgeSessionsMax); err != nil {
 		return p, err
 	}
-	if p.arming, err = r.DB.WatchmanGoalArming(ctx, r.goal.TargetID); err != nil {
+	if p.arming, err = db.WatchmanGoalArming(ctx, r.DB, r.goal.TargetID); err != nil {
 		return p, err
 	}
 	if p.workbench != 0 {
@@ -180,7 +180,7 @@ func (r *judgeRun) convergedPR(ctx context.Context, p planState, t db.Target) (i
 	if pr == nil || pr.State != "OPEN" || pr.HeadOID == "" {
 		return 0, nil
 	}
-	ok, err := r.DB.WatchmanReviewConverged(ctx, p.workbench, pr.HeadOID)
+	ok, err := db.WatchmanReviewConverged(ctx, r.DB, p.workbench, pr.HeadOID)
 	if err != nil || !ok {
 		return 0, err
 	}
