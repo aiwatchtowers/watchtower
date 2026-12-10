@@ -70,14 +70,48 @@ struct WatchmanMergePicker: View {
 
     var body: some View {
         WatchmanSectionLabel(text: WatchmanSettingsText.whoMerges)
-        Picker(WatchmanSettingsText.whoMerges, selection: Binding(get: { selection }, set: { if let value = $0 { select(value) } })) {
-            ForEach(WatchmanAutoMerge.allCases, id: \.self) { value in
-                Text(WatchmanSettingsText.segment(value)).tag(Optional(value))
-            }
+        WatchmanMergeSegments(selection: selection, select: select)
+            .disabled(!isEnabled)
+    }
+}
+
+/// The segments as a UIKit control: SwiftUI's segmented picker makes them equally wide, which cuts "Tasks: Watchman"
+/// on every iPhone. Here each is as wide as its text needs.
+struct WatchmanMergeSegments: UIViewRepresentable {
+    let selection: WatchmanAutoMerge?
+    let select: (WatchmanAutoMerge) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UISegmentedControl {
+        let control = UISegmentedControl(items: WatchmanAutoMerge.allCases.map(WatchmanSettingsText.segment))
+        control.apportionsSegmentWidthsByContent = true
+        control.accessibilityLabel = WatchmanSettingsText.whoMerges
+        control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
+        return control
+    }
+
+    func updateUIView(_ control: UISegmentedControl, context: Context) {
+        context.coordinator.select = select
+        control.isEnabled = context.environment.isEnabled
+        control.selectedSegmentIndex = selection.flatMap { WatchmanAutoMerge.allCases.firstIndex(of: $0) }
+            ?? UISegmentedControl.noSegment
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISegmentedControl, context: Context) -> CGSize? {
+        let fitting = uiView.intrinsicContentSize
+        guard let width = proposal.width, width.isFinite else { return fitting }
+        return CGSize(width: width, height: fitting.height)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var select: (WatchmanAutoMerge) -> Void = { _ in }
+
+        @objc func changed(_ control: UISegmentedControl) {
+            guard WatchmanAutoMerge.allCases.indices.contains(control.selectedSegmentIndex) else { return }
+            select(WatchmanAutoMerge.allCases[control.selectedSegmentIndex])
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .disabled(!isEnabled)
     }
 }
 

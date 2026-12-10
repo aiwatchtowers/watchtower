@@ -1,4 +1,5 @@
-import Foundation
+import SwiftUI
+import UIKit
 import WatchtowerE2ETesting
 import WatchtowerKit
 @testable import WatchtowerSync
@@ -124,5 +125,60 @@ final class WatchmanSettingsCenterTests: XCTestCase {
         )
         closeAtTeardown(session)
         return session
+    }
+}
+
+/// The "Who merges?" segments on a screen.
+@MainActor
+final class WatchmanMergePickerTests: XCTestCase {
+    /// The card's inner width on the narrowest iPhone (375 pt), rounded down.
+    private static let narrowWidth: CGFloat = 310
+
+    func testEverySegmentShowsItsWholeTextOnTheNarrowestPhone() throws {
+        for selection in WatchmanAutoMerge.allCases {
+            let (window, control) = try host(WatchmanMergePicker(selection: selection, isEnabled: true) { _ in })
+            defer { window.isHidden = true }
+            XCTAssertEqual(control.bounds.width, Self.narrowWidth, accuracy: 1)
+            let labels = Self.views(UILabel.self, in: control).filter { $0.text?.isEmpty == false }
+            XCTAssertEqual(Set(labels.compactMap(\.text)), ["Me", "Tasks: Watchman", "All: Watchman"])
+            for label in labels {
+                XCTAssertGreaterThanOrEqual(
+                    label.bounds.width + 0.5, label.intrinsicContentSize.width, "\(label.text ?? "") is cut, \(selection) picked")
+            }
+        }
+    }
+
+    func testATapPicksTheSegmentsValue() throws {
+        var picked: [WatchmanAutoMerge] = []
+        let (window, control) = try host(WatchmanMergePicker(selection: .umbrella, isEnabled: true) { picked.append($0) })
+        defer { window.isHidden = true }
+        XCTAssertEqual(control.selectedSegmentIndex, 1)
+        for index in [0, 2, 1] {
+            control.selectedSegmentIndex = index
+            control.sendActions(for: .valueChanged)
+        }
+        XCTAssertEqual(picked, [.off, .all, .umbrella])
+    }
+
+    func testALockedPickerIsDisabledAndNoValuePicksNoSegment() throws {
+        let (window, control) = try host(WatchmanMergePicker(selection: nil, isEnabled: false) { _ in })
+        defer { window.isHidden = true }
+        XCTAssertFalse(control.isEnabled)
+        XCTAssertEqual(control.selectedSegmentIndex, UISegmentedControl.noSegment)
+    }
+
+    private func host(_ picker: WatchmanMergePicker) throws -> (UIWindow, UISegmentedControl) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: VStack { picker }.frame(width: Self.narrowWidth))
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let control = try XCTUnwrap(Self.views(UISegmentedControl.self, in: window).first)
+        control.layoutIfNeeded()
+        return (window, control)
+    }
+
+    private static func views<V: UIView>(_ type: V.Type, in root: UIView) -> [V] {
+        root.subviews.flatMap { ($0 as? V).map { [$0] } ?? views(type, in: $0) }
     }
 }
