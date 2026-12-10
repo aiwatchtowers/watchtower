@@ -78,8 +78,8 @@ The existing `invalid_review_no_verdict.json` (no questions) stays as it is and 
 | Spec review loop | `specreview.AnsweredChanges`, `SeedOf`, `inputs.go` | never reached: spec/plan reviews are never verdict-optional |
 | Watchman learning | `watchman/source_asks.go:86` | today skips the row ("review answer has no verdict") — **changes**: becomes a question-shaped precedent (§6) |
 | Watchman spec marks | `watchman/source_spec.go:74` | spec/plan only; unchanged |
-| Watchman backtest options | `watchman/backtest.go:456` | today `approved`/`changes` for every review — **changes**: a verdict-optional review scores as a question (§6) |
-| Watchman twin | `watchmanact/twin_ask.go:170` → `decideReviewDoc` | **changes** (§6) |
+| Watchman backtest options | `watchman/backtest.go:456` | today `approved`/`changes` for every review — **changes**: a verdict-optional review is skipped, the twin parks it (§6) |
+| Watchman twin | `watchmanact/twin_ask.go:170` → `decideReviewDoc` | **changes**: a verdict-optional review, and a spec/plan review with questions, park for the owner (§6) |
 | `record_decision` | `tools/workbench_decisions.go:222` | parses only; unchanged |
 | Held answers | `askanswer/held.go:113` | parses, builds the line; unchanged |
 | Hub answer from the phone | `handlers/ask.go` `decodeAnswer` / `answerProblem` | `decodeAnswer` already takes `""`; `answerProblem` passes the row's `doc_type` |
@@ -108,6 +108,7 @@ On a verdict-optional review (`OwnerAsk.isVerdictOptional`, open, not under the 
 - **⌘↩** presses Send answer, **⌘⇧↩** Request changes (`keyAction(for:shift:)` reads the new `answerActions`; `keyLabel` unchanged). Help texts: "Shortcut: ⌘↩" / "Shortcut: ⌘⇧↩", as today.
 - Both are off until every question is answered; the line above them says "Answer every question" (`blocker`, existing text). Request changes also needs nothing more than today.
 - `OwnerAsksViewModel.press(_:on:)` with `verdict: nil` writes the draft's answer with no verdict; `canAnswer` checks it with `problem(kind:docType:payload:)`.
+- Tests (WatchtowerCore `Tests/Core` where the type lives there, else Desktop): `OwnerAskPresentationTests.testAnswerActionsOnAVerdictOptionalReview` (Request changes + Send answer, no Approve; a spec review and a review without questions keep today's buttons); `testKeyActionOnAVerdictOptionalReview` (⌘↩ → Send answer, ⌘⇧↩ → Request changes, and today's mapping on other asks); `OwnerAsksViewModelTests.testSendAnswerWritesNoVerdict` (stored answer has `verdict` absent and passes `problem(...)`); `testSendAnswerOffUntilEveryQuestionAnswered`.
 
 Not changed: Dismiss, the note field, margin comments, the questions card, the document, **Not clear?** (none on reviews), the "k of N" header, the closed drawer (status line, the picks read-only, the note).
 
@@ -115,7 +116,7 @@ Not changed: Dismiss, the note field, margin comments, the questions card, the d
 
 Shot of today: the closed list as it ships, `docs/design/mockups/closed-asks-list/closed-asks-big-light.png` (its review rows read "Approved · 3 comments" / "Changes requested · 2 comments · “…”"; a verdict-less review cannot be stored today, so no shot of one exists). Mockup M3.
 
-`ClosedAskList.outcome` for a review with no verdict: the picks in question order joined with "; " (the question row's rule), then "N comments" and the quoted note, joined with " · ". A review with a verdict is unchanged, and so is the rest of the row (title, status chip, time).
+`ClosedAskList.outcome` for a review with no verdict: the picks in question order joined with "; " (the question row's rule), then "N comments" and the quoted note, joined with " · ". A review with a verdict is unchanged, and so is the rest of the row (title, status chip, time). Test: `ClosedAskListTests.testOutcomeOfAVerdictlessReview` (picks, comments and note in that order; a review with a verdict unchanged).
 
 ### 5.3 iPhone: the ask screen (Proposal)
 
@@ -129,12 +130,14 @@ On a verdict-optional review (`ask.verdictOptional == true`):
 
 On an older Mac or hub (no `verdict_optional` key) the phone keeps Approve, which is still a valid answer.
 
+Tests (Kit / mobile): `AskFormTests.testVerdictOptionalReviewIsAnswerableWithoutAVerdict` (`AskDraft.isAnswerable` true with every question answered and no verdict when `verdictOptional == true`, false with a question open); `testVerdictOptionalReviewBarOffersSendAnswer` (the bar model lists Request changes + Send answer); the existing no-key test stays (Approve kept); Go `TestOwnerAskSliceCarriesVerdictOptional` (the key is true only on an open review with questions and doc_type not spec/plan) and a Kit fixture test decoding it.
+
 ## 6. Watchman (Proposal)
 
-- **Twin.** A `review_doc` item whose ask is verdict-optional goes to `decideQuestion` (the twin picks the questions' answers; `answerFromDecision` builds them; no verdict), not `decideReviewDoc`. Test: `TestTwinAnswersAVerdictOptionalReviewLikeAQuestion` — the stored answer passes `ValidateAnswer(review, other, …)` and has no verdict.
+- **Twin.** A `review_doc` item whose ask is verdict-optional is **parked for the owner**, before `decide`, with the new reason `the decision's context is in a document the twin does not read`. The point of such an ask is that its context lives in the document; `decideQuestion` builds the model's situation and the contract detector's `factText` from the title, summary, changes and questions only, so it would pick A/B/C blind and miss a contract named only in the document. Nothing is written to the ask. Test: `TestTwinParksAVerdictOptionalReview` — the item parked with that reason, the ask untouched. (Feeding the snapshot to the twin is a later target, if wanted.)
 - **Found while checking (today's bug, same fix area):** on a spec/plan review that carries questions, `decideReviewDoc` writes a verdict with `Answers: []` (`twin_review.go:216`), and `Answerer.Answer` does not validate, so `get_ask` then fails on that ask for good (`answers: question "1" has no answer`). Proposal: before `decide`, such an item parks with the new reason `the review's questions are the owner's` (the owner answers it at the Mac). Test: `TestTwinParksASpecReviewWithQuestions` — nothing written to the ask, the item parked with that reason.
 - **Learning.** `askPrecedent` (`source_asks.go`): a review with no verdict is no longer an error; it becomes a precedent like a question's — `Situation` = "Review of <doc_path> (<doc_type>)" plus `AskSituation(...)`, `Choice`/`OwnerWords` from `questionChoice`, then comments and the note; category left to the labeller, as for questions. A review with a verdict is unchanged. Test: `TestAVerdictlessReviewIsAQuestionPrecedent`.
-- **Backtest.** `askOptions`: a verdict-optional review takes the question branch (one single-select question → its labels; otherwise a free answer). Test: `TestBacktestScoresAVerdictOptionalReviewAsAQuestion`.
+- **Backtest.** The twin never answers these asks (above), so the backtest leaves them out (counted as `skipped`, not scored), like the other parked kinds. Test: `TestBacktestSkipsAVerdictOptionalReview`.
 
 ## 7. Agents (Proposal: exact texts)
 
@@ -159,10 +162,11 @@ Exact new skill text — three edits:
 ## 8. Docs (Proposal)
 
 - `docs/features/workbench.md`, the Owner asks line: "`ValidateAnswer`: a review needs a verdict" → "a review needs a verdict, except a review with questions whose `doc_type` is not spec/plan (`asks.VerdictOptional`, board #1260: Send answer, no verdict)"; one sentence on the phone's `verdict_optional` slice key.
-- `docs/features/watchman.md`: the twin's verdict-optional review goes as a question; the new park reason.
-- `docs/features/README.md`: the Workbench summary does not mention the verdict; no change. The Watchman summary lists park reasons — add the new one.
+- `docs/features/watchman.md`: the twin parks a verdict-optional review and a spec/plan review with questions; the two new park reasons; learning reads a verdict-less review as a question precedent; the backtest skips these asks.
+- `docs/features/README.md`: the Workbench summary does not mention the verdict; no change. The Watchman summary lists park reasons — add the two new ones.
 - `docs/guide/features/workbench/asks.md`: the kinds table's Review row gains "A review with questions (a decision with a longer write-up) is answered with **Send answer**; there is nothing to approve."; step 4 "**Answer**, **Send** or **Approve**" → "**Answer**, **Send**, **Send answer** or **Approve**"; the shortcuts line "**⌘⇧Return** presses **Request changes** on a review" stays true.
 - `docs/guide/features/iphone.md` (line 95): "a review (hold a paragraph to comment; **Request changes** needs a comment or note)" gains "; a review with questions has **Send answer** instead of **Approve**".
+- `docs/guide/troubleshooting/workbench-session-or-ask-stuck.md`: a new symptom line — "An agent says it can't read your answer (`verdict: required for a review`) → the session started before Watchtower updated; relaunch it (or run `/mcp` to reconnect). Your answer is kept."
 - `docs/inventory/`: no guard test pins "a review with questions needs a verdict"; the guards that pin a review's verdict (`TestAReviewWithoutAVerdictIsInvalidAnswer`, `TestGosInvalidAnswerFixtureIsInvalidAnswerWithGosMessage`, Swift `OwnerAskAnswerValidationTests` line 31, `OwnerAsksStructuredAnswerTests` line 255) use payloads without questions and keep passing unchanged. No inventory entry changes; DEV-04 gains its history line (§7).
 
 ## 9. Failure paths
@@ -199,8 +203,8 @@ One ask approves all of this: the review ask this spec is filed with (its approv
 4. **Mac closed asks list shows the picks for a verdict-less review** (§5.2, M3). *If no:* the row shows only comments and the note, often an empty line.
 5. **Phone bottom bar: Request changes + Send answer** (§5.3, P1), via a new slice key `verdict_optional`. *If no:* the phone keeps Approve on such asks (answers still valid) and the slice is unchanged.
 6. **`get_ask` text drops the `Verdict:` line when there is none** (§2). *If no:* it prints `Verdict: none`.
-7. **Watchman twin answers a verdict-optional review like a question** (§6). *If no:* such items park with "the review's questions are the owner's".
+7. **Watchman twin parks a verdict-optional review for the owner** (§6) — it does not read the document. *If no:* the twin answers it like a question from the title, summary and questions only (blind to the document), or the snapshot is fed to the twin (a separate target).
 8. **Watchman twin parks a spec/plan review that has questions** (§6, a bug found here). *If no:* left as is — the twin can store an answer `get_ask` never reads; to be fixed separately.
-9. **Watchman learns from a verdict-less review as a question precedent, and the backtest scores it as one** (§6). *If no:* those asks are skipped by learning (counted as unreadable) and scored as approved/changes options in the backtest.
+9. **Watchman learns from a verdict-less review as a question precedent; the backtest skips these asks** (§6). *If no:* learning skips them too (counted as unreadable).
 10. **Tool, schema, error hint and skill v27 texts** (§7). *If no:* agents keep not knowing the route; the verdict change alone helps only asks the owner prompts by hand.
 11. **v1 limit: an old MCP server cannot read the new answer until the session relaunches** (§9). *If no:* the Mac must not write a verdict-less answer until it knows every live session's MCP server is new — needs a version handshake that does not exist today (a separate target).
