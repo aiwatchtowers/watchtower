@@ -245,6 +245,7 @@ struct WatchmanArmControl: View {
             // Without a row of its own the session is taken back on its target.
             if state.ownRow {
                 Divider()
+                if let target = Self.directUnderTarget(state) { Text(Copy.alsoThroughTarget(target)) }
                 Button(Copy.takeBack) {
                     // A failure is the control's notice.
                     Task { try? await center.takeBack(sessionID: id) }

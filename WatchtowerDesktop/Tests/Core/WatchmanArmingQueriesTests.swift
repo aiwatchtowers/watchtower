@@ -92,6 +92,30 @@ final class WatchmanArmingQueriesTests: XCTestCase {
         }
     }
 
+    /// Go lets an armed target, at any depth, merge for a session that ended
+    /// (`WatchmanItemArmed`): a finished session with its own row names that
+    /// target, without a goal. Under the target alone it is not listed.
+    func testFinishedSessionWithItsOwnRowNamesTheArmedTarget() throws {
+        try pool.write { db in
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: group)
+            try TestDatabase.insertWatchmanGoal(db, target: group, verdicts: ["met"])
+            try TestDatabase.insertWatchmanGoal(db, target: task, verdicts: ["open"])
+            try TestDatabase.armWatchman(db, "target", group, at: Self.early)
+            let direct = try session(db, target: group)
+            let nested = try session(db, target: task)
+            let coveredOnly = try session(db, target: task)
+            for id in [direct, nested] { try TestDatabase.armWatchman(db, "session", id, at: Self.late) }
+            for id in [direct, nested, coveredOnly] {
+                try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, id])
+            }
+            let expected = WatchmanArmedState(arming: .viaTarget(since: date(Self.early)), ownRow: true, target: group,
+                                              isFinished: true)
+            let states = try WatchmanArmingQueries.armedSessions(db)
+            XCTAssertEqual(states, [direct: expected, nested: expected])
+        }
+    }
+
     /// The target goes while its session is armed: the session stays armed
     /// and falls back to the look without a goal.
     func testTargetDeletedWhileArmedLeavesAGoallessSession() throws {

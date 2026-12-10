@@ -10,7 +10,9 @@ import GRDB
 /// live one under an armed target at any depth (the oldest arming covers
 /// it). A finished session's own row stays while Watchman has its handover
 /// or its merge (`PruneWatchmanArming`): it can be taken back, but has no
-/// Watchman view, so it comes without a goal.
+/// Watchman view, so it comes without a goal. An armed target above it still
+/// authorizes that work (Go's `WatchmanItemArmed`), so it is named too; a
+/// finished session without its own row is not listed.
 package enum WatchmanArmingQueries {
     private static let agent = "ts.delete_requested_at IS NULL AND ts.kind <> 'shell'"
 
@@ -27,10 +29,12 @@ package enum WatchmanArmingQueries {
               UNION
               SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
             )
-            SELECT ts.id, ts.target_id, sub.root, a.armed_at FROM terminal_sessions ts
+            SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, sub.root, a.armed_at FROM terminal_sessions ts
             JOIN sub ON ts.target_id = sub.id
             JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
-            WHERE ts.finished_at IS NULL AND \(agent) ORDER BY ts.id, a.armed_at, sub.root
+            WHERE \(agent) AND (ts.finished_at IS NULL OR EXISTS (
+              SELECT 1 FROM watchman_arming own WHERE own.scope = 'session' AND own.ref_id = ts.id))
+            ORDER BY ts.id, a.armed_at, sub.root
             """)
         guard !direct.isEmpty || !covered.isEmpty else { return [:] }
 
@@ -48,9 +52,11 @@ package enum WatchmanArmingQueries {
         for row in covered {
             let id: Int64 = row["id"]
             guard seen.insert(id).inserted else { continue }
+            let finished: Bool = row["finished"]
+            let goal = try finished ? nil : nearestGoal(db, from: row["target_id"], goals: goals)
             states[id] = WatchmanArmedState(
                 arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id] != nil,
-                target: row["root"], goal: try nearestGoal(db, from: row["target_id"], goals: goals)
+                target: row["root"], goal: goal, isFinished: finished
             )
         }
         return states

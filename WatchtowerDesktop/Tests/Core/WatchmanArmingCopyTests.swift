@@ -26,6 +26,24 @@ final class WatchmanArmingCopyTests: XCTestCase {
         XCTAssertEqual(Copy.daemonStopped, WatchmanJournalCopy.daemonStopped)
     }
 
+    /// One way out for the hint over the hidden terminal, the answer's
+    /// notice and ⌃`'s help: it names only what the session can be taken
+    /// back with.
+    func testTakeBackFirstFollowsTheArming() {
+        let own = WatchmanArmedState(arming: .direct(since: nil), ownRow: true)
+        XCTAssertEqual(Copy.takeBackFirst(own, note: "Press Return"), "Take back first. Press Return")
+        XCTAssertEqual(Copy.takeBackFirst(own), "Watchman has this session — Take back to switch")
+
+        let target = WatchmanArmedState(arming: .viaTarget(since: nil), target: 7)
+        XCTAssertEqual(Copy.takeBackFirst(target, note: "Press Return"), "Take #7 back on its panel first. Press Return")
+        XCTAssertEqual(Copy.takeBackFirst(target), "Take #7 back on its panel first.")
+
+        let both = WatchmanArmedState(arming: .viaTarget(since: nil), ownRow: true, target: 7)
+        XCTAssertEqual(Copy.takeBackFirst(both, note: "Press Return"),
+                       "Take back both this session and #7 (on its panel) first. Press Return")
+        XCTAssertEqual(Copy.takeBackFirst(both), "Take back both this session and #7 (on its panel) first.")
+    }
+
     /// The tuning spec's instruction copy (§2, §3), verbatim.
     func testInstructionCopyIsVerbatim() {
         XCTAssertEqual(Copy.fieldLabel, "Instruction for Watchman (optional)")

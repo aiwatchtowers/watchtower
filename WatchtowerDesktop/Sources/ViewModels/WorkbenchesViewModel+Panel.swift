@@ -473,15 +473,17 @@ extension WorkbenchesViewModel {
     }
 
     /// Why ⌃` is off, when Watchman's having the session on screen is the
-    /// reason; empty while ⌃` works or a focused shell turns it off.
+    /// reason, and what to take back; empty while ⌃` works or a focused
+    /// shell turns it off. Of two held sessions, the one focused last.
     func workchatToggleHelp(projectID: Int64) -> String {
         let panes = layout(projectID: projectID).visiblePanes
-        guard workchatTogglePane(projectID: projectID) == nil,
-              panes.contains(where: { WorkspaceView($0) == .watchman }) else { return "" }
+        let held = panes.filter { WorkspaceView($0) == .watchman }.compactMap(WorkspaceLayout.sessionID(of:))
+        guard workchatTogglePane(projectID: projectID) == nil, let first = held.first else { return "" }
         let shown = panes.compactMap(WorkspaceLayout.sessionID(of:))
         if let focused = terminalCenter?.focusOrder.last(where: shown.contains),
            !offersSessionViews(focused, projectID: projectID) { return "" }
-        return WatchmanArmingCopy.toggleHeldHelp
+        let id = terminalCenter?.focusOrder.last(where: held.contains) ?? first
+        return WatchmanArmingCopy.takeBackFirst(watchman?.armedState(sessionID: id) ?? .unarmed)
     }
 
     /// The keyboard went into session `id`'s Workchat (its composer or its

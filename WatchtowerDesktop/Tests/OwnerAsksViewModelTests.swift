@@ -938,13 +938,13 @@ final class OwnerAsksViewModelTests: XCTestCase {
         let notice = try XCTUnwrap(vm.asks.answerNotices[askID])
         XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), held)
         center.answerHints[s.id] = .typed
-        XCTAssertNoThrow(try view.inspect().find(text: WatchmanArmingCopy.takeBackFirst(OwnerAsksViewModel.answerTypedNote)))
+        XCTAssertNoThrow(try view.inspect().find(text: "Take back first. " + OwnerAsksViewModel.answerTypedNote))
         center.answerHints[s.id] = .held
         // It goes by itself: nothing to take back for.
         XCTAssertNoThrow(try view.inspect().find(text: OwnerAsksViewModel.answerHeldNote(for: s.kind.agent)))
         center.answerHints[s.id] = nil
         center.pasteHints.insert(s.id)
-        XCTAssertNoThrow(try view.inspect().find(text: WatchmanArmingCopy.takeBackFirst(OwnerAsksViewModel.sentNote(into: s.kind.agent))))
+        XCTAssertNoThrow(try view.inspect().find(text: "Take back first. " + OwnerAsksViewModel.sentNote(into: s.kind.agent)))
 
         watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [:])
         vm.watchman = watchman

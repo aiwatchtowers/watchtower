@@ -684,6 +684,12 @@ final class WatchmanCenter {
         armings.map { Set($0.filter { $0.value.goal != nil }.keys) }
     }
 
+    /// How Watchman has the session; nil unless it shows its Watchman view.
+    func heldState(sessionID id: Int64) -> WatchmanArmedState? {
+        guard let state = armings?[id], state.goal != nil else { return nil }
+        return state
+    }
+
     /// Follows the arming in `pool` for the app's life; a second call
     /// replaces the first.
     func observeArming(pool: DatabasePool) {
@@ -751,13 +757,14 @@ final class WatchmanCenter {
     /// who has it. Whoever deletes the row first wins: when the phone or the
     /// daemon did, this one's refusal is no error, and no Undo is offered. A
     /// lost reply with the row gone counts as done. Any other failure leaves
-    /// the pane, shows its line and throws.
+    /// the pane, shows its line and throws. A finished session is not listed
+    /// without its row, so the target that still covers it is named here.
     func takeBack(sessionID id: Int64) async throws {
         let scope = WatchmanArmScope.session(id)
         guard armingHere.insert(scope).inserted else { return }
         armNotices[scope] = nil
         // Go never hands a finished session over again: no Undo for it.
-        let finished = armedState(sessionID: id).isFinished
+        let before = armedState(sessionID: id)
         let outcome = await call(["watchman", "disarm"] + scope.flags(disarm: true) + ["--json"], timeout: Self.armTimeout)
         await settleArming()
         armingHere.remove(scope)
@@ -767,12 +774,19 @@ final class WatchmanCenter {
                 armNotices[scope] = line
                 throw WatchmanCallError(line: line)
             }
-            if outcome.refused { return }
-        } else if let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout), !reply.sidecarError.isEmpty {
-            armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote
         }
+        var notes: [String] = []
+        if before.isFinished, let target = before.target, !armedState(sessionID: id).isArmed {
+            notes.append(WatchmanArmingCopy.targetStillArmed(target))
+        }
+        if outcome.failure == nil, let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout),
+           !reply.sidecarError.isEmpty {
+            notes.append(WatchmanArmingCopy.takeBackSidecarNote)
+        }
+        armNotices[scope] = notes.isEmpty ? nil : notes.joined(separator: "\n")
+        if outcome.refused { return }
         // Its target still hands it over: it is not the owner's yet.
-        guard !finished, !armedState(sessionID: id).isArmed else { return }
+        guard !before.isFinished, !armedState(sessionID: id).isArmed else { return }
         show(WatchmanTakeBackToast(sessionID: id, phase: .offered))
     }
 

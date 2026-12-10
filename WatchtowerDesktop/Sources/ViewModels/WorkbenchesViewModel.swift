@@ -859,7 +859,7 @@ final class WorkbenchesViewModel {
         decisionDiscuss.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
-        asks.isWithWatchman = { [weak self] in self?.watchman?.heldSessions?.contains($0) == true }
+        asks.heldState = { [weak self] in self?.watchman?.heldState(sessionID: $0) }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in
             self?.showAnsweredSession(sessionID, projectID: projectID, delivery: delivery)
         }

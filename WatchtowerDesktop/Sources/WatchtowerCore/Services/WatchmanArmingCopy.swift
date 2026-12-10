@@ -28,6 +28,20 @@ package enum WatchmanArmingCopy {
         "Takes back only this session's own hand-over; #\(target) still hands it to Watchman"
     }
 
+    /// The menu's line over Take back, for the same session.
+    package static func alsoThroughTarget(_ target: Int64) -> String {
+        "Also handed over through #\(target): take it back on its panel too"
+    }
+
+    /// After Take back of a finished session under an armed target: nothing
+    /// else on the session shows that Watchman still has its merge.
+    package static func targetStillArmed(_ target: Int64) -> String {
+        "#\(target) is still handed over: take it back on its panel too, or Watchman keeps merging"
+    }
+
+    /// The Watchman view's link to the covering target.
+    package static func openTarget(_ target: Int64) -> String { "Open #\(target) on the board" }
+
     /// "since 01:40"; just "on" without a time. No mode word (tuning D8:
     /// "Sleep" meant nothing to the owner).
     package static func since(_ since: Date?, calendar: Calendar = .current) -> String {
@@ -71,9 +85,19 @@ package enum WatchmanArmingCopy {
     package static let sessionIsYours = "Session is yours"
     package static let undo = "Undo"
     package static let toggleHeldHelp = "Watchman has this session — Take back to switch"
-    /// A line left for the owner in the terminal of a session Watchman has:
-    /// the terminal comes back with Take back.
-    package static func takeBackFirst(_ note: String) -> String { "Take back first. \(note)" }
+    /// What gives the terminal of a session Watchman has back to the owner:
+    /// the session's own Take back, its target's, or both. With `note`, the
+    /// line left for the owner in that terminal; without, why ⌃` is off.
+    package static func takeBackFirst(_ state: WatchmanArmedState, note: String? = nil) -> String {
+        guard let target = state.target else {
+            return note.map { "Take back first. \($0)" } ?? toggleHeldHelp
+        }
+        let way = state.ownRow
+            ? "Take back both this session and #\(target) (on its panel) first."
+            : "Take #\(target) back on its panel first."
+        return note.map { "\(way) \($0)" } ?? way
+    }
+
     package static let paneTitle = "Watchman has this session"
 
     /// What Go refuses an Undo with: whole sentences, shown as they are.

@@ -1347,6 +1347,64 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertNil(h.center.takeBackToast)
     }
 
+    /// `held()`, its target armed too, and the session finished.
+    private func finishedUnderArmedTarget() async throws -> Held {
+        let h = try await held()
+        try await h.pool.write { db in
+            try TestDatabase.armWatchman(db, "target", h.target)
+            try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                           arguments: [h.session])
+        }
+        await untilObserved {
+            let state = h.center.armedState(sessionID: h.session)
+            return state.isFinished && state.target == h.target
+        }
+        return h
+    }
+
+    /// The armed target still lets Watchman merge for a finished session:
+    /// the menu says so before Take back and a notice after it, when the
+    /// session itself shows no mark any more.
+    func testFinishedSessionUnderAnArmedTargetNamesItBeforeAndAfterTakeBack() async throws {
+        let h = try await finishedUnderArmedTarget()
+        XCTAssertEqual(h.center.heldSessions, [], "it keeps its terminal")
+        XCTAssertNoThrow(try control(h).inspect().find(text: "Also handed over through #\(h.target): take it back on its panel too"))
+
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNil(h.center.takeBackToast, "no Undo for a finished session")
+        let notice = "#\(h.target) is still handed over: take it back on its panel too, or Watchman keeps merging"
+        XCTAssertEqual(h.center.armNotices[.session(h.session)], notice)
+        XCTAssertNoThrow(try control(h).inspect().find(text: notice))
+    }
+
+    /// The same when the reply is lost, or another client took the session
+    /// back first: the row is gone and the target still covers it.
+    func testFinishedSessionNamesItsTargetWhateverTheReply() async throws {
+        let replies = ["", #"{"ok":false,"error":"the session was not handed to Watchman"}"#]
+        for reply in replies {
+            let h = try await finishedUnderArmedTarget()
+            h.runner.reply("disarm", reply, exitCode: 1)
+            try await h.center.takeBack(sessionID: h.session)
+            XCTAssertEqual(h.center.armNotices[.session(h.session)], Copy.targetStillArmed(h.target), reply)
+            XCTAssertNil(h.center.takeBackToast, reply)
+        }
+    }
+
+    /// Take back failed with the row still there: only the failure shows.
+    func testFailedTakeBackOfAFinishedSessionSaysOnlyWhy() async throws {
+        let h = try await finishedUnderArmedTarget()
+        h.runner.onVerb { _ in }
+        h.runner.reply("disarm", "", exitCode: 1, stderr: "error: opening database: locked")
+        do {
+            try await h.center.takeBack(sessionID: h.session)
+            XCTFail("a failed Take back throws")
+        } catch {
+            XCTAssertEqual(h.center.armNotices[.session(h.session)], error.localizedDescription)
+        }
+        XCTAssertEqual(h.center.armedState(sessionID: h.session).target, h.target)
+    }
+
     /// The longest text of each state fits its button, measured with the
     /// button's font: full in a whole pane, without "Watchman · " in a split.
     func testTheLongestLabelOfEachStateFitsTheArmedButton() throws {

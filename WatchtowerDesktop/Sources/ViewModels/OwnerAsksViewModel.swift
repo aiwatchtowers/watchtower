@@ -144,6 +144,9 @@ final class OwnerAsksViewModel {
     private(set) var benchFolders: [Int64: BenchFolders] = [:]
     /// The last answer's outcome per ask id, until dismissed.
     private(set) var answerNotices: [Int64: AnswerNotice] = [:]
+    /// The session each of those answers went to: a stall restart may have
+    /// moved the ask after its card was read.
+    private(set) var answeredSessions: [Int64: Int64] = [:]
     /// The asks answered (or found withdrawn) from a Quick ask's row, as
     /// they were, until their notice is dismissed (`quickNotices`).
     private(set) var quickAnswered: [Int64: OwnerAsk] = [:]
@@ -300,8 +303,9 @@ final class OwnerAsksViewModel {
     /// An answer's line went to `sessionID` (sent, typed, copied or held):
     /// the page shows that terminal and moves the keyboard into it.
     @ObservationIgnored var onDelivered: ((_ projectID: Int64, _ sessionID: Int64, _ delivery: Delivery) -> Void)?
-    /// Whether the session shows its Watchman view, not its terminal.
-    @ObservationIgnored var isWithWatchman: (Int64) -> Bool = { _ in false }
+    /// How Watchman has a session that shows its Watchman view, not its
+    /// terminal; nil for any other.
+    @ObservationIgnored var heldState: (Int64) -> WatchmanArmedState? = { _ in nil }
     /// A workbench's open asks were read: the page opens a new one's drawer
     /// if its session is on screen (`WorkbenchesViewModel.openNewAsk`).
     @ObservationIgnored var onLoaded: ((_ projectID: Int64) -> Void)?
@@ -980,19 +984,22 @@ final class OwnerAsksViewModel {
         min(max(width, drawerWidthRange.lowerBound), drawerWidthRange.upperBound)
     }
 
-    /// An answer notice's text, naming the agent of the session the ask
-    /// came from (board #399). A line the owner must send by hand needs the
-    /// terminal: Take back first when Watchman has the session.
+    /// An answer notice's text, naming the agent of the session the answer
+    /// went to (board #399), else the card's. A line the owner must send by
+    /// hand needs the terminal: it says what to take back first when
+    /// Watchman has that session.
     func noticeText(_ notice: AnswerNotice, ask: OwnerAsk) -> String {
         if ask.automationRunID != nil, notice == .delivered(.noSession) { return Self.automationAnswerNote }
-        let text = notice.text(agent: ask.sessionID.flatMap { terminalCenter?.agent(of: $0) })
+        let sessionID = answeredSessions[ask.id] ?? ask.sessionID
+        let text = notice.text(agent: sessionID.flatMap { terminalCenter?.agent(of: $0) })
         guard notice == .delivered(.typed) || notice == .delivered(.copied),
-              ask.sessionID.map(isWithWatchman) == true else { return text }
-        return WatchmanArmingCopy.takeBackFirst(text)
+              let state = sessionID.flatMap(heldState) else { return text }
+        return WatchmanArmingCopy.takeBackFirst(state, note: text)
     }
 
     func dismissNotice(askID: Int64) {
         answerNotices[askID] = nil
+        answeredSessions[askID] = nil
         quickAnswered[askID] = nil
     }
 
@@ -1127,6 +1134,7 @@ final class OwnerAsksViewModel {
             }
         }
         answerNotices[askID] = .delivered(delivery)
+        answeredSessions[askID] = sessionAtWrite
         if delivery != .noSession, let sessionID = sessionAtWrite {
             showHint(delivery, sessionID: sessionID)
             if drawerAskIDs[projectID] == askID { closeDrawer(projectID: projectID) }
