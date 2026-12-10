@@ -27,7 +27,7 @@ owner wants a setting per project: for the design, the spec and the plan, "me" o
 | C9 | The setting is enforced in code before any model call. No goal, instruction or learned rule can give Watchman a review the owner kept. | author; follows from C1 |
 | C10 | On a project with work already handed over and no choice yet, the rows are pre-set to Watchman, the value in force (C7), not to the last project's choice: pressing Hand over must not silently change how the running sessions are treated. The hint says so. | author, **for the owner to confirm in this review**; narrows C3 |
 | C11 | Switching to Watchman does not hand over a review that already waits for the owner; the next one is Watchman's. The caption in Project setup says so. | author, **for the owner to confirm in this review** |
-| C12 | The order is design, spec, plan: a session cannot file the next document while its earlier one waits for an answer. | author; the mockup's promise that the session waits (ask #2342) |
+| C12 | The order is design, spec, plan: a session cannot file the next document until its earlier one is approved: one that waits for an answer or was sent back holds the next. An earlier document cannot be filed beside an open later one. This holds in every workbench session, also one not handed to Watchman; today only an open spec holds a plan. | author, **for the owner to confirm in this review**; from the mockup's promise that the session waits (ask #2342) |
 
 ## Out of scope
 
@@ -109,8 +109,13 @@ when the owner switches to Watchman: that review is the owner's, the next one is
 - `asks.Validate` accepts `design` for a review; the error becomes "must be design, spec, plan or other". `specreview.DocType` gains `Design`.
 - A design review is a Markdown file that links the mockup (`doc_path` takes text files only).
 - The independent reviewer and its author loop stay for specs and plans only; a design goes straight to the owner or to Watchman.
-- **The gate (C12).** Today `planAfterSpec` refuses a plan while the same session has an open spec review. It becomes `docAfterEarlier`: a spec is refused while the session has an open design review, a plan while it has an open design or spec review. The query (`OpenSpecAskOfSession`) takes the list of types. The message names the ask: "doc_type: the design in ask #N is not answered yet — file the spec for review after it is approved". An answered or withdrawn ask holds nothing. A new round of the same document (`previous_ask_id`) is not held by its own earlier ask. As today, the gate covers asks of one session, and a document filed as `other` passes it.
-- The tool schema and both agent skills name the type and say when to use it: a mockup or a layout to approve before the spec. This is a new version of each skill, with the old texts kept in `testdata` as before.
+- **The gate (C12).** Today `planAfterSpec` refuses a plan only while the same session has an open spec review, so any answer lets the plan through, also "changes". It becomes `docAfterEarlier`, for every workbench session:
+  - *What holds.* A design holds the spec and the plan, a spec holds the plan. A document holds while its newest review that is not withdrawn is open, or was answered with the verdict `changes` (by the owner or by Watchman). Reviews are of one document when they have the same `doc_path` or are linked by `previous_ask_id`. An approval, with comments or without, lets the next one through.
+  - *Messages.* Open spec: today's text, word for word. Open design: "doc_type: the design in ask #N is not answered yet — file the spec for review after it is approved". Sent back: "doc_type: the design in ask #N was sent back — file its next round, and the spec after that is approved". "design", "spec" and "plan" change with the types.
+  - *An earlier document filed later.* A design is refused while the session has an open spec or plan review, a spec while it has an open plan review: "doc_type: the spec in ask #N is still in review — withdraw it, file the design, and file the spec again after the design is approved". So no later document can be approved while an earlier one waits. After the later one is answered, the earlier one can be filed, and holds whatever comes next.
+  - *What holds nothing.* A withdrawn review (a sent-back round before it still holds), another session's reviews, and a document filed as `other`, which also passes the gate. A document that was sent back and then dropped is closed by one more round that says so.
+  - *Where.* The check runs before the ask is recorded, as today, and again in the transaction that inserts it, so two filings at once cannot both pass.
+- The tool schema and both agent skills name the type and say when to use it: a mockup or a layout to approve before the spec. They also state the order of the gate. This is a new version of each skill, with the old texts kept in `testdata` as before.
 - An agent that still files a mockup as `other` gets today's behaviour (C5).
 
 `owner_asks.doc_type` has no CHECK, so there is no table rebuild; the comment in `schema.sql` is updated.
@@ -158,7 +163,9 @@ No workbench session's tool may write them (#2730 §6).
 | The hand-over fails or the process dies mid-write | one transaction: neither the choices nor the arming are stored |
 | Target panel: choices stored, then `arm --target` fails | the choices stay, nothing is armed; Retry does only what is missing |
 | A design is filed and the session dies before its answer | the open ask still holds only that session; another session can file its own spec |
-| The design is answered between the gate's read and the new ask's write | the filing is refused once; the agent files again after the answer line |
+| The design is answered just after the gate refused the spec | the agent files the spec again after the answer line |
+| One session files a design and a spec at the same moment | the gate's second check, in the insert's transaction: the first one in wins, the other is refused |
+| The session dies after its design was sent back | the new session is not held, as with an open design |
 | Twin cannot read the settings | the item is retried; after the last attempt it is parked for the owner. The model is never asked |
 | Daemon stops during the model call | nothing is stored; the item is leased again after the restart and reads the setting anew |
 | Daemon stops after the park is stored, before the session is told | the ask waits for the owner; the line may be missing, as for any park today |
@@ -175,7 +182,7 @@ No workbench session's tool may write them (#2730 §6).
 | `internal/tools/workbench_asks*_test.go`, `internal/asks`: the doc_type error text | yes where pinned | the new text |
 | Tower goldens, `make gen-interface-check` | yes | regenerated |
 | `internal/workbenchfolders/merge_test.go`, `internal/watchman/projectsettings_test.go` | no: they cover `auto_merge`, whose rule stays | cases for the new keys added |
-| `internal/tools/workbench_spec_review_loop_test.go:369` (a plan waits for its spec) | no: the message for a spec stays word for word | cases for a design added |
+| `internal/tools/workbench_spec_review_loop_test.go:369` (a plan waits for its spec) | no: the message for an open spec stays word for word, and its answer `{}` has no verdict, so it holds nothing | unchanged; the new cases go into `TestAskOwner_DocAfterEarlier` |
 | The twin's learning tests in `internal/watchmanact` (items wait queued while learning) | no: their projects store no Me | the new test beside them |
 | `SpecReviewViewTests` :350 | no: the reviewer view stays for spec and plan | a `design` case added |
 | `WatchmanProjectSetupModelTests`, Kit `WatchmanSettingsModelTests` | yes where they pin the save call | the new `settings` map |
@@ -205,7 +212,9 @@ chose. No existing contract is changed.
 | Still learning: the owner's review is parked and the session told; Watchman's stays queued; unreadable stays queued; switched after the lease goes back to the queue | `TestReviewDoc_OwnersReviewWhileLearning` (four cases) | 12 |
 | Merge of workbenches: the stricter stays; a lone `watchman` is not carried over, a lone `me` is | `TestMerge_StricterReviews`, `TestMerge_LoneWatchmanReviewIsDropped` | 12 |
 | `design` accepted, gets no reviewer | `TestAsk_DesignReview`, `TestAskOwner_DesignHasNoReviewer` | 12 |
-| The gate: spec after design, plan after design and spec; answered, withdrawn, own earlier round and another session hold nothing | `TestAskOwner_DocAfterEarlier` | 12 |
+| The gate: spec after design, plan after design and spec; open and sent back hold, approved (also with comments), withdrawn and another session do not; a withdrawn round after a sent-back one still holds; same path without `previous_ask_id` is the same document; a session not handed to Watchman is held too | `TestAskOwner_DocAfterEarlier` | 12 |
+| An earlier document is refused beside an open later one, and passes once that is withdrawn or answered | `TestAskOwner_EarlierDocBesideLater` | 12 |
+| Two filings at once: one passes | `TestFileAsk_GateInTransaction` | 12 |
 | Switching to Watchman leaves a parked review with the owner | `TestReviewDoc_ParkedStaysTheOwners` | 12 |
 | Phone record and refusal codes | `TestWatchmanSessionSlice_Reviews`, `TestHubWatchmanHandOver_Reviews` | 12 |
 | Mac sheet: asks only the unset rows, one line later, unreadable settings block Hand over, set elsewhere | `WatchmanArmSheetTests.testReviewRows…` (one test each) | 13 |
@@ -221,6 +230,7 @@ chose. No existing contract is changed.
 13. Mac: the sheet, the setup card, Project setup, the target panel, the tray; the guide page. Depends on 7 and 12.
 14. iPhone: the hand-over sheet, the setup card and the rows in Project setup. Depends on 10 and 12; the card and the rows also on #2731's Project setup page and its record, without which they have nothing to show.
 
-The feature note (`docs/features/watchman.md`) is updated in Task 11, which stays last. The umbrella goes into main only with
+The feature note (`docs/features/watchman.md`) is updated in Task 11, which stays last. Task 12 updates the plan-order
+paragraph of `docs/features/spec-review.md` with the gate. The umbrella goes into main only with
 Tasks 12, 13 and 14 and with #2731's four parts (§5) in it: after Task 12 alone the Mac and the phone could not hand over a new project,
 and without #2731 there is no project chat to change the choice in (C4).
