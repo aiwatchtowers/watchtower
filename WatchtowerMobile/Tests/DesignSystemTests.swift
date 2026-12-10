@@ -78,6 +78,8 @@ final class DesignSystemTests: XCTestCase {
             lineWidth: Stroke.hairline
         ))
         XCTAssertEqual(Card.paint(.highlighted), Card.Paint(fill: Fill.selected, stroke: .accentColor, lineWidth: Stroke.selection))
+        XCTAssertEqual(Card.paint(.watchman), Card.Paint(
+            fill: Fill.card, stroke: PhoneTone.purple.color.opacity(ChipTint.strokeOpacity), lineWidth: Stroke.hairline))
         XCTAssertEqual(Card.padding, EdgeInsets(top: Spacing.cozy, leading: Spacing.medium, bottom: Spacing.cozy, trailing: Spacing.medium))
     }
 

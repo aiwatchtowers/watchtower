@@ -83,9 +83,9 @@ const (
 	watchmanNoGuardWarning   = "Watchman's git guard can't be installed in this repository"
 )
 
-// watchmanGrants is the device grant of every watchman_* action: what gives
+// watchmanKindGrants is the device grant of every watchman_* action: what gives
 // the twin more needs one, taking back needs none.
-var watchmanGrants = map[string]string{
+var watchmanKindGrants = map[string]string{
 	"watchman_hand_over":      "permissions",
 	"watchman_undo_take_back": "permissions",
 	"watchman_goal_set":       "typing",
@@ -130,7 +130,7 @@ func (h *Handlers) watchmanAction(timeoutMsg string, work func(context.Context, 
 // watchmanGrant is whether r's phone is still linked, under the link r came
 // in on, and holds its kind's grant.
 func (h *Handlers) watchmanGrant(r actions.Request) (actions.Outcome, bool) {
-	grant, known := watchmanGrants[r.Action.Kind]
+	grant, known := watchmanKindGrants[r.Action.Kind]
 	if known && grant == "" {
 		return actions.Outcome{}, true
 	}
@@ -169,7 +169,7 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 			return watchmanact.SyncArming(ctx, w.Workspace, h.d.DB, before, w.Nudge)
 		},
 	}
-	if watchmanGrants[r.Action.Kind] == "" {
+	if watchmanKindGrants[r.Action.Kind] == "" {
 		return deps
 	}
 	deps.BeforeWrite = func() error {

@@ -54,6 +54,8 @@ var NudgeTable = map[string][]slices.Kind{
 	// The phone Inbox (mobile Inbox spec §6): a write moves its cards, its
 	// folders' counts and a past brief day's read state.
 	"inbox_act": {slices.KindInboxCard, slices.KindInboxFolder, slices.KindInboxBriefDay},
+	// Watchman's journal card in the Inbox reads the items a gesture moves.
+	"watchman_act": {slices.KindInboxCard, slices.KindInboxFolder},
 	// The composer's pickers answer in the echo: nothing to republish
 	// (EchoOnlyKinds).
 	"chat_entity_search": {},

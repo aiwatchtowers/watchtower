@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/logredact"
 )
 
@@ -73,11 +74,12 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 		return nil, fmt.Errorf("--persist: your message wasn't sent because it couldn't be saved: %w", err)
 	}
 	if aiFlagCompose != "" {
-		// A composed Tune turn titles an untitled chat at its end (any status),
-		// and its owner row's remember line is stored and its outcome
-		// recorded before started, so a client reads it at started.
+		// A composed turn titles an untitled chat at its end (any status). A
+		// Tune owner row's remember line is stored and its outcome recorded
+		// before started, so a client reads it at started; a Watchman chat
+		// writes nothing without the owner's Approve.
 		et.TitleIfEmpty = true
-		if et.OwnerID != 0 && aiQueryOwnerText != nil {
+		if aiFlagCompose == inboxtune.ContextType && et.OwnerID != 0 && aiQueryOwnerText != nil {
 			rememberComposed(store, database, aiFlagConversation, et.OwnerID, *aiQueryOwnerText)
 		}
 	}

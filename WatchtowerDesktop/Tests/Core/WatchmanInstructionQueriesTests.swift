@@ -150,7 +150,7 @@ final class WatchmanInstructionQueriesTests: XCTestCase {
     func testGoalSaveRefusesTextOverTheByteLimit() throws {
         let queue = try benchWithGoal("the goal")
         let max = WatchmanArmingCopy.instructionMaxBytes
-        XCTAssertEqual(max, 64 << 10, "Go's watchmanInstructionMaxBytes")
+        XCTAssertEqual(max, 64 << 10, "Go's db.WatchmanInstructionMaxBytes")
         let over = String(repeating: " ", count: max) + "x"
         XCTAssertEqual(try save(queue, loaded: "the goal", text: over), .tooLarge)
         XCTAssertEqual(try row(queue)?["text"] as String?, "the goal")

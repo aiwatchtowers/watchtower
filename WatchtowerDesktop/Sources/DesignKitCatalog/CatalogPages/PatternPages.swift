@@ -256,6 +256,11 @@ struct PaneChromePage: View {
                    usage: "KitStripToggle(\"Board\", systemImage: \"rectangle.split.3x1\", isOn: $board, help: \"Show the board\")") {
                 PaneTogglesSample()
             }
+            Sample("kitStrip: a button or a menu beside lone toggles, at a StripButton width: neutral, disabled, tinted at double "
+                   + "width, then the icon widths of a split pane",
+                   usage: "Button(\"Hand over\") { … }.buttonStyle(.kitStrip(width: StripButton.width))") {
+                StripButtonsSample()
+            }
         }
     }
 }
@@ -339,5 +344,32 @@ private struct PaneTogglesSample: View {
             get: { views.contains(title) },
             set: { if $0 { views.insert(title) } else { views.remove(title) } }
         ), help: "Show \(title)")
+    }
+}
+
+/// The strip's buttons at each `StripButton` width, beside a toggle of the same one.
+private struct StripButtonsSample: View {
+    @State private var report = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            HStack(spacing: Spacing.regular) {
+                KitStripToggle("Report", isOn: $report, help: "Show the report", width: StripButton.width).segmentCapsule()
+                Button("Hand over") {}.buttonStyle(.kitStrip(width: StripButton.width))
+                Button("Hand over") {}.buttonStyle(.kitStrip(width: StripButton.width)).disabled(true)
+                Button("Tinted") {}.buttonStyle(.kitStrip(width: StripButton.width, tint: Tone.status("purple")))
+            }
+            HStack(spacing: Spacing.regular) {
+                Menu("Held · 2/5 · 6 h") { Button("Take back") {} }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.kitStrip(width: StripButton.doubleWidth, tint: Tone.status("purple")))
+                Button {} label: { Image(systemName: "eye") }
+                    .buttonStyle(.kitStrip(width: StripButton.iconWidth))
+                Button {} label: { Image(systemName: "eye") }
+                    .buttonStyle(.kitStrip(width: StripButton.iconDoubleWidth, tint: Tone.status("purple")))
+            }
+        }
+        .fixedSize()
     }
 }

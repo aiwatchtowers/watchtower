@@ -27,7 +27,7 @@ type watchmanEnv struct {
 	nudges, learns  int
 }
 
-func newWatchmanEnv(t *testing.T) *watchmanEnv {
+func newWatchmanSessionEnv(t *testing.T) *watchmanEnv {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
@@ -168,7 +168,7 @@ func wantCode(t *testing.T, out actions.Outcome, code string) {
 }
 
 func TestHubWatchmanHandOver_OriginPhone(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	params := goalOf(0, 0)
 	params["instruction"], params["auto_merge"] = "Be brief", "off"
 	out := e.act("watchman_hand_over", e.sid, params)
@@ -197,7 +197,7 @@ func TestHubWatchmanHandOver_OriginPhone(t *testing.T) {
 }
 
 func TestHubWatchmanHandOver_InstallsHooks(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	e.handOver()
 	if got := e.git(e.repo, "config", "--worktree", "--get", "core.hooksPath"); got != watchmanact.HooksDir(e.workspace) {
 		t.Fatalf("core.hooksPath %q", got)
@@ -211,7 +211,7 @@ func TestHubWatchmanHandOver_InstallsHooks(t *testing.T) {
 // The second hand-over carries the revision of the first one's reader: it is
 // refused, and the goal and everything else stays.
 func TestHubWatchmanHandOver_StaleRevision(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	out := e.act("watchman_hand_over", e.sid, goalOf(0, 3))
 	wantCode(t, out, "stale")
 	e.wantNothingWritten() // the turn-on too
@@ -225,7 +225,7 @@ func TestHubWatchmanHandOver_StaleRevision(t *testing.T) {
 }
 
 func TestHubWatchmanHandOver_Refusals(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	for name, change := range map[string]func(map[string]any){
 		"no target_id":    func(p map[string]any) { delete(p, "target_id") },
 		"no revision":     func(p map[string]any) { delete(p, "revision") },
@@ -258,7 +258,7 @@ func TestHubWatchmanHandOver_Refusals(t *testing.T) {
 // The hand-over is committed when the sidecar or the hooks fail: it stands,
 // and the phone gets a fixed sentence, never a path or an error's text.
 func TestHubWatchmanHandOver_WarnsWhenEffectsFail(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	if err := os.MkdirAll(watchmanact.SidecarPath(e.workspace)+".lock", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestHubWatchmanHandOver_WarnsWhenEffectsFail(t *testing.T) {
 		t.Fatalf("armings %d, nudges %d", e.armings(), e.nudges)
 	}
 
-	bare := newWatchmanEnv(t)
+	bare := newWatchmanSessionEnv(t)
 	bare.git(bare.repo, "config", "core.worktree", bare.repo)
 	out = bare.act("watchman_hand_over", bare.sid, goalOf(0, 0))
 	wantOutcome(t, out, wire.StatusApplied, "")
@@ -287,7 +287,7 @@ func TestHubWatchmanHandOver_WarnsWhenEffectsFail(t *testing.T) {
 }
 
 func TestHubWatchmanTakeBack_StoresUndoCopy(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	e.handOver()
 	e.grant(false, false) // taking back needs no grant
 	undo := e.takeBack()
@@ -318,7 +318,7 @@ func TestHubWatchmanTakeBack_StoresUndoCopy(t *testing.T) {
 }
 
 func TestHubWatchmanTakeBack_ArmedThroughTarget(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	target := e.handOver()
 	e.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, '2026-12-01T00:00:00Z', 'cli')`, target)
 	out := e.act("watchman_take_back", e.sid, nil)
@@ -333,7 +333,7 @@ func TestHubWatchmanTakeBack_ArmedThroughTarget(t *testing.T) {
 }
 
 func TestHubWatchmanUndoTakeBack_TooLate(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	e.handOver()
 	e.takeBack()
 	old := time.Now().Add(-db.WatchmanTakebackKeep - time.Second)
@@ -352,7 +352,7 @@ func TestHubWatchmanUndoTakeBack_TooLate(t *testing.T) {
 }
 
 func TestHubWatchmanGoalSet_OriginPhoneAndStale(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	target := e.handOver()
 	next := map[string]any{"goal": "Ship it today", "criteria": []string{"Tests pass", "Docs updated"}, "revision": 1}
 	out := e.act("watchman_goal_set", target, next)
@@ -376,7 +376,7 @@ func TestHubWatchmanGoalSet_OriginPhoneAndStale(t *testing.T) {
 
 // Every action against every grant: what gives the twin more needs one.
 func TestWatchmanActGrant(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	for kind, want := range map[string]string{
 		"watchman_hand_over": "permissions", "watchman_undo_take_back": "permissions", "watchman_goal_set": "typing",
 		"watchman_take_back": "", "watchman_goal_draft": "", "watchman_unknown": "never",
@@ -390,8 +390,8 @@ func TestWatchmanActGrant(t *testing.T) {
 			}
 		}
 	}
-	if len(watchmanGrants) != 5 {
-		t.Errorf("%d kinds in watchmanGrants", len(watchmanGrants))
+	if len(watchmanKindGrants) != 5 {
+		t.Errorf("%d kinds in watchmanKindGrants", len(watchmanKindGrants))
 	}
 	e.grant(false, false)
 	e.h.d.ServerHost = true
@@ -404,7 +404,7 @@ func TestWatchmanActGrant(t *testing.T) {
 // The grant is read when the action is applied: one taken away after the
 // phone sent it refuses the action, and nothing is written.
 func TestHubWatchmanHandOver_NoGrantNotPermitted(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	r := e.request("watchman_hand_over", &e.sid, goalOf(0, 0)) // sent with the grant
 	e.grant(true, false)
 	wantOutcome(t, e.h.watchmanKinds()["watchman_hand_over"](context.Background(), r), wire.StatusFailed, reasonNotPermitted)
@@ -414,7 +414,7 @@ func TestHubWatchmanHandOver_NoGrantNotPermitted(t *testing.T) {
 // A hand-over whose effects outlive the deadline is held, not failed: it runs
 // on, and the phone gets its real outcome late.
 func TestHubWatchmanHandOver_LateOutcome(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	echoes := &lineEchoes{}
 	e.h.d.LateEcho, e.h.d.Timeout = echoes.add, time.Nanosecond
 	e.h.StartRunning()
@@ -437,7 +437,7 @@ func TestHubWatchmanHandOver_LateOutcome(t *testing.T) {
 // prepares, though it found nothing to take back; it does not wait for it. A
 // hand-over sent after it works.
 func TestHubWatchmanTakeBack_SupersedesHeldHandOver(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	finish := e.hold("watchman_hand_over", goalOf(0, 0))
 	wantOutcome(t, e.act("watchman_take_back", e.sid, nil), wire.StatusApplied, "")
 	wantCode(t, finish(), "taken_back")
@@ -450,7 +450,7 @@ func TestHubWatchmanTakeBack_SupersedesHeldHandOver(t *testing.T) {
 
 // The later hand-over arms while the superseded one still prepares.
 func TestHubWatchmanTakeBack_LaterHandOverStands(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	finish := e.hold("watchman_hand_over", goalOf(0, 0))
 	wantOutcome(t, e.act("watchman_take_back", e.sid, nil), wire.StatusApplied, "")
 	target := e.handOver()
@@ -463,7 +463,7 @@ func TestHubWatchmanTakeBack_LaterHandOverStands(t *testing.T) {
 // A held undo of a Take back does not arm after the next one, which found
 // nothing armed and so left the same undo copy.
 func TestHubWatchmanTakeBack_SupersedesHeldUndo(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	e.handOver()
 	finish := e.hold("watchman_undo_take_back", e.takeBack())
 	wantOutcome(t, e.act("watchman_take_back", e.sid, nil), wire.StatusApplied, "")
@@ -476,7 +476,7 @@ func TestHubWatchmanTakeBack_SupersedesHeldUndo(t *testing.T) {
 // The held hand-over outlives its hub: a Take back accepted by the next hub
 // of the process supersedes it too.
 func TestHubWatchmanTakeBack_SupersedesAcrossHubRestart(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	finish := e.hold("watchman_hand_over", goalOf(0, 0))
 	first := e.h
 	first.StopRunning()
@@ -490,7 +490,7 @@ func TestHubWatchmanTakeBack_SupersedesAcrossHubRestart(t *testing.T) {
 // Whatever the interleaving, a session taken back after its hand-over was
 // accepted ends taken back: both run at once, past their deadlines.
 func TestHubWatchmanTakeBack_RacesHandOver(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	e.h.d.LateEcho, e.h.d.Timeout = (&lineEchoes{}).add, time.Nanosecond
 	e.h.d.Watchman.Nudge, e.h.d.Watchman.WakeLearner = nil, nil
 	e.h.StartRunning()
@@ -526,12 +526,12 @@ func TestHubWatchman_GrantReadAgainBeforeWrite(t *testing.T) {
 		reason string
 	}{"revoked": {revoke, reasonNotPermitted}, "unlinked": {unlink, reasonNotPermitted}, "hub stopped": {closed, reasonWriteFailed}} {
 		t.Run(name, func(t *testing.T) {
-			e := newWatchmanEnv(t)
+			e := newWatchmanSessionEnv(t)
 			e.h.d.Watchman.prepared = func() { c.change(e) }
 			wantOutcome(t, e.act("watchman_hand_over", e.sid, goalOf(0, 0)), wire.StatusFailed, c.reason)
 			e.wantNothingWritten()
 
-			e = newWatchmanEnv(t)
+			e = newWatchmanSessionEnv(t)
 			e.handOver()
 			undo := e.takeBack()
 			e.h.d.Watchman.prepared = func() { c.change(e) }
@@ -540,7 +540,7 @@ func TestHubWatchman_GrantReadAgainBeforeWrite(t *testing.T) {
 				t.Fatal("armed again")
 			}
 
-			e = newWatchmanEnv(t)
+			e = newWatchmanSessionEnv(t)
 			target := e.handOver()
 			e.h.d.Watchman.prepared = func() { c.change(e) }
 			goal := map[string]any{"goal": "Ship it today", "criteria": []string{"Tests pass"}, "revision": 1}
@@ -554,7 +554,7 @@ func TestHubWatchman_GrantReadAgainBeforeWrite(t *testing.T) {
 
 // An action of an earlier link has no grant, whatever the new link holds.
 func TestWatchmanActGrant_EarlierLink(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	r := e.request("watchman_hand_over", &e.sid, goalOf(0, 0))
 	d, _, err := e.store.Device(e.device.String())
 	if err != nil {
@@ -573,7 +573,7 @@ func TestWatchmanActGrant_EarlierLink(t *testing.T) {
 // The effects cover every armed session; the phone hears only about the
 // hooks of the one it acted on.
 func TestHubWatchmanHandOver_WarnsOnlyAboutItsOwnHooks(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	bad := filepath.Join(t.TempDir(), "bare")
 	e.git(e.repo, "init", "-q", "-b", "main", bad)
 	e.git(bad, "config", "core.worktree", bad)
@@ -607,7 +607,7 @@ func TestHubWatchmanHandOver_WarnsOnlyAboutItsOwnHooks(t *testing.T) {
 
 // The undo names its Take back: one made on the Mac since is not reversed.
 func TestHubWatchmanUndoTakeBack_NewerTakeBackIsStale(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	e.handOver()
 	undo := e.takeBack()
 	err := e.db.WithTx(func(tx *sql.Tx) error {
@@ -628,7 +628,7 @@ func TestHubWatchmanUndoTakeBack_NewerTakeBackIsStale(t *testing.T) {
 // Another device hands the session over right after the Take back: that is
 // no arming through a target, and the phone is not sent to one.
 func TestHubWatchmanTakeBack_ArmedAgainDirectly(t *testing.T) {
-	e := newWatchmanEnv(t)
+	e := newWatchmanSessionEnv(t)
 	e.handOver()
 	e.h.d.Watchman.Nudge = func() { // after the commit, before the handler reads the arming
 		e.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, '2026-12-01T00:00:00Z', 'desktop')`, e.sid)

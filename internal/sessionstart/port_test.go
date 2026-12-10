@@ -492,6 +492,9 @@ func TestThePhonesStartEchoesTheLaunchCheck(t *testing.T) {
 	ok := newRelay(t, w, w.port())
 	e := ok.echo(ok.start("go"), "a launch that ran applied", func(e wire.ActionRequest) bool { return e.Status == wire.StatusApplied })
 	assert.JSONEq(t, `"starting"`, string(e.Result["stage"]))
+	var sid int64
+	require.NoError(t, json.Unmarshal(e.Result["session_id"], &sid))
+	w.launched(sid)
 }
 
 // Runs only dials a host that runs: with none answering it is

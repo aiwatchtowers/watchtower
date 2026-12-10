@@ -139,7 +139,8 @@ final class WorkbenchesViewModel {
     /// The agent coach (#1120): the Analytics pane's proposals. AppState
     /// wires its own; nil = a pane without the coach section.
     @ObservationIgnored weak var coach: CoachCenter?
-    /// Watchman (#1823): the session strip's Hand to Watchman / Take back.
+    /// Watchman (#1823): the session strip's Watchman button, and which
+    /// sessions show their Watchman view (`layout`).
     /// AppState wires its own; nil = a strip without it.
     @ObservationIgnored weak var watchman: WatchmanCenter?
 
@@ -858,6 +859,7 @@ final class WorkbenchesViewModel {
         decisionDiscuss.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
+        asks.heldState = { [weak self] in self?.watchman?.heldState(sessionID: $0) }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in
             self?.showAnsweredSession(sessionID, projectID: projectID, delivery: delivery)
         }
@@ -979,6 +981,14 @@ final class WorkbenchesViewModel {
         }
     }
 
+    /// The workbench on screen last, else (none opened since launch) the one
+    /// with the latest session activity; nil without workbenches.
+    func mostRecentWorkbenchID() async -> Int64? {
+        if let selectedWorkbenchID { return selectedWorkbenchID }
+        await loadSwitcherSummaries()
+        return WorkbenchSwitcherPresentation.ordered(switcherSummaries).first?.id
+    }
+
     /// Deletes a project (spec §6.1, Review Focus #5). Order matters: the
     /// terminal — and with it the Claude Code session writing through
     /// `mcp --workbench` — closes first, then `watchtower workbench delete N`
@@ -1071,6 +1081,8 @@ final class WorkbenchesViewModel {
     private func showPane(of route: WorkbenchRoute) {
         switch route.pane {
         case .board: layout.show(.board)
+        // The Watchman tab arrives with #2731; the board until then.
+        case .watchman: layout.show(.board)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
@@ -1094,11 +1106,12 @@ final class WorkbenchesViewModel {
     /// A line the owner must still press or paste (`typed`, `copied`) needs
     /// the terminal; a submitted, held or queued one shows the session in
     /// the mode it was last shown in, and only a terminal takes the keyboard.
+    /// A session Watchman has shows its Watchman view either way.
     func showAnsweredSession(_ sessionID: Int64, projectID: Int64, delivery: SessionLineDelivery.Delivery) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         let ownerActs = delivery == .typed || delivery == .copied
-        let pane: WorkspacePane = ownerActs ? .session(sessionID) : updated.pane(forSession: sessionID)
+        let pane = ownerActs ? updated.offered(.session(sessionID)) : updated.pane(forSession: sessionID)
         updated.show(pane)
         setLayout(updated, projectID: projectID)
         guard pane == .session(sessionID) else { return }

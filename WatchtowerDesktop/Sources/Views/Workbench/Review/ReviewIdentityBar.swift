@@ -14,7 +14,8 @@ struct ReviewSessionIdentity {
     var mainStatus: WorkbenchGitStatus?
     var agentName: String
     var openSession: () -> Void
-    var openTerminal: () -> Void
+    /// nil while Watchman has the session: its terminal is not shown.
+    var openTerminal: (() -> Void)?
     /// The session's Workchat (the approved banner's Open Workchat, #964); nil = not offered.
     var openWorkchat: (() -> Void)?
 

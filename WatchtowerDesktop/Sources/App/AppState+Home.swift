@@ -91,7 +91,7 @@ extension AppState {
         case .turnOn(let featureID): performEmptyStateAction(.turnOn(featureID: featureID))
         case .usageWatchtower: openUsageWatchtower()
         case .watchmanJournal: openInbox(InboxRoute(entry: .watchman))
-        case .watchmanSettings: openWatchmanSettings()
+        case .watchmanTurnOn: Task { await turnOnWatchman() }
         case .calendar: selectedDestination = .calendar
         case .workbenchWaiting(let projectID): openWorkbenchWaiting(projectID: projectID)
         }
@@ -107,13 +107,20 @@ extension AppState {
         Task { await vm.showWaitingForYou(projectID: projectID) }
     }
 
-    /// Settings → Profile scrolled to Watchman (Home's Watchman tile Turn On).
+    /// Home's Watchman tile Turn On: the Watchman pane of the most recently
+    /// used workbench, or the plain Workbench tab, where one is created. An
+    /// owner who left Home during the read stays where they went.
     /// The tile turns from Turn On to its night on Home's next 30 s tick:
     /// `watchman_workbenches` is written by the CLI, which no observation sees.
-    private func openWatchmanSettings() {
-        settingsTab = .profile
-        settingsAnchor = .watchman
-        openSettingsWindow?()
+    func turnOnWatchman() async {
+        let origin = selectedDestination
+        let workbenchID = await workbenchesViewModel?.mostRecentWorkbenchID()
+        guard selectedDestination == origin else { return }
+        if let workbenchID {
+            navigateToWorkbench(WorkbenchRoute(projectID: workbenchID, pane: .watchman))
+        } else {
+            selectedDestination = .workbench
+        }
     }
 
     /// A Slack / mail / Jira permalink, in the browser; only an allowed scheme.

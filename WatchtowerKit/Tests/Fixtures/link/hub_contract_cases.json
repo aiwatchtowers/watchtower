@@ -2222,6 +2222,13 @@
       ]
     },
     {
+      "action_kind": "watchman_act",
+      "slice_kinds": [
+        "inbox_card",
+        "inbox_folder"
+      ]
+    },
+    {
       "action_kind": "tune_start",
       "slice_kinds": [
         "tune_feed"
