@@ -1,10 +1,10 @@
 # The iPhone is not syncing
 
-The phone shows "<tower> · offline", never finds the Mac, an answered ask stays on **Waiting for your tower**, or the link code is refused.
+The phone shows "<tower> · asleep" or "<tower> · offline", never finds the Mac, an answered ask stays on **Waiting for your tower**, or the link code is refused.
 
 ## What you see
 
-- On **Inbox**: "<tower> · online", "<tower> · offline" or "No tower linked".
+- On **Inbox**: "<tower> · online", "<tower> · asleep · last seen 40 min ago", "<tower> · offline" or "No tower linked".
 - A change that stays at **Waiting for your tower**.
 - After **Start session**: "Your tower started it, but it has not shown up here yet — check it on the tower".
 - While linking: "This code expired" (with **This iPhone is already linked to <tower>** under it when the phone is linked to that tower), "This code can't be used", "Couldn't reach iCloud — Check the connection and scan again.", or "Sign in to iCloud on this iPhone to use Watchtower".

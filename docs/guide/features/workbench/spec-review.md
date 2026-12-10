@@ -34,7 +34,7 @@ since: 0.26.0
 action: nav:projects
 -->
 
-For a spec or a plan the agent works on, the ask stays hidden while the reviewer and the agent go back and forth. The agent fixes each finding or disagrees with a reason, the reviewer checks the new version, and the loop goes on while the fixes hold up. The session row shows **Spec review: round 2** meanwhile, and nothing reaches your notifications.
+For a spec or a plan the agent works on, the ask stays hidden while the reviewer and the agent go back and forth. The agent fixes each finding or disagrees with a reason, the reviewer checks the new version, and the loop goes on while the fixes hold up. The session row shows **Spec review · round 2** meanwhile, and nothing reaches your notifications.
 
 New nitpicks cannot keep the loop alive. From round 2 a new finding must be about changed text (a **Blocker** or an answer to you excepted); from round 3 it must be **Major** or **Blocker**, and nothing settled comes back.
 
@@ -81,10 +81,20 @@ Press **Request changes** at the bottom of the drawer for a new review round: th
 **Approve** with comments means "fix these and go on": the agent applies them without another review. A dispute you left open counts as **Author is right**.
 
 ### The review without a loop
+<!-- learn
+id: spec-review-chapter-comment
+title: Comment right in a spec's chapter
+text: Open **Section text** in a chapter of a spec review, select a passage and press **Comment**.
+area: development
+level: next
+kind: feature
+since: 0.30.4
+action: nav:projects
+-->
 
 Open the review ask. The drawer shows three steps, with a step picker on every step once the reviewer has a result (a running review shows its status page).
 
-1. **Summary.** **In short** first: what the document builds and why, then its key points by kind, each open to **Discuss** (see [Discussing a spec review](spec-review-discuss.md)). Then the ask's summary, what changed since the last round, the agent's questions (answer them here), your idea next to the document's goal and a spec's Decisions list (a plan has none). **Discuss the document** asks about the whole text. **Next: Read by chapter →** goes on.
+1. **Summary.** The ask's summary, what changed since the last round and the agent's questions (answer them here). Then **In short**: what the document builds and why, with its key points by kind, each open to **Discuss** (see [Discussing a spec review](spec-review-discuss.md)), your idea next to the document's goal and a spec's Decisions list (a plan has none). **Discuss the document** asks about the whole text. **Next: Read by chapter →** goes on.
 2. **Read by chapter.** Each section with the reviewer's findings as cards, most serious first. Chips above the title give the kind (**As agreed**, **Differs**, **Missing**, **Decided alone**, **Blind spot**) and how much it matters: red **Blocker**, orange **Major**, grey **Minor**.
 
    A card shows one quote per source. The reviewer's note appears only when it says more than an id, and an id such as D4 becomes a label on the quote ("Decisions · D4").
@@ -92,7 +102,7 @@ Open the review ask. The drawer shows three steps, with a step picker on every s
    **Fix** sends the finding to the author, **Skip** keeps the document, **Discuss** asks, **Not useful** drops noise, **Checked** closes a check. **As agreed** is one line with **Discuss** and **Not useful** (**Comment** when no thread is available), never **Fix**.
 
    Mark the chapter **Viewed** when done; **Next: Answer →** goes on.
-3. **Answer.** Everything you marked, **Your comments in the text**, **From the previous run** (with the finding each comment was about), and a note for the author.
+3. **Answer.** Every finding with your mark, **Your comments in the text**, **From the previous run** (with the finding each comment was about), and a note for the author.
 
 After a finished author loop the order is 1 **Answer**, 2 **Summary**, 3 **Read by chapter**; **Back to Answer →** returns you.
 
