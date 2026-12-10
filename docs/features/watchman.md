@@ -290,6 +290,15 @@ Both are idempotent and check the caller themselves: a socket caller must be the
 - **iPhone** (`WatchmanSetupCardView`, `WatchmanSettingsView`, `WatchmanSettingsCenter`; Kit `WatchmanSettingsModel`, `WatchmanFieldSaves`): **Who merges?** (**Me** / **Tasks: Watchman** / **All: Watchman**) and **Goal**; limits and learning are read-only. A save shows at once and rolls back on a refusal or after 10 minutes with no answer. Nothing is editable before the first record arrives.
 - The Watchman tab (#2731) hosts the Mac views and draws the owner-merge card.
 
+## The goal's chat: how a turn is built (#2732)
+
+`ai query --persist --compose watchman_goal` (`composeKinds`, `cmd/ai_query_compose.go`) runs a turn of a target's Watchman chat (`context_type = 'watchman_goal'`, `context_id` = the target). `watchmangoal.Compose` builds both prompts from the database and writes nothing. The `watchman` tool surface is not registered yet, so a turn has no tools.
+
+- **Data block.** Everything read is one `json.Marshal` value between `<data>` and `</data>`; Marshal escapes `<` and `>`, so no title, item or tool line can close the block. It holds the goal, criteria, instructions, armed sessions and their newest 20 items, read in one snapshot.
+- **Progress** (`compose_progress.go`) is read after that snapshot closed, one `LoadProgress` per session: counters under the session, then one list of tasks and one of today's events for all sessions, each entry once. Caps per turn: 10 sessions with progress, 30 tasks (agents at work first, merged last; `tasks_not_shown` counts the rest), 20 events, 200 characters for a title or an activity.
+- **Now** comes from the `ActivityFunc` the caller passes (nil leaves it out; the CLI passes `sessionActivity`). One read is a `git worktree list` and a transcript's tail, so a turn reads each agent once and at most 10 agents.
+- **Failures.** A session that was deleted meanwhile or whose read failed has no `progress`, and the turn goes on; the log has ids only (FILES-01). A done context ends the turn and starts no further read.
+
 ## Guards
 
 A folder suggestion (`owner_asks.kind = 'folder'`) is never a wait point: no item is queued for it (`queueWatchmanAsk`, `ScanWatchmanWaitPoints`), the twin never answers it (`textAnswer`) and the ask source never learns it. A review ask's protected-document check reads the inventory of the ask's own document folder (`doc_folder_id`; the home folder for a legacy ask) and, when that folder cannot be resolved, gives the item an `inventory unreadable` fact line instead of a park. Arming checks branch protection and the guard layout in every repository the scope covers (a session's bench folder; every live folder of a target's bench).

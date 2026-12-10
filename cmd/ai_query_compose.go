@@ -54,7 +54,12 @@ var composeKinds = map[string]composeKind{
 	inboxtune.ContextType: {Surface: tools.SurfaceInboxTuning, ContextID: inboxtune.Folder,
 		NotThisKind: inboxtune.ErrNotATuneChat, Compose: inboxtune.Compose},
 	db.WatchmanGoalContextType: {Surface: watchmangoal.ChatSurface, ContextID: watchmangoal.ContextID,
-		NotThisKind: watchmangoal.ErrNotAGoalChat, Compose: watchmangoal.Compose},
+		NotThisKind: watchmangoal.ErrNotAGoalChat, Compose: composeWatchmanGoal},
+}
+
+func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
+	logf func(string, ...any)) (system, prompt string, err error) {
+	return watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), logf)
 }
 
 func composeKindNames() string {

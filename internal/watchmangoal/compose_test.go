@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -38,14 +37,20 @@ func item(t *testing.T, d *db.DB, wb, session int64, n int, question string) {
 // composed runs Compose and returns the prompts and the decoded data block.
 func composed(t *testing.T, d *db.DB, conv int64, turn, text string, withTools bool) (system, prompt string, data goalData) {
 	t.Helper()
-	system, prompt, err := Compose(context.Background(), d, conv, turn, text, true, withTools, t.Logf)
+	system, prompt, err := Compose(context.Background(), d, conv, turn, text, withTools, nil, t.Logf)
 	require.NoError(t, err)
+	return system, prompt, dataOf(t, prompt)
+}
+
+// dataOf decodes the prompt's one data block.
+func dataOf(t *testing.T, prompt string) (data goalData) {
+	t.Helper()
 	require.Equal(t, 1, strings.Count(prompt, dataOpen))
 	require.Equal(t, 1, strings.Count(prompt, dataClose), "no text closes the fence")
 	_, rest, _ := strings.Cut(prompt, dataOpen)
 	body, _, _ := strings.Cut(rest, dataClose)
 	require.NoError(t, json.Unmarshal([]byte(body), &data))
-	return system, prompt, data
+	return data
 }
 
 func TestWatchmanChat_OneConversationPerGoal(t *testing.T) {
@@ -77,9 +82,6 @@ func TestWatchmanCompose_IncludesGoalCriteriaProgressLast20(t *testing.T) {
 	for scope, ref := range map[string]int64{"workbench": wb, "target": target, "session": a} {
 		require.NoError(t, d.SetWatchmanInstruction(scope, ref, "for the "+scope))
 	}
-	swapProgress(t, func(_ context.Context, _ *db.DB, workbench, session int64) (string, error) {
-		return fmt.Sprintf("progress %d/%d", workbench, session), nil
-	})
 
 	_, prompt, data := composed(t, d, goalChat(t, d, target), "t1", "How is it going?", true)
 	assert.Equal(t, "ship it", data.Goal)
@@ -89,36 +91,13 @@ func TestWatchmanCompose_IncludesGoalCriteriaProgressLast20(t *testing.T) {
 	assert.Equal(t, "for the target", data.TargetInstruction)
 	require.Len(t, data.Sessions, 2)
 	assert.Equal(t, "for the session", data.Sessions[0].Instruction)
-	assert.Equal(t, fmt.Sprintf("progress %d/%d", wb, b), data.Sessions[1].Progress)
+	assert.Equal(t, &progressData{TargetID: target, CriteriaMet: 1, CriteriaTotal: 2, Running: 3, Decisions: 22}, data.Sessions[1].Progress)
 	require.Len(t, data.Items, 20, "the newest 20")
 	for i, it := range data.Items {
 		assert.Equal(t, fmt.Sprintf("question %d", i+1), it.Question, "oldest first")
 		assert.Equal(t, []int64{a, b}[(i+1)%2], it.SessionID)
 	}
 	assert.True(t, strings.HasSuffix(prompt, "How is it going?"))
-}
-
-func swapProgress(t *testing.T, f func(context.Context, *db.DB, int64, int64) (string, error)) {
-	t.Helper()
-	old := progressText
-	progressText = f
-	t.Cleanup(func() { progressText = old })
-}
-
-// TestWatchmanCompose_ProgressFailureKeepsTheTurn: a failed progress read
-// is logged without its text and the turn goes on.
-func TestWatchmanCompose_ProgressFailureKeepsTheTurn(t *testing.T) {
-	d, wb := board(t)
-	target := newTarget(t, d, wb, 0)
-	arm(t, d, newSession(t, d, wb, "claude", target), "cli")
-	swapProgress(t, func(context.Context, *db.DB, int64, int64) (string, error) { return "", errors.New("secret path") })
-	var logged []string
-	_, prompt, err := Compose(context.Background(), d, goalChat(t, d, target), "t1", "Hi", true, true,
-		func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
-	require.NoError(t, err)
-	assert.Contains(t, prompt, "Hi")
-	require.Len(t, logged, 1)
-	assert.NotContains(t, logged[0], "secret path")
 }
 
 // TestWatchmanCompose_DataCannotCloseTheFence: target, goal, criterion, item
@@ -170,7 +149,7 @@ func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
 			conv := goalChat(t, d, target)
 			composed(t, d, conv, "t1", "Hi", true)
 			exec(t, d, `DROP TABLE `+table)
-			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", true, true, t.Logf)
+			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", true, nil, t.Logf)
 			require.ErrorContains(t, err, "no such table")
 			require.NotErrorIs(t, err, ErrNotAGoalChat, "a failed read is not a missing chat")
 			assert.Empty(t, system+prompt)
@@ -200,7 +179,7 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (91, '', 1, 1)`)
 	require.NoError(t, d.DeleteTarget(int(target))) // its chat goes too
 	for _, c := range []int64{conv, 90, 91, 999} {
-		_, _, err := Compose(context.Background(), d, c, "t1", "Hi", true, true, nil)
+		_, _, err := Compose(context.Background(), d, c, "t1", "Hi", true, nil, nil)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 		_, err = ContextID(context.Background(), d, c)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)

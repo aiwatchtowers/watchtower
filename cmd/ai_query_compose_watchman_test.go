@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
 	"watchtower/internal/watchmangoal"
@@ -54,6 +55,55 @@ func TestQueryCompose_WatchmanGoalTurn(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, chat.ReasonTurnExists, ev.Reason)
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+}
+
+// TestQueryCompose_WatchmanGoalNow: the open tool call of a task's working
+// agent is in the turn's prompt. A transcript that cannot be read leaves it
+// out, and stderr names the session, not the path or the text.
+func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
+	e, goal := newGoalComposeEnv(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err := e.d.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	insert := func(query string, args ...any) int64 {
+		t.Helper()
+		res, err := e.d.Exec(query, args...)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	insert(`UPDATE targets SET project_id = ? WHERE id = ?`, wb, goal)
+	task := insert(`INSERT INTO targets (text, period_start, period_end, project_id, parent_id, status)
+		VALUES ('Index the docs', '2026-12-10', '2026-12-10', ?, ?, 'in_progress')`, wb, goal)
+	const session = `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state)
+		VALUES (?, 'claude', 'T', ?, ?, ?, 'working')`
+	armSessionForGuard(t, e.d, insert(session, wb, folder, "conv-lead", goal))
+	agent := insert(session, wb, folder, "conv-task", task)
+	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-task.jsonl") // under the test's HOME
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	turn := func(key, transcript string) (prompt, stderr string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(transcript), 0o600))
+		p := startCLI(t, e.goalArgs(key)...)
+		_, err := p.stdin.Write(query(t, "Hi", ptr("Hi"), ""))
+		require.NoError(t, err)
+		require.NoError(t, p.stdin.Close())
+		require.NoError(t, p.wait())
+		return e.captured(t, "prompt.txt"), p.stderr.String()
+	}
+
+	prompt, stderr := turn("k1", feedUser("u1", "go")+feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index"}))
+	assert.Contains(t, prompt, `"now":"make docs-index"`)
+	assert.NotContains(t, stderr, "activity of session")
+
+	prompt, stderr = turn("k2", "secret words\n")
+	assert.Contains(t, prompt, "Index the docs")
+	assert.NotContains(t, prompt, `"now":`)
+	assert.Contains(t, stderr, fmt.Sprintf("activity of session %d: ", agent))
+	assert.NotContains(t, stderr, "secret")
+	assert.NotContains(t, stderr, "conv-task")
 }
 
 // TestQueryCompose_WatchmanGoalRetry: --expect-reply works on this kind:
