@@ -47,11 +47,12 @@ package enum WatchmanArmingCopy {
     }
 
     /// After Take back of a finished session under armed targets: nothing
-    /// else on the session shows that Watchman still has its merge.
+    /// else on the session shows that Watchman still acts for it. No word of
+    /// merging: the project's `auto_merge` may leave that to the owner.
     package static func targetsStillArmed(_ targets: [Int64]) -> String {
         let (are, them) = targets.count > 1 ? ("are", "them") : ("is", "it")
         return "\(names(targets)) \(are) still handed over: take \(them) back on \(panels(targets)) too, "
-            + "or Watchman keeps merging"
+            + "or Watchman keeps working on it"
     }
 
     /// The Watchman view's link to a covering target.

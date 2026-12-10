@@ -698,7 +698,7 @@ final class WatchmanCenter {
         return state
     }
 
-    /// The line under a control: the targets that still let Watchman merge for
+    /// The line under a control: the targets that still let Watchman act for
     /// a finished session taken back here, as armed now, then what the last
     /// command said.
     func armNotice(_ scope: WatchmanArmScope) -> String? {

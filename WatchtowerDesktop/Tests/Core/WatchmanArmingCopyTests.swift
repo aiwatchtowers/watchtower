@@ -60,7 +60,8 @@ final class WatchmanArmingCopyTests: XCTestCase {
                        "Takes back only this session's own hand-over; #7 and #4 still hand it to Watchman")
         XCTAssertEqual(Copy.alsoThroughTargets([7, 4]), "Also handed over through #7 and #4: take them back on their panels too")
         XCTAssertEqual(Copy.targetsStillArmed([7, 4]),
-                       "#7 and #4 are still handed over: take them back on their panels too, or Watchman keeps merging")
+                       "#7 and #4 are still handed over: take them back on their panels too, "
+                           + "or Watchman keeps working on it")
     }
 
     /// The tuning spec's instruction copy (§2, §3), verbatim.

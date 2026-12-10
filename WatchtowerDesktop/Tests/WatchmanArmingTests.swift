@@ -1377,7 +1377,7 @@ final class WatchmanArmingTests: XCTestCase {
         try await h.center.takeBack(sessionID: h.session)
         XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
         XCTAssertNil(h.center.takeBackToast, "no Undo for a finished session")
-        let notice = "#\(h.target) is still handed over: take it back on its panel too, or Watchman keeps merging"
+        let notice = "#\(h.target) is still handed over: take it back on its panel too, or Watchman keeps working on it"
         XCTAssertEqual(h.center.armNotice(.session(h.session)), notice)
         XCTAssertNoThrow(try control(h).inspect().find(text: notice))
     }
