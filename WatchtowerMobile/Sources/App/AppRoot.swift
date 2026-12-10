@@ -578,12 +578,14 @@ final class AppRoot {
         let grant = reading.map { readGrant($0, hubID: hubID) } ?? .unreadable
         let keybox: Keybox? = if case let .success(stored)? = reading { stored } else { nil }
         let isActive = env.activeHubID == hubID
+        // The day-old notice asks whether the Mac is alive: the merged heartbeat, as a switch's `activated` takes.
+        let alive = session.heartbeat
         let linking = linking
         let onRelay = row.link.route.cloudKitScope != nil && session.runsOnRelay()
         linkChecks[hubID] = Task {
             if onRelay { await linking.hubRunsOnRelay(hubID) }
             if let keybox { await linking.reconcileKeyboxKeys(hubID: hubID, keybox: keybox) }
-            await linking.evaluate(hubID: hubID, heartbeat: heartbeat, isActive: isActive)
+            await linking.evaluate(hubID: hubID, heartbeat: alive, isActive: isActive)
             switch grant {
             case .absent: await linking.evaluate(hubID: hubID, grant: nil, heartbeat: heartbeat)
             case let .decoded(value): await linking.evaluate(hubID: hubID, grant: value, heartbeat: heartbeat)

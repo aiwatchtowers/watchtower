@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import WatchtowerHostedRelay
 import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
@@ -7,8 +8,8 @@ import XCTest
 /// #2771: `HubSession.loadProgressAt` (when the phone's load of the Mac's data last moved) and the mailbox heartbeat
 /// stamp read by the session, rendered through `ReplicaFreshness` as the screens do. The demo environment over the
 /// in-memory transport; the clock, the poll sleeper and the CloudKit reach are stepped by hand, so no wall-clock wait
-/// decides anything. The relay transport's page and attachment handlers call `pageBuffered` and `noteLoadProgress`;
-/// the in-memory transport has none, so the tests call them as the handlers would.
+/// decides anything. The in-memory transport has no page handler, so the tests call `pageBuffered` as the relay
+/// transport's would; the attachment handler and the day-old notice run over the relay `Bed`.
 @MainActor
 final class HubSessionLoadProgressTests: XCTestCase {
     private struct Wired {
@@ -40,7 +41,7 @@ final class HubSessionLoadProgressTests: XCTestCase {
             env.stop()
         }
         if !holdLaunch {
-            try await poll({ env.isLooping && sleeper.waitingCount == 1 }, "the boot did not start the safety poll")
+            try await pollBounded({ env.isLooping && sleeper.waitingCount == 1 }, "the boot did not start the safety poll")
         }
         return Wired(env: env, sleeper: sleeper, clock: clock, remote: remote, transport: transport)
     }
@@ -50,9 +51,9 @@ final class HubSessionLoadProgressTests: XCTestCase {
         let before = wired.remote.depths.count
         wired.sleeper.tick()
         if wired.remote.holding {
-            try await poll({ wired.remote.heldCount == 1 }, "the poll's fetch did not begin")
+            try await pollBounded({ wired.remote.heldCount == 1 }, "the poll's fetch did not begin")
         } else {
-            try await poll(
+            try await pollBounded(
                 { wired.remote.depths.count > before && wired.sleeper.waitingCount == 1 }, "the poll's fetch did not end")
             await wired.env.waitForFetches()
         }
@@ -103,18 +104,32 @@ final class HubSessionLoadProgressTests: XCTestCase {
         XCTAssertEqual(wired.env.loadProgressAt, wired.clock.now, "a mailbox page counts too")
     }
 
-    /// One page carrying many attachments: each new one is progress, so the line never turns red mid-page.
+    /// One page of two attachments over the real relay transport: the first one downloaded moves the load while the
+    /// second still downloads, the page not stored yet, through the handler the session installs at its start.
     func testLoadProgressMovesOnEveryAttachmentWithinAPage() async throws {
-        let wired = try await makeWired()
-        wired.remote.holding = true
-        try await cycle(wired)
+        let gate = DownloadGate()
+        let clock = MutableClock()
+        let bed = try await Bed.make(self, on: .relay, sessionClock: clock, relayHTTP: gate.wrap) { _ in NoSocketDialer() }
+        addTeardownBlock { gate.open() }
+        let session = try bed.session()
+        await session.waitForBoot()
+        await session.waitForFetches()
+        try await bed.publishRelayBriefingsWithAttachments(["first", "second"])
 
-        for _ in 1...4 {
-            wired.clock.advance(2 * 60)
-            XCTAssertEqual(line(wired)?.state, .catchingUp, "2 min since the last attachment")
-            wired.env.noteLoadProgress()
-            XCTAssertEqual(wired.env.loadProgressAt, wired.clock.now)
-        }
+        let began = clock.now
+        let fetch = Task { await session.refresh(.pull) }
+        try await pollBounded({ gate.held == 1 }, "the pull did not ask for the first attachment")
+        XCTAssertEqual(session.loadProgressAt, began, "the cycle's start")
+
+        clock.advance(4 * 60)
+        gate.passOne()
+        try await pollBounded({ gate.held == 2 }, "the pull did not ask for the second attachment")
+        try await pollBounded({ session.loadProgressAt == clock.now }, "the first attachment did not move the load")
+        XCTAssertEqual(try bed.briefings(session), [], "the page is not stored before its last attachment")
+
+        gate.open()
+        _ = await fetch.value
+        XCTAssertNil(session.loadProgressAt, "the cycle succeeded")
     }
 
     /// Cycles that fail with no page keep the first cycle's time: the line goes red at the cap with the Mac alive.
@@ -150,7 +165,7 @@ final class HubSessionLoadProgressTests: XCTestCase {
         wired.env.setActive(true)
         let returned = wired.clock.now
         XCTAssertEqual(wired.env.loadProgressAt, returned, "the return starts the grace")
-        try await poll({ wired.remote.heldCount == 1 }, "the return's fetch did not begin")
+        try await pollBounded({ wired.remote.heldCount == 1 }, "the return's fetch did not begin")
 
         wired.clock.advance(30)
         wired.env.setActive(false)
@@ -178,7 +193,7 @@ final class HubSessionLoadProgressTests: XCTestCase {
 
         clock.advance(3_600)
         let relaunched = try await makeWired(clock: clock, holdLaunch: true)
-        try await poll({ relaunched.remote.heldCount == 1 }, "the launch fetch did not begin")
+        try await pollBounded({ relaunched.remote.heldCount == 1 }, "the launch fetch did not begin")
         XCTAssertEqual(relaunched.env.loadProgressAt, clock.now, "the launch fetch's start, not the last run's")
     }
 
@@ -262,5 +277,114 @@ final class HubSessionLoadProgressTests: XCTestCase {
         await wired.env.pageBuffered(.relay)
 
         XCTAssertEqual(wired.env.heartbeat?.updatedAt, before.updatedAt)
+    }
+
+    /// Settings and Recordings read the same merged heartbeat as the workbench screens.
+    func testSettingsAndRecordingsReadTheMergedHeartbeat() async throws {
+        let wired = try await makeWired()
+        let dataAt = try XCTUnwrap(wired.env.heartbeat).dataUpdatedAt
+        let copy = stamp(wired)
+        try await saveMailboxCopy(updatedAt: copy, seq: 1_000, into: wired.transport)
+        await wired.env.pageBuffered(.relay)
+
+        let store = wired.env.store
+        let (settings, recordings) = try await store.reader.read { db in
+            (
+                try SettingsSnapshot.read(from: db, store: store, deviceID: nil).heartbeat,
+                try PhoneRecordingsSnapshot.read(from: db, store: store).heartbeat
+            )
+        }
+        XCTAssertEqual(settings?.updatedAt, copy, "Settings")
+        XCTAssertEqual(settings?.dataUpdatedAt, dataAt, "Settings")
+        XCTAssertEqual(recordings?.updatedAt, copy, "Recordings")
+        XCTAssertEqual(recordings?.dataUpdatedAt, dataAt, "Recordings")
+    }
+
+    // MARK: - The day-old notice
+
+    /// The notice after a fetch that read the data's heartbeat and the mailbox copy, stamped these ages ago.
+    private func noticeAfterFetch(dataAge: TimeInterval, copyAge: TimeInterval) async throws -> LinkNotice? {
+        let refused: (any RelaySocketDialer) -> any RelaySocketDialer = { _ in NoSocketDialer() }
+        let bed = try await Bed.make(self, on: .relay, relaySockets: refused)
+        let session = try bed.session()
+        await session.waitForBoot()
+        let now = Date().timeIntervalSince1970.rounded(.down)
+        let dataAt = Date(timeIntervalSince1970: now - dataAge)
+        let copyAt = Date(timeIntervalSince1970: now - copyAge)
+        try await bed.publishRelayHeartbeat(updatedAt: dataAt)
+        try await bed.writeHeartbeatCopy(updatedAt: copyAt)
+        _ = await session.refresh(.pull)
+        XCTAssertEqual(session.heartbeat?.updatedAt, copyAt)
+        XCTAssertEqual(session.heartbeat?.dataUpdatedAt, dataAt)
+        await bed.root.linkChecks[bed.hubID]?.value
+        return bed.root.linking.notice
+    }
+
+    func testAFreshMailboxStampOverDayOldDataGivesNoNotice() async throws {
+        let notice = try await noticeAfterFetch(dataAge: 25 * 3_600, copyAge: 30)
+        XCTAssertNil(notice, "the Mac is alive")
+    }
+
+    func testBothStampsADayOldGiveTheNotice() async throws {
+        let notice = try await noticeAfterFetch(dataAge: 26 * 3_600, copyAge: 25 * 3_600)
+        XCTAssertEqual(notice, .stale(macName: "Work Mac"))
+    }
+}
+
+/// Holds every attachment download until let through.
+private final class DownloadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    private var count = 0
+
+    /// The downloads held so far, those let through included.
+    var held: Int { lock.withLock { count } }
+
+    func wrap(_ inner: any RelayHTTP) -> any RelayHTTP {
+        Wrapped(inner: inner, gate: self)
+    }
+
+    func passOne() {
+        let parked = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            defer { waiter = nil }
+            return waiter
+        }
+        parked?.resume()
+    }
+
+    func open() {
+        lock.withLock { isOpen = true }
+        passOne()
+    }
+
+    private func hold() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let parked = lock.withLock {
+                guard !isOpen else { return false }
+                count += 1
+                waiter = continuation
+                return true
+            }
+            if !parked { continuation.resume() }
+        }
+    }
+
+    private struct Wrapped: RelayHTTP {
+        let inner: any RelayHTTP
+        let gate: DownloadGate
+
+        func post(_ url: URL, body: Data, headers: [String: String]) async throws -> (status: Int, body: Data) {
+            try await inner.post(url, body: body, headers: headers)
+        }
+
+        func put(_ url: URL, file: URL, headers: [String: String]) async throws -> Int {
+            try await inner.put(url, file: file, headers: headers)
+        }
+
+        func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
+            await gate.hold()
+            return try await inner.get(url, to: file, maxBytes: maxBytes, headers: headers)
+        }
     }
 }

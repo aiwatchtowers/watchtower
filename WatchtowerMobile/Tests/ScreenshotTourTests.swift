@@ -1121,7 +1121,7 @@ final class ScreenshotTourTests: XCTestCase {
                 availability: availability ?? .available(origin), phase: phase, unconfirmedPurchase: false, updateRequired: updateRequired,
                 wasPaying: wasPaying, route: route, relayOnly: relayOnly, hubOnRelayAt: hubOnRelay ? now : nil,
                 unansweredSince: outageMinutes.map { now.addingTimeInterval(-$0 * 60) }, request: request, pressRefusal: nil,
-                lastUpdate: lastUpdate, macName: macName, now: now
+                heartbeat: .stamped(lastUpdate), macName: macName, now: now
             ))
         }
         let onRelay = HubRoute.hostedRelay(macDeviceID: DemoSeed.Relay.workMac)
@@ -1488,7 +1488,7 @@ final class ScreenshotTourTests: XCTestCase {
             try XCTUnwrap(RelayBannerModel.banner(
                 availability: .available(origin), phase: phase, unconfirmedPurchase: unconfirmed, updateRequired: updateRequired,
                 wasPaying: true, route: .hostedRelay(macDeviceID: DemoSeed.Relay.workMac), relayOnly: true, hubOnRelayAt: nil,
-                unansweredSince: nil, request: nil, pressRefusal: nil, lastUpdate: nil, macName: link.macName, now: now,
+                unansweredSince: nil, request: nil, pressRefusal: nil, heartbeat: nil, macName: link.macName, now: now,
                 link: link, termHold: hold))
         }
         func row(_ link: LinkRecord, hold: RelayTermHold = .none) throws -> NowTermRow {

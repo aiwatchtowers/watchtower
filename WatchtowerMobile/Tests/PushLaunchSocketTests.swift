@@ -127,13 +127,16 @@ final class PushLaunchSocketTests: XCTestCase {
 
         gate.holdSecondPage()
         let fetch = Task { await session.refresh(.pull) }
-        try await poll({ gate.isHolding }, "the pull asked for its second data page")
-        try await poll({ session.heartbeat?.updatedAt == copyAt }, "the mailbox copy is read while the data pull waits")
+        try await pollBounded({ gate.isHolding }, "the pull asked for its second data page")
+        try await pollBounded({ session.heartbeat?.updatedAt == copyAt }, "the mailbox copy is read while the data pull waits")
+        // The snapshot the screens draw from, read by its own observation.
+        try await pollBounded(
+            { session.workbenchReplica.snapshot.heartbeat?.updatedAt == copyAt }, "the copy reaches the screens while the data pull waits")
 
         let now = Date()
-        let beat = try XCTUnwrap(session.heartbeat)
+        let beat = try XCTUnwrap(session.workbenchReplica.snapshot.heartbeat)
         XCTAssertEqual(beat.dataUpdatedAt, dataAt, "the data's own stamp untouched")
-        XCTAssertEqual(MacReachability.of(heartbeat: beat.updatedAt, linked: true, now: now), .online)
+        XCTAssertEqual(MacReachability.of(heartbeat: beat, linked: true, now: now), .online)
         let line = ReplicaFreshness(
             heartbeat: beat, linked: true, relayUnansweredSince: nil, loadProgressAt: session.loadProgressAt, now: now)
         XCTAssertEqual(line?.state, .catchingUp)
@@ -389,12 +392,5 @@ private final class DataPageGate: @unchecked Sendable {
         func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
             try await inner.get(url, to: file, maxBytes: maxBytes, headers: headers)
         }
-    }
-}
-
-/// A relay socket that never opens: every op goes over HTTPS.
-private struct NoSocketDialer: RelaySocketDialer {
-    func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
-        throw URLError(.cannotConnectToHost)
     }
 }

@@ -50,7 +50,7 @@ final class WorkchatWiringTests: XCTestCase {
         return WorkchatModel(
             session: session, chat: chat, snapshot: snapshot, input: input,
             permission: PermissionCardModel.card(for: session, in: snapshot, access: access, now: now),
-            mac: .of(heartbeat: snapshot.heartbeat?.updatedAt, linked: true, now: now), now: now, finishDelivery: finish
+            mac: .of(heartbeat: snapshot.heartbeat, linked: true, now: now), now: now, finishDelivery: finish
         )
     }
 
