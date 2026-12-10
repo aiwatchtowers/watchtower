@@ -2,10 +2,12 @@ package handlers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -170,6 +172,74 @@ func TestWatchmanAct_NoGrantRefused(t *testing.T) {
 			wantMessage(t, out, want)
 			e.wantUntouched(wb)
 		})
+	}
+}
+
+// WATCHMAN-09's guard of the phone's writes: the grant belongs to the
+// command, so a review choice needs it in either direction, whatever the
+// project has stored.
+func TestWatchmanAct_ReviewKeysNeedPermissions(t *testing.T) {
+	all := func(value string) map[string]string {
+		m := map[string]string{}
+		for _, key := range db.WatchmanReviewKeys {
+			m[key] = value
+		}
+		return m
+	}
+	for _, value := range []string{"me", "watchman"} {
+		saves := map[string]api.WatchmanSettingsSetRequest{"settings/all": {Settings: all(value)}}
+		for _, key := range db.WatchmanReviewKeys {
+			saves["key/"+key] = api.WatchmanSettingsSetRequest{Key: key, Value: &value}
+			saves["settings/"+key] = api.WatchmanSettingsSetRequest{Settings: map[string]string{key: value}}
+		}
+		for name, req := range saves {
+			for _, stored := range []string{"", "me", "watchman"} {
+				t.Run(name+"="+value+" over "+cmp.Or(stored, "nothing"), func(t *testing.T) {
+					e, wb := newWatchmanEnv(t)
+					e.linkGrants(true, false)
+					before := map[string]string{}
+					if stored != "" {
+						before = all(stored)
+						for key := range before {
+							if _, err := db.SetWatchmanProjectSetting(e.db, wb, key, stored, inboxNow); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					rows := func() map[string]string {
+						settings, err := db.WatchmanEffectiveSettings(e.db, wb)
+						if err != nil {
+							t.Fatal(err)
+						}
+						got := map[string]string{}
+						for _, key := range db.WatchmanReviewKeys {
+							if s := settings.Values[key]; s.Source == "project" {
+								got[key] = s.Value
+							}
+						}
+						return got
+					}
+					req := req
+					req.RequestID, req.WorkbenchID = watchmanRequest1, wb
+					params := map[string]any{"command": "watchman.settings_set", "params": req}
+					wantOutcome(t, e.watchmanAct(params), wire.StatusFailed, reasonDeviceNotAllowed)
+					if got := rows(); !maps.Equal(got, before) {
+						t.Fatalf("stored %v, want %v", got, before)
+					}
+					e.wantUntouched(wb)
+
+					setPermissions(t, e.store, true)
+					wantOutcome(t, e.watchmanAct(params), wire.StatusApplied, "")
+					if req.Key != "" {
+						before[req.Key] = value
+					}
+					maps.Copy(before, req.Settings)
+					if got := rows(); !maps.Equal(got, before) {
+						t.Fatalf("stored %v, want %v", got, before)
+					}
+				})
+			}
+		}
 	}
 }
 

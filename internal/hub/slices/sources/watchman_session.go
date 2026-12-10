@@ -29,6 +29,7 @@ type watchmanSessionSource struct {
 	now      nowCache
 	// progress is what the last build gave; like now, it has no lock.
 	progress map[watchmangoal.ProgressKey]loadedProgress
+	settings func(db.Querier, int64) (db.WatchmanSettings, error)
 	load     func(context.Context, *db.DB, watchmangoal.ProgressKey, time.Time, watchmangoal.ActivityFunc) (watchmangoal.Progress, error)
 }
 
@@ -51,7 +52,7 @@ func WatchmanSession(d *db.DB, sessions *TerminalSessionSource, o WatchmanSessio
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &watchmanSessionSource{d: d, sessions: sessions, o: o, load: watchmangoal.LoadProgressOf}
+	return &watchmanSessionSource{d: d, sessions: sessions, o: o, settings: db.WatchmanEffectiveSettings, load: watchmangoal.LoadProgressOf}
 }
 
 func (s *watchmanSessionSource) Kind() hubslices.Kind { return hubslices.KindWatchmanSession }
@@ -69,6 +70,11 @@ type watchmanSessionPayload struct {
 	ArmedTargetID int64           `json:"armed_target_id,omitempty"`
 	Goal          *watchmanGoal   `json:"goal,omitempty"`
 	Merging       watchmanMerging `json:"merging"`
+	// Reviews is who approves by document type (design, spec, plan), and
+	// ReviewsHint where the pre-fill of the unset ones comes from ("" = none
+	// is unset).
+	Reviews     map[string]watchmanReview `json:"reviews"`
+	ReviewsHint string                    `json:"reviews_hint"`
 	// Progress is absent for a session that has no target and is not armed,
 	// and when it cannot be read.
 	Progress *watchmanProgress `json:"progress,omitempty"`
@@ -98,6 +104,23 @@ type watchmanMerging struct {
 	Source string `json:"source"`
 }
 
+// watchmanReview is one document type's choice, Source as for merging;
+// PreFill is what the hand-over sheet shows.
+type watchmanReview struct {
+	Value   string `json:"value"`
+	Source  string `json:"source"`
+	PreFill string `json:"pre_fill"`
+}
+
+func watchmanReviews(s db.WatchmanSettings) map[string]watchmanReview {
+	out := make(map[string]watchmanReview, len(db.WatchmanReviewKeys))
+	for doc, key := range db.WatchmanReviewKeys {
+		v := s.Values[key]
+		out[doc] = watchmanReview{Value: v.Value, Source: v.Source, PreFill: s.ReviewPreFill[key]}
+	}
+	return out
+}
+
 func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	var records []watchmanSessionPayload
 	err := readTx(ctx, s.d, func(tx *sql.Tx) error {
@@ -110,7 +133,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			return err
 		}
 		goals := map[int64]*watchmanGoal{}
-		merging := map[int64]watchmanMerging{}
+		settings := map[int64]db.WatchmanSettings{}
 		for _, p := range published {
 			if p.finished {
 				continue
@@ -128,15 +151,16 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 				}
 				out.Goal = goals[out.TargetID]
 			}
-			if _, ok := merging[p.workbenchID]; !ok {
-				settings, err := db.WatchmanEffectiveSettings(tx, p.workbenchID)
-				if err != nil {
+			set, ok := settings[p.workbenchID]
+			if !ok {
+				if set, err = s.settings(tx, p.workbenchID); err != nil {
 					return err
 				}
-				v := settings.Values["auto_merge"]
-				merging[p.workbenchID] = watchmanMerging{Value: v.Value, Source: v.Source}
+				settings[p.workbenchID] = set
 			}
-			out.Merging = merging[p.workbenchID]
+			v := set.Values["auto_merge"]
+			out.Merging = watchmanMerging{Value: v.Value, Source: v.Source}
+			out.Reviews, out.ReviewsHint = watchmanReviews(set), set.ReviewPreFillHint
 			records = append(records, out)
 		}
 		return nil
