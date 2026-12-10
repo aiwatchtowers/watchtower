@@ -419,9 +419,10 @@ func askLevel(requested, kind string, p asks.Payload) (level, note string) {
 }
 
 // fileAsk inserts the ask (superseding an open previous ask in the same
-// transaction, which also re-checks the order of documents) and then indexes a review's document and links its target to
-// the ask's session, both best-effort: a failed index is the result's
-// index_warning, a failed link its session_link_warning, never a failed ask.
+// transaction, which also re-checks the order of documents) and then indexes
+// a review's document and links its target to the ask's session, both
+// best-effort: a failed index is the result's index_warning, a failed link
+// its session_link_warning, never a failed ask.
 // A question ask of a session that has another open one filed within
 // seriesHintWindow carries the series hint. An armed session's ask then
 // queues the Watchman twin's item, best-effort (queueWatchmanAsk).
