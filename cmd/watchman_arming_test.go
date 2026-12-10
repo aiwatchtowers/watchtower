@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentlogdb"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -127,6 +129,26 @@ func readTestSidecar(t *testing.T) watchmanact.Sidecar {
 	sc, err := watchmanact.ReadSidecar(testSidecarPath(t))
 	require.NoError(t, err)
 	return sc
+}
+
+// The analytics rows move after the commit: when agentlog.db cannot be
+// opened, the arm stands with a warning and the learner is still woken.
+func TestWatchmanArm_FailedAnalyticsMoveLeavesTheArm(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	s, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	wakes := countLearnerWakes(t)
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	path := agentlogdb.PathFor(cfg.DBPath())
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		require.NoError(t, os.RemoveAll(p))
+	}
+	require.NoError(t, os.Mkdir(path, 0o755))
+	_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s, 10))
+	require.NoError(t, err, out)
+	assert.Len(t, armingRows(t), 1)
+	assert.Equal(t, 1, *wakes)
+	assert.Contains(t, rootCmd.ErrOrStderr().(*bytes.Buffer).String(), "the daemon tries again at its next cycle")
 }
 
 func TestWatchmanArm_FirstArmTurnsAnalyticsAndLearningOn(t *testing.T) {

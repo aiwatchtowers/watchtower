@@ -221,6 +221,9 @@ type Deps struct {
 	// no naming here (the provisional title stays until the Mac's title
 	// poll names the session).
 	NameSession func(sessionID int64, brief string)
+	// Watchman is what the hand-over to Watchman from the phone runs on; nil
+	// = the watchman_* kinds are refused not_supported.
+	Watchman *WatchmanDeps
 }
 
 // Handlers is the registered handler set: its in-memory state (asks being
@@ -318,6 +321,9 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	}
 	for _, k := range startStopKinds {
 		reg(k, h.sessionStartStop)
+	}
+	for kind, fn := range h.watchmanKinds() {
+		reg(kind, fn)
 	}
 	// The phone Inbox: idempotent or not per verb (inboxActOptions).
 	d.Register(inboxActKind, h.inboxAct, inboxActOptions())

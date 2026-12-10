@@ -134,3 +134,23 @@ func TestSyncDaemon_GoHubLiveHeadlessAndDesktopWaitsForAdoption(t *testing.T) {
 	})
 	stop()
 }
+
+// The phone's hand-over works in the daemon's workspace, and a wake that
+// finds no daemon is fine.
+func TestPhoneWatchmanDeps(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{ActiveWorkspace: "acme"}
+	var buf bytes.Buffer
+	d := phoneWatchmanDeps(cfg, log.New(&buf, "", 0))
+	assert.Equal(t, cfg.WorkspaceDir(), d.Workspace)
+	d.Nudge()
+	d.WakeLearner()
+	assert.Empty(t, buf.String())
+
+	// A pid file that cannot be read: logged, never a panic.
+	require.NoError(t, os.MkdirAll(pidFilePath(cfg), 0o755))
+	d.Nudge()
+	d.WakeLearner()
+	assert.Contains(t, buf.String(), "the arming change waits for the next cycle")
+	assert.Contains(t, buf.String(), "learning waits for the next cycle")
+}

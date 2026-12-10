@@ -263,7 +263,7 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 			return err
 		}
 		if a == nil {
-			return fmt.Errorf("session %d was not handed to Watchman", sessionID)
+			return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
 		}
 		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: time.Now()}
 		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: res.TakenAt})

@@ -100,6 +100,17 @@ public enum ActionKind: String, Codable, CaseIterable {
     case tuneCancel = "tune_cancel"
     /// No entity; params `conversation_id`, `purpose` (`open` | `prefetch`). Idempotent: publishes the `tune_feed`.
     case tuneFeedRequest = "tune_feed_request"
+    // Watchman mode: a session handed to Watchman from the phone. `revision` and `target_id` are the ones the sheet was
+    // filled from (`watchman_session`); a conflict names its cause in `result.code`.
+    /// Entity: the session; params `target_id` (0 = none), `goal`, `criteria`, `revision`, optional `instruction` and
+    /// `auto_merge`. Not idempotent. Needs the `permissions` grant.
+    case watchmanHandOver = "watchman_hand_over"
+    /// Entity: the session; no params. Idempotent, needs no grant.
+    case watchmanTakeBack = "watchman_take_back"
+    /// Entity: the session; no params. Puts back what Take back removed a moment ago. Needs the `permissions` grant.
+    case watchmanUndoTakeBack = "watchman_undo_take_back"
+    /// Entity: the target; params `goal`, `criteria`, `revision`. Not idempotent. Needs the `typing` grant.
+    case watchmanGoalSet = "watchman_goal_set"
 }
 
 /// Wire status of one action record (spec §5.2). Only the Mac moves a record

@@ -56,6 +56,7 @@ var NonIdempotentKinds = []string{
 	"board_comment_add", "board_comment_reply", "board_target_create", "session_start", "session_input",
 	"session_finish_request", "permission_answer", "session_interrupt", "automation_run",
 	"chat_new", "chat_turn", "chat_action_answer", "chat_manage",
+	"watchman_hand_over", "watchman_undo_take_back", "watchman_goal_set",
 }
 
 // ReceivedEchoKinds get a non-final received echo before their handler runs.
@@ -69,6 +70,7 @@ var RefusedKinds = []string{"target_done", "target_snooze", "task_create"}
 // sessionRequestKinds).
 var sessionRequestKinds = []string{
 	"session_input", "session_finish_request", "session_start", "session_chat_request", "automation_run",
+	"watchman_hand_over", "watchman_undo_take_back",
 }
 
 // Request is one action handed to a handler: the authenticated sender, this

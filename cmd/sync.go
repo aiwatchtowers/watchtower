@@ -1525,6 +1525,24 @@ func daemonProvider(start *config.Config, logger *log.Logger) func() string {
 	}
 }
 
+// phoneWatchmanDeps is what a hand-over to Watchman from the phone runs on:
+// the CLI's effects (`watchman arm`), with a failed wake in the daemon's log.
+func phoneWatchmanDeps(cfg *config.Config, logger *log.Logger) *handlers.WatchmanDeps {
+	return &handlers.WatchmanDeps{
+		Workspace: cfg.WorkspaceDir(),
+		Nudge: func() {
+			if _, err := signalSyncNow(cfg); err != nil {
+				logger.Printf("hub: the arming change waits for the next cycle: %v", err)
+			}
+		},
+		WakeLearner: func() {
+			if err := wakeWatchman(cfg); err != nil {
+				logger.Printf("hub: Watchman's learning waits for the next cycle: %v", err)
+			}
+		},
+	}
+}
+
 // startGoHub starts the Go hub beside the daemon when hub.Resolve says so
 // and logs whether it did; the returned func stops it and waits. Its cycle
 // tick is the daemon's poll interval; tw is the daemon's tower (the phone
@@ -1559,6 +1577,7 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	} else {
 		logger.Printf("hub: no Inbox Tune on the phone (%s)", hub.Refusal(err))
 	}
+	o.Watchman = phoneWatchmanDeps(cfg, logger)
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
 	if interval < time.Minute {

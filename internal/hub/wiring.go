@@ -384,6 +384,7 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 		ChatWatches: watches, Sealer: sealer, LateEcho: lateEcho, ServerHost: hubKindOf(o.Desktop) == wire.HubKindServer,
 		Answerer: o.Answerer,
 		Tower:    o.Tower,
+		Watchman: o.Watchman,
 	}
 	// Typed nils stay nil interfaces.
 	if set.Sessions != nil {

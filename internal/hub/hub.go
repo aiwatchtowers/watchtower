@@ -207,6 +207,9 @@ type Options struct {
 	// provisional title, an owner call. nil = the hub names none (the Mac's
 	// title poll does once the session is opened there).
 	SessionTitle func(ctx context.Context, sessionID int64, brief string) error
+	// Watchman is the hand-over to Watchman from the phone: the daemon's
+	// workspace and wake-ups. nil = the watchman_* kinds are refused.
+	Watchman *handlers.WatchmanDeps
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)

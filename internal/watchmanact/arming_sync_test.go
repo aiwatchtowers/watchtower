@@ -132,3 +132,21 @@ func TestSyncArming_ReportsWhatFailed(t *testing.T) {
 	assert.Contains(t, res.Sync.HooksWarning, "cannot be installed in ")
 	assert.Equal(t, 1, bare.nudges)
 }
+
+// HooksFailed is an install that failed in a repository that can have the
+// guard; a folder that is no git worktree has none to install.
+func TestSyncArming_HooksFailed(t *testing.T) {
+	r := newArmingRig(t)
+	require.NoError(t, os.MkdirAll(filepath.Dir(HooksDir(r.ws)), 0o755))
+	require.NoError(t, os.WriteFile(HooksDir(r.ws), nil, 0o600))
+	res := r.handOver(t)
+	assert.True(t, res.Sync.HooksFailed)
+	assert.Len(t, res.Sync.Armed, 1, "the hand-over stands")
+
+	plain := newArmingRig(t)
+	_, err := plain.d.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, t.TempDir(), plain.session)
+	require.NoError(t, err)
+	res = plain.handOver(t)
+	assert.False(t, res.Sync.HooksFailed)
+	assert.Len(t, res.Sync.Armed, 1)
+}

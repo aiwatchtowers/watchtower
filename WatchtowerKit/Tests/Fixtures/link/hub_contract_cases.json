@@ -2244,6 +2244,33 @@
       "slice_kinds": [
         "tune_feed"
       ]
+    },
+    {
+      "action_kind": "watchman_hand_over",
+      "slice_kinds": [
+        "watchman_session",
+        "terminal_session",
+        "workbench",
+        "workbench_target"
+      ]
+    },
+    {
+      "action_kind": "watchman_take_back",
+      "slice_kinds": [
+        "watchman_session"
+      ]
+    },
+    {
+      "action_kind": "watchman_undo_take_back",
+      "slice_kinds": [
+        "watchman_session"
+      ]
+    },
+    {
+      "action_kind": "watchman_goal_set",
+      "slice_kinds": [
+        "watchman_session"
+      ]
     }
   ],
   "epoch_ack": [

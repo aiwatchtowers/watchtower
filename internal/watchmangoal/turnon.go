@@ -77,7 +77,7 @@ func (p TurnOnPlan) WriteTx(tx *sql.Tx, at time.Time) (TurnedOn, error) {
 // planSession is the turn-on of sessionID's workbench, 0 = the session has
 // none or is gone (readSession refuses both).
 func (deps Deps) planSession(ctx context.Context, sessionID int64) (workbench int64, plan TurnOnPlan, err error) {
-	err = deps.DB.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ? AND project_id IS NOT NULL`, sessionID).Scan(&workbench)
+	err = deps.DB.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ? AND project_id IS NOT NULL AND `+db.NotDeletingSQL, sessionID).Scan(&workbench)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil, nil
 	}

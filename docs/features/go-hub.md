@@ -1086,6 +1086,44 @@ The phone's Tune sheet runs on the Mac panel's embedded path, not on the chat en
 - **LIVE-01.** The hub's Tune readers (`tuneChatFolder`, `newestTuneChat`, `tuneTurnOwner`, `chatengine` `tuneWindowTx`/`tuneProposalsTx`) join `displayOnlyReadersAt` beside the composed turn's (Tune chats carry no Slack connector).
 - **v1 limits.** Each device stops only its own turns; no push for a reply that ends after the sheet closed; per-device revoke as in the main chat (one data key, records publish while any phone holds `chat`, actions gated per device). See [tuning-chat.md](tuning-chat.md) "v1 limits".
 - Fixtures: `WatchtowerKit/Tests/Fixtures/chat/tune.json`, read by the hub's `TestTuneKinds_MatchTheKitFixture` / `TestTuneFeed_PayloadMatchesTheKitFixture` and the phone's `TuneWireTests`.
+
+## Watchman from the phone (2026-12-10, #2732)
+
+The phone hands a session to Watchman, takes it back and writes its goal. The writes are `internal/watchmangoal`'s, the
+ones the CLI and the Mac use, with origin `owner_phone` (`armed_by` `phone`); the sidecar, the git hooks and the
+daemon's wake-up follow the commit through `watchmanact.SyncArming`. `cmd/sync.go` (`phoneWatchmanDeps`) gives the hub
+its `Options.Watchman`; without it every kind is `not_supported`.
+
+- **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
+  session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
+  armed_target_id, goal{target_id, text, revision, criteria[{id, text, verdict, why, evidence}]}, merging{value,
+  source}}`. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back in the actions. `armed_target_id`
+  is set when the session is armed only through a target, which the phone cannot take back.
+- **Kinds** (`internal/hub/actions/handlers/watchman.go`):
+
+  | Kind | Entity, params | Grant | Result |
+  |---|---|---|---|
+  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_take_back` | session | none | `warning` |
+  | `watchman_undo_take_back` | session | `permissions` | `warning` |
+  | `watchman_goal_set` | target; `goal`, `criteria`, `revision` | `typing` | `revision` |
+
+- **Grants** are read when the action is applied, not when it was sent: a grant taken away in between refuses it
+  `not_permitted` and nothing is written (`TestHubWatchmanHandOver_NoGrantNotPermitted`, `TestWatchmanActGrant`).
+- **Refusals.** `conflict` names its cause in `result.code`: `stale` (the goal or the session's target changed since
+  the phone read them), `finished`, `not_agent`, `too_late`, `already_armed`, `through_target`. A refused hand-over
+  writes nothing, the first-time turn-on of Watchman included.
+- **After the commit.** A sidecar or git hook failure does not undo a hand-over: the echo is `applied` with a
+  `warning` sentence, and the daemon's upkeep repairs both at its next cycle, as it does when the hub stops between
+  the commit and the effects (`TestHubWatchmanHandOver_WarnsWhenEffectsFail`). Effects that outlive the 30 s deadline
+  are `held`, then echoed late.
+- **Replay** (`TestWatchmanActions_Replay`). A second delivery gets the stored echo. A hub that stopped before the
+  outcome was stored answers a hand-over, an undo and a goal `outcome_unknown` and never runs them again; it runs a
+  Take back again, which ends in the same state and keeps the first undo copy. A hand-over and an undo older than 24 h
+  expire (`sessionRequestKinds`); a Take back and a goal live the usual 7 days.
+- **Races.** The Mac, the CLI and the phone write the same rows in `BEGIN IMMEDIATE` transactions. For a goal the first
+  writer wins and the later one is `stale`; for arming the last one wins, and a Take back is never refused as stale.
+
 ## Every failed echo carries a sentence (2026-12-02, #2570)
 
 A failed or expired echo always carries a message the phone can show as it is: a handler's empty message becomes

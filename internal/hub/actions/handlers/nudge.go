@@ -63,6 +63,12 @@ var NudgeTable = map[string][]slices.Kind{
 	"tune_turn":         {slices.KindTuneFeed},
 	"tune_cancel":       {slices.KindTuneFeed},
 	"tune_feed_request": {slices.KindTuneFeed},
+	// Watchman mode: a hand-over may also make a target and bind the session
+	// to it.
+	"watchman_hand_over":      {slices.KindWatchmanSession, "terminal_session", "workbench", "workbench_target"},
+	"watchman_take_back":      {slices.KindWatchmanSession},
+	"watchman_undo_take_back": {slices.KindWatchmanSession},
+	"watchman_goal_set":       {slices.KindWatchmanSession},
 }
 
 // EchoOnlyKinds are the kinds whose whole result is the applied echo's

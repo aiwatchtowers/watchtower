@@ -17,6 +17,9 @@ var (
 	// or its copy is gone.
 	ErrTooLateToUndo = errors.New("Too late to undo")      //nolint:staticcheck // ST1005: shown to the owner as is
 	ErrAlreadyArmed  = errors.New("Already with Watchman") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrNotArmed: a Take back of a session without an arming row of its own.
+	// It is wrapped with the session's id.
+	ErrNotArmed = errors.New("was not handed to Watchman")
 )
 
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing
