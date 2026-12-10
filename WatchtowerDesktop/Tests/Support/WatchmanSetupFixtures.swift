@@ -99,6 +99,7 @@ package final class ScriptedSetupRunner: CLIRunnerProtocol, @unchecked Sendable 
         }
         signal.changed()
         await signal.until { [self] in lock.withLock { !held.contains(verb) } }
+        try Task.checkCancellation()
         return try result.get()
     }
 

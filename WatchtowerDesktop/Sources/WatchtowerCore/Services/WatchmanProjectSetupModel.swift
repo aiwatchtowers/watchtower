@@ -4,7 +4,8 @@ import Observation
 /// One project's Watchman setup: the setup card and the Watchman section of
 /// Project setup. The stored rows come from the database; the pre-fill, the
 /// default and the learning line from `watchman settings get`. Every write
-/// is a CLI call, and the last write wins.
+/// is a CLI call, and the last write wins; only a goal that changed while
+/// the owner typed another stops his Save once.
 ///
 /// One instance per workbench (`WatchmanCenter.setup(workbench:)` keeps
 /// them), so a draft or a running Save outlives the view, and a late answer
@@ -77,7 +78,11 @@ package final class WatchmanProjectSetupModel {
 
     package var hint: String? { settings?.preFill.hint }
     package var goalText: String { typedGoal?.text ?? rows?.goal ?? "" }
-    package var canSave: Bool { choice != nil && !isSaving }
+    /// A pre-fill the owner did not pick is saved only while it is current:
+    /// not during a reread and not after a failed one.
+    package var canSave: Bool {
+        !isSaving && (picked != nil || (choice != nil && !isLoading && settingsError == nil))
+    }
 
     /// The section's value in force; an unknown stored one is off, as in Go.
     package var mergeChoice: WatchmanMergeChoice? {
@@ -98,8 +103,14 @@ package final class WatchmanProjectSetupModel {
 
     // MARK: - Reads
 
-    /// On appear, after a write, and on Retry.
+    /// On appear, after a write, and on Retry. A view that goes away does not
+    /// cancel the read: it has already overtaken an older one, whose answer
+    /// is dropped.
     package func load() async {
+        await Task { await read() }.value
+    }
+
+    private func read() async {
         loadToken += 1
         let token = loadToken
         isLoading = true
@@ -110,7 +121,7 @@ package final class WatchmanProjectSetupModel {
             (rows, isGone, readError) = (read, read == nil, nil)
         } catch {
             guard token == loadToken else { return }
-            if !(error is CancellationError) { readError = WatchmanSetupCopy.readFailed(Self.message(error)) }
+            if !(error is CancellationError) { readError = WatchmanSetupCopy.readFailed(CLIRunnerError.line(error)) }
         }
         if isGone { return }
         do {
@@ -121,7 +132,7 @@ package final class WatchmanProjectSetupModel {
             (settings, settingsError) = (decoded, nil)
         } catch {
             guard token == loadToken, !(error is CancellationError) else { return }
-            settingsError = WatchmanSetupCopy.settingsFailed(Self.message(error))
+            settingsError = WatchmanSetupCopy.settingsFailed(CLIRunnerError.line(error))
         }
     }
 
@@ -132,34 +143,58 @@ package final class WatchmanProjectSetupModel {
     /// typed under `saveError`.
     @discardableResult
     package func save() async -> Bool {
-        guard !isSaving, let choice else { return false }
+        guard canSave, let choice else { return false }
         saveError = nil
-        let goal = typedGoal?.text
-        if let refusal = goal.flatMap(Self.refusal) {
+        if let refusal = (typedGoal?.text).flatMap(Self.refusal) {
             saveError = refusal.message
             return false
         }
-        saveError = await write(choice, goal: goal)
-        guard saveError == nil else { return false }
-        (picked, typedGoal) = (nil, nil)
+        isSaving = true
+        var failure = await goalConflict()
+        if failure == nil { failure = await write(choice, goal: typedGoal?.text) }
+        isSaving = false
+        saveError = failure
+        if failure == nil { (picked, typedGoal) = (nil, nil) }
+        // After a failure too: a call that timed out may have saved.
         await load()
-        return true
+        return failure == nil
     }
 
     /// The section's menu: the choice alone, also when it equals the default.
+    /// It answers the card's question, so the card's pick goes; a goal typed
+    /// there stays.
     @discardableResult
     package func setMerge(_ choice: WatchmanMergeChoice) async -> Bool {
         guard !isSaving else { return false }
-        mergeError = await write(choice, goal: nil)
-        guard mergeError == nil else { return false }
+        isSaving = true
+        let failure = await write(choice, goal: nil)
+        isSaving = false
+        mergeError = failure
+        if failure == nil { picked = nil }
         await load()
-        return true
+        return failure == nil
+    }
+
+    /// Why a typed goal must not be written now: the stored one changed since
+    /// the owner started typing, or cannot be read. A changed one becomes the
+    /// new base, so the next Save replaces it on purpose.
+    private func goalConflict() async -> String? {
+        guard let typed = typedGoal else { return nil }
+        let stored: String
+        do {
+            guard let read = try await readRows(workbenchID) else { return WatchmanSettingsCopy.goalBenchGone }
+            stored = read.goal
+        } catch {
+            return WatchmanSettingsCopy.saveFailed(CLIRunnerError.line(error))
+        }
+        // His own text is there after a Save that timed out but landed.
+        if stored == typed.base || stored == WatchmanInstructionQueries.storedText(typed.text) { return nil }
+        typedGoal = (stored, typed.text)
+        return WatchmanSetupCopy.goalChanged
     }
 
     /// `watchman settings set`; its failure line, nil once saved.
     private func write(_ choice: WatchmanMergeChoice, goal: String?) async -> String? {
-        isSaving = true
-        defer { isSaving = false }
         let args = ["watchman", "settings", "set", "--workbench", String(workbenchID),
                     "--key", "auto_merge", "--value", choice.rawValue] + (goal.map { ["--goal", $0] } ?? [])
         if let failure = await call(args).failure { return WatchmanSettingsCopy.saveFailed(failure) }
@@ -208,18 +243,9 @@ package final class WatchmanProjectSetupModel {
         do {
             let result = try await runner.capture(args: args, timeout: Self.timeout)
             if result.exitCode == 0 { return (nil, result.stderr) }
-            return (Self.message(CLIRunnerError.nonZeroExit(code: result.exitCode, stderr: result.stderr)), result.stderr)
+            return (CLIRunnerError.line(CLIRunnerError.nonZeroExit(code: result.exitCode, stderr: result.stderr)), result.stderr)
         } catch {
-            return (Self.message(error), "")
+            return (CLIRunnerError.line(error), "")
         }
-    }
-
-    private static func message(_ error: Error) -> String {
-        guard case let CLIRunnerError.nonZeroExit(code, stderr) = error else {
-            let text = error.localizedDescription
-            return text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
-        }
-        return stderr.split(whereSeparator: \.isNewline).first.map(String.init)
-            ?? (code == -1 ? "timed out" : "exit code \(code)")
     }
 }

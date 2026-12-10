@@ -131,6 +131,24 @@ final class WatchmanProjectSetupModelTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    /// The view that started the newest read went away: the older read's
+    /// answer is dropped, so the newest one still has to land.
+    func testReadOutlivesTheViewThatStartedIt() async {
+        let runner = ScriptedSetupRunner(settings: Fixtures.settings())
+        let model = WatchmanProjectSetupModel(workbenchID: 1, runner: runner) { _ in Fixtures.rows() }
+        runner.hold("get")
+        let older = Task { await model.load() }
+        await runner.untilCalled("get")
+        let newer = Task { await model.load() }
+        await runner.untilCalled("get", times: 2)
+        newer.cancel()
+        runner.release("get")
+        await older.value
+        await newer.value
+        XCTAssertEqual(model.choice, .umbrella)
+        XCTAssertFalse(model.isLoading)
+    }
+
     func testWorkbenchGone() async {
         let (model, runner, store) = await make()
         store.set(nil)
@@ -191,6 +209,107 @@ final class WatchmanProjectSetupModelTests: XCTestCase {
         await model.load()
         XCTAssertEqual(model.choice, .off)
         XCTAssertEqual(model.goalText, "Prefer small PRs")
+    }
+
+    /// A goal stored while the owner typed is not overwritten unseen: the
+    /// first Save says so, the next one replaces it.
+    func testSaveStopsOnceOverAChangedGoal() async {
+        let (model, runner, store) = await make(Fixtures.rows(goal: "Ship billing"))
+        model.setGoal("Prefer small PRs")
+        store.set(Fixtures.rows(goal: "Ship invoices"))
+        let first = await model.save()
+        XCTAssertFalse(first)
+        XCTAssertTrue(runner.calls("set").isEmpty)
+        XCTAssertEqual(model.saveError, WatchmanSetupCopy.goalChanged)
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+        XCTAssertFalse(model.isSaving)
+
+        let second = await model.save()
+        XCTAssertTrue(second)
+        XCTAssertEqual(runner.calls("set"), [setUmbrella + ["--goal", "Prefer small PRs"]])
+        XCTAssertNil(model.saveError)
+    }
+
+    /// The first rows read failed, so the owner typed over a goal he never saw.
+    func testSaveWithoutABaseReadsTheGoalFirst() async {
+        let runner = ScriptedSetupRunner(settings: Fixtures.settings())
+        let store = Store(nil)
+        store.fail(CLIRunnerError.nonZeroExit(code: 1, stderr: "disk I/O error"))
+        let model = WatchmanProjectSetupModel(workbenchID: 1, runner: runner) { _ in try store.read() }
+        await model.load()
+        model.setGoal("Prefer small PRs")
+        _ = await model.save()
+        XCTAssertEqual(model.saveError, "Couldn't save: disk I/O error", "an unread goal is not overwritten")
+
+        store.set(Fixtures.rows(goal: "Ship billing"))
+        _ = await model.save()
+        XCTAssertEqual(model.saveError, WatchmanSetupCopy.goalChanged)
+        XCTAssertTrue(runner.calls("set").isEmpty)
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+    }
+
+    /// Merged away while he typed: nothing is written, his text is kept.
+    func testSaveOfAGoalOnAMergedWorkbench() async {
+        let (model, runner, store) = await make()
+        model.setGoal("Prefer small PRs")
+        store.set(nil)
+        let saved = await model.save()
+        XCTAssertFalse(saved)
+        XCTAssertTrue(runner.calls("set").isEmpty)
+        XCTAssertEqual(model.saveError, WatchmanSettingsCopy.goalBenchGone)
+        XCTAssertTrue(model.isGone)
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+    }
+
+    /// A pre-fill that may be out of date is not saved for the owner; his
+    /// own pick is.
+    func testStalePreFillIsNotSaved() async {
+        let (model, runner, _) = await make()
+        runner.hold("get")
+        let reload = Task { await model.load() }
+        await runner.untilCalled("get", times: 2)
+        XCTAssertFalse(model.canSave, "a reread runs")
+        let during = await model.save()
+        XCTAssertFalse(during)
+        runner.release("get")
+        await reload.value
+        XCTAssertTrue(model.canSave)
+
+        runner.fail("get", stderr: "database is locked")
+        await model.load()
+        XCTAssertFalse(model.canSave, "the reread failed")
+        XCTAssertNotNil(model.settingsError)
+        let after = await model.save()
+        XCTAssertFalse(after)
+        XCTAssertTrue(runner.calls("set").isEmpty)
+
+        model.pick(.off)
+        XCTAssertTrue(model.canSave)
+        _ = await model.save()
+        XCTAssertEqual(runner.calls("set"), [Array(setUmbrella.dropLast()) + ["off"]])
+    }
+
+    /// A call that timed out may have saved: the rows say. The line and what
+    /// the owner typed stay, and his own goal is no change made elsewhere.
+    func testFailedSaveReadsAgain() async {
+        let (model, runner, store) = await make()
+        model.pick(.off)
+        model.setGoal("Prefer small PRs")
+        runner.hold("set")
+        runner.fail("set", stderr: "", code: -1)
+        let save = Task { await model.save() }
+        await runner.untilCalled("set")
+        store.set(Fixtures.rows(autoMerge: "off", goal: "Prefer small PRs"))
+        runner.release("set")
+        _ = await save.value
+        XCTAssertEqual(model.rows?.autoMerge, "off")
+        XCTAssertEqual(model.saveError, "Couldn't save: timed out")
+        XCTAssertEqual(model.choice, .off)
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+
+        runner.succeed("set")
+        let again = await model.save()
+        XCTAssertTrue(again)
     }
 
     func testSaveFailureKeepsCard() async {
@@ -262,6 +381,7 @@ final class WatchmanProjectSetupModelTests: XCTestCase {
     /// A read that started before the Save returns after it: the card stays away.
     func testReadFromBeforeASaveIsDropped() async {
         let (model, runner, store) = await make()
+        model.pick(.umbrella)
         runner.hold("get")
         let stale = Task { await model.load() }
         await runner.untilCalled("get", times: 2)
@@ -313,6 +433,30 @@ final class WatchmanProjectSetupModelTests: XCTestCase {
         XCTAssertEqual(model.mergeChoice, .all)
         XCTAssertEqual(model.mergeError, "Couldn't save: database is locked")
         XCTAssertNil(model.saveError, "the card has its own line")
+    }
+
+    func testFailedSetMergeReadsAgain() async {
+        let (model, runner, store) = await make(Fixtures.rows(autoMerge: "all"))
+        runner.fail("set", stderr: "", code: -1)
+        store.set(Fixtures.rows(autoMerge: "off"))
+        _ = await model.setMerge(.off)
+        XCTAssertEqual(model.mergeChoice, .off)
+        XCTAssertEqual(model.mergeError, "Couldn't save: timed out")
+    }
+
+    /// The section answered the card's question: a card that returns later
+    /// shows the CLI's pre-fill, with the goal typed before.
+    func testSetMergeDropsTheCardsPick() async {
+        let (model, runner, _) = await make()
+        model.pick(.off)
+        model.setGoal("Prefer small PRs")
+        runner.fail("set", stderr: "database is locked")
+        _ = await model.setMerge(.all)
+        XCTAssertEqual(model.choice, .off, "nothing was saved")
+        runner.succeed("set")
+        _ = await model.setMerge(.all)
+        XCTAssertEqual(model.choice, .umbrella)
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
     }
 
     func testRemoveLimit() async {

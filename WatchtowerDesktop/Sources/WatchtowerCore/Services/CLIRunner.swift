@@ -137,6 +137,17 @@ package enum CLIRunnerError: LocalizedError {
         return false
     }
 
+    /// One line for an error line on screen: the first line the CLI wrote,
+    /// else its exit code; for any other error, its description's first line.
+    package static func line(_ error: Error) -> String {
+        guard case let Self.nonZeroExit(code, stderr) = error else {
+            let text = error.localizedDescription
+            return text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        }
+        return stderr.split(whereSeparator: \.isNewline).first.map(String.init)
+            ?? (code == -1 ? "timed out" : "exit code \(code)")
+    }
+
     /// Throws `modelCommandNeedsOrigin` when `args` run a model command.
     package static func refuseModelCommand(_ args: [String]) throws {
         if let path = ModelCommands.match(args) { throw modelCommandNeedsOrigin(path) }

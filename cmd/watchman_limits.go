@@ -16,7 +16,8 @@ import (
 // The owner's extra limits (spec 2026-11-16-watchman-design §5): Watchman
 // never takes these actions either, beside the built-in table. The owner
 // adds and removes his own; a built-in row has no id and cannot be removed.
-// Settings → Watchman edits them through these verbs.
+// Project setup → Watchman removes them through `limits remove` and reads
+// them from the database.
 
 var (
 	watchmanLimitsListFlagJSON bool
@@ -60,7 +61,7 @@ func init() {
 }
 
 // watchmanLimitsJSON is `watchman limits list --json` (keys pinned by
-// TestWatchmanLimits_JSONKeysPinned; Settings → Watchman reads it).
+// TestWatchmanLimits_JSONKeysPinned).
 type watchmanLimitsJSON struct {
 	OK      bool                 `json:"ok"`
 	Builtin []watchman.HardLimit `json:"builtin"`

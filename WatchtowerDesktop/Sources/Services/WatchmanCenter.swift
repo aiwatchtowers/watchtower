@@ -197,7 +197,7 @@ final class WatchmanCenter {
             }
         } catch {
             guard token == readToken, !(error is CancellationError) else { return }
-            readFailed(Self.message(error))
+            readFailed(CLIRunnerError.line(error))
         }
         // Also after a failed read: the workbenches of the last status read.
         await loadNewProfiles()
@@ -662,42 +662,42 @@ final class WatchmanCenter {
         }
     }
 
-    /// Reads the goal of each workbench of the last status read. A failed
-    /// read drops what was read before: its field hides behind the line, so
-    /// an empty field never clears a goal the owner did not see. A read that
-    /// a save or a newer read overtook publishes nothing. A cancelled refresh
-    /// (the view's task restarted) starts no read and publishes nothing,
-    /// leaving the generation as it found it, so its replacement's read
-    /// still counts.
+    /// Reads the goal of each workbench of the last status read.
     private func loadGoals() async {
-        guard let readGoal else { return }
-        for row in lastStatus?.workbenches ?? [] {
-            if Task.isCancelled { return }
-            let workbench = row.workbench
-            let previous = goalTokens[workbench]
-            let token = (previous ?? 0) + 1
-            goalTokens[workbench] = token
-            let result: Result<String, Error>
-            do {
-                result = try .success(await readGoal(workbench))
-            } catch {
-                result = .failure(error)
-            }
-            var cancelled = Task.isCancelled
-            if case let .failure(error) = result, error is CancellationError { cancelled = true }
-            if cancelled {
-                if goalTokens[workbench] == token { goalTokens[workbench] = previous }
-                return
-            }
-            guard goalTokens[workbench] == token else { continue }
-            switch result {
-            case let .success(text):
-                editing.goals[workbench] = text
-                editing.goalReadErrors[workbench] = nil
-            case let .failure(error):
-                editing.goals[workbench] = nil
-                editing.goalReadErrors[workbench] = Self.message(error)
-            }
+        for row in lastStatus?.workbenches ?? [] { await loadGoal(workbench: row.workbench) }
+    }
+
+    /// Reads one goal; the section runs it when it opens. A failed read drops
+    /// what was read before: its field hides behind the line, so an empty
+    /// field never clears a goal the owner did not see. A read that a save or
+    /// a newer read overtook publishes nothing. A cancelled one (the view's
+    /// task restarted) starts no read and publishes nothing, leaving the
+    /// generation as it found it, so its replacement's read still counts.
+    func loadGoal(workbench: Int64) async {
+        guard let readGoal, !Task.isCancelled else { return }
+        let previous = goalTokens[workbench]
+        let token = (previous ?? 0) + 1
+        goalTokens[workbench] = token
+        let result: Result<String, Error>
+        do {
+            result = try .success(await readGoal(workbench))
+        } catch {
+            result = .failure(error)
+        }
+        var cancelled = Task.isCancelled
+        if case let .failure(error) = result, error is CancellationError { cancelled = true }
+        guard goalTokens[workbench] == token else { return }
+        if cancelled {
+            goalTokens[workbench] = previous
+            return
+        }
+        switch result {
+        case let .success(text):
+            editing.goals[workbench] = text
+            editing.goalReadErrors[workbench] = nil
+        case let .failure(error):
+            editing.goals[workbench] = nil
+            editing.goalReadErrors[workbench] = CLIRunnerError.line(error)
         }
     }
 
@@ -724,7 +724,7 @@ final class WatchmanCenter {
             outcome = try await writeGoal(request)
         } catch {
             print("[WatchmanCenter] saving the goal of workbench \(workbench) failed: \(error)")
-            editing.errors[slot] = WatchmanSettingsCopy.saveFailed(Self.message(error))
+            editing.errors[slot] = WatchmanSettingsCopy.saveFailed(CLIRunnerError.line(error))
             return .failed
         }
         switch outcome {
@@ -741,7 +741,8 @@ final class WatchmanCenter {
         }
     }
 
-    /// Reload on the "changed since you opened it" banner: reads the saved
+    /// Reload on the "changed since you opened it" banner, and Retry of a
+    /// failed goal read: reads the saved
     /// goal into the field's stored text. True once read (the field then
     /// drops its draft and banner); a failed read shows the goal's read line
     /// and keeps the banner and the typed text. The goal's controls are
@@ -763,7 +764,7 @@ final class WatchmanCenter {
         } catch {
             guard goalTokens[workbench] == token, !(error is CancellationError) else { return false }
             print("[WatchmanCenter] reloading the goal of workbench \(workbench) failed: \(error)")
-            editing.goalReadErrors[workbench] = Self.message(error)
+            editing.goalReadErrors[workbench] = CLIRunnerError.line(error)
             return false
         }
     }
@@ -785,7 +786,7 @@ final class WatchmanCenter {
         } catch {
             if error is CancellationError { return false }
             guard profileTokens[workbench] == token else { return false }
-            editing.profileReadErrors[workbench] = Self.message(error)
+            editing.profileReadErrors[workbench] = CLIRunnerError.line(error)
         }
         return true
     }
@@ -887,7 +888,7 @@ final class WatchmanCenter {
             let line = result.stderr.split(whereSeparator: \.isNewline).first.map(String.init)
             return (line ?? (result.exitCode == -1 ? "timed out" : "exit code \(result.exitCode)"), result.stdout)
         } catch {
-            return (Self.message(error), Data())
+            return (CLIRunnerError.line(error), Data())
         }
     }
 
@@ -915,14 +916,6 @@ final class WatchmanCenter {
         }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data), !reply.ok else { return nil }
         return reply.error.flatMap { $0.isEmpty ? nil : $0 } ?? "failed"
-    }
-
-    private static func message(_ error: Error) -> String {
-        if case let CLIRunnerError.nonZeroExit(code, stderr) = error {
-            let line = stderr.split(whereSeparator: \.isNewline).first.map(String.init)
-            return line ?? (code == -1 ? "timed out" : "exit code \(code)")
-        }
-        return SessionReportCenter.errorLine(error)
     }
 }
 

@@ -17,9 +17,8 @@ struct WatchmanProjectSettingsSection: View {
                 model: model,
                 row: row,
                 phase: phase ?? .notLearned,
-                state: center.state,
                 notice: center.notices[workbenchID],
-                readError: center.readError,
+                readError: center.armingReadError,
                 editing: center.editing,
                 actions: WatchmanEditActions(
                     startLearning: { await center.startLearning(workbench: workbenchID) },
@@ -36,7 +35,7 @@ struct WatchmanProjectSettingsSection: View {
             // Again when a learning pass or a backtest ends: its line changed.
             .task(id: Self.isBusy(row, phase)) { await model.load() }
             // Without the status (no CLI) too, and after the card saved one.
-            .task(id: model.rows?.goal) { _ = await center.reloadGoal(workbench: workbenchID) }
+            .task(id: model.rows?.goal) { await center.loadGoal(workbench: workbenchID) }
             .id(workbenchID)
         }
     }
@@ -57,8 +56,8 @@ struct WatchmanProjectSettingsContent: View {
     /// The workbench in the last status read; nil before one.
     var row: WatchmanWorkbenchStatus?
     var phase: WatchmanWorkbenchPhase = .notLearned
-    var state: WatchmanSettingsState = .loading
     var notice: String?
+    /// The last status read failed; with no `row` it has nothing to show.
     var readError: String?
     var editing = WatchmanEditingData()
     var actions = WatchmanEditActions()
@@ -99,7 +98,7 @@ struct WatchmanProjectSettingsContent: View {
         }
         .controlSize(.small)
         .confirmationDialog(
-            removing.map { Shared.removeConfirmTitle($0.pattern) } ?? "",
+            removing.map(Shared.removeConfirmTitle) ?? "",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             presenting: removing
         ) { limit in
@@ -146,7 +145,8 @@ struct WatchmanProjectSettingsContent: View {
         } else {
             WatchmanSetupRow(title: Shared.goalTitle) {
                 if let readError = editing.goalReadErrors[model.workbenchID] {
-                    WatchmanErrorLine(text: Shared.goalReadFailed(readError))
+                    WatchmanGoalReadError(message: readError, workbench: model.workbenchID, editing: editing,
+                                          reload: actions.reloadGoal)
                 }
                 if let goal { small(goal.isEmpty ? Copy.goalQuestionCaption : goal) }
                 if let savedAt = editing.goalSavedAt[model.workbenchID] { small(Shared.goalSaved(savedAt)) }
@@ -165,7 +165,7 @@ struct WatchmanProjectSettingsContent: View {
             Text(Copy.limitsTitle).font(.body)
             ForEach(model.rows?.limits ?? []) { limit in
                 HStack(spacing: Spacing.regular) {
-                    (Text(limit.pattern).font(.caption.monospaced()) + Text(" · \(Copy.limitOrigin(limit))").font(.caption))
+                    (Text(limit.pattern).font(.caption.monospaced()) + Text(" · \(Copy.limitDetail(limit))").font(.caption))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: Spacing.regular)
@@ -173,7 +173,7 @@ struct WatchmanProjectSettingsContent: View {
                     Button(Shared.remove) { removing = limit }
                         .buttonStyle(.kitQuiet)
                         .disabled(model.removing.contains(limit.id))
-                        .accessibilityLabel("\(Shared.remove) \(limit.pattern)")
+                        .accessibilityLabel("\(Shared.remove) \(limit.kind) \(limit.pattern)")
                 }
             }
             small(Copy.builtinLimits)
@@ -195,9 +195,9 @@ struct WatchmanProjectSettingsContent: View {
             } control: {
                 learningButton(row)
             }
-        } else if case let .readFailed(message) = state {
+        } else if let readError {
             WatchmanSetupRow(title: Copy.learningTitle) {
-                WatchmanErrorLine(text: Shared.readFailed(message))
+                WatchmanErrorLine(text: Shared.readFailed(readError))
             } control: {
                 Button(Shared.retry) { Task { await actions.retry() } }.buttonStyle(.kitSecondary)
             }

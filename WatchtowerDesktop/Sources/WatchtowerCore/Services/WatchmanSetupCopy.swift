@@ -24,6 +24,9 @@ package enum WatchmanSetupCopy {
         }
     }
 
+    /// A Save that wrote nothing; the typed text stays.
+    package static let goalChanged = "The goal changed meanwhile, so nothing was saved. Save again to replace it with yours."
+
     package static func readFailed(_ message: String) -> String { "Couldn't read the project's setup: \(message)" }
     package static func settingsFailed(_ message: String) -> String {
         "Couldn't read the Watchman settings: \(message)"
@@ -50,11 +53,13 @@ package enum WatchmanSetupCopy {
         choice == .umbrella ? "Watchman merges tasks" : self.choice(choice)
     }
 
-    /// "added from the chat 9 Dec"; "added 9 Dec" when it came another way
-    /// or from before that was recorded.
-    package static func limitOrigin(_ limit: WatchmanProjectLimit, timeZone: TimeZone = .current) -> String {
+    /// "command · added from the chat 9 Dec": a command and a tool limit may
+    /// share a pattern. "added 9 Dec" when it came another way or from before
+    /// that was recorded.
+    package static func limitDetail(_ limit: WatchmanProjectLimit, timeZone: TimeZone = .current) -> String {
         let how = limit.addedVia == "chat" ? "added from the chat" : "added"
-        return WatchmanSettingsCopy.day(limit.createdAt, timeZone: timeZone).map { "\(how) \($0)" } ?? how
+        return WatchmanSettingsCopy.day(limit.createdAt, timeZone: timeZone).map { "\(limit.kind) · \(how) \($0)" }
+            ?? "\(limit.kind) · \(how)"
     }
 
     /// A category's rules: `"Prefers small PRs" · pinned`.

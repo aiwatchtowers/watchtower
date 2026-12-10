@@ -523,7 +523,7 @@ extension WatchmanSetupShot where Content == WatchmanProjectSettingsContent {
                 model: model, row: status.workbenches.first,
                 phase: status.workbenches.first.map { WatchmanWorkbenchPhase.of($0, learningHere: false, backtestHere: false) }
                     ?? .notLearned,
-                state: .of(status), editing: WatchmanStatusFixtures.editing(goals: [1: goal]),
+                editing: WatchmanStatusFixtures.editing(goals: [1: goal]),
                 draft: draft, editsGoal: editsGoal)
         }
     }

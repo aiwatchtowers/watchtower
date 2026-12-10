@@ -96,7 +96,9 @@ package enum WatchmanSettingsCopy {
     // MARK: Hard limits
 
     /// The confirmation before **Remove**.
-    package static func removeConfirmTitle(_ pattern: String) -> String { "Remove the limit “\(pattern)”?" }
+    package static func removeConfirmTitle(_ limit: WatchmanProjectLimit) -> String {
+        "Remove the \(limit.kind) limit “\(limit.pattern)”?"
+    }
     package static let removeConfirmMessage = "Watchman may then take this action for you while it holds a session."
 
     // MARK: Backtest

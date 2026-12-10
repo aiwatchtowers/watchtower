@@ -849,6 +849,28 @@ final class WatchmanCenterTests: XCTestCase {
         XCTAssertNil(center.editing.goalReadErrors[1])
     }
 
+    /// The section's goal read restarts as it opens (the rows arrive): the
+    /// cancelled first read, still running, does not stop the second.
+    func testRestartedGoalReadPublishesWhileTheCancelledOneRuns() async {
+        let center = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results))
+        let entered = AsyncGate()
+        let gate = AsyncGate()
+        center.readGoal = { _ in
+            entered.release()
+            await gate.wait()
+            return "the old goal"
+        }
+        let first = Task { await center.loadGoal(workbench: 1) }
+        await entered.wait()
+        first.cancel()
+        center.readGoal = { _ in "the goal" }
+        await center.loadGoal(workbench: 1)
+        XCTAssertEqual(center.editing.goals[1], "the goal")
+        gate.release()
+        await first.value
+        XCTAssertEqual(center.editing.goals[1], "the goal")
+    }
+
     // MARK: - Project setup (#2730)
 
     /// The same model on every call, so a draft outlives the view; another

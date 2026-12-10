@@ -92,8 +92,14 @@ final class WatchmanSettingsCopyTests: XCTestCase {
         XCTAssertEqual(Copy.goalSaved(saved, timeZone: .gmt), "Saved 09:02")
     }
 
-    func testRemoveConfirmationNamesThePattern() {
-        XCTAssertEqual(Copy.removeConfirmTitle("terraform apply"), "Remove the limit “terraform apply”?")
+    /// A command and a tool limit may share a pattern: the kind tells them apart.
+    func testRemoveConfirmationNamesTheLimit() {
+        func title(_ kind: String) -> String {
+            Copy.removeConfirmTitle(
+                WatchmanProjectLimit(id: 1, kind: kind, pattern: "create_page", createdAt: "", addedVia: nil))
+        }
+        XCTAssertEqual(title("command"), "Remove the command limit “create_page”?")
+        XCTAssertEqual(title("tool"), "Remove the tool limit “create_page”?")
         XCTAssertEqual(Copy.removeConfirmMessage, "Watchman may then take this action for you while it holds a session.")
         XCTAssertEqual(Copy.profileLoading, "Reading what Watchman learned…")
     }

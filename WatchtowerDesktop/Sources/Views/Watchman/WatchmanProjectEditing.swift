@@ -27,6 +27,24 @@ struct WatchmanErrorLine: View {
 
 // MARK: - Project goal
 
+/// A failed goal read with **Retry**; nothing else reads it again while the
+/// section stays open.
+struct WatchmanGoalReadError: View {
+    let message: String
+    let workbench: Int64
+    let editing: WatchmanEditingData
+    let reload: @MainActor (_ workbench: Int64) async -> Bool
+
+    var body: some View {
+        HStack(spacing: Spacing.regular) {
+            WatchmanErrorLine(text: WatchmanSettingsCopy.goalReadFailed(message))
+            Button(WatchmanSettingsCopy.retry) { Task { _ = await reload(workbench) } }
+                .buttonStyle(.kitSecondary)
+                .disabled(editing.saving.contains(.goal(workbench: workbench)))
+        }
+    }
+}
+
 /// The Goal field's text: the stored goal until the owner types, then his
 /// draft — a goal read later never overwrites it. A successful save drops
 /// the draft, so the field shows the goal as Go stored it (trimmed,
@@ -119,10 +137,7 @@ struct WatchmanGoalSection: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let readError = editing.goalReadErrors[workbench] {
-                Text(Copy.goalReadFailed(readError))
-                    .font(.caption)
-                    .foregroundStyle(Tone.warning)
-                    .fixedSize(horizontal: false, vertical: true)
+                WatchmanGoalReadError(message: readError, workbench: workbench, editing: editing, reload: reload)
             }
             if stored != nil {
                 if let refusal = draft.refusal {

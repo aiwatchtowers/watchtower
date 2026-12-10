@@ -22,6 +22,8 @@ final class WatchmanSetupCopyTests: XCTestCase {
         XCTAssertEqual(Copy.goalQuestionCaption, "Optional. What it steers toward on every decision here.")
         XCTAssertEqual(Copy.goalPlaceholder, "e.g. Never touch billing without asking me. Prefer small PRs.")
         XCTAssertEqual(WatchmanSettingsCopy.save, "Save")
+        XCTAssertEqual(Copy.goalChanged,
+                       "The goal changed meanwhile, so nothing was saved. Save again to replace it with yours.")
     }
 
     /// The values `watchman settings set --value` takes.
@@ -73,15 +75,17 @@ final class WatchmanSetupCopyTests: XCTestCase {
 
     /// A row from before `added_via` (or the CLI) names only the date; an
     /// unreadable date names only where it came from.
-    func testLimitOrigin() {
-        func limit(_ via: String?, at: String = "2026-12-09T12:00:00Z") -> WatchmanProjectLimit {
-            WatchmanProjectLimit(id: 1, kind: "command", pattern: "terraform apply", createdAt: at, addedVia: via)
+    func testLimitDetail() {
+        func limit(_ via: String?, kind: String = "command", at: String = "2026-12-09T12:00:00Z") -> WatchmanProjectLimit {
+            WatchmanProjectLimit(id: 1, kind: kind, pattern: "terraform apply", createdAt: at, addedVia: via)
         }
-        XCTAssertEqual(Copy.limitOrigin(limit("chat"), timeZone: utc), "added from the chat 9 Dec")
-        XCTAssertEqual(Copy.limitOrigin(limit("cli"), timeZone: utc), "added 9 Dec")
-        XCTAssertEqual(Copy.limitOrigin(limit(nil), timeZone: utc), "added 9 Dec")
-        XCTAssertEqual(Copy.limitOrigin(limit("chat", at: "")), "added from the chat")
-        XCTAssertEqual(Copy.limitOrigin(limit(nil, at: "")), "added")
+        XCTAssertEqual(Copy.limitDetail(limit("chat"), timeZone: utc), "command · added from the chat 9 Dec")
+        XCTAssertEqual(Copy.limitDetail(limit("chat", kind: "tool"), timeZone: utc), "tool · added from the chat 9 Dec",
+                       "the same pattern may be limited as both")
+        XCTAssertEqual(Copy.limitDetail(limit("cli"), timeZone: utc), "command · added 9 Dec")
+        XCTAssertEqual(Copy.limitDetail(limit(nil), timeZone: utc), "command · added 9 Dec")
+        XCTAssertEqual(Copy.limitDetail(limit("chat", at: "")), "command · added from the chat")
+        XCTAssertEqual(Copy.limitDetail(limit(nil, at: "")), "command · added")
     }
 
     func testRuleLine() {
