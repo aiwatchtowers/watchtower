@@ -67,6 +67,7 @@ import (
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/tower"
+	"watchtower/internal/watchmangoal"
 )
 
 // The phase-1 environment.
@@ -210,6 +211,9 @@ type Options struct {
 	// Watchman is the hand-over to Watchman from the phone: the daemon's
 	// workspace and wake-ups. nil = the watchman_* kinds are refused.
 	Watchman *handlers.WatchmanDeps
+	// Activity reads what a session's agent does at the moment, for the
+	// progress the phone gets; the slice redacts it. nil = no Now.
+	Activity watchmangoal.ActivityFunc
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)

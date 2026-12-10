@@ -22,15 +22,28 @@ type watchmanRig struct {
 	src             hubslices.Source
 	bench           int64
 	target, session int64
+
+	now    time.Time
+	active bool
+	// doing is each agent's open call, reads the sessions it was read for.
+	doing map[int64]watchmangoal.Activity
+	reads []int64
 }
 
 func newWatchmanRig(t *testing.T) *watchmanRig {
 	t.Helper()
-	r := &watchmanRig{t: t, d: openDB(t)}
+	r := &watchmanRig{t: t, d: openDB(t), now: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC), active: true, doing: map[int64]watchmangoal.Activity{}}
 	r.bench = insertWorkbench(t, r.d, "acme", "/tmp/acme")
 	r.target = insertTarget(t, r.d, r.bench, targetSeed{})
 	r.session = insertSession(t, r.d, r.bench, sessionSeed{target: &r.target})
-	r.src = WatchmanSession(r.d, TerminalSessions(r.d, TerminalSessionOptions{}))
+	r.src = WatchmanSession(r.d, TerminalSessions(r.d, TerminalSessionOptions{}), WatchmanSessionOptions{
+		Activity: func(_ context.Context, session int64) watchmangoal.Activity {
+			r.reads = append(r.reads, session)
+			return r.doing[session]
+		},
+		Active: func() bool { return r.active },
+		Now:    func() time.Time { return r.now },
+	})
 	return r
 }
 
@@ -208,5 +221,158 @@ func TestWatchmanSessionSlice_FinishedSessionHasNoRecord(t *testing.T) {
 	})
 	if got := r.records(); len(got) != 0 {
 		t.Errorf("records %v", got)
+	}
+}
+
+// task adds a sub-target in progress with a working agent on it.
+func (r *watchmanRig) task(text string) (target, session int64) {
+	r.t.Helper()
+	target = insertTarget(r.t, r.d, r.bench, targetSeed{text: text, status: "in_progress", parent: &r.target})
+	session = insertSession(r.t, r.d, r.bench, sessionSeed{target: &target})
+	exec(r.t, r.d, `UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, session)
+	return target, session
+}
+
+func TestWatchmanSessionSlice_PublishesOnSubtreeChange(t *testing.T) {
+	r := newWatchmanRig(t)
+	task, session := r.task("Write the parser")
+	p := r.record().Progress
+	if p == nil || p.TargetID != r.target || p.Tasks != 1 || p.Merged != 0 || len(p.Items) != 1 ||
+		p.Items[0].TargetID != task || p.Items[0].Stage != "code" || p.Items[0].SessionID != session {
+		t.Fatalf("progress %+v", p)
+	}
+	changed := r.now.Add(-time.Minute)
+	r.changed("targets", func() { exec(t, r.d, `UPDATE targets SET status = 'in_review' WHERE id = ?`, task) })
+	r.changed("target_status_history", func() {
+		exec(t, r.d, `DELETE FROM target_status_history WHERE target_id = ?`, task)
+		exec(t, r.d, `INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor) VALUES (?, 'in_progress', 'in_review', ?, 'agent')`,
+			task, dbStamp(changed))
+	})
+	for _, table := range []string{"watchman_criterion_events", "watchman_items"} {
+		r.changed(table, func() {})
+	}
+	p = r.record().Progress
+	it := p.Items[0]
+	if it.Stage != "review" || len(it.Rounds) != 1 || it.Rounds[0].End != nil || p.RoundsToday != 1 || len(p.Timeline) != 1 ||
+		it.ChangedAt == nil || !it.ChangedAt.Equal(changed) {
+		t.Fatalf("after the change: %+v", p)
+	}
+
+	// Time alone changes nothing: the record is the same bytes.
+	payload := func() string {
+		t.Helper()
+		items, err := r.src.Items(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(items[0].Payload)
+	}
+	before := payload()
+	r.now = r.now.Add(10 * time.Second)
+	if after := payload(); after != before {
+		t.Errorf("republished with no change:\n%s\n%s", before, after)
+	}
+}
+
+// Nothing in the progress is bound to the phone's poll or to the number of
+// commits: an agent is read at most once in nowReadEvery, and only while a
+// phone is linked and it works.
+func TestWatchmanSessionSlice_BoundsTheActivityReads(t *testing.T) {
+	r := newWatchmanRig(t)
+	task, session := r.task("Write the parser")
+	r.doing[session] = watchmangoal.Activity{Tool: "Read", Detail: "parser.go"}
+	now := func() string { r.t.Helper(); return r.record().Progress.Items[0].Now }
+	step := func(what string, wantNow string, wantReads int) {
+		t.Helper()
+		if got := now(); got != wantNow || len(r.reads) != wantReads {
+			t.Errorf("%s: now %q after %d reads, want %q after %d", what, got, len(r.reads), wantNow, wantReads)
+		}
+	}
+	r.active = false
+	step("no phone", "", 0)
+	r.active = true
+	step("first build", "parser.go", 1)
+	r.doing[session] = watchmangoal.Activity{Tool: "Read", Detail: "lexer.go"}
+	for range 20 {
+		step("a commit", "parser.go", 1)
+	}
+	r.now = r.now.Add(nowReadEvery)
+	step("later", "lexer.go", 2)
+
+	exec(t, r.d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, session)
+	r.now = r.now.Add(nowReadEvery)
+	step("waiting", "", 2)
+
+	// On another task of the plan, the old call is not what it does there.
+	exec(t, r.d, `UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, session)
+	step("working again", "lexer.go", 3)
+	other, _ := r.task("Write the docs")
+	exec(t, r.d, `DELETE FROM terminal_sessions WHERE target_id = ?`, other)
+	exec(t, r.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, other, session)
+	r.doing[session] = watchmangoal.Activity{Tool: "Write", Detail: "README"}
+	for _, it := range r.record().Progress.Items {
+		if want := map[int64]string{task: "", other: "README"}[it.TargetID]; it.Now != want {
+			t.Errorf("task %d: now %q, want %q", it.TargetID, it.Now, want)
+		}
+	}
+}
+
+func TestWatchmanSessionSlice_CapsTheReadsOfOneBuild(t *testing.T) {
+	r := newWatchmanRig(t)
+	for range nowReadsMax + 2 {
+		r.task("Task")
+	}
+	for _, want := range []int{nowReadsMax, nowReadsMax + 2, nowReadsMax + 2} {
+		if r.record(); len(r.reads) != want {
+			t.Errorf("%d reads, want %d", len(r.reads), want)
+		}
+	}
+}
+
+// An unreadable transcript reads as an empty activity: the record goes out
+// with an empty Now. A shell command never does: the phone gets the rule of
+// the Watchman chat's prompt.
+func TestWatchmanSessionSlice_NowIsRedactedOrEmpty(t *testing.T) {
+	r := newWatchmanRig(t)
+	_, unreadable := r.task("Unreadable")
+	_, shell := r.task("Shell")
+	_, secret := r.task("Secret")
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	r.doing[unreadable] = watchmangoal.Activity{}
+	r.doing[shell] = watchmangoal.Activity{Text: "deploy --password hunter2", Tool: "Bash"}
+	r.doing[secret] = watchmangoal.Activity{Text: "x", Tool: "Grep", Detail: "find " + token}
+	items := r.record().Progress.Items
+	if len(items) != 3 || items[0].Now != "" || items[1].Now != "Bash" || items[2].Now == "" || strings.Contains(items[2].Now, token) {
+		t.Errorf("items %+v", items)
+	}
+}
+
+func TestWatchmanSessionSlice_ProgressCaps(t *testing.T) {
+	r := newWatchmanRig(t)
+	insert := func(status string) {
+		insertTarget(t, r.d, r.bench, targetSeed{status: status, parent: &r.target})
+	}
+	for range 3 {
+		insert("done")
+	}
+	for range watchmanTasksMax - 1 {
+		insert("todo")
+	}
+	p := r.record().Progress
+	if p.Tasks != watchmanTasksMax+2 || p.Merged != 3 || len(p.Items) != watchmanTasksMax || p.Items[0].Stage != "merged" || p.Items[1].Stage != "plan" {
+		t.Errorf("%d tasks, %d merged, %d items", p.Tasks, p.Merged, len(p.Items))
+	}
+}
+
+// A session with no target has progress only once it is handed over.
+func TestWatchmanSessionSlice_NoTargetNoProgress(t *testing.T) {
+	r := newWatchmanRig(t)
+	exec(t, r.d, `UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, r.session)
+	if p := r.record().Progress; p != nil {
+		t.Errorf("progress %+v", p)
+	}
+	r.arm("session", r.session, armedAt, "desktop")
+	if p := r.record().Progress; p == nil || p.TargetID != 0 || p.Running != 1 {
+		t.Errorf("progress %+v", p)
 	}
 }

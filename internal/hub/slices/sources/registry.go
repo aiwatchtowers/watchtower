@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/policy"
+	"watchtower/internal/watchmangoal"
 )
 
 // Runner is a background loop of a source: the runtime starts Run in its own
@@ -46,8 +47,11 @@ type Config struct {
 	// View (nil = none) is the Desktop's view: the sessions in its Undo
 	// batch, which are neither published nor alerted, and the background
 	// counts it shows over (TerminalSessionOptions.View).
-	View         func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
-	Active       func() bool
+	View   func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
+	Active func() bool
+	// Activity (nil = none) reads what a session's agent does at the moment,
+	// for the watchman_session slice's progress.
+	Activity     watchmangoal.ActivityFunc
 	OnChatChange func()
 	// OnReportChange and OnGitChange (nil = none) are the report runner's
 	// and the git refresher's OnChange.
@@ -144,7 +148,7 @@ var ChangeTables = withInboxTables(map[string][]slices.Kind{
 	"automations":               {"workbench"},
 	"automation_runs":           {"workbench"},
 	"targets":                   {"workbench", "workbench_target", "session_timeline", "calendar_event", slices.KindWatchmanSession},
-	"target_status_history":     {"workbench_target", "session_timeline"},
+	"target_status_history":     {"workbench_target", "session_timeline", slices.KindWatchmanSession},
 	"workbench_board_columns":   {"workbench_target"},
 	"terminal_session_targets":  {"workbench_target", "session_timeline"},
 	"project_comments":          {"workbench_target", "workbench_comment"},
@@ -155,6 +159,8 @@ var ChangeTables = withInboxTables(map[string][]slices.Kind{
 	"watchman_arming":           {slices.KindWatchmanSession},
 	"watchman_goals":            {slices.KindWatchmanSession},
 	"watchman_criteria":         {slices.KindWatchmanSession},
+	"watchman_criterion_events": {slices.KindWatchmanSession},
+	"watchman_items":            {slices.KindWatchmanSession},
 	"watchman_project_settings": {slices.KindWatchmanSession},
 	"calendar_events":           {"calendar_event"},
 	"meeting_prep_cache":        {"calendar_event"},
@@ -237,7 +243,7 @@ func All(c Config) (*Set, error) {
 		WorkbenchTargets(c.DB, now),
 		WorkbenchComments(c.DB, now),
 		sessions,
-		WatchmanSession(c.DB, sessions),
+		WatchmanSession(c.DB, sessions, WatchmanSessionOptions{Activity: c.Activity, Active: c.Active, Now: now, Location: c.Location}),
 		timeline,
 		OwnerAsk(c.DB, now),
 		PermissionRequest(c.DB, c.Live, now),

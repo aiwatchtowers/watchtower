@@ -1589,6 +1589,7 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 		logger.Printf("hub: no Inbox Tune on the phone (%s)", hub.Refusal(err))
 	}
 	o.Watchman = phoneWatchmanDeps(cfg, database, logger)
+	o.Activity = sessionActivity(database, logger.Writer())
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
 	if interval < time.Minute {

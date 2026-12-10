@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"watchtower/internal/db"
 	hubslices "watchtower/internal/hub/slices"
@@ -24,14 +25,30 @@ const (
 type watchmanSessionSource struct {
 	d        *db.DB
 	sessions *TerminalSessionSource
+	o        WatchmanSessionOptions
+	now      nowCache
+}
+
+// WatchmanSessionOptions is what the progress reads beside the database.
+type WatchmanSessionOptions struct {
+	// Activity (nil = every Now is empty) is read only while Active (nil =
+	// always) holds, within nowCache's bounds. The slice redacts it.
+	Activity watchmangoal.ActivityFunc
+	Active   func() bool
+	Now      func() time.Time // nil = time.Now
+	// Location is the owner's day; nil = Now's.
+	Location *time.Location
 }
 
 // WatchmanSession is the watchman_session slice: one record per unfinished
 // session of the terminal_session window, handed to Watchman or not — the
 // hand-over sheet needs the target and the goal's revision of a session
 // that is not.
-func WatchmanSession(d *db.DB, sessions *TerminalSessionSource) hubslices.Source {
-	return &watchmanSessionSource{d: d, sessions: sessions}
+func WatchmanSession(d *db.DB, sessions *TerminalSessionSource, o WatchmanSessionOptions) hubslices.Source {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &watchmanSessionSource{d: d, sessions: sessions, o: o}
 }
 
 func (s *watchmanSessionSource) Kind() hubslices.Kind { return hubslices.KindWatchmanSession }
@@ -49,6 +66,10 @@ type watchmanSessionPayload struct {
 	ArmedTargetID int64           `json:"armed_target_id,omitempty"`
 	Goal          *watchmanGoal   `json:"goal,omitempty"`
 	Merging       watchmanMerging `json:"merging"`
+	// Progress is absent for a session that has no target and is not armed.
+	Progress *watchmanProgress `json:"progress,omitempty"`
+
+	workbenchID int64
 }
 
 type watchmanGoal struct {
@@ -74,7 +95,7 @@ type watchmanMerging struct {
 }
 
 func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, error) {
-	var items []hubslices.Item
+	var records []watchmanSessionPayload
 	err := readTx(ctx, s.d, func(tx *sql.Tx) error {
 		published, err := s.sessions.published(ctx, tx)
 		if err != nil || len(published) == 0 {
@@ -90,7 +111,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			if p.finished {
 				continue
 			}
-			out := watchmanSessionPayload{SessionID: p.id}
+			out := watchmanSessionPayload{SessionID: p.id, workbenchID: p.workbenchID}
 			if a, ok := armings[p.id]; ok {
 				out.Armed, out.Since, out.ArmedBy, out.ArmedTargetID = true, &wire.Time{Time: a.ArmedAt}, a.ArmedBy, a.TargetID
 			}
@@ -112,16 +133,25 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 				merging[p.workbenchID] = watchmanMerging{Value: v.Value, Source: v.Source}
 			}
 			out.Merging = merging[p.workbenchID]
-			b, err := wire.Marshal(out)
-			if err != nil {
-				return err
-			}
-			items = append(items, hubslices.Item{ID: strconv.FormatInt(p.id, 10), Payload: b})
+			records = append(records, out)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("hub slices: watchman_session: %w", err)
+	}
+	// After the transaction: the progress opens its own on the same
+	// connection, and reads files.
+	if err := s.addProgress(ctx, records); err != nil {
+		return nil, fmt.Errorf("hub slices: watchman_session: %w", err)
+	}
+	items := make([]hubslices.Item, 0, len(records))
+	for _, r := range records {
+		b, err := wire.Marshal(r)
+		if err != nil {
+			return nil, fmt.Errorf("hub slices: watchman_session: %w", err)
+		}
+		items = append(items, hubslices.Item{ID: strconv.FormatInt(r.SessionID, 10), Payload: b})
 	}
 	return items, nil
 }
