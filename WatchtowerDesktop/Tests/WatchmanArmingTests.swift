@@ -109,7 +109,7 @@ final class WatchmanArmingTests: XCTestCase {
         center.readGoalSnapshot = { scope, _ in
             WatchmanGoalSnapshot(scope: scope, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
         }
-        center.readSessionsWithGoal = { Set(1...100) }
+        center.readTrayStandings = { Dictionary(uniqueKeysWithValues: (1...100).map { ($0, .ready(mergesMain: false)) }) }
         await center.load()
         return center
     }

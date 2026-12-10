@@ -145,6 +145,7 @@ final class WatchmanArmingCopyTests: XCTestCase {
 
     func testBuilderCopy() {
         XCTAssertEqual(Copy.limitsLine, "Merging to main, messages to people and releases stay yours: Watchman parks them.")
+        XCTAssertEqual(Copy.limitsLineMergesMain, "Messages to people and releases stay yours: Watchman parks them.")
         // Spec §5 item 4: the sheet names the residual risks and points to the guide's list.
         XCTAssertEqual(Copy.residualRisk, "Not caught: deleting files outside the worktree from a script, "
             + "or messaging people from a script with its own token; more in Hand a session to Watchman in the guide.")
@@ -225,6 +226,8 @@ final class WatchmanArmingCopyTests: XCTestCase {
 
         let learned = WatchmanArmSheetContent(workbench: "acme-api", reply: WatchmanArmReply(protectionWarning: ""))
         XCTAssertEqual(learned.lines.map(\.text), [Copy.limitsLine, Copy.residualRisk])
+        XCTAssertEqual(learned.lines(mergesMain: false), learned.lines)
+        XCTAssertEqual(learned.lines(mergesMain: true).map(\.text), [Copy.limitsLineMergesMain, Copy.residualRisk])
         XCTAssertEqual(learned.warnings, [])
     }
 

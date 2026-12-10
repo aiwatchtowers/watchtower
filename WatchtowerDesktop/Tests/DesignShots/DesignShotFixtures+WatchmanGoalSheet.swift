@@ -14,6 +14,10 @@ enum WatchmanGoalSheetShotFixtures {
         [
             shot("hand-over-sheet-goal", model(.fixed(.umbrella))),
             shot("hand-over-sheet-goal-picker", model(.ask)),
+            shot("hand-over-sheet-goal-merges-main", model(.fixed(.all)), error: WatchmanArmingCopy.mergingSetElsewhere),
+            shot("hand-over-sheet-goal-instruction-changed", model(.fixed(.umbrella)), content: changed),
+            shot("hand-over-sheet-goal-taken-back", takenBack(), content: .goal(subject: "#412 Export settings"),
+                 error: WatchmanArmingCopy.goalTakenBack),
             shot("hand-over-sheet-goal-drafting", model(.fixed(.umbrella), stored: false, draft: .running)),
             shot("hand-over-sheet-goal-draft-failed", model(.fixed(.umbrella), stored: false, draft: .failed)),
             shot("hand-over-sheet-goal-stale", stale(), content: .goal(subject: "#412 Export settings"),
@@ -25,7 +29,8 @@ enum WatchmanGoalSheetShotFixtures {
     }
 
     private static func tray(_ sessions: [String]) -> WatchmanArmSheetContent {
-        .handOver(.allRunning, workbench: nil, reply: WatchmanArmReply(), subject: "", sessions: sessions, leftOut: 2)
+        .handOver(.allRunning, workbench: nil, reply: WatchmanArmReply(), subject: "", sessions: sessions,
+                  leftOut: WatchmanLeftOut(noGoal: 2, mergingUnset: 1))
     }
 
     private static func model(
@@ -47,6 +52,16 @@ enum WatchmanGoalSheetShotFixtures {
         model.markStale()
         return model
     }
+
+    private static func takenBack() -> WatchmanArmSheetModel {
+        let model = model(.fixed(.off))
+        model.markTakenBack()
+        return model
+    }
+
+    private static let changed = WatchmanArmSheetContent.handOver(
+        .session(412), workbench: "acme-web", reply: WatchmanArmReply(firstTime: false), subject: "#412 Export settings",
+        sessions: [], notice: WatchmanArmingCopy.instructionChanged("Keep the old file format readable"))
 
     private static let firstTime = WatchmanArmSheetContent.handOver(
         .session(412), workbench: "acme-web",

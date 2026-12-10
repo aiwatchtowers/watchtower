@@ -35,7 +35,7 @@ package final class WatchmanArmSheetModel {
         case fixed(WatchmanMergeChoice)
         /// Never set: this hand-over asks.
         case ask
-        /// It could not be read: nothing is asked and nothing is sent.
+        /// It could not be read: the hand-over reads it again first.
         case unread(String)
         /// In no project.
         case none
@@ -46,15 +46,19 @@ package final class WatchmanArmSheetModel {
     nonisolated package static let maxCriteria = 12
 
     package private(set) var snapshot: WatchmanGoalSnapshot
-    package let save: Save
+    package private(set) var save: Save
+    /// Goal and criteria… on a session Watchman has: never arms one.
+    package let editing: Bool
     package private(set) var merging: Merging
     package var mergePick: WatchmanMergeChoice
     package var goal: String
     package private(set) var criteria: [Criterion]
     package private(set) var draft: DraftState = .none
-    /// The last save found the goal or the session's target changed
-    /// elsewhere: only Reload goes on.
+    /// The goal or the session's target changed elsewhere, or the session was
+    /// taken back: Save waits for a Reload.
     package private(set) var isStale = false
+    /// The edited session has no arming of its own any more.
+    package private(set) var isTakenBack = false
     package private(set) var isClosed = false
     /// The running draft; a test waits for it.
     @ObservationIgnored package private(set) var draftTask: Task<Void, Never>?
@@ -67,17 +71,29 @@ package final class WatchmanArmSheetModel {
         save: Save,
         merging: Merging,
         mergePick: WatchmanMergeChoice = .umbrella,
-        draft: DraftState = .none
+        draft: DraftState = .none,
+        editing: Bool = false
     ) {
         self.snapshot = snapshot
         self.save = save
         self.merging = merging
         self.mergePick = mergePick
         self.draft = draft
+        self.editing = editing
         filledGoal = Self.goalField(snapshot)
         filledCriteria = snapshot.criteria
         goal = filledGoal
         criteria = snapshot.criteria.map { Criterion(text: $0) }
+    }
+
+    /// What a sheet on `snapshot` runs. A session handed over before goals
+    /// gets its first one through a hand-over, which keeps its arming; any
+    /// other edit writes the goal alone, as it may be a parent target's. nil:
+    /// taken back and without a target, so there is nowhere to keep a goal.
+    package static func save(_ snapshot: WatchmanGoalSnapshot, editing: Bool) -> Save? {
+        if case .target = snapshot.scope { return .goalThenArm }
+        if !editing || (snapshot.goal == nil && snapshot.ownRow) { return .handOver }
+        return snapshot.goalTarget == 0 ? nil : .goalOnly
     }
 
     /// One line of at most the stored length.
@@ -195,10 +211,16 @@ package final class WatchmanArmSheetModel {
 
     package func markStale() { isStale = true }
 
+    package func markTakenBack() { (isStale, isTakenBack) = (true, true) }
+
+    /// A session taken back keeps its goal on its target; without one there
+    /// is nothing to go on with.
+    package var canReload: Bool { isStale && !(isTakenBack && snapshot.sessionTarget == 0) }
+
     package func handOver(instruction: String?) -> WatchmanHandOver {
         WatchmanHandOver(targetID: snapshot.sessionTarget, goal: trimmedGoal, criteria: trimmedCriteria,
                          instruction: instruction, autoMerge: merging == .ask ? mergePick.rawValue : nil,
-                         revision: snapshot.revision)
+                         revision: snapshot.revision, onlyArmed: editing ? true : nil)
     }
 
     package var goalText: WatchmanGoalText { WatchmanGoalText(goal: trimmedGoal, criteria: trimmedCriteria) }
@@ -214,24 +236,49 @@ package final class WatchmanArmSheetModel {
         filledCriteria = text.criteria
     }
 
-    /// The project has its own setting now: nothing is asked any more.
-    package func fixMerging(_ choice: WatchmanMergeChoice) { merging = .fixed(choice) }
+    /// The setting as read again. A pick the owner may have made stays while
+    /// it is still asked.
+    package func setMerging(_ now: Merging, pick: WatchmanMergeChoice) {
+        if merging != .ask { mergePick = pick }
+        merging = now
+    }
 
-    /// `now` holds exactly what this sheet sent, one revision on: a save
-    /// whose reply was lost did land.
+    /// Watchman merges into main too, or may: the setting was not read.
+    package var mergesMain: Bool {
+        switch merging {
+        case let .fixed(choice): choice == .all
+        case .ask: mergePick == .all
+        case .unread: true
+        case .none: false
+        }
+    }
+
+    /// `now` holds exactly what this sheet sent, on the same target and one
+    /// revision on: a save whose reply was lost did land. A session without a
+    /// target has the one the hand-over made, titled with the goal.
     package func landed(in now: WatchmanGoalSnapshot) -> Bool {
         now.goal == trimmedGoal && now.criteria == trimmedCriteria && now.revision == snapshot.revision + 1
             && (save != .handOver || now.ownRow)
+            && (snapshot.goalTarget == 0
+                ? now.goalTarget != 0 && now.text == trimmedGoal : now.goalTarget == snapshot.goalTarget)
     }
+
+    private var isTyped: Bool { goal != filledGoal || trimmedCriteria != filledCriteria }
 
     /// Goes on from what is stored now. A stored goal replaces the fields;
     /// without one the owner's text stays, and text of the sheet's own gives
-    /// way to the new target's. True when that one needs a draft.
+    /// way to the new target's. What Save runs follows; with nowhere to keep
+    /// the goal the sheet stays taken back. True when a draft is needed.
     package func reload(_ now: WatchmanGoalSnapshot) -> Bool {
         dropDraft()
-        let typed = goal != filledGoal || trimmedCriteria != filledCriteria
+        let typed = isTyped
         snapshot = now
-        isStale = false
+        guard let save = Self.save(now, editing: editing) else {
+            markTakenBack()
+            return false
+        }
+        self.save = save
+        (isStale, isTakenBack) = (false, false)
         draft = .none
         if now.goal == nil, typed { return false }
         filledGoal = Self.goalField(now)
@@ -247,15 +294,16 @@ package final class WatchmanArmSheetModel {
         dropDraft()
     }
 
-    /// Takes over what the owner left in an earlier sheet of the same
-    /// snapshot (he went to Project settings from it); false when the goal
-    /// or the target moved on since.
-    package func restore(_ earlier: WatchmanArmSheetModel) -> Bool {
-        guard earlier.snapshot == snapshot, earlier.save == save else { return false }
+    /// Takes over what the owner left in an earlier sheet (he went to Project
+    /// settings from it). When the goal or its target moved on since, what he
+    /// typed comes back stale, and text of the sheet's own gives way.
+    package func restore(_ earlier: WatchmanArmSheetModel) {
+        let moved = earlier.snapshot.goalTarget != snapshot.goalTarget || earlier.snapshot.revision != snapshot.revision
+        if moved, !earlier.isTyped { return }
         goal = earlier.goal
         criteria = earlier.criteria
         filledGoal = earlier.filledGoal
         filledCriteria = earlier.filledCriteria
-        return true
+        isStale = moved
     }
 }

@@ -13,13 +13,25 @@ package enum WatchmanGoalQueries {
         }
     }
 
-    /// The sessions whose own target has a goal: the only ones the tray can
-    /// hand over (Go's `WithoutGoal` refuses the others).
-    package static func sessionsWithGoal(_ db: Database) throws -> Set<Int64> {
-        try Int64.fetchSet(db, sql: """
-            SELECT ts.id FROM terminal_sessions ts JOIN watchman_goals g ON g.target_id = ts.target_id
+    /// How every session stands with the tray, which asks for neither a goal
+    /// (Go's `WithoutGoal` refuses a session whose own target has none) nor who
+    /// merges: a project without a readable choice of its own never chose.
+    package static func trayStandings(_ db: Database) throws -> [Int64: WatchmanTrayStanding] {
+        let held = try WatchmanArmingQueries.armedSessions(db)
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT ts.id, ts.project_id, s.value AS auto_merge,
+              EXISTS (SELECT 1 FROM watchman_goals g WHERE g.target_id = ts.target_id) AS has_goal
+            FROM terminal_sessions ts
+            LEFT JOIN watchman_project_settings s ON s.workbench_id = ts.project_id AND s.key = 'auto_merge'
             WHERE ts.delete_requested_at IS NULL
             """)
+        return Dictionary(uniqueKeysWithValues: rows.map { row -> (Int64, WatchmanTrayStanding) in
+            let (id, project, hasGoal): (Int64, Int64?, Bool) = (row["id"], row["project_id"], row["has_goal"])
+            let choice = (row["auto_merge"] as String?).flatMap(WatchmanMergeChoice.init(rawValue:))
+            if hasGoal, project == nil || choice != nil { return (id, .ready(mergesMain: choice == .all)) }
+            if held[id] != nil { return (id, .held) }
+            return (id, hasGoal ? .mergingUnset : .noGoal)
+        })
     }
 
     private static func snapshot(_ db: Database, target: Int64) throws -> WatchmanGoalSnapshot? {

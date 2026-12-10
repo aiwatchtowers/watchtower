@@ -141,15 +141,18 @@ final class WatchmanCenter {
     /// database; nil: the sheet does not open and says why.
     @ObservationIgnored var readGoalSnapshot:
         (@Sendable (_ scope: WatchmanArmScope, _ shown: Bool) async throws -> WatchmanGoalSnapshot?)?
-    /// The sessions whose target has a goal (`WatchmanGoalQueries`): the
-    /// tray hands over no others. AppState wires the database; nil: the
+    /// How each session stands with the tray (`WatchmanGoalQueries`), which
+    /// hands over the ready ones only. AppState wires the database; nil: the
     /// tray's sheet does not open and says why.
-    @ObservationIgnored var readSessionsWithGoal: (@Sendable () async throws -> Set<Int64>)?
+    @ObservationIgnored var readTrayStandings: (@Sendable () async throws -> [Int64: WatchmanTrayStanding])?
     /// The sheet's Project settings: the workbench's Watchman pane. nil: no link.
     @ObservationIgnored var openProjectSettings: ((_ workbench: Int64) -> Void)?
-    /// What the owner had typed when he left a sheet for Project
-    /// settings; the scope's next sheet takes it. In memory only.
-    @ObservationIgnored private var leftSheets: [WatchmanArmScope: (goal: WatchmanArmSheetModel, instruction: String)] = [:]
+    /// The goal's fields as the owner left a sheet for Project settings; the
+    /// scope's next sheet takes them. In memory only.
+    @ObservationIgnored private var leftGoals: [WatchmanArmScope: WatchmanArmSheetModel] = [:]
+    /// The same for an instruction he changed, with the text it was typed
+    /// over: for the scope's next hand-over sheet.
+    @ObservationIgnored private var leftInstructions: [WatchmanArmScope: (text: String, over: String)] = [:]
 
     @ObservationIgnored private let runner: any CLIRunnerProtocol
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -381,19 +384,17 @@ final class WatchmanCenter {
                 armNotices[scope] = problem.line
                 return false
             case let .success(snapshot):
-                var save = WatchmanArmSheetModel.Save.handOver
-                if case .target = scope { save = .goalThenArm }
-                goal = await goalModel(snapshot, save: save)
+                goal = await goalModel(snapshot, editing: false)
             }
         }
-        let (check, leftOut) = scope == .allRunning ? await checkAllRunning() : (await self.check(scope), 0)
+        let tray = scope == .allRunning ? await checkAllRunning() : TrayCheck(check: await check(scope))
         armingHere.remove(scope)
-        switch check {
+        switch tray.check {
         case let .failed(message):
             armNotices[scope] = WatchmanArmingCopy.armFailed(message)
             return false
         case let .reply(reply):
-            if let refusal = Self.allRunningRefusal(scope, reply, leftOut: leftOut) {
+            if let refusal = Self.allRunningRefusal(scope, reply, tray) {
                 armNotices[scope] = refusal
                 return false
             }
@@ -402,10 +403,11 @@ final class WatchmanCenter {
             // Another sheet opened (or one was opened and cancelled) meanwhile: it wins.
             guard sheet == nil, sheetGeneration == generation else { return sheet != nil }
             remember(stored, scope)
-            let left = goal.flatMap(takeLeft)
-            sheet = makeSheet(scope, workbench: workbench, title: title, reply: reply,
-                              instruction: left ?? stored.field, stored: stored.known, leftOut: leftOut, goal: goal)
-            if let goal { draftIfNeeded(goal) }
+            let (instruction, notice) = takeLeftInstruction(scope, stored)
+            var request = makeSheet(scope, workbench: workbench, title: title, reply: reply, instruction: instruction,
+                                    stored: stored.known, notice: notice, tray: tray, goal: goal)
+            request.filled = stored.field
+            present(request)
             return true
         }
     }
@@ -467,10 +469,15 @@ final class WatchmanCenter {
     /// `token` is the sheet the button was pressed on: a sheet replaced
     /// before this runs is not confirmed.
     func confirmSheet(token: UUID, instruction: String) async {
-        guard !confirming, let request = sheet, request.token == token, request.content.canConfirm else { return }
+        guard !confirming, let request = sheet, request.token == token, request.content.canConfirm,
+              request.goal?.canSave != false else { return }
         confirming = true
         sheetError = nil
         defer { confirming = false }
+        if let goal = request.goal {
+            goal.beginSave()
+            if await mergingStops(request, goal) { return }
+        }
         switch request.content.mode {
         case .edit:
             await saveInstruction(request, text: instruction)
@@ -494,47 +501,72 @@ final class WatchmanCenter {
         }
     }
 
-    /// The tray's check: every running session, then, when some have no
-    /// goal, only those with one, so the sheet never shows what a left-out
-    /// session's workbench would turn on. The reply lists the sessions to
-    /// hand over; none of them with `leftOut` above 0: no session has a goal.
-    private func checkAllRunning() async -> (check: WatchmanArmCheck, leftOut: Int) {
-        let all = await check(.allRunning)
-        guard case let .reply(reply) = all, let running = reply.sessions, !running.isEmpty else { return (all, 0) }
-        let ready: [Int64]
-        do {
-            guard let readSessionsWithGoal else { throw EditProblem(line: Self.goalStoreMissing) }
-            let withGoal = try await readSessionsWithGoal()
-            ready = running.filter(withGoal.contains)
-        } catch {
-            let line = (error as? EditProblem)?.line ?? CLIRunnerError.line(error)
-            return (.failed(WatchmanArmingCopy.goalReadFailed(line)), 0)
-        }
-        let leftOut = running.count - ready.count
-        if leftOut == 0 { return (all, 0) }
-        if ready.isEmpty { return (.reply(WatchmanArmReply(sessions: [])), leftOut) }
-        return (await check(.allRunning, only: ready), leftOut)
+    /// A hand-over's check; the rest is the tray's.
+    private struct TrayCheck {
+        /// Its reply lists the sessions to hand over.
+        var check: WatchmanArmCheck
+        var leftOut = WatchmanLeftOut()
+        /// Watchman merges into main for at least one of them.
+        var mergesMain = false
+        /// Sessions run and Watchman has each of them.
+        var allHeld = false
     }
 
-    /// The tray's confirm: the running set and its goals checked again, then
-    /// exactly that set. A goal removed after this is refused by Go, and
-    /// nothing is armed.
+    /// The tray's check: every running session, then, when some are not
+    /// ready, only the ready ones, so the sheet never shows what a left-out
+    /// session's workbench would turn on.
+    private func checkAllRunning() async -> TrayCheck {
+        let all = await check(.allRunning)
+        guard case let .reply(reply) = all, let running = reply.sessions, !running.isEmpty else { return TrayCheck(check: all) }
+        let standings: [Int64: WatchmanTrayStanding]
+        do {
+            guard let readTrayStandings else { throw EditProblem(line: Self.goalStoreMissing) }
+            standings = try await readTrayStandings()
+        } catch {
+            let line = (error as? EditProblem)?.line ?? CLIRunnerError.line(error)
+            return TrayCheck(check: .failed(WatchmanArmingCopy.goalReadFailed(line)))
+        }
+        var tray = TrayCheck(check: all)
+        var ready: [Int64] = []
+        for id in running {
+            switch standings[id] ?? .noGoal {
+            case let .ready(mergesMain):
+                ready.append(id)
+                tray.mergesMain = tray.mergesMain || mergesMain
+            case .noGoal: tray.leftOut.noGoal += 1
+            case .mergingUnset: tray.leftOut.mergingUnset += 1
+            case .held: break
+            }
+        }
+        if ready.isEmpty {
+            tray.check = .reply(WatchmanArmReply(sessions: []))
+            tray.allHeld = tray.leftOut.isEmpty
+        } else if ready.count < running.count {
+            tray.check = await check(.allRunning, only: ready)
+        }
+        return tray
+    }
+
+    /// The tray's confirm: the running set, its goals and its projects'
+    /// merging choices checked again, then exactly that set. A goal removed
+    /// after this is refused by Go, and nothing is armed; a choice reset after
+    /// this is not seen.
     private func confirmAllRunning(_ request: WatchmanArmSheetRequest, instruction: String) async {
-        let (check, leftOut) = await checkAllRunning()
+        let tray = await checkAllRunning()
         // Another sheet (or none) since the press: this confirm is void.
         guard sheet?.token == request.token else { return }
-        switch check {
+        switch tray.check {
         case let .failed(message):
             sheetError = WatchmanArmingCopy.saveFailed(message)
         case let .reply(reply):
-            if let refusal = Self.allRunningRefusal(.allRunning, reply, leftOut: leftOut) {
+            if let refusal = Self.allRunningRefusal(.allRunning, reply, tray) {
                 // Nothing runs any more: the sheet and the typed text stay.
                 sheetError = refusal
             } else if Set(reply.sessions ?? []) != Set(request.sessions) {
                 sheet = makeSheet(.allRunning, workbench: nil, title: nil, reply: reply, instruction: instruction,
                                   stored: "",
                                   notice: reply.sessions?.isEmpty == false ? WatchmanArmingCopy.sessionsChanged : nil,
-                                  leftOut: leftOut)
+                                  tray: tray)
             } else {
                 await armAllRunning(request, instruction: Self.instructionFlag(instruction, stored: "", tray: true))
             }
@@ -633,11 +665,12 @@ final class WatchmanCenter {
 
     /// Every running session is armed only as an explicit set: a check that
     /// lists none (nothing runs) or cannot list them (an older CLI) stops here.
-    /// With `leftOut` sessions the sheet itself says why it lists none.
-    private static func allRunningRefusal(_ scope: WatchmanArmScope, _ reply: WatchmanArmReply, leftOut: Int) -> String? {
+    /// With sessions left out the sheet itself says why it lists none.
+    private static func allRunningRefusal(_ scope: WatchmanArmScope, _ reply: WatchmanArmReply, _ tray: TrayCheck) -> String? {
         guard scope == .allRunning else { return nil }
         guard let sessions = reply.sessions else { return WatchmanArmingCopy.updateCLI }
-        return sessions.isEmpty && leftOut == 0 ? WatchmanArmingCopy.nothingToHandOver : nil
+        guard sessions.isEmpty, tray.leftOut.isEmpty else { return nil }
+        return tray.allHeld ? WatchmanArmingCopy.allHeld : WatchmanArmingCopy.nothingToHandOver
     }
 
     private func makeSheet(
@@ -648,14 +681,14 @@ final class WatchmanCenter {
         instruction: String,
         stored: String?,
         notice: String? = nil,
-        leftOut: Int = 0,
+        tray: TrayCheck,
         goal: WatchmanArmSheetModel? = nil
     ) -> WatchmanArmSheetRequest {
         let sessions = reply.sessions ?? []
         let names = sessions.map { id in sessionTitle(id).map { "#\(id) \($0)" } ?? WatchmanArmingCopy.sessionFallback(id) }
         let content = WatchmanArmSheetContent.handOver(
-            scope, workbench: workbench, reply: reply, subject: subject(scope, title), sessions: names, leftOut: leftOut,
-            notice: notice)
+            scope, workbench: workbench, reply: reply, subject: subject(scope, title), sessions: names,
+            leftOut: tray.leftOut, mergesMain: tray.mergesMain, notice: notice)
         return WatchmanArmSheetRequest(scope: scope, sessions: sessions, instruction: instruction, stored: stored,
                                        content: content, goal: goal)
     }
@@ -708,12 +741,8 @@ final class WatchmanCenter {
     // MARK: - The goal on the sheet (spec 2026-12-09-watchman-mode §3)
 
     /// Goal and criteria… on an armed session: the sheet on the goal its
-    /// Watchman view shows, by the one-sheet rule of `handTo`. A session
-    /// handed over before goals gets its first one through a hand-over, which
-    /// keeps its arming. Any other save writes the goal alone: it may be a
-    /// parent target's, and a hand-over would add an arming of its own to a
-    /// session only its target handed over, or bring back one taken back
-    /// meanwhile.
+    /// Watchman view shows, by the one-sheet rule of `handTo`. Its Save
+    /// (`WatchmanArmSheetModel.save(_:editing:)`) never arms a session.
     func editGoal(sessionID id: Int64, title: String? = nil) async {
         let scope = WatchmanArmScope.session(id)
         guard sheet == nil, let generation = beginOpening(scope) else { return }
@@ -723,11 +752,25 @@ final class WatchmanCenter {
         case let .failure(problem):
             armNotices[scope] = problem.line
         case let .success(snapshot):
-            let goal = await goalModel(snapshot, save: snapshot.goal == nil && snapshot.ownRow ? .handOver : .goalOnly)
+            guard let goal = await goalModel(snapshot, editing: true) else {
+                armNotices[scope] = WatchmanArmingCopy.goalTakenBackNoTarget
+                return
+            }
             guard sheet == nil, sheetGeneration == generation else { return }
-            _ = takeLeft(goal)
-            sheet = WatchmanArmSheetRequest(scope: scope, sessions: [id], instruction: "", stored: nil,
-                                            content: .goal(subject: subject(scope, title)), goal: goal)
+            present(WatchmanArmSheetRequest(scope: scope, sessions: [id], instruction: "", stored: nil,
+                                            content: .goal(subject: subject(scope, title)), goal: goal))
+        }
+    }
+
+    /// Puts the sheet on screen with the goal its scope's last one left, else
+    /// with a draft when it needs one.
+    private func present(_ request: WatchmanArmSheetRequest) {
+        let goal = request.goal
+        if let goal, let left = leftGoals.removeValue(forKey: request.scope) { goal.restore(left) }
+        sheet = request
+        if goal?.isStale == true {
+            sheetError = WatchmanArmingCopy.changedElsewhere
+        } else if let goal {
             draftIfNeeded(goal)
         }
     }
@@ -748,20 +791,54 @@ final class WatchmanCenter {
         }
     }
 
-    /// Who merges is asked only by a hand-over on a project that never set it.
-    private func goalModel(_ snapshot: WatchmanGoalSnapshot, save: WatchmanArmSheetModel.Save) async -> WatchmanArmSheetModel {
-        guard let workbench = snapshot.workbenchID else {
-            return WatchmanArmSheetModel(snapshot: snapshot, save: save, merging: .none)
-        }
+    /// nil when the sheet could save nothing (`save(_:editing:)`).
+    private func goalModel(_ snapshot: WatchmanGoalSnapshot, editing: Bool) async -> WatchmanArmSheetModel? {
+        guard let save = WatchmanArmSheetModel.save(snapshot, editing: editing) else { return nil }
+        let (merging, pick) = await readMerging(snapshot, save)
+        return WatchmanArmSheetModel(snapshot: snapshot, save: save, merging: merging, mergePick: pick, editing: editing)
+    }
+
+    /// Who merges on the snapshot's project, and what the question starts on.
+    /// Asked only by a hand-over on a project that never set it.
+    private func readMerging(
+        _ snapshot: WatchmanGoalSnapshot, _ save: WatchmanArmSheetModel.Save
+    ) async -> (WatchmanArmSheetModel.Merging, pick: WatchmanMergeChoice) {
+        guard let workbench = snapshot.workbenchID else { return (.none, .off) }
         switch await effectiveAutoMerge(workbench: workbench) {
         case let .failure(problem):
-            return WatchmanArmSheetModel(snapshot: snapshot, save: save, merging: .unread(problem.line))
+            return (.unread(problem.line), .off)
         case let .success(settings):
             let asks = save != .goalOnly && settings.sources.autoMerge != "project"
-            return WatchmanArmSheetModel(
-                snapshot: snapshot, save: save,
-                merging: asks ? .ask : .fixed(WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off),
-                mergePick: WatchmanMergeChoice(rawValue: settings.preFill.autoMerge) ?? .off)
+            return (asks ? .ask : .fixed(WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off),
+                    WatchmanMergeChoice(rawValue: settings.preFill.autoMerge) ?? .off)
+        }
+    }
+
+    /// Before a hand-over writes anything: a choice still asked for, or not
+    /// read, is read again. True when the confirm stops here, with the line
+    /// that says why: the project has another choice than the one picked, has
+    /// none and was not asked for one, or still could not be read.
+    private func mergingStops(_ request: WatchmanArmSheetRequest, _ goal: WatchmanArmSheetModel) async -> Bool {
+        let asked = goal.merging == .ask
+        if goal.save == .goalOnly || goal.merging == .none { return false }
+        if case .fixed = goal.merging { return false }
+        let (now, pick) = await readMerging(goal.snapshot, goal.save)
+        guard sheet?.token == request.token else { return true }
+        switch now {
+        case let .unread(line):
+            sheetError = WatchmanArmingCopy.mergingUnread(line)
+            return true
+        case .ask:
+            goal.setMerging(now, pick: pick)
+            if !asked { sheetError = WatchmanArmingCopy.mergingToChoose }
+            return !asked
+        case let .fixed(choice):
+            goal.setMerging(now, pick: pick)
+            guard asked, choice != goal.mergePick else { return false }
+            sheetError = WatchmanArmingCopy.mergingSetElsewhere
+            return true
+        case .none:
+            return false
         }
     }
 
@@ -888,18 +965,19 @@ final class WatchmanCenter {
     }
 
     /// The first merging choice on the project, stored only while it has none
-    /// (`--if-unset`): one made since the sheet opened wins and the arm goes
-    /// on. What is in force is read back, which also settles a lost reply, so
-    /// a sheet that stays open shows it. The line to show, nil when the arm
-    /// may run.
+    /// (`--if-unset`). What is in force is read back, which also settles a
+    /// lost reply: one made elsewhere since `mergingStops` wins, and unless it
+    /// is the one picked here the sheet shows it and asks again. The line to
+    /// show, nil when the arm may run.
     private func storeMerging(_ goal: WatchmanArmSheetModel) async -> String? {
         guard goal.merging == .ask, let workbench = goal.snapshot.workbenchID else { return nil }
         let outcome = await call(["watchman", "settings", "set", "--workbench", String(workbench), "--key", "auto_merge",
                                   "--value", goal.mergePick.rawValue, "--if-unset"], timeout: Self.editTimeout)
         let now = await effectiveAutoMerge(workbench: workbench)
         if case let .success(settings) = now, settings.sources.autoMerge == "project" {
-            goal.fixMerging(WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off)
-            return nil
+            let stored = WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off
+            goal.setMerging(.fixed(stored), pick: stored)
+            return stored == goal.mergePick ? nil : WatchmanArmingCopy.mergingSetElsewhere
         }
         if let failure = outcome.failure { return WatchmanArmingCopy.saveFailed(failure) }
         if case let .failure(problem) = now { return WatchmanArmingCopy.mergingUnread(problem.line) }
@@ -962,42 +1040,61 @@ final class WatchmanCenter {
         if failure.contains(WatchmanArmingCopy.changedElsewhere) {
             goal.markStale()
             sheetError = WatchmanArmingCopy.changedElsewhere
+        } else if goal.editing, failure.contains(WatchmanArmingCopy.takenBackRefusal) {
+            goal.markTakenBack()
+            sheetError = Self.takenBackLine(goal)
         } else {
             sheetError = WatchmanArmingCopy.saveFailed(failure)
         }
     }
 
-    /// The stale sheet's Reload: goes on from what is stored now.
+    private static func takenBackLine(_ goal: WatchmanArmSheetModel) -> String {
+        goal.canReload ? WatchmanArmingCopy.goalTakenBack : WatchmanArmingCopy.goalTakenBackNoTarget
+    }
+
+    /// The stale sheet's Reload: goes on from what is stored now, the setting
+    /// of who merges included.
     func reloadSheet(token: UUID) async {
         guard !confirming, let goal = sheet?.goal, sheet?.token == token else { return }
         confirming = true
         defer { confirming = false }
-        let read = await goalSnapshot(goal.snapshot.scope, shown: sheet?.content.mode == .goal)
+        let read = await goalSnapshot(goal.snapshot.scope, shown: goal.editing)
         guard sheet?.token == token else { return }
         switch read {
         case let .failure(problem):
             sheetError = problem.line
         case let .success(now):
-            sheetError = nil
-            if goal.reload(now) { startDraft(goal) }
+            let save = WatchmanArmSheetModel.save(now, editing: goal.editing)
+            let merging = if let save { await readMerging(now, save) } else { (goal.merging, pick: goal.mergePick) }
+            guard sheet?.token == token else { return }
+            goal.setMerging(merging.0, pick: merging.pick)
+            let drafts = goal.reload(now)
+            sheetError = goal.isTakenBack ? Self.takenBackLine(goal) : nil
+            if drafts { startDraft(goal) }
         }
     }
 
     /// The sheet's Project settings: closes it and opens the project's
-    /// Watchman pane; what was typed waits for the scope's next sheet.
+    /// Watchman pane; what was typed waits for the scope's next sheet. An
+    /// instruction the owner did not change is read afresh there.
     func leaveForProjectSettings(token: UUID, instruction: String) {
-        guard !confirming, let goal = sheet?.goal, sheet?.token == token, let workbench = goal.snapshot.workbenchID,
-              let openProjectSettings else { return }
-        leftSheets[goal.snapshot.scope] = (goal, instruction)
+        guard !confirming, let request = sheet, request.token == token, let goal = request.goal,
+              let workbench = goal.snapshot.workbenchID, let openProjectSettings else { return }
+        leftGoals[request.scope] = goal
+        if !goal.editing, instruction != WatchmanArmingCopy.clipped(request.filled) {
+            leftInstructions[request.scope] = (instruction, over: request.filled)
+        }
         sheet = nil
         openProjectSettings(workbench)
     }
 
-    /// What the scope's last sheet left, put into `goal`; nil when none
-    /// did, or what it was typed over changed since.
-    private func takeLeft(_ goal: WatchmanArmSheetModel) -> String? {
-        guard let left = leftSheets.removeValue(forKey: goal.snapshot.scope), goal.restore(left.goal) else { return nil }
-        return left.instruction
+    /// The instruction a hand-over sheet opens with: the one left, else the
+    /// stored one; with a notice when both the owner and another writer
+    /// changed it, so a confirm never replaces a text he did not see.
+    private func takeLeftInstruction(_ scope: WatchmanArmScope, _ stored: StoredInstruction) -> (String, notice: String?) {
+        guard let left = leftInstructions.removeValue(forKey: scope) else { return (stored.field, nil) }
+        guard let now = stored.known, now != left.over, now != Self.stored(left.text) else { return (left.text, nil) }
+        return (left.text, WatchmanArmingCopy.instructionChanged(now))
     }
 
     private static func onlyFlags(_ only: [Int64]) -> [String] {
@@ -1536,6 +1633,9 @@ struct WatchmanArmSheetRequest: Identifiable, Equatable {
     let content: WatchmanArmSheetContent
     /// The goal's fields: a session's hand-over and Goal and criteria….
     var goal: WatchmanArmSheetModel?
+    /// The stored instruction a hand-over opened on, or the last one seen:
+    /// any other text in the field is the owner's.
+    var filled = ""
     /// Unique per presented sheet: a confirm acts only on the sheet it was
     /// pressed on.
     let token = UUID()

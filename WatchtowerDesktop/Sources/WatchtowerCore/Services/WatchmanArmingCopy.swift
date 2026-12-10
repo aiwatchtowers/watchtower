@@ -114,6 +114,15 @@ package enum WatchmanArmingCopy {
     package static let targetGone = "the target is gone"
     /// The choice was stored and reset elsewhere before the arm.
     package static let mergingUnset = "Who merges was reset elsewhere. Check it, then hand over again."
+    /// The project got its own choice, and not the one picked here.
+    package static let mergingSetElsewhere = "Who merges is already set on this project, as shown. Check it, then confirm again."
+    /// The setting was read only at the confirm, and nobody chose yet.
+    package static let mergingToChoose = "Choose who merges on this project, then confirm again."
+    /// How Go's `ErrTakenBack` begins.
+    package static let takenBackRefusal = "This session was taken back after this"
+    package static let goalTakenBack = "Not saved: this session was taken back. Reload to keep a goal on its target without handing it over."
+    /// The same for a session without a target: nowhere to keep a goal.
+    package static let goalTakenBackNoTarget = "Not saved: this session was taken back. Hand it over again to give it a goal."
     package static let mergingQuestion = "Who merges on this project"
     package static let projectSettings = "Project settings"
     /// An SF Symbol name: the merging line.
@@ -360,6 +369,8 @@ package enum WatchmanArmingCopy {
     }
 
     package static let limitsLine = "Merging to main, messages to people and releases stay yours: Watchman parks them."
+    /// The same on a project where Watchman merges into main too.
+    package static let limitsLineMergesMain = "Messages to people and releases stay yours: Watchman parks them."
     /// The accepted residual risks of spec §5 item 4: the spec's two
     /// examples, then a pointer to the guide's full list.
     package static let residualRisk = "Not caught: deleting files outside the worktree from a script, "
@@ -376,6 +387,8 @@ package enum WatchmanArmingCopy {
 
     /// The tray found no running agent session.
     package static let nothingToHandOver = "Nothing to hand over: no agent session is running"
+    /// Agent sessions run, and Watchman has each of them.
+    package static let allHeld = "Nothing to hand over: Watchman already has every running session"
     /// The CLI did not list the running sessions, so the set cannot be confirmed.
     package static let updateCLI = "Update Watchtower's command-line tool to hand every running session to Watchman"
     /// `--only` ids that were not armed.
@@ -395,6 +408,24 @@ package enum WatchmanArmingCopy {
             : "\(count) running sessions have no goal yet, so they are left out. Hand each over from the session itself."
     }
 
+    /// The tray's running sessions with a goal, in projects where nobody
+    /// chose who merges.
+    package static func leftOutMergingLine(_ count: Int) -> String {
+        count == 1
+            ? "1 running session is left out: who merges on its project is not chosen yet. Hand it over from the session itself."
+            : "\(count) running sessions are left out: who merges on their project is not chosen yet. "
+                + "Hand each over from the session itself."
+    }
+
+    /// The instruction typed before Project settings, over one stored since:
+    /// its beginning is enough to know it.
+    package static func instructionChanged(_ stored: String) -> String {
+        let text = goTrimmed(stored)
+        if text.isEmpty { return "The stored instruction was cleared elsewhere. Hand over stores the one typed here." }
+        let shown = text.count > 300 ? text.prefix(300) + "…" : text[...]
+        return "The stored instruction was changed elsewhere to “\(shown)”. Hand over replaces it with the one typed here."
+    }
+
     /// A session the app has no title for.
     package static func sessionFallback(_ id: Int64) -> String { "Session \(id)" }
 
@@ -404,6 +435,23 @@ package enum WatchmanArmingCopy {
     private static func clock(_ date: Date, _ calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+}
+
+/// The running sessions the tray leaves out, each counted once.
+package struct WatchmanLeftOut: Equatable, Sendable {
+    package var noGoal: Int
+    package var mergingUnset: Int
+
+    package init(noGoal: Int = 0, mergingUnset: Int = 0) {
+        (self.noGoal, self.mergingUnset) = (noGoal, mergingUnset)
+    }
+
+    package var isEmpty: Bool { noGoal == 0 && mergingUnset == 0 }
+
+    package var lines: [String] {
+        (noGoal > 0 ? [WatchmanArmingCopy.leftOutLine(noGoal)] : [])
+            + (mergingUnset > 0 ? [WatchmanArmingCopy.leftOutMergingLine(mergingUnset)] : [])
     }
 }
 
@@ -447,8 +495,8 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     /// The sessions it hands over, by title ("#12 Fix login"): the
     /// first-time and tray sheets.
     package let sessions: [String]
-    /// The tray's: how many running sessions have no goal and stay out.
-    package let leftOut: Int
+    /// The tray's: the running sessions that stay out.
+    package let leftOut: WatchmanLeftOut
     /// Branch protection first, then one line per repository the git guard
     /// cannot be installed in.
     package let warnings: [String]
@@ -460,9 +508,21 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         mode == .edit || mode == .goal ? WatchmanArmingCopy.save : WatchmanArmingCopy.handOver
     }
 
-    /// False on the tray's sheet when no running session has a goal: it only
-    /// says so.
+    /// False on the tray's sheet when every running session is left out: it
+    /// only says so.
     package var canConfirm: Bool { mode != .tray || !sessions.isEmpty }
+
+    /// `lines` with what stays the owner's as the sheet's choice of who
+    /// merges has it.
+    package func lines(mergesMain: Bool) -> [Line] {
+        lines.map { $0.icon == Self.limitsIcon ? Self.limits(mergesMain: mergesMain) : $0 }
+    }
+
+    private static let limitsIcon = "hand.raised"
+
+    private static func limits(mergesMain: Bool) -> Line {
+        Line(icon: limitsIcon, text: mergesMain ? WatchmanArmingCopy.limitsLineMergesMain : WatchmanArmingCopy.limitsLine)
+    }
 
     /// The first-time sheet of a workbench (the check's reply decides the
     /// lines); `title` defaults to the workbench's.
@@ -473,19 +533,21 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
 
     /// A hand-over's sheet: the tray's for every running session; the
     /// first-time one when the check says a first time or a warning;
-    /// otherwise the short one naming `subject`.
+    /// otherwise the short one naming `subject`. `mergesMain`: the tray's, for
+    /// any of its sessions.
     package static func handOver(
         _ scope: WatchmanArmScope,
         workbench: String?,
         reply: WatchmanArmReply,
         subject: String,
         sessions: [String],
-        leftOut: Int = 0,
+        leftOut: WatchmanLeftOut = WatchmanLeftOut(),
+        mergesMain: Bool = false,
         notice: String? = nil
     ) -> Self {
         if scope == .allRunning {
             return Self(mode: .tray, title: WatchmanArmingCopy.shortTitle, reply: reply, subject: nil,
-                        sessions: sessions, leftOut: leftOut, notice: notice)
+                        sessions: sessions, leftOut: leftOut, mergesMain: mergesMain, notice: notice)
         }
         if reply.needsSheet {
             var name = workbench
@@ -516,7 +578,8 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         reply: WatchmanArmReply,
         subject: String?,
         sessions: [String],
-        leftOut: Int = 0,
+        leftOut: WatchmanLeftOut = WatchmanLeftOut(),
+        mergesMain: Bool = false,
         notice: String?
     ) {
         typealias Copy = WatchmanArmingCopy
@@ -536,7 +599,7 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
                 lines.append(Line(icon: "chart.bar.xaxis", text: Copy.analyticsLine))
                 lines.append(Line(icon: WatchmanStyle.icon, text: Copy.learningLine(reply.estimate)))
             }
-            lines.append(Line(icon: "hand.raised", text: Copy.limitsLine))
+            lines.append(Self.limits(mergesMain: mergesMain))
             lines.append(Line(icon: "eye.slash", text: Copy.residualRisk))
         }
         self.lines = lines

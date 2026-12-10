@@ -53,6 +53,17 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
     }
 }
 
+/// What the tray does with a running session.
+package enum WatchmanTrayStanding: Equatable, Sendable {
+    /// Its target has a goal and its project chose who merges (or it is in no
+    /// project). `mergesMain`: Watchman merges into main there.
+    case ready(mergesMain: Bool)
+    case noGoal
+    case mergingUnset
+    /// Not ready, and Watchman already has it, itself or under its target.
+    case held
+}
+
 /// `watchman goal draft --json`.
 package struct WatchmanDraftedGoal: Decodable, Equatable, Sendable {
     package let goal: String
@@ -66,7 +77,8 @@ package struct WatchmanDraftedGoal: Decodable, Equatable, Sendable {
 
 /// The stdin of `watchman arm --session N --hand-over-file -`
 /// (`readWatchmanHandOver`, which refuses any other key). A nil instruction
-/// keeps the stored one; a nil `autoMerge` leaves the project's setting.
+/// keeps the stored one; a nil `autoMerge` leaves the project's setting; with
+/// `onlyArmed` a session without an arming of its own is refused.
 package struct WatchmanHandOver: Encodable, Equatable, Sendable {
     package let targetID: Int64
     package let goal: String
@@ -74,9 +86,11 @@ package struct WatchmanHandOver: Encodable, Equatable, Sendable {
     package let instruction: String?
     package let autoMerge: String?
     package let revision: Int
+    package let onlyArmed: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     enum CodingKeys: String, CodingKey {
         case goal, criteria, instruction, revision
+        case onlyArmed = "only_armed"
         case targetID = "target_id"
         case autoMerge = "auto_merge"
     }

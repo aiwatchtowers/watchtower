@@ -73,20 +73,18 @@ struct WatchmanArmSheet: View {
                     Label(subject, systemImage: "terminal").font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if !content.sessions.isEmpty { sessionList }
-                if content.leftOut > 0 {
-                    line(icon: "minus.circle", tone: .secondary, text: WatchmanArmingCopy.leftOutLine(content.leftOut))
-                }
+                ForEach(content.leftOut.lines, id: \.self) { line(icon: "minus.circle", tone: .secondary, text: $0) }
             }
             if let goal { WatchmanGoalFields(model: goal, busy: busy, focus: $focus, onSubmit: confirm) }
-            if !content.lines.isEmpty || showsMerging {
+            if !lines.isEmpty || showsMerging {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    ForEach(content.lines.dropLast(), id: \.self) { line(icon: $0.icon, tone: .secondary, text: $0.text) }
+                    ForEach(lines.dropLast(), id: \.self) { line(icon: $0.icon, tone: .secondary, text: $0.text) }
                     if let goal {
                         WatchmanMergingRow(model: goal, busy: busy,
                                            onProjectSettings: onProjectSettings.map { open in { open(text) } })
                     }
                     // What is not caught stays last.
-                    if let last = content.lines.last { line(icon: last.icon, tone: .secondary, text: last.text) }
+                    if let last = lines.last { line(icon: last.icon, tone: .secondary, text: last.text) }
                 }
                 .padding(Spacing.medium)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -130,6 +128,11 @@ struct WatchmanArmSheet: View {
         .keyboardShortcut(inCriterion ? nil : .defaultAction)
         .disabled(busy || goal?.canSave == false)
         .help(goal?.isFilled == false ? WatchmanArmingCopy.needsGoal : "")
+    }
+
+    /// What stays the owner's follows the choice of who merges.
+    private var lines: [WatchmanArmSheetContent.Line] {
+        goal.map { content.lines(mergesMain: $0.mergesMain) } ?? content.lines
     }
 
     private var showsMerging: Bool { goal.map { $0.merging != .none } ?? false }
@@ -191,7 +194,7 @@ struct WatchmanArmSheet: View {
     }
 
     /// The failure with Retry, or with Reload when the goal or the target
-    /// changed elsewhere.
+    /// changed elsewhere; with neither when both would fail again.
     private func errorLine(_ error: String) -> some View {
         HStack(spacing: Spacing.small) {
             Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -199,13 +202,13 @@ struct WatchmanArmSheet: View {
                 .foregroundStyle(Tone.warning)
                 .lineLimit(2)
                 .help(error)
-            if goal?.isStale == true {
+            if goal?.canReload == true {
                 Button(WatchmanArmingCopy.reload, action: onReload)
                     .buttonStyle(.kitQuiet)
                     .fixedSize()
                     .help(WatchmanArmingCopy.reloadHelp)
                     .disabled(busy)
-            } else {
+            } else if goal?.isStale != true {
                 Button(WatchmanArmingCopy.retry, action: confirm)
                     .buttonStyle(.kitQuiet)
                     .fixedSize()
