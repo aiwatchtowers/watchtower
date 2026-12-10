@@ -1965,6 +1965,7 @@ final class HubSession {
     /// Stops the loop for good (tests' teardown; the app never stops).
     func stop() {
         stopped = true
+        chats.closeFiles()
         inbox.stop()
         unlockObserver = nil
         transportStartTask?.cancel()

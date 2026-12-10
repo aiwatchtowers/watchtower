@@ -66,7 +66,7 @@ struct WorkchatComposerBar: View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             HStack(alignment: .bottom, spacing: Spacing.regular) {
                 if let images {
-                    ImageAddMenu(remaining: images.remaining, allowsFiles: false, loading: loadingPhotos) { [weak images] in images?.add($0) }
+                    ImageAddMenu(remaining: images.remaining, allowsFiles: false, loading: loadingPhotos) { images.add($0) }
                         .disabled(!model.isFieldEnabled)
                         .frame(minHeight: PhoneMetrics.minTouch)
                 }

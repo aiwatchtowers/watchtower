@@ -157,6 +157,20 @@ final class WorkbenchImageStripTests: XCTestCase {
         XCTAssertTrue(images.images.allSatisfy { $0.thumbnail != nil })
     }
 
+    /// A library photo can finish loading after an unlink deleted the hub's files: none comes back in plaintext.
+    func testAStoppedSessionTakesNoLatePhoto() throws {
+        let session = try HubSession(
+            transport: InMemoryCloudTransport(), replicaPath: try makeReplicaPath(), hubID: TestHub.acme, defaults: try makeDefaults(),
+            recordingsDirectory: try makeRecordingsDirectory(), remoteFetch: { _ in }, sleep: { _ in try await sleepUntilCancelled() }
+        )
+        XCTAssertNil(session.chats.attach(data: try png(), fileName: "Photo 1.png", conversation: 0))
+        session.stop()
+        XCTAssertNotNil(session.chats.attach(data: try png(), fileName: "Photo 2.png", conversation: 0))
+        let held = session.chats.drafts.draft(0).attachments
+        XCTAssertEqual(held.count, 1)
+        held.forEach { session.chats.removeAttachment($0.id, conversation: 0) }
+    }
+
     /// Our relay's transport only queues a save and nothing follows an upload to flush it, so the upload itself pushes
     /// the queue, after its record is in it. iCloud sends a save by itself.
     func testAnUploadOverTheRelayPushesTheSendQueue() async throws {
@@ -166,7 +180,16 @@ final class WorkbenchImageStripTests: XCTestCase {
         let cases: [(HubRoute, QueueOnlyTransport.Step, [Int])] = [(.hostedRelay(macDeviceID: "mac-1"), .push, [1]), (.cloudKit(.private), .save, [])]
         for (route, step, pushes) in cases {
             let live = QueueOnlyTransport()
-            let ledger = HubSession.makeWorkbenchUploads(try TestPhone.transport(over: live), hubID: "hub-1", route: route, live: live)
+            let session = try HubSession(
+                transport: live, replicaPath: try makeReplicaPath(), backend: .live, hubID: TestHub.acme,
+                keys: try TestHub.keys(TestHub.acme), defaults: try makeDefaults(),
+                recordingsDirectory: try makeRecordingsDirectory(), route: route,
+                remoteFetch: { _ in }, sleep: { _ in try await sleepUntilCancelled() }
+            )
+            // The session's own traffic is over: what follows is the upload's.
+            await session.shutDown()
+            await live.forget()
+            let ledger = session.workbenchUploads
             let payload = WorkbenchUploadPayload(uploadID: UUID().uuidString, workbenchID: 7, name: "shot.png", mime: "image/png", size: 1)
             let reached = expectation(description: "the record went out")
             await live.onReach(step) { reached.fulfill() }
@@ -196,6 +219,8 @@ private actor QueueOnlyTransport: LiveTransport {
     func onReach(_ step: Step, _ reached: @escaping @Sendable () -> Void) {
         (self.step, self.reached) = (step, reached)
     }
+
+    func forget() { (queue, queuedAtPush) = ([], []) }
 
     func save(_ records: [CloudRecord]) async throws {
         queue += records

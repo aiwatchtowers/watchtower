@@ -53,7 +53,8 @@ struct ImageAddMenu: View {
         self.onPick = onPick
     }
 
-    var isDisabled: Bool { remaining <= 0 }
+    /// `loading` outlives this view: a composer rebuilt during a load must not start a second one over it.
+    var isDisabled: Bool { remaining <= 0 || loading?.wrappedValue == true }
 
     var body: some View {
         Group {

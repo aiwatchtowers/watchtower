@@ -186,6 +186,7 @@ final class PastingTextViewTests: XCTestCase {
     func testAddMenuDisabledWithNoRoom() {
         XCTAssertTrue(ImageAddMenu(remaining: 0, allowsFiles: false) { _ in }.isDisabled)
         XCTAssertFalse(ImageAddMenu(remaining: 1, allowsFiles: false) { _ in }.isDisabled)
+        XCTAssertTrue(ImageAddMenu(remaining: 1, allowsFiles: false, loading: .constant(true)) { _ in }.isDisabled, "one load at a time")
     }
 
     func testCursorChangeReportsTextAndCaret() {
