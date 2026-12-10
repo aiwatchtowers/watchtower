@@ -16,7 +16,9 @@ struct SessionWatchmanView: View {
             if let center = vm.terminalCenter, let session = vm.session(sessionID, projectID: projectID) {
                 SessionLineHint(center: center, session: session, asks: vm.asks, heldBy: state)
             }
-            if let watchman = vm.watchman {
+            // Armed with no goal: the plain look at once. Not armed: a session whose goal was reached and given
+            // back, whose report stays here; its model shows the plain look itself when it finds no goal.
+            if let watchman = vm.watchman, state.goal != nil || state.arming == .none {
                 WatchmanSessionView(vm: vm, center: watchman, projectID: projectID, sessionID: sessionID, state: state)
                     .id(sessionID)
             } else {
