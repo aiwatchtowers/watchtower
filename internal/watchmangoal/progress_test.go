@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func moves(t *testing.T, d *db.DB, wb, parent int64, title string, steps ...step
 
 func progress(t *testing.T, d *db.DB, wb, session int64, now time.Time) Progress {
 	t.Helper()
-	p, err := LoadProgress(context.Background(), d, wb, session, now)
+	p, err := LoadProgress(context.Background(), d, wb, session, now, nil)
 	require.NoError(t, err)
 	return p
 }
@@ -75,8 +76,8 @@ func TestProgress_StagesFromStatusHistory(t *testing.T) {
 	p := progress(t, d, wb, lead, testNow)
 	assert.Equal(t, []TaskProgress{
 		{TargetID: plan, Title: "plan", Stage: "plan", SinceChange: testNow.Sub(utc("2026-12-01T08:00:00Z")), Rounds: []Round{}},
-		{TargetID: code, Title: "code", Stage: "code", Now: "code", SinceChange: 30 * time.Minute, SessionID: worker, Rounds: []Round{}},
-		{TargetID: review, Title: "review", Stage: "review", Now: "review", SinceChange: time.Hour,
+		{TargetID: code, Title: "code", Stage: "code", SinceChange: 30 * time.Minute, SessionID: worker, Rounds: []Round{}},
+		{TargetID: review, Title: "review", Stage: "review", SinceChange: time.Hour,
 			Rounds: []Round{{Start: utc("2026-12-10T08:00:00Z")}}},
 		{TargetID: merged, Title: "merged", Stage: "merged", SinceChange: 24 * time.Hour,
 			Rounds: []Round{{Start: utc("2026-12-09T08:00:00Z"), End: utc("2026-12-09T09:00:00Z")}}},
@@ -241,6 +242,10 @@ func TestProgress_DecisionsAndCorrections(t *testing.T) {
 	newItem(t, d, wb, s, "ask", "superseded", "", "", at)
 	newItem(t, d, wb, s, "check", "answered", "", "", at)
 	exec(t, d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, created_at) VALUES (?, ?, 'ask', 'ask', 1, ?)`, wb, s, at)
+	for _, outcome := range []string{"parked", "handed"} { // the owner marked them done
+		newItem(t, d, wb, s, "ask", outcome, "", "", at)
+		exec(t, d, `UPDATE watchman_items SET owner_done_at = ? WHERE id = (SELECT MAX(id) FROM watchman_items)`, at)
+	}
 	p := progress(t, d, wb, s, testNow)
 	assert.Equal(t, 3, p.Decisions)
 	assert.Equal(t, 1, p.Corrections)
@@ -266,44 +271,155 @@ func TestProgress_UnknownSession(t *testing.T) {
 	d, wb := board(t)
 	other, err := d.CreateWorkbench("other", t.TempDir())
 	require.NoError(t, err)
-	_, err = LoadProgress(context.Background(), d, wb, newSession(t, d, other, "claude", 0), testNow)
+	_, err = LoadProgress(context.Background(), d, wb, newSession(t, d, other, "claude", 0), testNow, nil)
 	require.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
-	_, err = LoadProgress(context.Background(), d, wb, 999, testNow)
+	_, err = LoadProgress(context.Background(), d, wb, 999, testNow, nil)
 	require.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
 }
 
-// The report is read before the snapshot: what another process changes in
-// between shows as the snapshot has it.
-func TestProgress_ChangedBetweenReads(t *testing.T) {
+// working marks a session's agent as working.
+func working(t *testing.T, d *db.DB, session int64) {
+	t.Helper()
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, session)
+}
+
+func TestProgress_NowIsTheWorkingSessionsActivity(t *testing.T) {
 	d, wb := board(t)
 	root := newTarget(t, d, wb, 0)
-	gone := moves(t, d, wb, root, "gone", step{"in_progress", "2026-12-10T08:00:00Z"})
-	moved := moves(t, d, wb, root, "moved", step{"in_progress", "2026-12-10T08:00:00Z"})
-	s := newSession(t, d, wb, "claude", root)
-	now, err := reportNow(context.Background(), d, wb, s)
-	require.NoError(t, err)
-	require.Len(t, now, 2)
+	task := func(title, state string) int64 {
+		s := newSession(t, d, wb, "claude", moves(t, d, wb, root, title, step{"in_progress", "2026-12-10T08:30:00Z"}))
+		exec(t, d, `UPDATE terminal_sessions SET agent_state = NULLIF(?, '') WHERE id = ?`, state, s)
+		return s
+	}
+	busy, silent := task("busy", "working"), task("between calls", "working")
+	task("waiting", "waiting")
+	task("approval", "approval")
+	task("never reported", "")
+	moves(t, d, wb, root, "no session", step{"in_progress", "2026-12-10T08:30:00Z"})
+	lead := newSession(t, d, wb, "claude", root)
+	working(t, d, lead)
 
-	exec(t, d, `DELETE FROM targets WHERE id = ?`, gone)
-	exec(t, d, `UPDATE targets SET status = 'done' WHERE id = ?`, moved)
-	p, err := loadSnapshot(context.Background(), d, wb, s, now, testNow)
+	var read []int64
+	p, err := LoadProgress(context.Background(), d, wb, lead, testNow, func(_ context.Context, session int64) string {
+		read = append(read, session)
+		return map[int64]string{busy: " make test\nsecond line"}[session]
+	})
 	require.NoError(t, err)
-	require.Len(t, p.Items, 1)
-	assert.Equal(t, "merged", p.Items[0].Stage)
-	assert.Empty(t, p.Items[0].Now, "the report's line was about the old status")
+	assert.Equal(t, []int64{busy, silent}, read, "once per task, working sessions only")
+	require.Len(t, p.Items, 6)
+	assert.Equal(t, "make test", p.Items[0].Now, "one line")
+	for _, it := range p.Items[1:] {
+		assert.Empty(t, it.Now, it.Title)
+	}
 
-	exec(t, d, `DELETE FROM targets WHERE id = ?`, root)
-	p, err = loadSnapshot(context.Background(), d, wb, s, now, testNow)
-	require.NoError(t, err)
-	assert.Zero(t, p.TargetID)
-	assert.Empty(t, p.Items)
-
-	exec(t, d, `DELETE FROM terminal_sessions WHERE id = ?`, s)
-	_, err = loadSnapshot(context.Background(), d, wb, s, now, testNow)
-	require.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
+	p.Items[0].Now = ""
+	assert.Equal(t, p, progress(t, d, wb, lead, testNow), "without a reader the rest is the same")
 }
 
-// One connection (a nested read would hang), query_only (a write would
+// The link and the activity follow the session that was active last, as
+// sessionstart's latestTargetSession picks it.
+func TestProgress_TaskSessionIsTheLastActive(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	task, tie := moves(t, d, wb, root, "task"), moves(t, d, wb, root, "tie")
+	at := func(target int64, active string) int64 {
+		s := newSession(t, d, wb, "claude", target)
+		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, active, s)
+		return s
+	}
+	older := at(task, "2026-12-10T08:50:00Z")
+	newer := at(task, "2026-12-10T08:00:00Z")
+	at(tie, "2026-12-10T08:00:00Z")
+	last := at(tie, "2026-12-10T08:00:00Z")
+	working(t, d, newer)
+	working(t, d, last)
+
+	var read []int64
+	p, err := LoadProgress(context.Background(), d, wb, newSession(t, d, wb, "claude", root), testNow,
+		func(_ context.Context, session int64) string { read = append(read, session); return "" })
+	require.NoError(t, err)
+	require.Len(t, p.Items, 2)
+	assert.Equal(t, older, p.Items[0].SessionID)
+	assert.Equal(t, last, p.Items[1].SessionID, "a tie goes to the highest id")
+	assert.Equal(t, []int64{last}, read, "the linked session of the first task does not work")
+	assert.Equal(t, 5, p.Running)
+}
+
+// An item that names a target belongs to that target, whichever session it
+// came from; only one without a target follows its session.
+func TestProgress_ItemsFollowTheirTarget(t *testing.T) {
+	const at = "2026-12-10T08:00:00Z"
+	d, wb := board(t)
+	old, root := newTarget(t, d, wb, 0), newTarget(t, d, wb, 0)
+	kept := moves(t, d, wb, root, "kept")
+	gone := moves(t, d, wb, root, "gone")
+	s, worker := newSession(t, d, wb, "claude", old), newSession(t, d, wb, "claude", kept)
+	about := func(session, target int64, choice string) {
+		newItem(t, d, wb, session, "ask", "answered", "corrected", choice, at)
+		exec(t, d, `UPDATE watchman_items SET target_id = NULLIF(?, 0) WHERE id = (SELECT MAX(id) FROM watchman_items)`, target)
+	}
+	about(s, old, "old goal")
+	exec(t, d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, root, s)
+	about(s, root, "new goal")
+	about(s, 0, "untargeted")
+	about(worker, kept, "task")
+	about(worker, 0, "task, untargeted")
+	about(s, gone, "dismissed")
+	about(newSession(t, d, wb, "claude", 0), kept, "from a session outside")
+	exec(t, d, `UPDATE targets SET status = 'dismissed' WHERE id = ?`, gone)
+	choices := func() (out []string) {
+		p := progress(t, d, wb, s, testNow)
+		for _, ev := range p.Timeline {
+			if ev.Kind == "watchman" {
+				out = append(out, strings.TrimPrefix(ev.Text, "Which cache? → "))
+			}
+		}
+		assert.Len(t, out, p.Decisions)
+		assert.Len(t, out, p.Corrections)
+		return out
+	}
+	assert.ElementsMatch(t, []string{"new goal", "untargeted", "task", "task, untargeted", "from a session outside"}, choices())
+
+	exec(t, d, `UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, s)
+	assert.ElementsMatch(t, []string{"old goal", "new goal", "untargeted", "dismissed"}, choices(), "no target: the session's own items")
+}
+
+// A child on another workbench's board is neither a task nor what makes its
+// parent a phase.
+func TestProgress_OtherWorkbenchHidden(t *testing.T) {
+	d, wb := board(t)
+	other, err := d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	root := newTarget(t, d, wb, 0)
+	task := moves(t, d, wb, root, "task", step{"in_review", "2026-12-10T08:00:00Z"})
+	for _, parent := range []int64{root, task} {
+		foreign := moves(t, d, other, 0, "foreign", step{"in_review", "2026-12-10T08:00:00Z"})
+		exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, foreign)
+	}
+	p := progress(t, d, wb, newSession(t, d, wb, "claude", root), testNow)
+	require.Len(t, p.Items, 1)
+	assert.Equal(t, task, p.Items[0].TargetID)
+	assert.Equal(t, 1, p.RoundsToday)
+	assert.Len(t, p.Timeline, 1)
+}
+
+// Blocking a review ends its round and is no "sent back", whatever follows.
+func TestProgress_ReviewInterruptedByBlocked(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	first := Round{Start: utc("2026-12-10T05:00:00Z"), End: utc("2026-12-10T06:00:00Z")}
+	for _, next := range []string{"in_review", "in_progress"} {
+		moves(t, d, wb, root, next, step{"in_review", "2026-12-10T05:00:00Z"}, step{"blocked", "2026-12-10T06:00:00Z"},
+			step{next, "2026-12-10T07:00:00Z"})
+	}
+	p := progress(t, d, wb, newSession(t, d, wb, "claude", root), testNow)
+	require.Len(t, p.Items, 2)
+	assert.Equal(t, []Round{first, {Start: utc("2026-12-10T07:00:00Z")}}, p.Items[0].Rounds)
+	assert.Equal(t, []Round{first}, p.Items[1].Rounds)
+	assert.Equal(t, 3, p.RoundsToday)
+}
+
+// One connection (a nested read would hang, the activity reader's too), query_only (a write would
 // fail), and as many statements for 41 tasks as for one.
 func TestProgress_ReadOnlyAndFlatQueryCount(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "progress.db")
@@ -316,7 +432,9 @@ func TestProgress_ReadOnlyAndFlatQueryCount(t *testing.T) {
 	s := newSession(t, d, wb, "claude", root)
 	task := func() {
 		id := moves(t, d, wb, root, "task", step{"in_review", "2026-12-10T08:00:00Z"})
-		newItem(t, d, wb, newSession(t, d, wb, "codex", id), "ask", "answered", "", "a", "2026-12-10T08:00:00Z")
+		worker := newSession(t, d, wb, "codex", id)
+		working(t, d, worker)
+		newItem(t, d, wb, worker, "ask", "answered", "", "a", "2026-12-10T08:00:00Z")
 	}
 	var n atomic.Int64
 	pool := sql.OpenDB(countingConnector{&sqlcipher.Connector{Path: "file:" + path, Params: "mode=rw"}, &n})
@@ -326,8 +444,19 @@ func TestProgress_ReadOnlyAndFlatQueryCount(t *testing.T) {
 	require.NoError(t, err)
 	load := func() (Progress, int64) {
 		n.Store(0)
-		p := progress(t, &db.DB{DB: pool}, wb, s, testNow)
-		return p, n.Load()
+		var reads int64
+		one := &db.DB{DB: pool}
+		p, err := LoadProgress(context.Background(), one, wb, s, testNow, func(ctx context.Context, session int64) string {
+			reads++
+			require.Zero(t, pool.Stats().InUse, "the snapshot is closed; a read here would hang")
+			var kind string
+			assert.NoError(t, one.QueryRowContext(ctx, `SELECT kind FROM terminal_sessions WHERE id = ?`, session).Scan(&kind))
+			return kind
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, p.Tasks, reads)
+		assert.Equal(t, "codex", p.Items[0].Now)
+		return p, n.Load() - reads
 	}
 	task()
 	p, one := load()

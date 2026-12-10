@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -83,4 +86,62 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 	assert.NotEmpty(t, failed.Error)
 	_, err = progressCLI(t, "--workbench", w)
 	require.ErrorContains(t, err, "--session")
+}
+
+// watchman progress shows the open tool call of a working task's newest
+// conversation; whatever keeps it from being read leaves now empty and the
+// rest as it is.
+func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	lead, _ := armSession(t, fx.wb, "claude", root, false)
+	set := func(query string, args ...any) {
+		t.Helper()
+		_, err := fx.database.Exec(query, args...)
+		require.NoError(t, err)
+	}
+	set(`UPDATE targets SET parent_id = ?, status = 'in_progress' WHERE id = ?`, root, task)
+	set(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, task, fx.session)
+	now := func() string {
+		t.Helper()
+		out, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(lead, 10), "--json")
+		require.NoError(t, err, out)
+		var r watchmanProgressJSON
+		require.NoError(t, json.Unmarshal([]byte(out), &r))
+		require.Len(t, r.Progress.Items, 1)
+		assert.Equal(t, fx.session, r.Progress.Items[0].SessionID)
+		assert.Equal(t, "code", r.Progress.Items[0].Stage)
+		return r.Progress.Items[0].Now
+	}
+	run := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test"})
+	path := filepath.Join(fx.dir, "conv-2.jsonl")
+
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), run)
+	assert.Empty(t, now(), "the newest conversation has no transcript yet: the older one's call is not now")
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), run)
+	assert.Equal(t, "make test", now())
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "TodoRead", map[string]any{}))
+	assert.Equal(t, "TodoRead", now(), "no summary: the tool")
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), run, jsonRec(map[string]any{"type": "assistant", "uuid": "a3",
+		"timestamp": "2026-10-01T10:00:20Z", "message": map[string]any{"id": "m3", "role": "assistant", "stop_reason": "end_turn",
+			"content": []map[string]any{{"type": "text", "text": "done"}}}}))
+	assert.Empty(t, now(), "the turn ended")
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), run)
+	set(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, fx.session)
+	assert.Empty(t, now(), "waiting")
+	set(`UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, fx.session)
+
+	var stderr bytes.Buffer
+	read := sessionActivity(fx.database, &stderr)
+	require.NoError(t, os.Remove(path))
+	assert.Empty(t, now(), "missing transcript")
+	assert.Empty(t, read(t.Context(), fx.session))
+	assert.Empty(t, read(t.Context(), 999), "the session went in between")
+	assert.Empty(t, stderr.String(), "not found is no error")
+
+	require.NoError(t, os.WriteFile(path, []byte("secret words\n"), 0o600))
+	assert.Empty(t, now(), "unreadable transcript")
+	assert.Empty(t, read(t.Context(), fx.session))
+	assert.Contains(t, stderr.String(), strconv.FormatInt(fx.session, 10))
+	assert.NotContains(t, stderr.String(), "secret")
 }

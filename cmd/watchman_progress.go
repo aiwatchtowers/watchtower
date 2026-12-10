@@ -1,13 +1,20 @@
 package cmd
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -73,6 +80,44 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// sessionActivity reads what a session's agent does at the moment: the open
+// tool call of its newest conversation. It is a hint, never a failure: "" when
+// there is none, and an error other than "not found" goes to errOut.
+func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {
+	return func(ctx context.Context, sessionID int64) string {
+		action, err := sessionCurrentAction(ctx, database, sessionID)
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+			fmt.Fprintf(errOut, "watchtower: activity of session %d: %v\n", sessionID, err)
+		}
+		if action == nil {
+			return ""
+		}
+		return cmp.Or(strings.TrimSpace(action.Summary), action.Tool)
+	}
+}
+
+func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64) (*sessionfeed.LiveAction, error) {
+	sess, err := sessionagent.LoadSession(database, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	a, ok := sessionagent.Of(sess.Kind)
+	if !ok {
+		return nil, fmt.Errorf("%s is not an agent", sess.Kind)
+	}
+	// All, not only those with a transcript: until the newest conversation
+	// has one, an older one's last call is not what the agent does.
+	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+	if err != nil || len(convs) == 0 || convs[len(convs)-1].Path == "" {
+		return nil, err
+	}
+	live, err := sessionfeed.LiveOf(convs[len(convs)-1], false, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return live.Current, nil
+}
+
 func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {
 	if watchmanProgressFlagWorkbench == 0 || watchmanProgressFlagSession == 0 {
 		return nil, errors.New("--workbench W and --session S are required")
@@ -88,7 +133,7 @@ func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {
 	}
 	defer database.Close()
 	p, err := watchmangoal.LoadProgress(cmd.Context(), database, watchmanProgressFlagWorkbench, watchmanProgressFlagSession,
-		watchmanProgressClock())
+		watchmanProgressClock(), sessionActivity(database, cmd.ErrOrStderr()))
 	if err != nil {
 		return nil, err
 	}

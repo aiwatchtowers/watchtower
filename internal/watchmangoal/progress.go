@@ -12,7 +12,6 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
-	"watchtower/internal/sessionreport"
 	"watchtower/internal/textutil"
 )
 
@@ -30,17 +29,18 @@ type TaskProgress struct {
 	Blocked bool `json:"blocked"`
 	// SnoozedUntil is nil unless the task is snoozed until a readable time.
 	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
-	// Now is the session report's line for the task, "" when it has none.
+	// Now is what the task's agent does at the moment, "" unless it works.
 	Now string `json:"now"`
 	// SinceChange is the time since the last status change, 0 when unknown.
 	SinceChange time.Duration `json:"since_change_ns"`
-	// SessionID is the live agent session bound to the task, 0 without one.
+	// SessionID is the task's live agent session that was active last, 0
+	// without one.
 	SessionID int64   `json:"session_id"`
 	Rounds    []Round `json:"rounds"`
 }
 
 // Round is a span in in_review; End is zero while it runs. SentBack: it went
-// back to in_progress.
+// straight back to in_progress; a block ends a round without sending it back.
 type Round struct {
 	Start    time.Time `json:"start"`
 	End      time.Time `json:"end,omitzero"`
@@ -79,93 +79,91 @@ var stages = map[string]string{"todo": "plan", "snoozed": "plan", "in_progress":
 var statusLabels = map[string]string{"todo": "Plan", "snoozed": "Snoozed", "in_progress": "Code", "in_review": "Review",
 	"done": "Merged", "blocked": "Blocked", "dismissed": "Dismissed"}
 
-// LoadProgress reads the progress of session sessionID of workbench
-// workbenchID; "today" is now's day in now's location. It writes nothing. A
-// session that is not there is db.ErrTerminalSessionNotFound.
-func LoadProgress(ctx context.Context, d *db.DB, workbenchID, sessionID int64, now time.Time) (Progress, error) {
-	// Before the snapshot, not inside it: the report reads through d, and a
-	// handle with one connection would wait for its own transaction.
-	items, err := reportNow(ctx, d, workbenchID, sessionID)
-	if err != nil {
-		return Progress{}, err
-	}
-	return loadSnapshot(ctx, d, workbenchID, sessionID, items, now)
-}
+// ActivityFunc is what the agent of a session does at the moment, "" when
+// that is nothing or cannot be read.
+type ActivityFunc func(ctx context.Context, sessionID int64) string
 
-// reportNow is the session report's Now by target; it covers the whole
-// subtree, so no task's session needs a report of its own.
-func reportNow(ctx context.Context, d *db.DB, workbenchID, sessionID int64) (map[int64]sessionreport.NowItem, error) {
-	r, err := sessionreport.Build(ctx, d, workbenchID, sessionID, sessionreport.Options{})
-	if err != nil {
-		return nil, fmt.Errorf("reading the report of session %d: %w", sessionID, err)
+// LoadProgress reads the progress of session sessionID of workbench
+// workbenchID; "today" is now's day in now's location. activity fills Now of
+// the tasks whose agent works; nil leaves every Now empty. It writes nothing.
+// A session that is not there is db.ErrTerminalSessionNotFound.
+func LoadProgress(ctx context.Context, d *db.DB, workbenchID, sessionID int64, now time.Time, activity ActivityFunc) (Progress, error) {
+	p, working, err := loadSnapshot(ctx, d, workbenchID, sessionID, now)
+	if err != nil || activity == nil {
+		return p, err
 	}
-	out := make(map[int64]sessionreport.NowItem, len(r.Now))
-	for _, it := range r.Now {
-		out[it.ID] = it
+	// After the snapshot, not inside it: activity reads files, and d too,
+	// where a handle with one connection would wait for its own transaction.
+	for i := range p.Items {
+		if it := &p.Items[i]; working[it.SessionID] {
+			it.Now = line(activity(ctx, it.SessionID))
+		}
 	}
-	return out, nil
+	return p, nil
 }
 
 // snapshot is one read transaction and what its queries share.
 type snapshot struct {
 	tx                       *sql.Tx
 	workbench, session, root int64
+	working                  map[int64]bool
 	now, dayStart, dayEnd    time.Time
 }
 
-func loadSnapshot(ctx context.Context, d *db.DB, workbenchID, sessionID int64, report map[int64]sessionreport.NowItem, now time.Time) (Progress, error) {
+// loadSnapshot reads the progress without Now, and the live sessions whose
+// agent works.
+func loadSnapshot(ctx context.Context, d *db.DB, workbenchID, sessionID int64, now time.Time) (p Progress, working map[int64]bool, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return Progress{}, err
+		return Progress{}, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	y, m, day := now.Date()
-	s := snapshot{tx: tx, workbench: workbenchID, session: sessionID, now: now,
+	s := snapshot{tx: tx, workbench: workbenchID, session: sessionID, working: map[int64]bool{}, now: now,
 		dayStart: time.Date(y, m, day, 0, 0, 0, 0, now.Location()), dayEnd: time.Date(y, m, day+1, 0, 0, 0, 0, now.Location())}
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND project_id = ?`,
 		sessionID, workbenchID).Scan(&s.root)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Progress{}, db.ErrTerminalSessionNotFound
+		return Progress{}, nil, db.ErrTerminalSessionNotFound
 	}
 	if err != nil {
-		return Progress{}, fmt.Errorf("reading session %d: %w", sessionID, err)
+		return Progress{}, nil, fmt.Errorf("reading session %d: %w", sessionID, err)
 	}
-	p := Progress{TargetID: s.root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}
+	p = Progress{TargetID: s.root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}
 	for _, read := range []struct {
 		what string
 		run  func(context.Context, *Progress) error
 	}{
-		{"tasks", func(ctx context.Context, p *Progress) error { return s.tasks(ctx, p, report) }},
+		{"tasks", s.tasks},
 		{"status history", s.history},
 		{"sessions", s.sessions},
 		{"criteria", s.criteria},
 		{"Watchman items", s.items},
 	} {
 		if err := read.run(ctx, &p); err != nil {
-			return Progress{}, fmt.Errorf("reading the %s of session %d's progress: %w", read.what, sessionID, err)
+			return Progress{}, nil, fmt.Errorf("reading the %s of session %d's progress: %w", read.what, sessionID, err)
 		}
 	}
 	slices.SortStableFunc(p.Timeline, func(a, b TimelineEvent) int { return b.At.Compare(a.At) })
 	p.Timeline = p.Timeline[:min(len(p.Timeline), maxTimeline)]
-	return p, nil
+	return p, s.working, nil
 }
 
-// subtree is the session's target (?1) and the targets under it, without the
-// dismissed ones and what is under those.
+// subtree is the session's target (?1) and the targets under it on its
+// workbench (?2), without the dismissed ones and what is under those.
 const subtree = `WITH RECURSIVE sub(id) AS (
-	SELECT id FROM targets WHERE id = ?1
+	SELECT id FROM targets WHERE id = ?1 AND project_id = ?2
 	UNION
-	SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id WHERE t.status <> 'dismissed'
+	SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id WHERE t.project_id = ?2 AND t.status <> 'dismissed'
 ) `
 
-// isTask picks the tasks among sub's targets t: the leaves below the root, as
-// the session report counts them. A parent's status is derived from its
-// children and never enters review.
-const isTask = `t.id <> ?1 AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id)`
+// isTask picks the tasks among sub's targets t: the leaves below the root. A
+// parent's status is derived from its children and never enters review.
+const isTask = `t.id <> ?1 AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.project_id = ?2)`
 
-func (s snapshot) tasks(ctx context.Context, p *Progress, report map[int64]sessionreport.NowItem) error {
+func (s snapshot) tasks(ctx context.Context, p *Progress) error {
 	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT t.id, t.text, t.status, t.snooze_until
-		FROM sub JOIN targets t ON t.id = sub.id WHERE `+isTask+` ORDER BY t.id`, s.root)
+		FROM sub JOIN targets t ON t.id = sub.id WHERE `+isTask+` ORDER BY t.id`, s.root, s.workbench)
 	if err != nil {
 		return err
 	}
@@ -180,11 +178,6 @@ func (s snapshot) tasks(ctx context.Context, p *Progress, report map[int64]sessi
 		it.Stage = cmp.Or(stages[status], "plan") // history gives a blocked task its last one
 		if status == "snoozed" {
 			it.SnoozedUntil = snoozedUntil(snooze, s.now.Location())
-		}
-		// The report is older than the snapshot: a line about another status
-		// is not the task's now.
-		if r, ok := report[it.TargetID]; ok && r.Status == status {
-			it.Now = r.Text
 		}
 		if it.Stage == "merged" {
 			p.Merged++
@@ -215,7 +208,7 @@ func (s snapshot) history(ctx context.Context, p *Progress) error {
 	}
 	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT h.target_id, COALESCE(h.from_status, ''), h.to_status, h.changed_at
 		FROM sub JOIN targets t ON t.id = sub.id JOIN target_status_history h ON h.target_id = t.id
-		WHERE `+isTask+` ORDER BY h.id`, s.root)
+		WHERE `+isTask+` ORDER BY h.id`, s.root, s.workbench)
 	if err != nil {
 		return err
 	}
@@ -259,11 +252,13 @@ func (s snapshot) history(ctx context.Context, p *Progress) error {
 	return rows.Err()
 }
 
-// sessions counts the live agent sessions and gives each task its newest.
+// sessions counts the live agent sessions, notes the working ones and gives
+// each task the one that was active last (the last row of a target), as
+// sessionstart's latestTargetSession does.
 func (s snapshot) sessions(ctx context.Context, p *Progress) error {
-	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT COALESCE(target_id, 0), id FROM terminal_sessions
+	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT COALESCE(target_id, 0), id, COALESCE(agent_state, '') FROM terminal_sessions
 		WHERE project_id = ?2 AND (id = ?3 OR target_id IN (SELECT id FROM sub))
-		  AND finished_at IS NULL AND `+db.NotDeletingSQL+` AND kind IN `+agentkind.SQLKinds()+` ORDER BY id`,
+		  AND finished_at IS NULL AND `+db.NotDeletingSQL+` AND kind IN `+agentkind.SQLKinds()+` ORDER BY last_active_at, id`,
 		s.root, s.workbench, s.session)
 	if err != nil {
 		return err
@@ -272,10 +267,12 @@ func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	live := map[int64]int64{}
 	for rows.Next() {
 		var target, id int64
-		if err := rows.Scan(&target, &id); err != nil {
+		var state string
+		if err := rows.Scan(&target, &id, &state); err != nil {
 			return err
 		}
 		live[target] = id
+		s.working[id] = state == "working"
 		p.Running++
 	}
 	for i := range p.Items {
@@ -299,26 +296,24 @@ func (s snapshot) criteria(ctx context.Context, p *Progress) error {
 		})
 }
 
-// ofSessions picks the watchman items of the session (?3), of the subtree's
-// sessions, finished ones too, and of its targets (an autofinish item may
-// have no session); ?2 is the workbench.
-const ofSessions = `workbench_id = ?2 AND (session_id = ?3 OR target_id IN (SELECT id FROM sub)
-	OR session_id IN (SELECT id FROM terminal_sessions WHERE project_id = ?2 AND target_id IN (SELECT id FROM sub)))`
-
-// decision is the journal's rule (db.WatchmanJournalSummaryTx) for an item
-// the twin decided.
-const decision = `state = 'done' AND kind <> 'check' AND outcome NOT IN ('owner_first', 'superseded')
-	AND NOT (outcome IN ('parked', 'handed') AND owner_done_at IS NOT NULL) AND NOT (` + db.WatchmanWaitingClause + `)`
+// ofProgress picks the watchman items of the progress: an item that names a
+// target by that target, whichever session it came from, and one without a
+// target by its session, this one (?3) or the subtree's, finished ones too. A
+// session without a target has all its own items. ?2 is the workbench.
+const ofProgress = `workbench_id = ?2 AND CASE
+	WHEN ?1 = 0 THEN session_id = ?3
+	WHEN target_id IS NOT NULL THEN target_id IN (SELECT id FROM sub)
+	ELSE session_id = ?3 OR session_id IN (SELECT id FROM terminal_sessions WHERE project_id = ?2 AND target_id IN (SELECT id FROM sub)) END`
 
 // items adds the decision counters and today's finished Watchman items.
 func (s snapshot) items(ctx context.Context, p *Progress) error {
-	if err := s.tx.QueryRowContext(ctx, subtree+`SELECT COALESCE(SUM(`+decision+`), 0), COALESCE(SUM(feedback = 'corrected'), 0)
-		FROM watchman_items WHERE `+ofSessions, s.root, s.workbench, s.session).Scan(&p.Decisions, &p.Corrections); err != nil {
+	if err := s.tx.QueryRowContext(ctx, subtree+`SELECT COALESCE(SUM(`+db.WatchmanDecidedClause+`), 0), COALESCE(SUM(feedback = 'corrected'), 0)
+		FROM watchman_items WHERE `+ofProgress, s.root, s.workbench, s.session).Scan(&p.Decisions, &p.Corrections); err != nil {
 		return err
 	}
 	return s.events(ctx, p, subtree+`SELECT id, COALESCE(decided_at, created_at) AS happened,
 		CASE outcome WHEN 'merged' THEN 'merge' ELSE 'watchman' END, COALESCE(NULLIF(question, ''), kind), choice, outcome
-		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofSessions+` ORDER BY happened DESC, id DESC LIMIT ?6`,
+		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC LIMIT ?6`,
 		func(ev *TimelineEvent, id int64, question, choice, outcome string) {
 			ev.Ref = fmt.Sprintf("item:%d", id)
 			switch {
@@ -338,7 +333,7 @@ const isToday = `substr(happened, 1, 19) >= ?4 AND substr(happened, 1, 19) < ?5`
 
 // events appends the rows of query (id, happened, kind and three texts) to
 // the timeline; fill sets an event's Text and Ref. query reads the same
-// parameters as ofSessions and isToday, and ?6, the limit.
+// parameters as ofProgress and isToday, and ?6, the limit.
 func (s snapshot) events(ctx context.Context, p *Progress, query string, fill func(ev *TimelineEvent, id int64, a, b, c string)) error {
 	const seconds = "2006-01-02T15:04:05"
 	rows, err := s.tx.QueryContext(ctx, query, s.root, s.workbench, s.session,

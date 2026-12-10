@@ -458,7 +458,7 @@ var cliNoContentCommands = map[string]bool{
 	"watchman profile":                true,
 	"watchman profile set":            true,
 	"watchman profile unpin":          true,
-	"watchman progress":               true, // the session's board targets, criteria and Watchman decisions, as workbench board and asks
+	"watchman progress":               true, // the session's board targets, criteria and Watchman decisions, as workbench board and asks, and the agents' open tool calls
 	"watchman status":                 true,
 	"workbench ask-guard":             true,
 	"workbench asks":                  true,
