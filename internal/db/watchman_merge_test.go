@@ -54,7 +54,7 @@ func TestLease_WaitingFixAfterNotBefore(t *testing.T) {
 	it, err := d.leaseWatchmanItem(now, 10*time.Minute, nil, false)
 	require.NoError(t, err)
 	require.NotNil(t, it)
-	ok, err := d.WaitFixWatchmanItem(id, *it.LeaseUntil, now.Add(10*time.Minute), "conflict", "h1", now)
+	ok, err := d.WaitFixWatchmanItem(id, *it.LeaseUntil, now.Add(10*time.Minute), "conflict", "h1", now, none, now)
 	require.NoError(t, err)
 	require.True(t, ok)
 
@@ -68,7 +68,7 @@ func TestLease_WaitingFixAfterNotBefore(t *testing.T) {
 	assert.Equal(t, "deciding", it.State)
 	assert.Equal(t, "h1", it.FixHead)
 
-	ok, err = d.RewaitFixWatchmanItem(id, *it.LeaseUntil, later.Add(10*time.Minute), "")
+	ok, err = d.RewaitFixWatchmanItem(id, *it.LeaseUntil, later.Add(10*time.Minute), "", none, later)
 	require.NoError(t, err)
 	require.True(t, ok)
 	got, err := d.WatchmanItemByRef("round", 1, "merge")
@@ -80,7 +80,7 @@ func TestLease_WaitingFixAfterNotBefore(t *testing.T) {
 	require.NotNil(t, got.FixRequestedAt)
 	assert.True(t, got.FixRequestedAt.Equal(now), "the wait's start does not move")
 
-	ok, err = d.RewaitFixWatchmanItem(id, *it.LeaseUntil, later, "")
+	ok, err = d.RewaitFixWatchmanItem(id, *it.LeaseUntil, later, "", none, later)
 	require.NoError(t, err)
 	assert.False(t, ok, "a stale lease writes nothing")
 }

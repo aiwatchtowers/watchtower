@@ -211,9 +211,9 @@ type Deps struct {
 	// Unfinished is the typed phone lines whose end was not stored, shared
 	// by every hub of the process; nil = a set of this hub's own.
 	Unfinished *Unfinished
-	// Tower is the daemon's tower the phone Inbox's inbox_act calls
-	// (inbox.act, as the Mac does over the socket); nil = this hub has no
-	// Inbox, and inbox_act is refused not_supported.
+	// Tower is the daemon's tower that inbox_act and watchman_act call (as
+	// the Mac does over the socket); nil = this hub has no Inbox, and both
+	// are refused not_supported.
 	Tower *tower.Tower
 	// NameSession names a session started from the phone without a target
 	// after its brief (#2720): fire and forget — the hub runs it on its
@@ -321,6 +321,8 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	}
 	// The phone Inbox: idempotent or not per verb (inboxActOptions).
 	d.Register(inboxActKind, h.inboxAct, inboxActOptions())
+	// Watchman's commands from the phone: idempotent or not per command.
+	d.Register(watchmanActKind, h.watchmanAct, watchmanActOptions())
 	return h
 }
 

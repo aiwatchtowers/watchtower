@@ -3008,6 +3008,87 @@ public struct WatchResponse: Codable, Hashable, Sendable {
     public init() {}
 }
 
+public struct WatchmanMergedRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var item: Int64
+    public var anyway: Bool
+
+    public init(
+        requestID: String,
+        item: Int64,
+        anyway: Bool
+    ) {
+        self.requestID = requestID
+        self.item = item
+        self.anyway = anyway
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case item
+        case anyway
+    }
+}
+
+public struct WatchmanMergedResult: Codable, Hashable, Sendable {
+    public var requested: Bool
+
+    public init(requested: Bool) {
+        self.requested = requested
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requested
+    }
+}
+
+public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var workbenchID: Int64
+    public var key: String?
+    public var value: String?
+    public var goal: String?
+
+    public init(
+        requestID: String,
+        workbenchID: Int64,
+        key: String? = nil,
+        value: String? = nil,
+        goal: String? = nil
+    ) {
+        self.requestID = requestID
+        self.workbenchID = workbenchID
+        self.key = key
+        self.value = value
+        self.goal = goal
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case workbenchID = "workbench_id"
+        case key
+        case value
+        case goal
+    }
+}
+
+public struct WatchmanSettingsSetResult: Codable, Hashable, Sendable {
+    public var prev: [String: String]
+
+    public init(prev: [String: String]) {
+        self.prev = prev
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case prev
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.prev = try container.decodeIfPresent([String: String].self, forKey: .prev) ?? [:]
+    }
+}
+
 public struct WorkOnResult: Codable, Hashable, Sendable {
     public var moved: Bool
     public var rolledUp: [Int64]

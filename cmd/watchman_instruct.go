@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -58,13 +57,8 @@ type watchmanInstructJSON struct {
 	Error        string `json:"error"`
 }
 
-// watchmanInstructionMaxBytes bounds an instruction file: a bigger one is
-// refused with nothing written; within it the stored text is clipped to
-// db.WatchmanInstructionMaxRunes.
-const watchmanInstructionMaxBytes = 64 << 10
-
 // readWatchmanFile reads what (an instruction, a goal file) from path (`-` =
-// stdin), at most watchmanInstructionMaxBytes.
+// stdin), at most db.WatchmanInstructionMaxBytes: a bigger one is refused.
 func readWatchmanFile(cmd *cobra.Command, path, what string) ([]byte, error) {
 	var r io.Reader
 	if path == "-" {
@@ -77,14 +71,14 @@ func readWatchmanFile(cmd *cobra.Command, path, what string) ([]byte, error) {
 		defer f.Close()
 		r = f
 	}
-	b, err := io.ReadAll(io.LimitReader(r, watchmanInstructionMaxBytes+1))
+	b, err := io.ReadAll(io.LimitReader(r, db.WatchmanInstructionMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading the %s: %w", what, err)
 	}
 	// Refused, not cut: a cut could leave only blanks, which would clear.
-	if len(b) > watchmanInstructionMaxBytes {
+	if len(b) > db.WatchmanInstructionMaxBytes {
 		return nil, fmt.Errorf("the %s is over %d KiB; Watchman keeps at most %d characters of an instruction",
-			what, watchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
+			what, db.WatchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
 	}
 	return b, nil
 }
@@ -96,11 +90,8 @@ func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Refused too: the Desktop reads text up to its first NUL, so a stored
-	// NUL would show (and re-save) a cut text. The Desktop Goal Save refuses
-	// the same input (`WatchmanInstructionQueries.saveWorkbenchText`, #2727).
-	if bytes.IndexByte(b, 0) >= 0 {
-		return "", errors.New("the instruction contains a NUL character")
+	if err := db.ValidWatchmanInstruction(string(b)); err != nil {
+		return "", err
 	}
 	return db.ClipWatchmanInstruction(string(b)), nil
 }
@@ -166,10 +157,7 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 	if err := database.SetWatchmanInstruction(out.Scope, out.RefID, text); err != nil {
 		// A workbench is checked inside the write's transaction: one merged
 		// or deleted since is refused, never written (spec #2727 §2).
-		if errors.Is(err, db.ErrWorkbenchNotFound) {
-			return fmt.Errorf("there is no workbench %d", out.RefID)
-		}
-		return err
+		return noWorkbench(err, out.RefID)
 	}
 	out.Instructions = text
 	return nil
