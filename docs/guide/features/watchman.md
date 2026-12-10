@@ -74,9 +74,9 @@ replaces: [watchman-hand-over]
 changed: Each hand-over takes an instruction, learning runs first, and a stopped agent is nudged.
 -->
 
-**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, also later ones; **Hand all running sessions to Watchman** in the menu bar, all of them. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first). With a goal it reads "Watchman · 2/5 · 6 h" and its own view replaces the terminal.
+**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, also later ones; **Hand all running sessions to Watchman** in the menu bar, all that have a goal. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first). With a goal it reads "Watchman · 2/5 · 6 h" and its own view replaces the terminal.
 
-A session's sheet drafts its goal and **Done when** list; change, drag or remove lines. **Hand over** needs the goal and one line, and asks who merges if the project never chose. An optional instruction is followed within its limits. **Goal and criteria…** and **Instruction…** in the armed button's menu edit them. On "Changed elsewhere", **Reload** shows the newer goal in place of your text.
+The sheet drafts the goal and **Done when** list; change, drag or remove lines. **Hand over** needs the goal and one line, and asks who merges if the project never chose. An optional instruction is followed within its limits. **Goal and criteria…** and **Instruction…** in the armed button's menu edit them. On "Changed elsewhere", **Reload** shows the newer goal in place of your text.
 
 A stopped agent is nudged after 3 minutes, three times at most, then waits for you or is [restarted once](watchman-finish.md).
 

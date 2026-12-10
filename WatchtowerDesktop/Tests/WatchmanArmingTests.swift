@@ -106,9 +106,10 @@ final class WatchmanArmingTests: XCTestCase {
         let center = WatchmanCenter(runner: runner)
         // A session with its goal, in no project: the sheet drafts nothing
         // and asks for no settings (`WatchmanArmSheetTests` has those).
-        center.readGoalSnapshot = { session, _ in
-            WatchmanGoalSnapshot(sessionID: session, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
+        center.readGoalSnapshot = { scope, _ in
+            WatchmanGoalSnapshot(scope: scope, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
         }
+        center.readSessionsWithGoal = { Set(1...100) }
         await center.load()
         return center
     }

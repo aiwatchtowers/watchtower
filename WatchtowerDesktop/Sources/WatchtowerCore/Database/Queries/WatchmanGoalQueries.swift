@@ -4,6 +4,46 @@ import GRDB
 /// Go alone (`internal/watchmangoal`), each write a compare-and-set on the
 /// revision.
 package enum WatchmanGoalQueries {
+    /// What the sheet of `scope` opens with; nil: no such session or target.
+    package static func snapshot(_ db: Database, scope: WatchmanArmScope, shown: Bool) throws -> WatchmanGoalSnapshot? {
+        switch scope {
+        case let .session(id): try snapshot(db, session: id, shown: shown)
+        case let .target(id): try snapshot(db, target: id)
+        case .allRunning: nil
+        }
+    }
+
+    /// The sessions whose own target has a goal: the only ones the tray can
+    /// hand over (Go's `WithoutGoal` refuses the others).
+    package static func sessionsWithGoal(_ db: Database) throws -> Set<Int64> {
+        try Int64.fetchSet(db, sql: """
+            SELECT ts.id FROM terminal_sessions ts JOIN watchman_goals g ON g.target_id = ts.target_id
+            WHERE ts.delete_requested_at IS NULL
+            """)
+    }
+
+    private static func snapshot(_ db: Database, target: Int64) throws -> WatchmanGoalSnapshot? {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT t.project_id, t.text,
+              EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = t.id) AS own_row
+            FROM targets t WHERE t.id = ?
+            """, arguments: [target]) else { return nil }
+        let stored = try Self.stored(db, target: target)
+        return WatchmanGoalSnapshot(
+            scope: .target(target), workbenchID: row["project_id"], sessionTarget: target, text: row["text"],
+            goal: stored.goal, criteria: stored.criteria, revision: stored.revision, ownRow: row["own_row"])
+    }
+
+    private static func stored(
+        _ db: Database, target: Int64
+    ) throws -> (goal: String?, criteria: [String], revision: Int) {
+        let goal = try Row.fetchOne(
+            db, sql: "SELECT goal, revision FROM watchman_goals WHERE target_id = ?", arguments: [target])
+        let criteria = try String.fetchAll(
+            db, sql: "SELECT text FROM watchman_criteria WHERE target_id = ? ORDER BY pos", arguments: [target])
+        return (goal?["goal"], criteria, goal?["revision"] ?? 0)
+    }
+
     /// `shown`: the goal the session's Watchman view shows, which for one
     /// under an armed target may be a parent's; otherwise the session's own
     /// target's, where a hand-over writes. nil: no such agent session.
@@ -16,13 +56,10 @@ package enum WatchmanGoalQueries {
             """, arguments: [session]) else { return nil }
         let target: Int64 = row["target_id"] ?? 0
         let goalTarget = shown ? try shownGoalTarget(db, from: target) : target
-        let goal = try Row.fetchOne(
-            db, sql: "SELECT goal, revision FROM watchman_goals WHERE target_id = ?", arguments: [goalTarget])
-        let criteria = try String.fetchAll(
-            db, sql: "SELECT text FROM watchman_criteria WHERE target_id = ? ORDER BY pos", arguments: [goalTarget])
+        let stored = try Self.stored(db, target: goalTarget)
         return WatchmanGoalSnapshot(
-            sessionID: session, workbenchID: row["project_id"], sessionTarget: target, goalTarget: goalTarget,
-            text: row["text"], goal: goal?["goal"], criteria: criteria, revision: goal?["revision"] ?? 0,
+            scope: .session(session), workbenchID: row["project_id"], sessionTarget: target, goalTarget: goalTarget,
+            text: row["text"], goal: stored.goal, criteria: stored.criteria, revision: stored.revision,
             ownRow: row["own_row"])
     }
 

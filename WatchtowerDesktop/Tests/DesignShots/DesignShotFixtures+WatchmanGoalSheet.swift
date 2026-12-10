@@ -17,8 +17,14 @@ enum WatchmanGoalSheetShotFixtures {
             shot("hand-over-sheet-goal-drafting", model(.fixed(.umbrella), stored: false, draft: .running)),
             shot("hand-over-sheet-goal-draft-failed", model(.fixed(.umbrella), stored: false, draft: .failed)),
             shot("hand-over-sheet-goal-stale", stale(), content: .goal(subject: "#412 Export settings"),
-                 error: WatchmanArmingCopy.changedElsewhere)
+                 error: WatchmanArmingCopy.changedElsewhere),
+            shot("hand-over-sheet-tray-left-out", nil, content: tray(["#412 Export settings", "#415 Fix the login redirect"])),
+            shot("hand-over-sheet-tray-no-goal", nil, content: tray([]))
         ]
+    }
+
+    private static func tray(_ sessions: [String]) -> WatchmanArmSheetContent {
+        .handOver(.allRunning, workbench: nil, reply: WatchmanArmReply(), subject: "", sessions: sessions, leftOut: 2)
     }
 
     private static func model(
@@ -26,7 +32,7 @@ enum WatchmanGoalSheetShotFixtures {
     ) -> WatchmanArmSheetModel {
         WatchmanArmSheetModel(
             snapshot: WatchmanGoalSnapshot(
-                sessionID: 412, workbenchID: 1, sessionTarget: 9, text: "Export settings",
+                scope: .session(412), workbenchID: 1, sessionTarget: 9, text: "Export settings",
                 goal: stored ? "Settings can be exported and imported" : nil, criteria: stored ? criteria : [],
                 revision: stored ? 1 : 0),
             save: .handOver, merging: merging, draft: draft)
@@ -44,7 +50,7 @@ enum WatchmanGoalSheetShotFixtures {
         subject: "#412 Export settings", sessions: ["#412 Export settings"])
 
     private static func shot(
-        _ name: String, _ model: WatchmanArmSheetModel, content: WatchmanArmSheetContent = firstTime, error: String? = nil
+        _ name: String, _ model: WatchmanArmSheetModel?, content: WatchmanArmSheetContent = firstTime, error: String? = nil
     ) -> DesignShot {
         DesignShot(name: name, size: NSSize(width: 480, height: 0)) {
             AnyView(

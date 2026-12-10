@@ -11,7 +11,8 @@ import XCTest
 final class WatchmanArmSheetTests: XCTestCase {
     private typealias Copy = WatchmanArmingCopy
 
-    /// The CLI by verb ("check", "arm", "settings", "draft", "set").
+    /// The CLI by verb ("check", "arm", "settings", "merge" = `settings set`, "draft",
+    /// "set" = `goal set`).
     private final class Runner: CLIRunnerProtocol, @unchecked Sendable {
         private let lock = NSLock()
         private var calls: [(key: String, args: [String], stdin: String)] = []
@@ -55,7 +56,8 @@ final class WatchmanArmSheetTests: XCTestCase {
         }
 
         func capture(args: [String], stdin: Data, timeout: TimeInterval) async throws -> CLICapturedResult {
-            let key = args.contains("--check") ? "check" : args[1] == "goal" ? args[2] : args[1]
+            let key = args.contains("--check") ? "check" : args[1] == "goal" ? args[2]
+                : args[1] == "settings" && args[2] == "set" ? "merge" : args[1]
             let gate = lock.withLock {
                 calls.append((key, args, String(bytes: stdin, encoding: .utf8) ?? ""))
                 return gates.removeValue(forKey: key)
@@ -80,13 +82,13 @@ final class WatchmanArmSheetTests: XCTestCase {
     }
 
     nonisolated private static let bare = WatchmanGoalSnapshot(
-        sessionID: 5, workbenchID: 1, sessionTarget: 9, text: "Export\nsettings")
+        scope: .session(5), workbenchID: 1, sessionTarget: 9, text: "Export\nsettings")
     nonisolated private static let stored = goal("Ship it", ["Tests pass"], revision: 3)
 
     nonisolated private static func goal(
         _ goal: String, _ criteria: [String], revision: Int, target: Int64 = 9, ownRow: Bool = false
     ) -> WatchmanGoalSnapshot {
-        WatchmanGoalSnapshot(sessionID: 5, workbenchID: 1, sessionTarget: target, text: "Export settings", goal: goal,
+        WatchmanGoalSnapshot(scope: .session(5), workbenchID: 1, sessionTarget: target, text: "Export settings", goal: goal,
                              criteria: criteria, revision: revision, ownRow: ownRow)
     }
 
@@ -131,7 +133,7 @@ final class WatchmanArmSheetTests: XCTestCase {
 
     func testDraftOfASessionWithoutATarget() async throws {
         let runner = Runner()
-        let store = Store(WatchmanGoalSnapshot(sessionID: 5, workbenchID: 1, text: "one"))
+        let store = Store(WatchmanGoalSnapshot(scope: .session(5), workbenchID: 1, text: "one"))
         let model = try await opened(center(runner, store))
         await model.draftTask?.value
         XCTAssertEqual(runner.args("draft"), [["watchman", "goal", "draft", "--session", "5", "--json"]])
@@ -407,7 +409,7 @@ final class WatchmanArmSheetTests: XCTestCase {
     /// The new target has no goal: the owner's text goes on, the sheet's own
     /// gives way and is drafted again.
     func testReloadWithoutAStoredGoal() async throws {
-        let moved = WatchmanGoalSnapshot(sessionID: 5, workbenchID: 1, sessionTarget: 12, text: "Other")
+        let moved = WatchmanGoalSnapshot(scope: .session(5), workbenchID: 1, sessionTarget: 12, text: "Other")
         let typed = WatchmanArmSheetModel(snapshot: Self.bare, save: .handOver, merging: .none)
         try add("Mine", to: typed)
         typed.markStale()
@@ -492,7 +494,7 @@ final class WatchmanArmSheetTests: XCTestCase {
     /// only, the goal alone.
     func testEditGoalOfASessionWithoutOne() async throws {
         let runner = Runner()
-        let store = Store(WatchmanGoalSnapshot(sessionID: 5, workbenchID: 1, text: "one", ownRow: true))
+        let store = Store(WatchmanGoalSnapshot(scope: .session(5), workbenchID: 1, text: "one", ownRow: true))
         let center = center(runner, store)
         await center.editGoal(sessionID: 5)
         let model = try XCTUnwrap(center.sheet?.goal)
@@ -509,7 +511,335 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertEqual(center.sheet?.goal?.save, .goalOnly)
     }
 
+    // MARK: - A target
+
+    nonisolated private static func target(
+        _ goal: String? = nil, _ criteria: [String] = [], revision: Int = 0, ownRow: Bool = false
+    ) -> WatchmanGoalSnapshot {
+        WatchmanGoalSnapshot(scope: .target(9), workbenchID: 1, sessionTarget: 9, text: "Export settings", goal: goal,
+                             criteria: criteria, revision: revision, ownRow: ownRow)
+    }
+
+    private static let armTarget = ["watchman", "arm", "--target", "9", "--json"]
+
+    private static func setGoal(revision: Int) -> [String] {
+        ["watchman", "goal", "set", "--target", "9", "--file", "-", "--revision", String(revision), "--json"]
+    }
+
+    private func openedTarget(_ center: WatchmanCenter) async throws -> WatchmanArmSheetModel {
+        await center.handTo(.target(9), workbench: "acme-web", title: "Export settings")
+        let model = try XCTUnwrap(center.sheet?.goal)
+        await model.draftTask?.value
+        return model
+    }
+
+    func testTargetDraftsThenWritesTheGoalAndArms() async throws {
+        let runner = Runner()
+        let store = Store(Self.target())
+        let center = center(runner, store)
+        _ = try await openedTarget(center)
+        XCTAssertEqual(runner.args("draft"), [["watchman", "goal", "draft", "--target", "9", "--json"]])
+        runner.on("arm") { XCTAssertEqual(runner.args("set").count, 1, "the goal first") }
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("set"), [Self.setGoal(revision: 0)])
+        XCTAssertEqual(try runner.sent("set"), ["goal": "Export works", "criteria": ["CSV opens", "Tests pass"]] as NSDictionary)
+        XCTAssertEqual(runner.args("arm"), [Self.armTarget])
+        XCTAssertTrue(center.armingHere.isEmpty)
+
+        // Stored as shown: only the arm, with the instruction.
+        store.set(Self.target("Ship it", ["Tests pass"], revision: 3))
+        _ = try await openedTarget(center)
+        await center.confirmShown("only task 3")
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("set").count, 1)
+        XCTAssertEqual(runner.args("arm").last, ["watchman", "arm", "--target", "9", "--instructions-file", "-", "--json"])
+    }
+
+    /// The second write failed: the goal stays, nothing is armed, Retry only
+    /// arms; a later edit is written over the new revision.
+    func testTargetArmFailureKeepsTheSavedGoal() async throws {
+        let runner = Runner()
+        let store = Store(Self.target("Ship it", ["Tests pass"], revision: 3))
+        runner.on("set") { store.set(Self.target("Typed", ["Tests pass"], revision: 4)) }
+        runner.reply("arm", #"{"ok":false,"error":"database is locked"}"#, exitCode: 1)
+        let center = center(runner, store)
+        let model = try await openedTarget(center)
+        let token = center.sheet?.token
+        model.goal = "Typed"
+        await center.confirmShown()
+        XCTAssertEqual(center.sheet?.token, token)
+        XCTAssertEqual(center.sheetError, "Could not save: database is locked")
+        XCTAssertEqual(model.goal, "Typed")
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("set"), [Self.setGoal(revision: 3)], "Retry does not write the goal again")
+        XCTAssertEqual(runner.args("arm").count, 2)
+
+        model.goal = "Typed more"
+        runner.on("set") { store.set(Self.target("Typed more", ["Tests pass"], revision: 5)) }
+        runner.reply("arm", #"{"ok":true}"#)
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("set").last, Self.setGoal(revision: 4))
+
+        // The app quit between the writes: the next sheet has that goal.
+        let next = try await openedTarget(center)
+        XCTAssertEqual(next.goal, "Typed more")
+        XCTAssertNil(next.draftTask)
+    }
+
+    /// The first write failed or was stale: no arm runs.
+    func testTargetGoalFailureArmsNothing() async throws {
+        let runner = Runner()
+        let store = Store(Self.target("Ship it", ["Tests pass"], revision: 3))
+        let center = center(runner, store)
+        let model = try await openedTarget(center)
+        let token = try XCTUnwrap(center.sheet?.token)
+        model.goal = "Typed"
+        runner.reply("set", "", exitCode: 1, stderr: "error: disk full")
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, "Could not save: error: disk full")
+        XCTAssertTrue(model.canSave)
+
+        runner.reply("set", #"{"ok":false,"error":"Changed elsewhere — reload"}"#, exitCode: 1)
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, "Changed elsewhere — reload")
+        XCTAssertEqual(model.goal, "Typed")
+        XCTAssertTrue(model.isStale)
+        XCTAssertEqual(runner.args("arm"), [])
+
+        store.set(Self.target("Elsewhere", ["x"], revision: 4))
+        await center.reloadSheet(token: token)
+        XCTAssertEqual(model.goal, "Elsewhere")
+        // Nothing to write, but it moved on again: not armed on a goal he did not see.
+        store.set(Self.target("Again", ["y"], revision: 5))
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, "Changed elsewhere — reload")
+        XCTAssertEqual(runner.args("arm"), [])
+        XCTAssertEqual(runner.args("set").count, 2)
+    }
+
+    /// Lost replies are settled by the database, each write on its own.
+    func testTargetLostReplies() async throws {
+        let runner = Runner()
+        let store = Store(Self.target("Ship it", ["Tests pass"], revision: 3))
+        runner.reply("set", "", exitCode: -1)
+        runner.reply("arm", "", exitCode: -1)
+        runner.on("set") { store.set(Self.target("Typed", ["Tests pass"], revision: 4)) }
+        let center = center(runner, store)
+        try await openedTarget(center).goal = "Typed"
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, "Could not save: timed out", "the goal landed, the arm did not")
+        XCTAssertEqual(runner.args("arm").count, 1)
+        runner.on("arm") { store.set(Self.target("Typed", ["Tests pass"], revision: 4, ownRow: true)) }
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("set").count, 1)
+    }
+
+    /// The sheet went away during the goal's write: the goal stays, no arm.
+    func testTargetSheetGoneMidwayArmsNothing() async throws {
+        let runner = Runner()
+        let center = center(runner, Store(Self.target("Ship it", ["Tests pass"], revision: 3)))
+        try await openedTarget(center).goal = "Typed"
+        let gate = runner.hold("set")
+        let confirm = Task { await center.confirmShown() }
+        await gate.entered.wait()
+        center.sheet = nil
+        gate.open.release()
+        await confirm.value
+        XCTAssertEqual(runner.args("arm"), [])
+        XCTAssertTrue(center.armingHere.isEmpty)
+    }
+
+    /// A first choice of who merges is stored before the arm; one that fails
+    /// arms nothing, and one made elsewhere wins.
+    func testTargetMergingChoice() async throws {
+        let runner = Runner()
+        let unset = WatchmanSetupFixtures.settings(autoMerge: "off", source: "default", preFill: "umbrella")
+        runner.reply("settings", unset)
+        runner.reply("merge", "", exitCode: 1, stderr: "error: locked")
+        let center = center(runner, Store(Self.target("Ship it", ["Tests pass"], revision: 3)))
+        var model = try await openedTarget(center)
+        XCTAssertEqual(model.merging, .ask)
+        model.mergePick = .all
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, "Could not save: error: locked")
+        XCTAssertEqual(runner.args("arm"), [])
+        runner.reply("merge", "Watchman settings of workbench 1 saved.")
+        runner.reply("arm", #"{"ok":false,"error":"database is locked"}"#, exitCode: 1)
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("merge").last,
+                       ["watchman", "settings", "set", "--workbench", "1", "--key", "auto_merge", "--value", "all"])
+        XCTAssertEqual(model.merging, .fixed(.all), "stored: not asked again")
+        runner.reply("arm", #"{"ok":true}"#)
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("merge").count, 2)
+
+        model = try await openedTarget(center)
+        model.mergePick = .all
+        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "off", source: "project"))
+        let arms = runner.args("arm").count
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.mergingChanged)
+        XCTAssertEqual(model.merging, .fixed(.off))
+        XCTAssertEqual(runner.args("arm").count, arms)
+        XCTAssertEqual(runner.args("merge").count, 2, "never overwritten")
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+    }
+
+    // MARK: - The tray
+
+    /// The sessions with a goal as the test moves them.
+    private final class Goals: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<Int64>?
+        init(_ ids: Set<Int64>?) { self.ids = ids }
+        func set(_ new: Set<Int64>?) { lock.withLock { ids = new } }
+        func read() throws -> Set<Int64> {
+            struct Locked: LocalizedError { var errorDescription: String? { "locked" } }
+            guard let ids = lock.withLock({ ids }) else { throw Locked() }
+            return ids
+        }
+    }
+
+    private func tray(_ runner: Runner, _ goals: Goals) -> WatchmanCenter {
+        let center = WatchmanCenter(runner: runner)
+        center.readSessionsWithGoal = { try goals.read() }
+        return center
+    }
+
+    private func trayView(_ center: WatchmanCenter) throws -> WatchmanArmSheet {
+        WatchmanArmSheet(content: try XCTUnwrap(center.sheet?.content), onCancel: {}, onConfirm: { _ in })
+    }
+
+    private static func check(only: String? = nil) -> [String] {
+        ["watchman", "arm", "--all-running"] + (only.map { ["--only", $0] } ?? []) + ["--check", "--json"]
+    }
+
+    private static func armAll(_ only: String) -> [String] { ["watchman", "arm", "--all-running", "--only", only, "--json"] }
+
+    func testTrayWithEveryGoal() async throws {
+        let runner = Runner()
+        runner.reply("check", #"{"ok":true,"first_time":false,"sessions":[5,6]}"#)
+        let center = tray(runner, Goals([5, 6, 7]))
+        _ = await center.handAllRunning()
+        XCTAssertEqual(center.sheet?.sessions, [5, 6])
+        XCTAssertEqual(center.sheet?.content.leftOut, 0)
+        XCTAssertEqual(runner.args("check"), [Self.check()])
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("arm"), [Self.armAll("5,6")])
+    }
+
+    func testTrayLeavesOutSessionsWithoutAGoal() async throws {
+        let runner = Runner()
+        runner.reply("check", #"{"ok":true,"first_time":false,"sessions":[5,6,7]}"#)
+        // The second check asks about the sessions with a goal only.
+        let second = { runner.reply("check", #"{"ok":true,"first_time":false,"sessions":[6]}"#) }
+        let center = tray(runner, Goals([6]))
+        runner.on("check") { if runner.args("check").last == Self.check(only: "6") { second() } }
+        _ = await center.handAllRunning()
+        XCTAssertEqual(runner.args("check"), [Self.check(), Self.check(only: "6")])
+        XCTAssertEqual(center.sheet?.sessions, [6])
+        XCTAssertEqual(center.sheet?.content.leftOut, 2)
+        XCTAssertNoThrow(try trayView(center).inspect().find(text: Copy.leftOutLine(2)))
+        XCTAssertNoThrow(try trayView(center).inspect().find(button: "Hand over"))
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("arm"), [Self.armAll("6")])
+    }
+
+    func testTrayWithNoGoalOnlySaysSo() async throws {
+        let runner = Runner()
+        runner.reply("check", #"{"ok":true,"first_time":true,"sessions":[5]}"#)
+        let goals = Goals([])
+        let center = tray(runner, goals)
+        let opened = await center.handAllRunning()
+        XCTAssertTrue(opened)
+        let view = try trayView(center)
+        XCTAssertNoThrow(try view.inspect().find(text: Copy.leftOutLine(1)))
+        XCTAssertThrowsError(try view.inspect().find(button: "Hand over"))
+        XCTAssertThrowsError(try view.inspect().find(ViewType.TextField.self))
+        XCTAssertEqual(center.sheet?.content.lines, [])
+        // Even a confirm that gets through runs nothing.
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("check").count, 1)
+        XCTAssertEqual(runner.args("arm"), [])
+        center.sheet = nil
+
+        // A failed read is never "no goal".
+        goals.set(nil)
+        _ = await center.handAllRunning()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(center.armNotices[.allRunning], Copy.armFailed("Could not read the goal: locked"))
+        XCTAssertEqual(runner.args("arm"), [])
+    }
+
+    /// A goal removed while the sheet is open: the new set is shown and
+    /// confirmed again. Removed after that read: Go refuses, the sheet stays.
+    func testTrayGoalRemovedBeforeConfirm() async throws {
+        let runner = Runner()
+        runner.reply("check", #"{"ok":true,"first_time":false,"sessions":[5,6]}"#)
+        let goals = Goals([5, 6])
+        let center = tray(runner, goals)
+        _ = await center.handAllRunning()
+        goals.set([6])
+        runner.on("check") {
+            let only = runner.args("check").last == Self.check(only: "6")
+            runner.reply("check", #"{"ok":true,"first_time":false,"sessions":\#(only ? "[6]" : "[5,6]")}"#)
+        }
+        await center.confirmShown("finish")
+        XCTAssertEqual(runner.args("arm"), [])
+        XCTAssertEqual(center.sheet?.sessions, [6])
+        XCTAssertEqual(center.sheet?.content.leftOut, 1)
+        XCTAssertEqual(center.sheet?.content.notice, Copy.sessionsChanged)
+        XCTAssertEqual(center.sheet?.instruction, "finish")
+
+        runner.reply("arm", #"{"ok":false,"error":"no goal; sessions without one: 6"}"#, exitCode: 1)
+        await center.confirmShown("finish")
+        XCTAssertEqual(center.sheetError, "Could not save: no goal; sessions without one: 6")
+        goals.set([])
+        await center.confirmShown("finish")
+        XCTAssertEqual(center.sheet?.sessions, [])
+        XCTAssertEqual(center.sheet?.content.leftOut, 2)
+        XCTAssertEqual(runner.args("arm").count, 1)
+    }
+
     // MARK: - The database
+
+    func testTargetSnapshotAndSessionsWithGoal() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        try await pool.write { db in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let with = try TestDatabase.insertWorkbenchTarget(db, projectID: project, text: "With")
+            let without = try TestDatabase.insertWorkbenchTarget(db, projectID: project, text: "Without", parentID: with)
+            try TestDatabase.insertWatchmanGoal(db, target: with, verdicts: ["open"])
+            let sessions = try [with, without, nil, with].map { target -> Int64 in
+                let id = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                    claudeSessionID: UUID().uuidString.lowercased())).id
+                try TestDatabase.setSessionTarget(db, session: id, target: target)
+                return id
+            }
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-12-09T02:00:00Z' WHERE id = ?",
+                           arguments: [sessions[3]])
+            XCTAssertEqual(try WatchmanGoalQueries.sessionsWithGoal(db), [sessions[0]], "a parent's goal does not count")
+
+            try TestDatabase.armWatchman(db, "target", with)
+            let read = try XCTUnwrap(WatchmanGoalQueries.snapshot(db, scope: .target(with), shown: false))
+            XCTAssertEqual(read, WatchmanGoalSnapshot(
+                scope: .target(with), workbenchID: project, sessionTarget: with, text: "With", goal: "Ship it",
+                criteria: ["Criterion 0"], revision: read.revision, ownRow: true))
+            XCTAssertGreaterThan(read.revision, 0)
+            let bare = try WatchmanGoalQueries.snapshot(db, scope: .target(without), shown: false)
+            XCTAssertNil(bare?.goal)
+            XCTAssertEqual(bare?.revision, 0)
+            XCTAssertNil(try WatchmanGoalQueries.snapshot(db, scope: .target(999), shown: false))
+        }
+    }
 
     func testSnapshotReadsTheGoalAndHandOverFlipsThePane() async throws {
         let (pool, path) = try TestDatabase.createPool()
@@ -525,10 +855,10 @@ final class WatchmanArmSheetTests: XCTestCase {
             return (project, parent, child, session)
         }
         func read(shown: Bool) async throws -> WatchmanGoalSnapshot? {
-            try await pool.read { try WatchmanGoalQueries.snapshot($0, session: ids.session, shown: shown) }
+            try await pool.read { try WatchmanGoalQueries.snapshot($0, scope: .session(ids.session), shown: shown) }
         }
         var now = try await read(shown: false)
-        XCTAssertEqual(now, WatchmanGoalSnapshot(sessionID: ids.session, workbenchID: ids.project, text: "one"))
+        XCTAssertEqual(now, WatchmanGoalSnapshot(scope: .session(ids.session), workbenchID: ids.project, text: "one"))
 
         try await pool.write { try TestDatabase.setSessionTarget($0, session: ids.session, target: ids.child) }
         now = try await read(shown: true)
@@ -552,8 +882,8 @@ final class WatchmanArmSheetTests: XCTestCase {
         let runner = Runner()
         runner.on("arm") { try? pool.write { try TestDatabase.armWatchman($0, "session", ids.session) } }
         let center = WatchmanCenter(runner: runner)
-        center.readGoalSnapshot = { session, shown in
-            try await pool.read { try WatchmanGoalQueries.snapshot($0, session: session, shown: shown) }
+        center.readGoalSnapshot = { scope, shown in
+            try await pool.read { try WatchmanGoalQueries.snapshot($0, scope: scope, shown: shown) }
         }
         center.observeArming(pool: pool)
         await untilObserved { center.armings != nil }

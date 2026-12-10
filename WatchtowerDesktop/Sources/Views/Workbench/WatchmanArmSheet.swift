@@ -7,7 +7,7 @@ import WatchtowerCore
 /// costs, what stays the owner's, what is not caught and the warnings to arm
 /// knowing; later ones only the session and the field; the tray's lists the
 /// sessions; Instruction… edits the text (Save). The field has focus,
-/// Return confirms, ⌥Return adds a line. A session's sheet also has its goal,
+/// Return confirms, ⌥Return adds a line. A session's or a target's has its goal,
 /// its criteria and who merges (`WatchmanGoalFields`; Goal and criteria… only
 /// those), and confirms once the goal and a criterion are there. A short
 /// blocking flow, so a sheet.
@@ -18,7 +18,7 @@ struct WatchmanArmSheet: View {
     var busy = false
     /// The last confirm's failure: `Could not save: …` with Retry.
     var error: String?
-    /// The goal's fields; nil on a target's, the tray's and Instruction….
+    /// The goal's fields; nil on the tray's and Instruction….
     var goal: WatchmanArmSheetModel?
     var onReload: () -> Void = {}
     /// Leaves for the project's Watchman pane with the instruction typed so
@@ -73,6 +73,9 @@ struct WatchmanArmSheet: View {
                     Label(subject, systemImage: "terminal").font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if !content.sessions.isEmpty { sessionList }
+                if content.leftOut > 0 {
+                    line(icon: "minus.circle", tone: .secondary, text: WatchmanArmingCopy.leftOutLine(content.leftOut))
+                }
             }
             if let goal { WatchmanGoalFields(model: goal, busy: busy, focus: $focus, onSubmit: confirm) }
             if !content.lines.isEmpty || showsMerging {
@@ -95,7 +98,7 @@ struct WatchmanArmSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Tone.warning.opacity(ChipTint.fillOpacity), in: RoundedRectangle(cornerRadius: Radius.row))
             }
-            if content.mode != .goal { field }
+            if content.mode != .goal, content.canConfirm { field }
             if let error { errorLine(error) }
             HStack(spacing: Spacing.regular) {
                 Spacer()
@@ -103,17 +106,7 @@ struct WatchmanArmSheet: View {
                     .buttonStyle(.kitSecondary)
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
-                Button(action: confirm) {
-                    HStack(spacing: Spacing.small) {
-                        if busy { ProgressView().controlSize(.mini) }
-                        Text(content.confirm)
-                    }
-                }
-                .buttonStyle(.kitPrimary)
-                // Return in a criterion goes to the next one.
-                .keyboardShortcut(inCriterion ? nil : .defaultAction)
-                .disabled(busy || goal?.canSave == false)
-                .help(goal?.isFilled == false ? WatchmanArmingCopy.needsGoal : "")
+                if content.canConfirm { confirmButton }
             }
         }
         .controlSize(.small)
@@ -123,6 +116,20 @@ struct WatchmanArmSheet: View {
         .onAppear { focus = firstField }
         // A failed save gives the field back (it was disabled while busy).
         .onChange(of: busy) { _, running in if !running, error != nil { focus = firstField } }
+    }
+
+    private var confirmButton: some View {
+        Button(action: confirm) {
+            HStack(spacing: Spacing.small) {
+                if busy { ProgressView().controlSize(.mini) }
+                Text(content.confirm)
+            }
+        }
+        .buttonStyle(.kitPrimary)
+        // Return in a criterion goes to the next one.
+        .keyboardShortcut(inCriterion ? nil : .defaultAction)
+        .disabled(busy || goal?.canSave == false)
+        .help(goal?.isFilled == false ? WatchmanArmingCopy.needsGoal : "")
     }
 
     private var showsMerging: Bool { goal.map { $0.merging != .none } ?? false }

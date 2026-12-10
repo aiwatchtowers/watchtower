@@ -111,6 +111,9 @@ package enum WatchmanArmingCopy {
     package static let reload = "Reload"
     package static let reloadHelp = "Shows the goal stored now in place of what is typed here"
     package static let sessionGone = "the session is gone"
+    package static let targetGone = "the target is gone"
+    /// Someone set who merges while the sheet asked it.
+    package static let mergingChanged = "Who merges was set elsewhere. Check it, then hand over again."
     package static let mergingQuestion = "Who merges on this project"
     package static let projectSettings = "Project settings"
     /// An SF Symbol name: the merging line.
@@ -385,11 +388,18 @@ package enum WatchmanArmingCopy {
         count == 1 ? "Hands over 1 session:" : "Hands over \(count) sessions:"
     }
 
+    /// The tray's running sessions whose target has no goal.
+    package static func leftOutLine(_ count: Int) -> String {
+        count == 1
+            ? "1 running session has no goal yet, so it is left out. Hand it over from the session itself."
+            : "\(count) running sessions have no goal yet, so they are left out. Hand each over from the session itself."
+    }
+
     /// A session the app has no title for.
     package static func sessionFallback(_ id: Int64) -> String { "Session \(id)" }
 
     /// The tray's sheet after the running set changed while it was open.
-    package static let sessionsChanged = "The running sessions changed since this opened — this is the new set."
+    package static let sessionsChanged = "The sessions to hand over changed since this opened — this is the new set."
 
     private static func clock(_ date: Date, _ calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
@@ -437,6 +447,8 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     /// The sessions it hands over, by title ("#12 Fix login"): the
     /// first-time and tray sheets.
     package let sessions: [String]
+    /// The tray's: how many running sessions have no goal and stay out.
+    package let leftOut: Int
     /// Branch protection first, then one line per repository the git guard
     /// cannot be installed in.
     package let warnings: [String]
@@ -447,6 +459,10 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     package var confirm: String {
         mode == .edit || mode == .goal ? WatchmanArmingCopy.save : WatchmanArmingCopy.handOver
     }
+
+    /// False on the tray's sheet when no running session has a goal: it only
+    /// says so.
+    package var canConfirm: Bool { mode != .tray || !sessions.isEmpty }
 
     /// The first-time sheet of a workbench (the check's reply decides the
     /// lines); `title` defaults to the workbench's.
@@ -464,11 +480,12 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         reply: WatchmanArmReply,
         subject: String,
         sessions: [String],
+        leftOut: Int = 0,
         notice: String? = nil
     ) -> Self {
         if scope == .allRunning {
             return Self(mode: .tray, title: WatchmanArmingCopy.shortTitle, reply: reply, subject: nil,
-                        sessions: sessions, notice: notice)
+                        sessions: sessions, leftOut: leftOut, notice: notice)
         }
         if reply.needsSheet {
             var name = workbench
@@ -494,7 +511,13 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     }
 
     private init(
-        mode: Mode, title: String, reply: WatchmanArmReply, subject: String?, sessions: [String], notice: String?
+        mode: Mode,
+        title: String,
+        reply: WatchmanArmReply,
+        subject: String?,
+        sessions: [String],
+        leftOut: Int = 0,
+        notice: String?
     ) {
         typealias Copy = WatchmanArmingCopy
         self.mode = mode
@@ -502,9 +525,10 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         self.notice = notice
         self.subject = subject
         self.sessions = sessions
+        self.leftOut = leftOut
         // The tray's sheet shows what turns on and the warnings only when
         // its check asks for them, as a first time does.
-        let full = mode == .firstTime || (mode == .tray && reply.needsSheet)
+        let full = mode == .firstTime || (mode == .tray && !sessions.isEmpty && reply.needsSheet)
         body = full ? Copy.sheetBody : nil
         var lines: [Line] = []
         if full {

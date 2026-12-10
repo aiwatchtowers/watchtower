@@ -1,13 +1,15 @@
 import Foundation
 
-/// A session's goal as the hand-over sheet opened on it, read in one
+/// A session's or a target's goal as the hand-over sheet opened on it, read in one
 /// snapshot (`WatchmanGoalQueries`): a save names this target and revision,
 /// so a write made elsewhere meanwhile is refused, never overwritten.
 package struct WatchmanGoalSnapshot: Equatable, Sendable {
-    package let sessionID: Int64
-    /// nil for a session outside any workbench.
+    /// The session or the target the sheet hands over.
+    package let scope: WatchmanArmScope
+    /// nil outside any workbench.
     package let workbenchID: Int64?
-    /// The session's target; 0 without one (the hand-over makes it).
+    /// The session's target, 0 without one (the hand-over makes it); on a
+    /// target's sheet the target itself.
     package let sessionTarget: Int64
     /// The target the goal is on: the session's own, or a parent whose goal
     /// the Watchman view of a covered session shows.
@@ -19,14 +21,21 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
     package let goal: String?
     package let criteria: [String]
     package let revision: Int
-    /// The session has an arming row of its own.
+    /// The scope has an arming row of its own.
     package let ownRow: Bool
 
     package init(
-        sessionID: Int64, workbenchID: Int64? = nil, sessionTarget: Int64 = 0, goalTarget: Int64? = nil,
-        text: String = "", goal: String? = nil, criteria: [String] = [], revision: Int = 0, ownRow: Bool = false
+        scope: WatchmanArmScope,
+        workbenchID: Int64? = nil,
+        sessionTarget: Int64 = 0,
+        goalTarget: Int64? = nil,
+        text: String = "",
+        goal: String? = nil,
+        criteria: [String] = [],
+        revision: Int = 0,
+        ownRow: Bool = false
     ) {
-        self.sessionID = sessionID
+        self.scope = scope
         self.workbenchID = workbenchID
         self.sessionTarget = sessionTarget
         self.goalTarget = goalTarget ?? sessionTarget
@@ -35,6 +44,12 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
         self.criteria = criteria
         self.revision = revision
         self.ownRow = ownRow
+    }
+
+    /// This snapshot once `goal set` stored `text` on it.
+    package func saved(_ text: WatchmanGoalText) -> Self {
+        Self(scope: scope, workbenchID: workbenchID, sessionTarget: sessionTarget, goalTarget: goalTarget, text: self.text,
+             goal: text.goal, criteria: text.criteria, revision: revision + 1, ownRow: ownRow)
     }
 }
 

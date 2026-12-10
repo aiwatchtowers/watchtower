@@ -24,9 +24,12 @@ package final class WatchmanArmSheetModel {
         case handOver
         /// `watchman goal set`: the goal alone, the arming as it is.
         case goalOnly
+        /// A target's: `goal set` when the goal is not stored as shown, then
+        /// `arm --target`. Go has no one call for both.
+        case goalThenArm
     }
 
-    /// Who merges on the session's project.
+    /// Who merges on the project.
     package enum Merging: Equatable, Sendable {
         /// The project has its own setting, or this save cannot set one.
         case fixed(WatchmanMergeChoice)
@@ -34,7 +37,7 @@ package final class WatchmanArmSheetModel {
         case ask
         /// It could not be read: nothing is asked and nothing is sent.
         case unread(String)
-        /// The session is in no project.
+        /// In no project.
         case none
     }
 
@@ -44,7 +47,7 @@ package final class WatchmanArmSheetModel {
 
     package private(set) var snapshot: WatchmanGoalSnapshot
     package let save: Save
-    package let merging: Merging
+    package private(set) var merging: Merging
     package var mergePick: WatchmanMergeChoice
     package var goal: String
     package private(set) var criteria: [Criterion]
@@ -60,7 +63,10 @@ package final class WatchmanArmSheetModel {
     @ObservationIgnored private var filledCriteria: [String]
 
     package init(
-        snapshot: WatchmanGoalSnapshot, save: Save, merging: Merging, mergePick: WatchmanMergeChoice = .umbrella,
+        snapshot: WatchmanGoalSnapshot,
+        save: Save,
+        merging: Merging,
+        mergePick: WatchmanMergeChoice = .umbrella,
         draft: DraftState = .none
     ) {
         self.snapshot = snapshot
@@ -197,11 +203,25 @@ package final class WatchmanArmSheetModel {
 
     package var goalText: WatchmanGoalText { WatchmanGoalText(goal: trimmedGoal, criteria: trimmedCriteria) }
 
+    /// The stored goal and criteria, as last seen, are the ones on the sheet.
+    package var isStored: Bool { snapshot.goal == trimmedGoal && snapshot.criteria == trimmedCriteria }
+
+    /// `goal set` stored `text`: a Retry goes on from its revision and does
+    /// not write it again.
+    package func goalSaved(_ text: WatchmanGoalText) {
+        snapshot = snapshot.saved(text)
+        filledGoal = text.goal
+        filledCriteria = text.criteria
+    }
+
+    /// The project has its own setting now: nothing is asked any more.
+    package func fixMerging(_ choice: WatchmanMergeChoice) { merging = .fixed(choice) }
+
     /// `now` holds exactly what this sheet sent, one revision on: a save
     /// whose reply was lost did land.
     package func landed(in now: WatchmanGoalSnapshot) -> Bool {
         now.goal == trimmedGoal && now.criteria == trimmedCriteria && now.revision == snapshot.revision + 1
-            && (save == .goalOnly || now.ownRow)
+            && (save != .handOver || now.ownRow)
     }
 
     /// Goes on from what is stored now. A stored goal replaces the fields;
