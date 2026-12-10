@@ -27,6 +27,13 @@ The media-knowledge pass ("Images and web links become knowledge", 2026-10-25) o
 - **KB-04** ("link fetching reaches only public, non-secret, non-company pages") is replaced by a stricter **KB-04: Watchtower never opens a link from synced content.** Observable: no `media_items` row of kind `link`, and no image row with an external URL locator, is ever written; no package under `internal/` performs an HTTP request to a URL taken from message or page content. Guards: a `db.RecordMedia` test that a `link` row and a `url:` image row are refused; discovery tests (Slack and Confluence) that a message or page full of links records no media; an import-scan test that nothing outside the source clients imports `net/http` from `internal/media`. The old KB-04 guards (`TestFetchable_*`, `TestGet_*`, `TestOrgDomains_*`) are deleted with the code they guarded — **this needs the owner's approval** (CLAUDE.md: a change that removes guard tests).
 - KB-01/KB-03 media extensions, SRCDEL and PURGE notes: unchanged for images; their "and link summaries" wording is dropped.
 
+## Failure paths
+
+- **The migration runs while a describe pass holds a link row.** The pass works under the daemon; goose applies migrations on `db.Open` under the migrate lock before the daemon's pipelines start, and the new binary has no link path, so a row deleted under it cannot be finished. Test: migration test on a file with pending, `ok` and `failed` link rows and `url:` image rows — all gone, Slack-file and attachment image rows untouched, the parents marked in `kb_dirty`.
+- **An older binary (a worktree build, a stale daemon) still runs after the upgrade.** It may record links again until it is replaced; the next migration-aware open does not re-run the delete. Accepted for v1: the Desktop respawns the daemon from the current CLI; a stale binary is a dev-only case. `db.RecordMedia` in the new binary refuses link rows, so the new daemon never adds any.
+- **The index pass fails after the delete.** The `kb_dirty` marks stay and are drained on the next cycle (the existing indexer contract); a stale "Link (AI summary …)" section may answer a search until then. Test: the 00156 trigger test extended to a deleted `ok` link row.
+- No new screen, banner or state; the Desktop shows nothing new.
+
 ## Out of scope
 
 - Sandboxing `sips` for images from synced sources — #1252.
@@ -36,5 +43,6 @@ The media-knowledge pass ("Images and web links become knowledge", 2026-10-25) o
 ## Decisions
 
 - Turn link opening off entirely, including external Confluence images; keep descriptions of images that are files of a synced source — conversation (the owner: turn link opening off, it is too risky), decision #4 on target #1251.
-- Delete existing link summaries and externally fetched image rows by migration rather than leave them inert — agent default, open for the owner in the review ask.
-- Keep the deny-list config key and bundle field parseable but unused, so no config or published bundle breaks — agent default, open for the owner in the review ask.
+- Replace KB-04 with "never opens a link" and delete its old guards with the code — needs the owner's approval in this spec's review ask. If refused: keep `linkrule.Fetchable` and `webfetch` with their guards as dead code and only cut the callers.
+- Delete existing link summaries and externally fetched image rows by migration rather than leave them inert — agent default, approved or refused in this spec's review ask. If refused: no migration; the rows stay searchable until their parent is deleted.
+- Keep the deny-list config key and bundle field parseable but unused, so no config or published bundle breaks — agent default, approved or refused in this spec's review ask. If refused: remove `link_fetch_deny_hosts` from config and `link_deny_hosts` from the bundle format, with an unknown-key tolerance for old files.
