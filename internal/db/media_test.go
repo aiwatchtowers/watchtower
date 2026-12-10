@@ -188,7 +188,7 @@ func TestRecordMedia(t *testing.T) {
 	}
 
 	old := slackParent(start.Add(-time.Minute))
-	n, err := RecordMedia(ctx, d, old, []MediaFound{{Kind: "link", Locator: "https://example.com/a"}})
+	n, err := RecordMedia(ctx, d, old, []MediaFound{{Kind: "image", Locator: "F0"}})
 	if err != nil || n != 0 {
 		t.Fatalf("old content: n=%d err=%v, want 0, nil", n, err)
 	}
@@ -199,8 +199,8 @@ func TestRecordMedia(t *testing.T) {
 	p := slackParent(start.Add(time.Minute))
 	p.FromOwner = true
 	found := []MediaFound{
-		{Kind: "link", Locator: "https://example.com/a", ContentKey: "url:example.com/a"},
-		{Kind: "link", Locator: "https://example.com/b"},
+		{Kind: "image", Locator: "F3", ContentKey: "sha256:a"},
+		{Kind: "image", Locator: "F4"},
 		{Kind: "image", Locator: "F1", Name: "x.png", MediaType: "image/png", Size: 4096},
 		{Kind: "image", Locator: "F2", Status: "skipped_type"},
 	}
@@ -214,11 +214,11 @@ func TestRecordMedia(t *testing.T) {
 	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE locator = 'F2' AND status = 'skipped_type'`); c != 1 {
 		t.Fatal("skipped_type row not terminal")
 	}
-	if _, err := RecordMedia(ctx, d, p, []MediaFound{{Kind: "link", Locator: "u", Status: "ok"}}); err == nil {
+	if _, err := RecordMedia(ctx, d, p, []MediaFound{{Kind: "image", Locator: "u", Status: "ok"}}); err == nil {
 		t.Fatal("a found status other than skipped_type was accepted")
 	}
 
-	mustExecAll(t, d, `UPDATE media_items SET status = 'ok', body = 'kept' WHERE locator = 'https://example.com/a'`)
+	mustExecAll(t, d, `UPDATE media_items SET status = 'ok', body = 'kept' WHERE locator = 'F3'`)
 	// re-record without replaceKinds: nothing deleted, the ok row kept
 	if n, err := RecordMedia(ctx, d, p, found[:1]); err != nil || n != 0 {
 		t.Fatalf("re-record: n=%d err=%v", n, err)
@@ -226,19 +226,19 @@ func TestRecordMedia(t *testing.T) {
 	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE parent_kind = 'slack'`); c != 4 {
 		t.Fatalf("re-record without replaceKinds left %d rows, want 4", c)
 	}
-	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE locator = 'https://example.com/a'
+	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE locator = 'F3'
 			AND status = 'ok' AND body = 'kept'`); c != 1 {
 		t.Fatal("re-record changed an ok row")
 	}
-	// replaceKinds "link": link b goes, images stay
-	if _, err := RecordMedia(ctx, d, p, found[:1], "link"); err != nil {
+	// replaceKinds "image": the images no longer found go, the found one stays
+	if _, err := RecordMedia(ctx, d, p, found[:1], "image"); err != nil {
 		t.Fatal(err)
 	}
-	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE locator = 'https://example.com/b'`); c != 0 {
-		t.Fatal("replaceKinds kept a link no longer found")
+	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE locator IN ('F1', 'F2', 'F4')`); c != 0 {
+		t.Fatal("replaceKinds kept an image no longer found")
 	}
-	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE kind = 'image' AND parent_kind = 'slack'`); c != 2 {
-		t.Fatalf("replaceKinds link removed images: %d left", c)
+	if c := count(t, d, `SELECT COUNT(*) FROM media_items WHERE locator = 'F3' AND body = 'kept'`); c != 1 {
+		t.Fatal("replaceKinds removed an image still found")
 	}
 	// replacing with nothing found removes every row of the kind
 	if _, err := RecordMedia(ctx, d, p, nil, "image"); err != nil {
@@ -288,7 +288,7 @@ func TestListPendingMedia(t *testing.T) {
 	}
 	p := slackParent(start.Add(time.Minute))
 	if _, err := RecordMedia(ctx, d, p, []MediaFound{
-		{Kind: "link", Locator: "https://example.com/1"},
+		{Kind: "image", Locator: "F0"},
 		{Kind: "image", Locator: "F1"},
 	}); err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestListPendingMedia(t *testing.T) {
 	mustExecAll(t, d, `UPDATE media_items SET status = 'unavailable' WHERE locator = 'F1'`)
 	mustExecAll(t, d, `INSERT INTO messages (channel_id, ts, user_id) VALUES ('1:C1', '2.0', '1:U1')`)
 	own := MediaParent{Kind: "slack", SlackChannelID: "1:C1", SlackTS: "2.0", ContentAt: start.Add(time.Minute), FromOwner: true}
-	if _, err := RecordMedia(ctx, d, own, []MediaFound{{Kind: "link", Locator: "https://example.com/own"}}); err != nil {
+	if _, err := RecordMedia(ctx, d, own, []MediaFound{{Kind: "image", Locator: "F9"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -320,12 +320,12 @@ func TestListPendingMedia(t *testing.T) {
 		}
 	}
 	got := locs(false)
-	want := []string{"/tmp/a/shot.png", "/tmp/acme/board.png", "https://example.com/own", "https://example.com/1"}
+	want := []string{"/tmp/a/shot.png", "/tmp/acme/board.png", "F9", "F0"}
 	if !equalStrings(got, want) {
 		t.Fatalf("visionOK=false: %v, want %v", got, want)
 	}
 	got = locs(true)
-	want = []string{"/tmp/a/shot.png", "/tmp/acme/board.png", "https://example.com/own", "https://example.com/1", "F1"}
+	want = []string{"/tmp/a/shot.png", "/tmp/acme/board.png", "F9", "F0", "F1"}
 	if !equalStrings(got, want) {
 		t.Fatalf("visionOK=true: %v, want %v", got, want)
 	}
@@ -517,7 +517,7 @@ func TestRecordMedia_RefusesZeroContentAt(t *testing.T) {
 	d := openTestDB(t)
 	mediaFixtures(t, d)
 	p := MediaParent{Kind: "slack", SlackChannelID: "1:C1", SlackTS: "1.0"}
-	if _, err := RecordMedia(context.Background(), d, p, []MediaFound{{Kind: "link", Locator: "https://example.com/z"}}); err == nil {
+	if _, err := RecordMedia(context.Background(), d, p, []MediaFound{{Kind: "image", Locator: "F1"}}); err == nil {
 		t.Fatal("a zero ContentAt was accepted")
 	}
 }
@@ -563,5 +563,140 @@ func TestDeferMedia_HidesRowUntilItsTime(t *testing.T) {
 	}
 	if MediaListable(*it, true, now) {
 		t.Fatal("a deferred row is MediaListable before its time")
+	}
+}
+
+// insertLinkMediaRows inserts, by direct SQL as a stale binary would, the
+// rows Watchtower never keeps — a pending link, an 'ok' link rendered into
+// a Slack thread document and a pending external "url:" image — next to a
+// pending Slack-file image F1 and a Confluence attachment image.
+func insertLinkMediaRows(t *testing.T, d *DB) {
+	t.Helper()
+	mustExecAll(t, d, `DELETE FROM media_items`)
+	const slack = `slack_channel_id, slack_ts, parent_kind, parent_key, scope, content_at,
+		kind, locator, status, kb_source, kb_ref) VALUES ('1:C1', '1.0', 'slack', 'slack:1:C1:1.0', 'slack:1', '2099-01-01T00:00:00Z', `
+	const ext = `ext_source_id, ext_id, parent_kind, parent_key, scope, content_at,
+		kind, locator, status, kb_source, kb_ref) VALUES (5, 'p1', 'confluence', 'ext:5:p1', 'ext:5', '2099-01-01T00:00:00Z', `
+	mustExecAll(t, d,
+		`INSERT INTO media_items (`+slack+`'link', 'url:example.com/a', 'pending', '', '')`,
+		`INSERT INTO media_items (`+slack+`'link', 'url:example.com/b', 'ok', 'slack', 'slack:thread:1:C1:1.0')`,
+		`INSERT INTO media_items (`+ext+`'image', 'url:example.com/pic.png', 'pending', '', '')`,
+		`INSERT INTO media_items (`+slack+`'image', 'F1', 'pending', '', '')`,
+		`INSERT INTO media_items (`+ext+`'image', 'att:diagram.png', 'pending', '', '')`,
+	)
+	mustExecAll(t, d, `DELETE FROM kb_dirty`)
+}
+
+func mediaLocators(t *testing.T, d *DB) []string {
+	t.Helper()
+	rows, err := d.Query(`SELECT locator FROM media_items ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// KB-04: Watchtower never opens a link from synced content, so no link row
+// and no external "url:" image row is ever written.
+func TestRecordMedia_RefusesLinksAndURLImages(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	mediaFixtures(t, d)
+	mustExecAll(t, d, `DELETE FROM media_items`)
+	start, err := d.MediaStartAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := slackParent(start.Add(time.Minute))
+	n, err := RecordMedia(ctx, d, p, []MediaFound{
+		{Kind: "link", Locator: "url:example.com/a", ContentKey: "url:example.com/a"},
+		{Kind: "image", Locator: "url:example.com/pic.png", FetchURL: "https://example.com/pic.png"},
+		{Kind: "image", Locator: "F1", Name: "x.png", MediaType: "image/png"},
+		{Kind: "link", Locator: "url:example.com/b", Status: "skipped_type"},
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("mixed batch: n=%d err=%v, want 1, nil", n, err)
+	}
+	if got := mediaLocators(t, d); !equalStrings(got, []string{"F1"}) {
+		t.Fatalf("rows written: %v, want only the file image", got)
+	}
+	// a batch of links only writes nothing and is not an error
+	if n, err := RecordMedia(ctx, d, p, []MediaFound{{Kind: "link", Locator: "url:example.com/c"}}); err != nil || n != 0 {
+		t.Fatalf("links only: n=%d err=%v, want 0, nil", n, err)
+	}
+	if c := count(t, d, `SELECT COUNT(*) FROM media_items`); c != 1 {
+		t.Fatalf("links-only batch left %d rows, want 1", c)
+	}
+	// replaceKinds "link" still clears a parent's legacy link rows
+	mustExecAll(t, d, `INSERT INTO media_items (slack_channel_id, slack_ts, kind, locator, parent_kind, parent_key, scope, content_at)
+		VALUES ('1:C1', '1.0', 'link', 'url:example.com/old', 'slack', 'slack:1:C1:1.0', 'slack:1', '2099-01-01T00:00:00Z')`)
+	if _, err := RecordMedia(ctx, d, p, []MediaFound{{Kind: "link", Locator: "url:example.com/old"}}, "link"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mediaLocators(t, d); !equalStrings(got, []string{"F1"}) {
+		t.Fatalf("after replaceKinds link: %v, want only F1", got)
+	}
+}
+
+func TestSweepLinkMedia(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	mediaFixtures(t, d)
+	insertLinkMediaRows(t, d)
+	n, err := d.SweepLinkMedia(ctx)
+	if err != nil || n != 3 {
+		t.Fatalf("sweep: n=%d err=%v, want 3, nil", n, err)
+	}
+	if got := mediaLocators(t, d); !equalStrings(got, []string{"F1", "att:diagram.png"}) {
+		t.Fatalf("left after sweep: %v", got)
+	}
+	// the deleted ok link's document is re-rendered without its section
+	if got := kbDirtyKeys(t, d); len(got) != 1 || got["slack|slack:thread:1:C1:1.0"] != 0 {
+		t.Fatalf("kb_dirty after sweep: %v", got)
+	}
+	if n, err := d.SweepLinkMedia(ctx); err != nil || n != 0 {
+		t.Fatalf("second sweep: n=%d err=%v, want 0, nil", n, err)
+	}
+}
+
+func TestListPendingMedia_NeverListsLinkRows(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	mediaFixtures(t, d)
+	insertLinkMediaRows(t, d)
+	items, err := d.ListPendingMedia(ctx, true, time.Now(), MediaCursor{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, it := range items {
+		got = append(got, it.Locator)
+	}
+	if !equalStrings(got, []string{"F1", "att:diagram.png"}) {
+		t.Fatalf("listed %v, want only the file images", got)
+	}
+}
+
+func TestFinishMedia_RefusesLinkKind(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	mediaFixtures(t, d)
+	if err := d.FinishMedia(ctx, 1, MediaResult{Status: "ok", Kind: "link", Body: "B"}); err == nil {
+		t.Fatal("a result turning the row into a link was accepted")
+	}
+	if it := mediaRow(t, d, 1); it.Kind != "image" || it.Status != "pending" {
+		t.Fatalf("refused result changed the row: %+v", it)
 	}
 }

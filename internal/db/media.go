@@ -12,9 +12,10 @@ import (
 	"time"
 )
 
-// Media items (migration 00156): images and web links found on synced
-// content, described by the daemon's media pass. No bytes are ever stored;
-// a row hangs off exactly one parent by a cascading foreign key.
+// Media items (migration 00156): images found on synced content, described
+// by the daemon's media pass. Web links are no longer recorded (00222, KB-04);
+// the kind CHECK still admits 'link'. No bytes are ever stored; a row hangs
+// off exactly one parent by a cascading foreign key.
 
 // mediaTimeLayout is the layout of media_items.content_at and
 // media_state.start_at (UTC, second precision; the strftime of 00156).
@@ -180,8 +181,21 @@ func (db *DB) SetMediaStartAt(t time.Time) error {
 	return nil
 }
 
+// linkMediaWhere selects the rows Watchtower never keeps (KB-04: it never
+// opens a link from synced content): web links and images whose locator is
+// an external URL. Migration 00222 deletes with the same predicate.
+const linkMediaWhere = `kind = 'link' OR locator LIKE 'url:%'`
+
+// isLinkMedia is linkMediaWhere for one found item (LIKE is ASCII
+// case-insensitive, so is the prefix check).
+func isLinkMedia(kind, locator string) bool {
+	return kind == "link" || (len(locator) >= 4 && strings.EqualFold(locator[:4], "url:"))
+}
+
 // RecordMedia records the media found on parent p. Content older than
-// media_state.start_at records nothing. New (parent_key, kind, locator)
+// media_state.start_at records nothing. A link, or an image whose locator
+// is an external "url:", is skipped: nothing is written for it and the rest
+// of the batch is recorded (KB-04). New (parent_key, kind, locator)
 // rows are inserted; an existing row keeps its status and description.
 // For each kind in replaceKinds, the parent's rows of that kind not in
 // found are deleted (the parent was edited). It returns the rows inserted.
@@ -204,6 +218,7 @@ func RecordMedia(ctx context.Context, q ContextQueryer, p MediaParent, found []M
 			return 0, fmt.Errorf("recording media on %s: status %q is not recordable", key, f.Status)
 		}
 	}
+	found = slices.DeleteFunc(slices.Clone(found), func(f MediaFound) bool { return isLinkMedia(f.Kind, f.Locator) })
 	start, err := readMediaStartAt(ctx, q)
 	if err != nil {
 		return 0, err
@@ -282,11 +297,28 @@ func scanMediaItem(row interface{ Scan(dest ...any) error }) (MediaItem, error) 
 	return it, nil
 }
 
+// SweepLinkMedia deletes every link row and every image row with an
+// external "url:" locator — what an older binary may still record — in one
+// autocommit statement, and returns the rows removed. The media_items delete
+// trigger marks the documents of deleted 'ok' rows in kb_dirty.
+func (db *DB) SweepLinkMedia(ctx context.Context) (int64, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM media_items WHERE `+linkMediaWhere)
+	if err != nil {
+		return 0, fmt.Errorf("sweeping link media: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("sweeping link media: %w", err)
+	}
+	return n, nil
+}
+
 // ListPendingMedia returns up to limit rows the describe pass works:
 // status 'pending' (plus 'unavailable' when visionOK, an image waiting for
 // a vision-capable provider) with content_at >= start_at and no
 // next_try_at after now (DeferMedia), after the cursor in
-// (from_owner DESC, id) order — the owner's own items first.
+// (from_owner DESC, id) order — the owner's own items first. A link row or
+// an external "url:" image row is never listed (KB-04), even if one exists.
 func (db *DB) ListPendingMedia(ctx context.Context, visionOK bool, now time.Time, after MediaCursor, limit int) ([]MediaItem, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("listing pending media: limit %d is not positive", limit)
@@ -294,7 +326,8 @@ func (db *DB) ListPendingMedia(ctx context.Context, visionOK bool, now time.Time
 	q := `SELECT ` + mediaItemColumns + ` FROM media_items
 		WHERE (status = 'pending' OR (? AND status = 'unavailable'))
 		  AND content_at >= (SELECT start_at FROM media_state WHERE id = 1)
-		  AND next_try_at <= ?`
+		  AND next_try_at <= ?
+		  AND NOT (` + linkMediaWhere + `)`
 	args := []any{visionOK, mediaTime(now)}
 	if after.ID > 0 {
 		q += ` AND (from_owner < ? OR (from_owner = ? AND id > ?))`
@@ -384,8 +417,12 @@ func checkMediaErrorClass(class string) error {
 }
 
 // FinishMedia stores the pass's result for item id in one autocommit.
-// A class outside MediaErrorClasses is refused and nothing is written.
+// A class outside MediaErrorClasses, or a Kind of "link", is refused and
+// nothing is written.
 func (db *DB) FinishMedia(ctx context.Context, id int64, r MediaResult) error {
+	if r.Kind == "link" {
+		return fmt.Errorf("finishing media item %d: a link is never recorded", id)
+	}
 	if r.ErrorClass != "" {
 		if err := checkMediaErrorClass(r.ErrorClass); err != nil {
 			return fmt.Errorf("finishing media item %d: %w", id, err)
