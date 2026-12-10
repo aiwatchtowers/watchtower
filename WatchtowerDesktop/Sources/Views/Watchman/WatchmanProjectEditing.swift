@@ -137,13 +137,17 @@ struct WatchmanGoalSection: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let readError = editing.goalReadErrors[workbench] {
-                WatchmanGoalReadError(message: readError, workbench: workbench, editing: editing, reload: reload)
+                WatchmanGoalReadError(message: readError, workbench: workbench, editing: editing) { _ in
+                    await Self.reload($draft, stored: stored, with: reload)
+                }
             }
             if stored != nil {
                 if let refusal = draft.refusal {
                     WriteErrorBanner(
                         message: refusal.message, onClose: nil,
-                        action: refusal.offersReload ? WriteErrorBanner.Action(title: Copy.reload) { reloadGoal() } : nil
+                        action: refusal.offersReload ? WriteErrorBanner.Action(title: Copy.reload) {
+                            Task { _ = await Self.reload($draft, stored: stored, with: reload) }
+                        } : nil
                     )
                 }
                 TextEditor(text: Binding(get: { draft.text(stored: stored) },
@@ -175,13 +179,22 @@ struct WatchmanGoalSection: View {
         }
     }
 
-    private func reloadGoal() {
-        let before = draft
-        Task {
-            // The field is disabled while it reloads; still, only a draft
-            // untouched since Reload was pressed is dropped.
-            if await reload(before.workbench), draft == before { draft.reset() }
+    /// Reload on the banner, and Retry of a failed read. With the banner
+    /// shown, both drop the draft once the goal is read; a Retry without it
+    /// (`stored` was never read, or nothing was refused) keeps the typed text.
+    static func reload(
+        _ draft: Binding<WatchmanGoalDraft>,
+        stored: String?,
+        with reload: @MainActor (_ workbench: Int64) async -> Bool
+    ) async -> Bool {
+        let before = draft.wrappedValue
+        guard await reload(before.workbench) else { return false }
+        // The field is disabled while it reloads; still, only a draft
+        // untouched since the press is dropped.
+        if stored != nil, before.refusal?.offersReload == true, draft.wrappedValue == before {
+            draft.wrappedValue.reset()
         }
+        return true
     }
 }
 

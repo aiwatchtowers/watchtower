@@ -22,6 +22,23 @@ final class WatchmanProjectSetupCardTests: XCTestCase {
         XCTAssertLessThanOrEqual(segments, WatchmanProjectSetupCardContent.maxWidth - 2 * Spacing.large)
     }
 
+    /// Merged away at Save: the line stays with Save off until the view goes.
+    func testCardShowsASaveOnAGoneWorkbench() async throws {
+        let model = WatchmanProjectSetupModel(
+            workbenchID: 1, runner: ScriptedSetupRunner(settings: WatchmanSetupFixtures.settings()),
+            rows: WatchmanSetupFixtures.rows()
+        ) { _ in nil }
+        model.pick(.off)
+        model.setGoal("Prefer small PRs")
+        _ = await model.save()
+        let card = WatchmanProjectSetupCardContent(model: model)
+        let drawn = try card.inspect()
+        XCTAssertNoThrow(try drawn.find(text: WatchmanSettingsCopy.goalBenchGone))
+        XCTAssertTrue(try drawn.find(button: "Save").isDisabled())
+        try drawn.find(ViewType.VStack.self).callOnDisappear()
+        XCTAssertThrowsError(try card.inspect().find(text: WatchmanSettingsCopy.goalBenchGone))
+    }
+
     private func section(
         readError: String? = nil,
         editing: WatchmanEditingData = WatchmanEditingData(),

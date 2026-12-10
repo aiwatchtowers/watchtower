@@ -3,16 +3,15 @@ import SwiftUI
 import WatchtowerCore
 
 /// "Two things for acme-web": who merges and the goal, asked once per
-/// project. Draws nothing once the project has its own merge choice
-/// (`WatchmanProjectSetupModel.needsSetup`).
+/// project. Draws nothing once the project has its own merge choice and no
+/// failed Save is left to show (`WatchmanProjectSetupModel.showsCard`).
 struct WatchmanProjectSetupCard: View {
     let workbenchID: Int64
     @Environment(AppState.self) private var appState
 
     var body: some View {
         if let model = appState.watchmanCenter?.setup(workbench: workbenchID) {
-            // The stack keeps the task alive while the card is hidden.
-            VStack(spacing: 0) { WatchmanProjectSetupCardContent(model: model) }
+            WatchmanProjectSetupCardContent(model: model)
                 .task { await model.load() }
                 .id(workbenchID)
         }
@@ -29,11 +28,16 @@ struct WatchmanProjectSetupCardContent: View {
     static let maxWidth: CGFloat = 720
 
     var body: some View {
-        if model.needsSetup, let name = model.rows?.name {
-            card { questions(name) }
-        } else if model.rows == nil, !model.isGone, let error = model.readError {
-            card { failure(error) }
+        // The stack is there while the card is hidden: it keeps the caller's
+        // task alive, and only leaving the view makes it disappear.
+        VStack(spacing: 0) {
+            if model.showsCard, let name = model.name {
+                card { questions(name) }
+            } else if model.rows == nil, !model.isGone, let error = model.readError {
+                card { failure(error) }
+            }
         }
+        .onDisappear { model.leaveCard() }
     }
 
     private func card(@ViewBuilder _ content: () -> some View) -> some View {
@@ -62,7 +66,7 @@ struct WatchmanProjectSetupCardContent: View {
         }
         VStack(alignment: .leading, spacing: Spacing.compact) {
             question(Copy.mergeQuestion, Copy.mergeQuestionCaption)
-            mergePicker.disabled(model.isSaving)
+            mergePicker.disabled(model.isSaving || model.isGone)
         }
         VStack(alignment: .leading, spacing: Spacing.compact) {
             question(Copy.goalQuestion, Copy.goalQuestionCaption)

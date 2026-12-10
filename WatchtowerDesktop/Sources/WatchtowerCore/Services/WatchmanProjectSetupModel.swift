@@ -27,6 +27,8 @@ package final class WatchmanProjectSetupModel {
 
     package let workbenchID: Int64
     package private(set) var rows: WatchmanProjectRows?
+    /// The last read name: it outlives the rows of a workbench that is gone.
+    package private(set) var name: String?
     package private(set) var settings: WatchmanProjectSettings?
     /// The workbench was merged or deleted.
     package private(set) var isGone = false
@@ -42,6 +44,9 @@ package final class WatchmanProjectSetupModel {
     package private(set) var removing: Set<Int64> = []
     package private(set) var limitNote: LimitNote?
 
+    /// The card's last Save failed, and what it was about would go unseen if
+    /// the card hid: a goal not stored, or a workbench that is gone.
+    private var holdsCard = false
     private var picked: WatchmanMergeChoice?
     /// The owner's goal text while it differs from the one he started from.
     private var typedGoal: (base: String, text: String)?
@@ -61,6 +66,7 @@ package final class WatchmanProjectSetupModel {
         readRows: @escaping ReadRows
     ) {
         (self.workbenchID, self.rows, self.settings) = (workbenchID, rows, settings)
+        name = rows?.name
         self.runner = runner
         self.readRows = readRows
     }
@@ -70,18 +76,27 @@ package final class WatchmanProjectSetupModel {
     /// The project has no merge choice of its own yet: the card asks.
     package var needsSetup: Bool { rows.map { $0.autoMerge == nil } ?? false }
 
-    /// The card's selected segment: the owner's pick, else the pre-fill; nil
-    /// while the CLI has not answered.
+    /// The card is drawn: it asks, or it still has a failed Save to show
+    /// after another device answered or the workbench went away.
+    package var showsCard: Bool { needsSetup || holdsCard }
+
+    /// The card's selected segment: the owner's pick, else the project's own
+    /// value, else the pre-fill; nil while the CLI has not answered.
     package var choice: WatchmanMergeChoice? {
-        picked ?? settings.flatMap { WatchmanMergeChoice(rawValue: $0.preFill.autoMerge) }
+        if let picked { return picked }
+        if rows?.autoMerge != nil { return mergeChoice }
+        return settings.flatMap { WatchmanMergeChoice(rawValue: $0.preFill.autoMerge) }
     }
 
-    package var hint: String? { settings?.preFill.hint }
+    /// About the pre-fill, so only while the card shows one.
+    package var hint: String? { needsSetup ? settings?.preFill.hint : nil }
     package var goalText: String { typedGoal?.text ?? rows?.goal ?? "" }
     /// A pre-fill the owner did not pick is saved only while it is current:
-    /// not during a reread and not after a failed one.
+    /// not during a reread and not after a failed one. A project's own value
+    /// is not written back, so it needs no check.
     package var canSave: Bool {
-        !isSaving && (picked != nil || (choice != nil && !isLoading && settingsError == nil))
+        guard !isSaving, !isGone else { return false }
+        return picked != nil || rows?.autoMerge != nil || (choice != nil && !isLoading && settingsError == nil)
     }
 
     /// The section's value in force; an unknown stored one is off, as in Go.
@@ -99,6 +114,15 @@ package final class WatchmanProjectSetupModel {
         guard text != goalText else { return }
         let base = typedGoal?.base ?? rows?.goal ?? ""
         typedGoal = text == base ? nil : (base, text)
+    }
+
+    /// The card's view went away: the failed Save's line goes, and with a card
+    /// that only it kept, the drafts. A Save still running keeps them; if it
+    /// fails, the next visit shows it once.
+    package func leaveCard() {
+        guard !isSaving else { return }
+        if !needsSetup { (picked, typedGoal) = (nil, nil) }
+        (holdsCard, saveError) = (false, nil)
     }
 
     // MARK: - Reads
@@ -119,6 +143,7 @@ package final class WatchmanProjectSetupModel {
             let read = try await readRows(workbenchID)
             guard token == loadToken else { return }
             (rows, isGone, readError) = (read, read == nil, nil)
+            name = read?.name ?? name
         } catch {
             guard token == loadToken else { return }
             if !(error is CancellationError) { readError = WatchmanSetupCopy.readFailed(CLIRunnerError.line(error)) }
@@ -139,24 +164,27 @@ package final class WatchmanProjectSetupModel {
     // MARK: - Writes
 
     /// The card's Save: the choice and, only when the owner changed it, the
-    /// goal, in one call. True once saved; otherwise the card keeps what he
-    /// typed under `saveError`.
+    /// goal, in one call. Once the project has its own choice, only a pick of
+    /// the owner's replaces it. True once saved; otherwise the card keeps what
+    /// he typed under `saveError`.
     @discardableResult
     package func save() async -> Bool {
-        guard canSave, let choice else { return false }
+        guard canSave else { return false }
+        let value = picked ?? (rows?.autoMerge == nil ? choice : nil)
         saveError = nil
         if let refusal = (typedGoal?.text).flatMap(Self.refusal) {
-            saveError = refusal.message
+            (saveError, holdsCard) = (refusal.message, true)
             return false
         }
         isSaving = true
         var failure = await goalConflict()
-        if failure == nil { failure = await write(choice, goal: typedGoal?.text) }
+        if failure == nil { failure = await write(value, goal: typedGoal?.text) }
         isSaving = false
-        saveError = failure
+        (saveError, holdsCard) = (failure, failure != nil)
         if failure == nil { (picked, typedGoal) = (nil, nil) }
         // After a failure too: a call that timed out may have saved.
         await load()
+        if !isGone, !hasUnsavedGoal { holdsCard = false }
         return failure == nil
     }
 
@@ -175,31 +203,40 @@ package final class WatchmanProjectSetupModel {
         return failure == nil
     }
 
+    private var hasUnsavedGoal: Bool {
+        typedGoal.map { WatchmanInstructionQueries.storedText($0.text) != rows?.goal } ?? false
+    }
+
     /// Why a typed goal must not be written now: the stored one changed since
     /// the owner started typing, or cannot be read. A changed one becomes the
-    /// new base, so the next Save replaces it on purpose.
+    /// new base, so the next Save replaces it on purpose; the rows read with
+    /// it are shown, so that Save never takes a pre-fill they replaced.
     private func goalConflict() async -> String? {
         guard let typed = typedGoal else { return nil }
-        let stored: String
+        let read: WatchmanProjectRows
         do {
-            guard let read = try await readRows(workbenchID) else { return WatchmanSettingsCopy.goalBenchGone }
-            stored = read.goal
+            guard let found = try await readRows(workbenchID) else { return WatchmanSettingsCopy.goalBenchGone }
+            read = found
         } catch {
             return WatchmanSettingsCopy.saveFailed(CLIRunnerError.line(error))
         }
         // His own text is there after a Save that timed out but landed.
-        if stored == typed.base || stored == WatchmanInstructionQueries.storedText(typed.text) { return nil }
-        typedGoal = (stored, typed.text)
+        if read.goal == typed.base || read.goal == WatchmanInstructionQueries.storedText(typed.text) { return nil }
+        typedGoal = (read.goal, typed.text)
+        rows = read
         return WatchmanSetupCopy.goalChanged
     }
 
-    /// `watchman settings set`; its failure line, nil once saved.
-    private func write(_ choice: WatchmanMergeChoice, goal: String?) async -> String? {
-        let args = ["watchman", "settings", "set", "--workbench", String(workbenchID),
-                    "--key", "auto_merge", "--value", choice.rawValue] + (goal.map { ["--goal", $0] } ?? [])
+    /// `watchman settings set` with what is given; its failure line, nil once
+    /// saved or with nothing to save.
+    private func write(_ choice: WatchmanMergeChoice?, goal: String?) async -> String? {
+        if choice == nil, goal == nil { return nil }
+        let args = ["watchman", "settings", "set", "--workbench", String(workbenchID)]
+            + (choice.map { ["--key", "auto_merge", "--value", $0.rawValue] } ?? [])
+            + (goal.map { ["--goal", $0] } ?? [])
         if let failure = await call(args).failure { return WatchmanSettingsCopy.saveFailed(failure) }
         loadToken += 1
-        rows?.autoMerge = choice.rawValue
+        if let choice { rows?.autoMerge = choice.rawValue }
         if let goal { rows?.goal = WatchmanInstructionQueries.storedText(goal) }
         return nil
     }

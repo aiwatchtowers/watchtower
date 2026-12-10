@@ -132,6 +132,38 @@ final class WatchmanGoalSectionTests: XCTestCase {
         XCTAssertNil(WatchmanGoalDraft(workbench: 1).refusal, "a fresh field has no banner")
     }
 
+    @MainActor
+    private final class HeldDraft {
+        var draft: WatchmanGoalDraft
+        init(_ draft: WatchmanGoalDraft) { self.draft = draft }
+    }
+
+    /// Reload failed under the banner: Retry finishes it, so the field shows
+    /// the goal it read. A Retry with no banner on screen keeps the text.
+    func testRetryAfterAFailedReloadDropsTheRefusedDraft() async {
+        var draft = WatchmanGoalDraft(workbench: 1)
+        draft.edit("my edit", stored: "the goal")
+        let typed = draft
+        draft.apply(.refused(.changed))
+        let refused = draft
+        let held = HeldDraft(draft)
+        let field = Binding(get: { held.draft }, set: { held.draft = $0 })
+
+        let failed = await WatchmanGoalSection.reload(field, stored: "the goal") { _ in false }
+        XCTAssertFalse(failed)
+        XCTAssertEqual(held.draft, refused)
+        let retried = await WatchmanGoalSection.reload(field, stored: "the goal") { $0 == 1 }
+        XCTAssertTrue(retried)
+        XCTAssertEqual(held.draft, WatchmanGoalDraft(workbench: 1))
+
+        held.draft = refused
+        _ = await WatchmanGoalSection.reload(field, stored: nil) { _ in true }
+        XCTAssertEqual(held.draft, refused, "the banner was not on screen")
+        held.draft = typed
+        _ = await WatchmanGoalSection.reload(field, stored: "the goal") { _ in true }
+        XCTAssertEqual(held.draft, typed, "nothing was refused")
+    }
+
     /// While the goal reloads (its slot in `saving`) the field and Save are
     /// disabled, so nothing is typed that the reload's reset would drop.
     func testFieldAndSaveAreDisabledWhileTheGoalReloads() throws {
