@@ -1,0 +1,198 @@
+# Who approves the design, the spec and the plan
+
+Target #2732, umbrella #2729 "Watchman v2" (branch `feature/watchman-v2`).
+Adds to [Watchman mode](2026-12-09-watchman-mode-design.md) (the hand-over sheet, the phone) and to
+[Watchman settings](2026-12-08-watchman-settings-design.md) (#2730: the settings store, the setup card, Project setup).
+Mockups (approved, ask #2342): [docs/design/mockups/watchman-checkpoints/](../../design/mockups/watchman-checkpoints/README.md),
+live copy https://claude.ai/artifact/VsbMttUMJBEXgZ12KzzTLe.
+
+## Problem
+
+In a session handed to Watchman, Watchman answers every document review. An owner who wants to approve
+specs but not plans can only write that into an instruction, which a model reads and may weigh wrongly. The
+owner wants a setting per project: for the design, the spec and the plan, "me" or "Watchman".
+
+## Decisions
+
+| # | Decision | Source |
+|---|---|---|
+| C1 | Three project settings: who approves the design, the spec, the plan. Each is Me or Watchman. | ask #2303 |
+| C2 | Merges stay the `auto_merge` setting. A release is always the owner's and is no setting. | ask #2303 |
+| C3 | A new project is pre-filled from the last one. | ask #2303 |
+| C4 | The choice is in Project setup (and its first-run card), in the first hand-over sheet and in the project chat. The sheet asks once; later it shows one read-only line with a link. | ask #2303, mockups ask #2342 |
+| C5 | A design review is a review ask with the new `doc_type: design`. A review without a label the app knows is `other`, and Watchman decides it. | ask #2303 |
+| C6 | On the very first project all three are pre-set to Me, and the person is made to set them up. | ask #2342 |
+| C7 | Work already handed over on a project without these settings goes on as now (Watchman approves) until the owner chooses. | ask #2342 |
+| C8 | How C6 is enforced: no new hand-over goes through on a project until all three are stored. The three rows are open in the sheet, and pressing Hand over (or Save on the setup card) with them on screen stores them. Skipping the setup card moves the question to the first hand-over. There is no extra "confirm" button. | author's reading of C6 |
+| C9 | The setting is enforced in code before any model call. No goal, instruction or learned rule can give Watchman a review the owner kept. | author; follows from C1 |
+
+## Out of scope
+
+- The project chat itself and the publisher of the phone's project setup record: #2731. §5 says what they must do.
+- Detecting an approval hidden in another kind of ask (a `question` "is this spec fine?"). Only review asks are checkpoints.
+- Guessing `design` from a path. A file named `…-design.md` stays a spec, as today.
+- Reviews of code and merges.
+
+## 1. The settings
+
+Three keys join `db.WatchmanProjectSettingKeys`: `review_design`, `review_spec`, `review_plan`, values
+`me`, `watchman` (strictest first). `watchmanProjectSettingDefault` is `watchman` for each: a missing row means what
+happens today (C7). An unlisted stored value reads as `me`. No migration: the table is key/value.
+
+`db.WatchmanEffectiveSettings` returns them in `Values` with no change. It also gains, computed in Go once for the
+Mac and the phone and never stored:
+
+- `ReviewPreFill map[string]string`, per key, the first rule that fits:
+  1. the project has its own value: that value;
+  2. the project already has work handed over (`Armed`): `watchman`, the value in force;
+  3. another project has a saved value: the most recently saved one for this key;
+  4. otherwise `me` (C6).
+- `ReviewPreFillHint`, one line by the rule used for the keys that are not set yet (rule 2, 3 or 4, the first in this order that was used):
+  - 2: "Now: Watchman approves all three, as before."
+  - 3: "Pre-filled from your last project."
+  - 4: "All three are yours until you change them."
+
+**Saving several at once.** `watchman.settings_set` gains an optional `settings` map (`{key: value}`); `SaveProjectSetup`
+takes the same map. All keys and the goal land in one transaction or none does. `key`/`value` keep working; a key given
+both ways, an unlisted key or an unlisted value refuses the whole save. The CLI gets `watchman settings set --set key=value`
+(repeatable, together with `--if-unset`: each key is stored only while the project has none of its own). `settings get --json`
+lists the three keys in `sources` and `last_saved` and adds `reviews {design, spec, plan}` and `review_pre_fill {design, spec, plan, hint}`.
+
+## 2. The hand-over
+
+`HandOverRequest` gains `Reviews map[string]string` (hand-over file and phone action: `reviews {design, spec, plan}`).
+Inside the hand-over's one transaction, before the arming row is written, `db.StoreWatchmanReviews(tx, workbench, given, now)`:
+
+- a key the project has not stored and the request gives is stored;
+- a key the project has not stored and the request lacks refuses the hand-over: `ErrReviewsUnset`, "Choose who approves the design, the spec and the plan first";
+- a key the project stored with another value than the request gives refuses it: `ErrReviewsChanged`, "Who approves was set elsewhere. Check it, then hand over again".
+
+A refusal writes nothing. The check runs for every **new** arming, whoever asks:
+
+| Path | What happens on a project without the three |
+|---|---|
+| Session sheet (Mac), hand-over file (CLI) | asks; sends `reviews` |
+| Target panel's sheet (Mac): `goal set`, `settings set --if-unset`, `arm --target` | asks; the choices go into the same `settings set` as the merge choice; `arm --target` itself checks that all three are stored |
+| Tray, `arm --all-running` | those sessions are left out and counted, as sessions without a goal are; the tray line says why |
+| iPhone hand-over | asks; a phone that sends none gets `conflict`, `result.code` = `reviews_unset` or `reviews_changed` |
+| Orchestrator (#2731) | refused with the same error; it tells the owner to choose and never chooses for them |
+
+Not a new arming, so no check: Undo of a Take back, and saving a goal on a session that is already armed (C7).
+
+## 3. Watchman leaves the owner's reviews alone
+
+In `decideReviewDoc` (`internal/watchmanact/twin_review.go`), after the wait for a running reviewer or author loop and
+before the findings and the model call, the twin reads the setting for the ask's type: the stored `doc_type`, or
+`specreview.ClassifyDoc` for an old row without one. `design`, `spec` and `plan` map to the three keys; `other` has none.
+
+- **Me:** the item is parked with the reason "the owner approves specs on this project" (designs, plans). There is no model
+  call. The ask stays in the owner's asks, and the session gets today's line "Watchman: the review of ask #N waits for the owner (…)".
+- **Watchman:** as today.
+
+The setting is read again inside the transaction that stores the answer. If the owner switched to Me during the model call, the
+answer is rolled back and the item is parked as above. So after the switch is saved, no later answer from Watchman lands.
+
+A change counts for reviews not answered yet. An answer already given stays. An item already parked is not taken back by Watchman
+when the owner switches to Watchman: that review is the owner's, the next one is Watchman's.
+
+## 4. `doc_type: design`
+
+- `asks.Validate` accepts `design` for a review; the error becomes "must be design, spec, plan or other". `specreview.DocType` gains `Design`.
+- A design review is a Markdown file that links the mockup (`doc_path` takes text files only).
+- The independent reviewer and its author loop stay for specs and plans only; a design goes straight to the owner or to Watchman. The plan gate (a plan waits for its open spec) does not count a design.
+- The tool schema and both agent skills name the type and say when to use it: a mockup or a layout to approve before the spec. This is a new version of each skill, with the old texts kept in `testdata` as before.
+- An agent that still files a mockup as `other` gets today's behaviour (C5).
+
+`owner_asks.doc_type` has no CHECK, so there is no table rebuild; the comment in `schema.sql` is updated.
+
+## 5. Screens
+
+Copy and layout follow the mockups.
+
+- **First hand-over sheet (Mac, iPhone):** the block "Who approves on this project" with the rows Design (mockups and layouts), Spec (what gets built) and Plan (how it is split into tasks), each Me | Watchman, above the merging row, with the hint from §1. Shown while any of the three is not stored, and only with the rows that are not; the merging row keeps its own rule.
+- **Later hand-overs:** one line, e.g. "Approvals on this project: design and spec are yours; Watchman approves plans." and "Project settings ›".
+- **Settings could not be read:** the sheet shows the error with Retry, and Hand over stays disabled. It never shows guessed values.
+- **Setup card (Mac, iPhone):** "Who approves before work goes on?", caption "Yours wait in your asks. Watchman answers the rest." Save stores the three, the merge choice and the goal in one call. The card appears by today's rule (no merge choice yet), so a project that has one is not nagged; its next hand-over asks.
+- **Project setup → Watchman:** the row "Who approves", caption "Yours wait in your asks. A change counts from the next review; an answer already given stays." Each control saves its own key at once.
+- **Design review ask:** opens in the plain document review; the card says "design".
+- **For #2731.** Project chat: a stricter change applies at once with undo, a looser one waits for Confirm (`watchman.IsLoosening` already ranks the new keys). The phone's setup record carries the three settings with their sources, `ReviewPreFill` and the hint.
+
+The phone's `watchman_session` record gets `reviews {design, spec, plan}`, each `{value, source, pre_fill}`, and `reviews_hint`, beside `merging`.
+Writes from the phone need the `permissions` grant, as hand-over and `settings_set` do today.
+
+## 6. Writers, races and failures
+
+| Writer of the three keys | Rule |
+|---|---|
+| Project setup, setup card, CLI `settings set` | the last save wins, per key; a screen sends only the rows it shows as its own |
+| Hand-over (Mac, CLI, iPhone) | never overwrites a stored value; a difference refuses the hand-over (§2) |
+| `settings set --if-unset` (target panel) | never overwrites; the reply names the keys it did not write, and the sheet then stops with "Who approves was set elsewhere. Check it, then hand over again." |
+| Project chat (#2731) | a save like Project setup; its undo writes only if the value is still the one it set (`SetWatchmanProjectSettingIf`) |
+| Workbench merge | the stricter value stays (`stricterWatchmanSettings`, works by rank) |
+
+No workbench session's tool may write them (#2730 §6).
+
+| Failure | Result |
+|---|---|
+| The app or the phone closes with the sheet open | nothing is stored |
+| The hand-over fails or the process dies mid-write | one transaction: neither the choices nor the arming are stored |
+| Target panel: choices stored, then `arm --target` fails | the choices stay, nothing is armed; Retry does only what is missing |
+| Twin cannot read the settings | the item is retried; after the last attempt it is parked for the owner. The model is never asked |
+| Daemon stops during the model call | nothing is stored; the item is leased again after the restart and reads the setting anew |
+| Daemon stops after the park is stored, before the session is told | the ask waits for the owner; the line may be missing, as for any park today |
+
+## 7. Guard tests and existing tests touched
+
+| Test | Falls? | Fix |
+|---|---|---|
+| `cmd/watchman_settings_test.go` (:50-67, exact JSON of `settings get`) | yes | add the new keys; the old ones stay as they are |
+| `cmd/watchman_goal_test.go`, `cmd/watchman_arming_test.go`, `internal/watchmangoal/handover_test.go`, hub hand-over tests: every new arming | yes, refused without the choices | the fixtures store the three or send `reviews`; the refusal has its own tests |
+| `TestMCP_NoWatchmanSettingsWrite` (cmd/mcp_test.go:676) | its file list yes, if the new writer gets its own file; it stays in `watchman_project_settings.go`, so no | strengthened: `StoreWatchmanReviews` joins the writers' pattern, `review_(design\|spec\|plan)` the tools' pattern |
+| `TestWATCHMAN04_*` | no: the setting only takes reviews away from Watchman | — |
+| `internal/devpack/workbench_flow_skill_test.go:113` (literal `doc_type: spec \| plan \| other`) and the version markers in `workbench_test.go` | yes | the new literal and the new versions |
+| `internal/tools/workbench_asks*_test.go`, `internal/asks`: the doc_type error text | yes where pinned | the new text |
+| Tower goldens, `make gen-interface-check` | yes | regenerated |
+| `internal/workbenchfolders/merge_test.go`, `internal/watchman/projectsettings_test.go` | no: they work by rank | cases for a new key added |
+| `SpecReviewViewTests` :350 | no: the reviewer view stays for spec and plan | a `design` case added |
+| `WatchmanProjectSetupModelTests`, Kit `WatchmanSettingsModelTests` | yes where they pin the save call | the new `settings` map |
+
+New inventory entry (approved with this spec): **WATCHMAN-09** — Watchman never answers a design, spec or plan review the project
+leaves to the owner, whatever the goal, an instruction or a learned rule says; and no new hand-over goes through before the owner
+chose. No existing contract is changed.
+
+## 8. Tests (each promise → a test and a task)
+
+| Promise | Test | Task |
+|---|---|---|
+| Missing row = Watchman, unlisted value = Me | `TestWatchmanReviews_DefaultAndUnlisted` | 12 |
+| Pre-fill: own, armed, last saved per key, Me on the first project; its hint | `TestWatchmanReviews_PreFill` | 12 |
+| Several keys and the goal: all or nothing | `TestSaveProjectSetup_SeveralKeysAtomic`, `TestSettingsSet_RefusesKeyTwice` | 12 |
+| `--if-unset` per key, names what it did not write | `TestWatchmanSettingsSet_IfUnsetPerKey` | 12 |
+| No new arming without the three, on every path | `TestWATCHMAN09_NoHandOverBeforeTheOwnerChose` (session, target, all-running, phone, orchestrator origin) | 12 |
+| Set elsewhere meanwhile: refused, nothing written | `TestHandOver_ReviewsChanged` | 12 |
+| A failure after the choices are written rolls them back | `TestHandOver_ReviewsAtomicOnFailure` | 12 |
+| Undo and a goal for an armed session need no choice | `TestUndoTakeBack_WithoutReviews`, `TestHandOver_ArmedSessionWithoutReviews` | 12 |
+| Me: parked, no model call, the ask stays open, the session is told; also against an instruction that says "approve specs" | `TestWATCHMAN09_OwnersReviewIsParked` (design, spec, plan) | 12 |
+| `other` and an unset legacy project: Watchman decides | `TestReviewDoc_OtherAndUnsetAreWatchmans` | 12 |
+| Switched to Me during the model call | `TestWATCHMAN09_SwitchDuringTheDecision` | 12 |
+| Waits for the author loop before parking | `TestReviewDoc_OwnersReviewWaitsForTheLoop` | 12 |
+| Failed settings read: retried, then parked, no model call | `TestReviewDoc_SettingsUnread` | 12 |
+| A restart during the decision reads the setting anew | `TestReviewDoc_LeasedAgainReadsTheSetting` | 12 |
+| Merge of workbenches keeps the stricter | `TestMerge_StricterReviews` | 12 |
+| `design` accepted, gets no reviewer, does not hold a plan | `TestAsk_DesignReview`, `TestAskOwner_DesignHasNoReviewer` | 12 |
+| Phone record and refusal codes | `TestWatchmanSessionSlice_Reviews`, `TestHubWatchmanHandOver_Reviews` | 12 |
+| Mac sheet: asks only the unset rows, one line later, unreadable settings block Hand over, set elsewhere | `WatchmanArmSheetTests.testReviewRows…` (one test each) | 13 |
+| Target panel retry does only what is missing; tray leaves out and says why | `WatchmanArmSheetTests.testTargetRetryAfterReviews`, `testTrayLeavesOutUnchosenProjects` | 13 |
+| Setup card saves all in one call; Project setup saves one key | `WatchmanProjectSetupModelTests.testCardSavesReviews`, `testRowSavesOneKey` | 13 |
+| The read-only sentence for all eight combinations | `WatchmanSetupCopyTests.testApprovalsLine` | 13 |
+| Phone: the same rows, line and refusals | Kit `WatchmanSettingsModelTests`, `WatchmanSessionViewModelTests` | 14 |
+| The look | `make desktop-shots` and the phone's shots against the mockups | 13, 14 |
+
+## Tasks (outline)
+
+12. Go: the settings, the save, the hand-over check, the twin, `doc_type: design` with the skills, the phone record and codes, WATCHMAN-09. Depends on Tasks 3, 5, 7 and 9 of the Watchman mode plan (all touch the same files).
+13. Mac: the sheet, the setup card, Project setup, the target panel, the tray; the guide page. Depends on 7 and 12.
+14. iPhone: the same three places. Depends on 10 and 12.
+
+The feature note (`docs/features/watchman.md`) is updated in Task 11, which stays last. The umbrella goes into main only with
+Tasks 12, 13 and 14 in it: after Task 12 alone the Mac and the phone could not hand over a new project.
