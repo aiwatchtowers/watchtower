@@ -145,10 +145,11 @@ func optionalTime(s sql.NullString) (*time.Time, error) {
 	return &t, nil
 }
 
-// Normalize trims the goal and the criteria, drops blank criteria and
+// normalize trims the goal and the criteria, drops blank criteria and
 // refuses what Set refuses without reading the database: ErrEmpty,
-// ErrDuplicateCriterion (exact text, case kept) or a limit passed.
-func Normalize(goal string, criteria []string) (string, []string, error) {
+// ErrDuplicateCriterion (exact text, case kept), a limit passed or a NUL
+// (the Desktop reads a text up to its first NUL).
+func normalize(goal string, criteria []string) (string, []string, error) {
 	goal = strings.TrimSpace(goal)
 	seen := map[string]bool{}
 	var kept []string
@@ -168,6 +169,9 @@ func Normalize(goal string, criteria []string) (string, []string, error) {
 	}
 	if goal == "" || len(kept) == 0 {
 		return "", nil, ErrEmpty
+	}
+	if strings.ContainsRune(goal+strings.Join(kept, ""), 0) {
+		return "", nil, errors.New("the goal or a criterion contains a NUL character")
 	}
 	if n := utf8.RuneCountInString(goal); n > maxGoalRunes {
 		return "", nil, fmt.Errorf("the goal has %d characters, at most %d are kept", n, maxGoalRunes)
@@ -197,11 +201,11 @@ func Set(ctx context.Context, d *db.DB, r SetRequest) (Goal, error) {
 
 // SetTx writes the goal and replaces the criteria list inside tx: ErrStale
 // when the stored revision is not r.Revision, else the refusals of
-// Normalize. A criterion whose text is unchanged keeps its row and verdict;
+// normalize. A criterion whose text is unchanged keeps its row and verdict;
 // any other starts open with an owner_edit event. Every write bumps the
 // revision, clears reached_at and makes the judge due.
 func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
-	goal, criteria, err := Normalize(r.Goal, r.Criteria)
+	goal, criteria, err := normalize(r.Goal, r.Criteria)
 	if err != nil {
 		return Goal{}, err
 	}

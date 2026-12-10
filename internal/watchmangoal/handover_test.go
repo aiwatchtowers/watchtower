@@ -350,3 +350,20 @@ func TestUndoTakeBack_Refusals(t *testing.T) {
 		})
 	}
 }
+
+func TestHandOverRequest_Validate(t *testing.T) {
+	require.NoError(t, request(1).Validate())
+	nul, never := "cut\x00here", "acme"
+	for name, change := range map[string]func(*HandOverRequest){
+		"origin":      func(r *HandOverRequest) { r.Origin = "acme" },
+		"instruction": func(r *HandOverRequest) { r.Instruction = &nul },
+		"auto_merge":  func(r *HandOverRequest) { r.AutoMerge = &never },
+		"goal":        func(r *HandOverRequest) { r.Goal = " " },
+		"goal NUL":    func(r *HandOverRequest) { r.Goal = nul },
+		"criterion":   func(r *HandOverRequest) { r.Criteria = []string{"a", nul} },
+	} {
+		r := request(1)
+		change(&r)
+		assert.Error(t, r.Validate(), name)
+	}
+}

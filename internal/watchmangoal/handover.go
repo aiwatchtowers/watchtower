@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"watchtower/internal/db"
@@ -116,29 +117,45 @@ func readSession(tx *sql.Tx, id int64) (session, error) {
 	return s, nil
 }
 
+// Validate refuses what HandOver refuses without reading the database, so a
+// caller with writes of its own (the first hand-over turns Watchman on) can
+// ask first.
+func (r HandOverRequest) Validate() error {
+	if _, ok := origins[r.Origin]; !ok {
+		return fmt.Errorf("unknown hand-over origin %q", r.Origin)
+	}
+	if r.Instruction != nil && strings.ContainsRune(*r.Instruction, 0) {
+		return errors.New("the instruction contains a NUL character")
+	}
+	if r.AutoMerge != nil {
+		if err := db.ValidWatchmanProjectSetting("auto_merge", *r.AutoMerge); err != nil {
+			return err
+		}
+	}
+	_, _, err := normalize(r.Goal, r.Criteria)
+	return err
+}
+
 // HandOver writes the goal, the instruction, the project's merge setting
 // and the arming row in one transaction, then runs the arming effects. An
 // armed session keeps its arming row and gets the goal.
 func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
-	by, ok := origins[r.Origin]
-	if !ok {
-		return HandOverResult{}, fmt.Errorf("unknown hand-over origin %q", r.Origin)
-	}
-	goal, criteria, err := Normalize(r.Goal, r.Criteria)
-	if err != nil {
+	if err := r.Validate(); err != nil {
 		return HandOverResult{}, err
 	}
+	by := origins[r.Origin]
 	var res HandOverResult
+	var err error
 	res.Sync, err = deps.write(ctx, func(tx *sql.Tx) error {
 		now := time.Now()
 		s, err := readSession(tx, r.SessionID)
 		if err != nil {
 			return err
 		}
-		if res.TargetID, res.TargetCreated, err = handOverTarget(deps.DB, tx, s, r, goal); err != nil {
+		if res.TargetID, res.TargetCreated, err = handOverTarget(deps.DB, tx, s, r); err != nil {
 			return err
 		}
-		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: goal, Criteria: criteria, By: by.updatedBy, Revision: r.Revision}, now); err != nil {
+		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy, Revision: r.Revision}, now); err != nil {
 			return err
 		}
 		if r.AutoMerge != nil {
@@ -159,7 +176,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 }
 
 // handOverTarget is the target the goal goes on; the session is bound to it.
-func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest, goal string) (id int64, created bool, err error) {
+func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int64, created bool, err error) {
 	if s.target.Valid {
 		if r.TargetID != 0 && r.TargetID != s.target.Int64 {
 			return 0, false, ErrStale
@@ -172,7 +189,7 @@ func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest, goal str
 		if r.Origin == "orchestrator" {
 			actor = db.ActorAgent
 		}
-		ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, actor, []db.WorkbenchTargetInput{{Title: goal, FolderID: s.folderID}})
+		ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, actor, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
 		if err != nil {
 			return 0, false, fmt.Errorf("making a target from the goal: %w", err)
 		}
