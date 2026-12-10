@@ -379,3 +379,29 @@ private final class ProtectionClasses: @unchecked Sendable {
         lock.withLock { classes[url.path] = type }
     }
 }
+
+/// The hub fails a chat upload whose payload names no linked device (`device_not_linked`), so the ledger stamps the
+/// phone's id on what it seals.
+final class ChatUploadLedgerTests: XCTestCase {
+    func testTheSealedUploadNamesTheLinkedPhone() async throws {
+        let inner = InMemoryCloudTransport()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("photo.png")
+        try Data("png".utf8).write(to: file)
+
+        let ledger = ChatUploadLedger(transport: try TestPhone.transport(over: inner), directory: dir)
+        await ledger.setDeviceSource { "phone-1" }
+        try await ledger.upload(
+            ChatAttachmentUploadPayload(uploadID: "U1", conversationID: 7, name: "photo.png", mime: "image/png", size: 3),
+            file: file)
+
+        let batch = try await TestPhone.hub(over: inner).changes(in: .relay, since: nil)
+        let opened = try XCTUnwrap(batch.changed.first { $0.recordName == "chatupload-U1" })
+        let sent = try RelayCoder.makeDecoder().decode(ChatAttachmentUploadPayload.self, from: opened.payload)
+        XCTAssertEqual(sent.deviceID, "phone-1")
+        XCTAssertEqual(sent.conversationID, 7)
+        XCTAssertEqual(sent.status, .pending)
+    }
+}

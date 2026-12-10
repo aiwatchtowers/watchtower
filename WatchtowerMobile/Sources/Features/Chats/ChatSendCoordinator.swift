@@ -169,6 +169,8 @@ actor ChatUploadLedger: ChatAttachmentAcking {
     private let directory: URL
     private var sealed: [String: ChatAttachmentUploader.Sealed] = [:]
     private var onEcho: (@Sendable (ChatAttachmentUploadPayload) async -> Void)?
+    /// The linked phone's id, stamped on every upload: the hub fails an upload without it as `device_not_linked`.
+    private var deviceID: @Sendable @MainActor () -> String? = { nil }
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "ChatUploadLedger")
 
     /// Where a hub's sealed uploads wait for their echo.
@@ -186,6 +188,10 @@ actor ChatUploadLedger: ChatAttachmentAcking {
         onEcho = handler
     }
 
+    func setDeviceSource(_ source: @escaping @Sendable @MainActor () -> String?) {
+        deviceID = source
+    }
+
     /// Seals `file` the first time an upload id is seen, then sends the sealed record.
     func upload(_ payload: ChatAttachmentUploadPayload, file: URL) async throws {
         let record: ChatAttachmentUploader.Sealed
@@ -194,7 +200,12 @@ actor ChatUploadLedger: ChatAttachmentAcking {
         } else {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let target = directory.appendingPathComponent(payload.uploadID + ".sealed")
-            record = try await ChatAttachmentUploader.seal(payload, file: file, sealedFile: target, transport: transport)
+            let device = await deviceID()
+            let stamped = ChatAttachmentUploadPayload(
+                uploadID: payload.uploadID, conversationID: payload.conversationID, name: payload.name, mime: payload.mime,
+                size: payload.size, deviceID: payload.deviceID ?? device, hubID: payload.hubID
+            )
+            record = try await ChatAttachmentUploader.seal(stamped, file: file, sealedFile: target, transport: transport)
             sealed[payload.uploadID] = record
         }
         try await ChatAttachmentUploader.send(record, transport: transport)

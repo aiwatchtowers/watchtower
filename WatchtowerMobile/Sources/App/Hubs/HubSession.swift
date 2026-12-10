@@ -881,6 +881,7 @@ final class HubSession {
         await chatUploads.setEchoHandler { [weak chats] upload in
             await MainActor.run { chats?.sending.receiveUpload(upload) }
         }
+        await chatUploads.setDeviceSource { [weak self] in self?.linkedDevice?.deviceID }
         // A raise this phone has not acknowledged yet (no session was up, or the Keychain was locked).
         acknowledgeNewestEpoch()
         switch backend {
