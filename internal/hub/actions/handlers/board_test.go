@@ -1,8 +1,13 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +16,9 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/workbenchfiles"
 )
 
 // Go twins of BoardHandlersTests: the owner's writer, the stale-view guard,
@@ -337,6 +344,152 @@ func TestACreateTitleMustBeOneTo200Characters(t *testing.T) {
 	}
 	if got := e.board(e.createAction(wb, strings.Repeat("a", 200), 0, "")); got.Status != wire.StatusApplied {
 		t.Fatalf("at the cap: %+v", got)
+	}
+}
+
+// storedUploads puts n images of the env's phone in dir, each with its own
+// content and applied ledger row, and returns their upload ids.
+func (e *env) storedUploads(dir string, n int) []string {
+	e.t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	var ids []string
+	for i := range n {
+		id := fmt.Sprintf("8f1c2b3a-0000-4000-8000-%012d", i)
+		if err := os.WriteFile(filepath.Join(dir, id+".png"), append(slices.Clone(pngBytes), byte(i)), 0o600); err != nil {
+			e.t.Fatal(err)
+		}
+		err := e.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+			return state.MarkDone(tx, actions.WorkbenchUploadPrefix+id, "applied", appliedUpload(e.device), nil, time.Now())
+		})
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// createWithUploads is a create that names uploads.
+func (e *env) createWithUploads(wb, parent int64, uploads any) actions.Request {
+	e.t.Helper()
+	r := e.createAction(wb, "With images", parent, "")
+	raw, err := json.Marshal(uploads)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	r.Action.Params["upload_ids"] = raw
+	return r
+}
+
+// wantNoCreate checks a refused create left no target, row or copy, and kept
+// the phone's uploads.
+func (e *env) wantNoCreate(dir string, wb int64, uploads int) {
+	e.t.Helper()
+	if n := e.count(`SELECT COUNT(*) FROM targets WHERE text = 'With images'`); n != 0 {
+		e.t.Fatalf("%d targets created", n)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM project_target_images`); n != 0 {
+		e.t.Fatalf("%d image rows", n)
+	}
+	if files := dirFiles(e.t, imageCopies(dir, wb)); len(files) != 0 {
+		e.t.Fatalf("copies left: %v", files)
+	}
+	if files := dirFiles(e.t, dir); len(files) != uploads {
+		e.t.Fatalf("uploads = %v, want %d kept", files, uploads)
+	}
+}
+
+// imageCopies is workbench wb's stored image folder beside the uploads dir.
+func imageCopies(uploads string, wb int64) string {
+	return workbenchfiles.New(filepath.Dir(uploads)).Dir(wb)
+}
+
+func TestBoardTargetCreateAttachesUploads(t *testing.T) {
+	e, dir := wbUploadEnv(t)
+	wb, parent := e.seedTarget("todo", "medium")
+
+	got := e.board(e.createWithUploads(wb, parent, e.storedUploads(dir, 2)))
+
+	newID := int64(e.count(`SELECT MAX(id) FROM targets`))
+	wantApplied(t, got, "target_id", newID)
+	images, err := e.db.ListWorkbenchTargetImages(newID)
+	if err != nil || len(images) != 2 {
+		t.Fatalf("images = %v, %v", images, err)
+	}
+	for i, img := range images {
+		content, err := os.ReadFile(img.Path)
+		if err != nil || !bytes.Equal(content, append(slices.Clone(pngBytes), byte(i))) {
+			t.Fatalf("copy %d: %v", i, err)
+		}
+		if filepath.Dir(img.Path) != imageCopies(dir, wb) || img.MIME != "image/png" {
+			t.Fatalf("image %d = %+v", i, img)
+		}
+	}
+	if files := dirFiles(t, dir); len(files) != 2 {
+		t.Fatalf("uploads = %v, want both kept", files)
+	}
+}
+
+func TestBoardTargetCreateUndoesCopiesOnFailure(t *testing.T) {
+	t.Run("parent deleted", func(t *testing.T) {
+		e, dir := wbUploadEnv(t)
+		wb, parent := e.seedTarget("todo", "medium")
+		uploads := e.storedUploads(dir, 2)
+		e.exec(`DELETE FROM targets WHERE id = ?`, parent)
+
+		wantOutcome(t, e.board(e.createWithUploads(wb, parent, uploads)), wire.StatusFailed, reasonNotFound)
+		e.wantNoCreate(dir, wb, 2)
+	})
+	t.Run("image row refused", func(t *testing.T) {
+		e, dir := wbUploadEnv(t)
+		wb, _ := e.seedTarget("todo", "medium")
+		e.exec(`CREATE TRIGGER fail_image BEFORE INSERT ON project_target_images BEGIN SELECT RAISE(ABORT, 'no'); END`)
+
+		wantOutcome(t, e.board(e.createWithUploads(wb, 0, e.storedUploads(dir, 2))), wire.StatusFailed, reasonWriteFailed)
+		e.wantNoCreate(dir, wb, 2)
+	})
+	t.Run("second file unreadable as an image", func(t *testing.T) {
+		e, dir := wbUploadEnv(t)
+		wb, _ := e.seedTarget("todo", "medium")
+		uploads := e.storedUploads(dir, 2)
+		if err := os.WriteFile(filepath.Join(dir, uploads[1]+".png"), []byte("not an image"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		got := e.board(e.createWithUploads(wb, 0, uploads))
+		wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
+		if strings.Contains(got.Message, dir) || strings.Contains(got.Message, uploads[1]) {
+			t.Fatalf("message names the file: %q", got.Message)
+		}
+		e.wantNoCreate(dir, wb, 2)
+	})
+}
+
+func TestBoardTargetCreateRefusesFiveUploads(t *testing.T) {
+	e, dir := wbUploadEnv(t)
+	wb, _ := e.seedTarget("todo", "medium")
+
+	wantOutcome(t, e.board(e.createWithUploads(wb, 0, e.storedUploads(dir, 5))), wire.StatusFailed, reasonInvalidParams)
+	e.wantNoCreate(dir, wb, 5)
+}
+
+func TestBoardTargetCreateRefusesUnusableUploads(t *testing.T) {
+	e, dir := wbUploadEnv(t)
+	wb, _ := e.seedTarget("todo", "medium")
+
+	// Not stored yet: the phone sends the create again.
+	wantOutcome(t, e.board(e.createWithUploads(wb, 0, []string{wbUploadID})), wire.StatusFailed, reasonUploadPending)
+	wantOutcome(t, e.board(e.createWithUploads(wb, 0, "not a list")), wire.StatusFailed, reasonInvalidParams)
+	e.wantNoCreate(dir, wb, 0)
+}
+
+// A create with images nudges what a create without them does.
+func TestBoardTargetCreateNudgesTheSameSlices(t *testing.T) {
+	want := "[workbench workbench_target workbench_comment]"
+	if got := fmt.Sprint(NudgeTable["board_target_create"]); got != want {
+		t.Fatalf("nudges %s, want %s", got, want)
 	}
 }
 

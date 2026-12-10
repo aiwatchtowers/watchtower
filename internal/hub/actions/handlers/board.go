@@ -3,14 +3,18 @@ package handlers
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/tools"
+	"watchtower/internal/workbenchfiles"
 )
 
 // Board limits (spec §5.2, BoardHandlers): the title counts runes as Go's
@@ -197,7 +201,10 @@ func (h *Handlers) reply(r actions.Request, rootID int64, hasRoot bool, workbenc
 }
 
 // createTarget is board_target_create: `workbench target add`'s writer with
-// the owner as actor, in one transaction with the scope checks.
+// the owner as actor, in one transaction with the scope checks. The images
+// upload_ids names are copied into the workbench's store before that
+// transaction and attached in it; a failure removes the copies, and the
+// phone's uploads stay for a resend.
 func (h *Handlers) createTarget(r actions.Request, workbenchID int64) (actions.Outcome, error) {
 	rawTitle, okTitle := stringParam(r, "text")
 	priority, okPriority := stringParam(r, "priority")
@@ -230,6 +237,18 @@ func (h *Handlers) createTarget(r actions.Request, workbenchID int64) (actions.O
 	if !slices.Contains(editablePriorities, priority) {
 		return actions.Outcome{}, invalid("priority must be one of " + strings.Join(editablePriorities, ", "))
 	}
+	var uploadIDs []string
+	if !isNull(r, "upload_ids") && json.Unmarshal(r.Action.Params["upload_ids"], &uploadIDs) != nil {
+		return actions.Outcome{}, invalid("upload_ids must be a list of upload ids")
+	}
+	uploads, err := ResolveUploads(h.d.Store, h.d.UploadsDir, r.Device, uploadIDs)
+	if err != nil {
+		return uploadRefusal(err), nil
+	}
+	images, err := tools.IngestTargetImages(h.d.DB, workbenchfiles.New(filepath.Dir(h.d.UploadsDir)), workbenchID, uploads)
+	if err != nil {
+		return writeFailed("board images", err, "Your Mac could not read the attached images."), nil
+	}
 	var ids []int64
 	err = h.d.DB.WithTx(func(tx *sql.Tx) error {
 		if parent.Valid {
@@ -243,10 +262,13 @@ func (h *Handlers) createTarget(r actions.Request, workbenchID int64) (actions.O
 		ids, err = h.d.DB.CreateWorkbenchTargetsTx(tx, workbenchID, db.ActorOwner, []db.WorkbenchTargetInput{
 			{Title: title, Intent: intent, Priority: priority, ParentID: parent},
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return images.Attach(tx, workbenchID, ids[0], uploads)
 	})
 	if err != nil {
-		return actions.Outcome{}, err
+		return actions.Outcome{}, images.Undo(h.d.DB, workbenchID, err)
 	}
 	return applied(map[string]any{"target_id": ids[0]}), nil
 }

@@ -186,6 +186,7 @@ final class PastingTextViewTests: XCTestCase {
     func testAddMenuDisabledWithNoRoom() {
         XCTAssertTrue(ImageAddMenu(remaining: 0, allowsFiles: false) { _ in }.isDisabled)
         XCTAssertFalse(ImageAddMenu(remaining: 1, allowsFiles: false) { _ in }.isDisabled)
+        XCTAssertTrue(ImageAddMenu(remaining: 1, allowsFiles: false, loading: .constant(true)) { _ in }.isDisabled, "one load at a time")
     }
 
     func testCursorChangeReportsTextAndCaret() {
@@ -222,6 +223,18 @@ final class PastingTextViewTests: XCTestCase {
 
         view.selectedRange = NSRange(location: 2, length: 0)
         XCTAssertEqual(PastingTextField.setText("", in: view), 0, "a send clears it")
+
+        view.text = "@Ann"
+        view.selectedRange = NSRange(location: 4, length: 0)
+        XCTAssertEqual(PastingTextField.setText("@Anna ", in: view), 6, "a name completed letter for letter")
+
+        view.text = "@A"
+        view.selectedRange = NSRange(location: 1, length: 0)
+        XCTAssertEqual(PastingTextField.setText("@Anna A", in: view), 6, "the text after the caret starts like the name")
+
+        view.text = "hi there"
+        view.selectedRange = NSRange(location: 2, length: 0)
+        XCTAssertEqual(PastingTextField.setText("hi all", in: view), 2, "an edit behind the caret")
     }
 
     func testFieldReadsItsPlaceholderToVoiceOver() {

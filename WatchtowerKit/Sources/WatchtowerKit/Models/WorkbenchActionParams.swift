@@ -119,7 +119,8 @@ public struct BoardCommentReplyParams: ActionParams {
 }
 
 /// `board_target_create`, no entity. `text` at most 200, `intent` at most
-/// 4000; `parentID` nil for a top-level target.
+/// 4000; `parentID` nil for a top-level target. `uploadIDs` names up to four
+/// `workbench_upload` images for the target; nil (no images) leaves the key out.
 public struct BoardTargetCreateParams: ActionParams {
     public static let actionKind = ActionKind.boardTargetCreate
 
@@ -128,21 +129,29 @@ public struct BoardTargetCreateParams: ActionParams {
     public let text: String
     public let intent: String
     public let priority: WorkbenchTargetPriority
+    public let uploadIDs: [String]?
 
     public init(
-        workbenchID: Int64, parentID: Int64? = nil, text: String, intent: String, priority: WorkbenchTargetPriority
+        workbenchID: Int64,
+        parentID: Int64? = nil,
+        text: String,
+        intent: String,
+        priority: WorkbenchTargetPriority,
+        uploadIDs: [String]? = nil
     ) {
         self.workbenchID = workbenchID
         self.parentID = parentID
         self.text = text
         self.intent = intent
         self.priority = priority
+        self.uploadIDs = uploadIDs
     }
 
     enum CodingKeys: String, CodingKey {
         case workbenchID = "workbenchId"
         case parentID = "parentId"
         case text, intent, priority
+        case uploadIDs = "uploadIds"
     }
 }
 
