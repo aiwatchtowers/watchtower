@@ -515,6 +515,7 @@ func TestWatchmanSessionSlice_UnreadableProgressStaysOut(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	r.beforeLoads = cancel
 	if _, err := r.src.Items(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("a cancelled build: %v", err)
@@ -543,17 +544,19 @@ func TestWatchmanSessionSlice_ProgressIsOfTheRecordsTarget(t *testing.T) {
 
 // BenchmarkWatchmanSessionSlice is one build over 50 sessions and 5000
 // Watchman items, by how many targets the sessions are on and how many of the
-// sessions are armed.
+// sessions are armed. first reads every target, as the first build does.
 func BenchmarkWatchmanSessionSlice(b *testing.B) {
 	const sessions, items, tasks = 50, 5000, 10
 	for _, c := range []struct {
 		name           string
 		targets, armed int
+		first          bool
 	}{
-		{"one target, one armed", 1, 1},
-		{"own targets, none armed", sessions, 0},
-		{"own targets, one armed", sessions, 1},
-		{"own targets, all armed", sessions, sessions},
+		{"one target, one armed", 1, 1, false},
+		{"own targets, none armed, first build", sessions, 0, true},
+		{"own targets, none armed", sessions, 0, false},
+		{"own targets, one armed", sessions, 1, false},
+		{"own targets, all armed", sessions, sessions, false},
 	} {
 		b.Run(c.name, func(b *testing.B) {
 			d, err := db.Open(":memory:")
@@ -599,8 +602,14 @@ func BenchmarkWatchmanSessionSlice(b *testing.B) {
 					VALUES (?, ?, ?, 'ask', 'ask', ?, 'done', 'answered', 'Which cache?', 'SQLite', ?)`,
 					bench, ids[n%sessions], targets[n%c.targets], n+1, dbStamp(now))
 			}
-			src := WatchmanSession(d, TerminalSessions(d, TerminalSessionOptions{}), WatchmanSessionOptions{})
+			src := WatchmanSession(d, TerminalSessions(d, TerminalSessionOptions{}), WatchmanSessionOptions{Now: func() time.Time { return now }}).(*watchmanSessionSource)
+			if _, err := src.Items(context.Background()); err != nil {
+				b.Fatal(err)
+			}
 			for b.Loop() {
+				if c.first {
+					src.progress = nil
+				}
 				got, err := src.Items(context.Background())
 				if err != nil || len(got) != sessions {
 					b.Fatalf("%d records: %v", len(got), err)

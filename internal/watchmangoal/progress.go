@@ -193,20 +193,30 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 }
 
 // subtree is the progress's target (?1) and the targets under it on its
-// workbench (?2), without the dismissed ones and what is under those.
+// workbench (?2), without the dismissed ones and what is under those. The
+// unary + here and in isTask keeps SQLite on the parent_id index: by
+// project_id each step would read the whole board.
 const subtree = `WITH RECURSIVE sub(id) AS (
 	SELECT id FROM targets WHERE id = ?1 AND project_id = ?2
 	UNION
-	SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id WHERE t.project_id = ?2 AND t.status <> 'dismissed'
+	SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id WHERE +t.project_id = ?2 AND t.status <> 'dismissed'
 ) `
 
 // isTask picks the tasks among sub's targets t: the leaves below the root. A
 // parent's status is derived from its children and never enters review.
-const isTask = `t.id <> ?1 AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.project_id = ?2)`
+const isTask = `t.id <> ?1 AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND +c.project_id = ?2)`
+
+const tasksSQL = subtree + `SELECT t.id, t.text, t.status, t.snooze_until
+	FROM sub JOIN targets t ON t.id = sub.id WHERE ` + isTask + ` ORDER BY t.id`
+
+// historySQL is joined in this order (CROSS JOIN), not from a scan of every
+// target's history.
+const historySQL = subtree + `SELECT h.target_id, COALESCE(h.from_status, ''), h.to_status, h.changed_at
+	FROM sub CROSS JOIN targets t ON t.id = sub.id CROSS JOIN target_status_history h ON h.target_id = t.id
+	WHERE ` + isTask + ` ORDER BY h.id`
 
 func (s snapshot) tasks(ctx context.Context, p *Progress) error {
-	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT t.id, t.text, t.status, t.snooze_until
-		FROM sub JOIN targets t ON t.id = sub.id WHERE `+isTask+` ORDER BY t.id`, s.root, s.workbench)
+	rows, err := s.tx.QueryContext(ctx, tasksSQL, s.root, s.workbench)
 	if err != nil {
 		return err
 	}
@@ -249,9 +259,7 @@ func (s snapshot) history(ctx context.Context, p *Progress) error {
 	for i := range p.Items {
 		byID[p.Items[i].TargetID] = &p.Items[i]
 	}
-	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT h.target_id, COALESCE(h.from_status, ''), h.to_status, h.changed_at
-		FROM sub JOIN targets t ON t.id = sub.id JOIN target_status_history h ON h.target_id = t.id
-		WHERE `+isTask+` ORDER BY h.id`, s.root, s.workbench)
+	rows, err := s.tx.QueryContext(ctx, historySQL, s.root, s.workbench)
 	if err != nil {
 		return err
 	}

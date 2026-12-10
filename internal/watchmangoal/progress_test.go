@@ -583,3 +583,30 @@ func TestProgress_ByTargetIsTheSessionsProgress(t *testing.T) {
 		assert.Equal(t, progress(t, d, wb, session, testNow), got)
 	}
 }
+
+// A read costs what its subtree holds, not what the board or the history of
+// all targets does: the hub reads many targets in one publish cycle.
+func TestProgress_ReadsOnlyTheSubtree(t *testing.T) {
+	d, wb := board(t)
+	explain := func(query string) string {
+		rows, err := d.Query(`EXPLAIN QUERY PLAN `+query, newTarget(t, d, wb, 0), wb)
+		require.NoError(t, err)
+		defer rows.Close()
+		var plan strings.Builder
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+			plan.WriteString(detail + "\n")
+		}
+		require.NoError(t, rows.Err())
+		return plan.String()
+	}
+	for name, query := range map[string]string{"tasks": tasksSQL, "history": historySQL} {
+		plan := explain(query)
+		assert.Contains(t, plan, "SEARCH t USING INDEX idx_targets_parent", name)
+		assert.Contains(t, plan, "SEARCH c USING INDEX idx_targets_parent", name)
+		assert.NotContains(t, plan, "idx_targets_project", name)
+		assert.NotContains(t, plan, "SCAN h", name)
+	}
+}
