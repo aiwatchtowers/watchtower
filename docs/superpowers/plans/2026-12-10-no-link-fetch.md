@@ -33,16 +33,17 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 
 **Depends on:** Task 1
 
-**Files:** `internal/sync/media.go`, `internal/confluence/storage.go`, `internal/media/confluence.go`, `internal/sync/orchestrator.go` (deny-host wiring), their tests.
+**Files:** `internal/sync/media.go`, `internal/confluence/storage.go`, `internal/media/confluence.go`, `internal/sync/orchestrator.go` (deny-host wiring), `cmd/root.go` (`linkDenySource` passed into the REPL deps), `cmd/sync.go`, `cmd/slack_backfill.go`, `internal/repl/repl.go`, `internal/repl/commands.go`, their tests.
 
 **Interfaces:**
-- Slack discovery records image files only; `<url|label>` tokens are ignored. The per-sync plan (refused hosts) is gone; `Orchestrator.SetDenyHosts` and its callers (`cmd/root.go`, `cmd/sync.go`, `cmd/slack_backfill.go`, `internal/repl`) are removed.
+- Slack discovery records image files only; `<url|label>` tokens are ignored. The per-sync plan (refused hosts) is gone; `Orchestrator.SetDenyHosts` and its callers (`cmd/root.go`, `cmd/sync.go`, `cmd/slack_backfill.go`, `internal/repl`) are removed (`cmd/root.go` stops building `DenyHosts` for the REPL deps; `repl.Deps.DenyHosts` goes).
 - The Confluence converter stops listing `a href` and external `ac:image ri:url`; `att:` images and attachment items stay. `extsync.MediaRef.Kind` keeps only `"image"`.
 
 **Tests:**
 - A Slack message with several links and one image file records one image row.
 - A Confluence page with links, an external `ri:url` image and an attachment image records only the attachment image (and its inline `att:` row).
 - A re-upsert of a message that used to have link rows (inserted directly) leaves no link rows.
+- Build check for everything this task edits: `go build ./... && go vet ./cmd ./internal/repl`, then `go test ./internal/sync ./internal/confluence ./internal/media ./internal/repl` and `go test ./cmd -run 'Sync|Backfill|Root'`.
 
 ---
 
@@ -53,7 +54,7 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 **Files:** delete `internal/media/webfetch/`; `internal/media/pipeline.go`, `describe.go`, `errclass.go`, `policy.go`, `internal/media/linkrule/linkrule.go`; `internal/prompts/defaults.go`, `store.go`; `internal/digest/models.go`; `internal/chat/connectorpolicy/builtin.go` (inline `IsWebScheme` as a local `http`/`https` check); `cmd/confluence.go`, `cmd/company_bridge.go`; `internal/daemon` media wiring; their tests.
 
 **Interfaces:**
-- `Pipeline.Run` calls `SweepLinkMedia` first (logged count when non-zero, an error logged and the run continues), then works images only. No link opener, no `summarize_link` call, no URL fetch anywhere in `internal/media`.
+- `Pipeline.Run` calls `SweepLinkMedia` first. A non-zero count is logged. An error is logged and stored as the `media-describe` `pipeline_runs` row's error (so a persistent failure is visible in the pipeline history, not only the log), and the run continues: the rows stay inert either way, because `ListPendingMedia` never returns them and nothing renders a link section. No link opener, no `summarize_link` call, no URL fetch anywhere in `internal/media`.
 - `linkrule` keeps `NormalizeHostSet` and whatever non-media code still imports; `Fetchable`, `SyncedHosts`, the secret/capability tables and their tests go. `media.DenyHosts`, `DenySource`, `RefusedHosts`, `OrgDomains` go.
 - `media.summarize_link` leaves the prompt defaults and the digest purpose list; an existing `prompts` row with that id is ignored.
 - `cmd/company_bridge.go` stops emitting `LinkDenyHosts` into new bundles; `companybundle` parsing is unchanged.
@@ -61,6 +62,7 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 
 **Tests:**
 - `Pipeline.Run` with a link row and a `url:` image row inserted directly: both deleted, no opener called, file images still described.
+- `Pipeline.Run` with a sweep that fails (a closed or read-only handle seam): the run's `pipeline_runs` row carries the error, file images are still described, the link row is never handed to an opener.
 - New KB-04 guard `TestKB04_NoMediaPackageOpensArbitraryURLs`: a package-import scan that no package under `internal/media` (outside the source openers' own clients) imports `net/http`, and `internal/media/webfetch` does not exist.
 - Company bridge test: a built bundle carries no `link_deny_hosts`; an old bundle carrying it still parses (Go side).
 - `go test ./internal/media/... ./internal/sync ./internal/confluence ./internal/companybundle ./internal/chat/connectorpolicy ./internal/prompts ./internal/digest ./internal/daemon`, and `go test ./cmd -run 'CompanyBridge|Confluence'`.
@@ -71,13 +73,13 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 
 **Depends on:** none
 
-**Files:** `internal/kb/media.go` (`MediaReaderLine`, the link section renderer), `internal/chat/blocks/blocks.go` (the literal copy), the `search_knowledge` tool description, the workbench skill (`.agents/skills/watchtower-workbench/SKILL.md` and the embedded pack in `internal/devpack`, with a new pack version and its `testdata` golden).
+**Files:** `internal/kb/media.go` (`MediaReaderLine`, the link section renderer, `MediaLinkLabel`), `internal/chat/blocks/blocks.go` (the literal copy), `internal/chat/media_prompt_test.go` (references `MediaLinkLabel`), the `search_knowledge` tool description, the workbench skill (`.agents/skills/watchtower-workbench/SKILL.md` and the embedded pack in `internal/devpack`, with a new pack version and its `testdata` golden).
 
 **Interfaces:**
 - `kb.MediaReaderLine` names only `Image (AI description of an attached image)` sections. The link label constant and renderer go; a stray link row (none should exist) renders nothing.
 - `TestPromptBlocks_MediaSectionsAreData` keeps tying the two copies together.
 
-**Tests:** `go test ./internal/kb ./internal/chat/blocks ./internal/tools ./internal/devpack`.
+**Tests:** first `grep -rn MediaLinkLabel` over the module and fix every hit; then `go build ./... && go test ./internal/kb ./internal/chat ./internal/chat/blocks ./internal/tools ./internal/devpack`.
 
 ---
 
