@@ -111,4 +111,24 @@ final class PasteTokensTests: XCTestCase {
         XCTAssertEqual(PasteTokens.liveRanges(in: "", kinds: kinds), [])
         XCTAssertEqual(PasteTokens.liveRanges(in: "[Image #1]", kinds: [:]), [], "no payload")
     }
+
+    func testInsertionStartsANewLineAfterAToken() {
+        let label = "[Pasted text #2 +40 lines]"
+        let first = "[Pasted text #1 +10 lines]"
+        let end = (first as NSString).length
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: end, length: 0), in: first), "\n" + label)
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: end + 1, length: 0), in: first + " "),
+                       "\n" + label, "a space between them aside")
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: 0, length: 0), in: first), label + "\n",
+                       "before a token: the line break goes after")
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: end + 1, length: 0), in: first + "\n"), label,
+                       "already on its own line")
+    }
+
+    func testInsertionNextToPlainTextStaysInline() {
+        let label = "[Image #1]"
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: 0, length: 0), in: ""), label)
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: 4, length: 0), in: "fix  now"), label)
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: 3, length: 0), in: "ab]"), label)
+    }
 }

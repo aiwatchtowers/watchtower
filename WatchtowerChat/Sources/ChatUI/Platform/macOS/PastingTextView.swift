@@ -126,14 +126,16 @@ public final class PastingTextView: NSTextView {
                 return
             }
             let range = self.string == before ? target : self.selectedRange()
-            guard self.shouldChangeText(in: range, replacementString: label) else {
+            let insertion = PasteTokens.insertion(label, at: range, in: self.string)
+            guard self.shouldChangeText(in: range, replacementString: insertion) else {
                 dropped?(label)
                 return
             }
-            self.textStorage?.replaceCharacters(in: range, with: label)
+            self.textStorage?.replaceCharacters(in: range, with: insertion)
             self.didChangeText()
             self.undoManager?.setActionName("Paste")
-            self.setSelectedRange(NSRange(location: range.location + (label as NSString).length, length: 0))
+            let labelEnd = (insertion as NSString).range(of: label).upperBound
+            self.setSelectedRange(NSRange(location: range.location + labelEnd, length: 0))
         }
     }
 
