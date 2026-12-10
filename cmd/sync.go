@@ -1205,7 +1205,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	defer closeReads()
 	bg := &towerBackground{}
 	lines, stopLines := chatLineDelivery(ctx, twinLines, d.WatchmanTwinRunning)
-	defer bg.wait(towerBackgroundBudget)
+	defer bg.wait()
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
 		Act:              towerActDeps(cfg, database, lines, d.WakeAutomations, bg.run),

@@ -201,7 +201,7 @@ func TestWatchmanLine_CleanStopFailsTheHeldLine(t *testing.T) {
 				require.Equal(t, "executing", r.row(t).Status)
 				start := time.Now()
 				r.stop()
-				r.bg.wait(towerBackgroundBudget)
+				r.bg.wait()
 				assert.Zero(t, time.Since(start), "the stop does not wait out its budget")
 				row := r.row(t)
 				assert.Equal(t, "failed", row.Status)
@@ -233,7 +233,7 @@ func TestWatchmanLine_StopDuringATry(t *testing.T) {
 					if answers {
 						time.AfterFunc(time.Second, func() { close(r.port.answer) })
 					}
-					r.bg.wait(towerBackgroundBudget)
+					r.bg.wait()
 					synctest.Wait()
 					row := r.row(t)
 					if answers {
