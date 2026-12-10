@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
 
@@ -86,6 +87,7 @@ type watchmanSettingsJSON struct {
 		AutoMerge string `json:"auto_merge"`
 		Hint      string `json:"hint"`
 	} `json:"pre_fill"`
+	LearningLine string `json:"learning_line"` // watchman.LearningLine
 }
 
 func runWatchmanSettingsGet(cmd *cobra.Command, _ []string) error {
@@ -110,6 +112,9 @@ func runWatchmanSettingsGet(cmd *cobra.Command, _ []string) error {
 	}
 	out.LastSaved.AutoMerge = s.LastSaved
 	out.PreFill.AutoMerge, out.PreFill.Hint = s.PreFill, s.PreFillHint
+	if out.LearningLine, err = watchman.LearningLine(database, watchmanSettingsGetFlagBench); err != nil {
+		return err
+	}
 	return writeJSON(cmd.OutOrStdout(), out)
 }
 

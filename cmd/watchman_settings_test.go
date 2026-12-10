@@ -47,9 +47,9 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	wb := strconv.FormatInt(agentsFixture(t), 10)
 	out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"armed", "auto_merge", "last_saved", "pre_fill", "sources", "workbench_id"}, jsonKeys(t, out))
+	assert.Equal(t, []string{"armed", "auto_merge", "last_saved", "learning_line", "pre_fill", "sources", "workbench_id"}, jsonKeys(t, out))
 	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","sources":{"auto_merge":"default"},
-		"last_saved":{"auto_merge":""},"armed":false,"pre_fill":{"auto_merge":"umbrella",
+		"last_saved":{"auto_merge":""},"armed":false,"learning_line":"Not learning on this project yet","pre_fill":{"auto_merge":"umbrella",
 		"hint":"Skip it and the first hand-over asks. Anything else — tell it in the chat below."}}`, out)
 
 	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--value", "off")
