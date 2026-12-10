@@ -401,6 +401,10 @@ func TestProgress_OtherWorkbenchHidden(t *testing.T) {
 	assert.Equal(t, task, p.Items[0].TargetID)
 	assert.Equal(t, 1, p.RoundsToday)
 	assert.Len(t, p.Timeline, 1)
+
+	root = newTarget(t, d, other, 0)
+	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
+	assert.Empty(t, progress(t, d, wb, newSession(t, d, wb, "claude", root), testNow).Items, "a root on another board has no tasks here")
 }
 
 // Blocking a review ends its round and is no "sent back", whatever follows.
