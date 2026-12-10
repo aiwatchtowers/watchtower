@@ -145,11 +145,12 @@ final class WatchmanArmingCopyTests: XCTestCase {
 
     func testBuilderCopy() {
         XCTAssertEqual(Copy.limitsLine, "Merging to main, messages to people and releases stay yours: Watchman parks them.")
+        XCTAssertEqual(Copy.limitsLineMergesMain, "Messages to people and releases stay yours: Watchman parks them.")
         // Spec §5 item 4: the sheet names the residual risks and points to the guide's list.
         XCTAssertEqual(Copy.residualRisk, "Not caught: deleting files outside the worktree from a script, "
             + "or messaging people from a script with its own token; more in Hand a session to Watchman in the guide.")
         XCTAssertTrue(Copy.sheetBody.hasPrefix("Watchman answers for you in the sessions you hand it"))
-        XCTAssertEqual(Copy.sheetTitle(workbench: "acme-api"), "Hand acme-api to Watchman?")
+        XCTAssertEqual(Copy.sheetTitle("acme-api"), "Hand acme-api to Watchman?")
         XCTAssertEqual(Copy.targetUnarmedCaption(target: 1820),
                        "Watchman answers for you in every session under #1820 until you take it back.")
         XCTAssertEqual(Copy.targetArmedCaption(target: 1820),
@@ -163,7 +164,7 @@ final class WatchmanArmingCopyTests: XCTestCase {
                            + "take #4 back on its panel")
         XCTAssertEqual(Copy.nothingToHandOver, "Nothing to hand over: no agent session is running")
         XCTAssertTrue(Copy.updateCLI.hasPrefix("Update Watchtower's command-line tool"))
-        XCTAssertEqual(Copy.sessionsChanged, "The running sessions changed since this opened — this is the new set.")
+        XCTAssertEqual(Copy.sessionsChanged, "The sessions to hand over changed since this opened — this is the new set.")
         XCTAssertTrue(Copy.sidecarNote.hasPrefix("Handed to Watchman"))
     }
 
@@ -225,6 +226,8 @@ final class WatchmanArmingCopyTests: XCTestCase {
 
         let learned = WatchmanArmSheetContent(workbench: "acme-api", reply: WatchmanArmReply(protectionWarning: ""))
         XCTAssertEqual(learned.lines.map(\.text), [Copy.limitsLine, Copy.residualRisk])
+        XCTAssertEqual(learned.lines(mergesMain: false), learned.lines)
+        XCTAssertEqual(learned.lines(mergesMain: true).map(\.text), [Copy.limitsLineMergesMain, Copy.residualRisk])
         XCTAssertEqual(learned.warnings, [])
     }
 

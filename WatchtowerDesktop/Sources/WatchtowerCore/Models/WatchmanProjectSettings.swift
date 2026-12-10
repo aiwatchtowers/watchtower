@@ -23,14 +23,25 @@ package struct WatchmanProjectSettings: Decodable, Equatable, Sendable {
         }
     }
 
+    /// Where each value comes from: `project` or `default`.
+    package struct Sources: Decodable, Equatable, Sendable {
+        package let autoMerge: String
+
+        enum CodingKeys: String, CodingKey {
+            case autoMerge = "auto_merge"
+        }
+    }
+
     /// The value in force: the project's own, else the default.
     package let autoMerge: String
+    package let sources: Sources
     /// What the setup card selects before the owner picks, and why.
     package let preFill: PreFill
     /// The Learning row's line; nil from a CLI that does not print it.
     package let learningLine: String?
 
     enum CodingKeys: String, CodingKey {
+        case sources
         case autoMerge = "auto_merge"
         case preFill = "pre_fill"
         case learningLine = "learning_line"

@@ -74,15 +74,15 @@ replaces: [watchman-hand-over]
 changed: Each hand-over takes an instruction, learning runs first, and a stopped agent is nudged.
 -->
 
-**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, also later ones; **Hand all running sessions to Watchman** in the menu bar, all of them. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first). With a goal it reads "Watchman · 2/5 · 6 h" and its own view replaces the terminal.
+**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, later ones too; **Hand all running sessions to Watchman** in the menu bar, all with a goal and merging chosen. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first). With a goal it reads "Watchman · 2/5 · 6 h" and its own view replaces the terminal.
 
-Each hand-over takes an optional instruction, followed within its limits; **Instruction…** edits it.
+The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks who merges if the project never chose. An optional instruction works within its limits. **Goal and criteria…** and **Instruction…** in the armed button's menu edit them. On "Changed elsewhere", **Reload** shows the newer goal in place of your text.
 
-A stopped agent is nudged after 3 minutes. If it stays stopped 3 minutes after the third nudge, with no new ask or commit, a session under an armed target is restarted once; it waits for you if that fails, the replacement stalls, or a nudge sits unsent 9 minutes. A nudge held by your draft is retried.
+A stopped agent is nudged after 3 minutes, three times at most, then waits for you or is [restarted once](watchman-finish.md).
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
 
-Handing over the first session on a workbench starts its learning like **Start learning**; the sheet shows the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them, and a guard stops the agent doing them itself. It merges approved work unless you [keep merging](watchman-finish.md#who-merges). Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), and commands hidden from the guard.
+The first hand-over on a workbench starts its learning; the sheet shows the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them, and a guard stops the agent doing them itself. It merges approved work unless you [keep merging](watchman-finish.md#who-merges). Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), and commands hidden from the guard.
 
 ### Read the night's journal
 <!-- learn
@@ -101,7 +101,7 @@ All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon 
 - **Decided**: each decision with what it chose, why, the earlier decisions it leaned on and its confidence (**Unsure** in this version).
 - **Checks nobody ran**: checks a session asked for that Watchman passed on.
 
-The night's header shows its span, when the Mac slept ("the Mac slept from 02:10 to 03:05, nothing ran") and the cost. While Watchman works, a "Deciding: …" line shows its current item; when the daemon is stopped, "Watchman is not running — the daemon is stopped" sits above the last night. A menu narrows it to one workbench.
+The night's header shows its span, when the Mac slept and the cost. While Watchman works, a "Deciding: …" line shows its current item; with the daemon stopped, "Watchman is not running" sits above the last night. A menu narrows it to one workbench.
 
 ### OK and Correct…
 <!-- learn
@@ -118,7 +118,7 @@ since: 0.29.0
 
 ## When it's empty or wrong
 
-- **No night yet** in the journal: no session was handed to Watchman yet.
+- **No night yet** in the journal: no session was handed over yet.
 - **Not measured** on a category: too few decisions yet.
 - Finish looks thin: handover asks count as questions. An agent's commit without `Co-Authored-By` can count as yours.
 

@@ -237,8 +237,7 @@ struct WatchmanArmControl: View {
 
     @ViewBuilder private var armedMenuItems: some View {
         if case let .session(id) = scope {
-            Button(Copy.menuGoal) { center.openGoal?(id) }
-                .disabled(center.openGoal == nil)
+            Button(Copy.menuGoal) { Task { await center.editGoal(sessionID: id, title: title) } }
             Button(Copy.instructionButton, action: editInstruction)
             Button(Copy.menuJournal) { center.openJournal?(id) }
                 .disabled(center.openJournal == nil)

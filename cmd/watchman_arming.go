@@ -70,7 +70,7 @@ func init() {
 	arm.Flags().StringVar(&watchmanArmFlagInstructionsFile, "instructions-file", "",
 		"set the instruction of what is handed over from this file (- = stdin; an empty file clears it); without it the stored one is kept")
 	arm.Flags().StringVar(&watchmanArmFlagHandOverFile, "hand-over-file", "",
-		"with --session: hand it over with the goal in this JSON file (- = stdin): target_id (the session's target, 0 = none), goal, criteria, instruction, auto_merge, revision")
+		"with --session: hand it over with the goal in this JSON file (- = stdin): target_id (the session's target, 0 = none), goal, criteria, instruction, auto_merge, revision, only_armed (true: refuse a session Watchman does not already have)")
 	arm.Flags().BoolVar(&watchmanArmFlagUndoTakeBack, "undo-take-back", false,
 		"with --session: put back what `watchman disarm --session` took back a moment ago")
 	arm.Flags().StringVar(&watchmanArmFlagTakenAt, "taken-at", "",

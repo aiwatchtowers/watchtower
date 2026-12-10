@@ -66,6 +66,9 @@ type HandOverRequest struct {
 	AutoMerge           *string // written only while the project has no setting of its own
 	Origin              string  // owner_ui | owner_phone | orchestrator | cli
 	Revision            int     // of the goal the caller read; 0 = none
+	// OnlyArmed: a goal for a session Watchman already has. Without an arming
+	// row of its own by the write it is ErrTakenBack, so an edit never arms.
+	OnlyArmed bool
 }
 
 type HandOverResult struct {
@@ -179,7 +182,8 @@ func (r HandOverRequest) Validate() error {
 // armed session keeps its arming row and gets the goal. The first hand-over
 // of a workbench turns Watchman and Agent analytics on there in the same
 // transaction. The preparation may take long: a session that was armed when
-// it began and was taken back since is ErrTakenBack, whoever did it.
+// it began and was taken back since is ErrTakenBack, whoever did it;
+// OnlyArmed also refuses one taken back before.
 func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
 	if err := r.Validate(); err != nil {
 		return HandOverResult{}, err
@@ -203,6 +207,11 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		}
 		if s.workbench != workbench {
 			return ErrStale // moved since the plan
+		}
+		if r.OnlyArmed {
+			if err := ownArming(tx, r.SessionID); err != nil {
+				return err
+			}
 		}
 		if wasArmed {
 			if err := stillArmed(tx, r.SessionID, armed); err != nil {
@@ -230,6 +239,20 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		return HandOverResult{}, err
 	}
 	return res, nil
+}
+
+// ownArming is ErrTakenBack when sessionID has no arming row of its own; an
+// armed target above it does not count.
+func ownArming(tx *sql.Tx, sessionID int64) error {
+	var own bool
+	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
+	if err != nil {
+		return fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	if !own {
+		return ErrTakenBack
+	}
+	return nil
 }
 
 // stillArmed is ErrTakenBack when the arming row a covered sessionID is gone,
