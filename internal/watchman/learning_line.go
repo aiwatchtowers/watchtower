@@ -43,6 +43,9 @@ func LearningLine(d *db.DB, workbenchID int64) (string, error) {
 	}
 	agree, total := 0, 0
 	for _, r := range rows {
+		if r.Status == BacktestNotMeasured {
+			continue // its Total can count decisions nobody replayed
+		}
 		agree += r.Agree
 		total += r.Total
 	}
