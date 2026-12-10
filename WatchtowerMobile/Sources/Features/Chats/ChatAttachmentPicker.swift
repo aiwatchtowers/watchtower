@@ -1,7 +1,6 @@
 import ChatWire
 import Foundation
 import ImageIO
-import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -24,6 +23,10 @@ struct ComposerAttachment: Identifiable, Equatable {
     var state: State = .ready
 
     var isImage: Bool { mime.hasPrefix("image/") }
+
+    /// The images one send takes (phone images spec §1).
+    static let imageLimit = 4
+    static let imageLimitNotice = "Up to 4 images"
 
     /// The same file under a fresh upload id (a refused upload is a finished record on the hub).
     func retried() -> Self {
@@ -67,7 +70,7 @@ enum ChatAttachmentPrep {
         return utType.conforms(to: .heic) || utType.conforms(to: .heif)
     }
 
-    private static func isImage(_ data: Data) -> Bool {
+    static func isImage(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), let type = CGImageSourceGetType(source) as String? else {
             return false
         }
@@ -147,55 +150,6 @@ enum ChatAttachmentPrep {
         FileManager.default.temporaryDirectory.appendingPathComponent("chat-attachments", isDirectory: true)
             .appendingPathComponent(hubID, isDirectory: true)
     }
-}
-
-/// The + menu (mockup 3a): Take photo, Photo library, Files. Dictation is the keyboard's own mic (no app code).
-struct ChatAttachmentMenu: View {
-    static let title = "Attach"
-    static let camera = "Take photo"
-    static let library = "Photo library"
-    static let files = "Files"
-    static let filesNote = "PDF, text, code — up to 30 MB per message"
-
-    let pick: (Source) -> Void
-
-    enum Source: Equatable {
-        case camera, library, files
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            option(Self.camera, symbol: "camera", source: .camera)
-                .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
-            Divider()
-            option(Self.library, symbol: "photo.on.rectangle", source: .library)
-            Divider()
-            option(Self.files, symbol: "doc", note: Self.filesNote, source: .files)
-        }
-        .padding(.horizontal, Spacing.large)
-        .padding(.top, Spacing.large)
-        .presentationDetents([.height(PhoneMetrics.attachMenuHeight)])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func option(_ title: String, symbol: String, note: String? = nil, source: Source) -> some View {
-        Button { pick(source) } label: {
-            HStack(spacing: Spacing.regular) {
-                Image(systemName: symbol).frame(width: PhoneMetrics.iconColumn).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    Text(title).font(TypeScale.rowTitle)
-                    if let note { Text(note).font(TypeScale.meta).foregroundStyle(.secondary) }
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: PhoneMetrics.minTouch)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// The file types the Files picker offers: what the limits can take.
-    static let fileTypes: [UTType] = [.image, .pdf, .plainText, .text, .sourceCode, .json, .xml, .commaSeparatedText, .html, .data]
 }
 
 /// The camera, through UIKit's picker: one photo as JPEG.

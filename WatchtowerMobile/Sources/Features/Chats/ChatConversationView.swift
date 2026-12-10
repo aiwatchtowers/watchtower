@@ -1,6 +1,5 @@
 import ChatUI
 import ChatWire
-import PhotosUI
 import SwiftUI
 import UIKit
 import WatchtowerChatText
@@ -10,7 +9,7 @@ import WatchtowerSync
 /// The conversation screen's shell (unified chat spec §6.3): `ChatUI`'s feed and composer over the hub's
 /// `RelayChatClient`, with the phone's own parts around them — the title, the placeholder while no feed is here, the
 /// line over the feed (an approval's answer, a send a relaunch gave back, a file that did not attach, a turn waiting
-/// for a slot), the attachment picker, the artifact and sources sheets, and the alert routing.
+/// for a slot), the + menu and pasted images, the artifact and sources sheets, and the alert routing.
 struct ChatConversationView: View {
     static let newChatLine = "It answers with your Slack, mail, Jira, meetings and memory."
     static let newChatTitle = "New chat"
@@ -31,11 +30,9 @@ struct ChatConversationView: View {
     @State private var artifact: ChatArtifactContent?
     @State private var sources: [ChatSource]?
     @State private var attachNotice: String?
-    @State private var attaching = false
+    /// A pick or paste was refused at the 4-image cap; reset once there is room again.
+    @State private var capRefused = false
     @State private var camera = false
-    @State private var library = false
-    @State private var files = false
-    @State private var photos: [PhotosPickerItem] = []
 
     init(route: ChatRoute, center: ChatsCenter, shot: ChatsShot? = nil) {
         self.route = route
@@ -66,28 +63,6 @@ struct ChatConversationView: View {
         }
         .sheet(isPresented: Binding(get: { sources != nil }, set: { if !$0 { sources = nil } })) {
             ChatSourcesList(sources: sources ?? []) { openURL($0) }
-        }
-        .sheet(isPresented: $attaching) {
-            ChatAttachmentMenu { source in
-                attaching = false
-                switch source {
-                case .camera: camera = true
-                case .library: library = true
-                case .files: files = true
-                }
-            }
-        }
-        .fullScreenCover(isPresented: $camera) {
-            ChatCameraPicker { data in
-                camera = false
-                if let data { attach(data: data, fileName: Self.photoName) }
-            }
-            .ignoresSafeArea()
-        }
-        .photosPicker(isPresented: $library, selection: $photos, maxSelectionCount: 4, matching: .images)
-        .onChange(of: photos) { _, items in loadPhotos(items) }
-        .fileImporter(isPresented: $files, allowedContentTypes: ChatAttachmentMenu.fileTypes, allowsMultipleSelection: true) { result in
-            importFiles(result)
         }
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
@@ -134,7 +109,9 @@ struct ChatConversationView: View {
         let gate = ChatsGateModel(inputs)
         let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
         ChatUI.ChatConversationView(
-            conversation: conversation, composer: composer, partActions: partActions(inputs), onAttach: { attaching = true },
+            conversation: conversation, composer: composer, partActions: partActions(inputs),
+            attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
+            onPasteData: { data, name in attach(data: data, fileName: name) },
             composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing
         )
         .environment(\.chatUIStyle, Self.style)
@@ -158,6 +135,7 @@ struct ChatConversationView: View {
         }
         .onChange(of: hold, initial: true) { composer.hold = hold }
         .onChange(of: hasFiles, initial: true) { composer.hasShellAttachments = hasFiles }
+        .onChange(of: imageRoom) { _, room in if room > 0 { capRefused = false } }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let line = topLine {
                 Text(line)
@@ -179,6 +157,9 @@ struct ChatConversationView: View {
         if let attachNotice { return attachNotice }
         if let id = conversation.conversationID ?? (route.isNew ? 0 : nil), let notice = center.drafts.draft(id).notice { return notice }
         if conversation.feed?.conversation.lease?.waitingSlot == true { return Self.waitingForSlot }
+        if let cap = Self.capNotice(refused: capRefused, files: center.drafts.draft(conversation.conversationID ?? 0).attachments) {
+            return cap
+        }
         return nil
     }
 
@@ -209,6 +190,27 @@ struct ChatConversationView: View {
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, Spacing.large)
+    }
+
+    private var imageRoom: Int { Self.imageRoom(center.drafts.draft(conversation.conversationID ?? 0).attachments) }
+
+    /// The images the draft still has room for.
+    static func imageRoom(_ files: [ComposerAttachment]) -> Int {
+        max(0, ComposerAttachment.imageLimit - files.filter(\.isImage).count)
+    }
+
+    /// "Up to 4 images" after a refused pick or paste, while the draft is still full (the off + says it otherwise).
+    static func capNotice(refused: Bool, files: [ComposerAttachment]) -> String? {
+        refused && imageRoom(files) == 0 ? ComposerAttachment.imageLimitNotice : nil
+    }
+
+    /// Stages a picked or pasted file into the draft; an image past the 4 is refused with "Up to 4 images", so a
+    /// paste over the cap keeps the first ones that fit. The refusal, or nil.
+    static func stageImage(_ data: Data, name: String, center: ChatsCenter, conversation key: Int64) -> String? {
+        if ChatAttachmentPrep.isImage(data), imageRoom(center.drafts.draft(key).attachments) == 0 {
+            return ComposerAttachment.imageLimitNotice
+        }
+        return center.attach(data: data, fileName: name, conversation: key)
     }
 
     /// Files wait in the draft: a saved chat may send them with no text.
@@ -306,25 +308,32 @@ struct ChatConversationView: View {
 
     // MARK: - Files
 
-    /// Prepares and stages a picked file into the draft: it uploads with the next send (`chat_attachment` first).
-    private func attach(data: Data, fileName: String) {
-        attachNotice = center.attach(data: data, fileName: fileName, conversation: conversation.conversationID ?? 0)
+    /// Prepares and stages a picked or pasted file into the draft: it uploads with the next send (`chat_attachment`
+    /// first). False when refused (the reason shows over the feed).
+    @discardableResult
+    private func attach(data: Data, fileName: String) -> Bool {
+        let notice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
+        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+        return notice == nil
     }
 
-    private func loadPhotos(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
-        photos = []
-        Task {
-            for (index, item) in items.enumerated() {
-                guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+    private func add(_ pick: ImagePick) {
+        switch pick {
+        case let .camera(data):
+            attach(data: data, fileName: Self.photoName)
+        case let .library(images):
+            for (index, data) in images.enumerated() {
+                let ext = (PastedImageName.for(data) as NSString).pathExtension
                 attach(data: data, fileName: "Photo \(index + 1).\(ext)")
             }
+        case let .pasted(images):
+            for data in images { attach(data: data, fileName: PastedImageName.for(data)) }
+        case let .files(urls):
+            importFiles(urls)
         }
     }
 
-    private func importFiles(_ result: Result<[URL], Error>) {
-        guard case let .success(urls) = result else { return }
+    private func importFiles(_ urls: [URL]) {
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }

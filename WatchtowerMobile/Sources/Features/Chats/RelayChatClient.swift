@@ -426,6 +426,10 @@ final class RelayChatClient: ChatClient {
         } else {
             []
         }
+        // A queued message's files restored beside newer pills can pass the cap: refused, the draft kept.
+        if files.filter(\.isImage).count > ComposerAttachment.imageLimit {
+            return .refused(code: "too_many_images", message: ComposerAttachment.imageLimitNotice)
+        }
         let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,

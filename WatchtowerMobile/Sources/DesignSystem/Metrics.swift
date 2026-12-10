@@ -56,8 +56,8 @@ enum PhoneMetrics {
     static let chatThumb: CGFloat = 44
     /// An artifact card's icon (iPhone chat mockup 2d `.art .ico`).
     static let chatArtifactIcon: CGFloat = 28
-    /// The + menu's sheet (iPhone chat mockup 3a).
-    static let attachMenuHeight: CGFloat = 220
+    /// The round + left of a text field (phone images mockups `.plus`).
+    static let addButton: CGFloat = 34
 }
 
 /// The phone's view opacities: a closed card, a line not yet taken, a

@@ -33,8 +33,8 @@ public struct ChatComposerShellFiles {
 public struct ChatComposerView: View {
     @Bindable var model: ChatComposerModel
     let field: ChatComposerFieldConfig
-    /// Opens the platform's file picker (the phone's attachment menu); nil hides the phone's paperclip.
-    var onAttach: (() -> Void)?
+    /// The shell's attach button left of the field (the phone's + menu); nil: none.
+    var attachButton: AnyView?
     /// The routing pill and its lines (`ChatRoutingAccessory`): under the field on the Mac, over it on the phone, with
     /// the phone's project menu beside the pill. Nil: no routing accessory.
     var routing: ChatRoutingModel?
@@ -55,7 +55,7 @@ public struct ChatComposerView: View {
     public init(
         model: ChatComposerModel,
         field: ChatComposerFieldConfig,
-        onAttach: (() -> Void)? = nil,
+        attachButton: AnyView? = nil,
         routing: ChatRoutingModel? = nil,
         onAttachFiles: (([URL]) -> Void)? = nil,
         onPasteData: ((Data, String) async -> Bool)? = nil,
@@ -65,7 +65,7 @@ public struct ChatComposerView: View {
     ) {
         self.model = model
         self.field = field
-        self.onAttach = onAttach
+        self.attachButton = attachButton
         self.routing = routing
         self.onAttachFiles = onAttachFiles
         self.onPasteData = onPasteData
@@ -160,7 +160,7 @@ public struct ChatComposerView: View {
             },
             onPickerKey: { key, text, cursor in picker.handle(key, text: text, cursor: cursor) }
         )
-        .attachMenu(onAttach)
+        .attachButton(attachButton)
     }
 
     private func send() {
