@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
@@ -152,7 +153,8 @@ func watchmanTargetGoal(ctx context.Context, database *db.DB, target int64) (*wa
 }
 
 // readWatchmanJSON reads the JSON file (`-` = stdin) a goal or a hand-over
-// comes in; an unknown key is refused, so a misspelt one is not lost.
+// comes in; an unknown key is refused, so a misspelt one is not lost, and so
+// is anything after the one JSON value.
 func readWatchmanJSON(cmd *cobra.Command, path, what string, into any) error {
 	b, err := readWatchmanFile(cmd, path, what)
 	if err != nil {
@@ -163,13 +165,18 @@ func readWatchmanJSON(cmd *cobra.Command, path, what string, into any) error {
 	if err := dec.Decode(into); err != nil {
 		return fmt.Errorf("reading the %s: %w", what, err)
 	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("reading the %s: there is text after the JSON object", what)
+	}
 	return nil
 }
 
 // readWatchmanHandOver is the request `arm --hand-over-file` describes for
-// the session; without an instruction the stored one is kept.
+// the session; without an instruction the stored one is kept. target_id is
+// required: the target the goal was read on, 0 = the session had none.
 func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, error) {
 	var f struct {
+		TargetID    *int64   `json:"target_id"`
 		Goal        string   `json:"goal"`
 		Criteria    []string `json:"criteria"`
 		Instruction *string  `json:"instruction"`
@@ -179,7 +186,10 @@ func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, er
 	if err := readWatchmanJSON(cmd, watchmanArmFlagHandOverFile, "hand-over file", &f); err != nil {
 		return nil, err
 	}
-	r := &watchmangoal.HandOverRequest{SessionID: watchmanArmFlagSession, Goal: f.Goal, Criteria: f.Criteria,
+	if f.TargetID == nil {
+		return nil, errors.New("the hand-over file needs target_id: the session's target, 0 when it has none")
+	}
+	r := &watchmangoal.HandOverRequest{SessionID: watchmanArmFlagSession, TargetID: *f.TargetID, Goal: f.Goal, Criteria: f.Criteria,
 		Instruction: f.Instruction, AutoMerge: f.AutoMerge, Origin: "cli", Revision: f.Revision}
 	return r, r.Validate()
 }

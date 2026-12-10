@@ -125,10 +125,11 @@ func TestHandOver_Origins(t *testing.T) {
 		"orchestrator": {"orchestrator", "orchestrator"}, "cli": {"cli", "owner_ui"},
 	} {
 		d, wb := board(t)
-		session := newSession(t, d, wb, "claude", newTarget(t, d, wb, 0))
+		target := newTarget(t, d, wb, 0)
+		session := newSession(t, d, wb, "claude", target)
 		deps, _ := fakeDeps(d)
 		r := request(session)
-		r.Origin = origin
+		r.TargetID, r.Origin = target, origin
 		res, err := HandOver(context.Background(), deps, r)
 		require.NoError(t, err, origin)
 		assert.Equal(t, want, [2]string{armedBy(t, d, session), res.Goal.UpdatedBy}, origin)
@@ -142,31 +143,50 @@ func TestHandOver_Origins(t *testing.T) {
 	assert.Zero(t, written(t, d))
 }
 
-// The request's target: a session without one is bound to it; a session on
-// another one moved since the caller read it.
-func TestHandOver_NamedTarget(t *testing.T) {
-	d, wb := board(t)
-	one, two := newTarget(t, d, wb, 0), newTarget(t, d, wb, 0)
-	other, err := d.CreateWorkbench("other", t.TempDir())
-	require.NoError(t, err)
-	deps, _ := fakeDeps(d)
-
-	loose := request(newSession(t, d, wb, "claude", 0))
-	loose.TargetID = newTarget(t, d, other, 0)
-	_, err = HandOver(context.Background(), deps, loose)
-	require.ErrorIs(t, err, db.ErrNotInWorkbench)
-	loose.TargetID = one
-	res, err := HandOver(context.Background(), deps, loose)
-	require.NoError(t, err)
-	assert.Equal(t, one, res.TargetID)
-	assert.False(t, res.TargetCreated)
-	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM terminal_sessions WHERE target_id = ?`, one))
-
-	moved := request(newSession(t, d, wb, "claude", two))
-	moved.TargetID, moved.Revision = one, 1
-	_, err = HandOver(context.Background(), deps, moved)
-	require.ErrorIs(t, err, ErrStale)
-	assert.Empty(t, armedBy(t, d, moved.SessionID))
+// Revisions count per target, so a session that is on another target than
+// the one the caller saw is refused even when the revisions agree.
+func TestHandOver_TargetChangedIsStale(t *testing.T) {
+	for name, c := range map[string]struct {
+		saw, on  bool // a target: the caller saw one, the session is on another one
+		revision int
+	}{
+		"rebound":        {true, true, 1},
+		"bound since":    {false, true, 1},
+		"bound, no goal": {false, true, 0},
+		"unbound since":  {true, false, 1},
+		"never binds":    {true, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb := board(t)
+			seen, now := newTarget(t, d, wb, 0), newTarget(t, d, wb, 0)
+			var goals []Goal
+			if c.revision == 1 {
+				for _, id := range []int64{seen, now} {
+					judge(t, d, mustSet(t, d, id, 0, "a", "b").Criteria[0].ID, "met")
+					goals = append(goals, get(t, d, id))
+				}
+			}
+			on := int64(0)
+			if c.on {
+				on = now
+			}
+			r := request(newSession(t, d, wb, "claude", on))
+			if c.saw {
+				r.TargetID = seen
+			}
+			r.Revision = c.revision
+			before := written(t, d)
+			deps, syncs := fakeDeps(d)
+			_, err := HandOver(context.Background(), deps, r)
+			require.ErrorIs(t, err, ErrStale)
+			for _, g := range goals {
+				assert.Equal(t, g, get(t, d, g.TargetID))
+			}
+			assert.Equal(t, before, written(t, d), "no arming, no target, no binding")
+			assert.Empty(t, armedBy(t, d, r.SessionID))
+			assert.Zero(t, *syncs)
+		})
+	}
 }
 
 func refusedHandOver(t *testing.T, kind, change string, want error) {
@@ -195,7 +215,8 @@ func TestHandOver_RefusedForFinishedSession(t *testing.T) {
 
 func TestSyncArming_TxFailedNoEffects(t *testing.T) {
 	d, wb := board(t)
-	session := newSession(t, d, wb, "claude", newTarget(t, d, wb, 0))
+	target := newTarget(t, d, wb, 0)
+	session := newSession(t, d, wb, "claude", target)
 	deps, syncs := fakeDeps(d)
 	arm(t, d, session, "cli")
 	refuse(t, d, "INSERT", "watchman_takebacks")
@@ -203,7 +224,7 @@ func TestSyncArming_TxFailedNoEffects(t *testing.T) {
 	require.ErrorContains(t, err, "refused")
 	assert.Equal(t, "cli", armedBy(t, d, session), "the arming is still there")
 	stale := request(session)
-	stale.Revision = 4
+	stale.TargetID, stale.Revision = target, 4
 	_, err = HandOver(context.Background(), deps, stale)
 	require.ErrorIs(t, err, ErrStale)
 	_, err = UndoTakeBack(context.Background(), deps, session)

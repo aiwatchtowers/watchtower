@@ -93,13 +93,24 @@ func DeleteWatchmanArmingTx(tx *sql.Tx, scope string, refID int64) (*WatchmanArm
 	return &a, nil
 }
 
-// ClearWatchmanArming removes every row; n is how many there were.
+// ClearWatchmanArming removes every row, and every Undo copy of an earlier
+// Take back with them; n is how many rows there were.
 func (db *DB) ClearWatchmanArming() (n int64, err error) {
-	res, err := db.Exec(`DELETE FROM watchman_arming`)
+	err = db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM watchman_arming`)
+		if err != nil {
+			return err
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM watchman_takebacks`)
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("disarming watchman: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any

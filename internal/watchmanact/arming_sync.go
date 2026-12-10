@@ -45,10 +45,13 @@ func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map
 		if arming == nil {
 			if arming, err = d.ListWatchmanArming(); err != nil {
 				res.SidecarError += "; " + err.Error()
+				res.ArmedUnknown = true
 			}
 		}
 	}
-	res.Armed = watchman.ArmedEntries(arming)
+	if !res.ArmedUnknown {
+		res.Armed = watchman.ArmedEntries(arming)
+	}
 	res.HooksWarning = ensureArmedHooks(ctx, workspace, d)
 	restoreHooks(ctx, workspace, d, armedBefore)
 	if nudge != nil {

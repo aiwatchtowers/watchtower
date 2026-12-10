@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -84,16 +85,20 @@ func TestWatchmanArm_HandOverFile(t *testing.T) {
 	_, err := d.Exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, s1)
 	require.NoError(t, err)
 	id := strconv.FormatInt(s1, 10)
+	other := strconv.FormatInt(goalTarget(t, wb), 10)
 	targets := countIn(t, `SELECT COUNT(*) FROM targets`)
 
 	// Refused before anything is written, the first-time turn-on included.
 	for file, want := range map[string]string{
-		`{"goal": " ", "criteria": ["a"], "revision": 0}`:                                  "Hand over needs a goal and a criterion",
-		`{"goal": "ship it", "criteria": ["a", "a"], "revision": 0}`:                       "Criterion repeats: a",
-		`{"goal": "ship it", "criteria": ["a"], "revision": 3}`:                            "Changed elsewhere — reload",
-		`{"goal": "ship it", "criteria": ["a"], "auto_merge": "acme"}`:                     "auto_merge",
-		`{"goal": "ship it", "criteria": ["a"], "instruction": "cut\u0000", "revision":0}`: "NUL",
-		`{"goal": "ship it", "done_when": ["a"]}`:                                          "done_when",
+		`{"target_id": 0, "goal": " ", "criteria": ["a"], "revision": 0}`:                                   "Hand over needs a goal and a criterion",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a", "a"], "revision": 0}`:                        "Criterion repeats: a",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "revision": 3}`:                             "Changed elsewhere — reload",
+		`{"target_id": ` + other + `, "goal": "ship it", "criteria": ["a"], "revision": 0}`:                 "Changed elsewhere — reload",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "auto_merge": "acme"}`:                      "auto_merge",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "instruction": "cut\u0000", "revision": 0}`: "NUL",
+		`{"target_id": 0, "goal": "ship it", "done_when": ["a"]}`:                                           "done_when",
+		`{"goal": "ship it", "criteria": ["a"], "revision": 0}`:                                             "target_id",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"]}{"goal": "or not"}`:                          "hand-over file",
 		`not json`: "hand-over file",
 	} {
 		r, out, err := armCLI(t, "arm", "--session", id, "--json", "--hand-over-file", instructionFile(t, file))
@@ -107,7 +112,7 @@ func TestWatchmanArm_HandOverFile(t *testing.T) {
 	assert.Equal(t, targets, countIn(t, `SELECT COUNT(*) FROM targets`))
 	assert.Zero(t, *nudges)
 
-	rootCmd.SetIn(strings.NewReader(`{"goal": "ship it", "criteria": ["a", "b"], "instruction": "keep it small", "auto_merge": "umbrella", "revision": 0}`))
+	rootCmd.SetIn(strings.NewReader(`{"target_id": 0, "goal": "ship it", "criteria": ["a", "b"], "instruction": "keep it small", "auto_merge": "umbrella", "revision": 0}`))
 	t.Cleanup(func() { rootCmd.SetIn(nil) })
 	r, out, err := armCLI(t, "arm", "--session", id, "--json", "--hand-over-file", "-")
 	require.NoError(t, err, out)
@@ -252,6 +257,9 @@ func TestWatchmanGoal_GetSetJSON(t *testing.T) {
 	assert.Contains(t, out, "ship it all")
 	assert.Contains(t, out, "[open] b")
 
+	two := instructionFile(t, `{"goal": "ship it", "criteria": ["a"]} {"goal": "or not", "criteria": ["a"]}`)
+	_, _, err = goalCLI(t, "set", "--target", id, "--file", two, "--revision", "2")
+	require.ErrorContains(t, err, "goal file")
 	_, _, err = goalCLI(t, "set", "--target", "999", "--file", file)
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, watchmangoal.ErrStale))
@@ -272,4 +280,133 @@ func TestWatchmanGoalSet_RefusedUnderAgent(t *testing.T) {
 	require.NoError(t, err, out)
 	require.NotNil(t, r.Goal)
 	assert.Equal(t, "ship acme", r.Goal.Goal)
+}
+
+// The session is on another target than the sheet was opened on, with the
+// same revision: refused before the first-time turn-on.
+func TestWatchmanArm_HandOverFileReboundSession(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	seen, now := goalTarget(t, wb), goalTarget(t, wb)
+	s1, _ := armSession(t, wb, "claude", now, false)
+	file := instructionFile(t, `{"target_id": `+strconv.FormatInt(seen, 10)+`, "goal": "ship it", "criteria": ["a"], "revision": 1}`)
+	_, _, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--hand-over-file", file)
+	require.ErrorIs(t, err, watchmangoal.ErrStale)
+	enabled, _, _ := watchmanState(t, wb)
+	assert.False(t, enabled)
+	assert.Equal(t, 2, countIn(t, `SELECT COUNT(*) FROM watchman_goals WHERE goal = 'ship acme' AND revision = 1`))
+}
+
+// Once a session is handed over again, or everything is taken back, an
+// older Take back cannot be undone.
+func TestWatchmanArm_DropsUndoCopy(t *testing.T) {
+	for _, route := range []string{"--session", "--target", "--all-running", "none"} {
+		t.Run(route, func(t *testing.T) {
+			wb, _ := watchmanFixture(t)
+			target := goalTarget(t, wb)
+			s1, _ := armSession(t, wb, "claude", target, false)
+			id := strconv.FormatInt(s1, 10)
+			run := func(args ...string) {
+				t.Helper()
+				_, out, err := armCLI(t, args...)
+				require.NoError(t, err, out)
+			}
+			run("arm", "--session", id)
+			run("disarm", "--session", id)
+			require.Equal(t, 1, countIn(t, `SELECT COUNT(*) FROM watchman_takebacks`))
+			switch route {
+			case "--session":
+				run("arm", "--session", id)
+			case "--target":
+				run("arm", "--target", strconv.FormatInt(target, 10))
+			case "--all-running":
+				run("arm", "--all-running")
+			}
+			if route != "none" {
+				assert.Zero(t, countIn(t, `SELECT COUNT(*) FROM watchman_takebacks`), "the arm drops it")
+			}
+			run("disarm", "--all")
+			_, _, err := armCLI(t, "arm", "--undo-take-back", "--session", id)
+			require.ErrorIs(t, err, watchmangoal.ErrTooLateToUndo)
+			assert.Empty(t, armingRows(t))
+		})
+	}
+}
+
+// A session that loses its goal between the check and the write refuses the
+// whole batch. The trigger moves it at the first-time turn-on, which runs
+// between the two.
+func TestWatchmanArm_GoalRecheckedInTransaction(t *testing.T) {
+	for _, to := range []string{"goalless target", "no target"} {
+		for _, all := range []bool{false, true} {
+			t.Run(to+" all="+strconv.FormatBool(all), func(t *testing.T) {
+				wb, _ := watchmanFixture(t)
+				moved, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+				_, _ = armSession(t, wb, "claude", goalTarget(t, wb), false)
+				id, value := strconv.FormatInt(moved, 10), "NULL"
+				if to == "goalless target" {
+					value = strconv.FormatInt(plainTarget(t, wb), 10)
+				}
+				var path string
+				_, err := openAgentsTestMain(t, &path).Exec(`CREATE TRIGGER rebind AFTER INSERT ON watchman_workbenches BEGIN
+					UPDATE terminal_sessions SET target_id = ` + value + ` WHERE id = ` + id + `; END`)
+				require.NoError(t, err)
+				args := []string{"arm", "--instructions-file", instructionFile(t, "be careful"), "--session", id}
+				if all {
+					args = append(args[:3], "--all-running")
+				}
+				_, _, err = armCLI(t, args...)
+				require.ErrorIs(t, err, watchmangoal.ErrEmpty)
+				enabled, _, _ := watchmanState(t, wb)
+				require.True(t, enabled, "the early check passed")
+				assert.Empty(t, armingRows(t))
+				assert.Zero(t, countIn(t, `SELECT COUNT(*) FROM watchman_instructions`))
+			})
+		}
+	}
+}
+
+// The arming rows cannot be read back: disarm says so, not "nothing".
+func TestWatchmanDisarm_UnknownRest(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	target := goalTarget(t, wb)
+	s1, _ := armSession(t, wb, "claude", target, false)
+	id := strconv.FormatInt(s1, 10)
+	_, out, err := armCLI(t, "arm", "--session", id)
+	require.NoError(t, err, out)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	_, err = d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, 'garbage', 'cli')`, target)
+	require.NoError(t, err)
+
+	_, out, err = armCLI(t, "disarm", "--session", id)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "nothing now")
+	assert.Contains(t, out, "Taken back. What Watchman still has could not be read.")
+
+	_, out, err = armCLI(t, "arm", "--undo-take-back", "--session", id)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Handed to Watchman. The list of what it has could not be read.")
+	_, out, err = armCLI(t, "disarm", "--session", id, "--json")
+	require.NoError(t, err, out)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(out), &raw), out)
+	assert.Equal(t, "null", string(raw["armed"]))
+	assert.Equal(t, "true", string(raw["ok"]))
+}
+
+// A session still armed in a repository the guard cannot be installed in.
+func TestWatchmanDisarm_PrintsHooksWarning(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	s2, folder := gitRepoSession(t, wb)
+	gitOut, err := exec.Command("git", "-C", folder, "config", "core.worktree", folder).CombinedOutput()
+	require.NoError(t, err, string(gitOut))
+	for _, s := range []int64{s1, s2} {
+		_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s, 10))
+		require.NoError(t, err, out)
+	}
+	_, out, err := armCLI(t, "disarm", "--session", strconv.FormatInt(s1, 10))
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Watchman still has: session "+strconv.FormatInt(s2, 10))
+	assert.Contains(t, out, "cannot be installed in ")
 }

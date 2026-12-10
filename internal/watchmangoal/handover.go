@@ -24,16 +24,19 @@ type Deps struct {
 }
 
 // SyncResult is what the arming effects left behind: the rows are written
-// whatever it says, and the daemon's upkeep repairs a failure.
+// whatever it says, and the daemon's upkeep repairs a failure. ArmedUnknown:
+// the rows could not be read back, so a nil Armed does not mean "nothing".
 type SyncResult struct {
 	Armed                      []watchman.ArmedEntry
+	ArmedUnknown               bool
 	SidecarError, HooksWarning string
 }
 
-// HandOverRequest hands SessionID to Watchman with a goal. TargetID 0 is the
-// session's own target, or a new one made from the goal when it has none; a
-// TargetID binds a session that has none, and is ErrStale when the session
-// is on another one by now.
+// HandOverRequest hands SessionID to Watchman with a goal. TargetID is the
+// session's target as the caller saw it, 0 = none; any other target by now,
+// or none, is ErrStale (revisions count per target, so Revision alone does
+// not tell two targets apart). A session on no target gets a new one made
+// from the goal.
 type HandOverRequest struct {
 	SessionID, TargetID int64
 	Goal                string
@@ -163,10 +166,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
-		if _, err := db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction); err != nil {
-			return err
-		}
-		_, err = db.TakeWatchmanTakebackTx(tx, r.SessionID)
+		_, err = db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction)
 		return err
 	})
 	if err != nil {
@@ -177,27 +177,47 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 
 // handOverTarget is the target the goal goes on; the session is bound to it.
 func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int64, created bool, err error) {
+	if r.TargetID != s.target.Int64 { // an unbound session reads as 0
+		return 0, false, ErrStale
+	}
 	if s.target.Valid {
-		if r.TargetID != 0 && r.TargetID != s.target.Int64 {
-			return 0, false, ErrStale
-		}
 		return s.target.Int64, false, nil
 	}
-	id = r.TargetID
-	if id == 0 {
-		actor := db.ActorOwner
-		if r.Origin == "orchestrator" {
-			actor = db.ActorAgent
-		}
-		ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, actor, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
-		if err != nil {
-			return 0, false, fmt.Errorf("making a target from the goal: %w", err)
-		}
-		id, created = ids[0], true
-	} else if err := db.CheckTargetInWorkbenchTx(tx, s.workbench, id); err != nil {
-		return 0, false, err
+	actor := db.ActorOwner
+	if r.Origin == "orchestrator" {
+		actor = db.ActorAgent
 	}
-	return id, created, db.SetSessionTargetTx(tx, r.SessionID, sql.NullInt64{Int64: id, Valid: true})
+	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, actor, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
+	if err != nil {
+		return 0, false, fmt.Errorf("making a target from the goal: %w", err)
+	}
+	return ids[0], true, db.SetSessionTargetTx(tx, r.SessionID, sql.NullInt64{Int64: ids[0], Valid: true})
+}
+
+// Querier is a *db.DB or a *sql.Tx.
+type Querier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// WithoutGoal is the ids of the arming rows that have no goal: a target
+// without one, a session on such a target, on none, or gone.
+func WithoutGoal(q Querier, rows []db.WatchmanArming) ([]int64, error) {
+	var ids []int64
+	for _, r := range rows {
+		query := `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?)`
+		if r.Scope == "session" {
+			query = `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id =
+				(SELECT target_id FROM terminal_sessions WHERE id = ? AND ` + db.NotDeletingSQL + `))`
+		}
+		var has bool
+		if err := q.QueryRow(query, r.RefID).Scan(&has); err != nil {
+			return nil, fmt.Errorf("reading the goal of %s %d: %w", r.Scope, r.RefID, err)
+		}
+		if !has {
+			ids = append(ids, r.RefID)
+		}
+	}
+	return ids, nil
 }
 
 func setAutoMerge(tx *sql.Tx, workbench int64, value string, now time.Time) error {
