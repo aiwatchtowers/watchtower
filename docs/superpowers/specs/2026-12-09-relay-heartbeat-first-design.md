@@ -174,7 +174,7 @@ heartbeat — and never anything else the heartbeat carries.
 - **Copy in a gone epoch:** dropped, no resend of unechoed actions. Test:
   `RelayFeedTests.testGoneEpochHeartbeatDoesNotRequeueActions`.
 - **Phone restarts:** the meta row is on disk; nothing to resume. Covered by
-  `ReplicaStoreTests.testMergedHeartbeatTakesTheNewerStamp`.
+  `ReplicaStoreHeartbeatTests.testMergedHeartbeatTakesTheNewerStamp`.
 - **Route moves to CloudKit:** no new copies; the stored stamp only ages, so it can never make a gone Mac look alive
   longer than its own last heartbeat. Test: `RelayFeedTests.testMailboxStampNeverOutlivesItsOwnAge`.
 - **Old phone, new hub:** an old Kit does not list `heartbeat` among relay kinds: `SecureTransport` drops it and
