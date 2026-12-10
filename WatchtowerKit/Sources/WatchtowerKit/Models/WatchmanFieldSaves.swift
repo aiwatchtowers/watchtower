@@ -46,9 +46,9 @@ struct WatchmanFieldSaves<Value: Equatable> {
             let oldest = saves[0]
             guard let limit = oldest.limit, oldest.moved || recorded == oldest.value || now >= limit else { return }
             saves.removeFirst()
-            // Only the removed save's own record is a new start for the next one; any other value counts against it too.
-            if !saves.isEmpty, recorded == oldest.value {
-                saves[0].atTap = recorded
+            // The removed save's own record is a new start for every later one; any other value counts against them too.
+            if recorded == oldest.value {
+                for index in saves.indices { saves[index].atTap = recorded }
             }
         }
     }
