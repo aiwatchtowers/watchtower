@@ -4,6 +4,7 @@ import GRDB
 import Observation
 import os
 import WatchtowerE2ETesting
+import WatchtowerHostedRelay
 import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
@@ -636,5 +637,27 @@ extension ReplicaStore {
         }
         let stamp = try XCTUnwrap(row, "no kept copy of \(recordName)")
         try dropKeptChat(recordName: recordName, epoch: UInt32(stamp["epoch"] as Int64), seq: stamp["seq"])
+    }
+}
+
+extension MacReachability {
+    /// Asleep with data as old as the last contact.
+    static func asleep(lastSeen: Date) -> Self { .asleep(lastSeen: lastSeen, dataAt: lastSeen) }
+}
+
+extension HeartbeatPayload {
+    /// Acme Mac's heartbeat seen at `updatedAt`, its data from `dataAt` (the same time when nil).
+    static func stamped(_ updatedAt: Date, dataAt: Date? = nil) -> Self {
+        Self(
+            updatedAt: updatedAt, appVersion: "1", hubID: "hub", macName: "Acme Mac", flavor: .default,
+            lastPublishAt: dataAt ?? updatedAt, lastRelayAt: nil, relayBacklog: 0, accounts: [],
+            enabledAt: updatedAt, ownerUser: "", sharing: .none, dataUpdatedAt: dataAt)
+    }
+}
+
+/// A relay socket that never opens: every op goes over HTTPS.
+struct NoSocketDialer: RelaySocketDialer {
+    func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
+        throw URLError(.cannotConnectToHost)
     }
 }

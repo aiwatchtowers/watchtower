@@ -69,6 +69,7 @@ final class ScreenshotTourTests: XCTestCase {
         let (root, _) = try makeDemoRoot()
         var rows = try await captureParkedFeed(into: dir, linking: root.linking)
         rows += try await captureTerm(host: ScreenshotHost(directory: dir, env: root.env, linking: root.linking))
+        rows += try await captureCatchingUp(host: ScreenshotHost(directory: dir, env: root.env, linking: root.linking))
         let written = try FileManager.default.contentsOfDirectory(atPath: path)
             .filter { name in rows.contains { name.hasPrefix($0.number + "-") } && name.hasSuffix(".png") }
         XCTAssertEqual(written.count, 3 * rows.count)
@@ -611,22 +612,24 @@ final class ScreenshotTourTests: XCTestCase {
             ScreenshotHost.IndexRow(
                 number: "06s", view: "WorkbenchView", source: "Features/Workbench/WorkbenchView.swift", reached: "bare stack, Mac asleep"
             ),
-            ScreenshotHost.IndexRow(number: "06f", view: "ReplicaFreshnessText", source: source, reached: "leaf views, stuck/stale/offline")
+            ScreenshotHost.IndexRow(
+                number: "06f", view: "ReplicaFreshnessText", source: source, reached: "leaf views, stuck/stale/offline/catching up"
+            )
         ]
     }
 
-    /// The freshness line's three states (#1873), from heartbeats built for each.
+    /// The freshness line's states (#1873, #2771's catching up), from heartbeats built for each.
     private static func freshnessStates(now: Date) -> some View {
-        func beat(age: TimeInterval, stuck: TimeInterval?) -> HeartbeatPayload {
-            HeartbeatPayload(
-                updatedAt: now.addingTimeInterval(-age), appVersion: "1", hubID: "h", macName: "Acme Mac", flavor: .default,
-                lastPublishAt: now.addingTimeInterval(-age), lastRelayAt: nil, relayBacklog: 0, accounts: [], enabledAt: now,
-                ownerUser: "", sharing: .none, stuckSince: stuck.map { now.addingTimeInterval(-$0) })
+        func beat(age: TimeInterval, dataAge: TimeInterval? = nil, stuck: TimeInterval? = nil) -> HeartbeatPayload {
+            freshnessBeat(now: now, age: age, dataAge: dataAge, stuck: stuck)
         }
+        let moved = now.addingTimeInterval(-30)
         let models = [
-            ReplicaFreshness(heartbeat: beat(age: 60, stuck: 3_600), linked: true, relayUnansweredSince: nil, now: now),
-            ReplicaFreshness(heartbeat: beat(age: 7_200, stuck: nil), linked: true, relayUnansweredSince: nil, now: now),
-            ReplicaFreshness(heartbeat: beat(age: 60, stuck: nil), linked: true, relayUnansweredSince: now.addingTimeInterval(-120), now: now)
+            ReplicaFreshness(heartbeat: beat(age: 60, stuck: 3_600), linked: true, relayUnansweredSince: nil, loadProgressAt: nil, now: now),
+            ReplicaFreshness(heartbeat: beat(age: 7_200), linked: true, relayUnansweredSince: nil, loadProgressAt: nil, now: now),
+            ReplicaFreshness(
+                heartbeat: beat(age: 60), linked: true, relayUnansweredSince: now.addingTimeInterval(-120), loadProgressAt: nil, now: now),
+            ReplicaFreshness(heartbeat: beat(age: 60, dataAge: 2_400), linked: true, relayUnansweredSince: nil, loadProgressAt: moved, now: now)
         ].compactMap(\.self)
         return VStack(alignment: .leading, spacing: Spacing.regular) {
             ForEach(models, id: \.text) { ReplicaFreshnessText(model: $0) }
@@ -1118,7 +1121,7 @@ final class ScreenshotTourTests: XCTestCase {
                 availability: availability ?? .available(origin), phase: phase, unconfirmedPurchase: false, updateRequired: updateRequired,
                 wasPaying: wasPaying, route: route, relayOnly: relayOnly, hubOnRelayAt: hubOnRelay ? now : nil,
                 unansweredSince: outageMinutes.map { now.addingTimeInterval(-$0 * 60) }, request: request, pressRefusal: nil,
-                lastUpdate: lastUpdate, macName: macName, now: now
+                heartbeat: .stamped(lastUpdate), macName: macName, now: now
             ))
         }
         let onRelay = HubRoute.hostedRelay(macDeviceID: DemoSeed.Relay.workMac)
@@ -1485,7 +1488,7 @@ final class ScreenshotTourTests: XCTestCase {
             try XCTUnwrap(RelayBannerModel.banner(
                 availability: .available(origin), phase: phase, unconfirmedPurchase: unconfirmed, updateRequired: updateRequired,
                 wasPaying: true, route: .hostedRelay(macDeviceID: DemoSeed.Relay.workMac), relayOnly: true, hubOnRelayAt: nil,
-                unansweredSince: nil, request: nil, pressRefusal: nil, lastUpdate: nil, macName: link.macName, now: now,
+                unansweredSince: nil, request: nil, pressRefusal: nil, heartbeat: nil, macName: link.macName, now: now,
                 link: link, termHold: hold))
         }
         func row(_ link: LinkRecord, hold: RelayTermHold = .none) throws -> NowTermRow {
