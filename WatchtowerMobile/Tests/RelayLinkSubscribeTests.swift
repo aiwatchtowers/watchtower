@@ -362,8 +362,7 @@ final class RelayLinkSubscribeTests: XCTestCase {
     /// and asked for a slot.
     func testTheAccountCenterReachingPayingOpensTheKeptCode() async throws {
         let bed = AccountBed()
-        let center = bed.makeCenter()
-        center.start()
+        let (center, token) = try await registeredCenter(bed)
         let model = makeModel(relay: HostedRelayLinkOps(relay: bed.relay))
         model.followSubscription(center)
 
@@ -377,7 +376,6 @@ final class RelayLinkSubscribeTests: XCTestCase {
         XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")), "a cancelled Buy opens nothing")
         XCTAssertFalse(bed.ops.contains("openPairing"))
 
-        let token = try await bed.register()
         bed.sell(bed.row(token: token))
         await center.buy()
         XCTAssertEqual(center.purchase, .done)
@@ -388,11 +386,20 @@ final class RelayLinkSubscribeTests: XCTestCase {
 }
 
 extension RelayLinkSubscribeTests {
-    /// A center that pays: this phone registered on `bed` and bought.
-    private func payingCenter(_ bed: AccountBed) async throws -> RelayAccountCenter {
+    /// A center started over a registered phone: `start()` then begins at once with no pass, so a Buy's
+    /// `identityAppeared()` starts none either. A pass started by the Buy would sweep the sold row and read after
+    /// it, and that read, newer than the press's own, would end the press on S26 until it lands (a race on a slow
+    /// runner).
+    private func registeredCenter(_ bed: AccountBed) async throws -> (RelayAccountCenter, UUID) {
+        let token = try await bed.register()
         let center = bed.makeCenter()
         center.start()
-        let token = try await bed.register()
+        return (center, token)
+    }
+
+    /// A center that pays: this phone registered on `bed` and bought.
+    private func payingCenter(_ bed: AccountBed) async throws -> RelayAccountCenter {
+        let (center, token) = try await registeredCenter(bed)
         bed.sell(bed.row(token: token))
         await center.buy()
         XCTAssertEqual(center.purchase, .done)
@@ -403,8 +410,7 @@ extension RelayLinkSubscribeTests {
     /// the kept code again at once when the refusal shows: the second read says paying and the phone links.
     func testAPurchaseDuringTheScansReadOpensTheKeptCodeAtOnce() async throws {
         let bed = AccountBed()
-        let center = bed.makeCenter()
-        center.start()
+        let (center, token) = try await registeredCenter(bed)
         let model = makeModel()
         model.followSubscription(center)
         let payload = code()
@@ -414,7 +420,6 @@ extension RelayLinkSubscribeTests {
 
         let scan = Task { await model.open(payload.url()) }
         try await pollBounded({ self.relay.isParked("accountState") }, "the scan reads the account")
-        let token = try await bed.register()
         bed.sell(bed.row(token: token))
         await center.buy()
         XCTAssertEqual(center.purchase, .done)

@@ -393,7 +393,10 @@ enum SpecReviewShotFixtures {
     static func running() -> AnyView {
         view {
             let model = try model("running", status: "running", withResult: false)
-            return AnyView(SpecReviewView(model: model) {}.background(Color(nsColor: .textBackgroundColor)))
+            // Threads on: the whole document can be discussed before a result.
+            return AnyView(SpecReviewView(model: model) {}
+                .environment(\.specReviewThreads, threads([:]))
+                .background(Color(nsColor: .textBackgroundColor)))
         }
     }
 

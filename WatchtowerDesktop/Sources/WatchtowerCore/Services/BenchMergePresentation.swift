@@ -146,14 +146,24 @@ package struct BenchMergeOffer: Equatable, Sendable, Identifiable {
 package struct BenchMergeRefusal: Equatable, Sendable, Identifiable {
     package let fromName: String
     package let running: Int
+    /// The CLI's sentence for a refusal that is not about running sessions
+    /// (`goal_too_long`, #2727 §2); nil: the running-sessions text.
+    package let reason: String?
 
     package var id: String { fromName }
 
     package init(fromName: String, running: Int) {
         self.fromName = fromName
         self.running = running
+        reason = nil
+    }
+
+    package init(fromName: String, reason: String) {
+        self.fromName = fromName
+        running = 0
+        self.reason = reason
     }
 
     package var title: String { BenchMergePresentation.refusedTitle(from: fromName) }
-    package var text: String { BenchMergePresentation.refusedText(from: fromName, running: running) }
+    package var text: String { reason ?? BenchMergePresentation.refusedText(from: fromName, running: running) }
 }

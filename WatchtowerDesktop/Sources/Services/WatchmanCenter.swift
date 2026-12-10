@@ -102,6 +102,11 @@ final class WatchmanCenter {
     /// (`WatchmanInstructionQueries.workbenchText`) on each `refresh()`, for
     /// the Settings Goal field. AppState wires the database; nil: no read.
     @ObservationIgnored var readGoal: (@Sendable (Int64) async throws -> String)?
+    /// The Settings Goal Save (#2727 §6): a compare-and-set of the goal on
+    /// the text the field loaded, in one database write
+    /// (`WatchmanInstructionQueries.saveWorkbenchText`). AppState wires the
+    /// database; nil: Save reports it cannot write.
+    @ObservationIgnored var writeGoal: (@Sendable (WatchmanGoalSave) async throws -> WatchmanGoalSaveOutcome)?
 
     @ObservationIgnored private let runner: any CLIRunnerProtocol
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -437,8 +442,10 @@ final class WatchmanCenter {
         return ""
     }
 
+    /// Blank as Go sees it (`strings.TrimSpace`): a text of only U+200B is
+    /// a goal there, so it is sent, never taken for an empty field.
     nonisolated private static func blank(_ text: String) -> Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        WatchmanArmingCopy.goTrimmed(text).isEmpty
     }
 
     /// The arm behind a sheet: on success it closes and remembers the text;
@@ -514,7 +521,7 @@ final class WatchmanCenter {
 
     /// The text as Go stores it: trimmed and clipped.
     nonisolated private static func stored(_ text: String) -> String {
-        WatchmanArmingCopy.clipped(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        WatchmanInstructionQueries.storedText(text)
     }
 
     /// Every running session is armed only as an explicit set: a check that
@@ -692,29 +699,74 @@ final class WatchmanCenter {
         }
     }
 
-    /// Saves a workbench's project goal: `watchman instruct --workbench N
-    /// --text-file - --json`, the text on stdin (empty clears it); the goal
-    /// as Go stored it (trimmed, clipped). True once saved; otherwise the
-    /// goal's line says why and the field keeps its text.
-    @discardableResult
-    func saveGoal(workbench: Int64, text: String) async -> Bool {
+    /// Saves a workbench's project goal (#2727 §6): a compare-and-set on the
+    /// text the field loaded, for the workbench the field was opened for;
+    /// the goal as stored (trimmed, clipped; empty clears it). A Save that
+    /// wrote nothing — the goal changed since the load, the workbench was
+    /// merged or deleted, or the text is one Go refuses — comes back as
+    /// `.refused`, whose banner the field shows (it lives with the field's
+    /// draft, so a fresh field never shows an old one); a failed write shows
+    /// the goal's line. Either way the field keeps its text.
+    func saveGoal(_ request: WatchmanGoalSave) async -> WatchmanGoalSaveResult {
+        let workbench = request.workbench
+        let slot = WatchmanEditSlot.goal(workbench: workbench)
+        guard editing.saving.insert(slot).inserted else { return .failed }
+        defer { editing.saving.remove(slot) }
+        editing.errors[slot] = nil
+        guard let writeGoal else {
+            editing.errors[slot] = WatchmanSettingsCopy.saveFailed(Self.goalStoreMissing)
+            return .failed
+        }
+        let outcome: WatchmanGoalSaveOutcome
+        do {
+            outcome = try await writeGoal(request)
+        } catch {
+            print("[WatchmanCenter] saving the goal of workbench \(workbench) failed: \(error)")
+            editing.errors[slot] = WatchmanSettingsCopy.saveFailed(Self.message(error))
+            return .failed
+        }
+        switch outcome {
+        case let .saved(text):
+            goalTokens[workbench, default: 0] += 1
+            editing.goals[workbench] = text
+            editing.goalReadErrors[workbench] = nil
+            editing.goalSavedAt[workbench] = Date()
+            return .saved
+        case .changed: return .refused(.changed)
+        case .benchGone: return .refused(.benchGone)
+        case .tooLarge: return .refused(.tooLarge)
+        case .containsNUL: return .refused(.containsNUL)
+        }
+    }
+
+    /// Reload on the "changed since you opened it" banner: reads the saved
+    /// goal into the field's stored text. True once read (the field then
+    /// drops its draft and banner); a failed read shows the goal's read line
+    /// and keeps the banner and the typed text. The goal's controls are
+    /// disabled while it reads, so nothing is typed that the reset would
+    /// drop; a Reload while a Save or Reload of that goal runs does nothing.
+    func reloadGoal(workbench: Int64) async -> Bool {
+        guard let readGoal else { return false }
         let slot = WatchmanEditSlot.goal(workbench: workbench)
         guard editing.saving.insert(slot).inserted else { return false }
         defer { editing.saving.remove(slot) }
-        editing.errors[slot] = nil
-        let args = ["watchman", "instruct", "--workbench", String(workbench), "--text-file", "-", "--json"]
-        let outcome = await call(args, stdin: Data(text.utf8), timeout: Self.editTimeout)
-        if let failure = outcome.failure {
-            editing.errors[slot] = WatchmanSettingsCopy.saveFailed(failure)
+        let token = (goalTokens[workbench] ?? 0) + 1
+        goalTokens[workbench] = token
+        do {
+            let text = try await readGoal(workbench)
+            guard goalTokens[workbench] == token else { return false }
+            editing.goals[workbench] = text
+            editing.goalReadErrors[workbench] = nil
+            return true
+        } catch {
+            guard goalTokens[workbench] == token, !(error is CancellationError) else { return false }
+            print("[WatchmanCenter] reloading the goal of workbench \(workbench) failed: \(error)")
+            editing.goalReadErrors[workbench] = Self.message(error)
             return false
         }
-        let reply = try? JSONDecoder().decode(WatchmanInstructReply.self, from: outcome.stdout)
-        goalTokens[workbench, default: 0] += 1
-        editing.goals[workbench] = reply?.instructions ?? Self.stored(text)
-        editing.goalReadErrors[workbench] = nil
-        editing.goalSavedAt[workbench] = Date()
-        return true
     }
+
+    nonisolated static let goalStoreMissing = "the database is not open"
 
     /// True only when this read published its profile or its error; false
     /// when it was cancelled or a newer read overtook it.

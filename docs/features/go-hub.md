@@ -1019,6 +1019,22 @@ The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features
   epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
   keeps its meaning (moves when any kind finished). The phone's use of it is in
   [mobile-companion.md](mobile-companion.md) ("The data's age").
+- **Heartbeat copy** (board #2771). The data zone's `heartbeat` is saved last in a long log, so a phone coming back
+  after a night reads it at the tail of its pull. After each saved restamp (`kind == heartbeat`, payload changed) the
+  publisher's `OnSaved` (composed in `runtime.go`, `onSavedWith`; the session chat's callback still runs first) calls
+  `HeartbeatCopier.Notify(stamp)` with `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`. `Notify` never
+  blocks (it runs under the publisher's cycle lock; a pending notify absorbs the next and the newest stamp wins).
+  `HeartbeatCopier.Run`, one goroutine on the hub's context, calls `Processor.CopyHeartbeat`: for every linked relay
+  phone it seals one record, plain name `heartbeat`, kind `heartbeat`, payload `wire.HeartbeatStamp`
+  (`{"updated_at": …}`), hub → phone in the epoch the phone is known to open (`Config.HeldEpoch`), and saves it into
+  that phone's mailbox as an upsert (`ExpectNone`: one live record per mailbox), one bounded save per phone
+  (`HeartbeatCopyWriteTimeout`). A phone known to open no epoch is skipped, and so is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a phone built before the copy's exception would hold its relay feed on a record it cannot open yet; a current one drops such a copy). Only on the relay route: a paused or
+  standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy. The copy is never the truth: a failed
+  save is logged once per failure streak (`hub: heartbeat copy to mailbox failed`, device-free) and does not stop the
+  other phones: the written ones stand, and only the failed ones wait for the next restamp (at least every `HeartbeatInterval`, 15 min); a restarted hub
+  copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
+  [relay-client.md](relay-client.md) ("Heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
+  `internal/hub/actions/heartbeat_copy_test.go`, `internal/hub/heartbeat_copy_runtime_test.go`.
 
 ## Live link (2026-11-18, #1992)
 

@@ -46,6 +46,27 @@ final class SpecReviewThreadQueriesTests: XCTestCase {
         XCTAssertEqual(SpecReviewThreadKey.contextType, "spec_review_thread")
     }
 
+    /// Go's `internal/specreview/testdata/chapter_keys.json`, read in place:
+    /// a chapter's thread key is its normalised heading's hash.
+    func testChapterKeyMatchesGoFixture() throws {
+        struct ChapterCase: Decodable {
+            let heading: String
+            let itemKey: String
+            enum CodingKeys: String, CodingKey { case heading, itemKey = "item_key" }
+        }
+        let url = Self.threadKeysFixture.deletingLastPathComponent().appendingPathComponent("chapter_keys.json")
+        let cases = try JSONDecoder().decode([ChapterCase].self, from: Data(contentsOf: url))
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            XCTAssertEqual(SpecReviewThreadKey.chapterKey(heading: c.heading), c.itemKey, c.heading)
+        }
+        XCTAssertEqual(SpecReviewThreadKey.documentKey, "doc")
+        XCTAssertTrue(SpecReviewThreadKey.isDocumentPart("doc"))
+        XCTAssertTrue(SpecReviewThreadKey.isDocumentPart("hd:49a25f9feefa"))
+        XCTAssertFalse(SpecReviewThreadKey.isDocumentPart("ag:abc"))
+        XCTAssertFalse(SpecReviewThreadKey.isDocumentPart("document"))
+    }
+
     private func reviewAsk(_ d: Database, projectID: Int64, previous: Int64? = nil) throws -> Int64 {
         let id = try TestDatabase.insertOwnerAsk(d, projectID: projectID, kind: "review", docPath: "docs/spec.md")
         try d.execute(sql: "UPDATE owner_asks SET previous_ask_id = ? WHERE id = ?", arguments: [previous, id])

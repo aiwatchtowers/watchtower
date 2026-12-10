@@ -65,6 +65,20 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// The pull in flight and the zones it still owes (`HostedRelayTransport+Pull.swift`).
     var pullTask: Task<Void, any Error>?
     var zonesToPull: Set<CloudZoneID> = []
+    /// The pull's waker, waiting for a zone owed mid-pull, and a wake that came before it waited (`runLanes`).
+    var laneWake: CheckedContinuation<Void, Never>?
+    var laneWakeOwed = false
+    /// The pulls socket events started or joined, each with its watcher (`pullForEvent`), and the zones owed by
+    /// events that came while a cancelled pull was still ending.
+    var eventPullWatchers: [Task<Void, any Error>: Task<Void, Never>] = [:]
+    var zonesAfterCancelledPull: Set<CloudZoneID> = []
+    var afterCancelledPullWatcher: Task<Void, Never>?
+    /// The current after-cancel watcher's token: the attach's end moves it on, so a stale watcher touches nothing.
+    var afterCancelledPullToken = 0
+    /// Zones an event of the live attach owes whose lane has not started since (`runLanes` removes a zone as its lane
+    /// starts, `endAttach` all of them): after a failure they start beside a lane still running, or are read once more
+    /// when the pull has ended (`drainPulls`); the failed lane itself never.
+    var eventOwedZones: Set<CloudZoneID> = []
     /// Until when a stalled resync of a zone waits (`HostedRelayTransport+Pull.swift`).
     var resyncHolds: [CloudZoneID: Date] = [:]
     /// The flush in flight and how many flushes have started (`HostedRelayTransport+Save.swift`).
@@ -77,6 +91,12 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     var eventHandler: (@Sendable (TransportEvent) -> Void)?
     var accountResetHandler: (@Sendable () -> Void)?
     var engineFetchedHandler: (@Sendable () -> Void)?
+    var pageBufferedHandler: (@Sendable (CloudZoneID) -> Void)?
+    var progressHandler: (@Sendable () -> Void)?
+    /// Per zone, the highest `recordSeq` whose attachment download was reported as progress, under the store's resync
+    /// generation it was reached in (`HostedRelayTransport+Pull.swift`, #2771). In memory: a new process starts over,
+    /// as the store's generations do.
+    var progressMarks: [CloudZoneID: (generation: UInt64, seq: UInt64)] = [:]
 
     /// Binds `store` to the relay Mac `macDeviceID` first: a store bound to CloudKit or to
     /// another Mac throws `TransportStoreError.boundToAnotherRoute` before any request.
@@ -279,6 +299,16 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         engineFetchedHandler = handler
     }
 
+    /// Fired after each page a pull stored that changed or deleted anything (#2758), with the page's zone (#2771).
+    public func setPageBufferedHandler(_ handler: (@Sendable (CloudZoneID) -> Void)?) async {
+        pageBufferedHandler = handler
+    }
+
+    /// Fired after each attachment a pull downloaded past the zone's progress mark (#2771).
+    public func setProgressHandler(_ handler: (@Sendable () -> Void)?) async {
+        progressHandler = handler
+    }
+
     // MARK: - The socket
 
     /// A socket event the session routed here: a zone change whose records continue the zone's
@@ -290,14 +320,15 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     func handle(_ event: HostedRelayClientEvent, generation: Int? = nil) async {
         switch event {
         case let .zoneChanged(zone, seq, records):
+            // An event of an earlier attach, or one a reader dequeued before this transport detached (`stop()`),
+            // starts no read: nothing would cancel it. Nil is a direct call, the current attach.
+            if let generation, generation != attachGeneration || !attached { return }
             // The lanes the event's own records do not bring up to date are read (live link R1).
             let lanes = cloudZones(zone).filter { !applyInline(zone: $0, seq: seq, records: records) }
             guard !lanes.isEmpty else { return }
-            do {
-                try await pullZones(Set(lanes))
-            } catch {
-                Self.logger.error("relay pull after a zone event failed, \(Self.kind(lanes[0]), privacy: .public)")
-            }
+            // Never awaits the pull: the session delivers this owner's events one at a time, and a mailbox event
+            // (the Mac's heartbeat copy) must reach the running pull while a long data-zone read goes on (#2771).
+            pullForEvent(lanes)
         case let .zoneRefused(zone, error):
             if generation == nil || generation == attachGeneration { refusedZones.insert(zone) }
             // A pair zone is both lanes: the refusal is noted once, for the relay lane (the hello's).
@@ -314,7 +345,7 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
             // A stop of an earlier attach: the current one is still attached.
             if let generation, generation != attachGeneration { return }
             // The session detached every owner and reported the stop on `session.events`.
-            attached = false
+            endAttach()
             stopped(by: error)
         }
     }
@@ -343,8 +374,23 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
 
     func detachFromSession() async {
         guard attached else { return }
-        attached = false
+        endAttach()
         await session.detach(owner: ObjectIdentifier(owner))
+    }
+
+    /// The one end of an attach, by this side (`detachFromSession`) or by a stopped socket, in one step on the actor.
+    /// The pulls its events started or joined are cancelled, and every zone its events still owe is dropped: what a
+    /// pull reads for an event after it ends (`drainPulls`, `pullAfterCancelledPull`) is always the live attach's,
+    /// never an earlier one's.
+    private func endAttach() {
+        attached = false
+        // The pull itself, not its watcher: a watcher not started yet would cancel it late, under the next attach.
+        for pull in eventPullWatchers.keys { pull.cancel() }
+        eventOwedZones = []
+        afterCancelledPullWatcher?.cancel()
+        afterCancelledPullWatcher = nil
+        afterCancelledPullToken += 1
+        zonesAfterCancelledPull = []
     }
 
     /// The relay zones this transport's socket subscribes (one for a pair zone).
