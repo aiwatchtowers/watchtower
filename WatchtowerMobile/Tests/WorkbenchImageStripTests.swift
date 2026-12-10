@@ -156,4 +156,67 @@ final class WorkbenchImageStripTests: XCTestCase {
         XCTAssertEqual(Set(images.uploadIDs).count, 4)
         XCTAssertTrue(images.images.allSatisfy { $0.thumbnail != nil })
     }
+
+    /// Our relay's transport only queues a save and nothing follows an upload to flush it, so the upload itself pushes
+    /// the queue, after its record is in it. iCloud sends a save by itself.
+    func testAnUploadOverTheRelayPushesTheSendQueue() async throws {
+        let file = staging.appendingPathComponent("shot.png")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try png().write(to: file)
+        let cases: [(HubRoute, QueueOnlyTransport.Step, [Int])] = [(.hostedRelay(macDeviceID: "mac-1"), .push, [1]), (.cloudKit(.private), .save, [])]
+        for (route, step, pushes) in cases {
+            let live = QueueOnlyTransport()
+            let ledger = HubSession.makeWorkbenchUploads(try TestPhone.transport(over: live), hubID: "hub-1", route: route, live: live)
+            let payload = WorkbenchUploadPayload(uploadID: UUID().uuidString, workbenchID: 7, name: "shot.png", mime: "image/png", size: 1)
+            let reached = expectation(description: "the record went out")
+            await live.onReach(step) { reached.fulfill() }
+
+            let upload = Task { await ledger.upload(payload, file: file) }
+            await fulfillment(of: [reached], timeout: 5)
+            var echo = payload
+            echo.status = .applied
+            try await ledger.applyEcho(echo)
+            let answer = await upload.value
+            XCTAssertEqual(answer?.status, .applied)
+            let queued = await live.queuedAtPush
+            XCTAssertEqual(queued, pushes, "\(route)")
+        }
+    }
+}
+
+/// A transport that keeps what is saved until `sendNow`, as our relay's does; notes the queue's length at each push.
+private actor QueueOnlyTransport: LiveTransport {
+    enum Step { case save, push }
+
+    private var queue: [CloudRecord] = []
+    private(set) var queuedAtPush: [Int] = []
+    private var step: Step?
+    private var reached: (@Sendable () -> Void)?
+
+    func onReach(_ step: Step, _ reached: @escaping @Sendable () -> Void) {
+        (self.step, self.reached) = (step, reached)
+    }
+
+    func save(_ records: [CloudRecord]) async throws {
+        queue += records
+        if step == .save { reached?() }
+    }
+
+    func sendNow() async {
+        queuedAtPush.append(queue.count)
+        if step == .push { reached?() }
+    }
+
+    func delete(recordNames: [String], in zone: CloudZoneID) async throws {}
+    func changes(in zone: CloudZoneID, since token: CloudChangeToken?) async throws -> CloudChangeBatch {
+        try await InMemoryCloudTransport().changes(in: zone, since: token)
+    }
+    func start() async {}
+    func stop() async {}
+    func pull() async throws {}
+    func fetchForPush(since: Date, grace: TimeInterval, pollOnFallback: Bool) async throws {}
+    func availability() async -> CloudAvailability { .available }
+    func setEventHandler(_ handler: (@Sendable (TransportEvent) -> Void)?) async {}
+    func setAccountResetHandler(_ handler: (@Sendable () -> Void)?) async {}
+    func setEngineFetchedHandler(_ handler: (@Sendable () -> Void)?) async {}
 }

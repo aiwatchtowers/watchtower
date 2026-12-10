@@ -196,6 +196,18 @@ extension StagedImages {
 }
 
 extension HubSession {
+    /// The workbench images' uploads; on our relay each one pushes the send queue.
+    static func makeWorkbenchUploads(
+        _ secure: SecureTransport,
+        hubID: String,
+        route: HubRoute?,
+        live: (any LiveTransport)?
+    ) -> WorkbenchUploadLedger {
+        var sendNow: (@Sendable () async -> Void)?
+        if case .hostedRelay? = route, let live { sendNow = { await live.sendNow() } }
+        return WorkbenchUploadLedger(transport: secure, directory: WorkbenchUploadLedger.directory(hubID: hubID), sendNow: sendNow)
+    }
+
     /// A fresh set of staged images for one workbench action on this hub, uploading through its relay feed.
     func stagedImages(workbenchID: Int64) -> StagedImages {
         StagedImages(
@@ -213,6 +225,9 @@ actor WorkbenchUploadLedger: WorkbenchUploading, WorkbenchUploadAcking {
 
     private let transport: SecureTransport
     private let directory: URL
+    /// Pushes the send queue after a save: our relay's transport only queues one, and no action follows an upload to
+    /// flush it (Send waits for the echo). Nil where a save sends itself (iCloud).
+    private let sendNow: (@Sendable () async -> Void)?
     private var sealed: [String: WorkbenchUploader.Sealed] = [:]
     private var waiters: [String: CheckedContinuation<WorkbenchUploadPayload?, Never>] = [:]
     /// Echoes that came before their sender started waiting.
@@ -225,9 +240,10 @@ actor WorkbenchUploadLedger: WorkbenchUploading, WorkbenchUploadAcking {
             .appendingPathComponent(hubID, isDirectory: true)
     }
 
-    init(transport: SecureTransport, directory: URL) {
+    init(transport: SecureTransport, directory: URL, sendNow: (@Sendable () async -> Void)? = nil) {
         self.transport = transport
         self.directory = directory
+        self.sendNow = sendNow
     }
 
     func upload(_ payload: WorkbenchUploadPayload, file: URL) async -> WorkbenchUploadPayload? {
@@ -245,6 +261,8 @@ actor WorkbenchUploadLedger: WorkbenchUploading, WorkbenchUploadAcking {
             // Removed (✕) while it was sealing: it does not go out.
             try Task.checkCancellation()
             try await WorkbenchUploader.send(record, transport: transport)
+            // Not awaited: the patience below runs from here, however slow the network is.
+            if let sendNow { Task { await sendNow() } }
         } catch {
             Self.logger.warning("workbench upload not sent: \(String(describing: type(of: error)), privacy: .public)")
             drop(id)

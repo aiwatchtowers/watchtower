@@ -69,7 +69,8 @@ struct ImageAddMenu: View {
             }
         }
         .disabled(isDisabled || loadTask != nil)
-        .onDisappear(perform: cancelLoad)
+        // A sheet's draft ends with it. A chat's outlives a screen pushed over it, so its photos still land there.
+        .onDisappear { if asButtons { cancelLoad() } }
         .photosPicker(isPresented: $showsLibrary, selection: $photos, maxSelectionCount: max(remaining, 1), matching: .images)
         .onChange(of: photos) { _, items in load(items) }
         .fullScreenCover(isPresented: camera) {
@@ -133,7 +134,7 @@ struct ImageAddMenu: View {
             for item in items {
                 if let data = try? await item.loadTransferable(type: Data.self) { images.append(data) }
             }
-            // The field is gone: `cancelLoad` already reset the state, and the photos have no draft to go to.
+            // The sheet is gone: `cancelLoad` already reset the state, and the photos have no draft to go to.
             guard !Task.isCancelled else { return }
             if !images.isEmpty { onPick(.library(images)) }
             endLoad()
