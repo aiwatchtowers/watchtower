@@ -382,7 +382,7 @@ func (s *Server) hello(c *conn) bool {
 		_ = WriteFrame(c.nc, Error, encode(ErrorMsg{Message: msg}))
 		return false
 	}
-	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState}}
+	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureReplayEnd}}
 	return WriteFrame(c.nc, HelloOK, encode(ok)) == nil
 }
 
@@ -428,6 +428,7 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		sess.signal = s.opts.signalGroup
 	}
 	sess.afterReap = s.opts.afterReap
+	sess.logf = s.opts.Logf
 	s.launches[req.Row] = launch
 	s.sessions[key] = sess
 	if !req.Detach {
@@ -657,6 +658,7 @@ func (s *Server) attach(c *conn, bound *session, p []byte) *session {
 		c.send(Output, replay[:n])
 		replay = replay[n:]
 	}
+	c.send(ReplayEnd, nil)
 	if sess.exited {
 		c.send(Exit, encode(ExitMsg{Code: sess.code, Requested: sess.requested}))
 		sess.mu.Unlock()

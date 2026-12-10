@@ -91,6 +91,10 @@ final class FakeSessionHostTransport: SessionHostTransport {
 @MainActor
 final class HostedTerminalSessionTests: XCTestCase {
     private var transports: [FakeSessionHostTransport] = []
+    /// The features every fake host lists in its HelloOK.
+    private var hostFeatures: [String]?
+    /// Whether new fake transports answer requests (HelloOK included).
+    private var hostsAnswer = true
     /// Failures for the next opens, in order.
     private var openErrors: [(any Error)?] = []
     private var spawned: [(String, String)] = []
@@ -110,6 +114,8 @@ final class HostedTerminalSessionTests: XCTestCase {
     private func makeClient(cli: String? = "/opt/watchtower") -> SessionHostClient {
         let client = SessionHostClient(socketPath: "/tmp/wt-test.sock", cliPath: { cli }, makeTransport: { [weak self] _ in
             let transport = FakeSessionHostTransport()
+            transport.helloFeatures = self?.hostFeatures
+            transport.autoReply = self?.hostsAnswer ?? true
             if let self, !openErrors.isEmpty { transport.openError = openErrors.removeFirst() }
             self?.transports.append(transport)
             return transport
@@ -694,6 +700,113 @@ final class HostedTerminalSessionTests: XCTestCase {
         await waitUntil { !view.dropsTerminalReplies }
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
         XCTAssertEqual(transport.sent(.input).count, 2, "a live query is answered")
+    }
+
+    /// A host that marks the replay's end hands the terminal back on that
+    /// frame alone: a replay slower than the quiet period still has its
+    /// queries dropped, and a live query right after ReplayEnd (Claude Code's
+    /// startup probe when the app adopts a run it just launched, #2684) is
+    /// answered.
+    func testReplayEndLetsTheTerminalAnswer() async throws {
+        hostFeatures = [SessionHostHello.replayEndFeature]
+        let client = await connectedClient()
+        let session = HostedTerminalSession(client: client)
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let transport = try XCTUnwrap(transports.last)
+        transport.push(.json(.attached, info))
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertTrue(transport.sent(.input).isEmpty, "a replayed query is not answered")
+
+        // The quiet period ends before the replay does: the size goes, the
+        // replies stay dropped.
+        await waitUntil { release != nil }
+        release?()
+        await waitUntil { transport.sent(.resize).count == 2 }
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertTrue(transport.sent(.input).isEmpty, "a query in a slow replay is not answered")
+
+        transport.push(SessionHostFrame(type: .replayEnd, payload: []))
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[?u\u{1b}[c".utf8)))
+        let replies = transport.sent(.input).compactMap { String(bytes: $0.payload, encoding: .utf8) }.joined()
+        XCTAssertTrue(replies.hasPrefix("\u{1b}[?0u"), "the kitty query is answered: \(replies.debugDescription)")
+        XCTAssertTrue(replies.hasSuffix("c"), "the device attributes query is answered: \(replies.debugDescription)")
+    }
+
+    /// A fast attach: ReplayEnd and the live query come while the quiet
+    /// period still runs; the query is answered at once.
+    func testReplayEndBeforeTheQuietPeriodEndsAnswersAtOnce() async throws {
+        hostFeatures = [SessionHostHello.replayEndFeature]
+        let session = HostedTerminalSession(client: await connectedClient())
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let transport = try XCTUnwrap(transports.last)
+        transport.push(.json(.attached, info))
+        transport.push(SessionHostFrame(type: .replayEnd, payload: []))
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertEqual(transport.sent(.input).count, 1, "a live query is answered before the quiet period ends")
+        await waitUntil { release != nil }
+        release?()
+    }
+
+    /// A host without `replay_end` sends no ReplayEnd: the quiet period
+    /// alone ends the drop (the older host's path). The session connection's
+    /// own HelloOK decides, not the control connection's: here the control
+    /// connection greeted a newer host, then an older one took the attach.
+    func testWithoutReplayEndTheQuietPeriodEndsTheDrop() async throws {
+        hostFeatures = [SessionHostHello.promptStateFeature, SessionHostHello.replayEndFeature]
+        let client = await connectedClient()
+        hostFeatures = [SessionHostHello.promptStateFeature]
+        let session = HostedTerminalSession(client: client)
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let transport = try XCTUnwrap(transports.last)
+        transport.push(.json(.attached, info))
+        await waitUntil { release != nil }
+        release?()
+        let view = try terminalView(session)
+        await waitUntil { !view.dropsTerminalReplies }
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertEqual(transport.sent(.input).count, 1, "a live query is answered after the quiet period")
+    }
+
+    /// A connection that said `replay_end` is followed by one whose HelloOK
+    /// never comes: the earlier connection's word does not carry over, so
+    /// the quiet period ends the drop and the pane answers again.
+    func testANewConnectionWithoutHelloOKFallsBackToTheQuietPeriod() async throws {
+        hostFeatures = [SessionHostHello.replayEndFeature]
+        let session = HostedTerminalSession(client: await connectedClient())
+        var releases: [() -> Void] = []
+        session.sleep = { _ in await withCheckedContinuation { releases.append($0.resume) } }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let first = try XCTUnwrap(transports.last)
+        first.push(.json(.attached, info))
+        first.push(SessionHostFrame(type: .replayEnd, payload: []))
+        await waitUntil { releases.count == 1 }
+
+        hostsAnswer = false
+        session.attach(info)
+        await session.connecting?.value
+        let second = try XCTUnwrap(transports.last)
+        XCTAssertFalse(first === second)
+        second.push(.json(.attached, info))
+        await waitUntil { releases.count == 2 }
+        releases.forEach { $0() }
+        let view = try terminalView(session)
+        await waitUntil { !view.dropsTerminalReplies }
+        second.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertEqual(second.sent(.input).count, 1, "a live query is answered after the quiet period")
     }
 
     func testALaunchRefusedByTheHostEndsTheRun() async throws {

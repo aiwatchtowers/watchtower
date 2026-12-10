@@ -45,6 +45,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
     private var requested = false
     /// The host answered Launched or Attached: the connection holds the run.
     private var bound = false
+    /// The host on this connection ends an attach's replay with ReplayEnd
+    /// (its HelloOK lists `replay_end`, #2684).
+    private var hostSendsReplayEnd = false
     /// The current run is over (or none started): its output is ignored.
     private var exited = true
     /// `detach` came before the host reported the run's pid, so the app
@@ -198,7 +201,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// Attaches to a run the host already holds: the view is reset, the
     /// host replays the run's recent output, then streams it live; the
     /// pane's size goes to the host once it answers. The terminal's own
-    /// replies are dropped until `replayQuietPeriod` after Attached.
+    /// replies are dropped until the host's ReplayEnd (a live query after
+    /// it is the pane's to answer — Claude Code's startup query lands
+    /// there when the app adopts a run it just launched, #2684), or until
+    /// `replayQuietPeriod` after Attached from a host that sends none.
     func attach(_ info: SessionHostSessionInfo) {
         newRun()
         neverStarted = true
@@ -375,6 +381,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
         exitRequested = false
         exited = false
         hangUpOnBind = false
+        // Each connection says it again in its own HelloOK; until then (or if
+        // none comes) the quiet-period timer ends the reply drop, so the pane
+        // is never left without answers.
+        hostSendsReplayEnd = false
         keepAlive = self
         let transport = client.makeSessionTransport()
         self.transport = transport
@@ -408,30 +418,37 @@ final class HostedTerminalSession: TerminalSessionProcess {
         }
     }
 
+    /// The host reported the run (Launched or Attached): the pane is bound.
+    private func took(_ frame: SessionHostFrame, on transport: any SessionHostTransport) {
+        guard let info = try? frame.decoded(SessionHostSessionInfo.self) else { return }
+        pid = info.exited ? 0 : pid_t(info.pid)
+        launch = info.launch
+        heldLaunch = info.launch
+        isHostWatched = info.watched
+        bound = true
+        hostHeld = true
+        neverStarted = false
+        attachedAt = now()
+        lastRefusal = ""
+        refusals = 0
+        hostLink = .connected
+        if hangUpOnBind, pid > 0 {
+            hangUpOnBind = false
+            client.signalGroup(pid, SIGHUP)
+        }
+        if frame.type == .attached {
+            let sizeLater = !info.exited && nudgeRedraw()
+            endReplayQuiet(after: transport, thenReportSize: sizeLater, endsDrop: !hostSendsReplayEnd)
+        }
+    }
+
     private func received(_ frame: SessionHostFrame, on transport: any SessionHostTransport) {
         guard self.transport === transport, !exited else { return }
         switch frame.type {
         case .launched, .attached:
-            guard let info = try? frame.decoded(SessionHostSessionInfo.self) else { return }
-            pid = info.exited ? 0 : pid_t(info.pid)
-            launch = info.launch
-            heldLaunch = info.launch
-            isHostWatched = info.watched
-            bound = true
-            hostHeld = true
-            neverStarted = false
-            attachedAt = now()
-            lastRefusal = ""
-            refusals = 0
-            hostLink = .connected
-            if hangUpOnBind, pid > 0 {
-                hangUpOnBind = false
-                client.signalGroup(pid, SIGHUP)
-            }
-            if frame.type == .attached {
-                let sizeLater = !info.exited && nudgeRedraw()
-                endReplayQuiet(after: transport, thenReportSize: sizeLater)
-            }
+            took(frame, on: transport)
+        case .replayEnd:
+            terminal.dropsTerminalReplies = false
         case .output:
             terminal.feedOutput(frame.payload[...])
         case .exit:
@@ -457,8 +474,13 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 terminal.feed(text: "\r\n[Watchtower] \(message)\r\n")
                 finishRun(code: nil, forget: false)
             }
+        case .helloOK:
+            // This connection's own host, which may not be the one the
+            // control connection last greeted.
+            let features = (try? frame.decoded(SessionHostHello.self))?.features ?? []
+            hostSendsReplayEnd = features.contains(SessionHostHello.replayEndFeature)
         default:
-            break // HelloOK; unknown types are skipped by the decoder
+            break // unknown types are skipped by the decoder
         }
     }
 
@@ -496,12 +518,14 @@ final class HostedTerminalSession: TerminalSessionProcess {
 
     /// Lets the terminal answer again once the replay is in.
     /// With `thenReportSize`, the pane's real size goes to the host then
-    /// too (`nudgeRedraw`).
-    private func endReplayQuiet(after transport: any SessionHostTransport, thenReportSize: Bool) {
+    /// too (`nudgeRedraw`). With `endsDrop` false (a host that sends
+    /// ReplayEnd) only that frame lets the terminal answer: a replay slower
+    /// than the quiet period would otherwise answer its own queries.
+    private func endReplayQuiet(after transport: any SessionHostTransport, thenReportSize: Bool, endsDrop: Bool) {
         Task { [weak self, sleep] in
             await sleep(Self.replayQuietPeriod)
             guard let self, self.transport === transport else { return }
-            terminal.dropsTerminalReplies = false
+            if endsDrop { terminal.dropsTerminalReplies = false }
             if thenReportSize, !exited { terminal.reportHostSize() }
         }
     }

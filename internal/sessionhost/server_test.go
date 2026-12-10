@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -120,7 +122,7 @@ func (c *client) expect(want FrameType) []byte {
 		if ft == want {
 			return p
 		}
-		if ft != Output {
+		if ft != Output && ft != ReplayEnd {
 			c.t.Fatalf("got frame %#x (%s), want %#x", ft, p, want)
 		}
 	}
@@ -132,6 +134,9 @@ func (c *client) outputUntil(ok func(string) bool) string {
 	var sb strings.Builder
 	for !ok(sb.String()) {
 		ft, p := c.read()
+		if ft == ReplayEnd {
+			continue
+		}
 		if ft != Output {
 			c.t.Fatalf("got frame %#x (%s) while waiting for output %q", ft, p, sb.String())
 		}
@@ -653,4 +658,129 @@ func TestServer_HostedChildKeepsDefaultSighup(t *testing.T) {
 	if strings.Contains(out.String(), "survived") {
 		t.Fatalf("child survived SIGHUP: %q", out.String())
 	}
+}
+
+// headlessProbe asks what Claude Code asks at startup, then writes the first
+// n bytes it reads back, made visible by cat -v, to out (stdout when empty).
+func headlessProbe(n int, out string) string {
+	redirect := ""
+	if out != "" {
+		redirect = " > '" + out + "'"
+	}
+	return `stty raw -echo; printf '\033[?u\033[c'; ` +
+		`r=$(dd bs=1 count=` + strconv.Itoa(n) + ` 2>/dev/null | cat -v); printf 'GOT:%s:END\r\n' "$r"` + redirect + `; exec sleep 60`
+}
+
+func TestServer_DetachedSessionGetsTheTerminalQueryAnswers(t *testing.T) {
+	path := startServer(t, Options{})
+	// The probe reports through a FIFO: attaching a viewer to read its output
+	// would bind one, and a bound viewer answers for itself.
+	fifo := filepath.Join(t.TempDir(), "probe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, path)
+	want := "\x1b[?0u" + primaryDAReply
+	c.send(Launch, LaunchReq{
+		Row: 1, Run: "r1", Executable: "/bin/sh", Args: []string{"-c", headlessProbe(len(want), fifo)},
+		Cwd: os.TempDir(), Cols: 80, Rows: 24, Detach: true,
+	})
+	var info SessionInfo
+	if err := json.Unmarshal(c.expect(Launched), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Pid <= 0 {
+		t.Fatalf("launched pid = %d", info.Pid)
+	}
+	t.Cleanup(func() { reap(t, path, info) })
+
+	// Without the answers the probe waits in dd forever and never opens the
+	// FIFO: fail before the package timeout so the cleanup reaps the probe.
+	type result struct {
+		b   []byte
+		err error
+	}
+	read := make(chan result, 1)
+	go func() {
+		b, err := os.ReadFile(fifo)
+		read <- result{b, err}
+	}()
+	deadline, ok := t.Deadline()
+	if !ok {
+		deadline = time.Now().Add(time.Minute)
+	}
+	var got []byte
+	select {
+	case r := <-read:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		got = r.b
+	case <-time.After(time.Until(deadline) / 2):
+		_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
+		// A writer that opens and closes the FIFO ends the reader's
+		// blocked open, so its goroutine does not outlive the test.
+		if w, err := os.OpenFile(fifo, os.O_RDWR, 0); err == nil {
+			_ = w.Close()
+		}
+		t.Fatal("the probe never got its answers: the host did not answer the queries")
+	}
+	if !strings.Contains(string(got), "GOT:^[[?0u^[[?65;4;1;2;6;21;22;17;28c:END") {
+		t.Fatalf("probe read %q, want the host's answers to the queries", got)
+	}
+}
+
+func TestServer_BoundViewerAnswersItself(t *testing.T) {
+	path := startServer(t, Options{})
+	c := dial(t, path)
+	c.launch(1, headlessProbe(1, ""))
+	c.outputUntil(func(s string) bool { return strings.Contains(s, "\x1b[c") })
+	c.send(Input, []byte("X"))
+	got := c.outputUntil(func(s string) bool { return strings.Contains(s, ":END") })
+	if !strings.Contains(got, "GOT:X:END") {
+		t.Fatalf("output = %q, want the viewer's byte first: the host must not answer for a bound viewer", got)
+	}
+}
+
+func TestServer_HelloOKListsReplayEnd(t *testing.T) {
+	path := startServer(t, Options{})
+	cl, err := Dial(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cl.Close() }()
+	if !slices.Contains(cl.Features(), FeatureReplayEnd) {
+		t.Fatalf("features = %v, want %q", cl.Features(), FeatureReplayEnd)
+	}
+}
+
+func TestServer_AttachEndsTheReplayBeforeLiveOutput(t *testing.T) {
+	path := startServer(t, Options{})
+	c := dial(t, path)
+	c.launch(1, `printf 'before\r\n'; read x; printf 'live:%s\r\n' "$x"; exec sleep 60`)
+	c.outputUntil(func(s string) bool { return strings.Contains(s, "before") })
+
+	v := dial(t, path)
+	v.send(Attach, AttachReq{Row: 1, Run: "r1"})
+	v.expect(Attached)
+	// A host that never sends ReplayEnd fails the read here, not the package.
+	if deadline, ok := t.Deadline(); ok {
+		_ = v.nc.SetReadDeadline(time.Now().Add(time.Until(deadline) / 2))
+	}
+	var replay strings.Builder
+	for {
+		ft, p := v.read()
+		if ft == ReplayEnd {
+			break
+		}
+		if ft != Output {
+			t.Fatalf("got frame %#x (%s) before ReplayEnd", ft, p)
+		}
+		replay.Write(p)
+	}
+	if !strings.Contains(replay.String(), "before") {
+		t.Fatalf("replay = %q, want the earlier output", replay.String())
+	}
+	v.send(Input, []byte("go\r"))
+	v.outputUntil(func(s string) bool { return strings.Contains(s, "live:go") })
 }

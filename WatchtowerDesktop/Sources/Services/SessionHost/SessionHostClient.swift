@@ -68,6 +68,11 @@ struct SessionHostHello: Codable, Equatable {
     /// 2026-11-18 §5, D41): the daemon learns a prompt was cleared through
     /// it, so the owner needs no Dismiss.
     static let promptStateFeature = "prompt_state"
+
+    /// The host ends every attach's replay with ReplayEnd (Go
+    /// `FeatureReplayEnd`, #2684): the pane answers again on that frame,
+    /// not on the quiet-period timer.
+    static let replayEndFeature = "replay_end"
 }
 
 struct SessionHostErrorMessage: Codable, Equatable {

@@ -19,6 +19,10 @@ var trackedModes = map[int]bool{
 // bracketedPasteMode is DEC private mode 2004: bracketed paste.
 const bracketedPasteMode = 2004
 
+// knownKeyboardFlags masks the kitty keyboard flags a push or set keeps, as
+// SwiftTerm's KittyKeyboardFlags.knownMask does: the five defined flags.
+const knownKeyboardFlags = 0b11111
+
 // maxKeyboardStack bounds a screen's kitty keyboard flag stack; the oldest
 // entry goes first, as in SwiftTerm.
 const maxKeyboardStack = 16
@@ -40,6 +44,7 @@ type ModeTracker struct {
 	pending  []byte
 	keyboard [2]keyboardMode // [0] the normal screen, [1] the alternate one
 	alt      bool            // the alternate screen is active
+	answers  []byte          // replies to queries not taken yet (TakeAnswers)
 }
 
 // Observe feeds output bytes to the tracker.
@@ -96,10 +101,21 @@ func (m *ModeTracker) parse(s []byte) (int, bool) {
 			m.keyboardSequence(s[2], pars)
 		}
 		return n, complete
+	case 'c', '0':
+		return m.primaryDA(s)
 	default:
 		return 2, true
 	}
 	n, pars, final, complete := csiParams(s)
+	if complete && final == 'u' {
+		// Kitty keyboard query, answered with the current flags as SwiftTerm
+		// does. Only the bare query: CSI ? Pm u with a parameter is a reply,
+		// so the host's own answer echoed back is never answered again.
+		if n == 4 {
+			m.answer("\x1b[?" + strconv.Itoa(m.keyboard[m.screen()].flags) + "u")
+		}
+		return n, true
+	}
 	if !complete || final != 'h' && final != 'l' {
 		return n, complete
 	}
@@ -117,6 +133,53 @@ func (m *ModeTracker) parse(s []byte) (int, bool) {
 		m.state[p] = on
 	}
 	return n, true
+}
+
+// primaryDA reads CSI c and CSI 0 c (s[2] is 'c' or '0'): the primary device
+// attributes request, which SwiftTerm answers. Any other sequence that starts
+// with 0 is skipped past its CSI, as before.
+func (m *ModeTracker) primaryDA(s []byte) (int, bool) {
+	if s[2] == 'c' {
+		m.answer(primaryDAReply)
+		return 3, true
+	}
+	if len(s) < 4 {
+		return 0, false
+	}
+	if s[3] == 'c' {
+		m.answer(primaryDAReply)
+		return 4, true
+	}
+	return 2, true
+}
+
+// primaryDAReply is SwiftTerm's answer to the primary device attributes
+// request under the app's terminal options (termName xterm-256color, sixel
+// reported): a VT525 with sixel, 132 columns, printer, DECSERA, horizontal
+// scrolling, ANSI color, state interrogation and rectangular editing.
+const primaryDAReply = "\x1b[?65;4;1;2;6;21;22;17;28c"
+
+// maxAnswers bounds the replies collected between two TakeAnswers calls
+// (readLoop takes them after every read), so output that repeats a query
+// cannot make the host write without bound.
+const maxAnswers = 4 << 10
+
+// answer records the terminal's reply to a query in the output.
+func (m *ModeTracker) answer(reply string) {
+	if len(m.answers)+len(reply) <= maxAnswers {
+		m.answers = append(m.answers, reply...)
+	}
+}
+
+// TakeAnswers returns, and forgets, the replies a terminal would have sent to
+// the queries observed since the last call, in stream order: the kitty
+// keyboard query (CSI ? u) and the primary device attributes (CSI c), the two
+// Claude Code waits for before it switches the keyboard protocol on. The host
+// sends them only while no viewer is bound, since a bound viewer answers itself.
+func (m *ModeTracker) TakeAnswers() []byte {
+	a := m.answers
+	m.answers = nil
+	return a
 }
 
 // csiParams reads a CSI sequence with a one-byte prefix (s[2]): its length,
@@ -166,7 +229,7 @@ func (m *ModeTracker) keyboardSequence(prefix byte, pars []int) {
 			k.stack = k.stack[1:]
 		}
 		k.stack = append(k.stack, k.flags)
-		k.flags = par(0, 0)
+		k.flags = par(0, 0) & knownKeyboardFlags
 	case '<':
 		n := max(par(0, 1), 1)
 		if n > len(k.stack) {
@@ -176,13 +239,14 @@ func (m *ModeTracker) keyboardSequence(prefix byte, pars []int) {
 		k.flags = k.stack[len(k.stack)-n]
 		k.stack = k.stack[:len(k.stack)-n]
 	case '=':
+		f := par(0, 0) & knownKeyboardFlags
 		switch par(1, 1) {
 		case 1:
-			k.flags = par(0, 0)
+			k.flags = f
 		case 2:
-			k.flags |= par(0, 0)
+			k.flags |= f
 		case 3:
-			k.flags &^= par(0, 0)
+			k.flags &^= f
 		}
 	}
 }
