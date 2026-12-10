@@ -65,7 +65,7 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 - Daemon media phase with pending file images and stray link rows: link rows deleted, file images described, the link row never handed to an opener.
 - Daemon media phase on an idle cycle with a sweep that fails (a seam returning an error): one `media-describe` `pipeline_runs` row carrying the error; with pending work, the run row carries it and the images are still described.
 - New KB-04 guard `TestKB04_NoMediaPackageOpensArbitraryURLs`: a package-import scan that no package under `internal/media` (outside the source openers' own clients) imports `net/http`, and `internal/media/webfetch` does not exist.
-- Company publish test: a draft with `deny_hosts` publishes a bundle with no `link_deny_hosts`; an old bundle carrying it still parses (Go side).
+- Company publish test: the existing assertion in `cmd/company_publish_test.go` that the draft's hosts reach `b.LinkDenyHosts` is turned round — a draft with `deny_hosts` publishes a bundle with no `link_deny_hosts`; an old bundle carrying it still parses (Go side). Tests that only load or round-trip the field (`cmd/company_test.go`, `cmd/company_publish_rename_test.go`, `internal/company/draft_test.go`, `changes_test.go`) stay.
 - `go test ./internal/media/... ./internal/sync ./internal/confluence ./internal/companybundle ./internal/chat/connectorpolicy ./internal/prompts ./internal/digest ./internal/daemon`, and `go test ./cmd -run 'Company|Confluence'` (covers the publish tests; run `go test ./cmd -list 'Company'` first to confirm the publish tests match).
 
 ---
@@ -88,7 +88,7 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 
 **Depends on:** Task 1, Task 2, Task 3, Task 4, Task 6
 
-**Files:** `docs/features/media-knowledge.md` and its line in `docs/features/README.md`; `docs/guide/features/search-and-knowledge.md` and `docs/guide/connect/company-slack.md` (the agent's deny-list step and the "That is not a host name." line go; per `docs/guide/WRITING.md`); `docs/features/company-setup.md` (`link_deny_hosts`: accepted, no effect); the config reference for `link_fetch_deny_hosts`; `docs/security/surfaces.md` (link-fetch surface removed); `docs/inventory/knowledge-search.md` (KB-04 replaced, guards listed, changelog line citing ask #1168); the "and link summaries" wording in `account-purge.md`, `source-deletions.md`, `chat.md` notes (changelog line each, no contract change).
+**Files:** `docs/features/media-knowledge.md` and its line in `docs/features/README.md`; `docs/guide/features/search-and-knowledge.md` and `docs/guide/connect/company-slack.md` (the agent's deny-list step and the "That is not a host name." line go; per `docs/guide/WRITING.md`); `docs/guide/start/company-setup.md` (step 5's "Optionally fill the **Link deny list**" and the bundle description); the `connect/company-slack.md` line in `docs/guide/README.md`; `docs/features/company-setup.md` (`link_deny_hosts`: accepted, no effect); the config reference for `link_fetch_deny_hosts`; `docs/security/surfaces.md` (link-fetch surface removed); `docs/inventory/knowledge-search.md` (KB-04 replaced, guards listed, changelog line citing ask #1168); the "and link summaries" wording in `account-purge.md`, `source-deletions.md`, `chat.md` notes (changelog line each, no contract change).
 
 **Tests:** `make lint-diff`; `scripts/leak-check.sh` over the branch.
 
@@ -98,12 +98,14 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 
 **Depends on:** none
 
-**Files:** `WatchtowerDesktop/Sources/WatchtowerCore/Services/Company/CompanySetupWizardModel.swift`, `CompanySetupWizardModel+Copy.swift`, `CompaniesZoneModel.swift`, `Services/Connect/CompanyConnectDriver.swift`, `Views/Company/CompanySetupSteps.swift`, `Views/Company/CompanySetupPage.swift`, their tests under `WatchtowerDesktop/Tests`.
+**Files:** `WatchtowerDesktop/Sources/WatchtowerCore/Services/Company/CompanySetupWizardModel.swift`, `CompanySetupWizardModel+Copy.swift`, `CompaniesZoneModel.swift`, `Services/Connect/CompanyConnectDriver.swift`, `CompanyVendorGuide.swift` (`servicesBody`), `Views/Company/CompanySetupSteps.swift`, `Views/Company/CompanySetupPage.swift` (the step `switch`), `Views/Company/CompanySetupRail.swift` (the doc comment listing the rail), their tests under `WatchtowerDesktop/Tests`; the design-shot mock (`Tests/DesignShots/CompanySetupMockCopy.swift`, `CompanySetupMockCopyTests.swift`, `DesignShotFixtures+CompanySetupWizard.swift`, `DesignShotFixtures+CompanySetupLive.swift`) and the mockups in `docs/design/mockups/company-setup/`.
 
 **Interfaces:**
 - `Wizard.Step` loses `.denyList`; the step list is services → ticked vendors → publish in both `CompanySetupWizardModel.steps` and `CompaniesZoneModel`. The persisted id `"deny_list"` still decodes, to `.publish`.
 - `CompanySetupDenyListStep`, `denyBody`, `addHostLabel`, `denyInvalid`, the "Link deny list" title, `addHost`, `removeHost`, `hostField`, `hostInvalid` and `isHostName` (if nothing else uses it) are removed.
 - `publishSummary` has no "Link deny list" line.
+- `CompanyVendorGuide.servicesBody` becomes "Tick what your company has. Each ticked service gets its own step; Publish always follows."
+- The mock copy follows the app: `CompanySetupMockCopy.railSteps` without "Link deny list", the new `servicesBody`, the Publish summary without the deny line; the deny copy and the `denyList`/`denyList-invalid` scenes go. `make desktop-shots` regenerates the `company-wizard-*` mockups; the `company-wizard-denyList*` PNGs are deleted; the regenerated PNGs are committed.
 - `CompanyConnectDriver`: `deny_hosts` stays in `commonKeys` (accepted) but is neither validated nor applied; `applyDenyHosts` goes.
 - `CompanyCLI.denyHosts` (the draft's Codable field) stays, so saved drafts decode.
 
@@ -111,5 +113,6 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 - Steps for a draft with two ticked vendors: services, the two vendors, publish.
 - Saved progress with step id `deny_list` opens on Publish.
 - `publishSummary` has one line per vendor and none for a deny list.
+- `CompanyVendorGuideTests`: `servicesBody` equals the new caption. `CompanySetupMockCopyTests`: `railSteps` equals the model's rail names (no deny list) and the deny-copy assertions are gone.
 - A connect payload with `deny_hosts` and other fields applies the other fields; `draft.denyHosts` is unchanged; a malformed host in it is not an error.
-- `make test-swift FILTER='CompanySetupWizard|CompaniesZone|CompanyConnectDriver'` (adjust to the existing test class names: `grep -rln 'CompanySetupWizardModel\|CompanyConnectDriver' WatchtowerDesktop/Tests`), `make lint-diff`, and `make desktop-shots` of the wizard before review.
+- `make test-swift FILTER='CompanySetupWizard|CompaniesZone|CompanyConnectDriver'` (adjust to the existing test class names: `grep -rln 'CompanySetupWizardModel\|CompanyConnectDriver\|CompanySetupMockCopy\|CompanyVendorGuide' WatchtowerDesktop/Tests`), `make lint-diff`, and `make desktop-shots` of the wizard before review.
