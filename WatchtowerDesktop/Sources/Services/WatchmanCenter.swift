@@ -1251,7 +1251,8 @@ final class WatchmanCenter {
     /// Take back of one session: `watchman disarm`, then the database says
     /// who has it. Whoever deletes the row first wins: when the phone or the
     /// daemon did, this one's refusal is no error, and no Undo is offered. A
-    /// lost reply with the row gone counts as done. Any other failure leaves
+    /// lost reply with the row gone counts as done, but names no Take back
+    /// that Undo could put back, so none is offered. Any other failure leaves
     /// the pane, shows its line and throws. A finished session is not listed
     /// without its row, so `takenBackUnder` follows the targets still over it.
     func takeBack(sessionID id: Int64) async throws {
@@ -1272,30 +1273,31 @@ final class WatchmanCenter {
                 throw WatchmanCallError(line: line)
             }
         }
-        if outcome.failure == nil, let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout),
-           !reply.sidecarError.isEmpty {
-            armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote
-        }
+        let reply = outcome.failure == nil ? try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout) : nil
+        if reply?.sidecarError.isEmpty == false { armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote }
         if outcome.refused { return }
         // Its target still has it, or its merge when it finished meanwhile:
         // it is not the owner's yet.
         guard !before.isFinished, !armedState(sessionID: id).isArmed, takenBackUnder[id]?.isEmpty != false else { return }
-        show(WatchmanTakeBackToast(sessionID: id, phase: .offered))
+        show(WatchmanTakeBackToast(sessionID: id, phase: .offered, takenAt: reply?.takenAt))
     }
 
-    /// Undo of a Take back: `watchman arm --undo-take-back`, which restores
-    /// the row Take back deleted. A refusal shows in the bar and throws, also
+    /// Undo of the Take back in the bar: `watchman arm --undo-take-back
+    /// --taken-at`, which restores the row that very Take back deleted, never
+    /// one another client took since. A refusal shows in the bar and throws, also
     /// when another client handed the session over meanwhile; only a lost
     /// reply is settled by the row. What a success warns of (the git guard
     /// is missing) shows as after any hand-over.
     func undoTakeBack(sessionID id: Int64) async throws {
         let scope = WatchmanArmScope.session(id)
-        guard armingHere.insert(scope).inserted else { return }
+        guard let toast = takeBackToast, toast.sessionID == id, let takenAt = toast.takenAt,
+              armingHere.insert(scope).inserted else { return }
         armNotices[scope] = nil
-        let undoing = WatchmanTakeBackToast(sessionID: id, phase: .undoing)
+        let undoing = WatchmanTakeBackToast(sessionID: id, phase: .undoing, takenAt: takenAt)
         toastTimer?.cancel()
         takeBackToast = undoing
-        let outcome = await call(["watchman", "arm", "--undo-take-back", "--session", String(id), "--json"],
+        let outcome = await call(["watchman", "arm", "--undo-take-back", "--taken-at", takenAt,
+                                  "--session", String(id), "--json"],
                                  timeout: Self.armTimeout)
         await settleArming()
         armingHere.remove(scope)
@@ -1647,7 +1649,7 @@ struct WatchmanArmSheetRequest: Identifiable, Equatable {
 /// The bar after a Take back (`WatchmanTakeBackBar`).
 struct WatchmanTakeBackToast: Equatable {
     enum Phase: Equatable {
-        /// "Session is yours · Undo".
+        /// "Session is yours · Undo"; without Undo when `takenAt` is nil.
         case offered
         case undoing
         /// Why Undo did not run; no second try.
@@ -1656,6 +1658,8 @@ struct WatchmanTakeBackToast: Equatable {
 
     let sessionID: Int64
     let phase: Phase
+    /// The Take back this bar is of, as `watchman disarm` named it.
+    var takenAt: String?
 }
 
 /// A Take back or its Undo that did not run: the line its control shows.

@@ -52,14 +52,16 @@ struct WatchmanTakeBackBar: View {
                 switch toast.phase {
                 case .offered, .undoing:
                     Text(Copy.sessionIsYours)
-                    Text("·").foregroundStyle(.secondary)
-                    Button(Copy.undo) {
-                        // A refusal shows in this bar.
-                        Task { try? await center.undoTakeBack(sessionID: toast.sessionID) }
+                    if toast.takenAt != nil {
+                        Text("·").foregroundStyle(.secondary)
+                        Button(Copy.undo) {
+                            // A refusal shows in this bar.
+                            Task { try? await center.undoTakeBack(sessionID: toast.sessionID) }
+                        }
+                        .buttonStyle(.kitQuiet)
+                        .disabled(toast.phase == .undoing)
+                        .accessibilityLabel("Undo Take back")
                     }
-                    .buttonStyle(.kitQuiet)
-                    .disabled(toast.phase == .undoing)
-                    .accessibilityLabel("Undo Take back")
                     if toast.phase == .undoing { ProgressView().controlSize(.mini) }
                 case let .refused(line):
                     Text(line).lineLimit(2).help(line)
@@ -75,7 +77,9 @@ struct WatchmanTakeBackBar: View {
 
     private func announce(_ toast: WatchmanTakeBackToast) {
         switch toast.phase {
-        case .offered: AccessibilityNotification.Announcement("\(Copy.sessionIsYours). Undo is available.").post()
+        case .offered:
+            let undo = toast.takenAt == nil ? "" : " Undo is available."
+            AccessibilityNotification.Announcement("\(Copy.sessionIsYours).\(undo)").post()
         case .undoing: break
         case let .refused(line): AccessibilityNotification.Announcement(line).post()
         }
