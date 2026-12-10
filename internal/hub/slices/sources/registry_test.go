@@ -32,7 +32,7 @@ func registryKinds(t *testing.T, mode string) []string {
 }
 
 var workbenchOnlyKinds = []string{"ask_alert", "owner_ask", "permission_request", "session_chat", "session_report", "session_timeline",
-	"terminal_session", "workbench", "workbench_comment", "workbench_target"}
+	"terminal_session", "watchman_session", "workbench", "workbench_comment", "workbench_target"}
 
 func TestWorkbenchOnlyPublishesNoCalendarOrTranscripts(t *testing.T) {
 	got := registryKinds(t, policy.MobileWorkbenchOnly)

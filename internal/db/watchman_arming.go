@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -275,6 +276,58 @@ func (db *DB) WatchmanSessionsUnderArmedTargets() (map[int64]int64, error) {
 		if _, ok := out[session]; !ok {
 			out[session] = target
 		}
+	}
+	return out, rows.Err()
+}
+
+// WatchmanSessionArming is why a live session is armed. TargetID is the
+// armed target whose subtree holds the session's ticket; 0 = the session's
+// own arming row, which wins when both exist (Take back removes that one).
+type WatchmanSessionArming struct {
+	ArmedAt  time.Time
+	ArmedBy  string
+	TargetID int64
+}
+
+// WatchmanSessionArmings maps every armed session (the rule of
+// WatchmanArmedSessions) to its arming row: its own one, else the
+// oldest-armed target that covers it.
+func WatchmanSessionArmings(ctx context.Context, q Querier) (map[int64]WatchmanSessionArming, error) {
+	rows, err := q.QueryContext(ctx, `
+		WITH RECURSIVE sub(root, id) AS (
+			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
+			UNION
+			SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+		), armed(session, target, at, by) AS (
+			SELECT ref_id, 0, armed_at, armed_by FROM watchman_arming WHERE scope = 'session'
+			UNION ALL
+			SELECT ts.id, sub.root, a.armed_at, a.armed_by
+			FROM terminal_sessions ts JOIN sub ON ts.target_id = sub.id
+			JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
+		)
+		SELECT armed.session, armed.target, armed.at, armed.by
+		FROM armed JOIN terminal_sessions ts ON ts.id = armed.session
+		WHERE ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
+		ORDER BY armed.session, armed.target <> 0, armed.at, armed.target`)
+	if err != nil {
+		return nil, fmt.Errorf("listing why sessions are armed: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]WatchmanSessionArming{}
+	for rows.Next() {
+		var session int64
+		var a WatchmanSessionArming
+		var at string
+		if err := rows.Scan(&session, &a.TargetID, &at, &a.ArmedBy); err != nil {
+			return nil, err
+		}
+		if _, ok := out[session]; ok {
+			continue
+		}
+		if a.ArmedAt, err = time.Parse(time.RFC3339Nano, at); err != nil {
+			return nil, fmt.Errorf("parsing watchman armed_at %q: %w", at, err)
+		}
+		out[session] = a
 	}
 	return out, rows.Err()
 }

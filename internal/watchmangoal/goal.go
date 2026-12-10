@@ -78,10 +78,11 @@ func Get(ctx context.Context, d *db.DB, targetID int64) (Goal, error) {
 		return Goal{}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return getTx(ctx, tx, targetID)
+	return GetTx(ctx, tx, targetID)
 }
 
-func getTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
+// GetTx is Get inside the caller's transaction.
+func GetTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 	g, err := readGoal(ctx, tx, targetID)
 	if err != nil {
 		return Goal{}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
@@ -218,7 +219,7 @@ func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	if err := MarkJudgeDue(tx, r.TargetID, now); err != nil {
 		return Goal{}, err
 	}
-	return getTx(context.Background(), tx, r.TargetID)
+	return GetTx(context.Background(), tx, r.TargetID)
 }
 
 // setGoal is the compare-and-set of the goal row on r.Revision.
