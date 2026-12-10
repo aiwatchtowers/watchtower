@@ -977,6 +977,12 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         )
     }
 
+    /// A line without images is the same bytes as before images existed (#2764).
+    func testSessionInputParamsOmitUploadIdsWhenNone() throws {
+        XCTAssertEqual(try SessionInputParams(text: "Go on").wireParams(), ["text": .string("Go on")])
+        XCTAssertNil(try SessionInputParams(wireParams: ["text": .string("Go on")]).uploadIDs)
+    }
+
     func testSessionParamsRoundTrip() throws {
         try assertParams(
             SessionStartParams(workbenchID: 7, mode: .openExisting, planFirst: true, bringForward: false),
@@ -1000,6 +1006,11 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             SessionInputParams(text: "Use the second option"),
             entityID: "31",
             wire("session_input", entity: "31", params: #"{"text":"Use the second option"}"#)
+        )
+        try assertParams(
+            SessionInputParams(text: "", uploadIDs: ["u1", "u2"]),
+            entityID: "31",
+            wire("session_input", entity: "31", params: #"{"text":"","upload_ids":["u1","u2"]}"#)
         )
         try assertParams(
             SessionInputCancelParams(),

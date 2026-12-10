@@ -628,6 +628,48 @@
         "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-9",
         "status": "pending"
       }
+    },
+    {
+      "name": "session_input_images",
+      "json": {
+        "id": "A12",
+        "kind": "session_input",
+        "entity_id": "31",
+        "params": {
+          "text": "The button overlaps",
+          "upload_ids": [
+            "cccccccc-0000-4000-8000-000000000001",
+            "cccccccc-0000-4000-8000-000000000002"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 12
+      },
+      "expect": {
+        "id": "A12",
+        "kind": "session_input",
+        "entity_id": "31",
+        "params": {
+          "text": "The button overlaps",
+          "upload_ids": [
+            "cccccccc-0000-4000-8000-000000000001",
+            "cccccccc-0000-4000-8000-000000000002"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 12
+      },
+      "kit": {
+        "action_seq": 12,
+        "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-12",
+        "status": "pending"
+      }
     }
   ],
   "control": [

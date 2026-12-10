@@ -123,6 +123,7 @@ public struct PastingTextField: UIViewRepresentable {
         context.coordinator.parent = self
         view.placeholder = placeholder
         view.onPasteImages = onPasteImages
+        if view.isEditable != context.environment.isEnabled { view.isEditable = context.environment.isEnabled }
         guard view.text != text else { return }
         context.coordinator.isUpdating = true
         let caret = Self.setText(text, in: view)
