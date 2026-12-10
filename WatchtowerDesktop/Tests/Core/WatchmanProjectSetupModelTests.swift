@@ -1,0 +1,405 @@
+import GRDB
+import XCTest
+@testable import WatchtowerCore
+import WatchtowerTestSupport
+
+/// The project setup card and the Watchman section's model: what it reads,
+/// the one `settings set` call, and each failure's line.
+@MainActor
+final class WatchmanProjectSetupModelTests: XCTestCase {
+    private typealias Fixtures = WatchmanSetupFixtures
+
+    /// The rows the model reads, changed by a test as the CLI's write would.
+    private final class Store: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Result<WatchmanProjectRows?, Error>
+        init(_ rows: WatchmanProjectRows?) { value = .success(rows) }
+        func set(_ rows: WatchmanProjectRows?) { lock.withLock { value = .success(rows) } }
+        func fail(_ error: Error) { lock.withLock { value = .failure(error) } }
+        func read() throws -> WatchmanProjectRows? { try lock.withLock { value }.get() }
+    }
+
+    private func make(
+        _ rows: WatchmanProjectRows? = Fixtures.rows(), settings: String = Fixtures.settings(), workbench: Int64 = 1
+    ) async -> (model: WatchmanProjectSetupModel, runner: ScriptedSetupRunner, store: Store) {
+        let runner = ScriptedSetupRunner(settings: settings)
+        let store = Store(rows)
+        let model = WatchmanProjectSetupModel(workbenchID: workbench, runner: runner) { _ in try store.read() }
+        await model.load()
+        return (model, runner, store)
+    }
+
+    private let setUmbrella = ["watchman", "settings", "set", "--workbench", "1", "--key", "auto_merge", "--value", "umbrella"]
+
+    // MARK: - Reads
+
+    func testLoadAsksForItsWorkbench() async {
+        let (model, runner, _) = await make(Fixtures.rows(goal: "Ship billing"))
+        XCTAssertEqual(runner.invocations, [["watchman", "settings", "get", "--workbench", "1", "--json"]])
+        XCTAssertEqual(model.rows?.name, "acme-web")
+        XCTAssertEqual(model.goalText, "Ship billing")
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testNeedsSetupFollowsSource() async {
+        let fresh = await make().model
+        XCTAssertTrue(fresh.needsSetup)
+        let saved = await make(Fixtures.rows(autoMerge: "off"), settings: Fixtures.settings(autoMerge: "off", source: "project"))
+        XCTAssertFalse(saved.model.needsSetup)
+        XCTAssertEqual(saved.model.mergeChoice, .off)
+        let unread = WatchmanProjectSetupModel(workbenchID: 1, runner: ScriptedSetupRunner(settings: "")) { _ in nil }
+        XCTAssertFalse(unread.needsSetup, "nothing is asked before the rows are read")
+    }
+
+    /// A value this version does not know stands for off, as in Go.
+    func testUnknownStoredValueReadsAsOff() async {
+        let (model, _, _) = await make(Fixtures.rows(autoMerge: "someday"))
+        XCTAssertFalse(model.needsSetup)
+        XCTAssertEqual(model.mergeChoice, .off)
+    }
+
+    /// The default is the CLI's to name; unknown while it cannot be read.
+    func testDefaultMergeComesFromTheCLI() async {
+        let (model, runner, _) = await make()
+        XCTAssertEqual(model.mergeChoice, .all)
+        runner.fail("get", CLIRunnerError.binaryNotFound)
+        let unread = WatchmanProjectSetupModel(workbenchID: 1, runner: runner) { _ in Fixtures.rows() }
+        await unread.load()
+        XCTAssertNil(unread.mergeChoice)
+    }
+
+    func testLearningLineIsOptional() async {
+        let without = await make().model
+        XCTAssertNil(without.learningLine)
+        let empty = await make(settings: Fixtures.settings(learningLine: "")).model
+        XCTAssertNil(empty.learningLine)
+        let with = await make(settings: Fixtures.settings(learningLine: "Learning… 340 of 1 850")).model
+        XCTAssertEqual(with.learningLine, "Learning… 340 of 1 850")
+    }
+
+    /// No CLI when the card opens: it still shows, with the line and no
+    /// choice made for the owner; a pick saves once the CLI is back.
+    func testCLIMissingOnOpen() async {
+        let runner = ScriptedSetupRunner(settings: Fixtures.settings())
+        runner.fail("get", CLIRunnerError.binaryNotFound)
+        let model = WatchmanProjectSetupModel(workbenchID: 1, runner: runner) { _ in Fixtures.rows() }
+        await model.load()
+        XCTAssertTrue(model.needsSetup)
+        XCTAssertNil(model.choice)
+        XCTAssertNil(model.hint)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNotNil(model.settingsError)
+        let saved = await model.save()
+        XCTAssertFalse(saved)
+        XCTAssertTrue(runner.calls("set").isEmpty, "Save without a choice calls nothing")
+
+        runner.succeed("get", stdout: Fixtures.settings())
+        await model.load()
+        XCTAssertNil(model.settingsError)
+        XCTAssertEqual(model.choice, .umbrella)
+    }
+
+    func testCLIFailureAndUnreadableReplyShowALine() async {
+        let (model, runner, _) = await make()
+        runner.fail("get", stderr: "database is locked\nmore")
+        await model.load()
+        XCTAssertEqual(model.settingsError, "Couldn't read the Watchman settings: database is locked")
+        XCTAssertEqual(model.choice, .umbrella, "the last reply stays")
+        runner.succeed("get", stdout: "not json")
+        await model.load()
+        XCTAssertNotNil(model.settingsError)
+    }
+
+    func testRowsReadFailureKeepsTheLastRows() async {
+        let (model, _, store) = await make()
+        store.fail(CLIRunnerError.nonZeroExit(code: 1, stderr: "disk I/O error"))
+        await model.load()
+        XCTAssertEqual(model.readError, "Couldn't read the project's setup: disk I/O error")
+        XCTAssertNotNil(model.rows)
+        store.set(Fixtures.rows())
+        await model.load()
+        XCTAssertNil(model.readError)
+    }
+
+    func testCancelledReadShowsNoError() async {
+        let (model, runner, store) = await make()
+        store.fail(CancellationError())
+        runner.fail("get", CancellationError())
+        await model.load()
+        XCTAssertNil(model.readError)
+        XCTAssertNil(model.settingsError)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testWorkbenchGone() async {
+        let (model, runner, store) = await make()
+        store.set(nil)
+        await model.load()
+        XCTAssertTrue(model.isGone)
+        XCTAssertFalse(model.needsSetup)
+        XCTAssertEqual(runner.calls("get").count, 1, "no CLI call for a workbench that is gone")
+    }
+
+    // MARK: - Save
+
+    func testSaveRunsOneSetCall() async {
+        let (model, runner, store) = await make(Fixtures.rows(goal: "Ship billing"))
+        XCTAssertEqual(model.goalText, "Ship billing")
+        model.setGoal("Prefer small PRs")
+        runner.succeed("set")
+        store.set(Fixtures.rows(autoMerge: "umbrella", goal: "Prefer small PRs"))
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(runner.calls("set"), [setUmbrella + ["--goal", "Prefer small PRs"]])
+        XCTAssertFalse(model.needsSetup)
+        XCTAssertEqual(runner.calls("get").count, 2, "read again after its own write")
+    }
+
+    func testSaveSendsThePickedChoice() async {
+        let (model, runner, _) = await make()
+        model.pick(.off)
+        _ = await model.save()
+        XCTAssertEqual(runner.calls("set"), [Array(setUmbrella.dropLast()) + ["off"]])
+    }
+
+    func testSaveKeepsUntouchedGoal() async {
+        let (model, runner, store) = await make(Fixtures.rows(goal: "Ship billing"))
+        // Typed and put back: still untouched.
+        model.setGoal("Ship billing now")
+        model.setGoal("Ship billing")
+        // Changed elsewhere meanwhile: an untouched field shows it.
+        store.set(Fixtures.rows(goal: "Ship invoices"))
+        await model.load()
+        XCTAssertEqual(model.goalText, "Ship invoices")
+        _ = await model.save()
+        XCTAssertEqual(runner.calls("set"), [setUmbrella])
+    }
+
+    func testClearedGoalIsSentEmpty() async {
+        let (model, runner, _) = await make(Fixtures.rows(goal: "Ship billing"))
+        model.setGoal("")
+        _ = await model.save()
+        XCTAssertEqual(runner.calls("set"), [setUmbrella + ["--goal", ""]])
+    }
+
+    /// A reread while the owner types changes neither the pick nor the text.
+    func testReloadKeepsWhatTheOwnerTyped() async {
+        let (model, _, store) = await make(Fixtures.rows(goal: "Ship billing"))
+        model.pick(.off)
+        model.setGoal("Prefer small PRs")
+        store.set(Fixtures.rows(goal: "Ship invoices"))
+        await model.load()
+        XCTAssertEqual(model.choice, .off)
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+    }
+
+    func testSaveFailureKeepsCard() async {
+        let (model, runner, _) = await make()
+        model.pick(.all)
+        model.setGoal("Prefer small PRs")
+        runner.fail("set", stderr: "database is locked\nmore")
+        let saved = await model.save()
+        XCTAssertFalse(saved)
+        XCTAssertTrue(model.needsSetup)
+        XCTAssertEqual(model.saveError, "Couldn't save: database is locked")
+        XCTAssertEqual(model.choice, .all)
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+        XCTAssertFalse(model.isSaving)
+
+        runner.fail("set", CLIRunnerError.binaryNotFound)
+        _ = await model.save()
+        XCTAssertTrue(model.saveError?.hasPrefix("Couldn't save: ") == true)
+        runner.fail("set", stderr: "", code: -1)
+        _ = await model.save()
+        XCTAssertEqual(model.saveError, "Couldn't save: timed out")
+
+        runner.succeed("set")
+        let retried = await model.save()
+        XCTAssertTrue(retried)
+        XCTAssertNil(model.saveError)
+    }
+
+    /// Deleted while the card is open: Save says so and keeps the text.
+    func testSaveOnAGoneWorkbench() async {
+        let (model, runner, _) = await make()
+        model.setGoal("Prefer small PRs")
+        runner.fail("set", stderr: "there is no workbench 1")
+        let saved = await model.save()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.saveError, "Couldn't save: there is no workbench 1")
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+    }
+
+    /// Text Go would refuse never reaches an argument.
+    func testRefusedGoalIsNotSent() async {
+        let (model, runner, _) = await make()
+        model.setGoal("a\0b")
+        _ = await model.save()
+        XCTAssertEqual(model.saveError, WatchmanSettingsCopy.goalContainsNUL)
+        model.setGoal(String(repeating: "a", count: WatchmanArmingCopy.instructionMaxBytes + 1))
+        _ = await model.save()
+        XCTAssertEqual(model.saveError, WatchmanSettingsCopy.goalTooLarge)
+        XCTAssertTrue(runner.calls("set").isEmpty)
+    }
+
+    func testDoubleSaveRunsOnce() async {
+        let (model, runner, _) = await make()
+        runner.hold("set")
+        let first = Task { await model.save() }
+        await runner.untilCalled("set")
+        XCTAssertTrue(model.isSaving)
+        XCTAssertFalse(model.canSave)
+        let second = await model.save()
+        XCTAssertFalse(second)
+        let merge = await model.setMerge(.off)
+        XCTAssertFalse(merge)
+        runner.release("set")
+        let saved = await first.value
+        XCTAssertTrue(saved)
+        XCTAssertEqual(runner.calls("set").count, 1)
+    }
+
+    /// A read that started before the Save returns after it: the card stays away.
+    func testReadFromBeforeASaveIsDropped() async {
+        let (model, runner, store) = await make()
+        runner.hold("get")
+        let stale = Task { await model.load() }
+        await runner.untilCalled("get", times: 2)
+        store.set(Fixtures.rows(autoMerge: "umbrella"))
+        runner.succeed("get", stdout: Fixtures.settings(autoMerge: "umbrella", source: "project"))
+        let save = Task { await model.save() }
+        await runner.untilCalled("get", times: 3)
+        XCTAssertFalse(model.needsSetup)
+        runner.release("get")
+        await stale.value
+        _ = await save.value
+        XCTAssertFalse(model.needsSetup)
+        XCTAssertEqual(model.mergeChoice, .umbrella)
+        XCTAssertEqual(model.settings?.autoMerge, "umbrella")
+    }
+
+    /// The view moved to another workbench while the first one's call runs:
+    /// each workbench has its own model, so the late answer stays there.
+    func testLateAnswerStaysInItsWorkbench() async {
+        let (first, runner, _) = await make()
+        first.setGoal("Prefer small PRs")
+        runner.hold("set")
+        runner.fail("set", stderr: "database is locked")
+        let save = Task { await first.save() }
+        await runner.untilCalled("set")
+        let (second, _, _) = await make(Fixtures.rows(name: "acme-api"), settings: Fixtures.settings(workbench: 2), workbench: 2)
+        runner.release("set")
+        _ = await save.value
+        XCTAssertNotNil(first.saveError)
+        XCTAssertNil(second.saveError)
+        XCTAssertEqual(second.goalText, "")
+        XCTAssertTrue(second.needsSetup)
+    }
+
+    // MARK: - The section
+
+    func testSetMergeWritesOnlyTheKey() async {
+        let (model, runner, store) = await make(Fixtures.rows(goal: "Ship billing"))
+        // The default's own value is still written: the project now has one.
+        store.set(Fixtures.rows(autoMerge: "all", goal: "Ship billing"))
+        let saved = await model.setMerge(.all)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(runner.calls("set"), [Array(setUmbrella.dropLast()) + ["all"]])
+        XCTAssertFalse(model.needsSetup)
+
+        runner.fail("set", stderr: "database is locked")
+        let failed = await model.setMerge(.off)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(model.mergeChoice, .all)
+        XCTAssertEqual(model.mergeError, "Couldn't save: database is locked")
+        XCTAssertNil(model.saveError, "the card has its own line")
+    }
+
+    func testRemoveLimit() async {
+        let (model, runner, store) = await make()
+        store.set(Fixtures.rows(limits: []))
+        await model.removeLimit(id: 4)
+        XCTAssertEqual(runner.calls("remove"), [["watchman", "limits", "remove", "--id", "4"]])
+        XCTAssertEqual(model.rows?.limits, [])
+        XCTAssertNil(model.limitNote)
+    }
+
+    /// The limit is gone, but hooks may still read the old file: say it.
+    func testRemoveLimitShowsTheSidecarWarning() async {
+        let (model, runner, store) = await make()
+        let warning = "warning: the arm sidecar was not rewritten (the daemon rewrites it at its next cycle): disk full"
+        runner.succeed("remove", stderr: "some log line\n\(warning)\n")
+        store.set(Fixtures.rows(limits: []))
+        await model.removeLimit(id: 4)
+        XCTAssertEqual(model.rows?.limits, [])
+        XCTAssertEqual(model.limitNote, .warning(warning))
+    }
+
+    func testRemoveLimitFailureKeepsTheRow() async {
+        let (model, runner, _) = await make()
+        runner.fail("remove", stderr: "database is locked")
+        await model.removeLimit(id: 4)
+        XCTAssertEqual(model.rows?.limits.map(\.id), [4])
+        XCTAssertEqual(model.limitNote, .error("Couldn't remove the limit: database is locked"))
+        XCTAssertTrue(model.removing.isEmpty)
+    }
+
+    func testDoubleRemoveRunsOnce() async {
+        let (model, runner, _) = await make()
+        runner.hold("remove")
+        let first = Task { await model.removeLimit(id: 4) }
+        await runner.untilCalled("remove")
+        await model.removeLimit(id: 4)
+        runner.release("remove")
+        await first.value
+        XCTAssertEqual(runner.calls("remove").count, 1)
+    }
+
+    // MARK: - I merged it
+
+    func testMergedReturnsTheRefusal() async {
+        let (model, runner, _) = await make()
+        let done = await model.merged(item: 12)
+        XCTAssertNil(done)
+        runner.fail("merged", stderr: "item 12: not in feature/billing yet")
+        let refused = await model.merged(item: 12, anyway: true)
+        XCTAssertEqual(refused, "item 12: not in feature/billing yet")
+        XCTAssertEqual(runner.calls("merged"), [
+            ["watchman", "merged", "--item", "12"], ["watchman", "merged", "--item", "12", "--anyway"]
+        ])
+    }
+
+    // MARK: - The database read
+
+    func testRowsComeFromTheDatabase() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let id = try TestDatabase.insertWorkbench(db, name: "acme-web")
+            let other = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
+            XCTAssertEqual(try WatchmanProjectSettingsQueries.rows(db, workbenchID: id),
+                           WatchmanProjectRows(name: "acme-web", autoMerge: nil, goal: "", limits: []))
+            try db.execute(sql: """
+                INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at)
+                VALUES (?, 'auto_merge', 'umbrella', '2026-12-09T12:00:00Z')
+                """, arguments: [id])
+            try db.execute(sql: """
+                INSERT INTO watchman_instructions (scope, ref_id, text, updated_at)
+                VALUES ('workbench', ?, 'Ship billing', '2026-12-09T12:00:00Z')
+                """, arguments: [id])
+            try db.execute(sql: """
+                INSERT INTO watchman_extra_limits (kind, pattern, created_at, added_via) VALUES
+                ('command', 'terraform apply', '2026-12-09T12:00:00Z', 'chat'),
+                ('tool', 'create_page', '2026-11-20T12:00:00Z', NULL)
+                """)
+            let rows = try XCTUnwrap(WatchmanProjectSettingsQueries.rows(db, workbenchID: id))
+            XCTAssertEqual(rows.autoMerge, "umbrella")
+            XCTAssertEqual(rows.goal, "Ship billing")
+            XCTAssertEqual(rows.limits.map(\.pattern), ["terraform apply", "create_page"])
+            XCTAssertEqual(rows.limits.map(\.addedVia), ["chat", nil])
+            let otherRows = try XCTUnwrap(WatchmanProjectSettingsQueries.rows(db, workbenchID: other))
+            XCTAssertNil(otherRows.autoMerge, "a setting belongs to its project")
+            XCTAssertEqual(otherRows.limits.count, 2, "limits are for all projects")
+            XCTAssertNil(try WatchmanProjectSettingsQueries.rows(db, workbenchID: 999))
+        }
+    }
+}

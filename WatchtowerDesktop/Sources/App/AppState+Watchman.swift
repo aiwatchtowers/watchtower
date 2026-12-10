@@ -6,8 +6,8 @@ import WatchtowerInterface
 extension AppState {
     /// The arm sheet's session titles and its instruction pre-fill, read
     /// from `watchman_instructions` before each sheet (tuning spec D7), and
-    /// the Settings Goal field's (#2707) with its compare-and-set Save
-    /// (#2727 §6).
+    /// the goal's (#2707) with its compare-and-set Save (#2727 §6), and the
+    /// rows of Project setup (#2730).
     func wireWatchmanSheets(dbPool: DatabasePool) {
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
         watchmanCenter?.readInstruction = { scope in
@@ -15,6 +15,9 @@ extension AppState {
         }
         watchmanCenter?.readGoal = { workbench in
             try await dbPool.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: workbench) }
+        }
+        watchmanCenter?.readProjectRows = { workbench in
+            try await dbPool.read { try WatchmanProjectSettingsQueries.rows($0, workbenchID: workbench) }
         }
         watchmanCenter?.writeGoal = { save in
             try await dbPool.write { db in

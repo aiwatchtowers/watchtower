@@ -1,7 +1,7 @@
 import Foundation
 import WatchtowerCore
 
-/// `watchman status --json` replies, one per Settings → Watchman state, in
+/// `watchman status --json` replies, one per state of a workbench, in
 /// the CLI's pinned keys (`cmd/watchman.go`). Sample data only: `acme`,
 /// made-up ids. Shared by the decoding, center and design-shot tests.
 package enum WatchmanStatusFixtures {
@@ -85,33 +85,12 @@ package enum WatchmanStatusFixtures {
         return #"{"ok": true, "workbench": 1, "sleep_window": "\#(sleep)", "profiles": [\#(rows.joined(separator: ", "))]}"#
     }
 
-    /// The built-in table, in `watchman.BuiltinLimits()` order.
-    package static let builtinLimits = ["unreadable", "send_pack", "main_ref", "tag", "release", "testflight",
-                                        "force_push", "reset_shared", "delete_outside", "outward",
-                                        "standing_grant", "outside_folder"]
-
-    /// `watchman limits list --json` with the owner's `owner` rows.
-    package static func limits(_ owner: [(id: Int, kind: String, pattern: String)]) -> String {
-        let builtin = builtinLimits.map { "\"\($0)\"" }.joined(separator: ", ")
-        let rows = owner.map { #"{"id": \#($0.id), "kind": "\#($0.kind)", "pattern": "\#($0.pattern)"}"# }
-        return #"{"ok": true, "builtin": [\#(builtin)], "owner": [\#(rows.joined(separator: ", "))]}"#
-    }
-
-    /// Two limits of the owner's: a command and a tool.
-    package static let ownerLimits = limits([(4, "command", "terraform apply"), (7, "tool", "create_jira_issue")])
-
-    /// What the center holds after reading `profile` and `ownerLimits` for
-    /// workbench 1, for the shots.
-    package static func editing(
-        errors: [WatchmanEditSlot: String] = [:], goals: [Int64: String] = [:], goalSavedAt: [Int64: Date] = [:]
-    ) -> WatchmanEditingData {
-        let decoder = JSONDecoder()
-        // swiftlint:disable force_try
-        let profile = try! decoder.decode(WatchmanProfile.self, from: Data(profile.utf8))
-        let limits = try! decoder.decode(WatchmanLimits.self, from: Data(ownerLimits.utf8))
-        // swiftlint:enable force_try
-        return WatchmanEditingData(profiles: [1: profile], limits: limits, errors: errors, goals: goals,
-                                   goalSavedAt: goalSavedAt)
+    /// What the center holds after reading `profile` for workbench 1, for the
+    /// shots.
+    package static func editing(goals: [Int64: String] = [:]) -> WatchmanEditingData {
+        // swiftlint:disable:next force_try
+        let profile = try! JSONDecoder().decode(WatchmanProfile.self, from: Data(profile.utf8))
+        return WatchmanEditingData(profiles: [1: profile], goals: goals)
     }
 
     // MARK: - Builders

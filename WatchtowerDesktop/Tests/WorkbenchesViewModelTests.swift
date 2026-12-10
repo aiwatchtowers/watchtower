@@ -606,6 +606,15 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(vm.layout.visiblePanes, [.board])
     }
 
+    /// Until the Watchman tab exists (#2731) its route lands on the board.
+    func testRevealWatchmanShowsTheBoard() {
+        let vm = makeVM()
+        vm.layout.show(.files)
+        vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
+        XCTAssertEqual(vm.selectedWorkbenchID, 4)
+        XCTAssertEqual(vm.layout.visiblePanes, [.board])
+    }
+
     /// Home's click on a session ready to check: that session's Branch
     /// review beside its terminal, the way the strip's Review button puts it.
     func testRevealReviewShowsTheSessionsChangesBesideItsTerminal() {

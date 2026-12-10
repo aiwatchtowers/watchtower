@@ -561,9 +561,9 @@ package struct WatchmanBacktestCategory: Decodable, Equatable, Sendable {
 
 // MARK: - Screen state
 
-/// Where one workbench stands in Settings → Watchman.
+/// Where one workbench stands in its Watchman section.
 package enum WatchmanWorkbenchPhase: Equatable, Sendable {
-    /// Watchman is not on: the estimate and Start Learning.
+    /// Watchman is not on: the estimate and Start learning.
     case notLearned
     /// The first learning pass runs (here or in the daemon).
     case learning
@@ -594,7 +594,7 @@ package enum WatchmanWorkbenchPhase: Equatable, Sendable {
     }
 }
 
-/// Settings → Watchman as a whole: the phase of its focus workbench — the
+/// The Watchman status as a whole: the phase of its focus workbench — the
 /// first one Watchman is on for (or learning here), else nothing is learned.
 package enum WatchmanSettingsState: Equatable, Sendable {
     case loading

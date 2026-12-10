@@ -16,7 +16,7 @@ final class WatchmanGoalSectionTests: XCTestCase {
     }
 
     private func section(_ editing: WatchmanEditingData, refusal: WatchmanGoalRefusal? = nil) -> WatchmanGoalSection {
-        WatchmanGoalSection(row: row, several: false, editing: editing, save: { _ in .saved }, refusal: refusal)
+        WatchmanGoalSection(workbench: row.workbench, editing: editing, save: { _ in .saved }, refusal: refusal)
     }
 
     /// Built before the goal is read: no field. Once the goal is in, the
@@ -77,7 +77,7 @@ final class WatchmanGoalSectionTests: XCTestCase {
     func testSaveButtonSavesToTheWorkbenchTheFieldWasOpenedFor() async throws {
         let (requests, sink) = AsyncStream<WatchmanGoalSave>.makeStream()
         let editing = WatchmanEditingData(goals: [1: "goal of 1", 2: "goal of 2"])
-        let section = WatchmanGoalSection(row: row, several: true, editing: editing) { sink.yield($0); return .saved }
+        let section = WatchmanGoalSection(workbench: row.workbench, editing: editing) { sink.yield($0); return .saved }
         try section.inspect().find(button: "Save").tap()
         var next = requests.makeAsyncIterator()
         let request = await next.next()

@@ -2,19 +2,18 @@ import Foundation
 import Observation
 import WatchtowerCore
 
-/// Settings → Profile → Watchman (#1823, phase 1) over `watchtower watchman …`:
+/// The Watchman section of Project setup (#1823, #2730) over `watchtower watchman …`:
 /// `status --json` for the screen, `learn --workbench N --start --json`
-/// (Start Learning, after the owner has seen the estimate) and
-/// `backtest --workbench N --json` (Run Backtest Now / Retry). App-wide on
+/// (Start learning, after the owner has seen the estimate) and
+/// `backtest --workbench N --json` (Run backtest / Retry). App-wide on
 /// `AppState`, so a learning pass or a backtest the owner started keeps its
-/// busy line when Settings closes and opens again.
+/// busy line when the section closes and opens again.
 ///
 /// Both owner verbs block until the CLI finishes (a backtest takes minutes);
 /// meanwhile `watch()` rereads the status every `pollInterval` for the
-/// progress line. Phase 2 adds editing (`editing`): each learned workbench's
-/// `profile --json` with `profile set|unpin` (category texts and the sleep
-/// window) and `limits list|add|remove`. Every write goes through the CLI;
-/// nothing here writes the database.
+/// progress line. `editing` holds each learned workbench's `profile --json`,
+/// with `profile set|unpin` for its rules, and each workbench's goal.
+/// `setup(workbench:)` is a project's merge choice, goal and limits.
 ///
 /// Phase 2 (#1823, D47): the arming controls — Hand to Watchman / Take back
 /// on the session strip and the target panel, the tray's Hand all running
@@ -31,7 +30,7 @@ final class WatchmanCenter {
     nonisolated static let backtestTimeout: TimeInterval = 6 * 3600
     /// The first learning pass runs under its own budget in the CLI.
     nonisolated static let learnTimeout: TimeInterval = 2 * 3600
-    /// `profile set|unpin`, `limits add|remove`: one row write each.
+    /// `profile set|unpin`: one row write each.
     nonisolated static let editTimeout: TimeInterval = 60
 
     private(set) var state: WatchmanSettingsState = .loading
@@ -44,7 +43,7 @@ final class WatchmanCenter {
     /// A reread that failed while a status is on screen: the screen keeps
     /// the last status and shows this line.
     private(set) var readError: String?
-    /// Profiles, limits and the lines of their failed reads and edits.
+    /// Profiles, goals and the lines of their failed reads and edits.
     private(set) var editing = WatchmanEditingData()
 
     /// The last status read: the arming the controls show; nil before one.
@@ -100,13 +99,19 @@ final class WatchmanCenter {
     @ObservationIgnored var readInstruction: (@Sendable (WatchmanArmScope) async throws -> String)?
     /// Reads a workbench's project goal from `watchman_instructions`
     /// (`WatchmanInstructionQueries.workbenchText`) on each `refresh()`, for
-    /// the Settings Goal field. AppState wires the database; nil: no read.
+    /// the section's goal. AppState wires the database; nil: no read.
     @ObservationIgnored var readGoal: (@Sendable (Int64) async throws -> String)?
-    /// The Settings Goal Save (#2727 §6): a compare-and-set of the goal on
+    /// The section's goal Save (#2727 §6): a compare-and-set of the goal on
     /// the text the field loaded, in one database write
     /// (`WatchmanInstructionQueries.saveWorkbenchText`). AppState wires the
     /// database; nil: Save reports it cannot write.
     @ObservationIgnored var writeGoal: (@Sendable (WatchmanGoalSave) async throws -> WatchmanGoalSaveOutcome)?
+    /// Reads a project's setup rows (`WatchmanProjectSettingsQueries`) for
+    /// `setup(workbench:)`. AppState wires the database; nil: the read fails
+    /// with its line.
+    @ObservationIgnored var readProjectRows: (@Sendable (Int64) async throws -> WatchmanProjectRows?)?
+    /// One per workbench, so a draft and a running Save outlive the view.
+    @ObservationIgnored private var setups: [Int64: WatchmanProjectSetupModel] = [:]
 
     @ObservationIgnored private let runner: any CLIRunnerProtocol
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -115,8 +120,7 @@ final class WatchmanCenter {
     @ObservationIgnored private var inFlightRead: Task<Void, Never>?
     /// Bumped by every read: an older reply never overwrites a newer one.
     @ObservationIgnored private var readToken = 0
-    /// Bumped by every limits read, and per workbench by every profile read.
-    @ObservationIgnored private var limitsToken = 0
+    /// Per workbench, bumped by every profile read.
     @ObservationIgnored private var profileTokens: [Int64: Int] = [:]
     /// Per workbench, bumped by every goal read and every saved goal: a read
     /// that a newer read or a save overtook publishes nothing.
@@ -200,12 +204,11 @@ final class WatchmanCenter {
     }
 
     /// Reads everything again: the status, each learned workbench's
-    /// profile and the limits. Opening Settings and **Retry** run it.
+    /// profile and the goals. Opening the section and **Retry** run it.
     func refresh() async {
         profilesAsked.removeAll()
         profileGeneration += 1
         await load()
-        await loadLimits()
         await loadGoals()
     }
 
@@ -630,6 +633,20 @@ final class WatchmanCenter {
         await load()
     }
 
+    // MARK: - Project setup
+
+    /// The setup of one workbench: the same model on every call.
+    func setup(workbench: Int64) -> WatchmanProjectSetupModel {
+        if let model = setups[workbench] { return model }
+        let model = WatchmanProjectSetupModel(workbenchID: workbench, runner: runner) { [weak self] id in
+            // Looked up per read: a view may ask before the database is wired.
+            guard let read = await self?.readProjectRows else { throw EditProblem(line: Self.goalStoreMissing) }
+            return try await read(id)
+        }
+        setups[workbench] = model
+        return model
+    }
+
     // MARK: - Editing (phase 2)
 
     /// Reads the profile of each workbench the last status shows learned
@@ -642,21 +659,6 @@ final class WatchmanCenter {
             if await loadProfile(workbench: row.workbench), generation == profileGeneration {
                 profilesAsked.insert(row.workbench)
             }
-        }
-    }
-
-    private func loadLimits() async {
-        limitsToken += 1
-        let token = limitsToken
-        do {
-            let data = try await runner.run(args: ["watchman", "limits", "list", "--json"])
-            let limits = try JSONDecoder().decode(WatchmanLimits.self, from: data)
-            guard token == limitsToken else { return }
-            editing.limits = limits
-            editing.limitsReadError = nil
-        } catch {
-            guard token == limitsToken, !(error is CancellationError) else { return }
-            editing.limitsReadError = Self.message(error)
         }
     }
 
@@ -788,17 +790,14 @@ final class WatchmanCenter {
         return true
     }
 
-    /// Saves and pins a category's text or, under `sleep_window`, the sleep
-    /// window: checked here first (the window's `HH:MM-HH:MM`, a text's 1–20
-    /// lines), then written to a temporary file for `profile set
-    /// --text-file`. True once saved, so the editor closes; otherwise the
-    /// entry's line says why.
+    /// Saves and pins a category's text: checked here first (1–20 lines),
+    /// then written to a temporary file for `profile set --text-file`. True
+    /// once saved, so the editor closes; otherwise the entry's line says why.
     @discardableResult
     func saveProfile(workbench: Int64, key: String, text: String) async -> Bool {
         let slot = WatchmanEditSlot.profile(workbench: workbench, key: key)
-        let checked = key == WatchmanProfileEntry.sleepWindowKey ? Self.sleepWindow(text) : Self.profileText(text)
         let value: String
-        switch checked {
+        switch Self.profileText(text) {
         case let .success(text): value = text
         case let .failure(problem):
             editing.errors[slot] = problem.line
@@ -823,7 +822,7 @@ final class WatchmanCenter {
             editing.errors[slot] = WatchmanSettingsCopy.saveFailed(failure)
             return false
         }
-        await reloadAfterProfileChange(workbench: workbench, key: key)
+        await loadProfile(workbench: workbench)
         return true
     }
 
@@ -838,42 +837,7 @@ final class WatchmanCenter {
             editing.errors[slot] = WatchmanSettingsCopy.unpinFailed(failure)
             return
         }
-        await reloadAfterProfileChange(workbench: workbench, key: key)
-    }
-
-    /// Adds an owner's limit after the same checks the CLI makes
-    /// (`ValidateLimitPattern`; an unclosed quote is left to the CLI, whose
-    /// error shows). True once added, so the form closes.
-    @discardableResult
-    func addLimit(kind: WatchmanLimitKind, pattern: String) async -> Bool {
-        let pattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let problem = Self.limitProblem(kind: kind, pattern: pattern) {
-            editing.errors[.limits] = problem
-            return false
-        }
-        guard editing.saving.insert(.limits).inserted else { return false }
-        defer { editing.saving.remove(.limits) }
-        editing.errors[.limits] = nil
-        // `=` keeps a pattern that starts with "-" a value, not a flag.
-        let args = ["watchman", "limits", "add", "--kind=\(kind.rawValue)", "--pattern=\(pattern)"]
-        if let failure = await call(args, timeout: Self.editTimeout).failure {
-            editing.errors[.limits] = WatchmanSettingsCopy.addFailed(failure)
-            return false
-        }
-        await loadLimits()
-        return true
-    }
-
-    /// Removes an owner's limit; a built-in row has no id to pass.
-    func removeLimit(id: Int64) async {
-        guard editing.saving.insert(.limits).inserted else { return }
-        defer { editing.saving.remove(.limits) }
-        editing.errors[.limits] = nil
-        if let failure = await call(["watchman", "limits", "remove", "--id", String(id)], timeout: Self.editTimeout).failure {
-            editing.errors[.limits] = WatchmanSettingsCopy.removeFailed(failure)
-            return
-        }
-        await loadLimits()
+        await loadProfile(workbench: workbench)
     }
 
     /// Drops an edit's line (the owner cancelled or opened the editor again).
@@ -881,26 +845,9 @@ final class WatchmanCenter {
         editing.errors[slot] = nil
     }
 
-    private func reloadAfterProfileChange(workbench: Int64, key: String) async {
-        await loadProfile(workbench: workbench)
-        // The sleep section reads the window and its pin from the status.
-        if key == WatchmanProfileEntry.sleepWindowKey { await load() }
-    }
-
-    struct EditProblem: Error, Equatable {
+    struct EditProblem: LocalizedError, Equatable {
         let line: String
-    }
-
-    /// `"00:30-07:45"` as the CLI stores it (ASCII digits only); the edges
-    /// are trimmed, and an en dash (as the screen shows it) and spaces
-    /// around the dash are accepted.
-    static func sleepWindow(_ text: String) -> Result<String, EditProblem> {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "–", with: "-")
-        let window = #/(?<start>(?:[01][0-9]|2[0-3]):[0-5][0-9]) *- *(?<end>(?:[01][0-9]|2[0-3]):[0-5][0-9])/#
-        guard let match = trimmed.wholeMatch(of: window) else {
-            return .failure(EditProblem(line: WatchmanSettingsCopy.sleepBadFormat))
-        }
-        return .success("\(match.output.start)-\(match.output.end)")
+        var errorDescription: String? { line }
     }
 
     /// A category text: its non-blank lines, 1 to 20 of them.
@@ -911,14 +858,6 @@ final class WatchmanCenter {
             return .failure(EditProblem(line: WatchmanSettingsCopy.profileTooLong(lines: lines.count)))
         }
         return .success(lines.joined(separator: "\n"))
-    }
-
-    /// The form's line for a pattern the CLI would refuse; nil when it may go.
-    static func limitProblem(kind: WatchmanLimitKind, pattern: String) -> String? {
-        if pattern.isEmpty { return WatchmanSettingsCopy.limitEmptyPattern }
-        if pattern.contains(where: \.isNewline) { return WatchmanSettingsCopy.limitOneLine }
-        if kind == .tool, pattern.contains(where: \.isWhitespace) { return WatchmanSettingsCopy.limitToolBlanks }
-        return nil
     }
 
     // MARK: - Private
