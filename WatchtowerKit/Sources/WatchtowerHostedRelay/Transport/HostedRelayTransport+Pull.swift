@@ -42,13 +42,15 @@ extension HostedRelayTransport {
         if let ending = pullTask, ending.isCancelled {
             zonesAfterCancelledPull.formUnion(lanes)
             guard afterCancelledPullWatcher == nil else { return }
+            let token = afterCancelledPullToken
             afterCancelledPullWatcher = Task { [weak self] in
                 _ = await ending.result
-                await self?.pullAfterCancelledPull()
+                await self?.pullAfterCancelledPull(token: token)
             }
             return
         }
         zonesToPull.formUnion(lanes)
+        eventOwedZones.formUnion(lanes)
         let task: Task<Void, any Error>
         if let running = pullTask {
             wakeLanes()
@@ -73,7 +75,9 @@ extension HostedRelayTransport {
         }
     }
 
-    private func pullAfterCancelledPull() {
+    private func pullAfterCancelledPull(token: Int) {
+        // A watcher a detach left behind: the state belongs to the next attach's watcher.
+        guard token == afterCancelledPullToken else { return }
         afterCancelledPullWatcher = nil
         let zones = zonesAfterCancelledPull
         zonesAfterCancelledPull = []
@@ -121,7 +125,10 @@ extension HostedRelayTransport {
     /// (the Mac's heartbeat copy) never waits for an overnight data-zone tail. One zone never has two lanes at once
     /// (each lane pages from the cursor the other would move). The last check and the end of the pull are one step on
     /// the actor, so a caller that joins is always served. A zone that fails does not stop the lanes already running;
-    /// no new lane starts after it, and the pull then throws the first failure, clearing what is still owed.
+    /// no new lane starts after it, and the pull then throws the first failure, clearing what is still owed. A zone
+    /// an event owes whose lane has not started since (it joined a lane already running, or came after the failure)
+    /// gets one fresh pull, as the event's own read: the failed lane is not retried, so a zone that keeps failing is
+    /// read again only on its next event. A cancelled pull (the socket went, the app left) starts none.
     private func drainPulls() async throws {
         var buffered = false
         var failure: (any Error)?
@@ -132,9 +139,14 @@ extension HostedRelayTransport {
             failure = round.failure
         } while failure == nil && !zonesToPull.isEmpty
         if failure != nil { zonesToPull.removeAll() }
+        let rescued = eventOwedZones
+        eventOwedZones = []
         pullTask = nil
         traffic.logPass(to: Self.logger)
         if buffered { engineFetchedHandler?() }
+        if failure != nil, !Task.isCancelled, !rescued.isEmpty {
+            pullForEvent(CloudZoneID.allCases.filter(rescued.contains))
+        }
         if let failure { throw failure }
     }
 
@@ -155,6 +167,7 @@ extension HostedRelayTransport {
                     if failure == nil, Task.isCancelled { failure = CancellationError() }
                     guard failure == nil else { break }
                     zonesToPull.remove(zone)
+                    eventOwedZones.remove(zone)
                     running.insert(zone)
                     let started = Latch()
                     group.addTask {

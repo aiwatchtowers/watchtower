@@ -12,14 +12,14 @@ import XCTest
 /// nothing is owed.
 extension HostedRelayTransportTests {
     /// The zones of every buffered page, in order.
-    private func recordPageZones(_ transport: HostedRelayTransport) async -> OSAllocatedUnfairLock<[CloudZoneID]> {
+    func recordPageZones(_ transport: HostedRelayTransport) async -> OSAllocatedUnfairLock<[CloudZoneID]> {
         let zones = OSAllocatedUnfairLock<[CloudZoneID]>(initialState: [])
         await transport.setPageBufferedHandler { zone in zones.withLock { $0.append(zone) } }
         return zones
     }
 
     /// A transport that read both zones once, its HTTP behind an interceptor.
-    private struct LaneRig {
+    struct LaneRig {
         let transport: HostedRelayTransport
         let store: TransportStore
         let log: TransportEventLog
@@ -28,7 +28,7 @@ extension HostedRelayTransportTests {
         let phone: HostedRelayClient
     }
 
-    private func readBothZones() async throws -> LaneRig {
+    func readBothZones() async throws -> LaneRig {
         var http: InterceptingRelayHTTP?
         let (mac, phone) = try await hub { base in
             let intercepting = InterceptingRelayHTTP(base)
@@ -44,7 +44,7 @@ extension HostedRelayTransportTests {
         return LaneRig(transport: transport, store: store, log: log, intercepting: intercepting, mac: mac, phone: phone)
     }
 
-    private func names(_ store: TransportStore, _ zone: CloudZoneID) throws -> [String] {
+    func names(_ store: TransportStore, _ zone: CloudZoneID) throws -> [String] {
         try store.changes(in: zone, since: nil).changed.map(\.recordName).sorted()
     }
 
@@ -59,6 +59,8 @@ extension HostedRelayTransportTests {
         let fetchesBefore = log.fetches
 
         // The data zone's page is held: a long overnight tail.
+        // Released on every path, a failed wait too: a held request left behind would hang the pull.
+        defer { intercepting.release() }
         intercepting.holdNext { request in
             if case .changes(let changes) = request.op { return changes.zone == data }
             return false
@@ -98,6 +100,8 @@ extension HostedRelayTransportTests {
         let fetchesBefore = log.fetches
         let dataReadsBefore = try changesSinces(data)
 
+        // Released on every path, a failed wait too: a held request left behind would hang the pull.
+        defer { intercepting.release() }
         intercepting.holdNext { request in
             if case .changes(let changes) = request.op { return changes.zone == data }
             return false
@@ -159,8 +163,9 @@ extension HostedRelayTransportTests {
         await settle("the data event's pull is held on the download") { intercepting.holdingGet }
 
         try await macSave(mac, mailboxZone, "m2")
-        await settle("the mailbox event is read while the data pull is held") {
-            (try? self.names(store, .relay)) == ["m1", "m2"]
+        // The page callback fires after the page's transaction: wait for it, not only for the stored record.
+        await settle("the mailbox event is read and announced while the data pull is held") {
+            pages.withLock { $0 } == [.relay] && (try? self.names(store, .relay)) == ["m1", "m2"]
         }
         XCTAssertTrue(intercepting.holdingGet, "the data pull still waits")
         XCTAssertEqual(pages.withLock { $0 }, [.relay], "the mailbox page is announced before the data page")

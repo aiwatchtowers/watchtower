@@ -73,6 +73,11 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     var eventPullWatchers: [Task<Void, any Error>: Task<Void, Never>] = [:]
     var zonesAfterCancelledPull: Set<CloudZoneID> = []
     var afterCancelledPullWatcher: Task<Void, Never>?
+    /// The current after-cancel watcher's token: a detach moves it on, so a stale watcher touches nothing.
+    var afterCancelledPullToken = 0
+    /// Zones an event owes whose lane has not started since (`runLanes` removes a zone as its lane starts): a pull
+    /// that fails reads them once more (`drainPulls`), the failed lane itself never.
+    var eventOwedZones: Set<CloudZoneID> = []
     /// Until when a stalled resync of a zone waits (`HostedRelayTransport+Pull.swift`).
     var resyncHolds: [CloudZoneID: Date] = [:]
     /// The flush in flight and how many flushes have started (`HostedRelayTransport+Save.swift`).
@@ -314,6 +319,9 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     func handle(_ event: HostedRelayClientEvent, generation: Int? = nil) async {
         switch event {
         case let .zoneChanged(zone, seq, records):
+            // An event of an earlier attach, or one a reader dequeued before this transport detached (`stop()`),
+            // starts no read: nothing would cancel it. Nil is a direct call, the current attach.
+            if let generation, generation != attachGeneration || !attached { return }
             // The lanes the event's own records do not bring up to date are read (live link R1).
             let lanes = cloudZones(zone).filter { !applyInline(zone: $0, seq: seq, records: records) }
             guard !lanes.isEmpty else { return }
@@ -369,6 +377,9 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         // The pulls socket events started or joined stop with the socket, as when the event reader awaited them.
         for watcher in eventPullWatchers.values { watcher.cancel() }
         afterCancelledPullWatcher?.cancel()
+        afterCancelledPullWatcher = nil
+        afterCancelledPullToken += 1
+        zonesAfterCancelledPull = []
         await session.detach(owner: ObjectIdentifier(owner))
     }
 
