@@ -412,16 +412,7 @@ public actor RelayFeed {
             guard let control = decode(ControlPayload.self, from: record) else { break }
             return Routed(delete: try await read(control, record: record))
         case .recordingUpload:
-            guard let upload = decode(RecordingUploadPayload.self, from: record) else { break }
-            // A still-pending record is our OWN upload reflecting back —
-            // the hub's verdict is what flips the ledger. Skip.
-            guard upload.status != .pending else { break }
-            guard let uploads else {
-                logger.warning("recording upload echo skipped, no uploader wired: \(record.recordName, privacy: .public)")
-                break
-            }
-            try await uploads.applyEcho(upload)
-            return Routed(echoes: 1)
+            return try await routeRecordingUpload(record)
         case .chatAttachment:
             return try await routeChatAttachment(record)
         case .workbenchUpload:
@@ -432,6 +423,20 @@ public actor RelayFeed {
             }
         }
         return Routed()
+    }
+
+    /// A `recording_upload` record: the hub's verdict flips the ledger; a still-pending one is our OWN upload
+    /// reflecting back.
+    private func routeRecordingUpload(_ record: CloudRecord) async throws -> Routed {
+        guard let upload = decode(RecordingUploadPayload.self, from: record), upload.status != .pending else {
+            return Routed()
+        }
+        guard let uploads else {
+            logger.warning("recording upload echo skipped, no uploader wired: \(record.recordName, privacy: .public)")
+            return Routed()
+        }
+        try await uploads.applyEcho(upload)
+        return Routed(echoes: 1)
     }
 
     /// A `chat_attachment` record: the hub's verdict goes to `chatUploads`; a pending one is our own upload
