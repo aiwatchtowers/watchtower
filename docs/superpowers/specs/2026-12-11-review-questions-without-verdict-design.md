@@ -181,7 +181,7 @@ Exact new skill text — three edits:
 | Mac and phone answer at once | the guarded `UPDATE … WHERE status = 'open'` lets one write; the phone's loses with `ask_not_open`, the Mac's loser keeps its draft — unchanged | the owner sees the stored answer | existing `TestAnAskAnsweredOnTheMacIsNotOpen`; new `TestAVerdictlessPhoneAnswerAfterTheMacsIsNotOpen` |
 | The phone's action is replayed (`outcome_unknown`) | the delivery ledger stores once — unchanged | — | existing `TestTheSameActionDeliveredTwiceStoresOnceAndTypesOneLine` |
 | An agent forgets `doc_type: other` on a file under `specs/` | classified spec: the reviewer launches, the verdict is required (Approve with the answers still works) | the skill and schema say to pass `other`; the owner can still answer | new `TestClassifyDocTakesASpecsPathAsSpec` (today's behaviour, pinned for this case) |
-| Twin on a verdict-optional review | answers the questions like a question ask | — | §6 tests |
+| Twin on a verdict-optional review | parks it for the owner with "the decision's context is in a document the twin does not read"; nothing is written to the ask | — | §6 tests |
 | Twin on a spec/plan review with questions (today stores an unreadable answer) | parks: "the review's questions are the owner's" | the owner answers at the Mac | `TestTwinParksASpecReviewWithQuestions` |
 | Spec review loop | unaffected: spec/plan always need a verdict | — | `invalid_review_questions_spec_no_verdict.json` |
 
