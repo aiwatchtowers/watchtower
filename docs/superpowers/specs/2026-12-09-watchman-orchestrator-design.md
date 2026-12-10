@@ -35,10 +35,10 @@ The same tab exists on the iPhone, over the relay.
 | D16 | The Now paragraph is a background model call: with background AI paused it is not rebuilt by itself (the card says "paused — Refresh to update"); Refresh still works, being the owner's gesture. | this spec — follows the background-AI-consent contract; **for the owner to confirm in this review** |
 | D17 | The Home Watchman tile keeps its look; its "Journal ›" (whose target, the Inbox journal, moves per D12) opens the Watchman tab of the workbench with the newest twin item. | this spec — consequence of D12; **for the owner to confirm in this review** |
 | D20 | Raising autonomy from the chat (`auto_merge` toward "Watchman merges") is a feed card with **Confirm**, never applied at once; tightening applies at once with undo. The chat reads session contents, so an injected text must not be able to raise autonomy. | ask #2299 design (#2730); **for the owner to confirm in this review** — it narrows D1 for this one key |
-| D18 | A phone turn that waited in the relay queue more than 10 minutes runs read-only when the Mac wakes (answer with the state + "say it again to act"); a fresh one acts. | this spec — safety for a stale command; **for the owner to confirm in this review** |
+| D18 | A phone turn that waited in the relay queue more than 10 minutes runs read-only when the Mac wakes (answer with the state + "say it again to act"); a fresh one acts. A button tap (Confirm, Cancel, undo, Clear, Refresh) that waited as long expires and changes nothing. | this spec — safety for a stale command; **for the owner to confirm in this review** |
 | D19 | An interrupted tool call has no Try again: the line says "interrupted — result unknown" and shows the current state; the mockup was updated to match. | this spec — Try again could duplicate a started session; **for the owner to confirm in this review** |
 | D21 | Phone feed buttons in v1: **undo**, the merge card, **Confirm**/**Cancel**, Refresh, Clear. **Accept**/**Decline** of a coach card and **OK**/**Correct…** of an unsure decision are Mac-only; the phone shows the entry with "Decide on the Mac". Accept changes instruction files and is confirmed in the Mac app; Correct… also delivers the text to a session. | this spec — narrows "the feed is full" of D14; **for the owner to confirm in this review** |
-| D22 | The chat never hands a session over while the project has no saved `auto_merge`: it asks who merges first and starts or arms nothing. | #2730's setup card promises "the first hand-over asks"; without it the default `all` would let the Watchman merge into main unasked |
+| D22 | The chat never hands a session over while the project has no saved `auto_merge`: it asks who merges first and starts or arms nothing. | this spec — **for the owner to confirm in this review**; #2730's setup card promises "the first hand-over asks"; without it the default `all` would let the Watchman merge into main unasked |
 
 ## 3. Scope boundaries
 
@@ -148,8 +148,8 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 
 ### 6.6 Tower and hub
 
-- Tower commands (registered in `internal/tower/commands`, `make gen-interface`): `orchestrator.feed`, `orchestrator.now_refresh`, `orchestrator.undo`, `orchestrator.clear`, `orchestrator.setup` (read: instructions, procedure, columns, the project goal, and the Watchman block #2730 asked for — `auto_merge` with its source (`project|default`) and last-saved value, hard limits read-only, and #2730's learning line, plus `Armed`, `PreFill` and `PreFillHint` (`db.WatchmanEffectiveSettings` → `{Values, LastSaved, Armed, PreFill, PreFillHint}`, plan `2026-12-09-watchman-settings.md` Task 1; hint strings are #2730's) so the phone pre-fills the setup card as the Mac does — all read through `db.WatchmanEffectiveSettings`; #2730 dropped its own `watchman.settings` read for this).
-- Hub: slice `orchestrator_feed` (per workbench, pushed on the same events that dirty Now plus chat writes); chat turns over the shared compose kinds keyed by `context_type` (§6.1); these kinds are not in `NonIdempotentKinds`: as in `tune_turn`, the phone sends a `client_key`, the turn id is `hub-<client_key>`, and a resend finds that turn under the conversation's lock and answers it with `already: true` instead of running it again — also after a hub restart, because the lookup reads the stored turn.
+- Tower commands (registered in `internal/tower/commands`, `make gen-interface`): `orchestrator.feed`, `orchestrator.now_refresh`, `orchestrator.undo`, `orchestrator.clear`, `orchestrator.confirm`, `orchestrator.setup` (read: instructions, procedure, columns, the project goal, and the Watchman block #2730 asked for — `auto_merge` with its source (`project|default`) and last-saved value, hard limits read-only, and #2730's learning line, plus `Armed`, `PreFill` and `PreFillHint` (`db.WatchmanEffectiveSettings` → `{Values, LastSaved, Armed, PreFill, PreFillHint}`, plan `2026-12-09-watchman-settings.md` Task 1; hint strings are #2730's) so the phone pre-fills the setup card as the Mac does — all read through `db.WatchmanEffectiveSettings`; #2730 dropped its own `watchman.settings` read for this).
+- Hub: slice `orchestrator_feed` (per workbench, pushed on the same events that dirty Now plus chat writes); chat turns over the shared compose kinds keyed by `context_type` (§6.1); these kinds are not in `NonIdempotentKinds`: as in `tune_turn`, the phone sends a `client_key`, the turn id is `hub-<client_key>`, and a resend finds that turn under the conversation's lock and answers it with `already: true` instead of running it again — also after a hub restart or a Clear. Clear deletes the messages, so the key lives apart: table `orchestrator_turns (turn_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL, owner_message_id INTEGER NOT NULL, created_at TEXT NOT NULL)` (00223), written in the transaction that stores the owner's message. For an `orchestrator` conversation both checks read it: the hub's lookup and the child's `turn_exists` check under the turn lock. Clear keeps its rows; the retention sweep deletes them after 14 days, past the 7 days an action can wait (`ActionMaxAge`).
 - **Phone reads**: the phone has no general route to tower commands, so the setup reaches it as a second slice `orchestrator_setup` (per workbench), built from the same Go function as the tower command `orchestrator.setup`; the feed is `orchestrator_feed`. Record `orchestrator_setup-<workbench id>`:
 
   ```json
@@ -169,6 +169,9 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 
   `settings` has every key of `ProjectSettingKeys`; `source` is `project` or `default`; `limits` are the owner's own (`watchman_extra_limits`), without the built-in ones. Every field is always present (`""`, `false`, `[]`). `learning_line` is `watchman.LearningLine(d, workbenchID)` (#2730, Task 5), the same text the Mac shows; if it fails, the error is logged, the field is `""`, the phone hides the line and the rest of the slice is published (`TestOrchestratorSetupSlice_LearningLineErrorKeepsTheRest`).
 - **Phone writes**: one hub action kind `watchman_act` (`internal/hub/actions/handlers/watchman.go`, modelled on `inbox_act`; introduced by #2730's Task 5), params `{command, params}`, with a closed table command → grant and idempotency. An unlisted command is refused. #2730 lists `watchman.settings_set` and `watchman.merged` (`permissions`); this spec adds `orchestrator.undo` and `orchestrator.confirm {action_id, decision: approve|reject, args_sha256}` (`permissions`; the answer to a Confirm card or an external action's card — `chat_action_answer` serves main chats only and stays so; approve goes through the registry's claim, so a second tap does nothing), `orchestrator.clear` and `orchestrator.now_refresh` (the device's chat grant). The handler reads the grants from the device record at the call, refuses without them, and passes them in `tower.Origin.Grants`; `Tower.Call` does not check `Spec.Grant`, so each `orchestrator.*` write checks `Origin.Grants` itself for a hub call as well.
+- **Age of a phone tap**: every `orchestrator.*` row of `watchman_act` has a window of 10 minutes (D18's constant), measured as the dispatcher measures it, from the action's `created_at`. `KindOptions.MaxAge` is per kind, so the handler checks the window per command before it calls the tower. A later tap answers `expired`, writes nothing, and the phone shows "Too old — nothing changed. Tap again." #2730's rows keep their own window.
+- **Confirm on the Mac** uses the route every chat card has (`AgentActionFeed`, pinned to the shown `args_sha256`), not `orchestrator.confirm`. That command is the phone's: it refuses any call whose `Origin.Transport` is not `hub`, and any action that is not a pending one of an `orchestrator` conversation.
+- **Local socket**: `orchestrator.undo` and `orchestrator.clear` are owner gestures, since an undo may loosen `auto_merge`. Over the socket they run only for the signed Desktop (`Origin.Desktop`), so an agent in a terminal cannot call them.
 - **Grants of a phone turn**: sending needs the device's chat grant. A write tool needs at least what the same act needs as a direct phone action:
 
   | Tool | Grant |
@@ -194,7 +197,9 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 | Phone | Mac away | relay queue; banner "last seen"; a duplicate delivery answers the first turn by its `client_key` (§6.6). A queued turn older than **10 minutes** when the Mac wakes runs **read-only** (write tools refused for that turn): the orchestrator answers with the current state and "this was sent at 09:12 — say it again to act" | `TestOrchestratorFeedSlice_MacAway`, `TestOrchestratorTurn_ResendAnswersFirstTurn`, `TestOrchestratorTurn_ResendAfterHubRestart` (hub), `TestOrchestratorTurn_StaleQueuedTurnIsReadOnly` |
 | Undo | value changed since | CAS fails, nothing written, ⊘ line | `TestOrchestratorUndo_ChangedSinceRefused` |
 | Undo row | crash after `add_hard_limit`, `hand_over`, `take_back` or `set_goal` committed, before the undo row | the change stays, no undo, the line says where to revert by hand (§6.3) | `TestOrchestratorUndo_CrashBeforeUndoRowKeepsChange` (one row per tool) |
-| Retention sweep | crash mid-delete | one `DELETE … WHERE created_at < ?` statement; rerun is idempotent | `TestOrchestratorRetention_Idempotent` |
+| Phone tap | Confirm, undo or Clear reaches the Mac after more than 10 minutes | `expired`, nothing written, the card stays (§6.6) | `TestWatchmanAct_StaleOrchestratorTapExpires` (one row per command) |
+| Phone turn | the answer was lost, the chat was cleared, the phone resends | the first turn is answered, nothing runs again | `TestOrchestratorTurn_ResendAfterClear` |
+| Retention sweep | crash mid-delete | one `DELETE … WHERE created_at < ?` per table (messages, `orchestrator_turns`); a rerun is idempotent | `TestOrchestratorRetention_Idempotent` |
 | Migration 00223 | fails mid-way | additive tables + `INSERT OR IGNORE`, one goose transaction | schema goldens |
 
 ## 8. Races and writers
@@ -223,6 +228,9 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 - **AGENT-07** — "only the owner approves" stays for `actions approve|apply|trust`; amended: the `orchestrator` surface's write tools are `execute` by the 00223 seed, which a migration writes, not an agent; `actions trust <tool> --surface orchestrator` stays an owner verb. Guards:
   - the existing `TestAgent07_*` — unchanged.
   - new `TestAgent07_OrchestratorTrustIsSeedOnly` — 00223 seeds exactly the listed tools, and `actions trust … orchestrator` under agent markers is refused.
+  - Amended as well: a third phone approve path. `orchestrator.confirm` approves or rejects a pending card of an `orchestrator` conversation, external actions included. It has the conditions `chat_action_answer` has: the owner's tap on a linked phone, the `permissions` grant read at the call, and `Registry.ApproveSeen` pinned to the `args_sha256` the phone showed. It offers no Allow always. No tool and no CLI verb reaches it.
+  - new `TestAgent07_OrchestratorConfirmIsPhoneOwnerOnly` — refused over the socket, without the grant, with a missing or different `args_sha256`, and for an action of another conversation; nothing is executed.
+  - new `TestAgent07_OrchestratorUndoClearNeedDesktop` — over the socket both are refused for a caller that is not the signed Desktop.
 - **WATCHMAN-03** — unchanged; new `TestWATCHMAN03_OrchestratorAnswerIsNotASource` pins D7 (an ask with an applied orchestrator `answer_ask` action is left out of the `ask` source; no `owner_asks` rebuild).
 
 Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
@@ -234,8 +242,8 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 | `internal/tools/surfaces_test.go` `TestChatSurfaces_MatchSharedFixture`, `TestChatSurfaces_PinnedOrder` | yes | add `orchestrator` to `ChatSurfaces()` and `testdata/chat_surfaces.txt` |
 | Swift `AssistantToolSurfaceTests` (2 methods) | yes | add the case; the test reads the same fixture |
 | `cmd/mcp_test.go` `TestMCPChatOptions_NoChatSurfaceBindsDirectApply` | likely | the orchestrator surface does not bind `DirectApply` (it uses seeded trust), so it passes if the binding is built that way; the test is extended to list the surface |
-| `TestSchemaGolden`, `TestDesktopTestSchema`, `TestAllTablesExist` | yes | regenerate with `-update`; add `orchestrator_now`, `orchestrator_undo` |
-| `gen-interface-check`, `TestEveryRegisteredTypeHasAGolden` | yes | `make gen-interface` + goldens for the five commands |
+| `TestSchemaGolden`, `TestDesktopTestSchema`, `TestAllTablesExist` | yes | regenerate with `-update`; add `orchestrator_now`, `orchestrator_undo`, `orchestrator_turns` |
+| `gen-interface-check`, `TestEveryRegisteredTypeHasAGolden` | yes | `make gen-interface` + goldens for the six commands |
 | `registry_test.go` / `registry_automation_test.go` `TrustSurfaces` literals | yes | add `orchestrator` to the expected lists |
 | `actions_contract_*` text pins + Swift twin | yes (new case) | new pinned file `actions_contract_orchestrator.txt` |
 | `TestChatHandlers_DiscussChatIsNotFound`, `TestConversationOps_MainChatsOnly` | no | unchanged; a positive test beside them: an orchestrator conversation is reachable through its compose route |
@@ -251,7 +259,7 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 
 ## 10. Migration 00223
 
-`00223_watchman_orchestrator.sql`: `orchestrator_now`, `orchestrator_undo`, the unique partial index `ON chat_conversations(context_id) WHERE context_type = 'orchestrator'`, the `tool_trust` seed. Mirrored into `schema.sql`; Down drops the tables, the index and the seeded rows.
+`00223_watchman_orchestrator.sql`: `orchestrator_now`, `orchestrator_undo`, `orchestrator_turns`, the unique partial index `ON chat_conversations(context_id) WHERE context_type = 'orchestrator'`, the `tool_trust` seed. Mirrored into `schema.sql`; Down drops the tables, the index and the seeded rows.
 
 ## 11. Promises → tests
 
@@ -268,7 +276,8 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 | D20: loosening `auto_merge` from the chat is a Confirm card | `TestOrchestratorTools_LooseningMergeNeedsConfirm` |
 | D21: coach and OK/Correct… are Mac-only, shown on the phone | `WorkbenchWatchmanSegmentTests.testMacOnlyEntriesHaveNoButtons` |
 | D22: no hand-over or start-with-Watchman before who merges is saved; the chat cannot save `all` itself; a row that vanishes mid-way does not arm on the default | `TestOrchestratorHandOver_AsksWhoMergesFirst`, `TestOrchestratorStart_WatchmanRefusedStartsNothing`, `TestOrchestratorTools_FirstAllNeedsConfirm`, `TestOrchestratorHandOver_PassesSavedMerge` |
-| Confirm from the phone | `TestOrchestratorConfirm_PhoneApproveOnce`, `TestOrchestratorConfirm_OtherChatRefused` |
+| Confirm from the phone; from the Mac by the usual card route | `TestOrchestratorConfirm_PhoneApproveOnce`, `TestAgent07_OrchestratorConfirmIsPhoneOwnerOnly`, `OrchestratorFeedViewModelTests.testConfirmUsesActionFeed` |
+| D18: an old phone tap changes nothing | `TestWatchmanAct_StaleOrchestratorTapExpires` |
 | merge-is-yours card drawn from `owner_merge_since`, both forms, I merged it, Checking…, not landed + Settle anyway (owner button only), `pr = -1` without it | `OrchestratorFeedQueriesTests.testOwnerMergeCard`, `OrchestratorFeedViewModelTests.testIMergedItCallsWatchmanMerged` |
 | feed undo applies at once both ways | `OrchestratorFeedViewModelTests.testUndoLinkAppliesAtOnce` |
 | setup card shown until `auto_merge` is set | `OrchestratorFeedViewModelTests.testSetupCardUntilMergeSet` |
