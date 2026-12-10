@@ -1384,7 +1384,8 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (an
 // twin's answerer, whose passes retry a held line; running reports that the
 // twin runs. stop (or ctx's end) is the daemon's clean stop: it takes every
 // held line out, so its card fails with nothing typed, and no later approve
-// is taken. After a crash the card stays executing and nothing retypes it.
+// is taken. A try already sent to the session host goes on for at most
+// askanswer.StopBudget, so its card gets the real outcome. After a crash the card stays executing and nothing retypes it.
 func chatLineDelivery(ctx context.Context, answerer *askanswer.Answerer, running func() bool) (lines *watchmangoal.LineDelivery, stop func()) {
 	ctx, stop = context.WithCancel(ctx)
 	return &watchmangoal.LineDelivery{

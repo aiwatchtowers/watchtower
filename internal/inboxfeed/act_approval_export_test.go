@@ -102,6 +102,27 @@ func TestRetryAction_NoRetryToolFailedIsUnsupported(t *testing.T) {
 	}
 }
 
+// The refusal names the chat that proposed the change: a Watchman tool's is
+// not Tune.
+func TestRetryAction_NoRetryNamesTheToolsChat(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	tl := &tools.Tool{Name: "watchman_like", Access: tools.AccessWrite, NoRetry: true, Surfaces: []string{tools.SurfaceWatchman},
+		InputSchema: &jsonschema.Schema{Type: "object"},
+		Validate:    func(context.Context, *db.DB, json.RawMessage) error { return nil },
+		Execute:     func(context.Context, *db.DB, tools.Call) (any, error) { return nil, nil }}
+	if err := reg.Register(tl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'watchman_like', status = 'failed', error = 'stale' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err := RetryAction(d, reg, 1, actNow)
+	var r *ActionRefusal
+	if !errors.As(err, &r) || r.Reason != "ask Watchman to propose it again." {
+		t.Fatalf("refusal = %v", err)
+	}
+}
+
 func TestDismissAction_OnlyAnUnknownOutcomeAndTwiceIsAlready(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
 	if err := reg.Register(tools.NewClaudeAIConnectorCall()); err != nil {

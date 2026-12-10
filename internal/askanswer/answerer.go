@@ -39,7 +39,20 @@ const (
 	// DeliveryDropped: the line's own check refused it, nothing was typed
 	// (DeliverLineUnsure).
 	DeliveryDropped = "dropped"
+	// DeliveryStopped: this process stopped and StopBudget ran out before the
+	// session host answered a try; the line may be in the session
+	// (DeliverLineSettled, always unsure).
+	DeliveryStopped = "stopped"
 )
+
+// StopBudget is how long a DeliverLineSettled try already under way may go
+// on after its ctx ended: more than the host needs for one line (SubmitSettle
+// and one re-check of at most sessionhost.CheckTimeout), less than the 10 s
+// `watchtower sync stop` waits for the daemon.
+const StopBudget = 7 * time.Second
+
+// errStopBudget is the cause of a try's context that StopBudget ended.
+var errStopBudget = errors.New("stopped before the session host answered")
 
 // Deliver outcomes (session-host's DeliveredMsg): the line was submitted with
 // its own Return, pasted and left typed, held by the host (Reason
@@ -327,8 +340,9 @@ func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line 
 // DeliverLineSettled is DeliverLineUnsure that returns only how the line
 // ended: it waits while the line is held (DeliverHeld tries it again). ctx's
 // end takes a held line out of the queue and returns DeliveryHeld: nothing
-// was typed and nothing will be. A try under way at that moment is waited
-// for, and its own outcome is returned.
+// was typed and nothing will be. A try already sent to the session host is
+// not cancelled with ctx: its own outcome is returned, or DeliveryStopped
+// (unsure) when the host has not answered StopBudget after ctx ended.
 func (a *Answerer) DeliverLineSettled(ctx context.Context, sessionID int64, line string, still func() bool) (delivery string, unsure bool) {
 	settled := make(chan lineOutcome, 1)
 	delivery, unsure = a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still,
@@ -391,13 +405,31 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 	if line.still != nil && !line.still() {
 		return DeliveryDropped, false
 	}
-	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{
+	tryCtx := ctx
+	if line.settled != nil {
+		if ctx.Err() != nil { // stopped before the try: nothing goes out
+			a.hold(line)
+			return DeliveryHeld, false
+		}
+		var end func()
+		tryCtx, end = outliveStop(ctx)
+		defer end()
+	}
+	res, err := a.d.Sessions.Deliver(tryCtx, DeliverRequest{
 		SessionID: line.sessionID, Run: live.Run, Text: line.line, Settle: SubmitSettle,
 		Check: a.lineCheck(line.sessionID, live),
 	})
 	if err != nil {
 		log.Printf("askanswer: ask %d: session %d did not take the line", line.askID, line.sessionID)
-		return DeliveryNoSession, !errors.Is(err, ErrDeliverNotSent)
+		notSent := errors.Is(err, ErrDeliverNotSent)
+		if errors.Is(context.Cause(tryCtx), errStopBudget) {
+			if notSent { // nothing went out: as stopped before the try
+				a.hold(line)
+				return DeliveryHeld, false
+			}
+			return DeliveryStopped, true
+		}
+		return DeliveryNoSession, !notSent
 	}
 	hooks := a.currentHooks()
 	switch res.Outcome {
@@ -419,6 +451,22 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 	}
 	pasted := res.Reason == DeliverLostAfterPaste || res.Reason == DeliverReturnLost
 	return DeliveryNoSession, res.Outcome == DeliverNoSession && pasted
+}
+
+// outliveStop is ctx for one try that goes on for StopBudget after ctx ends;
+// end releases it.
+func outliveStop(ctx context.Context) (try context.Context, end func()) {
+	try, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		budget := time.NewTimer(StopBudget)
+		defer budget.Stop()
+		select {
+		case <-budget.C:
+			cancel(errStopBudget)
+		case <-try.Done():
+		}
+	})
+	return try, func() { stop(); cancel(nil) }
 }
 
 // lineCheck is the re-check after a line's paste (PROJ-12): the Return

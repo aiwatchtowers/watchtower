@@ -410,6 +410,7 @@ func TestWatchmanChatActions_AgentLineDelivery(t *testing.T) {
 		{askanswer.DeliveryHeld, false, "failed", "when Watchtower stopped: nothing was typed"},
 		{askanswer.DeliveryNoSession, false, "failed", "nothing was typed"},
 		{askanswer.DeliveryNoSession, true, "failed", "may have been typed"},
+		{askanswer.DeliveryStopped, true, "failed", "Watchtower stopped while the line was typed"},
 		{askanswer.DeliveryCannotType, false, "failed", "nothing was typed"},
 	} {
 		t.Run(fmt.Sprint(c.delivery, c.unsure), func(t *testing.T) {
@@ -633,4 +634,30 @@ func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 		assert.Equal(t, []string{ChatSurface}, tool.Surfaces)
 	}
 	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, names)
+}
+
+// A goal within its limits can be longer than an approval card off the Mac
+// shows: its args are then marked cut, which takes Approve off the card
+// (ChatUI's AgentActionCard.watchmanCut). A full line or instruction fits.
+func TestWatchmanChatActions_FullArgsOnTheCard(t *testing.T) {
+	criteria := make([]string, maxCriteria)
+	for i := range criteria {
+		criteria[i] = strings.Repeat("c", maxCriterionRunes)
+	}
+	for name, c := range map[string]struct {
+		args  any
+		whole bool
+	}{
+		"goal":        {goalSetInput{TargetID: 1, Goal: strings.Repeat("g", maxGoalRunes), Criteria: criteria, Reason: "asked"}, false},
+		"instruction": {instructionSetInput{Scope: "target", RefID: 1, Text: strings.Repeat("i", 2000), Reason: "asked"}, true},
+		"line":        {agentLineInput{SessionID: 1, Text: strings.Repeat("l", 2000), Reason: "asked"}, true},
+	} {
+		raw, err := json.Marshal(c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, whole := tools.ArgsDisplay(string(raw)); whole != c.whole {
+			t.Errorf("%s: whole = %v, want %v", name, whole, c.whole)
+		}
+	}
 }

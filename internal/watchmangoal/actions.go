@@ -40,7 +40,8 @@ type LineDelivery struct {
 	Ready func() bool
 	// Deliver returns how the line ended, however long the session holds it:
 	// askanswer.Answerer.DeliverLineSettled. DeliveryHeld means the process
-	// stopped first and the line is gone.
+	// stopped first and the line is gone, DeliveryStopped that it stopped
+	// during a try and never heard how the try ended.
 	Deliver func(ctx context.Context, session int64, line string, still func() bool) (delivery string, unsure bool)
 }
 
@@ -175,6 +176,8 @@ func agentLineTool(lines *LineDelivery) *tools.Tool {
 			switch {
 			case delivery == askanswer.DeliverySubmitted, delivery == askanswer.DeliveryTyped:
 				return map[string]any{"session_id": in.SessionID, "delivery": delivery}, nil
+			case delivery == askanswer.DeliveryStopped:
+				return nil, fmt.Errorf("Watchtower stopped while the line was typed to session %d: it may have been typed, look before you ask again", in.SessionID) //nolint:staticcheck // the card shows it, and it starts with the product's name
 			case unsure:
 				return nil, fmt.Errorf("session %d stopped while the line was typed: it may have been typed, look before you ask again", in.SessionID)
 			case delivery == askanswer.DeliveryDropped && refused != nil:

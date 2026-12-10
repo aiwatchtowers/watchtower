@@ -437,8 +437,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		dbPath = cfg.DBPath()
 	}
 
-	if aiFlagTools == "chat" && aiFlagCompose == "" && tools.NarrowSurface(aiFlagSurface) {
-		// beginCompose checks a composed turn, under its own error codes.
+	if aiFlagTools == "chat" && aiFlagCompose == "" && aiFlagConversation > 0 {
+		// beginCompose checks a composed turn, under its own error codes; a
+		// narrow surface without a conversation was refused above.
 		if err := checkQueryNarrowContext(dbPath); err != nil {
 			emitError(enc, err.Error())
 			return nil

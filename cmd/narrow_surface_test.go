@@ -167,6 +167,67 @@ func TestAIQuery_WatchmanNeedsBindingBeforeProvider(t *testing.T) {
 	}
 }
 
+// TestNarrowChat_OpensOnlyOnItsSurface: a stored chat of a narrow surface
+// gets no other surface's tools, from `mcp --chat` and from `ai query`, on
+// the default surface too. It is the map's rule, so a chat of a surface made
+// narrow for the test follows it.
+func TestNarrowChat_OpensOnlyOnItsSurface(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	resetAIQueryFlags(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	cfgPath := filepath.Join(home, "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("active_workspace: test-ws\nclaude_path: /usr/bin/false\n"), 0o600))
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	goal := insertChat(t, database, db.WatchmanGoalContextType, strconv.FormatInt(insertGoalTarget(t, database), 10))
+	tune := insertChat(t, database, "inbox_tuning", "")
+	res, err := database.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('c', 1, 1)`)
+	require.NoError(t, err)
+	plain, err := res.LastInsertId()
+	require.NoError(t, err)
+	flagConfig, aiFlagTools, aiFlagEvents, mcpFlagChat = cfgPath, "chat", "v1", true
+
+	const says = "opens only on --surface "
+	check := func(t *testing.T, surface string, conv int64, owner string) {
+		t.Helper()
+		contextType := ""
+		if surface == "inbox_tuning" {
+			contextType = surface
+		}
+		mcpFlagSurface, mcpFlagConversation, mcpFlagContextType = surface, conv, contextType
+		_, err := mcpModeOptions(cfg, database, "t1", nil)
+		setAIChatFlags(t, surface, conv, "t1", contextType, "")
+		out := captureStdout(t, func() { _ = runAIQuery(aiQueryCmd, []string{"hi"}) })
+		if owner == "" {
+			require.NoError(t, err)
+			assert.NotContains(t, out, says)
+			return
+		}
+		require.ErrorContains(t, err, says+owner)
+		assert.Contains(t, out, says+owner)
+	}
+	for _, surface := range []string{"main", "target", "inbox_tuning"} {
+		check(t, surface, goal, tools.SurfaceWatchman)
+	}
+	// The long session too: on runtime B it has no `mcp --chat` to refuse.
+	sessionSurface, sessionConv := aiSessionFlagSurface, aiSessionFlagConversation
+	t.Cleanup(func() { aiSessionFlagSurface, aiSessionFlagConversation = sessionSurface, sessionConv })
+	for _, surface := range []string{"main", "target"} {
+		aiSessionFlagSurface, aiSessionFlagConversation = surface, goal
+		cmd := &cobra.Command{}
+		cmd.SetOut(io.Discard)
+		require.ErrorContains(t, runAISession(cmd, nil), says+tools.SurfaceWatchman)
+	}
+	check(t, "main", plain, "")
+	check(t, "main", tune, "")
+	t.Cleanup(tools.SetNarrowSurfaceForTest("inbox_tuning", "list_targets"))
+	check(t, "main", tune, "inbox_tuning")
+}
+
 // narrowRun sets `ai query`'s flags for a turn on surface and returns a
 // config whose database holds one Quick Connection.
 func narrowRun(t *testing.T, provider, surface string) (*config.Config, string) {

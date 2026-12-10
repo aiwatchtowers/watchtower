@@ -341,10 +341,24 @@ func checkComposedBinding(surface string, conversation int64, contextType string
 	return nil
 }
 
-// checkNarrowContext checks a narrow surface's binding against the database:
-// the conversation is the chat of that very context (for the Watchman chat,
-// of that target). Other surfaces pass.
+// checkNarrowContext checks a chat binding against the stored conversation.
+// The chat of a narrow surface opens on that surface only: any other one
+// would give its turn the other surface's tools. On a narrow surface the
+// conversation is also the chat of that very context (for the Watchman chat,
+// of that target).
 func checkNarrowContext(database *db.DB, surface string, conversation int64, contextID string) error {
+	for _, kind := range composeKinds {
+		if conversation <= 0 || kind.Surface == surface || !tools.NarrowSurface(kind.Surface) {
+			continue
+		}
+		_, err := kind.ContextID(context.Background(), database, conversation)
+		if err == nil {
+			return fmt.Errorf("--surface %s: conversation %d opens only on --surface %s", surface, conversation, kind.Surface)
+		}
+		if !errors.Is(err, kind.NotThisKind) {
+			return fmt.Errorf("--surface %s: %w", surface, err)
+		}
+	}
 	_, kind, ok := composedSurface(surface)
 	if !ok || !tools.NarrowSurface(surface) {
 		return nil

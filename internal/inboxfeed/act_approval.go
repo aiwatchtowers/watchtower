@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -199,7 +200,21 @@ const reasonSessionOnly = "it runs only in its chat on the Mac."
 
 // reasonNoRetry refuses a Retry of a failed row of a tools.Tool.NoRetry
 // tool (propose_inbox_route): only a fresh proposal moves it.
-const reasonNoRetry = "ask Tune to propose it again."
+// reasonNoRetryWatchman is the same for the Watchman chat's tools: the chat
+// that proposes again is another one. ChatAgentAction's askAgainNote says
+// the same words on the card.
+const (
+	reasonNoRetry         = "ask Tune to propose it again."
+	reasonNoRetryWatchman = "ask Watchman to propose it again."
+)
+
+// noRetryReason names the chat that can propose t's change again.
+func noRetryReason(t *tools.Tool) string {
+	if slices.Contains(t.Surfaces, tools.SurfaceWatchman) {
+		return reasonNoRetryWatchman
+	}
+	return reasonNoRetry
+}
 
 // reasonNoDelivery refuses to run a tools.Tool.DeliversHere row while this
 // process cannot deliver into a session (the twin is off or stopping).
@@ -236,7 +251,7 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
 	}
 	if known && t.NoRetry && row.Status == "failed" {
-		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonNoRetry}
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(t)}
 	}
 	// A dismissed failed row is settled (db.TransitionAgentAction never moves
 	// it — a chat proposal a workbench merge closed): the state changed under

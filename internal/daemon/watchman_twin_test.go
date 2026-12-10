@@ -159,6 +159,30 @@ func TestWatchmanTwinPhase_TwinWakeRunsAPass(t *testing.T) {
 	})
 }
 
+// A paused sync runs no cycle, and nothing wakes the twin when an agent
+// leaves its prompt: the tick tries the held lines again, background AI
+// allowed or not.
+func TestWatchmanTwinPhase_TickRetriesHeldLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, _ := newBackfillDaemon(t)
+		twin := &fakeTwin{}
+		d.watchmanTwin = twin
+		d.SetConsent(newFakeConsent(consentPausedByOwner).read)
+		ctx, cancel := context.WithCancel(context.Background())
+		tick, more := make(chan time.Time), make(chan bool, 1)
+		go func() { more <- d.awaitWatchmanTwinPass(ctx, tick) }()
+		for n := int32(1); n <= 2; n++ {
+			tick <- time.Time{}
+			synctest.Wait()
+			require.Equal(t, n, twin.held.Load())
+			require.Equal(t, n, twin.stalls.Load())
+		}
+		require.Zero(t, twin.runs.Load(), "a tick runs no pass")
+		cancel()
+		require.False(t, <-more)
+	})
+}
+
 // The stall watch runs every minute on the twin's goroutine (spec
 // 2026-11-21-watchman-tuning §4b), apart from the passes: a tick is no pass.
 func TestWatchmanTwinPhase_StallTickEveryMinute(t *testing.T) {
