@@ -384,6 +384,37 @@ func TestProgress_ItemsFollowTheirTarget(t *testing.T) {
 	assert.ElementsMatch(t, []string{"old goal", "new goal", "untargeted", "dismissed"}, choices(), "no target: the session's own items")
 }
 
+// A session being deleted reads as already deleted: it has no progress, and
+// its items without a target leave the others' progress. A finished one counts.
+func TestProgress_DeletingSessionIsGone(t *testing.T) {
+	const at = "2026-12-10T08:00:00Z"
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	task := moves(t, d, wb, root, "task")
+	lead, finished, deleting := newSession(t, d, wb, "claude", root), newSession(t, d, wb, "claude", task), newSession(t, d, wb, "claude", task)
+	newItem(t, d, wb, finished, "ask", "answered", "corrected", "finished", at)
+	newItem(t, d, wb, deleting, "ask", "answered", "corrected", "deleting", at)
+	newItem(t, d, wb, deleting, "ask", "answered", "corrected", "deleting, about the task", at)
+	exec(t, d, `UPDATE watchman_items SET target_id = ? WHERE id = (SELECT MAX(id) FROM watchman_items)`, task)
+	exec(t, d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T08:30:00.000Z' WHERE id IN (?, ?)`, finished, deleting)
+	require.Equal(t, 3, progress(t, d, wb, lead, testNow).Decisions)
+
+	exec(t, d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T08:40:00.000Z' WHERE id = ?`, deleting)
+	p := progress(t, d, wb, lead, testNow)
+	assert.Equal(t, 2, p.Decisions)
+	assert.Equal(t, 2, p.Corrections)
+	var texts []string
+	for _, ev := range p.Timeline {
+		texts = append(texts, ev.Text)
+	}
+	assert.ElementsMatch(t, []string{"Which cache? → finished", "Which cache? → deleting, about the task"}, texts)
+	_, err := LoadProgress(context.Background(), d, wb, deleting, testNow, nil)
+	assert.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
+
+	exec(t, d, `DELETE FROM terminal_sessions WHERE id = ?`, deleting)
+	assert.Equal(t, p, progress(t, d, wb, lead, testNow), "the same once the row is gone")
+}
+
 // A child on another workbench's board is neither a task nor what makes its
 // parent a phase.
 func TestProgress_OtherWorkbenchHidden(t *testing.T) {

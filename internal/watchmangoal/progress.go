@@ -86,7 +86,8 @@ type ActivityFunc func(ctx context.Context, sessionID int64) string
 // LoadProgress reads the progress of session sessionID of workbench
 // workbenchID; "today" is now's day in now's location. activity fills Now of
 // the tasks whose agent works; nil leaves every Now empty. It writes nothing.
-// A session that is not there is db.ErrTerminalSessionNotFound.
+// A session that is not there or is being deleted is
+// db.ErrTerminalSessionNotFound.
 func LoadProgress(ctx context.Context, d *db.DB, workbenchID, sessionID int64, now time.Time, activity ActivityFunc) (Progress, error) {
 	p, working, err := loadSnapshot(ctx, d, workbenchID, sessionID, now)
 	if err != nil || activity == nil {
@@ -121,7 +122,7 @@ func loadSnapshot(ctx context.Context, d *db.DB, workbenchID, sessionID int64, n
 	y, m, day := now.Date()
 	s := snapshot{tx: tx, workbench: workbenchID, session: sessionID, working: map[int64]bool{}, now: now,
 		dayStart: time.Date(y, m, day, 0, 0, 0, 0, now.Location()), dayEnd: time.Date(y, m, day+1, 0, 0, 0, 0, now.Location())}
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND project_id = ?`,
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL,
 		sessionID, workbenchID).Scan(&s.root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Progress{}, nil, db.ErrTerminalSessionNotFound
@@ -298,12 +299,14 @@ func (s snapshot) criteria(ctx context.Context, p *Progress) error {
 
 // ofProgress picks the watchman items of the progress: an item that names a
 // target by that target, whichever session it came from, and one without a
-// target by its session, this one (?3) or the subtree's, finished ones too. A
-// session without a target has all its own items. ?2 is the workbench.
+// target by its session: this one (?3) or one of the subtree's, finished ones
+// too but none being deleted. A session without a target has all its own
+// items. ?2 is the workbench.
 const ofProgress = `workbench_id = ?2 AND CASE
 	WHEN ?1 = 0 THEN session_id = ?3
 	WHEN target_id IS NOT NULL THEN target_id IN (SELECT id FROM sub)
-	ELSE session_id = ?3 OR session_id IN (SELECT id FROM terminal_sessions WHERE project_id = ?2 AND target_id IN (SELECT id FROM sub)) END`
+	ELSE session_id = ?3 OR session_id IN (SELECT id FROM terminal_sessions
+		WHERE project_id = ?2 AND target_id IN (SELECT id FROM sub) AND ` + db.NotDeletingSQL + `) END`
 
 // items adds the decision counters and today's finished Watchman items.
 func (s snapshot) items(ctx context.Context, p *Progress) error {
