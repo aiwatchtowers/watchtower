@@ -79,13 +79,23 @@ func realPath(path string) string {
 	}
 }
 
+// currentRun is a run that counts, and the checkout it ran in.
+type currentRun struct {
+	sessionfeed.TestRun
+	root string
+}
+
+// scratchDirs are the folders of a checkout that hold no code of it: notes,
+// settings of tools, worktrees.
+var scratchDirs = []string{".superpowers", ".claude", ".worktrees", ".git", ".idea", ".vscode"}
+
 // currentRuns are the runs that speak for the code as it is: in one of
 // roots, with no edit of that checkout seen since the run began and nothing
 // unread after it. A commit alone changes no file and ages no run.
-func currentRuns(ev sessionfeed.TestEvidence, roots []string) []sessionfeed.TestRun {
+func currentRuns(ev sessionfeed.TestEvidence, roots []string) []currentRun {
 	known := map[string]string{}
-	// rootOf is the checkout a file belongs to; none for one in a dot-folder
-	// (notes, caches, a worktree that is gone), CI's aside.
+	// rootOf is the checkout a file belongs to; none for one in a
+	// scratch folder of it (a worktree that is gone included).
 	rootOf := func(path string) string {
 		if path == "" {
 			return ""
@@ -101,7 +111,7 @@ func currentRuns(ev sessionfeed.TestEvidence, roots []string) []sessionfeed.Test
 			}
 		}
 		rel, _ := filepath.Rel(best, full)
-		if top, _, ok := strings.Cut(rel, "/"); ok && strings.HasPrefix(top, ".") && top != ".github" {
+		if top, _, ok := strings.Cut(rel, "/"); ok && slices.Contains(scratchDirs, top) {
 			best = ""
 		}
 		known[path] = best
@@ -113,20 +123,20 @@ func currentRuns(ev sessionfeed.TestEvidence, roots []string) []sessionfeed.Test
 			edited[root] = e.At
 		}
 	}
-	var out []sessionfeed.TestRun
+	var out []currentRun
 	for _, run := range ev.Runs {
 		if run.Dir == "" {
 			continue
 		}
 		if root := rootOf(filepath.Join(run.Dir, "x")); root != "" && !edited[root].After(run.At) && !ev.Unread.After(run.At) {
-			out = append(out, run)
+			out = append(out, currentRun{run, root})
 		}
 	}
 	return out
 }
 
 // shownRuns is what the model sees of runs: the newest that fit.
-func shownRuns(runs []sessionfeed.TestRun) []judgeTest {
+func shownRuns(runs []currentRun) []judgeTest {
 	out := []judgeTest{}
 	left := judgeTestsMax
 	for _, run := range slices.Backward(runs) {
@@ -166,8 +176,8 @@ var (
 	failMarkRe = regexp.MustCompile(`^(?:--- (?:FAIL|SKIP): |[✕✗✘×❌↓○])`)
 	headRe     = regexp.MustCompile(`^(?:\[gw\d+\] )?(?:\[ *\d+%\] )?(PASSED|FAILED|FAIL|ERROR|SKIPPED|XFAIL|XPASS)\s+(.*)$`)
 	// behind the name: a parameter id, the end of a quoted name, the status,
-	// a timing or a reason.
-	tailRe    = regexp.MustCompile(`^(?:\[.*\])?(?:\(\)|\]?'|:)?\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|passed|failed|skipped|started)[\s.]*(?:[(\[].*|(?:after|at|in) .*)?$`)
+	// the device, a timing or a reason.
+	tailRe    = regexp.MustCompile(`^(?:\[.*\])?(?:\(\))?(?:\]?'|:)?\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|passed|failed|skipped|started)(?: on '.*')?[\s.]*(?:[(\[].*|(?:after|at|in) .*)?$`)
 	logLineRe = regexp.MustCompile(`^\S+\.\w+:\d+: `) // a test's own log
 	okLineRe  = regexp.MustCompile(`^ok\s+(\S+)\s`)
 	// statusWords stand in any test output and name no test.
@@ -177,14 +187,16 @@ var (
 
 // testEvidence reports whether a run names the test (or package) in its
 // output; with met, the last run with a status for it must say it passed, and
-// nowhere that it did not. A line that stands in the command itself is not
-// the runner's and says nothing.
-func testEvidence(runs []sessionfeed.TestRun, name string, met bool) bool {
+// nowhere that it did not. No later run of that checkout may leave it in doubt:
+// name the test without a status, or end badly. A line that stands in the
+// command itself is not the runner's and says nothing.
+func testEvidence(runs []currentRun, name string, met bool) bool {
 	if len(name) < 3 || statusWords[strings.ToLower(name)] || strings.Contains(name, "\n") {
 		return false
 	}
+	doubt := map[string]bool{} // by checkout
 	for _, run := range slices.Backward(runs) {
-		seen, passed, failed := false, false, false
+		seen, passed, failed, unclear := false, false, false, run.Failed
 		for line := range strings.Lines(run.Output) {
 			line = strings.TrimSpace(line)
 			behind := behindName(line, name)
@@ -194,9 +206,11 @@ func testEvidence(runs []sessionfeed.TestRun, name string, met bool) bool {
 			if !met {
 				return true
 			}
-			status := testStatus(line, name, behind)
-			switch status {
+			switch testStatus(line, name, behind) {
 			case "":
+				unclear = true
+				continue
+			case "none":
 				continue
 			case "passed":
 				passed = true
@@ -208,14 +222,16 @@ func testEvidence(runs []sessionfeed.TestRun, name string, met bool) bool {
 			seen = true
 		}
 		if seen {
-			return passed && !failed
+			return passed && !failed && !doubt[run.root]
 		}
+		doubt[run.root] = doubt[run.root] || unclear
 	}
 	return false
 }
 
 // testStatus is what line says of name: passed, started, another word for
-// any other result, "" for none.
+// any other result, none when its package had nothing to run, "" when it
+// names it and no more.
 func testStatus(line, name string, behind []string) string {
 	switch {
 	case passMarkRe.MatchString(line):
@@ -228,7 +244,10 @@ func testStatus(line, name string, behind []string) string {
 		return ""
 	}
 	if m := okLineRe.FindStringSubmatch(line); m != nil {
-		if (m[1] == name || strings.HasSuffix(m[1], "/"+name)) && !strings.Contains(line, "[no tests to run]") {
+		if strings.Contains(line, "[no tests to run]") {
+			return "none"
+		}
+		if m[1] == name || strings.HasSuffix(m[1], "/"+name) {
 			return "passed"
 		}
 		return ""
@@ -247,10 +266,21 @@ func testStatus(line, name string, behind []string) string {
 	return ""
 }
 
+// nodeRe matches a pytest node id: the file, the names, a parameter id.
+var nodeRe = regexp.MustCompile(`([^\s:]+\.\w+::)[\w:]+(\[.*?\](?:\s|$))?`)
+
 // behindName is what follows name in line, for each place it stands as a
-// whole. "TestA/b" and "TestA-b" are other names than "TestA".
+// whole. "TestA/b" and "TestA-b" are other names than "TestA". In a pytest
+// node id a plain name is none of the file's and none of the parameters'.
 func behindName(line, name string) []string {
 	word := func(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
+	var nodes [][]int
+	if !strings.Contains(name, "::") && !strings.Contains(name, "/") {
+		nodes = nodeRe.FindAllStringSubmatchIndex(line, -1)
+	}
+	beside := func(at int) bool {
+		return slices.ContainsFunc(nodes, func(n []int) bool { return at >= n[2] && at < n[3] || at >= n[4] && at < n[5] })
+	}
 	var out []string
 	for from := 0; ; {
 		i := strings.Index(line[from:], name)
@@ -260,7 +290,7 @@ func behindName(line, name string) []string {
 		start, end := from+i, from+i+len(name)
 		before, _ := utf8.DecodeLastRuneInString(line[:start])
 		after, _ := utf8.DecodeRuneInString(line[end:])
-		if !word(before) && !word(after) && after != '/' && after != '-' {
+		if !word(before) && !word(after) && after != '/' && after != '-' && !beside(start) {
 			out = append(out, line[end:])
 		}
 		from = end

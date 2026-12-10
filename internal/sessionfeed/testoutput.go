@@ -37,6 +37,9 @@ type TestRun struct {
 	Dir     string
 	Command string // whole, redacted
 	Output  string // redacted, its end
+	// Failed: the transcript says the command ended badly (an error, an exit
+	// code, stopped), at once or later.
+	Failed bool
 }
 
 // TreeEdit is one change of the files on disk an agent made: a file, or the
@@ -92,7 +95,7 @@ func TestOutput(ctx context.Context, convs []Conversation, redact func(string) s
 		if cut {
 			unread(firstStamp(buf, f.mod))
 		}
-		c.open = map[string]testCall{}
+		c.open, c.ran = map[string]testCall{}, map[string]int{}
 		if f.codex {
 			c.codex(buf)
 		} else {
@@ -170,6 +173,7 @@ type testCall struct {
 	at       time.Time
 	command  string
 	fileTool bool
+	session  string // the running Codex command it goes on with
 	shellFacts
 }
 
@@ -177,10 +181,18 @@ type testReader struct {
 	redact func(string) string
 	ev     TestEvidence
 	open   map[string]testCall
+	ran    map[string]int // index in ev.Runs, by call id or Codex session
+}
+
+// failedLater marks a run whose bad end came after its call's result.
+func (c *testReader) failedLater(key string) {
+	if i, ok := c.ran[key]; ok {
+		c.ev.Runs[i].Failed = true
+	}
 }
 
 // notCodeRe matches the files whose change ages no test run.
-var notCodeRe = regexp.MustCompile(`(?i)\.(?:md|log|diff|patch)$`)
+var notCodeRe = regexp.MustCompile(`(?i)\.(?:md|log|diff)$`)
 
 func (c *testReader) edit(at time.Time, paths ...string) {
 	for _, p := range paths {
@@ -213,21 +225,41 @@ func (c *testReader) result(id, stamp, output string, failed bool) {
 	if len(output) > testResultMax {
 		output = string(dropPartialHead([]byte(output[len(output)-testResultMax:]), true))
 	}
-	c.ev.Runs = append(c.ev.Runs, TestRun{At: call.at, Dir: call.dir, Command: c.redact(call.command), Output: output})
+	c.ran[id] = len(c.ev.Runs)
+	c.ev.Runs = append(c.ev.Runs, TestRun{At: call.at, Dir: call.dir, Command: c.redact(call.command), Output: output, Failed: failed})
 }
+
+// taskFailedRe finds the notice of a background command that ended badly, in
+// a line as it stands in the file.
+var taskFailedRe = regexp.MustCompile(`<tool-use-id>([^<]+)</tool-use-id>(?:[^<]|</?output-file>)*<status>(?:failed|killed|stopped)</status>`)
 
 func (c *testReader) claude(buf []byte) {
 	for line := range bytes.Lines(buf) {
-		var r record
+		var r struct {
+			record
+			Result json.RawMessage `json:"toolUseResult"`
+		}
 		var blocks []block
-		if json.Unmarshal(line, &r) != nil || json.Unmarshal(r.Message.Content, &blocks) != nil {
+		if json.Unmarshal(line, &r) != nil {
 			continue
 		}
+		if r.Type == "user" || r.Type == "attachment" {
+			for _, m := range taskFailedRe.FindAllSubmatch(line, -1) {
+				c.failedLater(string(m[1]))
+			}
+		}
+		if json.Unmarshal(r.Message.Content, &blocks) != nil {
+			continue
+		}
+		var res struct {
+			Interrupted bool `json:"interrupted"`
+		}
+		_ = json.Unmarshal(r.Result, &res) // a text when the tool failed
 		at, _ := time.Parse(time.RFC3339Nano, r.Timestamp)
 		for _, b := range blocks {
 			switch {
 			case r.Type == "user" && b.Type == "tool_result":
-				c.result(b.ToolUseID, r.Timestamp, resultText(b.Content), b.IsError)
+				c.result(b.ToolUseID, r.Timestamp, resultText(b.Content), b.IsError || res.Interrupted)
 			case r.Type == "assistant" && b.Type == "tool_use":
 				var in struct {
 					Command  string `json:"command"`
@@ -293,10 +325,20 @@ func (c *testReader) codex(buf []byte) {
 				call.command, call.shellFacts = readScript(p.Input, cwd)
 			}
 		case "function_call_output", "custom_tool_call_output":
-			c.result(p.CallID, l.Timestamp, codexRunOutput(p.Output), false)
+			output, session, failed := codexRunOutput(p.Output)
+			if failed {
+				c.failedLater(c.open[p.CallID].session)
+			}
+			c.result(p.CallID, l.Timestamp, output, failed)
+			if i, ok := c.ran[p.CallID]; ok && session != "" {
+				c.ran["session "+session] = i
+			}
 			continue
 		default:
 			continue
+		}
+		if m := sessionRe.FindStringSubmatch(p.Arguments + p.Input); m != nil {
+			call.session = "session " + m[1]
 		}
 		c.open[p.CallID] = call
 	}
@@ -318,6 +360,7 @@ func patchFiles(text, dir string) []string {
 // not a literal.
 var (
 	scriptCmdRe = regexp.MustCompile(`\bcmd\b["']?(?:\s*:\s*("(?:[^"\\]|\\.)*"|` + "`(?:[^`\\\\]|\\\\[\\s\\S])*`" + `))?`)
+	patchToolRe = regexp.MustCompile(`\bapply_patch\s*\(`)
 	scriptDirRe = regexp.MustCompile(`\bworkdir\b["']?(?:\s*:\s*("(?:[^"\\]|\\.)*"))?`)
 )
 
@@ -338,7 +381,7 @@ func readScript(src, cwd string) (string, shellFacts) {
 		cmds = append(cmds, cmd)
 	}
 	named := scriptDirRe.FindAllStringSubmatch(src, -1)
-	patchTool := strings.Contains(src, "apply_patch(")
+	patchTool := patchToolRe.MatchString(src)
 	var dirs []string
 	if len(named) == 0 || len(named) < len(calls) || patchTool {
 		dirs = append(dirs, cwd)
@@ -388,27 +431,41 @@ func (f *shellFacts) then(g shellFacts) {
 
 var templateEscapes = strings.NewReplacer("\\\\", "\\", "\\`", "`", "\\$", "$", "\\n", "\n")
 
+var (
+	sessionRe = regexp.MustCompile(`\bsession_id["']?\s*:\s*(\d+)`)
+	// badEndRe finds a bad end where the result is text.
+	badEndRe = regexp.MustCompile(`(?m)^(?:Exit code:|Process exited with code) -?[1-9]|^(?:Script failed|command timed out|aborted by user)|"exit_code":\s*-?[1-9]`)
+)
+
 // codexRunOutput is the text a shell call printed: a string, or text blocks,
-// one of which may be the call's result object.
-func codexRunOutput(raw json.RawMessage) string {
-	var blocks []struct {
+// one of which may be the call's result object. session is set when the
+// command still runs, failed when it ended badly.
+func codexRunOutput(raw json.RawMessage) (output, session string, failed bool) {
+	type text struct {
 		Text string `json:"text"`
 	}
+	var blocks []text
 	if json.Unmarshal(raw, &blocks) != nil {
-		text, _ := codexOutputText(raw)
-		blocks = append(blocks[:0], struct {
-			Text string `json:"text"`
-		}{text})
+		s, isErr := codexOutputText(raw)
+		blocks, failed = []text{{s}}, isErr
 	}
 	var out []string
 	for _, b := range blocks {
 		var res struct {
-			Output string `json:"output"`
+			Output   string      `json:"output"`
+			Session  json.Number `json:"session_id"`
+			ExitCode int         `json:"exit_code"`
+			Metadata struct {
+				ExitCode int `json:"exit_code"`
+			} `json:"metadata"`
 		}
 		if json.Unmarshal([]byte(b.Text), &res) == nil {
-			b.Text = res.Output
+			b.Text, session = res.Output, cmp.Or(res.Session.String(), session)
+			failed = failed || res.ExitCode != 0 || res.Metadata.ExitCode != 0
+		} else {
+			failed = failed || badEndRe.MatchString(b.Text)
 		}
 		out = append(out, b.Text)
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), session, failed
 }

@@ -154,6 +154,7 @@ func TestTestOutput_CodexDirs(t *testing.T) {
 		"patch tool":                               {call: payload{"type": "custom_tool_call", "name": "apply_patch", "input": patch + "\n+ workdir:\"/x\""}, edits: []string{"/w/a.go"}},
 		"script: patch after a cd":                 {call: script("tools.exec_command({cmd:`cd /w-wt && apply_patch <<'P'\n" + patch + "\nP`})"), edits: []string{"/w-wt/a.go"}},
 		"script: patch beside a call":              {call: script(`tools.exec_command({cmd:"ls", workdir:"/x"}); tools.apply_patch("*** Update File: a.go\n")`), edits: []string{"/w/a.go", "/x/a.go"}},
+		"script: patch with a space":               {call: script(`tools.exec_command({cmd:"apply_patch '*** Update File: b.go'", workdir:"/x"}); tools.apply_patch ("*** Update File: a.go\n")`), edits: []string{"/w/a.go", "/w/b.go", "/w/b.go", "/x/a.go", "/x/b.go", "/x/b.go"}},
 		"script: one workdir for all":              {call: script(`run({cmd:"git pull", workdir:"/x"}); run({cmd:"go test ./cmd", workdir:"/x"})`), runs: []string{"/x"}, edits: []string{"/x"}},
 		"script: one names no workdir": {call: script(`run({cmd:"ls", workdir:"/x"}); run({cmd:"go test"}); run({cmd:"git pull"})`),
 			runs: []string{""}, edits: []string{"/w", "/x"}},
@@ -185,7 +186,68 @@ func TestTestOutput_CodexDirs(t *testing.T) {
 // What a test writes beside the code is not an edit of it.
 func TestTestOutput_NotCode(t *testing.T) {
 	out := readTests(t, oneTranscript(t, false, claudeRun("1", "10:00", "git diff > a.diff; git show > b.patch; ls > c.log; ls > d.MD; ls > e.go", "")), 1<<20)
-	assert.Equal(t, []string{"10:00:30 /w/e.go"}, stamps(out.Edits))
+	assert.Equal(t, []string{"10:00:30 /w/b.patch", "10:00:30 /w/e.go"}, stamps(out.Edits))
+}
+
+// How a run ended, as each agent writes it down.
+func TestTestOutput_Failed(t *testing.T) {
+	const note = `{"type":%q,"timestamp":"2026-12-10T11:00:00Z",%s:"<task-notification>\n<task-id>b</task-id>\n<tool-use-id>1</tool-use-id>\n<output-file>/o</output-file>\n<status>%s</status>\n</task-notification>"}}`
+	run := claudeRun("1", "10:00", "go test", "x")
+	for name, tc := range map[string]struct {
+		lines string
+		want  bool
+	}{
+		"clean":                {run, false},
+		"error":                {strings.Replace(run, `"tool_use_id"`, `"is_error":true,"tool_use_id"`, 1), true},
+		"interrupted":          {strings.Replace(run, `{"type":"user"`, `{"type":"user","toolUseResult":{"interrupted":true}`, 1), true},
+		"not interrupted":      {strings.Replace(run, `{"type":"user"`, `{"type":"user","toolUseResult":{"interrupted":false}`, 1), false},
+		"background, failed":   {run + fmt.Sprintf(note, "user", `"message":{"content"`, "failed"), true},
+		"background, queued":   {run + fmt.Sprintf(note, "attachment", `"attachment":{"prompt"`, "killed"), true},
+		"background, complete": {run + fmt.Sprintf(note, "user", `"message":{"content"`, "completed"), false},
+		"only quoted":          {run + fmt.Sprintf(note, "assistant", `"message":{"content"`, "failed"), false},
+	} {
+		out := readTests(t, oneTranscript(t, false, tc.lines), 1<<20)
+		require.Len(t, out.Runs, 1, name)
+		assert.Equal(t, tc.want, out.Runs[0].Failed, name)
+	}
+
+	text := func(s string) any {
+		return []map[string]any{{"type": "input_text", "text": "Script completed\n"}, {"type": "input_text", "text": s}}
+	}
+	for name, tc := range map[string]struct {
+		output any
+		later  string
+		want   bool
+	}{
+		"object, 0":          {output: text(`{"exit_code":0,"output":"Exit code: 1"}`)},
+		"object, 1":          {output: text(`{"exit_code":1,"output":"x"}`), want: true},
+		"metadata":           {output: `{"output":"x","metadata":{"exit_code":2}}`, want: true},
+		"head, 0":            {output: "Exit code: 0\nWall time: 1 seconds\nOutput:\nx"},
+		"head, 1":            {output: "Exit code: 1\nWall time: 1 seconds\nOutput:\nx", want: true},
+		"process, 0":         {output: "Chunk ID: a\nProcess exited with code 0\nOutput:\nx"},
+		"process, killed":    {output: "Chunk ID: a\nProcess exited with code -1\nOutput:\nx", want: true},
+		"timed out":          {output: "command timed out after 10000 milliseconds\nx", want: true},
+		"aborted":            {output: "aborted by user after 3.1s", want: true},
+		"script failed":      {output: "Script failed\nWall time 1 seconds", want: true},
+		"only text":          {output: text("x")},
+		"goes on, then ends": {output: text(`{"session_id":7,"output":"x"}`), later: `{"exit_code":0,"output":""}`},
+		"goes on and fails":  {output: text(`{"session_id":7,"output":"x"}`), later: `{"exit_code":1,"output":""}`, want: true},
+		"another one fails":  {output: text(`{"session_id":8,"output":"x"}`), later: `{"exit_code":1,"output":""}`},
+	} {
+		var lines strings.Builder
+		add := func(payload map[string]any) {
+			require.NoError(t, json.NewEncoder(&lines).Encode(map[string]any{"type": "response_item", "timestamp": "2026-12-10T10:00:00Z", "payload": payload}))
+		}
+		add(map[string]any{"type": "custom_tool_call", "call_id": "1", "input": `tools.exec_command({cmd:"go test"})`})
+		add(map[string]any{"type": "custom_tool_call_output", "call_id": "1", "output": tc.output})
+		if tc.later != "" {
+			add(map[string]any{"type": "custom_tool_call", "call_id": "2", "input": `tools.write_stdin({session_id:7, chars:""})`})
+			add(map[string]any{"type": "custom_tool_call_output", "call_id": "2", "output": text(tc.later)})
+		}
+		out := readTests(t, oneTranscript(t, true, lines.String()), 1<<20)
+		require.Len(t, out.Runs, 1, name)
+		assert.Equal(t, tc.want, out.Runs[0].Failed, name)
+	}
 }
 
 // What a limit left out may hold an edit: Unread names its moment.
@@ -251,18 +313,21 @@ func TestReadShell(t *testing.T) {
 		"git revert 1; git reset --hard":            wrote("/w", "/w"),
 		"git stash pop":                             wrote("/w"),
 		"git stash list; git stash show; git stash drop; git stash clear; git status; git log merge": {},
-		"git stash":                                 wrote("/w"),
-		"git stash push -u":                         wrote("/w"),
-		"git stash -- a.go":                         wrote("/w"),
-		"git checkout main":                         wrote("/w"),
-		"git checkout -- a.go":                      wrote("/w"),
-		"git checkout -b x main":                    wrote("/w"),
-		"git checkout -b x; git switch -c y":        {},
-		"git switch main; git restore a.go":         wrote("/w", "/w"),
-		"git restore --staged a.go":                 {},
-		"git am p; git clean -fd":                   wrote("/w", "/w"),
-		"git reset --soft HEAD~1":                   {},
-		"python3 - <<'E'\nopen(p, 'w').write(s)\nE": wrote("/w"),
+		"git stash":                          wrote("/w"),
+		"git stash push -u":                  wrote("/w"),
+		"git stash -- a.go":                  wrote("/w"),
+		"git checkout main":                  wrote("/w"),
+		"git checkout -- a.go":               wrote("/w"),
+		"git checkout -b x main":             wrote("/w"),
+		"git checkout -b x; git switch -c y": {},
+		"git switch main; git restore a.go":  wrote("/w", "/w"),
+		"git restore -S a.go; git clean -n; git clean -nd; git clean -d --dry-run":           {},
+		"git restore --staged -W a.go; git restore -SW a.go; git restore -S --worktree a.go": wrote("/w", "/w", "/w"),
+		"perl -0777pi -e s/a/b/ a.go":                                                     wrote("/w"),
+		"git restore --staged a.go":                                                       {},
+		"git am p; git clean -fd":                                                         wrote("/w", "/w"),
+		"git reset --soft HEAD~1":                                                         {},
+		"python3 - <<'E'\nopen(p, 'w').write(s)\nE":                                       wrote("/w"),
 		"cd s; python3 - <<'E' && go test\nPath(p).write_text(s)\nE":                      {runs: true, dir: "/w/s", before: []string{"/w/s"}},
 		"go test; python3 -c \"open('a.go', mode='a')\"":                                  {runs: true, dir: "/w", after: []string{"/w"}},
 		"python3 - <<E\nprint(open(p).read(), 'w')\nsys.stdout.write(s)\nE":               {},

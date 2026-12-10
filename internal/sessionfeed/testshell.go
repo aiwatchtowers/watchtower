@@ -194,19 +194,27 @@ func flagDir(at string, words []string) string {
 	return at
 }
 
+var (
+	dryRunRe   = regexp.MustCompile(`^(?:--dry-run|-[dfiqxX]*n[a-zA-Z]*)$`)
+	stagedRe   = regexp.MustCompile(`^(?:--staged|-W?S)$`)
+	worktreeRe = regexp.MustCompile(`^(?:--worktree|-S?W)$`)
+)
+
 // gitWrites reports whether a git command changes the files of the tree.
 func gitWrites(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	has := func(flag string) bool { return slices.Contains(args, flag) }
+	has := func(flag *regexp.Regexp) bool { return slices.ContainsFunc(args, flag.MatchString) }
 	switch args[0] {
-	case "merge", "rebase", "pull", "cherry-pick", "revert", "apply", "am", "clean":
+	case "merge", "rebase", "pull", "cherry-pick", "revert", "apply", "am":
 		return true
+	case "clean":
+		return !has(dryRunRe)
 	case "reset":
-		return !has("--soft")
+		return !slices.Contains(args, "--soft")
 	case "restore":
-		return !has("--staged") || has("--worktree")
+		return !has(stagedRe) || has(worktreeRe)
 	case "checkout", "switch": // a new branch where the tree stands changes nothing
 		return len(args) != 3 || args[1] != "-b" && args[1] != "-c"
 	case "stash":
@@ -218,7 +226,7 @@ func gitWrites(args []string) bool {
 var (
 	interpreterRe = regexp.MustCompile(`^(?:python[\d.]*|node|perl|ruby)$`)
 	scriptInRe    = regexp.MustCompile(`^-[a-zA-Z0-9]*[ce]$|^--eval$|^<<`) // an inline script follows, or is a heredoc
-	perlInPlaceRe = regexp.MustCompile(`^-[pnlaw0]*i`)
+	perlInPlaceRe = regexp.MustCompile(`^-(?:[pnlaw]|0\d*)*i`)
 	stdStreamRe   = regexp.MustCompile(`std(?:out|err)\.write\(`)
 	scriptWriteRe = regexp.MustCompile(`\bopen\((?:[^()]|\([^()]*\))*,\s*(?:mode\s*=\s*)?["'][rbt]*[wa]|write_(?:text|bytes)\(|\.write\(|(?:write|append)File`)
 )

@@ -59,12 +59,46 @@ func TestJudge_TestRunMustBeCurrentAndOurs(t *testing.T) {
 		"began later and never ended": {func(e *judgeEnv) {
 			e.ran(-20, e.dir, "go test -v .", "=== RUN   TestExport\npanic: boom")
 		}, "open"},
-		"only mentioned later":             {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "TestExport left a file") }, "met"},
-		"a log written after it":           {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".superpowers/sdd/x.txt")) }, "met"},
-		"the CI edited after it":           {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".github/workflows/ci.yml")) }, "open"},
-		"a dot file edited after it":       {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".golangci.yml")) }, "open"},
-		"in a dot folder no checkout owns": {func(e *judgeEnv) { e.tests.Runs[0].Dir = filepath.Join(e.dir, ".wt/gone") }, "open"},
-		"a later run of other tests":       {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "--- FAIL: TestOther (0s)") }, "met"},
+		"named later without a status": {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "TestExport left a file") }, "open"},
+		"timed out later": {func(e *judgeEnv) {
+			e.ran(-20, e.dir, "go test .", "panic: test timed out after 10m0s\n\trunning tests:\n\t\tTestExport (10m0s)")
+		}, "open"},
+		"failed later, as JSON": {func(e *judgeEnv) {
+			e.ran(-20, e.dir, "go test -json .", `{"Action":"fail","Package":"acme/export","Test":"TestExport","Elapsed":0}`)
+		}, "open"},
+		"a bad later run that names nothing": {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "x"); e.failed() }, "open"},
+		"a bad later run in a subfolder": {func(e *judgeEnv) {
+			e.ran(-20, filepath.Join(e.dir, "export"), "go test .", "x")
+			e.failed()
+		}, "open"},
+		"a bad later run of nothing to run": {func(e *judgeEnv) {
+			e.ran(-20, e.dir, "go test .", "ok  \tacme/TestExport\t0.1s [no tests to run]")
+			e.failed()
+		}, "open"},
+		"a bad later run in another checkout": {func(e *judgeEnv) {
+			wt := filepath.Join(e.t.TempDir(), "wt")
+			e.git("worktree", "add", "-q", "-b", "side", wt)
+			e.ran(-20, wt, "go test .", "x")
+			e.failed()
+		}, "met"},
+		"a bad later run, then a pass": {func(e *judgeEnv) {
+			e.ran(-20, e.dir, "go test .", "x")
+			e.failed()
+			e.ran(-10, e.dir, "go test -v .", pass)
+		}, "met"},
+		"a bad run before it": {func(e *judgeEnv) {
+			e.ran(-20, e.dir, "go test .", "x")
+			e.failed()
+			e.tests.Runs[0], e.tests.Runs[1] = e.tests.Runs[1], e.tests.Runs[0]
+		}, "met"},
+		"passed while another failed":     {func(e *judgeEnv) { e.failed() }, "met"},
+		"a clean later run of others":     {func(e *judgeEnv) { e.ran(-20, e.dir, "go test ./other", "ok  \tacme/other\t0.1s") }, "met"},
+		"a log written after it":          {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".superpowers/sdd/x.txt")) }, "met"},
+		"the CI edited after it":          {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".github/workflows/ci.yml")) }, "open"},
+		"a dot file edited after it":      {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".golangci.yml")) }, "open"},
+		"a build setting edited after it": {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".cargo/config.toml")) }, "open"},
+		"in a worktree that is gone":      {func(e *judgeEnv) { e.tests.Runs[0].Dir = filepath.Join(e.dir, ".worktrees/gone") }, "open"},
+		"a later run of other tests":      {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "--- FAIL: TestOther (0s)") }, "met"},
 		"named only in a later command": {func(e *judgeEnv) {
 			e.ran(-20, e.dir, "go test -run TestExport . > o.log", "")
 		}, "met"},
@@ -79,9 +113,15 @@ func TestJudge_TestRunMustBeCurrentAndOurs(t *testing.T) {
 	}
 }
 
+// Jest's short report has no mark on the line that names the failed test.
+func TestTestEvidence_NamedWithoutAStatusEndsThePass(t *testing.T) {
+	runs := []currentRun{{TestRun: sessionfeed.TestRun{Output: "  ✓ returns 404 (3 ms)"}}, {TestRun: sessionfeed.TestRun{Output: "  ● api › returns 404\n\n    expected 404"}}}
+	assert.False(t, testEvidence(runs, "returns 404", true))
+}
+
 // A run that matches no test of a package does not undo the package's pass.
 func TestTestEvidence_NoTestsToRunIsNeutral(t *testing.T) {
-	runs := []sessionfeed.TestRun{{Output: "ok  \tacme/export\t0.1s"}, {Output: "ok  \tacme/export\t0.1s [no tests to run]"}}
+	runs := []currentRun{{TestRun: sessionfeed.TestRun{Output: "ok  \tacme/export\t0.1s"}}, {TestRun: sessionfeed.TestRun{Output: "ok  \tacme/export\t0.1s [no tests to run]"}}}
 	assert.True(t, testEvidence(runs, "acme/export", true))
 }
 
@@ -138,22 +178,33 @@ func TestTestEvidence(t *testing.T) {
 		{"test_a", "pytest -v", "tests/test_a.py::test_a PASSED [ 50%]", true, true},
 		{"test_a", "pytest -v", "tests/test_x.py::test_a[error-404] PASSED", true, true},
 		{"test_a", "pytest -v", "tests/test_x.py::test_a[1] PASSED\ntests/test_x.py::test_a[2] FAILED", false, true},
-		{"test_a", "pytest -v", "tests/test_x.py::test_b[test_a] PASSED", false, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_b[test_a] PASSED", false, false},
 		{"test_a", "pytest -v", "tests/test_x.py::test_a SKIPPED (no net) [ 50%]", false, true},
 		{"test_a", "pytest -v", "tests/test_x.py::test_a PASSED\nFAILED tests/test_x.py::test_b - test_a left a file", true, true},
 		{"test_a", "pytest -v", "tests/test_x.py::test_a PASSED\nERROR tests/test_x.py::test_a - teardown", false, true},
 		{"test_a", "pytest -n 2", "[gw0] [ 50%] PASSED tests/x.py::test_a", true, true},
 		{"test_a", "pytest -n 2", "[gw0] [ 50%] FAILED tests/x.py::test_a", false, true},
+		{"test_export", "pytest -n 2", "[gw0] [100%] PASSED tests/test_export.py::test_other", false, false},
+		{"test_export", "pytest -v", "tests/test_export.py::test_other PASSED [100%]", false, false},
+		{"test_export", "pytest -v", "tests/test_export.py::test_export PASSED [100%]", true, true},
+		{"test_a", "pytest -n 2", "[gw0] [100%] PASSED tests/x.py::test_b[test_a]", false, false},
+		{"test_a", "pytest -n 2", "[gw0] [100%] PASSED tests/x.py::test_b[a test_a b]", false, false},
+		{"test_a", "pytest -n 2", "[gw0] [100%] PASSED tests/x.py::TestX::test_a[b]", true, true},
+		{"tests/x.py::test_a", "pytest -v", "tests/x.py::test_a PASSED", true, true},
 		{"returns 404", "vitest", "stderr | src/api.test.ts > api errors > returns 404\n ✓ src/api.test.ts > api errors > returns 404 3ms", true, true},
 		{"check passed", "vitest", "stderr | src/api.test.ts > check passed", false, true},
 		{"testExport", "swift test", "Test Case '-[A.B testExport]' failed (0.001 seconds).", false, true},
 		{"testExport", "swift test", "Test Case '-[A.B testExport]' started.\nTest Case '-[A.B testExport]' passed (0.001 seconds).", true, true},
+		{"testExport", "xcodebuild test", "Test case 'StoreTests.testExport()' passed on 'Clone 1 of iPhone' (0.010 seconds)", true, true},
+		{"testExport()", "xcodebuild test", "Test case 'StoreTests.testExport()' passed on 'Clone 1 of iPhone' (0.010 seconds)", true, true},
+		{"testExport", "xcodebuild test", "Test case 'StoreTests.testExport()' failed on 'Clone 1 of iPhone' (0.010 seconds)\nTest case 'StoreTests.testExport()' passed on 'Clone 2 of iPhone' (0.010 seconds)", false, true},
+		{"testExport()", "xcodebuild test", "Test case 'StoreTests.testExport()' failed on 'Clone 1 of iPhone' (0.010 seconds)\nTest case 'StoreTests.testExport()' passed on 'Clone 2 of iPhone' (0.010 seconds)", false, true},
 		{"exports()", "swift test", "✔ Test exports() passed after 0.001 seconds.", true, true},
 		{"testExport", "swift test", "testExport has not passed", false, true},
 		{"passed", cmd, "3 passed", false, false},
 		{"", cmd, "ok", false, false},
 	} {
-		runs := []sessionfeed.TestRun{{Command: tc.command, Output: tc.output}}
+		runs := []currentRun{{TestRun: sessionfeed.TestRun{Command: tc.command, Output: tc.output}}}
 		assert.Equal(t, tc.met, testEvidence(runs, tc.name, true), "met: %q in %q", tc.name, tc.output)
 		assert.Equal(t, tc.named, testEvidence(runs, tc.name, false), "named: %q in %q", tc.name, tc.output)
 	}
@@ -176,9 +227,9 @@ func TestJudge_ModelSeesTheRuns(t *testing.T) {
 }
 
 func TestShownRuns_NewestWithinTheBudget(t *testing.T) {
-	var runs []sessionfeed.TestRun
+	var runs []currentRun
 	for _, c := range []string{"a", "b", "c", "d", "e"} {
-		runs = append(runs, sessionfeed.TestRun{Command: c, Output: strings.Repeat(c+"\n", judgeOutputMax)})
+		runs = append(runs, currentRun{TestRun: sessionfeed.TestRun{Command: c, Output: strings.Repeat(c+"\n", judgeOutputMax)}})
 	}
 	got := shownRuns(runs)
 	total, last := 0, ""

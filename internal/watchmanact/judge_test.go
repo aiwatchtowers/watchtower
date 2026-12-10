@@ -72,6 +72,9 @@ func (e *judgeEnv) ran(minutes int, dir, command, output string) {
 		Dir: dir, Command: command, Output: output})
 }
 
+// failed marks the last run as one that ended badly.
+func (e *judgeEnv) failed() { e.tests.Runs[len(e.tests.Runs)-1].Failed = true }
+
 func (e *judgeEnv) edited(minutes int, path string) {
 	e.tests.Edits = append(e.tests.Edits, sessionfeed.TreeEdit{At: e.clock.Add(time.Duration(minutes) * time.Minute), Path: path})
 }

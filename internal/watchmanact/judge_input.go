@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
-	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
 )
@@ -82,9 +81,9 @@ type judgeReview struct {
 type judgeFacts struct {
 	input    judgeInput
 	hashes   []string
-	dirs     []string              // the goal's workbench folders
-	runs     []sessionfeed.TestRun // those that count (currentRuns), oldest first
-	reviewed map[int64]string      // in_review tasks whose review converged
+	dirs     []string         // the goal's workbench folders
+	runs     []currentRun     // those that count (currentRuns), oldest first
+	reviewed map[int64]string // in_review tasks whose review converged
 	places   []judgePlace
 }
 
