@@ -203,6 +203,8 @@ final class HubSession {
     let inbox: InboxCenter
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
+    /// The workbench images uploading for a workchat line, a session start or a new target (`stagedImages`).
+    @ObservationIgnored let workbenchUploads: WorkbenchUploadLedger
     /// Takes settled work alerts out of Notification Center after each successful fetch or engine apply.
     private let alertCleaner: DeliveredAlertCleaner
     /// The sweep's own decode cache: its reads never race the screens' observation over one cache.
@@ -569,6 +571,7 @@ final class HubSession {
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
+        workbenchUploads = WorkbenchUploadLedger(transport: secure, directory: WorkbenchUploadLedger.directory(hubID: hubID))
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
@@ -594,7 +597,7 @@ final class HubSession {
         if !startsActive {
             recorder.setForeground(false)
         }
-        feed = Self.makeFeed(secure, store, outbox, uploader, chatUploads, hydrateAfterEcho, hubOnRelay)
+        feed = Self.makeFeed(secure, store, outbox, uploader, chatUploads, workbenchUploads, hydrateAfterEcho, hubOnRelay)
         // Sealed like every other write: the hub drops a plaintext `device` record.
         (deviceSettings, alertRegistrar) = Self.makeDeviceSettings(
             secure: secure, defaults: defaults, kind: backend, hubID: hubID, device: device,
@@ -657,11 +660,13 @@ final class HubSession {
         _ outbox: ActionOutbox,
         _ uploader: RecordingUploader,
         _ chatUploads: ChatUploadLedger,
+        _ workbenchUploads: WorkbenchUploadLedger,
         _ hydrate: @escaping @Sendable () async -> Void,
         _ sighting: HubOnRelaySighting
     ) -> RelayFeed {
         RelayFeed(
-            transport: secure, store: store, outbox: outbox, uploads: uploader, chatUploads: chatUploads, onActionApplied: hydrate,
+            transport: secure, store: store, outbox: outbox, uploads: uploader, chatUploads: chatUploads, workbenchUploads: workbenchUploads,
+            onActionApplied: hydrate,
             onHubOnRelay: sighting.note
         )
     }

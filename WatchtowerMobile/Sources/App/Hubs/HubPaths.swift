@@ -60,10 +60,13 @@ struct HubPaths {
         localHubDirectory(hubID).appendingPathComponent(ChatOfflineCopy.fileName).path
     }
 
-    /// The chat files a hub keeps under the temporary folder: plaintext waiting to upload, sealed uploads waiting
-    /// for their echo. Removed with the link.
+    /// The chat and workbench images a hub keeps under the temporary folder: plaintext waiting to upload, sealed
+    /// uploads waiting for their echo. Removed with the link.
     static func chatTempDirectories(_ hubID: String) -> [URL] {
-        [ChatAttachmentPrep.stagingDirectory(hubID: hubID), ChatUploadLedger.directory(hubID: hubID)]
+        [
+            ChatAttachmentPrep.stagingDirectory(hubID: hubID), ChatUploadLedger.directory(hubID: hubID),
+            StagedImages.stagingDirectory(hubID: hubID), WorkbenchUploadLedger.directory(hubID: hubID)
+        ]
     }
 
     func recordingsDirectory(_ hubID: String) -> URL {

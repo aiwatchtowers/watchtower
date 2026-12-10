@@ -1,0 +1,262 @@
+import ChatUI
+import Foundation
+import Observation
+import os
+import UIKit
+import WatchtowerSync
+
+/// How one staged image reaches the hub (`workbench_upload`): sent, then its echo awaited. The echo (`applied` or
+/// `failed`), or nil when the upload could not be sent or no echo came in time. The app's is
+/// `WorkbenchUploadLedger`; tests use a fake.
+protocol WorkbenchUploading: Sendable {
+    func upload(_ payload: WorkbenchUploadPayload, file: URL) async -> WorkbenchUploadPayload?
+}
+
+/// One image waiting to go with a workbench action (phone images mockup 4's thumbnail). The id is the upload id.
+struct StagedImage: Identifiable, Equatable {
+    enum State: Equatable {
+        case uploading
+        case uploaded(String)
+        case failed(String)
+    }
+
+    var id: String
+    let name: String
+    let mime: String
+    let size: Int64
+    /// The prepared plaintext (HEIC → JPEG, ≤ 5 MB), kept for a Retry until the clear.
+    let file: URL
+    let thumbnail: UIImage?
+    var state: State = .uploading
+}
+
+/// The images staged for one workbench action — a workchat line, a session start or a new target (phone images spec
+/// §2): up to four, each uploaded as soon as it is added, Send held until every one is on the hub. The caller sends
+/// `uploadIDs` with the action and calls `clear()` only on its `applied` echo; a `failed` or `outcome_unknown` keeps
+/// the images, so the resend names the same upload ids.
+@MainActor
+@Observable
+final class StagedImages {
+    static let limit = ComposerAttachment.imageLimit
+    static let couldNotUpload = "Couldn't upload this image."
+    static let notAnImage = "Only images can be added here."
+    /// The thumbnail's longer side: the strip's 64 pt square at 3×.
+    static let thumbnailPixels = 192
+
+    private(set) var images: [StagedImage] = []
+    /// Why the last add left an image out (not an image, or too big), until the next add.
+    private(set) var refusal: String?
+
+    let workbenchID: Int64
+    @ObservationIgnored private let uploader: any WorkbenchUploading
+    /// Where the prepared plaintext waits (one folder per image).
+    @ObservationIgnored private let staging: URL
+    @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private static let logger = Logger(subsystem: "WatchtowerMobile", category: "StagedImages")
+
+    init(workbenchID: Int64, uploader: any WorkbenchUploading, staging: URL) {
+        self.workbenchID = workbenchID
+        self.uploader = uploader
+        self.staging = staging
+    }
+
+    /// Room left; feeds `ImageAddMenu(remaining:)`, which is off at 0.
+    var remaining: Int { max(0, Self.limit - images.count) }
+
+    /// "Up to 4 images" while the strip is full (a pick past the fourth is dropped).
+    var limitMessage: String? { remaining == 0 ? ComposerAttachment.imageLimitNotice : nil }
+
+    /// Every image is on the hub (none uploading or failed).
+    var canSend: Bool {
+        images.allSatisfy { if case .uploaded = $0.state { true } else { false } }
+    }
+
+    var uploadIDs: [String] {
+        images.compactMap { if case let .uploaded(id) = $0.state { id } else { nil } }
+    }
+
+    func add(_ pick: ImagePick) {
+        refusal = nil
+        let datas: [Data]
+        switch pick {
+        case let .camera(data): datas = [data]
+        case let .library(items), let .pasted(items): datas = items
+        case let .files(urls):
+            datas = urls.compactMap(Self.read)
+            if datas.count < urls.count { refusal = Self.couldNotUpload }
+        }
+        for data in datas.prefix(remaining) { stage(data) }
+    }
+
+    func retry(id: String) {
+        guard let index = images.firstIndex(where: { $0.id == id }), case .failed = images[index].state else { return }
+        // A refused upload is a finished record on the hub: the retry goes under a fresh id.
+        images[index].id = Self.newID()
+        images[index].state = .uploading
+        start(images[index])
+    }
+
+    func remove(id: String) {
+        guard let index = images.firstIndex(where: { $0.id == id }) else { return }
+        uploads.removeValue(forKey: id)?.cancel()
+        ChatAttachmentPrep.discard(images.remove(at: index).file)
+    }
+
+    /// The action was applied: the hub holds the images, the plaintext goes.
+    func clear() {
+        uploads.values.forEach { $0.cancel() }
+        uploads = [:]
+        images.forEach { ChatAttachmentPrep.discard($0.file) }
+        images = []
+        refusal = nil
+    }
+
+    /// Waits for every upload in flight (tests).
+    func settled() async {
+        while let task = uploads.values.first {
+            await task.value
+        }
+    }
+
+    private func stage(_ data: Data) {
+        guard ChatAttachmentPrep.isImage(data) else {
+            refusal = Self.notAnImage
+            return
+        }
+        switch ChatAttachmentPrep.prepare(data: data, fileName: PastedImageName.for(data)) {
+        case let .failure(rejection):
+            refusal = rejection.message
+        case let .success(prepared):
+            do {
+                let staged = try ChatAttachmentPrep.stage(prepared, in: staging)
+                let thumbnail = ChatAttachmentPrep.jpeg(from: prepared.data, maxPixel: Self.thumbnailPixels).flatMap(UIImage.init(data:))
+                let image = StagedImage(
+                    id: Self.newID(), name: prepared.name, mime: prepared.mime, size: staged.size, file: staged.file, thumbnail: thumbnail
+                )
+                images.append(image)
+                start(image)
+            } catch {
+                Self.logger.warning("image not staged: \(String(describing: type(of: error)), privacy: .public)")
+                refusal = Self.couldNotUpload
+            }
+        }
+    }
+
+    private func start(_ image: StagedImage) {
+        let payload = WorkbenchUploadPayload(
+            uploadID: image.id, workbenchID: workbenchID, name: image.name, mime: image.mime, size: image.size
+        )
+        uploads[image.id] = Task { [weak self, uploader] in
+            let echo = await uploader.upload(payload, file: image.file)
+            self?.finish(image.id, echo: echo)
+        }
+    }
+
+    private func finish(_ id: String, echo: WorkbenchUploadPayload?) {
+        uploads[id] = nil
+        guard let index = images.firstIndex(where: { $0.id == id }) else { return }
+        if echo?.status == .applied {
+            images[index].state = .uploaded(id)
+            // The hub holds it; a resend names the id, so the plaintext is not needed again.
+            ChatAttachmentPrep.discard(images[index].file)
+        } else {
+            images[index].state = .failed(echo?.errorMessage ?? Self.couldNotUpload)
+        }
+    }
+
+    private static func newID() -> String { UUID().uuidString.lowercased() }
+
+    private static func read(_ url: URL) -> Data? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try? Data(contentsOf: url)
+    }
+}
+
+extension StagedImages {
+    /// Where a hub's workbench images wait in plaintext before their upload (removed with the link).
+    nonisolated static func stagingDirectory(hubID: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("workbench-images", isDirectory: true)
+            .appendingPathComponent(hubID, isDirectory: true)
+    }
+}
+
+extension HubSession {
+    /// A fresh set of staged images for one workbench action on this hub, uploading through its relay feed.
+    func stagedImages(workbenchID: Int64) -> StagedImages {
+        StagedImages(workbenchID: workbenchID, uploader: workbenchUploads, staging: StagedImages.stagingDirectory(hubID: hubID))
+    }
+}
+
+/// The app's `WorkbenchUploading` (phone images spec §2): each image is sealed once (`WorkbenchUploader`) and sent,
+/// then its echo awaited from the relay feed (`WorkbenchUploadAcking`), as the chat's uploads are. No echo within
+/// `patience` answers nil, and the sealed record goes (a Retry takes a fresh upload id).
+actor WorkbenchUploadLedger: WorkbenchUploading, WorkbenchUploadAcking {
+    static let patience: Duration = .seconds(120)
+
+    private let transport: SecureTransport
+    private let directory: URL
+    private var sealed: [String: WorkbenchUploader.Sealed] = [:]
+    private var waiters: [String: CheckedContinuation<WorkbenchUploadPayload?, Never>] = [:]
+    /// Echoes that came before their sender started waiting.
+    private var early: [String: WorkbenchUploadPayload] = [:]
+    private static let logger = Logger(subsystem: "WatchtowerMobile", category: "WorkbenchUploadLedger")
+
+    /// Where a hub's sealed workbench images wait for their echo.
+    static func directory(hubID: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("workbench-uploads", isDirectory: true)
+            .appendingPathComponent(hubID, isDirectory: true)
+    }
+
+    init(transport: SecureTransport, directory: URL) {
+        self.transport = transport
+        self.directory = directory
+    }
+
+    func upload(_ payload: WorkbenchUploadPayload, file: URL) async -> WorkbenchUploadPayload? {
+        let id = payload.uploadID
+        do {
+            let record: WorkbenchUploader.Sealed
+            if let held = sealed[id] {
+                record = held
+            } else {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let target = directory.appendingPathComponent(id + ".sealed")
+                record = try await WorkbenchUploader.seal(payload, file: file, sealedFile: target, transport: transport)
+                sealed[id] = record
+            }
+            try await WorkbenchUploader.send(record, transport: transport)
+        } catch {
+            Self.logger.warning("workbench upload not sent: \(String(describing: type(of: error)), privacy: .public)")
+            drop(id)
+            return nil
+        }
+        if let echo = early.removeValue(forKey: id) { return echo }
+        let timer = Task { [weak self] in
+            do { try await Task.sleep(for: Self.patience) } catch { return }
+            await self?.giveUp(id)
+        }
+        let echo = await withCheckedContinuation { waiters[id] = $0 }
+        timer.cancel()
+        return echo
+    }
+
+    func applyEcho(_ upload: WorkbenchUploadPayload) async throws {
+        guard upload.status != .pending, sealed[upload.uploadID] != nil else { return }
+        drop(upload.uploadID)
+        if let waiter = waiters.removeValue(forKey: upload.uploadID) {
+            waiter.resume(returning: upload)
+        } else {
+            early[upload.uploadID] = upload
+        }
+    }
+
+    private func giveUp(_ id: String) {
+        drop(id)
+        waiters.removeValue(forKey: id)?.resume(returning: nil)
+    }
+
+    private func drop(_ id: String) {
+        if let held = sealed.removeValue(forKey: id) { try? FileManager.default.removeItem(at: held.sealedFile) }
+    }
+}

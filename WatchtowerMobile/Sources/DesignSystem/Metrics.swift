@@ -58,6 +58,8 @@ enum PhoneMetrics {
     static let chatArtifactIcon: CGFloat = 28
     /// The round + left of a text field (phone images mockups `.plus`).
     static let addButton: CGFloat = 34
+    /// A staged image above a workbench field (phone images mockups `.th`).
+    static let stagedImage: CGFloat = 64
 }
 
 /// The phone's view opacities: a closed card, a line not yet taken, a
