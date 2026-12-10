@@ -63,27 +63,38 @@ type watchmanInstructJSON struct {
 // db.WatchmanInstructionMaxRunes.
 const watchmanInstructionMaxBytes = 64 << 10
 
-// readWatchmanInstruction reads an instruction file (`-` = stdin), trimmed
-// and clipped as it is stored.
-func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
+// readWatchmanFile reads what (an instruction, a goal file) from path (`-` =
+// stdin), at most watchmanInstructionMaxBytes.
+func readWatchmanFile(cmd *cobra.Command, path, what string) ([]byte, error) {
 	var r io.Reader
 	if path == "-" {
 		r = cmd.InOrStdin()
 	} else {
 		f, err := os.Open(path)
 		if err != nil {
-			return "", fmt.Errorf("reading the instruction: %w", err)
+			return nil, fmt.Errorf("reading the %s: %w", what, err)
 		}
 		defer f.Close()
 		r = f
 	}
 	b, err := io.ReadAll(io.LimitReader(r, watchmanInstructionMaxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("reading the instruction: %w", err)
+		return nil, fmt.Errorf("reading the %s: %w", what, err)
 	}
 	// Refused, not cut: a cut could leave only blanks, which would clear.
 	if len(b) > watchmanInstructionMaxBytes {
-		return "", fmt.Errorf("the instruction is over %d KiB; Watchman keeps at most %d characters", watchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
+		return nil, fmt.Errorf("the %s is over %d KiB; Watchman keeps at most %d characters of an instruction",
+			what, watchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
+	}
+	return b, nil
+}
+
+// readWatchmanInstruction reads an instruction file (`-` = stdin), trimmed
+// and clipped as it is stored.
+func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
+	b, err := readWatchmanFile(cmd, path, "instruction")
+	if err != nil {
+		return "", err
 	}
 	// Refused too: the Desktop reads text up to its first NUL, so a stored
 	// NUL would show (and re-save) a cut text. The Desktop Goal Save refuses

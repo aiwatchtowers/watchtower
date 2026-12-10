@@ -1,0 +1,225 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
+)
+
+// The goal and the acceptance criteria a target is handed to Watchman with
+// (spec 2026-12-09-watchman-mode-design §§1, 2). Reading is open to agents;
+// writing is the owner's (AGENT-07): an agent that could edit its own "Done
+// when" would judge itself.
+
+var (
+	watchmanGoalFlagTarget   int64
+	watchmanGoalFlagRevision int
+	watchmanGoalFlagFile     string
+	watchmanGoalFlagJSON     bool
+)
+
+func init() {
+	goal := &cobra.Command{Use: "goal", Short: "A target's goal and its acceptance criteria"}
+	get := &cobra.Command{
+		Use:   "get",
+		Short: "Show a target's goal and criteria",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return runWatchmanGoal(cmd, watchmanGoalGet) },
+	}
+	set := &cobra.Command{
+		Use:   "set",
+		Short: "Set a target's goal and criteria",
+		Long: "Sets the goal and the whole criteria list of --target N from --file F (`-` = stdin), JSON " +
+			`{"goal": "…", "criteria": ["…"]}. A criterion whose text is unchanged keeps its verdict. --revision is the ` +
+			"one `goal get` showed; a goal written since is not overwritten.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return runWatchmanGoal(cmd, watchmanGoalSet) },
+	}
+	for _, c := range []*cobra.Command{get, set} {
+		c.Flags().Int64Var(&watchmanGoalFlagTarget, "target", 0, "target id")
+		c.Flags().BoolVar(&watchmanGoalFlagJSON, "json", false, "print JSON")
+	}
+	set.Flags().StringVar(&watchmanGoalFlagFile, "file", "", "JSON file with the goal and the criteria (- = stdin)")
+	set.Flags().IntVar(&watchmanGoalFlagRevision, "revision", 0, "the revision this replaces (0 = the target has no goal yet)")
+	goal.AddCommand(get, set)
+	watchmanCmd.AddCommand(goal)
+}
+
+// watchmanGoalJSON is `watchman goal get|set --json`; Goal is null when the
+// target has none (keys pinned by TestWatchmanGoal_GetSetJSON).
+type watchmanGoalJSON struct {
+	OK    bool               `json:"ok"`
+	Goal  *watchmangoal.Goal `json:"goal"`
+	Error string             `json:"error"`
+}
+
+func runWatchmanGoal(cmd *cobra.Command, run func(*cobra.Command) (*watchmangoal.Goal, error)) error {
+	goal, err := run(cmd)
+	if watchmanGoalFlagJSON {
+		out := watchmanGoalJSON{OK: err == nil, Goal: goal}
+		if err != nil {
+			out.Error = err.Error()
+		}
+		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
+			err = werr
+		}
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	w := cmd.OutOrStdout()
+	if goal == nil {
+		fmt.Fprintf(w, "Target %d has no goal.\n", watchmanGoalFlagTarget)
+		return nil
+	}
+	fmt.Fprintf(w, "%s (revision %d)\n", goal.Goal, goal.Revision)
+	for _, c := range goal.Criteria {
+		fmt.Fprintf(w, "  [%s] %s\n", c.Verdict, c.Text)
+	}
+	return nil
+}
+
+func watchmanGoalGet(cmd *cobra.Command) (*watchmangoal.Goal, error) {
+	if watchmanGoalFlagTarget == 0 {
+		return nil, errors.New("--target N is required")
+	}
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return nil, err
+	}
+	// It only reads: it never creates or migrates the database.
+	database, err := db.OpenExisting(cfg.DBPath(), watchmanCheckBusy)
+	if err != nil {
+		return nil, fmt.Errorf("opening database: %w", err)
+	}
+	defer database.Close()
+	return watchmanTargetGoal(cmd.Context(), database, watchmanGoalFlagTarget)
+}
+
+func watchmanGoalSet(cmd *cobra.Command) (*watchmangoal.Goal, error) {
+	if err := refuseUnderAgent("set a Watchman goal"); err != nil {
+		return nil, err
+	}
+	if watchmanGoalFlagTarget == 0 || watchmanGoalFlagFile == "" {
+		return nil, errors.New("--target N and --file F are required")
+	}
+	var f struct {
+		Goal     string   `json:"goal"`
+		Criteria []string `json:"criteria"`
+	}
+	if err := readWatchmanJSON(cmd, watchmanGoalFlagFile, "goal file", &f); err != nil {
+		return nil, err
+	}
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return nil, err
+	}
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return nil, fmt.Errorf("opening database: %w", err)
+	}
+	defer database.Close()
+	goal, err := watchmangoal.Set(cmd.Context(), database, watchmangoal.SetRequest{
+		TargetID: watchmanGoalFlagTarget, Goal: f.Goal, Criteria: f.Criteria, By: "owner_ui", Revision: watchmanGoalFlagRevision})
+	if err != nil {
+		return nil, err
+	}
+	return &goal, nil
+}
+
+// watchmanTargetGoal is target's goal; nil when it has none (target 0: the
+// session is on no target).
+func watchmanTargetGoal(ctx context.Context, database *db.DB, target int64) (*watchmangoal.Goal, error) {
+	goal, err := watchmangoal.Get(ctx, database, target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &goal, nil
+}
+
+// readWatchmanJSON reads the JSON file (`-` = stdin) a goal or a hand-over
+// comes in; an unknown key is refused, so a misspelt one is not lost.
+func readWatchmanJSON(cmd *cobra.Command, path, what string, into any) error {
+	b, err := readWatchmanFile(cmd, path, what)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		return fmt.Errorf("reading the %s: %w", what, err)
+	}
+	return nil
+}
+
+// readWatchmanHandOver is the request `arm --hand-over-file` describes for
+// the session; without an instruction the stored one is kept.
+func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, error) {
+	var f struct {
+		Goal        string   `json:"goal"`
+		Criteria    []string `json:"criteria"`
+		Instruction *string  `json:"instruction"`
+		AutoMerge   *string  `json:"auto_merge"`
+		Revision    int      `json:"revision"`
+	}
+	if err := readWatchmanJSON(cmd, watchmanArmFlagHandOverFile, "hand-over file", &f); err != nil {
+		return nil, err
+	}
+	r := &watchmangoal.HandOverRequest{SessionID: watchmanArmFlagSession, Goal: f.Goal, Criteria: f.Criteria,
+		Instruction: f.Instruction, AutoMerge: f.AutoMerge, Origin: "cli", Revision: f.Revision}
+	return r, r.Validate()
+}
+
+// watchmanGoalDeps wires the arming effects to this workspace.
+func watchmanGoalDeps(cmd *cobra.Command, cfg *config.Config, database *db.DB) watchmangoal.Deps {
+	return watchmangoal.Deps{
+		DB:         database,
+		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
+		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
+			return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, func() { watchmanArmingNudge(cmd, cfg) })
+		},
+	}
+}
+
+// watchmanUndoTakeBack puts the session's last Take back back.
+func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return err
+	}
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	defer database.Close()
+	res, err := watchmangoal.UndoTakeBack(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), watchmanArmFlagSession)
+	if err != nil {
+		return err
+	}
+	out.Sessions = append(out.Sessions, watchmanArmFlagSession)
+	out.synced(res)
+	// The session is armed again whatever this read says.
+	var target sql.NullInt64
+	err = database.QueryRow(`SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, watchmanArmFlagSession).Scan(&target)
+	if err == nil {
+		out.Goal, err = watchmanTargetGoal(cmd.Context(), database, target.Int64)
+	}
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the goal was not read: %v\n", err)
+	}
+	return nil
+}

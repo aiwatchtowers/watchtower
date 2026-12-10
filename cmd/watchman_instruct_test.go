@@ -42,7 +42,7 @@ func instructCLI(t *testing.T, args ...string) (watchmanInstructJSON, string, er
 
 func TestWatchmanArm_InstructionsFileSets(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	r, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json",
 		"--instructions-file", instructionFile(t, "  ship task 3 only\n"))
 	require.NoError(t, err, out)
@@ -51,7 +51,7 @@ func TestWatchmanArm_InstructionsFileSets(t *testing.T) {
 	assert.Len(t, armingRows(t), 1)
 
 	// --check writes nothing, the instruction included.
-	s2, _ := armSession(t, wb, "claude", nil, false)
+	s2, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	_, out, err = armCLI(t, "arm", "--session", strconv.FormatInt(s2, 10), "--check", "--json",
 		"--instructions-file", instructionFile(t, "not stored"))
 	require.NoError(t, err, out)
@@ -63,12 +63,7 @@ func TestWatchmanArm_InstructionsFileSets(t *testing.T) {
 	assert.Len(t, armingRows(t), 1)
 
 	// A target takes its own text; an empty file clears it.
-	var path string
-	d := openAgentsTestMain(t, &path)
-	res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('acme', '2026-11-01', '2026-11-30', ?)`, wb)
-	require.NoError(t, err)
-	target, err := res.LastInsertId()
-	require.NoError(t, err)
+	target := goalTarget(t, wb)
 	_, out, err = armCLI(t, "arm", "--target", strconv.FormatInt(target, 10), "--instructions-file", instructionFile(t, "group text"))
 	require.NoError(t, err, out)
 	assert.Equal(t, "group text", storedInstruction(t, "target", target))
@@ -79,7 +74,7 @@ func TestWatchmanArm_InstructionsFileSets(t *testing.T) {
 
 func TestWatchmanArm_InstructionsKeptOnRearm(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	id := strconv.FormatInt(s1, 10)
 	_, out, err := armCLI(t, "arm", "--session", id, "--instructions-file", instructionFile(t, "ship task 3 only"))
 	require.NoError(t, err, out)
@@ -90,7 +85,7 @@ func TestWatchmanArm_InstructionsKeptOnRearm(t *testing.T) {
 
 func TestWatchmanDisarm_KeepsInstruction(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	id := strconv.FormatInt(s1, 10)
 	_, out, err := armCLI(t, "arm", "--session", id, "--instructions-file", instructionFile(t, "ship task 3 only"))
 	require.NoError(t, err, out)
@@ -102,8 +97,8 @@ func TestWatchmanDisarm_KeepsInstruction(t *testing.T) {
 
 func TestWatchmanArmAllRunning_EmptyKeepsInstructions(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
-	s2, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	s2, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	for id, text := range map[int64]string{s1: "first text", s2: "second text"} {
 		_, out, err := instructCLI(t, "--session", strconv.FormatInt(id, 10), "--text-file", instructionFile(t, text))
 		require.NoError(t, err, out)
@@ -188,8 +183,8 @@ func TestWatchmanInstruct_JSONKeysPinned(t *testing.T) {
 // arms none of them and changes no text.
 func TestWatchmanArmAllRunning_InstructionsAllOrNothing(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
-	s2, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	s2, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	for id, text := range map[int64]string{s1: "first text", s2: "second text"} {
 		_, out, err := instructCLI(t, "--session", strconv.FormatInt(id, 10), "--text-file", instructionFile(t, text))
 		require.NoError(t, err, out)
