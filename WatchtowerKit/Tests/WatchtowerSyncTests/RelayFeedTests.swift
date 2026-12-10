@@ -196,6 +196,10 @@ final class RelayFeedTests: XCTestCase {
         let logged = await f.feed.loggedUnknownKinds
         XCTAssertTrue(logged.isEmpty)
         XCTAssertEqual(try f.store.relayToken(), CloudChangeToken(value: 1))
+        // The age above is nil without a data-zone heartbeat, whatever the mailbox holds: with an older one stored, a
+        // stamp taken from the plaintext record would show as the newer age.
+        try hydrateHeartbeat(f.store, updatedAt: base.addingTimeInterval(-600))
+        XCTAssertEqual(try f.store.heartbeatAge(now: base), .seconds(600), "no mailbox stamp was stored")
     }
 
     func testDeviceRecordIsIgnoredSilently() async throws {
