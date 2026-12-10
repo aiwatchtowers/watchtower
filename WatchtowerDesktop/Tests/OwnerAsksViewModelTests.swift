@@ -912,6 +912,49 @@ final class OwnerAsksViewModelTests: XCTestCase {
         XCTAssertNotNil(center.keyboardFocusSerial(for: s.id))
     }
 
+    /// The session is Watchman's, so no terminal is on screen to paste into:
+    /// its Watchman view and the answer's notice say Take back comes first;
+    /// after it the terminal still has the plain hint.
+    func testAnAnswerCopiedForASessionWatchmanHasSaysTakeBackFirst() async throws {
+        let (p, s, askID) = try await seed()
+        center.start(s, fresh: true)
+        processes[0].bracketedPasteMode = false
+        let vm = makeVM()
+        await vm.loadSessions(projectID: p)
+        let state = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, goal: .init(met: 0, total: 1))
+        var watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [s.id: state])
+        vm.watchman = watchman
+        let ask = try await openAsk(vm, project: p, id: askID)
+        vm.asks.openDrawer(askID: askID, projectID: p)
+        pick(vm, askID)
+
+        let delivery = await vm.asks.answer(ask)
+        XCTAssertEqual(delivery, .copied)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(s.id)])
+        XCTAssertNil(center.keyboardFocusSerial(for: s.id))
+        let held = "Take back first. Answer copied — paste it into the terminal and press Return"
+        let view = SessionWatchmanView(vm: vm, projectID: p, sessionID: s.id)
+        XCTAssertNoThrow(try view.inspect().find(text: held))
+        let notice = try XCTUnwrap(vm.asks.answerNotices[askID])
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), held)
+        center.answerHints[s.id] = .typed
+        XCTAssertNoThrow(try view.inspect().find(text: WatchmanArmingCopy.takeBackFirst(OwnerAsksViewModel.answerTypedNote)))
+        center.answerHints[s.id] = .held
+        // It goes by itself: nothing to take back for.
+        XCTAssertNoThrow(try view.inspect().find(text: OwnerAsksViewModel.answerHeldNote(for: s.kind.agent)))
+        center.answerHints[s.id] = nil
+        center.pasteHints.insert(s.id)
+        XCTAssertNoThrow(try view.inspect().find(text: WatchmanArmingCopy.takeBackFirst(OwnerAsksViewModel.sentNote(into: s.kind.agent))))
+
+        watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [:])
+        vm.watchman = watchman
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), OwnerAsksViewModel.answerCopiedNote)
+        center.answerHints[s.id] = .copied
+        let hint = SessionLineHint(center: center, session: s, asks: vm.asks)
+        XCTAssertNoThrow(try hint.inspect().find(text: OwnerAsksViewModel.answerCopiedNote))
+        withExtendedLifetime(watchman) {}
+    }
+
     func testNoSessionWritesTheAnswerTypesNothingAndSaysTheBriefGetsIt() async throws {
         let (p, s, askID) = try await seed()
         let vm = makeVM()

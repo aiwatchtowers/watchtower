@@ -167,7 +167,7 @@ struct WorkspacePaneView: View {
             .id(id)
         case let .sessionWatchman(id):
             WorkchatAskDrawerHost(vm: vm, projectID: project.id, sessionID: id, pane: pane) {
-                SessionWatchmanView()
+                SessionWatchmanView(vm: vm, projectID: project.id, sessionID: id)
             }
             .id(id)
         case let .changes(id):
@@ -200,6 +200,8 @@ extension WorkspacePaneView {
         let projectID = project.id
         let openTerminal: () -> Void = { [vm] in Task { await vm.showTerminal(sessionID: id, projectID: projectID) } }
         let openWorkchat: () -> Void = { [vm] in Task { await vm.showWorkchat(sessionID: id, projectID: projectID) } }
+        // Both are behind the Watchman view of a session Watchman has.
+        let isHeld = vm.layout(projectID: projectID).isWithWatchman(id)
         return ReviewSessionIdentity(
             row: session.flatMap { vm.sessionRows([$0]).first },
             place: vm.sessionPlaces.currentPlace(sessionID: id),
@@ -207,8 +209,8 @@ extension WorkspacePaneView {
             mainStatus: vm.gitStatus[projectID],
             agentName: session?.kind.agent?.displayName ?? "Agent",
             openSession: { [vm] in Task { await vm.showSession(id: id) } },
-            openTerminal: vm.layout(projectID: projectID).isWithWatchman(id) ? nil : openTerminal,
-            openWorkchat: openWorkchat
+            openTerminal: isHeld ? nil : openTerminal,
+            openWorkchat: isHeld ? nil : openWorkchat
         )
     }
 }

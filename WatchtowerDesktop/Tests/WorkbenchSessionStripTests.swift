@@ -780,4 +780,41 @@ final class WorkbenchSessionStripTests: XCTestCase {
         XCTAssertFalse(vm.layout(projectID: p).visiblePanes.contains { WorkspaceLayout.sessionID(ofAny: $0) == s.first.id })
         withExtendedLifetime(center) {}
     }
+
+    /// The Branch review of a session Watchman has opens neither its
+    /// terminal nor its Workchat: both are behind the Watchman view.
+    func testReviewOfAHeldSessionLinksToNoTerminalOrWorkchat() async throws {
+        let (vm, s) = try await loaded()
+        let id = s.first.id
+        func identity() -> ReviewSessionIdentity {
+            WorkspacePaneView(vm: vm, project: s.project, pane: .changes(id), isSplit: false, isExpanded: false, isHidden: false)
+                .reviewIdentity(sessionID: id)
+        }
+        XCTAssertNotNil(identity().openWorkchat)
+        let center = watchman(vm, has: id)
+        XCTAssertNil(identity().openTerminal)
+        XCTAssertNil(identity().openWorkchat)
+        withExtendedLifetime(center) {}
+    }
+
+    /// ⌃`'s help names Watchman only while the item is off because of it.
+    func testToggleHelpNamesWatchmanOnlyWhenItTurnsTheItemOff() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let shell = try await addShell(to: s.project, vm: vm)
+        let watchman = watchman(vm, has: one)
+        vm.setLayout(Self.split(.session(one), .files), projectID: p)
+        XCTAssertNil(vm.workchatTogglePane(projectID: p))
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), "Watchman has this session — Take back to switch")
+
+        vm.setLayout(Self.split(.session(one), .session(two)), projectID: p)
+        XCTAssertNotNil(vm.workchatTogglePane(projectID: p), "the other session still switches")
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), "")
+
+        vm.setLayout(Self.split(.session(one), .session(shell.id)), projectID: p)
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatTogglePane(projectID: p), "a focused shell has no Workchat")
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), "")
+        withExtendedLifetime(watchman) {}
+    }
 }

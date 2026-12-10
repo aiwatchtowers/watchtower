@@ -300,6 +300,8 @@ final class OwnerAsksViewModel {
     /// An answer's line went to `sessionID` (sent, typed, copied or held):
     /// the page shows that terminal and moves the keyboard into it.
     @ObservationIgnored var onDelivered: ((_ projectID: Int64, _ sessionID: Int64, _ delivery: Delivery) -> Void)?
+    /// Whether the session shows its Watchman view, not its terminal.
+    @ObservationIgnored var isWithWatchman: (Int64) -> Bool = { _ in false }
     /// A workbench's open asks were read: the page opens a new one's drawer
     /// if its session is on screen (`WorkbenchesViewModel.openNewAsk`).
     @ObservationIgnored var onLoaded: ((_ projectID: Int64) -> Void)?
@@ -979,10 +981,14 @@ final class OwnerAsksViewModel {
     }
 
     /// An answer notice's text, naming the agent of the session the ask
-    /// came from (board #399).
+    /// came from (board #399). A line the owner must send by hand needs the
+    /// terminal: Take back first when Watchman has the session.
     func noticeText(_ notice: AnswerNotice, ask: OwnerAsk) -> String {
         if ask.automationRunID != nil, notice == .delivered(.noSession) { return Self.automationAnswerNote }
-        return notice.text(agent: ask.sessionID.flatMap { terminalCenter?.agent(of: $0) })
+        let text = notice.text(agent: ask.sessionID.flatMap { terminalCenter?.agent(of: $0) })
+        guard notice == .delivered(.typed) || notice == .delivered(.copied),
+              ask.sessionID.map(isWithWatchman) == true else { return text }
+        return WatchmanArmingCopy.takeBackFirst(text)
     }
 
     func dismissNotice(askID: Int64) {

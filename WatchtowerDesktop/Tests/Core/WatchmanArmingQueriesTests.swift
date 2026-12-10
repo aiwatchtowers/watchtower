@@ -67,18 +67,28 @@ final class WatchmanArmingQueriesTests: XCTestCase {
         }
     }
 
-    /// Finished, being deleted and shell sessions are not Watchman's; a
-    /// session without a goal is, without progress.
-    func testOnlyLiveAgentSessionsCount() throws {
+    /// Being deleted and shell sessions are not Watchman's; a session
+    /// without a goal is, without progress. A finished one is while its own
+    /// row is kept (Go's prune keeps it for an open handover or merge), and
+    /// never through a target alone.
+    func testOnlyAgentSessionsCountAndAFinishedOneByItsOwnRow() throws {
         try pool.write { db in
-            let ids = [try session(db), try session(db), try session(db), try session(db, kind: .shell)]
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met"])
+            try TestDatabase.armWatchman(db, "target", target)
+            let ids = [try session(db), try session(db, target: target), try session(db), try session(db, kind: .shell)]
+            let covered = try session(db, target: target)
+            try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, covered])
             for id in ids { try TestDatabase.armWatchman(db, "session", id) }
             try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, ids[1]])
             try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?",
                            arguments: [Self.late, ids[2]])
             let states = try WatchmanArmingQueries.armedSessions(db)
-            XCTAssertEqual(Array(states.keys), [ids[0]])
+            XCTAssertEqual(Set(states.keys), [ids[0], ids[1]])
             XCTAssertNil(states[ids[0]]?.goal)
+            XCTAssertEqual(states[ids[0]]?.isFinished, false)
+            XCTAssertEqual(states[ids[1]]?.isFinished, true)
+            XCTAssertEqual(states[ids[1]]?.ownRow, true)
         }
     }
 

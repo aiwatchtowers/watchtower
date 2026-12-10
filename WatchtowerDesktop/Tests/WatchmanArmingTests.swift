@@ -1288,6 +1288,99 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertNil(h.center.takeBackToast)
     }
 
+    /// Another client handed the session over first: the row is there, but
+    /// this Undo was refused, and the bar says so.
+    func testUndoRefusedWhileAnotherClientRearmedIsShown() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        h.runner.reply("arm", #"{"ok":false,"armed":[],"error":"Already with Watchman"}"#, exitCode: 1)
+        do {
+            try await h.center.undoTakeBack(sessionID: h.session)
+            XCTFail("a refused Undo throws")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Already with Watchman")
+        }
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNoThrow(try WatchmanTakeBackBar(center: h.center).inspect().find(text: "Already with Watchman"))
+    }
+
+    /// Undo armed the session again but its guard may be missing: the strip
+    /// says what the reply warns of, as after any hand-over.
+    func testUndoShowsTheRepliesWarnings() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        let json = #"{"ok":true,"armed":[],"hooks_warning":"hooks are not installed","sidecar_error":"disk full"}"#
+        h.runner.reply("arm", json)
+        try await h.center.undoTakeBack(sessionID: h.session)
+        XCTAssertNil(h.center.takeBackToast)
+        let reply = try JSONDecoder().decode(WatchmanArmReply.self, from: Data(json.utf8))
+        let notice = try XCTUnwrap(Copy.armedNotice(reply))
+        XCTAssertTrue(notice.contains("hooks are not installed") && notice.contains(Copy.sidecarNote), notice)
+        XCTAssertNoThrow(try control(h).inspect().find(text: notice))
+    }
+
+    /// The Take back's reply is lost (the CLI was killed) but the row is
+    /// gone: it worked, so Undo is offered.
+    func testTakeBackThatLandedDespiteAnErrorOffersUndo() async throws {
+        let h = try await held()
+        h.runner.reply("disarm", "", exitCode: -1)
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [])
+        XCTAssertEqual(h.center.takeBackToast, WatchmanTakeBackToast(sessionID: h.session, phase: .offered))
+        XCTAssertNil(h.center.armNotices[.session(h.session)])
+    }
+
+    /// A finished session whose merge Watchman still has: its own row stays,
+    /// so Take back does; its terminal and Workchat are not replaced, and no
+    /// Undo is offered (Go refuses it for a finished session).
+    func testFinishedSessionKeepsTakeBackAndItsPanes() async throws {
+        let h = try await held()
+        try await h.pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                           arguments: [h.session])
+        }
+        await untilObserved { h.center.heldSessions?.isEmpty == true }
+        XCTAssertTrue(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.takeBack))
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNil(h.center.takeBackToast)
+    }
+
+    /// The longest text of each state fits its button, measured with the
+    /// button's font: full in a whole pane, without "Watchman · " in a split.
+    func testTheLongestLabelOfEachStateFitsTheArmedButton() throws {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let ages: [Int] = (0..<60).map { $0 * 60 } + (1..<48).map { $0 * 3600 } + (2..<100).map { $0 * 86_400 }
+        var goals: [String] = []
+        // A goal has at most 12 criteria.
+        for met in 0...12 {
+            for age in ages {
+                let since = now.addingTimeInterval(-Double(age))
+                goals.append(Copy.stripGoal(.init(met: met, total: 12), since: since, now: now))
+            }
+        }
+        let states: [String: [String]] = [
+            "goal": goals,
+            "learning": (0..<100).map { Copy.stripLearning(percent: $0) },
+            "since": (0..<1440).map { Copy.stripArmed(since: now.addingTimeInterval(Double($0) * 60)) }
+        ]
+        func textWidth(_ text: String) -> CGFloat {
+            NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]).size().width
+        }
+        for (state, texts) in states {
+            let longest = try XCTUnwrap(texts.max { textWidth($0) < textWidth($1) })
+            for (isCompact, room) in [(false, StripButton.doubleWidth), (true, StripButton.iconDoubleWidth)] {
+                let label = WatchmanArmControl.armedLabel(longest, isCompact: isCompact) { Image(systemName: WatchmanStyle.icon) }
+                    .font(KitStripButtonStyle.font(tinted: true))
+                    .lineLimit(1)
+                    .fixedSize()
+                let width = NSHostingController(rootView: label).sizeThatFits(in: CGSize(width: 4000, height: 100)).width
+                XCTAssertLessThanOrEqual(width + 2 * KitStripButtonStyle.padding, room, "\(state), compact \(isCompact): \(longest)")
+            }
+        }
+    }
+
     func testTargetArmedSessionHasNoTakeBack() async throws {
         let h = try await held(viaTarget: true)
         XCTAssertEqual(h.center.heldSessions, [h.session], "it shows its Watchman view")

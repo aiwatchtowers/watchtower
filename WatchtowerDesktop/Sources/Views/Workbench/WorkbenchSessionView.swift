@@ -1,4 +1,5 @@
 import AppKit
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 import WebKit
@@ -154,29 +155,7 @@ struct TerminalSessionPane<NotStarted: View>: View {
             }
             switch state {
             case .running?:
-                if let session, let hint = center.answerHints[session.id] {
-                    AnswerReturnHint(hint: hint, shared: center.sharedPrompts.contains(session.id), agent: session.kind.agent) {
-                        // A held answer's Dismiss cancels its typing: the brief lists it.
-                        if hint.isHeld, let workbenches = vm {
-                            workbenches.asks.cancelHeldAnswers(sessionID: session.id)
-                        } else {
-                            center.dismissClipboardHint(sessionID: session.id)
-                        }
-                    }
-                    Divider()
-                } else if let session, center.clipboardHints.contains(session.id) || center.pasteHints.contains(session.id) {
-                    let copied = center.clipboardHints.contains(session.id)
-                    HStack {
-                        Label(pasteNote(copied: copied, shared: center.sharedPrompts.contains(session.id), agent: session.kind.agent),
-                              systemImage: copied ? "doc.on.clipboard" : "checkmark")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Dismiss") { center.dismissClipboardHint(sessionID: session.id) }
-                            .controlSize(.small)
-                    }
-                    .padding(8)
-                    Divider()
-                }
+                if let session { SessionLineHint(center: center, session: session, asks: vm?.asks) }
                 host(center)
                 if let session, let link = center.hostLinks[session.id] {
                     Divider()
@@ -208,11 +187,6 @@ struct TerminalSessionPane<NotStarted: View>: View {
                 OtherHostRunBar { await center.stopLiveHostRuns(of: session.id) }
             }
         }
-    }
-
-    private func pasteNote(copied: Bool, shared: Bool, agent: AgentKind?) -> String {
-        if copied { return OwnerAsksViewModel.copiedNote }
-        return shared ? OwnerAsksViewModel.sentBesideTextNote(into: agent) : OwnerAsksViewModel.sentNote(into: agent)
     }
 
     @ViewBuilder
@@ -295,6 +269,57 @@ private struct OtherHostRunBar: View {
     }
 }
 
+/// The bar over a session's terminal for a line not sent yet: an ask's
+/// answer (`answerHints`), else a pasted or copied line (`pasteHints`,
+/// `clipboardHints`); nothing without one. Over the Watchman view
+/// (`withWatchman`) a line the owner must send says Take back comes first.
+struct SessionLineHint: View {
+    let center: TerminalCenter
+    let session: TerminalSession
+    let asks: OwnerAsksViewModel?
+    var withWatchman = false
+
+    var body: some View {
+        let shared = center.sharedPrompts.contains(session.id)
+        let copied = center.clipboardHints.contains(session.id)
+        if center.states[session.id] != .running {
+            EmptyView()
+        } else if let hint = center.answerHints[session.id] {
+            AnswerReturnHint(hint: hint, shared: shared, agent: session.kind.agent, withWatchman: withWatchman) {
+                // A held answer's Dismiss cancels its typing: the brief lists it.
+                if hint.isHeld, let asks {
+                    asks.cancelHeldAnswers(sessionID: session.id)
+                } else {
+                    center.dismissClipboardHint(sessionID: session.id)
+                }
+            }
+            Divider()
+        } else if copied || center.pasteHints.contains(session.id) {
+            HStack {
+                Label(pasteNote(copied: copied, shared: shared), systemImage: copied ? "doc.on.clipboard" : "checkmark")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Dismiss") { center.dismissClipboardHint(sessionID: session.id) }
+                    .controlSize(.small)
+            }
+            .padding(Spacing.regular)
+            Divider()
+        }
+    }
+
+    private func pasteNote(copied: Bool, shared: Bool) -> String {
+        let agent = session.kind.agent
+        let note = if copied {
+            OwnerAsksViewModel.copiedNote
+        } else if shared {
+            OwnerAsksViewModel.sentBesideTextNote(into: agent)
+        } else {
+            OwnerAsksViewModel.sentNote(into: agent)
+        }
+        return withWatchman ? WatchmanArmingCopy.takeBackFirst(note) : note
+    }
+}
+
 /// Over a terminal holding an ask's answer not sent yet (boards #364,
 /// #379): typed (press Return — a permission prompt appeared before
 /// Watchtower's own Return), copied (paste, then Return), held behind a
@@ -309,6 +334,7 @@ private struct AnswerReturnHint: View {
     let shared: Bool
     /// The session's agent, named in the held text.
     let agent: AgentKind?
+    let withWatchman: Bool
     let dismiss: () -> Void
 
     var body: some View {
@@ -339,6 +365,13 @@ private struct AnswerReturnHint: View {
     }
 
     private var text: String {
+        switch hint {
+        case .typed, .copied: withWatchman ? WatchmanArmingCopy.takeBackFirst(note) : note
+        case .held, .stillHeld, .queued: note
+        }
+    }
+
+    private var note: String {
         switch hint {
         case .typed: shared ? OwnerAsksViewModel.answerTypedBesideTextNote : OwnerAsksViewModel.answerTypedNote
         case .copied: OwnerAsksViewModel.answerCopiedNote

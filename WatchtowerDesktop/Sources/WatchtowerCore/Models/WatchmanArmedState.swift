@@ -34,11 +34,18 @@ package struct WatchmanArmedState: Equatable, Sendable {
     /// nil without a goal: the session keeps the look it had before goals.
     package let goal: Progress?
 
-    package init(arming: Arming, ownRow: Bool = false, target: Int64? = nil, goal: Progress? = nil) {
+    /// Finished, with its own row kept while Watchman still has its handover
+    /// or its merge: Take back is offered, the terminal and Workchat stay.
+    package let isFinished: Bool
+
+    package init(
+        arming: Arming, ownRow: Bool = false, target: Int64? = nil, goal: Progress? = nil, isFinished: Bool = false
+    ) {
         self.arming = arming
         self.ownRow = ownRow
         self.target = target
         self.goal = goal
+        self.isFinished = isFinished
     }
 
     package init(session id: Int64, in status: WatchmanStatus?) {

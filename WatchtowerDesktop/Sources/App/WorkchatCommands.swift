@@ -19,8 +19,8 @@ struct WorkchatCommands: Commands {
 
     /// Why the item is off when Watchman has the session on screen.
     private var heldHelp: String {
-        guard let vm = context?.vm, let projectID = vm.selectedWorkbenchID else { return "" }
-        return vm.showsWatchmanPane(projectID: projectID) ? WatchmanArmingCopy.toggleHeldHelp : ""
+        guard let context, !context.paletteOpen, let projectID = context.vm.selectedWorkbenchID else { return "" }
+        return context.vm.workchatToggleHelp(projectID: projectID)
     }
 
     var body: some Commands {

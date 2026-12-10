@@ -14,13 +14,17 @@ public struct KitStripButtonStyle: ButtonStyle {
         self.tint = tint
     }
 
+    /// The label's font; a test measures the longest labels with it.
+    public static func font(tinted: Bool) -> Font { .system(size: 13, weight: tinted ? .semibold : .medium) }
+    public static let padding = Spacing.small
+
     public func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
         return configuration.label
-            .font(.system(size: 13, weight: tint == nil ? .medium : .semibold))
+            .font(Self.font(tinted: tint != nil))
             .foregroundStyle(tint ?? Color.secondary)
             .lineLimit(1)
-            .padding(.horizontal, Spacing.small)
+            .padding(.horizontal, Self.padding)
             .frame(width: width, height: 26)
             .background(tint?.opacity(ChipTint.fillOpacity) ?? SegmentCapsule.fill, in: shape)
             .overlay {

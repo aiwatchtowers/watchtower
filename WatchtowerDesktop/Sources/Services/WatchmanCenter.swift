@@ -136,7 +136,7 @@ final class WatchmanCenter {
     /// overtook publishes nothing.
     @ObservationIgnored private var armingReads = 0
     @ObservationIgnored private var armingApplied = 0
-    @ObservationIgnored private var armingReadFailed = false
+    @ObservationIgnored private(set) var armingReadFailed = false
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     /// The status read the controls started and that runs now: controls
     /// appearing together share it.
@@ -749,31 +749,38 @@ final class WatchmanCenter {
 
     /// Take back of one session: `watchman disarm`, then the database says
     /// who has it. Whoever deletes the row first wins: when the phone or the
-    /// daemon did, this one's refusal is no error, and no Undo is offered.
-    /// Any other failure leaves the pane, shows its line and throws.
+    /// daemon did, this one's refusal is no error, and no Undo is offered. A
+    /// lost reply with the row gone counts as done. Any other failure leaves
+    /// the pane, shows its line and throws.
     func takeBack(sessionID id: Int64) async throws {
         let scope = WatchmanArmScope.session(id)
         guard armingHere.insert(scope).inserted else { return }
         armNotices[scope] = nil
+        // Go never hands a finished session over again: no Undo for it.
+        let finished = armedState(sessionID: id).isFinished
         let outcome = await call(["watchman", "disarm"] + scope.flags(disarm: true) + ["--json"], timeout: Self.armTimeout)
         await settleArming()
         armingHere.remove(scope)
         if let failure = outcome.failure {
-            if let armings, armings[id]?.ownRow != true { return }
-            let line = WatchmanArmingCopy.takeBackFailed(failure)
-            armNotices[scope] = line
-            throw WatchmanCallError(line: line)
-        }
-        if let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout), !reply.sidecarError.isEmpty {
+            guard let armings, armings[id]?.ownRow != true else {
+                let line = WatchmanArmingCopy.takeBackFailed(failure)
+                armNotices[scope] = line
+                throw WatchmanCallError(line: line)
+            }
+            if outcome.refused { return }
+        } else if let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout), !reply.sidecarError.isEmpty {
             armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote
         }
         // Its target still hands it over: it is not the owner's yet.
-        guard !armedState(sessionID: id).isArmed else { return }
+        guard !finished, !armedState(sessionID: id).isArmed else { return }
         show(WatchmanTakeBackToast(sessionID: id, phase: .offered))
     }
 
     /// Undo of a Take back: `watchman arm --undo-take-back`, which restores
-    /// the row Take back deleted. A refusal shows in the bar and throws.
+    /// the row Take back deleted. A refusal shows in the bar and throws, also
+    /// when another client handed the session over meanwhile; only a lost
+    /// reply is settled by the row. What a success warns of (the git guard
+    /// is missing) shows as after any hand-over.
     func undoTakeBack(sessionID id: Int64) async throws {
         let scope = WatchmanArmScope.session(id)
         guard armingHere.insert(scope).inserted else { return }
@@ -787,7 +794,7 @@ final class WatchmanCenter {
         armingHere.remove(scope)
         // Another session taken back meanwhile has the bar now.
         let ownsBar = takeBackToast == undoing
-        if let failure = outcome.failure, armings?[id]?.ownRow != true {
+        if let failure = outcome.failure, outcome.refused || armings?[id]?.ownRow != true {
             let line = WatchmanArmingCopy.undoFailed(failure)
             if ownsBar {
                 show(WatchmanTakeBackToast(sessionID: id, phase: .refused(line)))
@@ -797,6 +804,10 @@ final class WatchmanCenter {
             throw WatchmanCallError(line: line)
         }
         if ownsBar { takeBackToast = nil }
+        if outcome.failure == nil {
+            let reply = try? JSONDecoder().decode(WatchmanArmReply.self, from: outcome.stdout)
+            armNotices[scope] = ArmOutcome(failure: nil, reply: reply).notice
+        }
     }
 
     private func show(_ toast: WatchmanTakeBackToast) {
@@ -1111,10 +1122,12 @@ final class WatchmanCenter {
     /// Runs an owner verb: its stdout and, unless it succeeded, its error
     /// line (`"busy"` when the Watchman lock is held). A verb that calls a
     /// model (`learn`, `backtest`: `ModelCommands`) names its origin;
-    /// `stdin` is an owner's text read from `-`.
+    /// `stdin` is an owner's text read from `-`. `refused`: the CLI itself
+    /// answered no; any other failure (a timeout, a lost reply) does not say
+    /// whether the verb ran.
     private func call(
         _ args: [String], origin: CLIOrigin? = nil, stdin: Data? = nil, timeout: TimeInterval
-    ) async -> (failure: String?, stdout: Data) {
+    ) async -> (failure: String?, refused: Bool, stdout: Data) {
         do {
             let result = if let origin {
                 try await runner.captureModel(args: args, origin: origin, timeout: timeout)
@@ -1123,12 +1136,12 @@ final class WatchmanCenter {
             } else {
                 try await runner.capture(args: args, timeout: timeout)
             }
-            if let error = Self.replyError(result.stdout) { return (error, result.stdout) }
-            guard result.exitCode != 0 else { return (nil, result.stdout) }
+            if let error = Self.replyError(result.stdout) { return (error, true, result.stdout) }
+            guard result.exitCode != 0 else { return (nil, false, result.stdout) }
             let line = result.stderr.split(whereSeparator: \.isNewline).first.map(String.init)
-            return (line ?? (result.exitCode == -1 ? "timed out" : "exit code \(result.exitCode)"), result.stdout)
+            return (line ?? (result.exitCode == -1 ? "timed out" : "exit code \(result.exitCode)"), false, result.stdout)
         } catch {
-            return (Self.message(error), Data())
+            return (Self.message(error), false, Data())
         }
     }
 

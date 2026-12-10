@@ -71,6 +71,9 @@ package enum WatchmanArmingCopy {
     package static let sessionIsYours = "Session is yours"
     package static let undo = "Undo"
     package static let toggleHeldHelp = "Watchman has this session — Take back to switch"
+    /// A line left for the owner in the terminal of a session Watchman has:
+    /// the terminal comes back with Take back.
+    package static func takeBackFirst(_ note: String) -> String { "Take back first. \(note)" }
     package static let paneTitle = "Watchman has this session"
 
     /// What Go refuses an Undo with: whole sentences, shown as they are.

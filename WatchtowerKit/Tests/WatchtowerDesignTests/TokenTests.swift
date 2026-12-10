@@ -94,7 +94,7 @@ final class TokenTests: XCTestCase {
 
     /// Watchman's button over two places is as wide as the two it replaces.
     func testStripButtonDoubleWidth() {
-        XCTAssertEqual(StripButton.width, 96)
+        XCTAssertEqual(StripButton.width, 104)
         XCTAssertEqual(StripButton.doubleWidth, 2 * StripButton.width + Spacing.regular)
         XCTAssertEqual(StripButton.iconDoubleWidth, StripButton.iconWidth + Spacing.regular + StripButton.width)
     }

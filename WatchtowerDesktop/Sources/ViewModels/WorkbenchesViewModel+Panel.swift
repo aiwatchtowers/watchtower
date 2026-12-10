@@ -472,9 +472,16 @@ extension WorkbenchesViewModel {
         return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
     }
 
-    /// A Watchman view is on screen: ⌃` has nothing to swap there.
-    func showsWatchmanPane(projectID: Int64) -> Bool {
-        layout(projectID: projectID).visiblePanes.contains { WorkspaceView($0) == .watchman }
+    /// Why ⌃` is off, when Watchman's having the session on screen is the
+    /// reason; empty while ⌃` works or a focused shell turns it off.
+    func workchatToggleHelp(projectID: Int64) -> String {
+        let panes = layout(projectID: projectID).visiblePanes
+        guard workchatTogglePane(projectID: projectID) == nil,
+              panes.contains(where: { WorkspaceView($0) == .watchman }) else { return "" }
+        let shown = panes.compactMap(WorkspaceLayout.sessionID(of:))
+        if let focused = terminalCenter?.focusOrder.last(where: shown.contains),
+           !offersSessionViews(focused, projectID: projectID) { return "" }
+        return WatchmanArmingCopy.toggleHeldHelp
     }
 
     /// The keyboard went into session `id`'s Workchat (its composer or its

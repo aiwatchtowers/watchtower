@@ -6,17 +6,20 @@ import GRDB
 /// Go alone — the CLI (this app's buttons), the daemon (the phone's
 /// commands, the prune of finished sessions) — and the first transaction to
 /// delete a row wins. The session rules are those of Go's
-/// `internal/db/watchman_arming.go`: a live agent session with its own row,
-/// or under an armed target at any depth (the oldest arming covers it).
+/// `internal/db/watchman_arming.go`: an agent session with its own row, or a
+/// live one under an armed target at any depth (the oldest arming covers
+/// it). A finished session's own row stays while Watchman has its handover
+/// or its merge (`PruneWatchmanArming`): it can be taken back, but has no
+/// Watchman view, so it comes without a goal.
 package enum WatchmanArmingQueries {
-    private static let live = "ts.finished_at IS NULL AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'"
+    private static let agent = "ts.delete_requested_at IS NULL AND ts.kind <> 'shell'"
 
     /// Every session Watchman has, by id.
     package static func armedSessions(_ db: Database) throws -> [Int64: WatchmanArmedState] {
         let direct = try Row.fetchAll(db, sql: """
-            SELECT ts.id, ts.target_id, a.armed_at FROM watchman_arming a
+            SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, a.armed_at FROM watchman_arming a
             JOIN terminal_sessions ts ON ts.id = a.ref_id
-            WHERE a.scope = 'session' AND \(live)
+            WHERE a.scope = 'session' AND \(agent)
             """)
         let covered = try Row.fetchAll(db, sql: """
             WITH RECURSIVE sub(root, id) AS (
@@ -27,7 +30,7 @@ package enum WatchmanArmingQueries {
             SELECT ts.id, ts.target_id, sub.root, a.armed_at FROM terminal_sessions ts
             JOIN sub ON ts.target_id = sub.id
             JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
-            WHERE \(live) ORDER BY ts.id, a.armed_at, sub.root
+            WHERE ts.finished_at IS NULL AND \(agent) ORDER BY ts.id, a.armed_at, sub.root
             """)
         guard !direct.isEmpty || !covered.isEmpty else { return [:] }
 
@@ -35,9 +38,10 @@ package enum WatchmanArmingQueries {
         var states: [Int64: WatchmanArmedState] = [:]
         for row in direct {
             let target: Int64? = row["target_id"]
+            let finished: Bool = row["finished"]
             states[row["id"]] = WatchmanArmedState(
                 arming: .direct(since: AutomationDates.parse(row["armed_at"])), ownRow: true,
-                goal: target.flatMap { goals[$0] }
+                goal: finished ? nil : target.flatMap { goals[$0] }, isFinished: finished
             )
         }
         var seen: Set<Int64> = []

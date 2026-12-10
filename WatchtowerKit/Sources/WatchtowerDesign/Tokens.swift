@@ -89,7 +89,7 @@ public enum PaneWidth {
 /// group stays as wide when Watchman takes a session and its button covers
 /// the places of two (spec 2026-12-09-watchman-mode §4).
 public enum StripButton {
-    public static let width: CGFloat = 96
+    public static let width: CGFloat = 104
     /// Two buttons and the strip's spacing between them.
     public static let doubleWidth = width * 2 + Spacing.regular
     /// An icon-only button, in the strip of a split pane.

@@ -206,11 +206,7 @@ struct WatchmanArmControl: View {
         Menu {
             armedMenuItems
         } label: {
-            HStack(spacing: Spacing.small) {
-                stripIcon
-                Text(isCompact ? String(chipText.trimmingPrefix(Copy.stripPrefix)) : chipText)
-                Image(systemName: "chevron.down").imageScale(.small)
-            }
+            Self.armedLabel(chipText, isCompact: isCompact) { stripIcon }
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
@@ -219,6 +215,15 @@ struct WatchmanArmControl: View {
         .help([chipText, Self.chipHelp(viaTarget: Self.viaTargetHelp(state), instruction: instructionHelp)]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .disabled(busy)
+    }
+
+    /// The armed button's label; a split's strip drops "Watchman · ".
+    static func armedLabel(_ text: String, isCompact: Bool, @ViewBuilder icon: () -> some View) -> some View {
+        HStack(spacing: Spacing.small) {
+            icon()
+            Text(isCompact ? String(text.trimmingPrefix(Copy.stripPrefix)) : text)
+            Image(systemName: "chevron.down").imageScale(.small)
+        }
     }
 
     /// The shield, or a spinner while this session's command runs.
