@@ -31,6 +31,8 @@ type twinSessions struct {
 	mu    sync.Mutex
 	live  map[int64]bool
 	lines []askanswer.DeliverRequest
+	// onLive runs inside Live: before a line's last checks.
+	onLive func()
 	// onDeliver runs inside Deliver, after the answer's commit.
 	onDeliver func()
 	// outcome is what Deliver answers ("" = submitted).
@@ -45,6 +47,9 @@ type twinSessions struct {
 func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.onLive != nil {
+		s.onLive()
+	}
 	if !s.live[id] {
 		return askanswer.LiveRun{}, false, nil
 	}
@@ -494,6 +499,39 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				if got := m.toldToStop(); len(got) != 1 || got[0] != c.told(m) {
 					t.Fatalf("held %v: told %v, want only session %d", held, got, c.told(m))
 				}
+			}
+		})
+	}
+	// A fix line held by the session's prompt is not typed after a Take back,
+	// and does not count as made: handed over again, it is asked again.
+	for name, setup := range map[string]func(m *mergeEnv){
+		"merge":    func(m *mergeEnv) { m.task() },
+		"CI":       func(m *mergeEnv) { m.set(func(g *fakeGH) { g.pr.Rollup = redCI() }) },
+		"conflict": func(m *mergeEnv) { m.set(func(g *fakeGH) { g.pr.Mergeable = "CONFLICTING" }) },
+	} {
+		t.Run("taken back/no held "+name+" line", func(t *testing.T) {
+			m := newMergeEnv(t)
+			setup(m)
+			m.deliver(askanswer.DeliverHeld)
+			m.run()
+			if it := m.full(m.itemID); it.State != "waiting_fix" || m.port.delivered() != 1 {
+				t.Fatalf("item = %s, %d lines offered: want waiting_fix, 1", it.State, m.port.delivered())
+			}
+			m.disarm()
+			m.deliver(askanswer.DeliverSubmitted)
+			m.twin.DeliverHeld(t.Context())
+			if n := m.port.delivered(); n != 1 {
+				t.Fatalf("typed into a taken-back session: %q", m.lines()[1:])
+			}
+			m.arm()
+			m.advance(2 * fixWaitMax)
+			for range 2 {
+				m.run()
+				m.advance(mergeDefer)
+			}
+			if it := m.full(m.itemID); it.State != "waiting_fix" || it.FixRequests != 1 || m.port.delivered() != 2 {
+				t.Fatalf("handed over again: item = %s (%s), %d requests, %d lines: want asked once more",
+					it.State, it.ParkReason, it.FixRequests, m.port.delivered())
 			}
 		})
 	}

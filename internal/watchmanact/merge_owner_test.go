@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -731,6 +732,13 @@ func (e *mergeEnv) breakSettings() {
 	e.must(err)
 }
 
+// mendSettings undoes breakSettings.
+func (e *mergeEnv) mendSettings() {
+	e.t.Helper()
+	_, err := e.db.Exec(`ALTER TABLE watchman_project_settings_gone RENAME TO watchman_project_settings`)
+	e.must(err)
+}
+
 // A merge asked of a live session under all, then switched to off: the fix
 // wait ends at the gate, the session is told not to merge, and the old
 // request's deadline never parks the item.
@@ -1074,8 +1082,7 @@ func TestWatchmanMerge_SettingsReadErrorLoggedOnce(t *testing.T) {
 		e.advance(ownerMergeDefer)
 	}
 	assert.Equal(t, 1, logged())
-	_, err := e.db.Exec(`ALTER TABLE watchman_project_settings_gone RENAME TO watchman_project_settings`)
-	e.must(err)
+	e.mendSettings()
 	e.run()
 	e.wantAtGate()
 	e.advance(ownerMergeDefer)
@@ -1219,8 +1226,7 @@ func TestWatchmanMerge_HeldMergeLineObeysSetting(t *testing.T) {
 		e.breakSettings()
 		e.twin.DeliverHeld(t.Context())
 		assert.Len(t, e.toldToMerge(), 1)
-		_, err := e.db.Exec(`ALTER TABLE watchman_project_settings_gone RENAME TO watchman_project_settings`)
-		e.must(err)
+		e.mendSettings()
 		e.advance(mergeDefer)
 		e.run()
 		assert.Len(t, e.toldToMerge(), 2, "asked again")
@@ -1230,6 +1236,108 @@ func TestWatchmanMerge_HeldMergeLineObeysSetting(t *testing.T) {
 		e.twin.DeliverHeld(t.Context())
 		assert.Len(t, e.toldToMerge(), 2, "typed as before")
 	})
+}
+
+// A dropped merge request is asked again, however long ago the first one's fix
+// session was started: that start is not the delivery of the new request.
+func TestWatchmanMerge_DroppedRequestIgnoresOldStart(t *testing.T) {
+	// The merge is Watchman's again, long after fix session 601 was started.
+	start := func(t *testing.T) *fixStartEnv {
+		e := newFixStartEnv(t)
+		e.task()
+		e.run()
+		require.Len(t, e.briefs, 1)
+		e.fixSessionUp()
+		e.autoMerge("off")
+		e.advance(mergeDefer)
+		e.run()
+		e.wantAtGate()
+		e.advance(2 * fixWaitMax)
+		e.autoMerge("all")
+		return e
+	}
+	wantAskedAgain := func(t *testing.T, e *fixStartEnv, lines int) {
+		t.Helper()
+		for range 3 {
+			e.advance(mergeDefer)
+			e.run()
+		}
+		it := e.full(e.itemID)
+		assert.Equal(t, "waiting_fix", it.State, it.ParkReason)
+		assert.Equal(t, 1, it.FixRequests)
+		assert.Len(t, e.toldToMerge(), lines)
+		assert.Len(t, e.briefs, 1, "no second session")
+	}
+	t.Run("held, dropped while off", func(t *testing.T) {
+		e := start(t)
+		e.deliver(askanswer.DeliverHeld)
+		e.run()
+		require.Equal(t, []int64{601}, e.toldToMerge())
+		e.deliver(askanswer.DeliverSubmitted)
+		e.autoMerge("off")
+		e.twin.DeliverHeld(t.Context())
+		e.autoMerge("all")
+		wantAskedAgain(t, e, 2)
+	})
+	for name, outage := range map[string]time.Duration{"short": 0, "past the fix wait": 2 * fixWaitMax} {
+		t.Run("setting unreadable at typing, "+name, func(t *testing.T) {
+			e := start(t)
+			e.port.onLive = sync.OnceFunc(e.breakSettings)
+			e.run()
+			assert.Empty(t, e.toldToMerge())
+			e.advance(outage + ownerMergeDefer)
+			e.run()
+			assert.NotEqual(t, "done", e.full(e.itemID).State)
+			e.mendSettings()
+			e.advance(ownerMergeDefer)
+			wantAskedAgain(t, e, 1)
+		})
+	}
+	t.Run("nobody live and the start fails", func(t *testing.T) {
+		e := start(t)
+		e.port.mu.Lock()
+		e.port.live[601] = false
+		e.port.mu.Unlock()
+		e.live[601] = false
+		live := e.twin.d.LiveForTarget
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) { return 0, false, errors.New("host down") }
+		e.run()
+		require.Equal(t, "queued", e.full(e.itemID).State)
+		e.twin.d.LiveForTarget = live
+		e.advance(mergeRetry)
+		e.run()
+		assert.Len(t, e.briefs, 2, "a session for the new request")
+		assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	})
+}
+
+// Switched to and fro during one permission prompt: only the line of the
+// current request is typed, and dropping the older copies leaves it made.
+func TestWatchmanMerge_HeldLineOnlyForCurrentRequest(t *testing.T) {
+	e := newMergeEnv(t)
+	e.task()
+	e.deliver(askanswer.DeliverHeld)
+	for range 3 {
+		e.run()
+		e.advance(ownerMergeDefer)
+		e.autoMerge("off")
+		e.run()
+		e.wantAtGate()
+		e.advance(ownerMergeDefer)
+		e.autoMerge("all")
+	}
+	e.run()
+	offered := len(e.toldToMerge())
+	require.Equal(t, 4, offered)
+	e.deliver(askanswer.DeliverSubmitted)
+	e.twin.DeliverHeld(t.Context())
+	assert.Len(t, e.toldToMerge(), offered+1)
+	e.advance(mergeDefer)
+	e.run()
+	assert.Len(t, e.toldToMerge(), offered+1, "not asked again")
+	it := e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", it.State)
+	assert.Equal(t, 1, it.FixRequests)
 }
 
 // A held "do not merge" is not typed after the merge became Watchman's again.
@@ -1462,13 +1570,13 @@ func TestWatchmanMerge_MemoryGoesWithItem(t *testing.T) {
 	e.twin.settingsUnread[e.itemID] = true
 	e.twin.unknownSince[e.itemID] = e.now()
 	e.twin.stopOwed[e.itemID] = 601
-	e.twin.mergeDropped.Store(e.itemID, true)
+	e.twin.fixDropped.Store(e.itemID, e.now())
 	e.set(func(g *fakeGH) { g.inUmb = true })
 	e.run()
 	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
 	assert.Empty(t, e.twin.settingsUnread)
 	assert.Empty(t, e.twin.unknownSince)
 	assert.Empty(t, e.twin.stopOwed)
-	_, dropped := e.twin.mergeDropped.Load(e.itemID)
+	_, dropped := e.twin.fixDropped.Load(e.itemID)
 	assert.False(t, dropped)
 }

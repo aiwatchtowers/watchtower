@@ -259,27 +259,30 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 	}
 	j.place = &p
 	if it.FixHead != "" {
-		// A merge asked of the agent ends when the merge became the owner's, or
-		// when its line was dropped untyped: judged afresh below. With the
-		// setting unreadable waitFix still looks for the landing.
-		ended := false
+		// A request ends when its line was dropped untyped, a merge asked of
+		// the agent also when the merge became the owner's: judged afresh
+		// below. With the setting unreadable waitFix still looks for the
+		// landing, and a dropped merge request stays to be taken back.
+		at, dropped := t.fixDropped.Load(it.ID)
+		dropped = dropped && it.FixRequestedAt != nil && it.FixRequestedAt.Equal(at.(time.Time))
+		owner := false
 		if isMergeRequest(it.FixReason) {
-			owner, err := j.leftToOwner()
-			ended = err == nil && owner
-			if _, dropped := t.mergeDropped.Load(it.ID); dropped && !ended {
-				if ok, err := t.d.DB.UnnoteFixRequestWatchmanItem(it.ID, j.lease, nil); err != nil || !ok {
-					log.Printf("watchman twin: item %d: taking back the dropped merge request (lease held %v): %v", it.ID, ok, err)
-					return
-				}
-				t.mergeDropped.Delete(it.ID)
-				ended = true
-			}
+			owner, err = j.leftToOwner()
 		}
-		if !ended {
+		if err != nil || (!owner && !dropped) {
 			j.waitFix(ctx, p)
 			return
 		}
-		j.it.FixHead, j.it.FixReason, j.it.FixRequestedAt = "", "", nil
+		// A fix session started before now is not the next request's.
+		now := j.now()
+		if !owner {
+			if ok, err := t.d.DB.UnnoteFixRequestWatchmanItem(it.ID, j.lease, &now); err != nil || !ok {
+				log.Printf("watchman twin: item %d: taking back the dropped fix request (lease held %v): %v", it.ID, ok, err)
+				return
+			}
+			t.fixDropped.Delete(it.ID)
+		}
+		j.it.FixHead, j.it.FixReason, j.it.FixRequestedAt = "", "", &now
 	}
 	switch p.mergeCase() {
 	case caseTaskUnderUmbrella:
@@ -1370,7 +1373,6 @@ func (j *job) rewaitFix(errText string) {
 // parked item); a request it leaves open waits as usual, and waitFix retries
 // a failed start.
 func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, head string) {
-	t.mergeDropped.Delete(j.it.ID) // about an earlier request
 	asked, err := t.d.DB.WatchmanBranchFixRequests(ctx, j.it.ID)
 	if err != nil {
 		j.fail(ctx, err)
@@ -1383,7 +1385,8 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	// A merge item is one request cycle (a pushed head supersedes it and the
 	// new review queues a new item; a requeued final item is stamped with a
 	// new created_at), so its own refusals and starts since this cycle
-	// began are this request's — never an earlier cycle's fix start.
+	// began are this request's — never an earlier cycle's fix start, nor one
+	// from before a dropped request was taken back (fix_requested_at).
 	since := j.it.CreatedAt
 	if j.it.FixRequestedAt != nil {
 		since = *j.it.FixRequestedAt
@@ -1485,22 +1488,19 @@ const (
 // back (UnnoteFixRequestWatchmanItem), so the request is decided afresh: a
 // fix session started, or, for a live session this host cannot type into
 // (which would refuse a second session on its target anyway), parked. A
-// delivery whose host failed mid-way may have typed it: the note stays. A
-// merge request is typed only while it is Watchman's to make (mergeStillOurs);
-// refused, the item is released and judged afresh.
+// delivery whose host failed mid-way may have typed it: the note stays. So it
+// does when the last check before typing refused the line (fixStillOurs): the
+// next pass takes it back.
 func (t *Twin) deliverFix(ctx context.Context, j *job, p mergePlace, session int64, reason, head string) fixDelivery {
-	if ok, err := t.d.DB.NoteFixRequestWatchmanItem(j.it.ID, j.lease, reason, head, j.now()); err != nil || !ok {
+	at := j.now().Truncate(time.Second) // as stored
+	if ok, err := t.d.DB.NoteFixRequestWatchmanItem(j.it.ID, j.lease, reason, head, at); err != nil || !ok {
 		if err == nil {
 			err = errLeaseLost
 		}
 		log.Printf("watchman twin: item %d: noting the fix request, nothing typed: %v", j.it.ID, err)
 		return fixSettled
 	}
-	var still func() bool
-	if isMergeRequest(reason) {
-		still = j.mergeStillOurs(session)
-	}
-	res, unsure := t.d.Answerer.DeliverLineUnsure(ctx, session, fixLine(reason, p.branch), still)
+	res, unsure := t.d.Answerer.DeliverLineUnsure(ctx, session, fixLine(reason, p.branch), j.fixStillOurs(session, reason, head, at))
 	switch {
 	case res == askanswer.DeliverySubmitted, res == askanswer.DeliveryTyped, res == askanswer.DeliveryHeld:
 		return fixTyped
@@ -1509,8 +1509,15 @@ func (t *Twin) deliverFix(ctx context.Context, j *job, p mergePlace, session int
 		// note stays, so it is never typed again; the wait parks after 6 h.
 		log.Printf("watchman twin: item %d: the fix line may have been typed; waiting on it", j.it.ID)
 		return fixTyped
+	case res == askanswer.DeliveryDropped:
+		j.release()
+		return fixSettled
 	}
-	if ok, err := t.d.DB.UnnoteFixRequestWatchmanItem(j.it.ID, j.lease, j.it.FixRequestedAt); err != nil || !ok {
+	prev := j.it.FixRequestedAt
+	if j.it.OwnerMergeSince != nil {
+		prev = &at // the note dropped the marker that kept older starts out
+	}
+	if ok, err := t.d.DB.UnnoteFixRequestWatchmanItem(j.it.ID, j.lease, prev); err != nil || !ok {
 		if err == nil {
 			err = errLeaseLost
 		}
@@ -1518,13 +1525,8 @@ func (t *Twin) deliverFix(ctx context.Context, j *job, p mergePlace, session int
 		log.Printf("watchman twin: item %d: taking back the fix request: %v", j.it.ID, err)
 		return fixSettled
 	}
-	switch res {
-	case askanswer.DeliveryCannotType:
+	if res == askanswer.DeliveryCannotType {
 		j.park(ctx, fixParkPrefix+reason)
-		return fixSettled
-	case askanswer.DeliveryDropped:
-		t.mergeDropped.Delete(j.it.ID) // taken back above
-		j.release()
 		return fixSettled
 	}
 	return fixNotTyped

@@ -212,17 +212,37 @@ func (j *job) sessionEnded(session int64) bool {
 	return s.Finished
 }
 
-// mergeStillOurs is the check of a merge request typed into session, asked
-// right before typing, also for a held line: the merge is Watchman's by a
-// setting that can be read. A refusal is noted in mergeDropped, so the
-// request does not count as made.
-func (j *job) mergeStillOurs(session int64) func() bool {
+// fixStillOurs is the check of the fix line typed into session for the request
+// noted at at, asked right before typing, also for a held line: it still is
+// the item's current request, the work is still handed to Watchman
+// (WATCHMAN-04) and a merge request is his to make by a setting that can be
+// read. An older request's line is only dropped; a refusal of the current one
+// is noted in fixDropped, so the request does not count as made.
+func (j *job) fixStillOurs(session int64, reason, head string, at time.Time) func() bool {
 	return func() bool {
-		owner, err := j.leftToOwner()
-		if err == nil && !owner && (session == j.it.SessionID || j.sessionArmed(session)) {
+		it, err := j.t.d.DB.WatchmanItemByRef(j.it.RefKind, j.it.RefID, j.it.Kind)
+		if err == nil && (it == nil || it.State == "done" || it.FixHead != head ||
+			it.FixRequestedAt == nil || !it.FixRequestedAt.Equal(at)) {
+			return false
+		}
+		// The item's own session is judged as the pass judges the item, one
+		// started for the fix by itself.
+		target := int64(0)
+		if session == j.it.SessionID {
+			target = j.it.TargetID
+		}
+		armed, owner := false, false
+		if err == nil {
+			armed, err = j.t.d.DB.WatchmanItemArmed(session, target)
+		}
+		if err == nil && isMergeRequest(reason) {
+			owner, err = j.leftToOwner()
+		}
+		if err == nil && armed && !owner {
 			return true
 		}
-		j.t.mergeDropped.Store(j.it.ID, true)
+		log.Printf("watchman twin: item %d: fix line not typed into session %d (armed %v, the owner merges %v): %v", j.it.ID, session, armed, owner, err)
+		j.t.fixDropped.Store(j.it.ID, at)
 		return false
 	}
 }

@@ -239,6 +239,55 @@ func TestNoteWatchmanOwnerMerge_ChangedPlaceDropsNotLanded(t *testing.T) {
 	}
 }
 
+// "Settle anyway" pressed on the old card while the pass finds another PR,
+// base or branch: it goes, the owner never saw the new place. An "I merged it"
+// stays, it only looks again.
+func TestNoteWatchmanOwnerMerge_ChangedPlaceDropsSettle(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*OwnerMergeCard)
+		ask    string
+		keeps  bool
+	}{
+		"same place":    {func(c *OwnerMergeCard) { c.Title = "Renamed" }, "settle", true},
+		"base":          {func(c *OwnerMergeCard) { c.Base = "feature/invoices" }, "settle", false},
+		"branch":        {func(c *OwnerMergeCard) { c.Branch = "wt/43-x" }, "settle", false},
+		"pr":            {func(c *OwnerMergeCard) { c.PR = 7 }, "settle", false},
+		"base, a check": {func(c *OwnerMergeCard) { c.Base = "feature/invoices" }, "check", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			_, it := leasedMergeItem(t, d)
+			stamped(t, d, it, taskCard)
+			ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(9))
+			require.NoError(t, err)
+			require.True(t, ok)
+			it = releaseLease(t, d, at(10))
+			served := it.OwnerMergeAsk
+			ok, err = d.NoteWatchmanOwnerMergeNotLanded(it.ID, *it.LeaseUntil, at(10), served)
+			require.NoError(t, err)
+			require.True(t, ok)
+			ok, err = d.RequestWatchmanOwnerMergeCheck(it.ID, c.ask, at(10))
+			require.NoError(t, err)
+			require.True(t, ok)
+
+			card := taskCard
+			card.NotLandedAt = wmTime(at(10))
+			c.change(&card)
+			_, ok, err = d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, card, served, at(20), at(10))
+			require.NoError(t, err)
+			require.True(t, ok)
+			got := readItem(t, d, it.ID)
+			if c.keeps {
+				assert.Equal(t, c.ask, got.OwnerMergeAsk.Ask)
+				assert.Equal(t, at(10), *got.NotBefore, "served at once")
+				return
+			}
+			assert.Equal(t, none, got.OwnerMergeAsk)
+			assert.Equal(t, at(20), *got.NotBefore)
+		})
+	}
+}
+
 // A stamp gives the attempts of earlier failures back and ends a fix request
 // left from before the gate.
 func TestNoteWatchmanOwnerMerge_ResetsAttemptsAndFixRequest(t *testing.T) {
