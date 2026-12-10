@@ -104,17 +104,24 @@ func TestLiveContext_SessionInstructions(t *testing.T) {
 // returns the session_instructions the model read.
 func sessionInstructionsOf(t *testing.T, e *twinEnv) string {
 	t.Helper()
+	got, logs := sessionInstructionsAndLogs(t, e)
+	if len(logs) != 0 {
+		t.Fatalf("logs = %q, want no failed read", logs)
+	}
+	return got
+}
+
+func sessionInstructionsAndLogs(t *testing.T, e *twinEnv) (got string, logs []string) {
+	t.Helper()
+	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 	gen := &replyGenerator{reply: sqliteReply}
-	_, err := LiveDecide(context.Background(), e.db, gen, nil, nil, nil, watchman.Item{
+	_, err := LiveDecide(context.Background(), e.db, gen, nil, nil, logf, watchman.Item{
 		WorkbenchID: e.wb, SessionID: e.session, ItemID: 1, Category: "design",
 		Situation: "Which store?", Options: []string{"SQLite", "Files"}, DecidedBefore: time.Now(),
 	})
 	e.must(err)
-	var got string
-	if err := json.Unmarshal(decidePayload(t, gen.users[0])["session_instructions"], &got); err != nil {
-		t.Fatal(err)
-	}
-	return got
+	e.must(json.Unmarshal(decidePayload(t, gen.users[0])["session_instructions"], &got))
+	return got, logs
 }
 
 // benchRepo makes the workbench's folder, where its sessions work, a git
@@ -173,6 +180,13 @@ func TestSessionInstructions_MergeLine(t *testing.T) {
 			}
 			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
 			e.must(err)
+			if c.base == defaultUnknown {
+				got, logs := sessionInstructionsAndLogs(t, e)
+				if got != c.want || len(logs) != 1 || !strings.Contains(logs[0], "origin/HEAD") {
+					t.Fatalf("session_instructions = %q, logs = %q, want %q and one line on origin/HEAD", got, logs, c.want)
+				}
+				return
+			}
 			if got := sessionInstructionsOf(t, e); got != c.want {
 				t.Fatalf("session_instructions = %q, want %q", got, c.want)
 			}
