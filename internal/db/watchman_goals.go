@@ -78,6 +78,47 @@ func (db *DB) PruneWatchmanCriterionEvents() (n int64, err error) {
 	return res.RowsAffected()
 }
 
+// WatchmanGoalContextType is chat_conversations.context_type of a target's
+// Watchman chat; context_id is the target id. The chat goes with its target
+// (trigger targets_watchman_chat_ad).
+const WatchmanGoalContextType = "watchman_goal"
+
+// WatchmanGoalSession is one live session Watchman acts for under a goal.
+type WatchmanGoalSession struct {
+	ID, WorkbenchID int64
+	Title           string
+}
+
+// WatchmanGoalSessionsTx lists the armed sessions on targetID or a target
+// under it, by id: WatchmanGoalFacts.Sessions of one goal.
+func WatchmanGoalSessionsTx(tx *sql.Tx, targetID int64) ([]WatchmanGoalSession, error) {
+	rows, err := tx.Query(`
+		WITH RECURSIVE tree(id) AS (
+			SELECT ?
+			UNION
+			SELECT t.id FROM targets t JOIN tree ON t.parent_id = tree.id
+		)
+		SELECT ts.id, ts.project_id, ts.title
+		FROM (`+armedSessionsFrom+`) armed JOIN terminal_sessions ts ON ts.id = armed.id
+		WHERE armed.target_id IN (SELECT id FROM tree) AND ts.`+NotDeletingSQL+` ORDER BY ts.id`, targetID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)
+	}
+	defer rows.Close()
+	var out []WatchmanGoalSession
+	for rows.Next() {
+		var s WatchmanGoalSession
+		if err := rows.Scan(&s.ID, &s.WorkbenchID, &s.Title); err != nil {
+			return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)
+	}
+	return out, nil
+}
+
 // WatchmanGoalFacts is one goal of a workbench with what its board state is
 // made of.
 type WatchmanGoalFacts struct {

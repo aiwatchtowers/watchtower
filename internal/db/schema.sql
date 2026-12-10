@@ -4321,6 +4321,15 @@ CREATE TABLE IF NOT EXISTS watchman_takebacks (
     taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
 );
 
+-- A target's Watchman chat (context_id = the target id) and its queued
+-- drafts go with the target, a workbench's cascade included.
+CREATE TRIGGER IF NOT EXISTS targets_watchman_chat_ad AFTER DELETE ON targets
+BEGIN
+    DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
+    DELETE FROM chat_queued_drafts
+    WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END;
+
 -- The owner's "Allow always" rules for a chat's built-in tools (00220). Edit
 -- covers Write/NotebookEdit, Read covers Grep/Glob/LS. pattern: a Bash program
 -- (plus subcommand), an Edit workbench folder, a Read folder or a WebFetch host.

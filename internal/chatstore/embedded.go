@@ -290,7 +290,7 @@ func TurnLockPathFor(dbFile string, conv int64) (string, error) {
 	return TurnLockPath(filepath.Dir(resolved), conv), nil
 }
 
-// TuneNewestReply is an Inbox Tune chat's newest reply, two ways: the last
+// TuneNewestReply is a composed chat's newest reply, two ways: the last
 // in the chat's own order (created_at, then id — the order the Mac reads
 // an embedded chat's rows in, ChatMessageQueries.fetchByConversation) and
 // the highest id (the last written). 0 = no reply.
@@ -299,13 +299,18 @@ type TuneNewestReply struct {
 	MaxID   int64
 }
 
-// NewestTuneReply reads conversation conv's newest reply for a composed
+// NewestTuneReply is NewestEmbeddedReply of an Inbox Tune chat.
+func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (TuneNewestReply, bool, error) {
+	return NewestEmbeddedReply(ctx, d, conv, TuneContextType)
+}
+
+// NewestEmbeddedReply reads conversation conv's newest reply for a composed
 // Retry's --expect-reply check, under the turn lock, in one statement: the
 // chat's existence and its replies come from one snapshot, so a delete
 // cannot fall between them. found is false when the conversation is gone or
-// is not an Inbox Tune chat; a Tune chat with no reply is found with zeros.
-// It reads ids only.
-func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewestReply, found bool, err error) {
+// is not a wantType chat; one with no reply is found with zeros. It reads
+// ids only.
+func NewestEmbeddedReply(ctx context.Context, d *db.DB, conv int64, wantType string) (newest TuneNewestReply, found bool, err error) {
 	var contextType sql.NullString
 	err = d.QueryRowContext(ctx, `SELECT c.context_type,
 		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'
@@ -318,7 +323,7 @@ func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewe
 	if err != nil {
 		return TuneNewestReply{}, false, fmt.Errorf("looking up the newest reply of %d: %w", conv, err)
 	}
-	if contextType.String != TuneContextType {
+	if contextType.String != wantType {
 		return TuneNewestReply{}, false, nil
 	}
 	return newest, true, nil

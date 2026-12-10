@@ -1,0 +1,352 @@
+package watchmangoal
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/askanswer"
+	"watchtower/internal/db"
+	"watchtower/internal/tools"
+)
+
+// chatEnv is a goal (revision 1) with one armed session, its chat's binding
+// and the chat's tools over a delivery that records its lines.
+type chatEnv struct {
+	d               *db.DB
+	wb              int64
+	target, session int64
+	reg             *tools.Registry
+	b               tools.Binding
+	delivery        string
+	unsure          bool
+	lines           []string
+}
+
+func newChatEnv(t *testing.T) *chatEnv {
+	t.Helper()
+	e := &chatEnv{delivery: askanswer.DeliverySubmitted}
+	e.d, e.wb = board(t)
+	e.target = newTarget(t, e.d, e.wb, 0)
+	mustSet(t, e.d, e.target, 0, "tests pass")
+	e.session = newSession(t, e.d, e.wb, "claude", e.target)
+	arm(t, e.d, e.session, "cli")
+	e.reg = tools.New(e.d)
+	for _, tool := range ChatTools(func(_ context.Context, session int64, line string) (string, bool) {
+		e.lines = append(e.lines, fmt.Sprintf("%d:%s", session, line))
+		return e.delivery, e.unsure
+	}) {
+		require.NoError(t, e.reg.Register(tool))
+	}
+	e.b = tools.Binding{Surface: ChatSurface, ConversationID: goalChat(t, e.d, e.target), TurnID: "t1",
+		ContextType: db.WatchmanGoalContextType, ContextID: fmt.Sprint(e.target)}
+	return e
+}
+
+func (e *chatEnv) goalArgs(revision int) map[string]any {
+	return map[string]any{"target_id": e.target, "goal": "ship it faster", "criteria": []string{"tests pass", "fast"}, "revision": revision, "reason": "asked"}
+}
+
+func (e *chatEnv) lineArgs() map[string]any {
+	return map[string]any{"session_id": e.session, "text": "Please run the tests.", "reason": "asked"}
+}
+
+func (e *chatEnv) instructionArgs(scope string, ref int64) map[string]any {
+	return map[string]any{"scope": scope, "ref_id": ref, "text": "be careful", "reason": "asked"}
+}
+
+func (e *chatEnv) try(t *testing.T, tool string, args map[string]any) (tools.Receipt, error) {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	require.NoError(t, err)
+	return e.reg.Propose(context.Background(), tool, raw, e.b)
+}
+
+func (e *chatEnv) propose(t *testing.T, tool string, args map[string]any) int64 {
+	t.Helper()
+	rc, err := e.try(t, tool, args)
+	require.NoError(t, err)
+	require.Equal(t, "pending", rc.Status)
+	return rc.ActionID
+}
+
+func (e *chatEnv) approve(t *testing.T, id int64) {
+	t.Helper()
+	ok, err := e.reg.Approve(context.Background(), id, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
+// decide approves and applies id, as the card's Approve does.
+func (e *chatEnv) decide(t *testing.T, id int64) *db.AgentAction {
+	t.Helper()
+	e.approve(t, id)
+	row, err := e.reg.Apply(context.Background(), id)
+	require.NoError(t, err)
+	return row
+}
+
+func (e *chatEnv) instruction(t *testing.T, scope string, ref int64) string {
+	t.Helper()
+	text, err := e.d.WatchmanInstruction(scope, ref)
+	require.NoError(t, err)
+	return text
+}
+
+func TestWatchmanChatActions_PendingUntilApprove(t *testing.T) {
+	e := newChatEnv(t)
+	goal := e.propose(t, goalSetName, e.goalArgs(1))
+	forTarget := e.propose(t, instructionSetName, e.instructionArgs("target", e.target))
+	forSession := e.propose(t, instructionSetName, e.instructionArgs("session", e.session))
+	line := e.propose(t, agentLineName, e.lineArgs())
+	assert.Equal(t, 1, get(t, e.d, e.target).Revision)
+	assert.Empty(t, e.instruction(t, "target", e.target)+e.instruction(t, "session", e.session))
+	assert.Empty(t, e.lines, "nothing is written or typed before Approve")
+	for _, id := range []int64{goal, line} {
+		_, err := e.reg.Apply(context.Background(), id)
+		require.ErrorIs(t, err, tools.ErrBadTransition, "a pending row does not run")
+	}
+
+	for _, id := range []int64{goal, forTarget, forSession, line} {
+		row := e.decide(t, id)
+		assert.Equal(t, "applied", row.Status, row.Error)
+	}
+	g := get(t, e.d, e.target)
+	assert.Equal(t, "ship it faster", g.Goal)
+	assert.Equal(t, []string{"tests pass", "fast"}, texts(g))
+	assert.Equal(t, "owner_chat", g.UpdatedBy)
+	assert.Equal(t, 2, g.Revision)
+	assert.Equal(t, "be careful", e.instruction(t, "target", e.target))
+	assert.Equal(t, "be careful", e.instruction(t, "session", e.session))
+	assert.Equal(t, []string{fmt.Sprintf("%d:Please run the tests.", e.session)}, e.lines, "typed as the card showed it")
+}
+
+func TestWatchmanChatActions_StaleGoalCard(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, goalSetName, e.goalArgs(1))
+	mustSet(t, e.d, e.target, 1, "the owner's own")
+	row := e.decide(t, id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "Goal changed — ask again", row.Error)
+	// The goal moved after the scope check: the write itself refuses.
+	raw, err := json.Marshal(e.goalArgs(1))
+	require.NoError(t, err)
+	tool, _ := e.reg.Get(goalSetName)
+	_, err = tool.Execute(context.Background(), e.d, tools.Call{Args: raw, Binding: e.b})
+	require.EqualError(t, err, "Goal changed — ask again")
+	assert.Equal(t, []string{"the owner's own"}, texts(get(t, e.d, e.target)))
+}
+
+// TestWatchmanChatActions_ApproveTwice: the second click decides nothing and
+// a second Apply runs nothing.
+func TestWatchmanChatActions_ApproveTwice(t *testing.T) {
+	e := newChatEnv(t)
+	for _, id := range []int64{e.propose(t, goalSetName, e.goalArgs(1)), e.propose(t, agentLineName, e.lineArgs())} {
+		e.decide(t, id)
+		ok, err := e.reg.Approve(context.Background(), id, nil)
+		require.NoError(t, err)
+		assert.False(t, ok)
+		_, err = e.reg.Apply(context.Background(), id)
+		require.ErrorIs(t, err, tools.ErrBadTransition)
+	}
+	assert.Equal(t, 2, get(t, e.d, e.target).Revision)
+	assert.Len(t, e.lines, 1)
+}
+
+func TestWatchmanChatActions_ApproveAfterTargetDeleted(t *testing.T) {
+	e := newChatEnv(t)
+	ids := []int64{e.propose(t, goalSetName, e.goalArgs(1)), e.propose(t, instructionSetName, e.instructionArgs("target", e.target)),
+		e.propose(t, agentLineName, e.lineArgs())}
+	require.NoError(t, e.d.DeleteTarget(int(e.target)))
+	for _, id := range ids {
+		row := e.decide(t, id)
+		assert.Equal(t, "failed", row.Status)
+		assert.Contains(t, row.Error, "deleted")
+	}
+	assert.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM watchman_goals`))
+	assert.Empty(t, e.instruction(t, "target", e.target))
+	assert.Empty(t, e.lines)
+}
+
+func TestWatchmanChatActions_AgentLineToAClosedSession(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	exec(t, e.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T10:00:00Z' WHERE id = ?`, e.session)
+	row := e.decide(t, id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.Error, "closed")
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_AgentLineDelivery: only a line that reached the
+// session, or waits for it, makes an applied card.
+func TestWatchmanChatActions_AgentLineDelivery(t *testing.T) {
+	for _, c := range []struct {
+		delivery string
+		unsure   bool
+		status   string
+		says     string
+	}{
+		{askanswer.DeliverySubmitted, false, "applied", `"delivery":"submitted"`},
+		{askanswer.DeliveryTyped, false, "applied", `"delivery":"typed"`},
+		{askanswer.DeliveryHeld, false, "applied", `"delivery":"held"`},
+		{askanswer.DeliveryNoSession, false, "failed", "nothing was typed"},
+		{askanswer.DeliveryNoSession, true, "failed", "may have been typed"},
+		{askanswer.DeliveryCannotType, false, "failed", "nothing was typed"},
+	} {
+		t.Run(fmt.Sprint(c.delivery, c.unsure), func(t *testing.T) {
+			e := newChatEnv(t)
+			e.delivery, e.unsure = c.delivery, c.unsure
+			row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+			assert.Equal(t, c.status, row.Status)
+			assert.Contains(t, row.ResultJSON+row.Error, c.says)
+			_, err := e.reg.Apply(context.Background(), row.ID)
+			require.ErrorIs(t, err, tools.ErrBadTransition, "never typed a second time")
+			assert.Len(t, e.lines, 1)
+		})
+	}
+}
+
+// TestWatchmanChatActions_StatusChangeFailsAfterTheWrite: the write landed,
+// the card did not learn it. The row stays executing, no Apply repeats the
+// write, and a reclaim (`actions apply --force`: executing → failed) does
+// not either.
+func TestWatchmanChatActions_StatusChangeFailsAfterTheWrite(t *testing.T) {
+	e := newChatEnv(t)
+	ids := []int64{e.propose(t, goalSetName, e.goalArgs(1)), e.propose(t, agentLineName, e.lineArgs())}
+	exec(t, e.d, `CREATE TRIGGER lost BEFORE UPDATE ON agent_actions WHEN NEW.status = 'applied' BEGIN SELECT RAISE(ABORT, 'lost'); END`)
+	for _, id := range ids {
+		e.approve(t, id)
+		_, err := e.reg.Apply(context.Background(), id)
+		require.Error(t, err)
+	}
+	exec(t, e.d, `DROP TRIGGER lost`)
+	for _, id := range ids {
+		row, err := e.d.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, "executing", row.Status)
+		_, err = e.reg.Apply(context.Background(), id)
+		require.ErrorIs(t, err, tools.ErrBadTransition)
+		ok, err := e.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, err = e.reg.Apply(context.Background(), id)
+		require.ErrorIs(t, err, tools.ErrBadTransition)
+	}
+	assert.Equal(t, 2, get(t, e.d, e.target).Revision, "written once")
+	assert.Len(t, e.lines, 1, "typed once")
+}
+
+// TestWatchmanChatActions_DeletedBetweenTheCheckAndTheWrite: the writes
+// look again themselves, so a delete after the scope check leaves no row.
+func TestWatchmanChatActions_DeletedBetweenTheCheckAndTheWrite(t *testing.T) {
+	e := newChatEnv(t)
+	require.NoError(t, e.d.DeleteTarget(int(e.target)))
+	exec(t, e.d, `DELETE FROM terminal_sessions WHERE id = ?`, e.session)
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{goalSetName, e.goalArgs(0)},
+		{instructionSetName, e.instructionArgs("target", e.target)},
+		{instructionSetName, e.instructionArgs("session", e.session)},
+	} {
+		raw, err := json.Marshal(c.args)
+		require.NoError(t, err)
+		tool, ok := e.reg.Get(c.tool)
+		require.True(t, ok)
+		_, err = tool.Execute(context.Background(), e.d, tools.Call{Args: raw, Binding: e.b})
+		require.Error(t, err)
+	}
+	assert.Zero(t, count(t, e.d, `SELECT (SELECT COUNT(*) FROM watchman_goals) + (SELECT COUNT(*) FROM watchman_instructions)`))
+}
+
+// TestWatchmanChatActions_SessionBeingDeleted: a session whose delete has
+// started (delete_requested_at) takes no instruction, also when it starts after the
+// scope check.
+func TestWatchmanChatActions_SessionBeingDeleted(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, instructionSetName, e.instructionArgs("session", e.session))
+	exec(t, e.d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T10:00:00Z' WHERE id = ?`, e.session)
+	raw, err := json.Marshal(e.instructionArgs("session", e.session))
+	require.NoError(t, err)
+	tool, _ := e.reg.Get(instructionSetName)
+	_, err = tool.Execute(context.Background(), e.d, tools.Call{Args: raw, Binding: e.b})
+	require.ErrorContains(t, err, "deleted")
+	assert.Equal(t, "failed", e.decide(t, id).Status)
+	assert.Empty(t, e.instruction(t, "session", e.session))
+}
+
+// TestWatchmanChatActions_WriteFails: a failed write leaves the goal whole
+// and a failed card.
+func TestWatchmanChatActions_WriteFails(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, goalSetName, e.goalArgs(1))
+	refuse(t, e.d, "INSERT", "watchman_criterion_events")
+	assert.Equal(t, "failed", e.decide(t, id).Status)
+	g := get(t, e.d, e.target)
+	assert.Equal(t, 1, g.Revision)
+	assert.Equal(t, []string{"tests pass"}, texts(g))
+}
+
+// TestWatchmanChatActions_RefusedProposals: what reaches past the chat's own
+// goal, or would not be typed as shown, files no card.
+func TestWatchmanChatActions_RefusedProposals(t *testing.T) {
+	e := newChatEnv(t)
+	other := newTarget(t, e.d, e.wb, 0)
+	stranger := newSession(t, e.d, e.wb, "claude", other)
+	arm(t, e.d, stranger, "cli")
+	notArmed := newSession(t, e.d, e.wb, "claude", e.target)
+	with := func(args map[string]any, key string, v any) map[string]any { args[key] = v; return args }
+	for name, c := range map[string]struct {
+		tool string
+		args map[string]any
+	}{
+		"another target's goal":        {goalSetName, with(e.goalArgs(0), "target_id", other)},
+		"a revision not seen":          {goalSetName, e.goalArgs(7)},
+		"no criteria":                  {goalSetName, with(e.goalArgs(1), "criteria", []string{" "})},
+		"no reason":                    {goalSetName, with(e.goalArgs(1), "reason", "")},
+		"another target's instruction": {instructionSetName, e.instructionArgs("target", other)},
+		"another goal's session":       {instructionSetName, e.instructionArgs("session", stranger)},
+		"the project's instruction":    {instructionSetName, e.instructionArgs("workbench", e.wb)},
+		"an instruction cut short":     {instructionSetName, with(e.instructionArgs("target", e.target), "text", strings.Repeat("a", db.WatchmanInstructionMaxRunes+1))},
+		"a line to another goal":       {agentLineName, with(e.lineArgs(), "session_id", stranger)},
+		"a line to a session not ours": {agentLineName, with(e.lineArgs(), "session_id", notArmed)},
+		"an empty line":                {agentLineName, with(e.lineArgs(), "text", "  ")},
+		"two lines":                    {agentLineName, with(e.lineArgs(), "text", "one\ntwo")},
+		"an escape":                    {agentLineName, with(e.lineArgs(), "text", "a\x1b[201~b")},
+		"a hidden direction mark":      {agentLineName, with(e.lineArgs(), "text", "a\u202eb")},
+		"a line separator":             {agentLineName, with(e.lineArgs(), "text", "a\u2028b")},
+		"a shell command":              {agentLineName, with(e.lineArgs(), "text", "!rm -r x")},
+		"an agent command":             {agentLineName, with(e.lineArgs(), "text", "/clear")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := e.try(t, c.tool, c.args)
+			var invalid *tools.ValidationError
+			require.ErrorAs(t, err, &invalid)
+		})
+	}
+	e.b.ContextType, e.b.ContextID = "target", fmt.Sprint(e.target)
+	_, err := e.try(t, goalSetName, e.goalArgs(1))
+	require.Error(t, err, "only from a Watchman chat")
+	assert.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM agent_actions`))
+}
+
+// TestWatchmanChat_NoArmDisarmTool: exactly three tools, each one a
+// proposal on this chat's surface alone.
+func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
+	var names []string
+	for _, tool := range ChatTools(nil) {
+		names = append(names, tool.Name)
+		assert.Equal(t, tools.AccessWrite, tool.Access)
+		assert.True(t, tool.AlwaysAsk, tool.Name)
+		assert.True(t, tool.NoRetry, tool.Name)
+		assert.Equal(t, []string{ChatSurface}, tool.Surfaces)
+	}
+	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, names)
+}

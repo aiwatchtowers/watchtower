@@ -201,11 +201,11 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
 	// A composed Tune turn (`ai query --compose inbox_tuning`, Inbox
 	// redesign "Phone Tune over the hub"): the same process, its own turn.
-	"chatstore/embedded.go:NewestTuneReply":    "a Tune chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
-	"chatstore/embedded.go:setTitleIfEmptyTx":  "a composed Tune turn's end reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
-	"chatstore/embedded.go:EmbeddedTurnExists": "an existence probe of a turn id in the conversation (turn_exists); no text",
-	"inboxtune/compose.go:tuneHistory":         "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
-	"inboxtune/compose.go:Folder":              "reads a Tune chat's context_type and context_id (its folder); no text",
+	"chatstore/embedded.go:NewestEmbeddedReply": "a composed chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
+	"chatstore/embedded.go:setTitleIfEmptyTx":   "a composed Tune turn's end reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
+	"chatstore/embedded.go:EmbeddedTurnExists":  "an existence probe of a turn id in the conversation (turn_exists); no text",
+	"inboxtune/compose.go:tuneHistory":          "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
+	"inboxtune/compose.go:Folder":               "reads a Tune chat's context_type and context_id (its folder); no text",
 	// The Inbox Tune chat from the phone (#2427, ask #1997): the hub's Tune
 	// kinds and its tune_feed record.
 	"hub/actions/handlers/tune.go:tuneChatFolder": "reads a Tune chat's context_type and context_id (its folder) before a Tune kind acts on it; no text",
@@ -267,6 +267,9 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/projects.go:dropSessionsTx":          "clears the session id of a project's chats",
 	"chatstore/attachments.go:SaveProjectAttachment": "inserts a project file row and clears the project chats' session ids, no text read",
 	"watchmangoal/conversation.go:ConversationFor":   "finds or inserts a goal's conversation row and returns its id, no chat text read",
+	"watchmangoal/compose.go:ContextID":              "reads a Watchman chat's context_type and context_id (its target); no text",
+	"watchmangoal/compose.go:loadChat":               "reads a Watchman chat's context_type and context_id (its target); no text",
+	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows replayed into its next turn (the embedded replay), like tuneHistory",
 }
 
 // TestLIVE01_ReaderList fails when a non-test function in internal/ mentions

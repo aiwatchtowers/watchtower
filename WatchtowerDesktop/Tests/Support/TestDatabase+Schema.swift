@@ -3621,5 +3621,11 @@ CREATE TRIGGER IF NOT EXISTS review_reviewer_threads_ad AFTER DELETE ON review_r
 BEGIN
   DELETE FROM chat_conversations WHERE id = OLD.conversation_id AND context_type = 'review_reviewer';
 END;
+CREATE TRIGGER IF NOT EXISTS targets_watchman_chat_ad AFTER DELETE ON targets
+BEGIN
+    DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
+    DELETE FROM chat_queued_drafts
+    WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END;
 """#
 }

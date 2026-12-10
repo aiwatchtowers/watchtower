@@ -4557,6 +4557,14 @@ COALESCE(NEW.status_actor, 'owner'));
 UPDATE targets SET status_actor = NULL WHERE id = NEW.id AND status_actor IS NOT NULL;
 END
 
+trigger	targets_watchman_chat_ad
+CREATE TRIGGER targets_watchman_chat_ad AFTER DELETE ON targets
+BEGIN
+DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
+DELETE FROM chat_queued_drafts
+WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END
+
 trigger	terminal_session_agent_sessions_ai
 CREATE TRIGGER terminal_session_agent_sessions_ai AFTER INSERT ON terminal_sessions
 WHEN NEW.claude_session_id IS NOT NULL

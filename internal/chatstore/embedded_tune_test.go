@@ -165,6 +165,22 @@ func TestChatDelete_RemovesTheTuneLockFileAfterCommit(t *testing.T) {
 	assert.FileExists(t, target, "only a Tune chat has a turn lock")
 }
 
+// TestChatDelete_RemovesTheWatchmanLockFile: a goal's chat is composed too.
+func TestChatDelete_RemovesTheWatchmanLockFile(t *testing.T) {
+	tw, d, _ := chatTower(t)
+	_, err := d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+		VALUES (3, '', 'watchman_goal', '7', 1, 1)`)
+	require.NoError(t, err)
+	var file string
+	require.NoError(t, d.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file))
+	lock := TurnLockPath(filepath.Dir(file), 3)
+	require.NoError(t, os.MkdirAll(filepath.Dir(lock), 0o700))
+	require.NoError(t, os.WriteFile(lock, nil, 0o600))
+	resp := callChat(t, tw, "chat.delete", "d1", json.RawMessage(`{"conversation_id":3,"context_type":"watchman_goal"}`), "socket")
+	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
+	assert.NoFileExists(t, lock)
+}
+
 // TestTurnLockPathFor_ResolvesASymlinkedFile: a database reached through a
 // symlinked file (or folder) names the lock beside the real file.
 func TestTurnLockPathFor_ResolvesASymlinkedFile(t *testing.T) {

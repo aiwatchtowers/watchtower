@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,20 +21,48 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmangoal"
 
 	"github.com/spf13/cobra"
 )
 
-// `ai query --persist --compose inbox_tuning` (Inbox redesign spec, "Phone
-// Tune over the hub", ask #1997): a Tune chat turn whose prompts Go builds
-// from the database (inboxtune.Compose) — the Mac's panel and the hub send
-// the owner's text only. Only a composed child takes the conversation's
+// `ai query --persist --compose <kind>` (Inbox redesign spec, "Phone Tune
+// over the hub", ask #1997; Watchman mode spec §4): a turn whose prompts Go
+// builds from the database (composeKinds) — the client sends the owner's
+// text only. Only a composed child takes the conversation's
 // turn lock (chat_turns/<conversation>.lock, held until it exits), ignores
-// SIGPIPE, runs the remember line in-process and titles an untitled chat;
-// every other embedded surface's --persist turn is unchanged.
+// SIGPIPE, titles an untitled chat and, in a Tune chat, runs the remember line
+// in-process; every other embedded surface's --persist turn is unchanged.
 
-// aiFlagCompose names the chat whose prompts Go composes; only
-// inboxtune.ContextType.
+// composeKind is one chat whose turns Go composes.
+type composeKind struct {
+	// Surface is the only tool surface its turns may mount.
+	Surface string
+	// ContextID is the conversation's context_id, or NotThisKind for a
+	// conversation that is gone or of another kind.
+	ContextID   func(ctx context.Context, d *db.DB, conv int64) (string, error)
+	NotThisKind error
+	// Compose builds the turn's prompts and writes nothing. ownerRow: the
+	// turn has an owner row (false = a Retry); withTools: Surface is mounted.
+	Compose func(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
+		logf func(string, ...any)) (system, prompt string, err error)
+}
+
+// composeKinds are the composed chats by context_type, which is also the
+// value of --compose.
+var composeKinds = map[string]composeKind{
+	inboxtune.ContextType: {Surface: tools.SurfaceInboxTuning, ContextID: inboxtune.Folder,
+		NotThisKind: inboxtune.ErrNotATuneChat, Compose: inboxtune.Compose},
+	db.WatchmanGoalContextType: {Surface: watchmangoal.ChatSurface, ContextID: watchmangoal.ContextID,
+		NotThisKind: watchmangoal.ErrNotAGoalChat, Compose: watchmangoal.Compose},
+}
+
+func composeKindNames() string {
+	return strings.Join(slices.Sorted(maps.Keys(composeKinds)), ", ")
+}
+
+// aiFlagCompose names the chat whose prompts Go composes: a composeKinds
+// key.
 var aiFlagCompose string
 
 // aiFlagExpectReply is a composed Retry's reply (--expect-reply): checked
@@ -40,9 +71,16 @@ var aiFlagCompose string
 // device's newer turn. 0 = no check.
 var aiFlagExpectReply int64
 
-// newestTuneReply reads the conversation's newest reply for the
-// --expect-reply check; tests swap it to fail the lookup.
+// newestTuneReply reads a Tune chat's newest reply for the --expect-reply
+// check; tests swap it to fail the lookup.
 var newestTuneReply = chatstore.NewestTuneReply
+
+func newestComposedReply(ctx context.Context, d *db.DB) (chatstore.TuneNewestReply, bool, error) {
+	if aiFlagCompose == inboxtune.ContextType {
+		return newestTuneReply(ctx, d, aiFlagConversation)
+	}
+	return chatstore.NewestEmbeddedReply(ctx, d, aiFlagConversation, aiFlagCompose)
+}
 
 // composeLockWait is how long a composed turn waits for its conversation's
 // turn lock before it answers conversation_busy: a probe holds the lock for
@@ -52,8 +90,8 @@ var composeLockWait = 2 * time.Second
 // composeBusyMessage is the conversation_busy line's message.
 const composeBusyMessage = "A reply is already running in this chat. Wait for it or stop it."
 
-// checkQueryCompose validates --compose before stdin is read: the Tune
-// chat only, a --persist turn whose text rides --prompt-stdin (a positional
+// checkQueryCompose validates --compose before stdin is read: a known
+// kind, a --persist turn whose text rides --prompt-stdin (a positional
 // prompt carries no owner_text and would run as a Retry), its tools only on
 // its own surface, and no folder to read.
 func checkQueryCompose(cmd *cobra.Command) error {
@@ -63,19 +101,20 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		}
 		return nil
 	}
+	kind, known := composeKinds[aiFlagCompose]
 	switch {
-	case aiFlagCompose != inboxtune.ContextType:
-		return fmt.Errorf("--compose takes only %s, got %q", inboxtune.ContextType, aiFlagCompose)
+	case !known:
+		return fmt.Errorf("--compose takes only %s, got %q", composeKindNames(), aiFlagCompose)
 	case !aiFlagPersist:
 		return errors.New("--compose needs --persist")
 	case !aiFlagPromptStdin:
 		return errors.New("--compose needs --prompt-stdin")
-	case aiFlagTools != "" && (aiFlagTools != "chat" || aiFlagSurface != tools.SurfaceInboxTuning):
-		return fmt.Errorf("--compose %s mounts only --tools chat --surface %s", inboxtune.ContextType, tools.SurfaceInboxTuning)
-	case aiFlagContextType != "" && aiFlagContextType != inboxtune.ContextType:
-		return fmt.Errorf("--compose %s needs --context-type %s, got %q", inboxtune.ContextType, inboxtune.ContextType, aiFlagContextType)
+	case aiFlagTools != "" && (aiFlagTools != "chat" || aiFlagSurface != kind.Surface):
+		return fmt.Errorf("--compose %s mounts only --tools chat --surface %s", aiFlagCompose, kind.Surface)
+	case aiFlagContextType != "" && aiFlagContextType != aiFlagCompose:
+		return fmt.Errorf("--compose %s needs --context-type %s, got %q", aiFlagCompose, aiFlagCompose, aiFlagContextType)
 	case cmd.Flags().Changed("read-folder") || cmd.Flags().Changed("read-folder-ask") || cmd.Flags().Changed("read-folder-round"):
-		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", inboxtune.ContextType)
+		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", aiFlagCompose)
 	}
 	return nil
 }
@@ -92,7 +131,7 @@ type composeRefusal struct{ event chat.Event }
 
 func (r *composeRefusal) Error() string { return r.event.Message }
 
-// beginCompose checks the conversation is a Tune chat, takes its turn lock
+// beginCompose checks the conversation is of --compose's kind, takes its turn lock
 // (waiting at most composeLockWait), checks the turn id is new, and
 // composes the turn's prompts from the database. It writes nothing (no lock
 // file for any other chat); the caller's BeginEmbedded runs under the lock,
@@ -104,13 +143,15 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	}
 	defer func() { _ = database.Close() }()
 	ctx := context.Background()
-	folder, err := inboxtune.Folder(ctx, database, aiFlagConversation)
+	kind := composeKinds[aiFlagCompose]
+	contextID, err := kind.ContextID(ctx, database, aiFlagConversation)
 	if err != nil {
 		return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
 	}
-	// The tools read the folder they are bound to: it is the conversation's.
-	if (aiFlagTools == "chat" || aiFlagContextID != "") && folder != aiFlagContextID {
-		return nil, fmt.Errorf("--compose: --context-id %q is not the conversation's folder", aiFlagContextID)
+	// The tools act on the context they are bound to: it is the
+	// conversation's.
+	if (aiFlagTools == "chat" || aiFlagContextID != "") && contextID != aiFlagContextID {
+		return nil, fmt.Errorf("--compose: --context-id %q is not the conversation's", aiFlagContextID)
 	}
 	lockPath, err := chatstore.TurnLockPathFor(dbPath, aiFlagConversation)
 	if err != nil {
@@ -128,7 +169,7 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		// A chat deleted while this child waited is gone, not busy: its
 		// delete removed the lock file another holder still has.
-		if _, gone := inboxtune.Folder(ctx, database, aiFlagConversation); errors.Is(gone, inboxtune.ErrNotATuneChat) {
+		if _, gone := kind.ContextID(ctx, database, aiFlagConversation); errors.Is(gone, kind.NotThisKind) {
 			return nil, composeNotFound(fmt.Errorf("--compose: %w", gone))
 		}
 		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
@@ -137,7 +178,7 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
 	}
-	turn, err := composeLocked(ctx, database, text)
+	turn, err := composeLocked(ctx, database, kind, text)
 	if err != nil {
 		unlock()
 		// The chat can be deleted while this child waited for the lock.
@@ -149,7 +190,7 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 
 // composeLocked is beginCompose's work under the lock: the turn-id dedupe
 // (a second child for one key waits on the first) and the prompts.
-func composeLocked(ctx context.Context, database *db.DB, text string) (*composedTurn, error) {
+func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
@@ -162,9 +203,9 @@ func composeLocked(ctx context.Context, database *db.DB, text string) (*composed
 		// One read: a chat deleted while this child waited is gone
 		// (not_found), never stale; a reply written later than the expected
 		// one, by either order, makes the Retry stale.
-		newest, found, err := newestTuneReply(ctx, database, aiFlagConversation)
+		newest, found, err := newestComposedReply(ctx, database)
 		if err == nil && !found {
-			return nil, fmt.Errorf("--compose: %w", inboxtune.ErrNotATuneChat)
+			return nil, fmt.Errorf("--compose: %w", kind.NotThisKind)
 		}
 		if err != nil || newest.ByOrder != aiFlagExpectReply || newest.MaxID != aiFlagExpectReply {
 			if err != nil {
@@ -174,7 +215,7 @@ func composeLocked(ctx context.Context, database *db.DB, text string) (*composed
 				Reason: chat.ReasonStaleRetry, Message: "A newer reply is in this chat, so this Retry no longer applies."}}
 		}
 	}
-	system, prompt, err := inboxtune.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
+	system, prompt, err := kind.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
 		aiQueryOwnerText != nil, aiFlagTools == "chat", stderrLogf)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
@@ -198,12 +239,12 @@ var composeBeforeStartHook func()
 // lands while the child waits.
 var composeWaitHook func()
 
-// composeNotFound turns a gone or non-Tune conversation, found anywhere
+// composeNotFound turns a conversation that is gone or of another kind, found anywhere
 // before started (the pre-lock check, the reads under the lock,
 // BeginEmbedded), into the not_found refusal; any other error is returned
 // as it is.
 func composeNotFound(err error) error {
-	if errors.Is(err, inboxtune.ErrNotATuneChat) || errors.Is(err, chatstore.ErrConversationGone) {
+	if errors.Is(err, composeKinds[aiFlagCompose].NotThisKind) || errors.Is(err, chatstore.ErrConversationGone) {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonNotFound, Message: err.Error()}}
 	}

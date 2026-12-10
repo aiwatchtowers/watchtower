@@ -1,0 +1,287 @@
+package watchmangoal
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"watchtower/internal/askanswer"
+	"watchtower/internal/db"
+	"watchtower/internal/tools"
+)
+
+// ChatSurface is the tool surface of a Watchman chat (spec §4).
+const ChatSurface = "watchman"
+
+const (
+	goalSetName        = "watchman_goal_set"
+	instructionSetName = "watchman_instruction_set"
+	agentLineName      = "watchman_agent_line"
+)
+
+// maxLineRunes caps a line to a session's agent.
+const maxLineRunes = 2000
+
+// DeliverLine types line into session's agent as the owner's words and
+// returns the delivery: askanswer.Answerer.DeliverLineUnsure. A held line
+// lives in the Answerer's memory, so it must be one of a process that stays
+// (the daemon), not of a CLI call.
+type DeliverLine func(ctx context.Context, session int64, line string) (delivery string, unsure bool)
+
+// The inputs are also the stored args the card shows: Normalize only trims.
+type goalSetInput struct {
+	TargetID int64    `json:"target_id" jsonschema:"the target_id of the data"`
+	Goal     string   `json:"goal" jsonschema:"the whole goal text, at most 500 characters"`
+	Criteria []string `json:"criteria" jsonschema:"the whole list of criteria in order, at most 12 of 300 characters; one left out is removed, an unchanged text keeps its verdict"`
+	Revision int      `json:"revision" jsonschema:"the revision of the data; 0 when the target has no goal"`
+	Reason   string   `json:"reason" jsonschema:"why, in one line"`
+}
+
+type instructionSetInput struct {
+	Scope  string `json:"scope" jsonschema:"target or session"`
+	RefID  int64  `json:"ref_id" jsonschema:"the target_id of the data, or a session_id of its sessions"`
+	Text   string `json:"text" jsonschema:"the whole instruction, at most 2000 characters; it replaces the stored one, empty removes it"`
+	Reason string `json:"reason" jsonschema:"why, in one line"`
+}
+
+type agentLineInput struct {
+	SessionID int64  `json:"session_id" jsonschema:"a session_id of the data's sessions"`
+	Text      string `json:"text" jsonschema:"one line of plain words, at most 2000 characters, typed exactly as given"`
+	Reason    string `json:"reason" jsonschema:"why, in one line"`
+}
+
+// ChatTools are the Watchman chat's tools (D16). Each call files one pending
+// agent_actions row; only the owner's Approve runs it. NoRetry: a failed row
+// is never run again, so a line is typed once at most and a later attempt is
+// a new proposal made from the data as it is then. None hands work over,
+// takes it back or writes a project setting.
+//
+// Other writers, and who wins: the goal is a compare-and-set on the revision
+// the model saw, so the first commit wins; an instruction is the last write,
+// as with every writer of watchman_instructions.
+func ChatTools(deliver DeliverLine) []*tools.Tool {
+	return []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deliver)}
+}
+
+func goalSetTool() *tools.Tool {
+	return chatTool(goalSetName, "Propose a new goal text and criteria for this chat's target. "+
+		"Nothing changes until the owner approves the card.",
+		func(in *goalSetInput) (err error) {
+			in.Goal, in.Criteria, err = normalize(in.Goal, in.Criteria)
+			return err
+		},
+		func(in goalSetInput, s chatScope) error {
+			if in.TargetID != s.target {
+				return fmt.Errorf("this chat is about target %d only", s.target)
+			}
+			if in.Revision != s.revision {
+				return errGoalChanged
+			}
+			return nil
+		},
+		func(ctx context.Context, d *db.DB, in goalSetInput) (any, error) {
+			g, err := Set(ctx, d, SetRequest{TargetID: in.TargetID, Goal: in.Goal, Criteria: in.Criteria, By: "owner_chat", Revision: in.Revision})
+			if errors.Is(err, ErrStale) {
+				return nil, errGoalChanged
+			}
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"target_id": g.TargetID, "revision": g.Revision}, nil
+		})
+}
+
+// errGoalChanged is the stale card's text (spec §4).
+var errGoalChanged = errors.New("Goal changed — ask again")
+
+func instructionSetTool() *tools.Tool {
+	return chatTool(instructionSetName, "Propose the owner's instruction to Watchman for this chat's target or one of its sessions. "+
+		"Nothing changes until the owner approves the card.",
+		func(in *instructionSetInput) error {
+			in.Text = strings.TrimSpace(in.Text)
+			if in.Scope != "target" && in.Scope != "session" {
+				return errors.New("scope is target or session")
+			}
+			// The store clips silently; the card must show what is kept.
+			if n := utf8.RuneCountInString(in.Text); n > db.WatchmanInstructionMaxRunes {
+				return fmt.Errorf("the instruction has %d characters, at most %d are kept", n, db.WatchmanInstructionMaxRunes)
+			}
+			if strings.ContainsRune(in.Text, 0) {
+				return errors.New("the instruction contains a NUL character")
+			}
+			return nil
+		},
+		func(in instructionSetInput, s chatScope) error {
+			if in.Scope == "session" {
+				return s.hasSession(in.RefID)
+			}
+			if in.RefID != s.target {
+				return fmt.Errorf("this chat is about target %d only", s.target)
+			}
+			return nil
+		},
+		func(_ context.Context, d *db.DB, in instructionSetInput) (any, error) {
+			err := d.WithTx(func(tx *sql.Tx) error {
+				// A delete since the scope check must not leave a row behind.
+				q := `SELECT EXISTS (SELECT 1 FROM targets WHERE id = ?)`
+				if in.Scope == "session" {
+					q = `SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND ` + db.NotDeletingSQL + `)`
+				}
+				var exists bool
+				if err := tx.QueryRow(q, in.RefID).Scan(&exists); err != nil {
+					return fmt.Errorf("reading %s %d: %w", in.Scope, in.RefID, err)
+				}
+				if !exists {
+					return fmt.Errorf("%s %d was deleted", in.Scope, in.RefID)
+				}
+				return db.SetWatchmanInstructionTx(tx, in.Scope, in.RefID, in.Text)
+			})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"scope": in.Scope, "ref_id": in.RefID}, nil
+		})
+}
+
+func agentLineTool(deliver DeliverLine) *tools.Tool {
+	return chatTool(agentLineName, "Propose one line to type to the agent of one of this chat's sessions, as the owner's words. "+
+		"Nothing is typed until the owner approves the card.",
+		checkLine,
+		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
+		func(ctx context.Context, _ *db.DB, in agentLineInput) (any, error) {
+			delivery, unsure := deliver(ctx, in.SessionID, in.Text)
+			switch {
+			case delivery == askanswer.DeliverySubmitted, delivery == askanswer.DeliveryTyped, delivery == askanswer.DeliveryHeld:
+				return map[string]any{"session_id": in.SessionID, "delivery": delivery}, nil
+			case unsure:
+				return nil, fmt.Errorf("session %d stopped while the line was typed: it may have been typed, look before you ask again", in.SessionID)
+			}
+			return nil, fmt.Errorf("session %d cannot take a line now (%s): nothing was typed", in.SessionID, delivery)
+		})
+}
+
+// checkLine lets through only a line that is typed exactly as the card
+// shows it: no line break, control or invisible format character (the paste
+// drops them), and no leading ! or /, which an agent reads as a command.
+func checkLine(in *agentLineInput) error {
+	in.Text = strings.TrimSpace(in.Text)
+	switch n := utf8.RuneCountInString(in.Text); {
+	case n == 0:
+		return errors.New("the line is empty")
+	case n > maxLineRunes:
+		return fmt.Errorf("the line has %d characters, at most %d are typed", n, maxLineRunes)
+	}
+	if strings.ContainsFunc(in.Text, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) }) {
+		return errors.New("the line must be one line without control or invisible characters")
+	}
+	if in.Text[0] == '!' || in.Text[0] == '/' {
+		return errors.New("the line must be plain words, not a command: it cannot start with ! or /")
+	}
+	return nil
+}
+
+// chatScope is what a chat's proposals may touch: its target and the live
+// sessions armed on it, with the goal's revision (0 = no goal).
+type chatScope struct {
+	target   int64
+	revision int
+	sessions []int64
+}
+
+func (s chatScope) hasSession(id int64) error {
+	if !slices.Contains(s.sessions, id) {
+		return fmt.Errorf("session %d is closed, or Watchman does not act for it on this goal", id)
+	}
+	return nil
+}
+
+func readScope(ctx context.Context, d *db.DB, b tools.Binding) (chatScope, error) {
+	target, err := strconv.ParseInt(b.ContextID, 10, 64)
+	if b.ContextType != db.WatchmanGoalContextType || err != nil {
+		return chatScope{}, &tools.ValidationError{Msg: ErrNotAGoalChat.Error()}
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return chatScope{}, fmt.Errorf("reading target %d: %w", target, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	s := chatScope{target: target}
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
+		target).Scan(&s.revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return chatScope{}, &tools.ValidationError{Msg: fmt.Sprintf("target %d was deleted", target)}
+	}
+	if err != nil {
+		return chatScope{}, fmt.Errorf("reading target %d: %w", target, err)
+	}
+	sessions, err := db.WatchmanGoalSessionsTx(tx, target)
+	for _, one := range sessions {
+		s.sessions = append(s.sessions, one.ID)
+	}
+	return s, err
+}
+
+// chatTool builds one proposal-only tool: clean trims and checks the
+// arguments alone, within checks them against the chat's scope (when
+// proposed and again before run), run is the approved write.
+func chatTool[T any](name, description string, clean func(*T) error, within func(T, chatScope) error,
+	run func(context.Context, *db.DB, T) (any, error)) *tools.Tool {
+	schema, err := jsonschema.For[T](nil)
+	if err != nil {
+		panic(name + " schema: " + err.Error())
+	}
+	decode := func(raw json.RawMessage) (in T, err error) {
+		if err = json.Unmarshal(raw, &in); err == nil {
+			err = clean(&in)
+		}
+		if err != nil {
+			return in, &tools.ValidationError{Msg: err.Error()}
+		}
+		return in, nil
+	}
+	return &tools.Tool{
+		Name: name, Description: description, InputSchema: schema,
+		Access: tools.AccessWrite, AlwaysAsk: true, NoRetry: true, Surfaces: []string{ChatSurface},
+		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
+			_, err := decode(raw)
+			return err
+		},
+		Normalize: func(_ context.Context, _ *db.DB, raw json.RawMessage) (json.RawMessage, error) {
+			in, err := decode(raw)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(in)
+		},
+		Scope: func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) error {
+			in, err := decode(raw)
+			if err != nil {
+				return err
+			}
+			s, err := readScope(ctx, d, b)
+			if err != nil {
+				return err
+			}
+			if err := within(in, s); err != nil {
+				return &tools.ValidationError{Msg: err.Error()}
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
+			in, err := decode(call.Args)
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, d, in)
+		},
+	}
+}

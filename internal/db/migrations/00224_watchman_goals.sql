@@ -50,7 +50,19 @@ CREATE TABLE watchman_takebacks (
     taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
 );
 
+-- A target's Watchman chat (context_id = the target id) and its queued
+-- drafts go with the target, a workbench's cascade included.
+-- +goose StatementBegin
+CREATE TRIGGER targets_watchman_chat_ad AFTER DELETE ON targets
+BEGIN
+    DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
+    DELETE FROM chat_queued_drafts
+    WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END;
+-- +goose StatementEnd
+
 -- +goose Down
+DROP TRIGGER targets_watchman_chat_ad;
 DROP TABLE watchman_takebacks;
 DROP TABLE watchman_criterion_events;
 DROP TABLE watchman_criteria;
