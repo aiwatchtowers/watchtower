@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,7 +82,7 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 }
 
 // sessionActivity reads what a session's agent does at the moment: the open
-// tool call of its newest conversation. It is a hint, never a failure: "" when
+// tool call of its current conversation. It is a hint, never a failure: "" when
 // there is none, and an error other than "not found" goes to errOut.
 func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {
 	return func(ctx context.Context, sessionID int64) string {
@@ -105,13 +106,22 @@ func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64)
 	if !ok {
 		return nil, fmt.Errorf("%s is not an agent", sess.Kind)
 	}
-	// All, not only those with a transcript: until the newest conversation
+	// All, not only those with a transcript: until the current conversation
 	// has one, an older one's last call is not what the agent does.
 	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
-	if err != nil || len(convs) == 0 || convs[len(convs)-1].Path == "" {
+	if err != nil {
 		return nil, err
 	}
-	live, err := sessionfeed.LiveOf(convs[len(convs)-1], false, time.Now())
+	// The ledger is in order of first use, so after a resume of an older
+	// conversation its last one is not the current one.
+	i := len(convs) - 1
+	if sess.ClaudeSessionID.Valid {
+		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.ClaudeSessionID.String })
+	}
+	if i < 0 || convs[i].Path == "" {
+		return nil, nil
+	}
+	live, err := sessionfeed.LiveOf(convs[i], false, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -132,8 +142,12 @@ func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
+	var activity watchmangoal.ActivityFunc // the text output does not show it
+	if watchmanProgressFlagJSON {
+		activity = sessionActivity(database, cmd.ErrOrStderr())
+	}
 	p, err := watchmangoal.LoadProgress(cmd.Context(), database, watchmanProgressFlagWorkbench, watchmanProgressFlagSession,
-		watchmanProgressClock(), sessionActivity(database, cmd.ErrOrStderr()))
+		watchmanProgressClock(), activity)
 	if err != nil {
 		return nil, err
 	}

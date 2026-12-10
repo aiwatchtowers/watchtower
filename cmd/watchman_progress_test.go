@@ -88,7 +88,7 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 	require.ErrorContains(t, err, "--session")
 }
 
-// watchman progress shows the open tool call of a working task's newest
+// watchman progress shows the open tool call of a working task's current
 // conversation; whatever keeps it from being read leaves now empty and the
 // rest as it is.
 func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
@@ -117,9 +117,18 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 	path := filepath.Join(fx.dir, "conv-2.jsonl")
 
 	fx.transcript(t, "conv-1", feedUser("u1", "go"), run)
-	assert.Empty(t, now(), "the newest conversation has no transcript yet: the older one's call is not now")
+	assert.Empty(t, now(), "the current conversation has no transcript yet: the older one's call is not now")
 	fx.transcript(t, "conv-2", feedUser("u1", "go"), run)
 	assert.Equal(t, "make test", now())
+
+	// Back to the first conversation: the ledger's last is still conv-2.
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_a", "Bash", map[string]any{"command": "make lint"}))
+	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-1' WHERE id = ?`, fx.session)
+	assert.Equal(t, "make lint", now(), "the current conversation's call, not the last one's")
+	set(`DELETE FROM terminal_session_agent_sessions WHERE agent_session_id = 'conv-1'`)
+	assert.Empty(t, now(), "the current id is not in the ledger")
+	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-2' WHERE id = ?`, fx.session)
+
 	fx.transcript(t, "conv-2", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "TodoRead", map[string]any{}))
 	assert.Equal(t, "TodoRead", now(), "no summary: the tool")
 	fx.transcript(t, "conv-2", feedUser("u1", "go"), run, jsonRec(map[string]any{"type": "assistant", "uuid": "a3",
@@ -144,4 +153,63 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 	assert.Empty(t, read(t.Context(), fx.session))
 	assert.Contains(t, stderr.String(), strconv.FormatInt(fx.session, 10))
 	assert.NotContains(t, stderr.String(), "secret")
+}
+
+// The text output shows no activity, so it reads no transcript.
+func TestWatchmanProgress_TextReadsNoTranscript(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	lead, _ := armSession(t, fx.wb, "claude", root, false)
+	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
+	require.NoError(t, err)
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, task, fx.session)
+	require.NoError(t, err)
+	var reads int
+	dir := agentsClaudeDir // the fixture restores it
+	agentsClaudeDir = func() string { reads++; return dir() }
+	args := []string{"--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(lead, 10)}
+	_, err = progressCLI(t, args...)
+	require.NoError(t, err)
+	assert.Zero(t, reads)
+	_, err = progressCLI(t, append(args, "--json")...)
+	require.NoError(t, err)
+	assert.Equal(t, 1, reads)
+}
+
+// A Codex row keeps its current id in the same column; only such a row can be
+// without one (until its first SessionStart).
+func TestWatchmanProgress_NowOfCodex(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	home := t.TempDir()
+	prev := terminalCodexHome
+	terminalCodexHome = func() string { return home }
+	t.Cleanup(func() { terminalCodexHome = prev })
+	day := filepath.Join(home, "sessions", "2026", "10", "12")
+	require.NoError(t, os.MkdirAll(day, 0o755))
+	const first, second = "01a10000-0000-7000-8000-000000000101", "01a10000-0000-7000-8000-000000000102"
+	for id, tool := range map[string]string{first: "first_tool", second: "second_tool"} {
+		require.NoError(t, os.WriteFile(filepath.Join(day, "rollout-2026-10-12T12-00-00-"+id+".jsonl"), []byte(
+			jsonRec(map[string]any{"timestamp": "2026-10-12T12:00:00Z", "type": "event_msg", "payload": map[string]any{"type": "task_started"}})+
+				jsonRec(map[string]any{"timestamp": "2026-10-12T12:00:01Z", "type": "response_item", "payload": map[string]any{
+					"type": "function_call", "name": tool, "call_id": "c1", "arguments": "{}"}})), 0o600))
+	}
+	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'codex', 'cx', '/tmp/acme')`, fx.wb)
+	require.NoError(t, err)
+	session, err := res.LastInsertId()
+	require.NoError(t, err)
+	var stderr bytes.Buffer
+	read := sessionActivity(fx.database, &stderr)
+	assert.Empty(t, read(t.Context(), session), "no conversation yet")
+	_, err = fx.database.SetTerminalAgentSessionID(session, fx.wb, first, "")
+	require.NoError(t, err)
+	assert.Equal(t, "first_tool", read(t.Context(), session))
+	for _, id := range []string{second, first} {
+		_, err = fx.database.SetTerminalClaudeSessionID(session, fx.wb, id)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, "first_tool", read(t.Context(), session), "back to the first")
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET claude_session_id = NULL WHERE id = ?`, session)
+	require.NoError(t, err)
+	assert.Equal(t, "second_tool", read(t.Context(), session), "no current id: the ledger's last")
+	assert.Empty(t, stderr.String())
 }
