@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
+	"watchtower/internal/digest"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -409,4 +414,101 @@ func TestWatchmanDisarm_PrintsHooksWarning(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Watchman still has: session "+strconv.FormatInt(s2, 10))
 	assert.Contains(t, out, "cannot be installed in ")
+}
+
+type draftCLIGen struct {
+	reply string
+	err   error
+	calls int
+	user  string
+}
+
+func (g *draftCLIGen) Generate(_ context.Context, _, user, _ string) (string, *digest.Usage, string, error) {
+	g.calls++
+	g.user = user
+	return g.reply, &digest.Usage{}, "", g.err
+}
+
+// draftCLI runs `watchman goal draft` with gen as the model.
+func draftCLI(t *testing.T, gen *draftCLIGen, args ...string) (string, error) {
+	t.Helper()
+	prev := watchmanGeneratorFactory
+	watchmanGeneratorFactory = func(*config.Config) digest.Generator { return gen }
+	reset := func() {
+		watchmanGoalDraftFlagTarget, watchmanGoalDraftFlagSession, watchmanGoalDraftFlagJSON = 0, 0, false
+	}
+	t.Cleanup(func() { watchmanGeneratorFactory = prev; reset() })
+	out, err := runWatchman(t, append([]string{"goal", "draft"}, args...)...)
+	reset()
+	return out, err
+}
+
+func TestWatchmanGoalDraft_JSON(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	target := plainTarget(t, wb)
+	id := strconv.FormatInt(target, 10)
+	gen := &draftCLIGen{reply: `{"goal": "Ship acme", "criteria": ["it builds", "it builds", "tests pass"]}`}
+
+	out, err := draftCLI(t, gen, "--target", id, "--json")
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"criteria", "goal"}, jsonKeys(t, out))
+	var got watchmanGoalDraftJSON
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, watchmanGoalDraftJSON{Goal: "Ship acme", Criteria: []string{"it builds", "tests pass"}}, got)
+	assert.Zero(t, countIn(t, `SELECT (SELECT COUNT(*) FROM watchman_goals) + (SELECT COUNT(*) FROM watchman_criteria)`), "a draft writes nothing")
+
+	// A session without a target drafts from its title and first prompt, read
+	// from its transcript; with no transcript yet, from the title alone.
+	loose, _ := armSession(t, wb, "claude", nil, false)
+	sql := func(q string, a ...any) {
+		_, err := openAgentsTestMain(t, new(string)).Exec(q, a...)
+		require.NoError(t, err)
+	}
+	sql(`UPDATE terminal_sessions SET title = 'Fix redirect', claude_session_id = ? WHERE id = ?`, terminalTestSessionUUID, loose)
+	claudeDir := t.TempDir()
+	prev := terminalClaudeDir
+	t.Cleanup(func() { terminalClaudeDir = prev })
+	terminalClaudeDir = func() string { return claudeDir }
+	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "Fix redirect")
+	assert.NotContains(t, gen.user, "login redirect")
+
+	sub := filepath.Join(claudeDir, "projects", "-tmp-acme")
+	require.NoError(t, os.MkdirAll(sub, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, terminalTestSessionUUID+".jsonl"), []byte(terminalOwnerLine), 0o600))
+	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "Fix redirect")
+	assert.Contains(t, gen.user, "fix the login redirect")
+}
+
+func TestWatchmanGoalDraft_Failures(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	id := strconv.FormatInt(plainTarget(t, wb), 10)
+	for name, gen := range map[string]*draftCLIGen{
+		"provider":   {err: errors.New("provider down")},
+		"unreadable": {reply: "no json here"},
+		"no usable":  {reply: `{"goal": "g", "criteria": [" "]}`},
+	} {
+		out, err := draftCLI(t, gen, "--target", id, "--json")
+		require.Error(t, err, name)
+		assert.Empty(t, out, name+": nothing half-filled is printed")
+	}
+	_, err := draftCLI(t, &draftCLIGen{}, "--json")
+	require.ErrorContains(t, err, "exactly one")
+	_, err = draftCLI(t, &draftCLIGen{}, "--target", id, "--session", id, "--json")
+	require.ErrorContains(t, err, "exactly one")
+	_, err = draftCLI(t, &draftCLIGen{}, "--target", "999999", "--json")
+	require.Error(t, err)
+}
+
+// Drafting only reads: an agent may run it.
+func TestWatchmanGoalDraft_AllowedUnderAgent(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	id := strconv.FormatInt(plainTarget(t, wb), 10)
+	t.Setenv(agentEnvMarkers[0], "1")
+	out, err := draftCLI(t, &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}, "--target", id, "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"goal"`)
 }
