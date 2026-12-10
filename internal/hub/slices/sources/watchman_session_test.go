@@ -257,6 +257,45 @@ func TestWatchmanSessionSlice_JournalIsTheSessionsOwn(t *testing.T) {
 	}
 }
 
+// A journal read that succeeds sends a list, [] when the session did nothing
+// today; one that fails leaves the field out, so the phone says the journal
+// is unavailable instead of "nothing yet today".
+func TestWatchmanSessionSlice_JournalAbsentOnlyWhenUnread(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	r.arm("session", r.session, armedAt, "desktop")
+	payload := func() map[string]json.RawMessage {
+		t.Helper()
+		items, err := r.src.Items(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			if it.ID == strconv.FormatInt(r.session, 10) {
+				var m map[string]json.RawMessage
+				if err := json.Unmarshal(it.Payload, &m); err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+		}
+		t.Fatal("the session has no watchman_session record")
+		return nil
+	}
+	got := payload()
+	if got["progress"] == nil || string(got["journal"]) != "[]" {
+		t.Fatalf("an empty read: progress %s, journal %q; want []", got["progress"], got["journal"])
+	}
+	src := r.src.(*watchmanSessionSource)
+	src.journals = func(context.Context, *db.DB, []int64, time.Time) (map[int64][]watchmangoal.TimelineEvent, error) {
+		return nil, errors.New("database is locked")
+	}
+	got = payload()
+	if j, ok := got["journal"]; ok || got["progress"] == nil {
+		t.Fatalf("a failed read: progress %s, journal %q; want the field left out", got["progress"], j)
+	}
+}
+
 func TestWatchmanSessionSlice_PublishesOnCriteriaChange(t *testing.T) {
 	r := newWatchmanRig(t)
 	r.changed("watchman_goals", func() { r.setGoal(0, "Tests pass", "Docs are written") })

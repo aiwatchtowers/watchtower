@@ -33,6 +33,7 @@ type watchmanSessionSource struct {
 	// is logged once.
 	journalFailing bool
 	load           func(context.Context, *db.DB, watchmangoal.ProgressKey, time.Time, watchmangoal.ActivityFunc) (watchmangoal.Progress, error)
+	journals       func(context.Context, *db.DB, []int64, time.Time) (map[int64][]watchmangoal.TimelineEvent, error)
 }
 
 // WatchmanSessionOptions is what the progress reads beside the database.
@@ -54,7 +55,7 @@ func WatchmanSession(d *db.DB, sessions *TerminalSessionSource, o WatchmanSessio
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &watchmanSessionSource{d: d, sessions: sessions, o: o, load: watchmangoal.LoadProgressOf}
+	return &watchmanSessionSource{d: d, sessions: sessions, o: o, load: watchmangoal.LoadProgressOf, journals: watchmangoal.LoadJournals}
 }
 
 func (s *watchmanSessionSource) Kind() hubslices.Kind { return hubslices.KindWatchmanSession }
@@ -79,8 +80,11 @@ type watchmanSessionPayload struct {
 	Progress *watchmanProgress `json:"progress,omitempty"`
 	// Journal is "Journal for this session": today's Watchman decisions on
 	// this session's own items, newest first. Progress's timeline is the
-	// goal's, shared with the other sessions under it.
-	Journal []watchmanEvent `json:"journal,omitempty"`
+	// goal's, shared with the other sessions under it. A read journal is a
+	// list, [] when there is nothing today; the field is absent when it was
+	// not read (no progress, or the read failed), so the phone can tell
+	// "unavailable" from "nothing yet" (omitzero keeps an empty non-nil list).
+	Journal []watchmanEvent `json:"journal,omitzero"`
 
 	workbenchID int64
 }

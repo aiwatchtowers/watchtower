@@ -395,14 +395,18 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             // The clock moves by hand: nothing the model waits for is due yet, so `pass` would wait forever.
             phone.clock.advance(late)
             phone.model.receive(record: Phone.record(revision: 1))
-            XCTAssertEqual(phone.model.toast?.takenAt != nil, undoFor > 0, "Undo after \(late) s")
+            let toast = try XCTUnwrap(phone.model.toast, "a toast, Undo or not (record after \(late) s)")
+            XCTAssertEqual(toast.takenAt != nil, undoFor > 0, "Undo after \(late) s")
             let undoEnds = undoFor > 0 && undoFor < toastTime ? undoFor : 0
             if undoEnds > 0 {
                 await phone.pass(undoEnds)
                 XCTAssertNotNil(phone.model.toast, "the toast outlives its Undo (record after \(late) s)")
                 XCTAssertNil(phone.model.toast?.takenAt, "no Undo past the window (record after \(late) s)")
             }
-            await phone.pass(toastTime - undoEnds)
+            // Short of the timer's due time `pass` would wait forever: move the clock by hand.
+            phone.clock.advance(toastTime - undoEnds - 1)
+            XCTAssertNotNil(phone.model.toast, "the toast is still there before 8 s (record after \(late) s)")
+            await phone.pass(1)
             XCTAssertNil(phone.model.toast, "the toast shows 8 s (record after \(late) s)")
         }
     }

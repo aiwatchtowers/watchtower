@@ -91,8 +91,9 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     /// Nil for a session with nothing to show, and when the tower could not read it.
     public let progress: WatchmanProgress?
     /// "Journal for this session": today's Watchman decisions on this session's own items, newest first. The
-    /// progress's timeline is the goal's, shared with the other sessions under it.
-    public let journal: [WatchmanProgress.Event]
+    /// progress's timeline is the goal's, shared with the other sessions under it. Nil when the tower did not read it
+    /// (an older tower, or a failed read): unavailable, not "nothing today", which is an empty list.
+    public let journal: [WatchmanProgress.Event]?
 
     public var id: Int64 { sessionID }
     /// Handed over itself, not through a target above it: only this can be taken back here.
@@ -108,7 +109,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         goal: Goal? = nil,
         merging: Merging = .unknown,
         progress: WatchmanProgress? = nil,
-        journal: [WatchmanProgress.Event] = []
+        journal: [WatchmanProgress.Event]? = nil
     ) {
         self.sessionID = sessionID
         self.targetID = targetID
@@ -146,7 +147,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         goal = try values.decodeIfPresent(Goal.self, forKey: .goal)
         merging = Self.merging(try? values.decode(WireMerging.self, forKey: .merging))
         progress = try values.decodeIfPresent(WatchmanProgress.self, forKey: .progress)
-        journal = try values.decodeIfPresent([WatchmanProgress.Event].self, forKey: .journal) ?? []
+        journal = try values.decodeIfPresent([WatchmanProgress.Event].self, forKey: .journal)
     }
 
     private static func merging(_ wire: WireMerging?) -> Merging {

@@ -264,6 +264,17 @@ final class WatchmanSessionScreenTests: XCTestCase {
         XCTAssertEqual(WatchmanPhoneText.nothingNow, "Nothing running")
     }
 
+    /// A journal the tower did not send (an older tower, or a failed read) says so; an empty one is "nothing yet today"
+    /// (the rows' own line), and neither falls back to the goal's shared timeline.
+    func testAJournalTheTowerDidNotSendSaysUnavailable() throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(armed: true, goal: true))
+        let record = try XCTUnwrap(hub.model.record)
+        XCTAssertNil(record.journal)
+        XCTAssertEqual(WatchmanJournalView.unavailableLine(record.journal), "Journal unavailable")
+        XCTAssertNil(WatchmanJournalView.unavailableLine([]), "read and empty: the rows say \(WatchmanPhoneText.noEvents)")
+    }
+
     func testEventRefsOpenTheirDetail() {
         XCTAssertEqual(WatchmanEventRows.route("criterion:7"), .criterion(7))
         XCTAssertEqual(WatchmanEventRows.route("target:501"), .item(501), "a task's line opens the task")

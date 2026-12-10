@@ -40,6 +40,7 @@ enum WatchmanPhoneText {
     static let finish = "Finish"
     static let newGoal = "New goal…"
     static let noEvents = "Nothing yet today"
+    static let journalUnavailable = "Journal unavailable"
     static let watchmanAccessibility = "Watchman"
 
     static func handOverTitle(_ session: Int64) -> String { "Hand #\(session) to Watchman?" }

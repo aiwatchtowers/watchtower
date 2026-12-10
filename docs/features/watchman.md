@@ -301,7 +301,9 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   (while armed) opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** (the record's
   `journal`: today's finished items this session raised itself, merges left out, 50 per session —
   `watchmangoal.LoadJournals`, one query per build; the progress timeline is the goal's, shared by its sessions,
-  `TestWatchmanSessionSlice_JournalIsTheSessionsOwn`) and **Take back** (an 8 s toast; its **Undo** only within 30 s
+  `TestWatchmanSessionSlice_JournalIsTheSessionsOwn`; a read journal is a list, `[]` for nothing today, and a failed
+  read or an older tower sends no field, which the phone shows as "Journal unavailable", never the shared timeline —
+  `TestWatchmanSessionSlice_JournalAbsentOnlyWhenUnread`) and **Take back** (an 8 s toast; its **Undo** only within 30 s
   of the applied take-back, `taken_at` sent back unchanged). Drill-ins
   (Progress, task, criterion) hang off the session screen, so a take-back elsewhere keeps them open and they say
   "gone" when their item leaves the record. A reached goal shows **Finish** / **New goal…** / **Progress** over the

@@ -149,15 +149,26 @@ struct WatchmanEventRows: View {
     }
 }
 
-/// "Journal for this session": what Watchman itself did today.
+/// "Journal for this session": what Watchman itself did today. Nil events (the tower did not send them) say so; the
+/// goal's shared timeline is never shown in their place.
 struct WatchmanJournalView: View {
-    let events: [WatchmanProgress.Event]
+    let events: [WatchmanProgress.Event]?
     let open: (WatchmanRoute) -> Void
 
+    static func unavailableLine(_ events: [WatchmanProgress.Event]?) -> String? {
+        events == nil ? WatchmanPhoneText.journalUnavailable : nil
+    }
+
     var body: some View {
-        List { WatchmanEventRows(events: events, open: open) }
-            .navigationTitle(WatchmanPhoneText.journal)
-            .navigationBarTitleDisplayMode(.inline)
+        List {
+            if let events {
+                WatchmanEventRows(events: events, open: open)
+            } else if let line = Self.unavailableLine(events) {
+                Text(line).font(TypeScale.meta).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle(WatchmanPhoneText.journal)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

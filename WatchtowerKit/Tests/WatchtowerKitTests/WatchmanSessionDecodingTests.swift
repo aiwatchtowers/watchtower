@@ -31,7 +31,7 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(record.progress?.items.first?.rounds.map(\.sentBack), [true, false])
         XCTAssertNil(record.progress?.items.first?.rounds.last?.end)
         XCTAssertEqual(record.progress?.timeline.first?.ref, "criterion:1")
-        XCTAssertEqual(record.journal.map(\.ref), ["item:7"], "the session's own journal, apart from the goal's timeline")
+        XCTAssertEqual(record.journal?.map(\.ref), ["item:7"], "the session's own journal, apart from the goal's timeline")
     }
 
     func testSmallestRecord() throws {
@@ -39,8 +39,14 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(record.merging, .notSet)
         XCTAssertNil(record.goal)
         XCTAssertNil(record.progress)
-        XCTAssertEqual(record.journal, [])
+        XCTAssertNil(record.journal, "no journal field: the tower did not read it (an older tower, or a failed read)")
         XCTAssertFalse(record.hasOwnArming)
+    }
+
+    /// A read journal with nothing today is an empty list, not "unavailable".
+    func testEmptyJournalIsReadButEmpty() throws {
+        let record = try decode(#"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"journal":[]}"#)
+        XCTAssertEqual(record.journal, [])
     }
 
     /// Anything that is not plainly a stored or an unset choice is no choice.

@@ -136,8 +136,9 @@ func (s *watchmanSessionSource) addProgress(ctx context.Context, records []watch
 }
 
 // addJournals fills the journal of each record that has a progress, read in
-// one query on every build. A failed read leaves the journals out and is
-// logged when the read before it did not fail.
+// one query on every build: a list, [] when the session did nothing today. A
+// failed read leaves the journals out (the phone says the journal is
+// unavailable) and is logged when the read before it did not fail.
 func (s *watchmanSessionSource) addJournals(ctx context.Context, records []watchmanSessionPayload, now time.Time) error {
 	var ids []int64
 	for _, r := range records {
@@ -145,7 +146,7 @@ func (s *watchmanSessionSource) addJournals(ctx context.Context, records []watch
 			ids = append(ids, r.SessionID)
 		}
 	}
-	journals, err := watchmangoal.LoadJournals(ctx, s.d, ids, now)
+	journals, err := s.journals(ctx, s.d, ids, now)
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -158,6 +159,10 @@ func (s *watchmanSessionSource) addJournals(ctx context.Context, records []watch
 	}
 	s.journalFailing = false
 	for i := range records {
+		if records[i].Progress == nil {
+			continue
+		}
+		records[i].Journal = []watchmanEvent{}
 		for _, e := range journals[records[i].SessionID] {
 			records[i].Journal = append(records[i].Journal, watchmanEvent{At: wire.Time{Time: e.At}, Kind: e.Kind, Text: e.Text, Ref: e.Ref})
 		}
