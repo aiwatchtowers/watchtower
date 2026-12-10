@@ -692,7 +692,7 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 		assert.NotRegexp(t, settings, string(raw), tool.Name)
 	}
 
-	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge)\(` +
+	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge|watchmangoal\.HandOver)\(` +
 		`|(?i:\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?(\\?["'\[\x60])?watchman_(project_settings|extra_limits)\b)` +
 		// A table name on its own is SQL put together from a variable.
 		`|["\x60]watchman_(project_settings|extra_limits)["\x60]`)
@@ -717,13 +717,15 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 		}))
 	}
 	assert.Equal(t, map[string]bool{
-		"watchman_limits.go":                           true, // owner verbs, refused under an agent
+		"watchman_arming.go":                           true, // owner verbs, refused under an agent
+		"watchman_limits.go":                           true,
 		"watchman_settings.go":                         true,
 		"../internal/db/watchman_items.go":             true, // the writers themselves
 		"../internal/db/watchman_owner_merge.go":       true,
 		"../internal/db/watchman_project_settings.go":  true,
 		"../internal/watchmanact/owner_limits.go":      true,
 		"../internal/watchmanact/settings_commands.go": true, // tower, behind the permissions grant
+		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge choice, only while the project has none
 		"../internal/workbenchfolders/merge.go":        true, // the owner's workbench merge keeps the stricter value
 	}, got)
 }
