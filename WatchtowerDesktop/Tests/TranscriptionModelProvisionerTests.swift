@@ -124,6 +124,14 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         provisioner.download(for: key)?.state
     }
 
+    /// The progress update comes from the detached download task: wait for it (bounded, no clock) rather than
+    /// assume a fixed number of yields is enough on a loaded runner. The caller asserts the state.
+    private func waitForHalfProgress(_ provisioner: TranscriptionModelProvisioner, _ key: Key) async {
+        for _ in 0..<10_000 where downloadState(provisioner, key) != .downloading(progress: 0.5) {
+            await Task.yield()
+        }
+    }
+
     func testDownloadingReportsProgressThenLeavesTheListAndMarksTheModelOnDisk() async throws {
         let downloader = GateDownloader()
         let provisioner = makeProvisioner(downloader)
@@ -131,11 +139,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
 
         provisioner.ensureDownloaded(large)
         _ = await entered.next()
-        // The progress update comes from the detached download task: wait for it (bounded, no clock) rather than
-        // assume a fixed number of yields is enough on a loaded runner.
-        for _ in 0..<10_000 where downloadState(provisioner, large) != .downloading(progress: 0.5) {
-            await Task.yield()
-        }
+        await waitForHalfProgress(provisioner, large)
 
         XCTAssertEqual(downloadState(provisioner, large), .downloading(progress: 0.5))
         XCTAssertEqual(provisioner.download(for: large)?.label, "Model large-v3")
@@ -257,7 +261,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
 
         provisioner.retry(large)
         _ = await entered.next()
-        await drainMainActor()
+        await waitForHalfProgress(provisioner, large)
         XCTAssertEqual(downloadState(provisioner, large), .downloading(progress: 0.5), "retry must download the same model again")
         XCTAssertEqual(downloader.calledModels, ["large-v3", "large-v3"])
 
@@ -338,7 +342,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
 
         let firstUse = Task { @MainActor in try await provisioner.prepare(small, purpose: .dictation) }
         _ = await entered.next()
-        await drainMainActor()
+        await waitForHalfProgress(provisioner, small)
         XCTAssertEqual(downloadState(provisioner, small), .downloading(progress: 0.5), "first use shows its download")
 
         downloader.release("small", error: URLError(.notConnectedToInternet))
@@ -366,7 +370,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
 
         let firstUse = Task { @MainActor in try await provisioner.prepare(small, purpose: .dictation) }
         _ = await entered.next()
-        await drainMainActor()
+        await waitForHalfProgress(provisioner, small)
         firstUse.cancel()
         do {
             try await firstUse.value
@@ -438,7 +442,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         var entered = downloader.enteredStream.makeAsyncIterator()
         let firstUse = Task { @MainActor in try await provisioner.prepare(large, purpose: .meetings) }
         _ = await entered.next()
-        await drainMainActor()
+        await waitForHalfProgress(provisioner, large)
         XCTAssertEqual(downloadState(provisioner, large), .downloading(progress: 0.5))
         missing = false
         downloader.release("large-v3")
