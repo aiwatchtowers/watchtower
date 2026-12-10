@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/prompts"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
 )
@@ -60,9 +61,9 @@ type JudgeDeps struct {
 	Run, Read RunFunc
 	// Fetch brings origin/<branch> up to date (nil = the refs as they are).
 	Fetch func(ctx context.Context, folder, branch string) error
-	// TestOutput is what the test commands of the sessions printed, oldest
-	// first (nil = none).
-	TestOutput func(ctx context.Context, sessions []int64) (string, error)
+	// TestOutput is the test runs of the sessions, redacted, and the edits
+	// that make a run stale (nil = none).
+	TestOutput func(ctx context.Context, sessions []int64) (sessionfeed.TestEvidence, error)
 	// Feed is a session's last n dialogue lines (nil = none).
 	Feed func(ctx context.Context, sessionID int64, n int) ([]string, error)
 	// ArmedRoots is read before a goal is reached, Sync runs after the commit

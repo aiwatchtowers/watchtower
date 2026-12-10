@@ -207,15 +207,16 @@ type WatchmanGoalSession struct {
 	FinishSummary string
 	Branch        string        // its worktree's branch; "" = none
 	FolderID      sql.NullInt64 // its workbench folder; NULL = the home folder
+	FolderPath    string        // the checkout it was started in, which may be gone
 }
 
 // WatchmanGoalSessions lists the agent sessions bound to targetID or under
 // it, finished ones included, the newest activity last; at most limit (the
-// newest ones).
+// newest ones), a negative limit = all.
 func (db *DB) WatchmanGoalSessions(ctx context.Context, targetID int64, limit int) ([]WatchmanGoalSession, error) {
-	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT id, target_id, finish_summary, branch, folder FROM (
+	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT id, target_id, finish_summary, branch, folder, folder_path FROM (
 			SELECT id, target_id, COALESCE(finish_summary, '') AS finish_summary, COALESCE(worktree_branch, '') AS branch,
-				workbench_folder_id AS folder, last_active_at FROM terminal_sessions
+				workbench_folder_id AS folder, folder_path, last_active_at FROM terminal_sessions
 			WHERE target_id IN (SELECT id FROM down) AND kind <> 'shell' AND `+NotDeletingSQL+`
 			ORDER BY last_active_at DESC, id DESC LIMIT ?2) ORDER BY last_active_at, id`, targetID, limit)
 	if err != nil {
@@ -225,7 +226,7 @@ func (db *DB) WatchmanGoalSessions(ctx context.Context, targetID int64, limit in
 	var out []WatchmanGoalSession
 	for rows.Next() {
 		var s WatchmanGoalSession
-		if err := rows.Scan(&s.ID, &s.TargetID, &s.FinishSummary, &s.Branch, &s.FolderID); err != nil {
+		if err := rows.Scan(&s.ID, &s.TargetID, &s.FinishSummary, &s.Branch, &s.FolderID, &s.FolderPath); err != nil {
 			return nil, fmt.Errorf("reading the sessions of the goal of target %d: %w", targetID, err)
 		}
 		out = append(out, s)

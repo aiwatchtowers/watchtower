@@ -2125,8 +2125,8 @@ The data is one JSON object:
 - "goal": what the owner wants.
 - "criteria": the list to judge, each with "id" and "text".
 - "tasks": the tasks of the plan, each with "id", "title" and "status".
-- "commits": the commits of the work, each with "hash", "subject" and "stat" (the files it changed). The stat may be cut.
-- "tests": output of the test commands the agents ran, oldest first. It may be cut at the start or be empty.
+- "commits": the commits of the work, each with "hash", "date", "subject" and "stat" (the files it changed). The stat may be cut.
+- "tests": the test runs of the agents on the code as it is now, oldest first, each with "at" (when it started), "dir" (where), "command" and "output". Runs from before a later edit are left out, so the list may be empty. An output may be cut at its start. Only "output" shows a result: a name in "command" proves nothing.
 - "reviews": code reviews that ended, each with "id", "outcome" (approved or changes), "branch" and "comments".
 - "reports": what the agents said about their own work. A claim here is a hint where to look, not evidence.
 
@@ -2138,7 +2138,7 @@ For each criterion choose one verdict:
 Evidence references, "kind" and "ref":
 - "commit": a "hash" from "commits".
 - "file": the path of a file in the repository, as it is written in a "stat".
-- "test": the exact name of one test that stands in "tests". When the tests output does not name a test, cite the commit or the file with the test instead.
+- "test": the exact name of one test, or of a package, that stands in an "output" of "tests". For "met" the last run that names it must say that it passed; skipped, or started without a result, is not passed. When no output names it, cite the commit or the file with the test instead.
 - "review": the "id" of one of "reviews".
 - "target": the "id" of one of "tasks".
 Never invent a reference: each one is looked up, and a reference that is not found leaves the criterion open. "label" says in a few words what the reference shows.

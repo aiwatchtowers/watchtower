@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -552,14 +551,14 @@ func watchmanSessionFeed(database *db.DB) func(ctx context.Context, sessionID in
 }
 
 // watchmanTestOutputMax bounds the test output one judge run searches.
-const watchmanTestOutputMax = 256 << 10
+const watchmanTestOutputMax = 2 << 20
 
-// watchmanTestOutput reads what the test runs of the sessions printed, from
+// watchmanTestOutput reads the test runs of the sessions and their edits, from
 // their transcripts (the goal judge checks a test it is told passed). A
-// session whose transcript cannot be read is logged and left out: its tests
-// are then no evidence.
-func watchmanTestOutput(database *db.DB) func(ctx context.Context, sessions []int64) (string, error) {
-	return func(ctx context.Context, sessions []int64) (string, error) {
+// session that is gone is left out; one that cannot be read fails the whole
+// read, for it may hold the edit that makes a run stale.
+func watchmanTestOutput(database *db.DB) func(ctx context.Context, sessions []int64) (sessionfeed.TestEvidence, error) {
+	return func(ctx context.Context, sessions []int64) (sessionfeed.TestEvidence, error) {
 		var convs []sessionfeed.Conversation
 		for _, id := range sessions {
 			sess, err := sessionagent.LoadSession(database, id)
@@ -570,12 +569,12 @@ func watchmanTestOutput(database *db.DB) func(ctx context.Context, sessions []in
 				}
 			}
 			if ctx.Err() != nil {
-				return "", ctx.Err()
+				return sessionfeed.TestEvidence{}, ctx.Err()
 			}
-			if err != nil {
-				log.Printf("watchman judge: the test output of session %d: %v", id, err)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return sessionfeed.TestEvidence{}, fmt.Errorf("session %d: %w", id, err)
 			}
 		}
-		return sessionfeed.TestOutput(convs, watchmanTestOutputMax)
+		return sessionfeed.TestOutput(ctx, convs, watchman.Redact, watchmanTestOutputMax)
 	}
 }

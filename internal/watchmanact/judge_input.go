@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"watchtower/internal/db"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
 )
@@ -30,7 +30,6 @@ const (
 	judgeReportMax   = 3000
 	judgeRoundsMax   = 12
 	judgeCommentsMax = 15
-	judgeTestsMax    = 30000
 	judgeTasksMax    = 200
 	judgeTextMax     = 400
 )
@@ -42,7 +41,7 @@ type judgeInput struct {
 	Criteria []judgeCriterion `json:"criteria"`
 	Tasks    []judgeTask      `json:"tasks"`
 	Commits  []judgeCommit    `json:"commits"`
-	Tests    string           `json:"tests"`
+	Tests    []judgeTest      `json:"tests"`
 	Reviews  []judgeReview    `json:"reviews"`
 	Reports  []string         `json:"reports"`
 }
@@ -60,8 +59,16 @@ type judgeTask struct {
 
 type judgeCommit struct {
 	Hash    string `json:"hash"`
+	Date    string `json:"date"`
 	Subject string `json:"subject"`
 	Stat    string `json:"stat"`
+}
+
+type judgeTest struct {
+	At      string `json:"at"`
+	Dir     string `json:"dir"`
+	Command string `json:"command"`
+	Output  string `json:"output"`
 }
 
 type judgeReview struct {
@@ -75,7 +82,9 @@ type judgeReview struct {
 type judgeFacts struct {
 	input    judgeInput
 	hashes   []string
-	reviewed map[int64]string // in_review tasks whose review converged
+	dirs     []string              // the goal's workbench folders
+	runs     []sessionfeed.TestRun // those that count (currentRuns), oldest first
+	reviewed map[int64]string      // in_review tasks whose review converged
 	places   []judgePlace
 }
 
@@ -90,7 +99,7 @@ type judgePlace struct {
 // run: judging without it would reopen criteria that are met.
 func (r *judgeRun) gather(ctx context.Context, plan planState) (*judgeFacts, error) {
 	f := &judgeFacts{reviewed: plan.converged}
-	f.input = judgeInput{Goal: watchman.Redact(r.goal.Goal), Tasks: []judgeTask{}, Commits: []judgeCommit{}, Reviews: []judgeReview{}, Reports: []string{}}
+	f.input = judgeInput{Goal: watchman.Redact(r.goal.Goal), Tasks: []judgeTask{}, Commits: []judgeCommit{}, Tests: []judgeTest{}, Reviews: []judgeReview{}, Reports: []string{}}
 	for _, c := range r.goal.Criteria {
 		f.input.Criteria = append(f.input.Criteria, judgeCriterion{ID: c.ID, Text: watchman.Redact(c.Text)})
 	}
@@ -129,9 +138,7 @@ func (r *judgeRun) gatherReviews(ctx context.Context, f *judgeFacts) error {
 // transcript files that may be gone: one that cannot be read is logged and
 // left out.
 func (r *judgeRun) gatherSessions(ctx context.Context, f *judgeFacts, plan planState) error {
-	var ids []int64
 	for _, s := range plan.sessions {
-		ids = append(ids, s.ID)
 		text := s.FinishSummary
 		if strings.TrimSpace(text) == "" && r.Feed != nil {
 			lines, err := r.Feed(ctx, s.ID, judgeFeedLines)
@@ -144,29 +151,22 @@ func (r *judgeRun) gatherSessions(ctx context.Context, f *judgeFacts, plan planS
 			f.input.Reports = append(f.input.Reports, watchman.Clip(watchman.Redact(text), judgeReportMax))
 		}
 	}
-	if r.TestOutput != nil && len(ids) > 0 {
+	if r.TestOutput != nil && len(plan.workers) > 0 {
+		// All the sessions: any of them may have edited after a run.
+		var ids []int64
+		for _, s := range plan.workers {
+			ids = append(ids, s.ID)
+		}
 		out, err := r.TestOutput(ctx, ids)
 		if err != nil {
 			log.Printf("watchman judge: reading the test output of target %d: %v", r.goal.TargetID, err)
 		}
-		f.input.Tests = tail(watchman.Redact(out), judgeTestsMax)
+		if len(out.Runs) > 0 {
+			f.runs = currentRuns(out, r.checkouts(ctx, f.dirs, plan.workers))
+		}
+		f.input.Tests = shownRuns(f.runs)
 	}
 	return ctx.Err()
-}
-
-// tail is the last limit bytes of s, from the start of a line.
-func tail(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	s = s[len(s)-limit:]
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[i+1:]
-	}
-	for len(s) > 0 && !utf8.RuneStart(s[0]) {
-		s = s[1:]
-	}
-	return s
 }
 
 // goalFolder is the checkout a target's work lives in.
@@ -208,6 +208,7 @@ func (r *judgeRun) gatherCommits(ctx context.Context, f *judgeFacts, plan planSt
 			return err
 		}
 	}
+	f.dirs = dirs
 	merges, err := r.DB.WatchmanTargetMerges(ctx, r.goal.TargetID)
 	if err != nil {
 		return err
@@ -352,32 +353,32 @@ func (r *judgeRun) addMerges(ctx context.Context, f *judgeFacts, plan planState,
 // addCommits adds what git log args… lists, each commit once.
 func (r *judgeRun) addCommits(ctx context.Context, f *judgeFacts, dir string, args ...string) error {
 	out, err := r.Read(ctx, dir, "git", append([]string{"log", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--format=%x1e%H%x1f%s%x1f", "--stat=160", "--diff-merges=first-parent"}, args...)...)
+		"--format=%x1e%H%x1f%cI%x1f%s%x1f", "--stat=160", "--diff-merges=first-parent"}, args...)...)
 	if err != nil {
 		return fmt.Errorf("reading the commits in %s: %w", dir, err)
 	}
 	for _, rec := range strings.Split(string(out), "\x1e") {
-		parts := strings.SplitN(rec, "\x1f", 3)
-		if len(parts) != 3 || !hexRe.MatchString(parts[0]) || slices.Contains(f.hashes, parts[0]) || len(f.hashes) >= judgeCommitsMax {
+		parts := strings.SplitN(rec, "\x1f", 4)
+		if len(parts) != 4 || !hexRe.MatchString(parts[0]) || slices.Contains(f.hashes, parts[0]) || len(f.hashes) >= judgeCommitsMax {
 			continue
 		}
 		f.hashes = append(f.hashes, parts[0])
-		f.input.Commits = append(f.input.Commits, judgeCommit{Hash: parts[0], Subject: oneLine(parts[1], judgeTextMax),
-			Stat: watchman.Clip(watchman.Redact(strings.TrimSpace(parts[2])), judgeStatMax)})
+		f.input.Commits = append(f.input.Commits, judgeCommit{Hash: parts[0], Date: parts[1], Subject: oneLine(parts[2], judgeTextMax),
+			Stat: watchman.Clip(watchman.Redact(strings.TrimSpace(parts[3])), judgeStatMax)})
 	}
 	return nil
 }
 
 // checkRef looks one reference up and returns it as stored. For a met
 // criterion the reference must also speak for it: an approved review, a
-// finished task, a test that did not fail last.
+// finished task, a test that passed last.
 func (r *judgeRun) checkRef(ctx context.Context, f *judgeFacts, e watchmangoal.Evidence, met bool) (string, bool) {
 	ref := strings.TrimSpace(e.Ref)
 	switch e.Kind {
 	case "commit":
 		return inLog(strings.ToLower(ref), f.hashes)
 	case "test":
-		return ref, testInOutput(f.input.Tests, ref, met)
+		return ref, testEvidence(f.runs, ref, met)
 	case "file":
 		return r.checkFile(ctx, f, ref)
 	case "review":
@@ -396,13 +397,7 @@ func (r *judgeRun) checkRef(ctx context.Context, f *judgeFacts, e watchmangoal.E
 	return "", false
 }
 
-var (
-	lineSuffixRe = regexp.MustCompile(`:\d+(-\d+)?$`)
-	failedRe     = regexp.MustCompile(`(?i)\bfail(ed|ure|ing)?\b`)
-	// statusWords stand in any test output and name no test.
-	statusWords = map[string]bool{"ok": true, "pass": true, "passed": true, "fail": true, "failed": true, "run": true,
-		"test": true, "tests": true, "testing": true, "suite": true}
-)
+var lineSuffixRe = regexp.MustCompile(`:\d+(-\d+)?$`)
 
 // checkFile finds path (a ":line" suffix dropped) in one of the goal's
 // repositories, at the default branch or a branch of the work.
@@ -420,34 +415,4 @@ func (r *judgeRun) checkFile(ctx context.Context, f *judgeFacts, path string) (s
 		}
 	}
 	return "", false
-}
-
-// testInOutput reports whether out names the test, as a whole word; with
-// passed, the last line that names it must not report a failure.
-func testInOutput(out, name string, passed bool) bool {
-	if len(name) < 3 || statusWords[strings.ToLower(name)] || strings.Contains(name, "\n") {
-		return false
-	}
-	word := func(s string) bool {
-		c, _ := utf8.DecodeRuneInString(s)
-		return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-	}
-	found, failed := false, false
-	for _, line := range strings.Split(out, "\n") {
-		for from := 0; ; {
-			i := strings.Index(line[from:], name)
-			if i < 0 {
-				break
-			}
-			start, end := from+i, from+i+len(name)
-			if (start == 0 || !word(line[start-1:])) && (end == len(line) || !word(line[end:])) {
-				found = true
-				// The name itself may hold the word.
-				failed = failedRe.MatchString(line[:start]) || failedRe.MatchString(line[end:])
-				break
-			}
-			from = end
-		}
-	}
-	return found && (!passed || !failed)
 }

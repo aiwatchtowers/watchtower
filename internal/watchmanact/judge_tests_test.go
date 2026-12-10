@@ -1,0 +1,158 @@
+package watchmanact
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/sessionfeed"
+)
+
+// Which runs count: the last word on TestExport is a pass an hour ago, in the
+// goal's folder, unless the case says otherwise.
+func TestJudge_TestRunMustBeCurrentAndOurs(t *testing.T) {
+	const pass = "--- PASS: TestExport (0.01s)"
+	for name, tc := range map[string]struct {
+		arrange func(e *judgeEnv)
+		want    string
+	}{
+		"as it is":                           {func(*judgeEnv) {}, "met"},
+		"edited after it":                    {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, "export/export.go")) }, "open"},
+		"the tree merged into after it":      {func(e *judgeEnv) { e.edited(-30, e.dir) }, "open"},
+		"edited before it":                   {func(e *judgeEnv) { e.edited(-90, e.dir) }, "met"},
+		"edited, then run again":             {func(e *judgeEnv) { e.edited(-30, e.dir); e.ran(-20, e.dir, "go test -v .", pass) }, "met"},
+		"only committed after it":            {func(e *judgeEnv) { e.addFile("export/more.go", "More") }, "met"},
+		"another checkout edited":            {func(e *judgeEnv) { e.edited(-30, e.t.TempDir()) }, "met"},
+		"transcripts after it are unread":    {func(e *judgeEnv) { e.tests.Unread = e.clock.Add(-30 * time.Minute) }, "open"},
+		"only older ones are unread":         {func(e *judgeEnv) { e.tests.Unread = e.clock.Add(-90 * time.Minute) }, "met"},
+		"in another repository":              {func(e *judgeEnv) { e.tests.Runs[0].Dir = e.t.TempDir() }, "open"},
+		"in a folder that only starts alike": {func(e *judgeEnv) { e.tests.Runs[0].Dir = e.dir + "-old" }, "open"},
+		"nobody knows where":                 {func(e *judgeEnv) { e.tests.Runs[0].Dir = "" }, "open"},
+		"in a subfolder":                     {func(e *judgeEnv) { e.tests.Runs[0].Dir = filepath.Join(e.dir, "export") }, "met"},
+		"in another worktree": {func(e *judgeEnv) {
+			wt := filepath.Join(e.t.TempDir(), "wt")
+			e.git("worktree", "add", "-q", "-b", "side", wt)
+			e.tests.Runs[0].Dir = wt
+			e.edited(-30, e.dir)
+		}, "met"},
+		"in a worktree inside the folder, edited there": {func(e *judgeEnv) {
+			wt := filepath.Join(e.dir, ".wt", "a")
+			e.git("worktree", "add", "-q", "-b", "side", wt)
+			e.tests.Runs[0].Dir = wt
+			e.edited(-30, filepath.Join(wt, "a.go"))
+			e.ran(-70, e.dir, "go test", "")
+		}, "open"},
+		"in the session's worktree, gone since": {func(e *judgeEnv) {
+			gone := filepath.Join(e.t.TempDir(), "gone")
+			e.exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, gone, e.session)
+			e.tests.Runs[0].Dir = filepath.Join(gone, "sub")
+		}, "met"},
+		"failed later":  {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "--- FAIL: TestExport (0.01s)") }, "open"},
+		"skipped later": {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "--- SKIP: TestExport (0.01s)") }, "open"},
+		"began later and never ended": {func(e *judgeEnv) {
+			e.ran(-20, e.dir, "go test -v .", "=== RUN   TestExport\npanic: boom")
+		}, "open"},
+		"a later run of other tests": {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "--- FAIL: TestOther (0s)") }, "met"},
+		"named only in a later command": {func(e *judgeEnv) {
+			e.ran(-20, e.dir, "go test -run TestExport . > o.log", "")
+		}, "met"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			tc.arrange(e)
+			e.says(e.mark(0, "met", "seen", ev{Kind: "test", Ref: "TestExport"}), e.mark(1, "open", ""))
+			require.NoError(t, e.pass())
+			assert.Equal(t, tc.want, e.goal().Criteria[0].Verdict)
+		})
+	}
+}
+
+func TestTestEvidence(t *testing.T) {
+	const cmd = "go test -v ."
+	for _, tc := range []struct {
+		name, command, output string
+		met, named            bool
+	}{
+		{"TestA", cmd, "--- PASS: TestA (0.00s)", true, true},
+		{"TestA", cmd, "    --- PASS: TestA (0.00s)", true, true},
+		{"TestA/b_c", cmd, "    --- PASS: TestA/b_c (0.00s)", true, true},
+		{"TestA", cmd, "--- PASS: TestA/b (0.00s)", false, false},
+		{"TestA", cmd, "--- PASS: TestAb (0.00s)", false, false},
+		{"TestA", cmd, "--- SKIP: TestA (0.00s)", false, true},
+		{"TestA", cmd, "=== RUN   TestA", false, true},
+		{"TestA", cmd, "=== RUN   TestA\npanic: test timed out", false, true},
+		{"TestA", cmd, "--- PASS: TestA (0.00s)\npanic: in TestA", false, true},
+		{"TestA", cmd, "    a_test.go:12: TestA passed", false, true},
+		{"TestFailed", cmd, "--- PASS: TestFailed (0.00s)", true, true},
+		{"TestA", "go test -run TestA", "ok  \tacme\t0.1s", false, false},
+		{"TestA", "go test; echo '--- PASS: TestA (0.00s)'", "--- PASS: TestA (0.00s)", false, false},
+		{"acme/export", cmd, "ok  \tacme/export\t0.1s", true, true},
+		{"export", cmd, "ok  \tacme/export\t(cached)", true, true},
+		{"export", cmd, "ok  \tacme/export\t0.1s [no tests to run]", false, true},
+		{"acme", cmd, "ok  \tacme/export\t0.1s", false, false},
+		{"acme/export", cmd, "FAIL\tacme/export\t0.1s", false, true},
+		{"acme/export", cmd, "?   \tacme/export\t[no test files]", false, true},
+		{"exports a file", "npm test", "  ✓ exports a file (3 ms)", true, true},
+		{"does not fail", "npm test", "  ✓ does not fail (3 ms)", true, true},
+		{"exports a file", "npm test", "  ✕ exports a file (3 ms)", false, true},
+		{"exports a file", "npm test", "  ○ skipped exports a file", false, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_a PASSED   [ 50%]", true, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_a FAILED   [ 50%]", false, true},
+		{"test_a", "pytest -rA", "PASSED tests/test_x.py::test_a", true, true},
+		{"testExport", "swift test", "Test Case '-[A.B testExport]' started.\nTest Case '-[A.B testExport]' passed (0.001 seconds).", true, true},
+		{"exports()", "swift test", "✔ Test exports() passed after 0.001 seconds.", true, true},
+		{"testExport", "swift test", "testExport has not passed", false, true},
+		{"passed", cmd, "3 passed", false, false},
+		{"", cmd, "ok", false, false},
+	} {
+		runs := []sessionfeed.TestRun{{Command: tc.command, Output: tc.output}}
+		assert.Equal(t, tc.met, testEvidence(runs, tc.name, true), "met: %q in %q", tc.name, tc.output)
+		assert.Equal(t, tc.named, testEvidence(runs, tc.name, false), "named: %q in %q", tc.name, tc.output)
+	}
+}
+
+// The model sees when and where each run was, and its whole command.
+func TestJudge_ModelSeesTheRuns(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.ran(-40, e.t.TempDir(), "go test foreign", "elsewhere")
+	e.ran(-30, e.dir, "cd export && go test -run 'TestExport' . -count 1", "ok  \tacme/export\t0.2s")
+	require.NoError(t, e.pass())
+	require.Len(t, e.users, 1)
+	in := e.users[0]
+	assert.Contains(t, in, "cd export")
+	assert.Contains(t, in, "-count 1")
+	assert.Contains(t, in, `"at":`)
+	assert.Contains(t, in, judgeStamp(e.clock.Add(-30*time.Minute)))
+	assert.Contains(t, in, `"date":`)
+	assert.NotContains(t, in, "elsewhere")
+}
+
+func TestShownRuns_NewestWithinTheBudget(t *testing.T) {
+	var runs []sessionfeed.TestRun
+	for _, c := range []string{"a", "b", "c", "d", "e"} {
+		runs = append(runs, sessionfeed.TestRun{Command: c, Output: strings.Repeat(c+"\n", judgeOutputMax)})
+	}
+	got := shownRuns(runs)
+	total, last := 0, ""
+	for _, g := range got {
+		total += len(g.Command) + len(g.Output)
+		assert.LessOrEqual(t, len(g.Output), judgeOutputMax)
+		assert.Greater(t, g.Command, last, "oldest first")
+		last = g.Command
+	}
+	assert.Equal(t, "e", last)
+	assert.LessOrEqual(t, total, judgeTestsMax)
+	assert.Len(t, got, 3)
+}
+
+func TestRealPath_GoneUnderASymlink(t *testing.T) {
+	base := realPath(t.TempDir())
+	require.NoError(t, os.Mkdir(filepath.Join(base, "real"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "link")))
+	assert.Equal(t, filepath.Join(base, "real/gone/x"), realPath(filepath.Join(base, "link/gone/x")))
+}

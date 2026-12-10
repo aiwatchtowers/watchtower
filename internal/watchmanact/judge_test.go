@@ -18,6 +18,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -28,7 +29,7 @@ type judgeEnv struct {
 	dir, commit string
 	gh          *fakeGH
 	clock       time.Time
-	tests       string
+	tests       sessionfeed.TestEvidence
 	// reply answers the model call; nil = both criteria met by the commit.
 	reply    func(ctx context.Context) (string, error)
 	users    []string
@@ -51,18 +52,28 @@ func (e *judgeEnv) Generate(ctx context.Context, _, user, _ string) (string, *di
 
 func newJudgeEnv(t *testing.T) *judgeEnv {
 	t.Helper()
-	e := &judgeEnv{twinEnv: newTwinEnv(t), clock: time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local),
-		tests: "--- PASS: TestExport (0.01s)\nok  	acme/export	0.2s\n"}
+	e := &judgeEnv{twinEnv: newTwinEnv(t), clock: time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)}
 	wb, err := e.db.GetWorkbench(e.wb)
 	e.must(err)
 	e.dir = wb.FolderPath
 	e.git("init", "-q", "-b", "main")
 	e.commit = e.addFile("export/export.go", "Add export")
 	e.gh = &fakeGH{def: "main", local: e.commit}
+	e.ran(-60, e.dir, "go test -v ./export", "=== RUN   TestExport\n--- PASS: TestExport (0.01s)\nok  	acme/export	0.2s")
 	e.autoMerge("off")
 	e.setGoal(0, "tests pass", "export works")
 	e.setDue(e.clock)
 	return e
+}
+
+// ran adds a test run, minutes from the clock.
+func (e *judgeEnv) ran(minutes int, dir, command, output string) {
+	e.tests.Runs = append(e.tests.Runs, sessionfeed.TestRun{At: e.clock.Add(time.Duration(minutes) * time.Minute),
+		Dir: dir, Command: command, Output: output})
+}
+
+func (e *judgeEnv) edited(minutes int, path string) {
+	e.tests.Edits = append(e.tests.Edits, sessionfeed.TreeEdit{At: e.clock.Add(time.Duration(minutes) * time.Minute), Path: path})
 }
 
 func (e *judgeEnv) git(args ...string) string {
@@ -115,7 +126,7 @@ func (e *judgeEnv) goal() watchmangoal.Goal {
 
 func (e *judgeEnv) deps() JudgeDeps {
 	return JudgeDeps{DB: e.db, Gen: e, Run: e.gh.run, Read: GitRead,
-		TestOutput: func(context.Context, []int64) (string, error) { return e.tests, nil },
+		TestOutput: func(context.Context, []int64) (sessionfeed.TestEvidence, error) { return e.tests, nil },
 		ArmedRoots: func(context.Context) (map[string]bool, error) { return map[string]bool{}, nil },
 		Sync: func(context.Context, map[string]bool) watchmangoal.SyncResult {
 			e.synced++
@@ -286,7 +297,7 @@ func TestJudge_MissingEvidenceStaysOpen(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newJudgeEnv(t)
-			e.tests += "--- PASS: TestBroken (0.01s)\n--- FAIL: TestBroken (0.02s)\n"
+			e.ran(-50, e.dir, "go test -count 2 -v .", "--- PASS: TestBroken (0.01s)\n--- FAIL: TestBroken (0.02s)")
 			e.says(e.mark(0, tc.verdict, "trust me", tc.refs...), e.mark(1, "open", ""))
 			require.NoError(t, e.pass())
 			c := e.goal().Criteria[0]
