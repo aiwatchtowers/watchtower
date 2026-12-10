@@ -233,6 +233,63 @@ final class WatchmanSettingsOutcomeTests: XCTestCase {
         XCTAssertEqual(phone.dismissed, [merge.id], "a save of the same field replaces it")
     }
 
+    /// Its Retry would write the old merge choice over the new one.
+    func testMergeSaveReplacesAFailedSaveOfBothFields() async {
+        let phone = Phone(value: "umbrella", source: "project", goal: "Old goal")
+        phone.model.editGoal("New goal")
+        phone.model.setAutoMerge(.all)
+        await phone.model.sending?.value
+        let both = phone.row(.failed, message: "x", delivery: .undelivered)
+        phone.model.receive(rows: [both])
+        phone.model.editGoal("Old goal")
+        phone.model.setAutoMerge(.off)
+        await phone.model.sending?.value
+        XCTAssertNil(phone.sent[1].params.params.goal)
+        XCTAssertEqual(phone.dismissed, [both.id])
+        phone.model.receiveApplied(phone.row().action)
+        XCTAssertNil(phone.model.problem)
+        XCTAssertEqual(phone.model.autoMerge, .off)
+    }
+
+    func testGoalSaveReplacesAFailedSaveOfBothFields() async {
+        let phone = Phone(value: "all", preFill: "umbrella")
+        phone.model.pick(.off)
+        phone.model.editGoal("First goal")
+        phone.model.save()
+        await phone.model.sending?.value
+        let both = phone.row(.failed, message: "x", delivery: .undelivered)
+        phone.model.receive(rows: [both])
+        phone.model.editGoal("Second goal")
+        phone.model.saveGoal()
+        await phone.model.sending?.value
+        XCTAssertNil(phone.sent[1].params.autoMerge)
+        XCTAssertEqual(phone.dismissed, [both.id])
+        phone.model.receiveApplied(phone.row().action)
+        phone.model.receive(rows: [])
+        XCTAssertNil(phone.model.problem)
+        XCTAssertEqual(phone.model.autoMerge, .all, "the stored value is in force")
+        XCTAssertEqual(phone.model.choice, .off, "the pick stays in the card")
+    }
+
+    func testMergeSaveKeepsAnOlderFailedGoal() async {
+        let phone = Phone(value: "off", source: "project", goal: "Old goal")
+        phone.model.editGoal("New goal")
+        phone.model.saveGoal()
+        await phone.model.sending?.value
+        let goal = phone.row(.failed, message: "x", delivery: .undelivered)
+        phone.model.receive(rows: [goal])
+        phone.model.editGoal("Old goal")
+        phone.model.setAutoMerge(.all)
+        await phone.model.sending?.value
+        phone.model.receiveApplied(phone.row().action)
+        XCTAssertEqual(phone.dismissed, [])
+        XCTAssertEqual(phone.model.problem, "Not delivered")
+        phone.model.receive(rows: [phone.row(at: 0, id: "again")])
+        XCTAssertTrue(phone.model.isSaving)
+        XCTAssertEqual(phone.model.goal, "New goal")
+        XCTAssertEqual(phone.model.autoMerge, .all)
+    }
+
     func testTheNewestFailureIsShown() async {
         let phone = Phone(value: "off", source: "project")
         phone.model.setAutoMerge(.all)
@@ -306,15 +363,48 @@ final class WatchmanSettingsOutcomeTests: XCTestCase {
         XCTAssertEqual(phone.model.goal, "New goal")
     }
 
-    /// The tower's `expired` for a save the owner has replaced is removed unseen.
-    func testLateExpiredEchoOfAReplacedSaveIsNotShown() async {
+    func testLateRefusalReplacesTheNoAnswerLine() async {
+        let phone = Phone(value: "off", source: "project", goal: "Old goal")
+        phone.model.editGoal("New goal")
+        phone.model.setAutoMerge(.all)
+        await phone.model.sending?.value
+        await phone.passLimit()
+        phone.model.receive(rows: [phone.row(.failed, reason: .deviceNotAllowed, message: "Not allowed.", delivery: .settled)])
+        XCTAssertEqual(phone.model.problem, "Not allowed.")
+        XCTAssertEqual(phone.model.goal, "New goal")
+        XCTAssertEqual(phone.model.autoMerge, .off)
+        phone.model.forgetSeenFailure()
+        XCTAssertNil(phone.model.problem)
+        XCTAssertEqual(phone.model.goal, "Old goal")
+        XCTAssertEqual(phone.dismissed, [phone.sent[0].id])
+    }
+
+    func testLateExpiredEchoKeepsTheNoAnswerLine() async {
+        let phone = Phone(value: "off", source: "project")
+        phone.model.setAutoMerge(.all)
+        await phone.model.sending?.value
+        await phone.passLimit()
+        phone.model.receive(rows: [phone.row(.failed, reason: .expired, message: "Too late.", delivery: .settled)])
+        XCTAssertEqual(phone.model.problem, WatchmanSettingsModel.noAnswer)
+        phone.model.forgetSeenFailure()
+        XCTAssertNil(phone.model.problem)
+    }
+
+    /// Any late failure of a save the owner has replaced is removed unseen.
+    func testLateFailureOfAReplacedSaveIsNotShown() async {
+        for reason in [ActionReason.expired, .deviceNotAllowed] {
+            await checkLateFailureOfAReplacedSave(reason)
+        }
+    }
+
+    private func checkLateFailureOfAReplacedSave(_ reason: ActionReason) async {
         let phone = Phone(value: "off", source: "project")
         phone.model.setAutoMerge(.all)
         await phone.model.sending?.value
         await phone.passLimit()
         phone.model.setAutoMerge(.umbrella)
         await phone.model.sending?.value
-        let late = phone.row(.failed, at: 0, reason: .expired)
+        let late = phone.row(.failed, at: 0, reason: reason, message: "Late.", delivery: .settled)
         phone.model.receive(rows: [late, phone.row()])
         XCTAssertEqual(phone.dismissed, [late.id])
         XCTAssertTrue(phone.model.isSaving)

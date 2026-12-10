@@ -41,7 +41,7 @@ public final class WatchmanSettingsModel {
     public static let unreadable = "Couldn't read this project's Watchman settings."
     public static let noAnswer = "Your tower did not answer in 10 minutes. Check that it is on, then save again."
     /// How long a save waits for an answer: the hub's window for `watchman_act` (`watchmanActMaxAge`), past which the
-    /// tower refuses it, so a late delivery never overrides a newer choice.
+    /// tower answers `expired` by its own clock.
     static let answerWindow: TimeInterval = 600
     /// How long an applied save may hide a record that never shows it.
     static let appliedWait: TimeInterval = 600
@@ -55,8 +55,9 @@ public final class WatchmanSettingsModel {
         /// The outbox had the row as pending; such a row goes away only when the tower applied it.
         var queued = false
 
-        func covers(_ older: Self) -> Bool {
-            (older.autoMerge == nil || autoMerge != nil) && (older.goal == nil || goal != nil)
+        /// This save writes a field `older` wrote, so a Retry of `older` would bring a replaced value back.
+        func replaces(_ older: Self) -> Bool {
+            (autoMerge != nil && older.autoMerge != nil) || (goal != nil && older.goal != nil)
         }
     }
 
@@ -255,6 +256,11 @@ public final class WatchmanSettingsModel {
             if let write = Self.write(of: gone) { takeBack(write) }
         }
         failedRows = mine.filter { $0.state == .failed }
+        // The tower refused a save after this model gave up on it: its reason replaces the no-answer line.
+        for row in failedRows where givenUpRows.contains(row.id) && !Self.isUndelivered(row) && row.reason != .expired {
+            givenUpRows.remove(row.id)
+            failures.removeAll { $0.write.id == row.id }
+        }
         for row in failedRows.reversed() where returnedRows.insert(row.id).inserted {
             if let write = Self.write(of: row) { giveBack(write) }
         }
@@ -300,18 +306,15 @@ public final class WatchmanSettingsModel {
             requestID: new.id, workbenchID: workbenchID, autoMerge: autoMerge, goal: new.goal)
         if autoMerge != nil { picked = nil }
         draft = nil
-        for failure in failures where new.covers(failure.write) {
-            dismissedRows.insert(failure.write.id)
-        }
-        failures.removeAll { new.covers($0.write) }
-        let covered = failedRows.filter { row in Self.write(of: row).map(new.covers) ?? false }
+        let replaced = Set(failed.filter(new.replaces).map(\.id))
         begin(new)
         settle()
         sending = Task { [link] in
             do {
                 try await link.send(new.id, params)
-                // The newer save replaces them: a Retry would bring the older value back.
-                for row in covered where !dismissedRows.contains(row.id) {
+                dismissedRows.formUnion(replaced)
+                failures.removeAll { replaced.contains($0.write.id) }
+                for row in failedRows where replaced.contains(row.id) {
                     dismiss(row)
                 }
             } catch {

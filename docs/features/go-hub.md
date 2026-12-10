@@ -1008,8 +1008,10 @@ is one more row. The handler reads the device row at each call and passes the gr
   still hand out what the result held (`prev`, the old goal).
 - **A 10-minute window** (`watchmanActMaxAge`, the whole kind): a save made while the Mac was away is answered `expired`
   instead of overriding a newer choice made on the Mac. The phone stops waiting after the same time
-  (`WatchmanSettingsModel.answerWindow`; change both together) and withdraws the action from its outbox. A Retry is a new
-  action dated at its tap.
+  (`WatchmanSettingsModel.answerWindow`; change both together) and withdraws the action from its outbox if it can. A Retry
+  is a new action dated at its tap. The age is counted from the phone's clock, which may run `MaxClockSkew` (300 s) ahead:
+  a save that could not be withdrawn (already sent, or sent without ordered actions) can still be applied up to that long
+  after the phone gave up.
 
 ## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
 

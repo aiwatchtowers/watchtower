@@ -56,17 +56,22 @@ final class WatchmanSettingsCenterTests: XCTestCase {
         let clock = MutableClock()
         let session = try makeSession(sleeper: sleeper, clock: clock)
         await session.waitForBoot()
+        // Only an ordered action can be withdrawn.
+        try await session.outbox.enableOrderedActions()
         session.watchmanSettings.reading = WatchmanSetupFixture(value: "off", source: "project")
         let model = session.watchmanSettings.model(workbenchID: 1)
         model.setAutoMerge(.all)
-        try await poll({ self.queued(session) != nil }, "the save queued")
-        try await poll({ sleeper.requested.contains { $0 > .seconds(590) && $0 <= .seconds(600) } }, "the window timed")
+        try await pollBounded({ self.queued(session) != nil }, "the save queued")
+        try await pollBounded({ sleeper.requested.contains { $0 > .seconds(590) && $0 <= .seconds(600) } }, "the window timed")
         clock.advance(601)
-        sleeper.tick()
-        try await poll({ !model.isSaving }, "the save given up")
+        // The outbox's rows re-arm the timer, so it may not be waiting yet at the first tick.
+        try await pollBounded({
+            sleeper.tick()
+            return !model.isSaving
+        }, "the save given up")
         XCTAssertEqual(model.autoMerge, .off)
         XCTAssertEqual(model.problem, WatchmanSettingsModel.noAnswer)
-        try await poll({ self.queued(session) == nil }, "the save withdrawn")
+        try await pollBounded({ self.queued(session) == nil }, "the save withdrawn")
         XCTAssertEqual(model.problem, WatchmanSettingsModel.noAnswer)
     }
 
