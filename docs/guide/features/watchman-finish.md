@@ -11,14 +11,35 @@ Handing a target over used to stop at the approved review: you still merged ever
 <!-- learn
 id: watchman-project-goal
 title: Give Watchman a goal per workbench
-text: Write a workbench's **Goal** in Settings → Profile → Watchman; every session you hand it works toward it.
+text: Write a workbench's **Goal** in its **Watchman** tab; every session you hand it works toward it.
 area: development
 level: power
 kind: feature
 since: 0.30.3
 -->
 
-The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the settings refresh, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in the workbench's **Watchman** tab says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the tab refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+
+### Who merges
+<!-- learn
+id: watchman-who-merges
+title: Choose who merges finished work
+text: In a workbench's **Watchman** tab, set **Who merges**: you, Watchman for tasks only, or Watchman for everything.
+area: development
+level: power
+kind: feature
+since: next
+-->
+
+Each workbench has its own choice. A card asks for it the first time you open the **Watchman** tab; later, change **Who merges** there.
+
+- **I merge everything**: Watchman does not merge and asks the agent not to.
+- **Watchman merges tasks, I merge into main**: tasks go into their umbrella branch without you; the pull request into main is yours.
+- **Watchman merges everything**: the default for a workbench where you never chose.
+
+When a merge is yours, Watchman still reviews the work and asks for fixes, then shows a card once it is ready. Merge it (and push, for a task's branch) and Watchman notices by itself, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella branch (a squash with resolved conflicts, for example), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
+
+On the iPhone the same choice reads **Me**, **Tasks: Watchman** or **All: Watchman**. Saving needs your Mac on: with no answer in 10 minutes the old value comes back.
 
 ### Merging an approved pull request
 <!-- learn
@@ -31,9 +52,9 @@ kind: feature
 since: 0.29.11
 -->
 
-After Watchman approves a session's review, it merges that session's pull request itself, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. A commit pushed after the approval cancels that merge; the new head needs a fresh review, which Watchman does not start by itself. If the agent has not opened a pull request 30 minutes after the approval, Watchman opens it. The agent never merges the pull request itself.
+When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. A commit pushed after the approval cancels that merge; the new head needs a fresh review, which Watchman does not start by itself. If the agent has not opened a pull request 30 minutes after the approval, Watchman opens it. The agent never merges the pull request itself.
 
-A task branch under an umbrella branch is still merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there, and after 30 minutes asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
+A task branch under an umbrella branch is still merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 minutes asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
 
 ### When it asks the agent to fix
 <!-- learn: none -->
@@ -69,13 +90,14 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench **Goal** (Settings → Profile → Watchman) or in the session's or target's instruction.
+1. Hand a session or target to Watchman. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or in the session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks (with **Undo**) and finished targets are cards of their own.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps merging and starting.
 
 ## When it's empty or wrong
 <!-- learn: none -->
 - A pull request was not merged: the card under **WAITING FOR YOU** says why (closed pull request, red checks, a wrong base branch, no checks reported after 30 minutes, a pending check or a draft for 24 hours, "GitHub refused the merge", "GitHub could not be reached").
+- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restore the branch, or merge the work yourself.
 - A **Target** card that says "the target keeps restarting" (`cap`): 10 starts in 24 hours were used; a `start_failed` card names the failure. Start the session yourself or wait.
 - A pull request you merge by hand in the workbench's home repository is learned as yours; a local merge with no PR and one Watchman made are not.
 - A finished target you hand over again does not go to main a second time.
