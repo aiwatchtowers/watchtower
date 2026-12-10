@@ -6,19 +6,20 @@ import XCTest
 /// The phone's Watchman setup: what the card and the section show, what a save sends and how each outcome settles.
 @MainActor
 final class WatchmanSettingsModelTests: XCTestCase {
+    private typealias Phone = WatchmanTestPhone
     private static let refusal = "Couldn't save the Watchman settings: this phone is not allowed to decide for Watchman."
 
     // MARK: Record
 
     func testDecodesTheSetupRecord() throws {
-        let setup = try WatchmanSetup.decode(payload: Self.payload(
+        let setup = try WatchmanSetup.decode(payload: Phone.payload(
             value: "umbrella", source: "project", goal: "Prefer small PRs.", limits: #"[{"id":4,"kind":"command","pattern":"terraform apply"}]"#))
         XCTAssertEqual(setup, WatchmanSetup(
             goal: "Prefer small PRs.", autoMerge: .umbrella, isProjectValue: true, preFill: .umbrella,
             preFillHint: "Skip it.", limits: [WatchmanLimit(id: 4, pattern: "terraform apply")],
             learningLine: "Not learning on this project yet"))
-        XCTAssertEqual(try WatchmanSetup.decode(payload: Self.payload(limits: "null")).limits, [])
-        XCTAssertEqual(try WatchmanSetup.decode(payload: Self.payload(value: "sometimes", source: "project")).autoMerge, .off)
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(limits: "null")).limits, [])
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(value: "sometimes", source: "project")).autoMerge, .off)
         XCTAssertThrowsError(try WatchmanSetup.decode(payload: Data(#"{"workbench_id":7,"goal":""}"#.utf8)))
     }
 
@@ -43,7 +44,7 @@ final class WatchmanSettingsModelTests: XCTestCase {
         phone.source.publish(Data("{}".utf8))
         XCTAssertEqual(phone.model.autoMerge, .off)
         XCTAssertEqual(phone.model.problem, WatchmanSettingsModel.unreadable)
-        phone.source.publish(Self.payload(value: "all", source: "project"))
+        phone.source.publish(Phone.payload(value: "all", source: "project"))
         XCTAssertEqual(phone.model.autoMerge, .all)
         XCTAssertNil(phone.model.problem)
     }
@@ -63,7 +64,7 @@ final class WatchmanSettingsModelTests: XCTestCase {
     func testFreshRecordKeepsTheTypedGoal() {
         let phone = Phone(value: "off", source: "project", goal: "Old goal")
         phone.model.editGoal("Never touch bil")
-        phone.source.publish(Self.payload(value: "all", source: "project", goal: "Set on the other side"))
+        phone.source.publish(Phone.payload(value: "all", source: "project", goal: "Set on the other side"))
         XCTAssertEqual(phone.model.goal, "Never touch bil")
         XCTAssertEqual(phone.model.autoMerge, .all)
     }
@@ -126,11 +127,11 @@ final class WatchmanSettingsModelTests: XCTestCase {
         phone.model.receiveApplied(phone.row().action)
         XCTAssertFalse(phone.model.isSaving)
         XCTAssertFalse(phone.model.needsSetup, "the card is done")
-        phone.source.publish(Self.payload(goal: "Old goal"))
+        phone.source.publish(Phone.payload(goal: "Old goal"))
         XCTAssertEqual(phone.model.autoMerge, .off, "the record from before the save does not bring the old value back")
         XCTAssertEqual(phone.model.goal, "New goal")
-        phone.source.publish(Self.payload(value: "off", source: "project", goal: "New goal"))
-        phone.source.publish(Self.payload(value: "umbrella", source: "project", goal: "Changed later"))
+        phone.source.publish(Phone.payload(value: "off", source: "project", goal: "New goal"))
+        phone.source.publish(Phone.payload(value: "umbrella", source: "project", goal: "Changed later"))
         XCTAssertEqual(phone.model.autoMerge, .umbrella)
         XCTAssertEqual(phone.model.goal, "Changed later")
     }
@@ -140,7 +141,7 @@ final class WatchmanSettingsModelTests: XCTestCase {
         phone.model.setAutoMerge(.umbrella)
         await phone.model.sending?.value
         phone.model.receiveApplied(phone.row().action)
-        phone.source.publish(Self.payload(value: "all", source: "project"))
+        phone.source.publish(Phone.payload(value: "all", source: "project"))
         XCTAssertEqual(phone.model.autoMerge, .all)
     }
 
@@ -184,15 +185,17 @@ final class WatchmanSettingsModelTests: XCTestCase {
         }
     }
 
-    /// A phone without the permission: the tower's sentence, and the card is back at its pre-fill.
+    /// A phone without the permission: the tower's sentence, the section back at the record's value, and the owner's
+    /// pick still in the card.
     func testNotPermittedShowsReason() async {
         let phone = Phone(preFill: "umbrella")
-        phone.model.pick(.all)
+        phone.model.pick(.off)
         phone.model.save()
         await phone.model.sending?.value
         phone.model.receive(rows: [phone.row(.failed, reason: .deviceNotAllowed, message: Self.refusal)])
         XCTAssertEqual(phone.model.problem, Self.refusal)
-        XCTAssertEqual(phone.model.choice, .umbrella)
+        XCTAssertEqual(phone.model.choice, .off, "the next Save must not send the looser pre-fill")
+        XCTAssertEqual(phone.model.autoMerge, .all, "the record's value is in force")
         XCTAssertTrue(phone.model.needsSetup)
     }
 
@@ -204,7 +207,7 @@ final class WatchmanSettingsModelTests: XCTestCase {
         phone.model.receive(rows: [phone.row(.failed, reason: .outcomeUnknown)])
         XCTAssertEqual(phone.model.problem, "Your tower may have done this — check it there")
         XCTAssertEqual(phone.model.autoMerge, .off)
-        phone.source.publish(Self.payload(value: "all", source: "project"))
+        phone.source.publish(Phone.payload(value: "all", source: "project"))
         XCTAssertEqual(phone.model.autoMerge, .all)
         XCTAssertEqual(phone.sent.count, 1)
     }
@@ -280,12 +283,12 @@ final class WatchmanSettingsModelTests: XCTestCase {
         await before.model.sending?.value
         let after = Phone(publishes: false)
         after.model.receive(rows: [before.row()])
-        after.source.publish(Self.payload())
+        after.source.publish(Phone.payload())
         XCTAssertTrue(after.model.isSaving)
         XCTAssertEqual(after.model.choice, .off)
         XCTAssertEqual(after.model.goal, "New goal")
         after.model.receive(rows: [before.row(.failed, reason: .writeFailed, message: "Couldn't save.")])
-        XCTAssertEqual(after.model.choice, .umbrella)
+        XCTAssertEqual(after.model.choice, .off)
         XCTAssertEqual(after.model.goal, "New goal")
     }
 
@@ -299,101 +302,4 @@ final class WatchmanSettingsModelTests: XCTestCase {
         phone.model.receive(rows: [Phone.row(merged, .pending)])
         XCTAssertFalse(phone.model.isSaving)
     }
-
-    // MARK: Fixtures
-
-    fileprivate static func payload(
-        value: String = "all",
-        source: String = "default",
-        goal: String = "",
-        preFill: String = "umbrella",
-        hint: String = "Skip it.",
-        armed: Bool = false,
-        limits: String = "[]"
-    ) -> Data {
-        Data("""
-        {"workbench_id":7,"instructions":"","procedure":null,"columns":[],"goal":"\(goal)","watchman":{
-        "settings":{"auto_merge":{"value":"\(value)","source":"\(source)"}},"last_saved":null,"armed":\(armed),
-        "pre_fill":"\(preFill)","pre_fill_hint":"\(hint)","limits":\(limits),"learning_line":"Not learning on this project yet"}}
-        """.utf8)
-    }
-}
-
-/// One workbench's model with a fake record source and outbox.
-@MainActor
-private final class Phone {
-    static let tapped = Date(timeIntervalSince1970: 1_765_000_000)
-
-    let source = FakeSetupSource()
-    private(set) var sent: [(id: String, params: WatchmanSettingsSetParams)] = []
-    private(set) var dismissed: [String] = []
-    var error: Error?
-    private let workbenchID: Int64
-    private(set) lazy var model = WatchmanSettingsModel(workbenchID: workbenchID, link: .init(
-        send: { [weak self] id, params in
-            if let error = self?.error { throw error }
-            self?.sent.append((id, params))
-        },
-        dismiss: { [weak self] in self?.dismissed.append($0) },
-        sendError: { _ in "Not sent" },
-        undelivered: { "Not delivered" }
-    ))
-
-    init(
-        workbenchID: Int64 = 7,
-        value: String = "all",
-        source kind: String = "default",
-        goal: String = "",
-        preFill: String = "umbrella",
-        hint: String = "Skip it.",
-        armed: Bool = false,
-        publishes: Bool = true
-    ) {
-        self.workbenchID = workbenchID
-        model.read(from: source)
-        if publishes {
-            source.publish(WatchmanSettingsModelTests.payload(
-                value: value, source: kind, goal: goal, preFill: preFill, hint: hint, armed: armed))
-        }
-    }
-
-    /// The last save's row in the outbox.
-    func row(
-        _ state: PendingAction.State = .pending,
-        id: String? = nil,
-        reason: ActionReason? = nil,
-        message: String? = nil,
-        delivery: Delivery? = nil
-    ) -> PendingAction {
-        let last = sent[sent.count - 1]
-        let action = ActionRequestPayload(
-            id: id ?? last.id, kind: .watchmanAct, entityID: nil,
-            params: (try? last.params.wireParams()) ?? [:], createdAt: Self.tapped)
-        return Self.row(action, state, reason: reason, message: message, delivery: delivery)
-    }
-
-    static func row(
-        _ action: ActionRequestPayload,
-        _ state: PendingAction.State,
-        reason: ActionReason? = nil,
-        message: String? = nil,
-        delivery: Delivery? = nil
-    ) -> PendingAction {
-        PendingAction(
-            id: action.id, action: action, entityRecordName: nil, createdAt: action.createdAt, state: state,
-            errorMessage: message, reason: reason, result: nil, echoStatus: nil,
-            actionSeq: nil, epoch: nil, delivery: delivery, undeliveredReason: nil)
-    }
-}
-
-@MainActor
-private final class FakeSetupSource: WatchmanSetupReading {
-    private var onChange: (@MainActor (Data?) -> Void)?
-
-    func observeSetup(workbenchID: Int64, onChange: @escaping @MainActor (Data?) -> Void) -> AnyObject {
-        self.onChange = onChange
-        return NSObject()
-    }
-
-    func publish(_ payload: Data?) { onChange?(payload) }
 }

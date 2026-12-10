@@ -21,13 +21,23 @@ final class WatchmanSettingsCenter {
 
     private let store: ReplicaStore
     private let outbox: ActionOutbox
+    private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async throws -> Void
     private var models: [Int64: WatchmanSettingsModel] = [:]
     private var rows: [PendingAction] = []
     private var observation: ResilientObservation?
 
-    init(store: ReplicaStore, outbox: ActionOutbox) {
+    /// `now` is the outbox's clock: it stamps the rows the models time.
+    init(
+        store: ReplicaStore,
+        outbox: ActionOutbox,
+        now: @escaping @Sendable () -> Date,
+        sleep: @escaping @Sendable (Duration) async throws -> Void
+    ) {
         self.store = store
         self.outbox = outbox
+        self.now = now
+        self.sleep = sleep
     }
 
     func model(workbenchID: Int64) -> WatchmanSettingsModel {
@@ -47,10 +57,20 @@ final class WatchmanSettingsCenter {
                     Self.logger.warning("watchman save not dismissed: \(String(describing: type(of: error)), privacy: .public)")
                 }
             },
+            withdraw: { [outbox] id in
+                do {
+                    _ = try await outbox.withdraw(actionID: id)
+                } catch {
+                    // The tower refuses it by its age.
+                    Self.logger.warning("watchman save not withdrawn: \(String(describing: type(of: error)), privacy: .public)")
+                }
+            },
             sendError: BoardWriteText.sendError,
             undelivered: undelivered
         )
-        let model = WatchmanSettingsModel(workbenchID: workbenchID, link: link)
+        let model = WatchmanSettingsModel(workbenchID: workbenchID, link: link, now: now) { [now, sleep] moment in
+            try await sleep(.seconds(max(0, moment.timeIntervalSince(now()))))
+        }
         models[workbenchID] = model
         model.receive(rows: rows)
         if let reading {

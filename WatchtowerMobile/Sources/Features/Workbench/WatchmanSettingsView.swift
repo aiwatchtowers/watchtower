@@ -11,11 +11,11 @@ struct WatchmanSettingsView: View {
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 if model.record != nil {
                     WatchmanMergePicker(selection: model.autoMerge, isEnabled: model.canEdit) { model.setAutoMerge($0) }
-                    WatchmanGoalField(model: model) { model.saveGoal() }
+                    WatchmanGoalField(model: model, submit: { model.saveGoal() }, leave: { model.leaveGoal() })
                     WatchmanSaveStatus(model: model)
-                    Text(WatchmanSettingsText.limits).font(TypeScale.sectionHeader)
+                    WatchmanSectionLabel(text: WatchmanSettingsText.limits)
                     limits
-                    Text(WatchmanSettingsText.learning).font(TypeScale.sectionHeader)
+                    WatchmanSectionLabel(text: WatchmanSettingsText.learning)
                     Text(model.learningLine).font(.subheadline).watchmanWell()
                 } else {
                     Text(model.problem ?? BoardWriteText.waitingForMac).font(.footnote).foregroundStyle(.secondary)

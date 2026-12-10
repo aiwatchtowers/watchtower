@@ -62,6 +62,9 @@ public struct WatchmanSetup: Equatable, Sendable {
         self.learningLine = learningLine
     }
 
+    /// The project's own merge value; nil while the default is in force.
+    var ownMerge: WatchmanAutoMerge? { isProjectValue ? autoMerge : nil }
+
     /// Throws when the record has no merge setting to show: a guessed one would misstate what Watchman may do.
     public static func decode(payload: Data) throws -> Self {
         let wire = try RelayCoder.makeDecoder().decode(Wire.self, from: payload)

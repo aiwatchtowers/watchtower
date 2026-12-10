@@ -38,7 +38,7 @@ enum Card {
         case .highlighted:
             Paint(fill: Fill.selected, stroke: .accentColor, lineWidth: Stroke.selection)
         case .watchman:
-            Paint(fill: Fill.card, stroke: PhoneTone.purple.color.opacity(0.35), lineWidth: 1)
+            Paint(fill: Fill.card, stroke: PhoneTone.purple.color.opacity(ChipTint.strokeOpacity), lineWidth: Stroke.hairline)
         }
     }
 }

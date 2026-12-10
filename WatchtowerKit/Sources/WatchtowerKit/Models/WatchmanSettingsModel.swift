@@ -3,8 +3,9 @@ import Observation
 import WatchtowerSync
 
 /// One workbench's Watchman setup on the phone: the setup card and the Project setup section draw it. A save shows
-/// at once and goes back to the record's value when the tower refuses it; a goal the owner typed stays in the field,
-/// so a refusal never loses his text. One instance per workbench, so a late outcome reaches only its own.
+/// at once and goes back to the record's value when the tower refuses it or does not answer in time; the owner's pick
+/// and text stay in the card and the field, so a failure never loses them. One instance per workbench, so a late
+/// outcome reaches only its own.
 @MainActor
 @Observable
 public final class WatchmanSettingsModel {
@@ -14,6 +15,8 @@ public final class WatchmanSettingsModel {
         let send: @MainActor (_ id: String, _ params: WatchmanSettingsSetParams) async throws -> Void
         /// Removes a failed row from the outbox.
         let dismiss: @MainActor (_ id: String) -> Void
+        /// Takes an unanswered save back from the outbox if the tower cannot have it yet.
+        let withdraw: @MainActor (_ id: String) async -> Void
         /// The sentence for a `send` that threw.
         let sendError: @MainActor (Error) -> String
         /// The sentence for a save the tower never got.
@@ -22,11 +25,13 @@ public final class WatchmanSettingsModel {
         public init(
             send: @escaping @MainActor (_ id: String, _ params: WatchmanSettingsSetParams) async throws -> Void,
             dismiss: @escaping @MainActor (_ id: String) -> Void,
+            withdraw: @escaping @MainActor (_ id: String) async -> Void,
             sendError: @escaping @MainActor (Error) -> String,
             undelivered: @escaping @MainActor () -> String
         ) {
             self.send = send
             self.dismiss = dismiss
+            self.withdraw = withdraw
             self.sendError = sendError
             self.undelivered = undelivered
         }
@@ -34,17 +39,31 @@ public final class WatchmanSettingsModel {
 
     public static let saveFailed = "Couldn't save the Watchman settings."
     public static let unreadable = "Couldn't read this project's Watchman settings."
+    public static let noAnswer = "Your tower did not answer in 10 minutes. Check that it is on, then save again."
+    /// How long a save waits for an answer: the hub's window for `watchman_act` (`watchmanActMaxAge`), past which the
+    /// tower refuses it, so a late delivery never overrides a newer choice.
+    static let answerWindow: TimeInterval = 600
+    /// How long an applied save may hide a record that never shows it.
+    static let appliedWait: TimeInterval = 600
 
-    /// A save from the tap until the record shows it.
+    /// One save: what it wrote and when it was made.
     private struct Write {
         let id: String
         let autoMerge: WatchmanAutoMerge?
         let goal: String?
-        /// The record at the tap: a later one that differs from it overrides an applied save.
-        var baseline: WatchmanSetup?
+        let madeAt: Date
         /// The outbox had the row as pending; such a row goes away only when the tower applied it.
         var queued = false
-        var applied = false
+
+        func covers(_ older: Self) -> Bool {
+            (older.autoMerge == nil || autoMerge != nil) && (older.goal == nil || goal != nil)
+        }
+    }
+
+    /// A save that failed without a failed row: it was not queued, or nobody answered it.
+    private struct Failure {
+        let write: Write
+        let text: String
     }
 
     public let workbenchID: Int64
@@ -55,19 +74,42 @@ public final class WatchmanSettingsModel {
     private var picked: WatchmanAutoMerge?
     /// The goal as typed, while it differs from the saved one.
     private var draft: String?
+    /// The save on its way.
     private var write: Write?
-    private var sendFailure: String?
-    private var failedRow: PendingAction?
-    /// Failed rows whose goal is back in the field, or that the owner is done with.
+    /// A merge value is nil where the project has none of its own.
+    private var mergeSaves = WatchmanFieldSaves<WatchmanAutoMerge?>()
+    private var goalSaves = WatchmanFieldSaves<String>()
+    private var failures: [Failure] = []
+    /// The outbox's failed saves, oldest first.
+    private var failedRows: [PendingAction] = []
+    /// Failed rows whose pick and goal were given back once.
     @ObservationIgnored private var returnedRows: Set<String> = []
+    /// Rows the owner is done with: a late failure of one is removed unseen.
     @ObservationIgnored private var dismissedRows: Set<String> = []
+    /// Saves past `answerWindow`: a row of one still in the outbox no longer counts as a save on its way.
+    @ObservationIgnored private var givenUpRows: Set<String> = []
     @ObservationIgnored private let link: Link
     @ObservationIgnored private var reading: AnyObject?
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let wait: @MainActor (Date) async throws -> Void
     @ObservationIgnored private(set) var sending: Task<Void, Never>?
+    @ObservationIgnored private(set) var withdrawing: Task<Void, Never>?
+    /// Wakes the model at the next time limit.
+    @ObservationIgnored private(set) var timer: Task<Void, Never>?
 
-    public init(workbenchID: Int64, link: Link) {
+    /// `wait` returns at the given moment of `now`'s clock.
+    public init(
+        workbenchID: Int64,
+        link: Link,
+        now: @escaping @MainActor () -> Date = { Date() },
+        wait: @escaping @MainActor (Date) async throws -> Void = {
+            try await Task.sleep(for: .seconds(max(0, $0.timeIntervalSinceNow)))
+        }
+    ) {
         self.workbenchID = workbenchID
         self.link = link
+        self.now = now
+        self.wait = wait
     }
 
     // MARK: - What the views draw
@@ -75,19 +117,19 @@ public final class WatchmanSettingsModel {
     /// The project has no value of its own yet: the setup card shows.
     public var needsSetup: Bool {
         guard let record else { return false }
-        return !record.isProjectValue && !(write?.applied == true && write?.autoMerge != nil)
+        return !record.isProjectValue && !mergeSaves.hasApplied
     }
 
     /// The card's segment: the owner's pick, else the pre-fill. Nil before the first record.
     public var choice: WatchmanAutoMerge? {
         guard let record else { return nil }
-        return picked ?? write?.autoMerge ?? (record.isProjectValue ? record.autoMerge : record.preFill)
+        return picked ?? savedMerge ?? (record.isProjectValue ? record.autoMerge : record.preFill)
     }
 
     /// The section's segment: the value in force. Nil before the first record.
     public var autoMerge: WatchmanAutoMerge? {
         guard let record else { return nil }
-        return write?.autoMerge ?? record.autoMerge
+        return savedMerge ?? record.autoMerge
     }
 
     public var goal: String { draft ?? savedGoal }
@@ -98,16 +140,17 @@ public final class WatchmanSettingsModel {
     }
     public var limits: [WatchmanLimit] { record?.limits ?? [] }
     public var learningLine: String { record?.learningLine ?? "" }
-    public var isSaving: Bool { write.map { !$0.applied } ?? false }
+    public var isSaving: Bool { write != nil }
     /// Nothing is edited before the first record: a guess could loosen the project.
     public var canEdit: Bool { record != nil && !isSaving }
 
     /// Why the last save did not land, or why there is nothing to show.
     public var problem: String? {
         if isSaving { return nil }
-        if let sendFailure { return sendFailure }
-        if let failedRow {
-            return Self.isUndelivered(failedRow) ? link.undelivered() : failedRow.failureText(fallback: Self.saveFailed)
+        let row = failedRows.last { !givenUpRows.contains($0.id) }
+        if let failure = failures.last, failure.write.madeAt >= row?.createdAt ?? .distantPast { return failure.text }
+        if let row {
+            return Self.isUndelivered(row) ? link.undelivered() : row.failureText(fallback: Self.saveFailed)
         }
         return recordUnreadable ? Self.unreadable : nil
     }
@@ -133,27 +176,35 @@ public final class WatchmanSettingsModel {
 
     /// The section's segment saves at once, with a goal still being typed.
     public func setAutoMerge(_ value: WatchmanAutoMerge) {
-        guard canEdit, let record, value != autoMerge || !record.isProjectValue else { return }
+        guard canEdit, let record, value != savedMerge ?? record.ownMerge else { return }
         submit(autoMerge: value)
     }
 
-    /// The section's goal saves when the owner leaves the field.
+    /// Return in the section's goal field: saves what it says, also a goal that failed before.
     public func saveGoal() {
         guard canEdit, editedGoal != nil else { return }
         submit(autoMerge: nil)
     }
 
-    /// The owner left the screen that showed the refusal: the refused goal goes with it, so the next visit does not
-    /// show it as saved. A save the tower never got stays: the Not delivered list offers it again.
+    /// The owner left the section's goal field: a goal edited since the last failure is saved. One that failed and was
+    /// not touched is not sent again, so leaving the screen ends the same whether this or `forgetSeenFailure` runs first.
+    public func leaveGoal() {
+        guard let editedGoal, !failed.contains(where: { $0.goal == editedGoal }) else { return }
+        saveGoal()
+    }
+
+    /// The owner left the screen that showed the failure: the pick and the goal it gave back go with it, so the next
+    /// visit does not show them as saved; what he changed since stays. A save the tower never got stays too: the Not
+    /// delivered list offers it again.
     public func forgetSeenFailure() {
-        guard !isSaving else { return }
-        if sendFailure != nil {
-            sendFailure = nil
-            draft = nil
+        for failure in failures {
+            dismissedRows.insert(failure.write.id)
+            takeBack(failure.write)
         }
-        if let failedRow, !Self.isUndelivered(failedRow) {
-            dismiss(failedRow)
-            draft = nil
+        failures = []
+        for row in failedRows where givenUpRows.contains(row.id) || !Self.isUndelivered(row) {
+            dismiss(row)
+            if let write = Self.write(of: row) { takeBack(write) }
         }
     }
 
@@ -174,10 +225,7 @@ public final class WatchmanSettingsModel {
             let fresh = try WatchmanSetup.decode(payload: payload)
             record = fresh
             recordUnreadable = false
-            if let write, write.baseline == nil {
-                self.write?.baseline = fresh
-            }
-            settleApplied()
+            settle()
             dropSavedDraft()
         } catch {
             recordUnreadable = true
@@ -186,46 +234,59 @@ public final class WatchmanSettingsModel {
 
     /// The outbox's rows, in full, on every change.
     public func receive(rows: [PendingAction]) {
-        let mine = rows.filter { row in
-            !dismissedRows.contains(row.id)
-                && WatchmanSettingsSetParams(action: row.action)?.params.workbenchID == workbenchID
+        for row in rows where row.state == .failed && dismissedRows.contains(row.id) {
+            link.dismiss(row.id)
         }
-        if let current = write, !current.applied {
+        let mine = rows.filter { !dismissedRows.contains($0.id) && Self.params(of: $0)?.params.workbenchID == workbenchID }
+            .sorted { $0.createdAt < $1.createdAt }
+        if let current = write {
             if let row = mine.first(where: { $0.id == current.id }) {
                 if row.state == .failed {
-                    write = nil
+                    drop(current)
                 } else {
                     write?.queued = true
                 }
             } else if current.queued {
-                markApplied()
+                markApplied(current)
             }
         }
-        if let gone = failedRow, !mine.contains(where: { $0.id == gone.id }), draft == Self.goal(of: gone) {
-            // The Not delivered list dismissed it or sent it again.
-            draft = nil
+        // The Not delivered list dismissed it or sent it again. A save this model gave up on leaves by its withdrawal.
+        for gone in failedRows where !givenUpRows.contains(gone.id) && !mine.contains(where: { $0.id == gone.id }) {
+            if let write = Self.write(of: gone) { takeBack(write) }
         }
-        failedRow = mine.filter { $0.state == .failed }.max { $0.createdAt < $1.createdAt }
-        returnGoal(of: failedRow)
+        failedRows = mine.filter { $0.state == .failed }
+        for row in failedRows.reversed() where returnedRows.insert(row.id).inserted {
+            if let write = Self.write(of: row) { giveBack(write) }
+        }
         // A save from before a relaunch, or one the Not delivered list sent again.
-        if !isSaving, let row = mine.filter({ $0.state == .pending }).max(by: { $0.createdAt < $1.createdAt }),
-           let params = WatchmanSettingsSetParams(action: row.action) {
-            write = Write(
-                id: row.id, autoMerge: params.autoMerge, goal: params.params.goal, baseline: record, queued: true)
-            picked = nil
-            dropSavedDraft()
+        if !isSaving, let row = mine.last(where: { $0.state == .pending && !givenUpRows.contains($0.id) }),
+           var write = Self.write(of: row) {
+            write.queued = true
+            takeBack(write)
+            begin(write)
         }
+        settle()
     }
 
     /// An `applied` echo of any action.
     public func receiveApplied(_ action: ActionRequestPayload) {
-        guard let write, write.id == action.id else { return }
-        markApplied()
+        if let write, write.id == action.id {
+            markApplied(write)
+            settle()
+        } else if let late = failures.first(where: { $0.write.id == action.id }) {
+            // The tower had it in time and its answer came after the window: its record says what holds.
+            failures.removeAll { $0.write.id == action.id }
+            takeBack(late.write)
+        }
     }
 
     // MARK: - Steps
 
-    private var savedGoal: String { write?.goal ?? record?.goal ?? "" }
+    /// The newest merge choice the record does not show yet.
+    private var savedMerge: WatchmanAutoMerge? { mergeSaves.latest.flatMap { $0 } }
+    private var savedGoal: String { goalSaves.latest ?? record?.goal ?? "" }
+    /// Every save that failed and is still shown or listed.
+    private var failed: [Write] { failures.map(\.write) + failedRows.compactMap(Self.write(of:)) }
 
     /// The typed goal as it is sent; nil when it says what is saved.
     private var editedGoal: String? {
@@ -234,54 +295,110 @@ public final class WatchmanSettingsModel {
     }
 
     private func submit(autoMerge: WatchmanAutoMerge?) {
-        let id = UUID().uuidString
-        let goal = editedGoal
-        let params = WatchmanSettingsSetParams(requestID: id, workbenchID: workbenchID, autoMerge: autoMerge, goal: goal)
-        let typed = draft
-        write = Write(id: id, autoMerge: autoMerge, goal: goal, baseline: record)
-        picked = nil
+        let new = Write(id: UUID().uuidString, autoMerge: autoMerge, goal: editedGoal, madeAt: now())
+        let params = WatchmanSettingsSetParams(
+            requestID: new.id, workbenchID: workbenchID, autoMerge: autoMerge, goal: new.goal)
+        if autoMerge != nil { picked = nil }
         draft = nil
-        sendFailure = nil
-        let older = failedRow
+        for failure in failures where new.covers(failure.write) {
+            dismissedRows.insert(failure.write.id)
+        }
+        failures.removeAll { new.covers($0.write) }
+        let covered = failedRows.filter { row in Self.write(of: row).map(new.covers) ?? false }
+        begin(new)
+        settle()
         sending = Task { [link] in
             do {
-                try await link.send(id, params)
-                // The newer save replaces it: its Retry would bring the older value back.
-                if let older { dismiss(older) }
+                try await link.send(new.id, params)
+                // The newer save replaces them: a Retry would bring the older value back.
+                for row in covered where !dismissedRows.contains(row.id) {
+                    dismiss(row)
+                }
             } catch {
                 // A row in the outbox reports for itself.
-                guard let write, write.id == id, !write.queued, !write.applied else { return }
-                self.write = nil
-                draft = typed
-                sendFailure = link.sendError(error)
+                guard let write, write.id == new.id, !write.queued else { return }
+                fail(new, link.sendError(error))
+                settle()
             }
         }
     }
 
-    private func markApplied() {
-        write?.applied = true
-        settleApplied()
+    private func begin(_ new: Write) {
+        write = new
+        if let value = new.autoMerge {
+            mergeSaves.add(id: new.id, value: value, recorded: record.map(\.ownMerge))
+        }
+        if let value = new.goal {
+            goalSaves.add(id: new.id, value: value, recorded: record.map { Self.trimmed($0.goal) })
+        }
     }
 
-    /// An applied save gives way once the record shows it, or shows something newer than the tap.
-    private func settleApplied() {
-        guard let write, write.applied, let record else { return }
-        if write.autoMerge != nil, let baseline = write.baseline {
-            let shown = record.isProjectValue && record.autoMerge == write.autoMerge
-            let moved = record.isProjectValue != baseline.isProjectValue || record.autoMerge != baseline.autoMerge
-            guard shown || moved else { return }
-        }
-        if let goal = write.goal, let baseline = write.baseline {
-            guard Self.trimmed(record.goal) == goal || record.goal != baseline.goal else { return }
-        }
-        self.write = nil
+    private func markApplied(_ applied: Write) {
+        write = nil
+        let limit = now().addingTimeInterval(Self.appliedWait)
+        mergeSaves.markApplied(id: applied.id, limit: limit)
+        goalSaves.markApplied(id: applied.id, limit: limit)
     }
 
-    private func returnGoal(of row: PendingAction?) {
-        guard let row, returnedRows.insert(row.id).inserted, draft == nil,
-              let goal = Self.goal(of: row) else { return }
-        draft = goal
+    /// The save did not land: the values before it show again.
+    private func drop(_ lost: Write) {
+        write = nil
+        mergeSaves.drop(id: lost.id)
+        goalSaves.drop(id: lost.id)
+    }
+
+    private func fail(_ lost: Write, _ text: String) {
+        drop(lost)
+        failures.append(Failure(write: lost, text: text))
+        giveBack(lost)
+    }
+
+    /// Settles what the record and the clock decide, then waits for the next limit.
+    private func settle() {
+        let time = now()
+        if let write, time >= write.madeAt.addingTimeInterval(Self.answerWindow) {
+            giveUp(write)
+        }
+        if let record {
+            mergeSaves.settle(recorded: record.ownMerge, now: time)
+            goalSaves.settle(recorded: Self.trimmed(record.goal), now: time)
+        }
+        timer?.cancel()
+        timer = nil
+        var limits = [write?.madeAt.addingTimeInterval(Self.answerWindow)]
+        if record != nil {
+            limits += [mergeSaves.nextLimit, goalSaves.nextLimit]
+        }
+        guard let next = limits.compactMap({ $0 }).min() else { return }
+        timer = Task { [weak self, wait] in
+            do {
+                try await wait(next)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.settle()
+        }
+    }
+
+    private func giveUp(_ late: Write) {
+        givenUpRows.insert(late.id)
+        returnedRows.insert(late.id)
+        fail(late, Self.noAnswer)
+        withdrawing = Task { [link] in await link.withdraw(late.id) }
+    }
+
+    /// Puts a failed save's pick and goal back where the owner made them, unless he has newer ones there.
+    private func giveBack(_ lost: Write) {
+        if picked == nil { picked = lost.autoMerge }
+        if draft == nil { draft = lost.goal }
         dropSavedDraft()
+    }
+
+    /// Clears what `giveBack` put back, while it is still the same.
+    private func takeBack(_ lost: Write) {
+        if picked == lost.autoMerge { picked = nil }
+        if draft.map(Self.trimmed) == lost.goal { draft = nil }
     }
 
     private func dropSavedDraft() {
@@ -292,14 +409,16 @@ public final class WatchmanSettingsModel {
 
     private func dismiss(_ row: PendingAction) {
         dismissedRows.insert(row.id)
-        if failedRow?.id == row.id {
-            failedRow = nil
-        }
+        failedRows.removeAll { $0.id == row.id }
         link.dismiss(row.id)
     }
 
-    private static func goal(of row: PendingAction) -> String? {
-        WatchmanSettingsSetParams(action: row.action)?.params.goal
+    private static func params(of row: PendingAction) -> WatchmanSettingsSetParams? {
+        WatchmanSettingsSetParams(action: row.action)
+    }
+
+    private static func write(of row: PendingAction) -> Write? {
+        params(of: row).map { Write(id: row.id, autoMerge: $0.autoMerge, goal: $0.params.goal, madeAt: row.createdAt) }
     }
 
     private static func isUndelivered(_ row: PendingAction) -> Bool {

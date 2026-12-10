@@ -29,7 +29,8 @@ final class WatchmanSetupFixture: WatchmanSetupReading {
     /// A model over this record whose saves fail with `refusal`.
     func model(refusal: String = "") -> WatchmanSettingsModel {
         let model = WatchmanSettingsModel(workbenchID: 1, link: .init(
-            send: { _, _ in throw CancellationError() }, dismiss: { _ in }, sendError: { _ in refusal }, undelivered: { "" }))
+            send: { _, _ in throw CancellationError() }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in refusal },
+            undelivered: { "" }))
         model.read(from: self)
         return model
     }

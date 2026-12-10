@@ -1,5 +1,6 @@
 import SwiftUI
 import WatchtowerKit
+import WatchtowerSync
 
 /// The first-run card over the Watchman feed (watchman-settings mockup 4): who merges and an optional goal, saved
 /// together. It draws nothing once the project has its own value, and before the first record.
@@ -12,7 +13,7 @@ struct WatchmanSetupCardView: View {
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 HStack(spacing: Spacing.compact) {
                     Circle().fill(PhoneTone.purple.color).frame(width: 8, height: 8).accessibilityHidden(true)
-                    Text(WatchmanSettingsText.title(workbenchName)).font(TypeScale.rowEmphasis)
+                    Text(WatchmanSettingsText.title(workbenchName)).font(TypeScale.rowEmphasis).accessibilityAddTraits(.isHeader)
                 }
                 WatchmanMergePicker(selection: model.choice, isEnabled: model.canEdit) { model.pick($0) }
                 if let hint = model.armedHint {
@@ -54,13 +55,21 @@ enum WatchmanSettingsText {
     }
 }
 
+struct WatchmanSectionLabel: View {
+    let text: String
+
+    var body: some View {
+        Text(text).font(TypeScale.sectionHeader).accessibilityAddTraits(.isHeader)
+    }
+}
+
 struct WatchmanMergePicker: View {
     let selection: WatchmanAutoMerge?
     let isEnabled: Bool
     let select: (WatchmanAutoMerge) -> Void
 
     var body: some View {
-        Text(WatchmanSettingsText.whoMerges).font(TypeScale.sectionHeader)
+        WatchmanSectionLabel(text: WatchmanSettingsText.whoMerges)
         Picker(WatchmanSettingsText.whoMerges, selection: Binding(get: { selection }, set: { if let value = $0 { select(value) } })) {
             ForEach(WatchmanAutoMerge.allCases, id: \.self) { value in
                 Text(WatchmanSettingsText.segment(value)).tag(Optional(value))
@@ -72,17 +81,18 @@ struct WatchmanMergePicker: View {
     }
 }
 
-/// The goal as a growing field. Return ends the edit: a goal is one paragraph on the phone. `commit` runs when the
-/// owner leaves the field.
+/// The goal as a growing field. Return ends the edit: a goal is one paragraph on the phone. `submit` runs on Return,
+/// `leave` when the owner leaves the field.
 struct WatchmanGoalField: View {
     let model: WatchmanSettingsModel
     var isOptional = false
-    var commit: () -> Void = {}
+    var submit: () -> Void = {}
+    var leave: () -> Void = {}
     @FocusState private var isFocused: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
-            Text(WatchmanSettingsText.goal).font(TypeScale.sectionHeader)
+            WatchmanSectionLabel(text: WatchmanSettingsText.goal)
             if isOptional {
                 Text(WatchmanSettingsText.optional).font(TypeScale.meta).foregroundStyle(.secondary)
             }
@@ -96,15 +106,16 @@ struct WatchmanGoalField: View {
             .accessibilityLabel(WatchmanSettingsText.goal)
             .watchmanWell()
             .onChange(of: isFocused) { _, focused in
-                if !focused { commit() }
+                if !focused { leave() }
             }
             .onDisappear {
-                if isFocused { commit() }
+                if isFocused { leave() }
             }
     }
 
     private func edit(_ text: String) {
         if Self.isReturn(from: model.goal, to: text) {
+            submit()
             isFocused = false
         } else {
             model.editGoal(text)
@@ -126,15 +137,19 @@ struct WatchmanSaveStatus: View {
         if model.isSaving {
             HStack(spacing: Spacing.compact) {
                 ProgressView().controlSize(.small)
-                Text(isOnline ? BoardWriteText.sending : BoardWriteText.waitingForMac).font(TypeScale.meta).foregroundStyle(.secondary)
+                // The heartbeat goes stale with the clock alone.
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(Self.caption(heartbeat: env.workbenchReplica.snapshot.heartbeat, now: context.date))
+                        .font(TypeScale.meta).foregroundStyle(.secondary)
+                }
             }
         } else if let problem = model.problem {
             Text(problem).font(.footnote).foregroundStyle(.red).textSelection(.enabled)
         }
     }
 
-    private var isOnline: Bool {
-        MacStatus(heartbeat: env.workbenchReplica.snapshot.heartbeat, now: Date()).isOnline
+    static func caption(heartbeat: HeartbeatPayload?, now: Date) -> String {
+        MacStatus(heartbeat: heartbeat, now: now).isOnline ? BoardWriteText.sending : BoardWriteText.waitingForMac
     }
 }
 

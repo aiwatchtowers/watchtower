@@ -574,7 +574,7 @@ final class HubSession {
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
-        watchmanSettings = WatchmanSettingsCenter(store: store, outbox: outbox)
+        watchmanSettings = WatchmanSettingsCenter(store: store, outbox: outbox, now: now, sleep: sleep)
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
         // change at the same moment.

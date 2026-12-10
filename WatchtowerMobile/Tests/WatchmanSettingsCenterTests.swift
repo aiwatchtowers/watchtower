@@ -50,6 +50,37 @@ final class WatchmanSettingsCenterTests: XCTestCase {
         XCTAssertNil(queued(session))
     }
 
+    /// The tower is off: the save leaves the outbox after ten minutes, so it cannot land later.
+    func testAnUnansweredSaveIsWithdrawn() async throws {
+        let sleeper = TickSleeper()
+        let clock = MutableClock()
+        let session = try makeSession(sleeper: sleeper, clock: clock)
+        await session.waitForBoot()
+        session.watchmanSettings.reading = WatchmanSetupFixture(value: "off", source: "project")
+        let model = session.watchmanSettings.model(workbenchID: 1)
+        model.setAutoMerge(.all)
+        try await poll({ self.queued(session) != nil }, "the save queued")
+        try await poll({ sleeper.requested.contains { $0 > .seconds(590) && $0 <= .seconds(600) } }, "the window timed")
+        clock.advance(601)
+        sleeper.tick()
+        try await poll({ !model.isSaving }, "the save given up")
+        XCTAssertEqual(model.autoMerge, .off)
+        XCTAssertEqual(model.problem, WatchmanSettingsModel.noAnswer)
+        try await poll({ self.queued(session) == nil }, "the save withdrawn")
+        XCTAssertEqual(model.problem, WatchmanSettingsModel.noAnswer)
+    }
+
+    /// The caption follows the clock: a heartbeat gone stale reads as a tower that is away.
+    func testTheCaptionFollowsTheClock() {
+        let at = Date(timeIntervalSince1970: 1_765_000_000)
+        let heartbeat = HeartbeatPayload(
+            updatedAt: at, appVersion: "1.0", hubID: "hub", macName: "Acme Mac", flavor: .default,
+            lastPublishAt: at, lastRelayAt: at, relayBacklog: 0, accounts: [],
+            enabledAt: at, ownerUser: "_user", sharing: .none)
+        XCTAssertEqual(WatchmanSaveStatus.caption(heartbeat: heartbeat, now: at), BoardWriteText.sending)
+        XCTAssertEqual(WatchmanSaveStatus.caption(heartbeat: heartbeat, now: at + 3600), BoardWriteText.waitingForMac)
+    }
+
     /// A source set after the screen asked for its model still reaches it (the slice mounts later than the session).
     func testALateSourceReachesAnOpenModel() async throws {
         let session = try makeSession()
@@ -70,9 +101,8 @@ final class WatchmanSettingsCenterTests: XCTestCase {
         (try? session.store.pendingActions())?.first { $0.action.kind == .watchmanAct }
     }
 
-    private func makeSession() throws -> HubSession {
-        let sleeper = TickSleeper()
-        let clock = MutableClock()
+    private func makeSession(sleeper: TickSleeper? = nil, clock: MutableClock = MutableClock()) throws -> HubSession {
+        let sleeper = sleeper ?? TickSleeper()
         let session = try HubSession(
             transport: InMemoryCloudTransport(),
             replicaPath: try makeReplicaPath(),
