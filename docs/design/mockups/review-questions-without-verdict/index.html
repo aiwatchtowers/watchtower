@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Review asks with questions: answer without a verdict</title>
+<meta name="claude:search" content="Mockups of a review ask that carries questions: the Mac drawer's answer bar with Request changes and Send answer, the closed asks list row, and the iPhone ask screen's bottom bar and closed answer.">
+<style>
+/* Mockups for spec 2026-12-11-review-questions-without-verdict-design.md.
+   Every element here is described in the spec text; nothing else is drawn.
+   Placeholder data only (acme, example.com). Light mode. */
+:root{--bg:#ececec;--win:#fff;--hair:#d9d9d9;--sec:#6e6e73;--blue:#0a64d8;--fill:#f4f4f5;--ph-hair:rgba(60,60,67,.29);--ph-sec:rgba(60,60,67,.6);--ph-blue:#007aff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;padding:28px;background:#d9d9de;font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",Helvetica,Arial,sans-serif;color:#1d1d1f}
+h1{font-size:20px;margin:0 0 6px}h2{font-size:16px;margin:28px 0 10px}p.lead{margin:0 0 18px;max-width:820px;color:#3c3c43}
+.row{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start}
+.cell{display:flex;flex-direction:column;gap:8px}
+.cap{font-size:12px;color:#3c3c43;max-width:440px}.cap b{color:#000}
+.new{outline:2px dashed #e5484d;outline-offset:2px;border-radius:6px}
+/* Mac drawer */
+.drawer{width:440px;background:var(--win);border:1px solid var(--hair);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.dh{padding:10px 14px;border-bottom:1px solid var(--hair);display:flex;gap:8px;align-items:baseline}
+.dh .k{color:#b45309;font-weight:600}.dh .id{color:var(--sec)}.dh .t{font-weight:600;flex:1}
+.sec{padding:12px 14px;border-bottom:1px solid var(--hair)}
+.bubble{background:var(--fill);border-radius:8px;padding:8px 10px}
+.q{margin-top:10px}.q .qt{font-weight:600;margin-bottom:6px}
+.opt{display:flex;gap:8px;align-items:flex-start;padding:5px 8px;border:1px solid var(--hair);border-radius:6px;margin-bottom:5px}
+.opt .dot{width:12px;height:12px;border-radius:50%;border:1.5px solid #8e8e93;margin-top:2px;flex:none}
+.opt.on{border-color:var(--blue);background:#eef4fd}.opt.on .dot{border:4px solid var(--blue)}
+.opt .d{color:var(--sec);font-size:12px}
+.doc{padding:12px 14px;border-bottom:1px solid var(--hair);color:#333;font-size:12px}
+.doc h4{margin:0 0 4px;font-size:13px}
+.note{margin:8px 14px;border:1px solid var(--hair);border-radius:6px;padding:6px 8px;color:#8e8e93}
+.bar{padding:10px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--hair)}
+.bar .why{font-size:11px;color:var(--sec)}
+.btns{display:flex;gap:8px;align-items:center}
+.btn{padding:3px 10px;border:1px solid #c7c7cc;border-radius:6px;background:#fff}
+.btn.p{background:var(--blue);color:#fff;border-color:var(--blue)}
+.btn.off{opacity:.4}
+.sp{flex:1}
+.tip{font-size:11px;color:var(--sec)}
+/* closed list */
+.list{width:440px;background:var(--win);border:1px solid var(--hair);border-radius:10px;overflow:hidden}
+.lr{padding:8px 12px;border-bottom:1px solid var(--hair)}.lr:last-child{border-bottom:0}
+.lr .t{font-weight:600}.lr .o{color:var(--sec);font-size:12px}
+.chip{display:inline-block;font-size:11px;padding:0 6px;border-radius:8px;background:#e8f5e9;color:#2e7d32;margin-left:6px}
+/* phone */
+.ph{width:330px;height:660px;border-radius:44px;background:#fff;border:10px solid #1c1c1e;overflow:hidden;display:flex;flex-direction:column;font-size:15px}
+.st{height:34px;flex:none;display:flex;justify-content:space-between;padding:8px 22px 0;font-weight:600;font-size:14px}
+.nv{flex:none;height:40px;display:flex;align-items:center;padding:0 12px;color:var(--ph-blue);border-bottom:.5px solid var(--ph-hair)}
+.body{flex:1;overflow:hidden;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.kind{color:#b45309;font-weight:600;font-size:13px}.ttl{font-size:20px;font-weight:700;line-height:1.2}
+.meta{font-size:12px;color:var(--ph-sec)}
+.card{border:.5px solid var(--ph-hair);border-radius:12px;overflow:hidden}
+.card .r{padding:10px 12px;border-bottom:.5px solid var(--ph-hair)}.card .r:last-child{border-bottom:0}
+.card .r .l{font-size:12px;color:var(--ph-sec)}
+.pick{display:flex;justify-content:space-between}
+.pick.on{color:var(--ph-blue);font-weight:600}
+.para{font-size:14px;color:#333}
+.bb{flex:none;border-top:.5px solid var(--ph-hair);padding:10px 14px 24px;display:flex;flex-direction:column;gap:8px;background:#f9f9f9}
+.fld{border:.5px solid var(--ph-hair);border-radius:10px;padding:8px 10px;color:#a1a1a6;background:#fff;font-size:14px}
+.fl{font-size:12px;color:var(--ph-sec)}
+.pb{display:flex;gap:8px}
+.pbtn{flex:1;text-align:center;padding:11px 0;border-radius:12px;font-weight:600}
+.pbtn.s{background:rgba(118,118,128,.12);color:var(--ph-blue)}
+.pbtn.p{background:var(--ph-blue);color:#fff}
+.pbtn.off{opacity:.35}
+.foot{font-size:12px;color:var(--ph-sec);text-align:center}
+.sh{font-size:13px;font-weight:600;color:var(--ph-sec);text-transform:uppercase;letter-spacing:.02em}
+</style></head>
+<body>
+<h1>Review asks with questions: answer without a verdict</h1>
+<p class="lead">Today's Mac drawer for the same ask: <a href="current-open-light.png">open</a> (Dismiss · Request changes · Approve) and <a href="current-answered-light.png">answered</a> (unchanged by this spec). A review ask whose document type is not spec or plan and that carries questions. Answering the questions is the answer: <b>Send answer</b> takes the place of <b>Approve</b>; <b>Request changes</b> stays. Red dashed outlines mark what is new. Sample data only (acme, example.com).</p>
+
+<h2>Mac: the ask drawer (§5.1)</h2>
+<div class="row">
+<div class="cell">
+<div class="drawer">
+  <div class="dh"><span class="id">#412</span><span class="t">Session cache: pick A, B or C<br><span style="font-weight:400;color:#6e6e73;font-size:11px">Review · just now</span></span></div>
+  <div class="sec">
+    <div class="bubble">The three options and their trade-offs are in the document.</div>
+    <div class="q"><div class="qt">Which cache backend for the session store?</div>
+      <div class="opt"><span class="dot"></span><div>A: in-process LRU<div class="d">fastest, lost on restart</div></div></div>
+      <div class="opt"><span class="dot"></span><div>B: SQLite table<div class="d">survives restarts, one writer</div></div></div>
+      <div class="opt"><span class="dot"></span><div>C: Redis<div class="d">shared, a new dependency</div></div></div>
+      <div class="note" style="margin:0">Other…</div>
+    </div>
+    <div class="q"><div class="qt">Ship behind a flag?</div>
+      <div class="opt"><span class="dot"></span><div>Yes</div></div>
+      <div class="opt"><span class="dot"></span><div>No</div></div>
+    </div>
+  </div>
+  <div class="doc"><h4>docs/decisions/session-cache.md</h4># Session cache: three options<br>The login redirect reads the session three times per request…<br>## A: in-process LRU …</div>
+  <div class="note">Note for the agent (optional)</div>
+  <div class="bar">
+    <div class="why">Answer every question</div>
+    <div class="btns"><span class="btn">Dismiss</span><span class="sp"></span><span class="btn off">Request changes</span><span class="btn p off new">Send answer</span></div>
+  </div>
+</div>
+<div class="cap"><b>M1 — open, questions not answered.</b> The blocker line says what is missing; both answer buttons are off. Request changes keeps ⌘⇧↩.</div>
+</div>
+
+<div class="cell">
+<div class="drawer">
+  <div class="dh"><span class="id">#412</span><span class="t">Session cache: pick A, B or C<br><span style="font-weight:400;color:#6e6e73;font-size:11px">Review · just now</span></span></div>
+  <div class="sec">
+    <div class="q"><div class="qt">Which cache backend for the session store?</div>
+      <div class="opt"><span class="dot"></span><div>A: in-process LRU</div></div>
+      <div class="opt on"><span class="dot"></span><div>B: SQLite table</div></div>
+      <div class="opt"><span class="dot"></span><div>C: Redis</div></div>
+    </div>
+    <div class="q"><div class="qt">Ship behind a flag?</div>
+      <div class="opt on"><span class="dot"></span><div>Yes</div></div>
+      <div class="opt"><span class="dot"></span><div>No</div></div>
+    </div>
+  </div>
+  <div class="doc"><h4>docs/decisions/session-cache.md</h4>…</div>
+  <div class="note">Note for the agent (optional)</div>
+  <div class="bar">
+    <div class="btns"><span class="btn">Dismiss</span><span class="sp"></span><span class="btn">Request changes</span><span class="btn p new">Send answer</span></div>
+  </div>
+</div>
+<div class="cap"><b>M2 — open, every question answered.</b> Send answer (⌘↩) stores the answers with no verdict. Request changes (⌘⇧↩) stores them with the verdict changes, as today. Their tooltips read "Shortcut: ⌘↩" and "Shortcut: ⌘⇧↩".</div>
+</div>
+</div>
+
+<h2>Mac: closed asks list (§5.2)</h2>
+<div class="row">
+<div class="cell">
+<div class="list">
+  <div class="lr"><span class="t">Session cache: pick A, B or C</span><span class="chip">Delivered</span><div class="o new">B: SQLite table; Yes</div></div>
+  <div class="lr"><span class="t">Spec: login redirect keeps the return URL after SSO</span><span class="chip">Delivered</span><div class="o">Approved · 3 comments</div></div>
+</div>
+<div class="cap"><b>M3 — a review answered without a verdict.</b> Its row shows the picks, as a question's row does (then comments and the note, as a review's row does). A review with a verdict is unchanged.</div>
+</div>
+</div>
+
+<h2>iPhone: the ask screen (§5.3)</h2>
+<div class="row">
+<div class="cell">
+<div class="ph">
+  <div class="st"><span>9:41</span><span>●●●</span></div>
+  <div class="nv">‹ Asks</div>
+  <div class="body">
+    <div><span class="kind">Review</span> <span class="meta">#412 · 2 of 2</span></div>
+    <div class="ttl">Session cache: pick A, B or C</div>
+    <div class="meta">The three options and their trade-offs are in the document.</div>
+    <div class="sh">Ship behind a flag?</div>
+    <div class="card"><div class="r pick on">Yes <span>✓</span></div><div class="r pick">No</div></div>
+    <div class="meta">docs/decisions/session-cache.md</div>
+    <div class="para"># Session cache: three options</div>
+    <div class="para">The login redirect reads the session three times per request…</div>
+  </div>
+  <div class="bb">
+    <div class="fl">Note</div>
+    <div class="fld">Anything else for the agent (optional)</div>
+    <div class="pb"><span class="pbtn s off">Request changes</span><span class="pbtn p new">Send answer</span></div>
+    <div class="meta">Request changes needs a note or a comment</div>
+  </div>
+</div>
+<div class="cap"><b>P1 — open, every question answered.</b> The bottom bar keeps the note and Request changes; Send answer replaces Approve. Request changes still waits for a note or a comment and says so.</div>
+</div>
+
+<div class="cell">
+<div class="ph">
+  <div class="st"><span>9:41</span><span>●●●</span></div>
+  <div class="nv">‹ Asks</div>
+  <div class="body">
+    <div><span class="kind" style="color:#6e6e73">Review</span> <span class="meta">#412</span></div>
+    <div class="ttl">Session cache: pick A, B or C</div>
+    <div class="sh">Answered and delivered</div>
+    <div class="card">
+      <div class="r"><div class="l">Which cache backend for the session store?</div>B: SQLite table</div>
+      <div class="r"><div class="l">Ship behind a flag?</div>Yes</div>
+    </div>
+  </div>
+</div>
+<div class="cap"><b>P2 — closed, answered without a verdict.</b> No Verdict line; one line per question, then comments and the note when there are any. Same code as today's closed question.</div>
+</div>
+</div>
+</body></html>
