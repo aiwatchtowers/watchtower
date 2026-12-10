@@ -331,6 +331,58 @@ func TestWatchmanAct_RevokedReplayGetsNoResult(t *testing.T) {
 	wantSetup(t, e.db, wb, "off", later)
 }
 
+// TestWatchmanAct_LateSaveExpires: a save delivered past the kind's window is
+// answered expired and leaves the Mac's newer choice; one within it, and a
+// Retry of the late one (same tower request, a new action dated now), apply.
+func TestWatchmanAct_LateSaveExpires(t *testing.T) {
+	if watchmanActMaxAge != 10*time.Minute {
+		t.Fatalf("window %s: the phone waits 10 minutes (Kit WatchmanSettingsModel.answerWindow)", watchmanActMaxAge)
+	}
+	e, wb := newWatchmanEnv(t)
+	cfg, phone := linkedPhone(t, e.store, e.disp, func() time.Time { return inboxNow })
+	send := func(request string, age time.Duration, goal string) wire.ActionRequest {
+		t.Helper()
+		a := phone.NewAction(watchmanActKind)
+		a.Params = e.request(watchmanActKind, nil, settingsSave(request, wb, "all", goal)).Action.Params
+		a.CreatedAt = wire.Time{Time: inboxNow.Add(-age)}
+		seq, err := phone.Queue(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := phone.Send(seq); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := actions.NewProcessor(cfg).Pass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := phone.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		echo, ok := phone.Echoes[seq]
+		if !ok {
+			t.Fatalf("no echo of action %d", seq)
+		}
+		return echo
+	}
+	newer := "Ship reports"
+	if _, err := watchmanact.SaveProjectSetup(e.db, wb, "auto_merge", "off", &newer, inboxNow); err != nil {
+		t.Fatal(err)
+	}
+
+	if echo := send(watchmanRequest1, watchmanActMaxAge+time.Second, "Late"); echo.Status != wire.StatusExpired {
+		t.Fatalf("late save: echo %s, want expired", echo.Status)
+	}
+	wantSetup(t, e.db, wb, "off", newer)
+	if echo := send(watchmanRequest2, watchmanActMaxAge-time.Second, "In time"); echo.Status != wire.StatusApplied {
+		t.Fatalf("save in the window: echo %s, want applied", echo.Status)
+	}
+	wantSetup(t, e.db, wb, "all", "In time")
+	if echo := send(watchmanRequest1, 0, "Late"); echo.Status != wire.StatusApplied {
+		t.Fatalf("Retry of the late save: echo %s, want applied", echo.Status)
+	}
+	wantSetup(t, e.db, wb, "all", "Late")
+}
+
 // TestWatchmanAct_MobilePolicyOff: off refuses; workbench_only keeps the
 // workbench, and Watchman's setup is part of it.
 func TestWatchmanAct_MobilePolicyOff(t *testing.T) {

@@ -1006,6 +1006,10 @@ is one more row. The handler reads the device row at each call and passes the gr
   refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind.
 - **No result when applied.** The processor repeats a stored outcome without asking the handler, so after a revoke it would
   still hand out what the result held (`prev`, the old goal).
+- **A 10-minute window** (`watchmanActMaxAge`, the whole kind): a save made while the Mac was away is answered `expired`
+  instead of overriding a newer choice made on the Mac. The phone stops waiting after the same time
+  (`WatchmanSettingsModel.answerWindow`; change both together) and withdraws the action from its outbox. A Retry is a new
+  action dated at its tap.
 
 ## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
 

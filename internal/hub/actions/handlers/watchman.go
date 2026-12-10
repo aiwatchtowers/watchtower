@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/state"
@@ -16,6 +17,11 @@ import (
 // watchmanActKind is the phone's one route to Watchman's tower commands: its
 // params are {command, params}, params being that command's generated request.
 const watchmanActKind = "watchman_act"
+
+// watchmanActMaxAge is the kind's window: a save the phone queued while the
+// Mac was away must not override a newer choice made on the Mac. The phone
+// stops waiting after the same time (Kit WatchmanSettingsModel.answerWindow).
+const watchmanActMaxAge = 10 * time.Minute
 
 // The watchman_act refusals the hub words itself (the tower words its own).
 const (
@@ -42,6 +48,7 @@ var watchmanCommands = map[string]watchmanCommand{
 
 func watchmanActOptions() actions.KindOptions {
 	return actions.KindOptions{
+		MaxAge: watchmanActMaxAge,
 		Nudges: nudgeNames(watchmanActKind),
 		NonIdempotentFor: func(params json.RawMessage) bool {
 			var p struct {
