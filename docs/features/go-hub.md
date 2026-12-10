@@ -1152,9 +1152,16 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **The Watchman chat** is the `watchman_goal` conversation of the session's target, the Mac's own.
   `watchman_chat_start` opens it (`conflict` / `stale` when the session is on another target by now); from there it is
   the Tune path: `tune_turn`, `tune_cancel`, `tune_feed_request` and the `tune_feed` record. Its child runs
-  `--compose watchman_goal` with no tools and no `--purpose` (`composedChats` in `tune_runner.go`). A resend with the
+  `--compose watchman_goal --tools chat --surface watchman` bound to the target, so it has the surface's three tools and
+  nothing else, and no `--purpose` (`composedChats` in `tune_runner.go`, `TestTuneRunner_WatchmanTurnArgv`,
+  `TestTuneRunner_WatchmanTurnMountsItsSurface`). A resend with the
   same `client_key` is the same turn, after a hub restart too (`TestHubWatchmanChat_RetrySameClientKeyOneTurn`).
-
+- **The chat's cards.** `tune_feed` lists the conversation's proposals, and the card itself is the Inbox's
+  (`a<action id>`). The phone answers it with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant,
+  the digest of the args the owner saw, and for `watchman_agent_line` the daemon that can type it. While its Watchman
+  worker does not run, the approve is refused with that sentence and the card stays
+  (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatCardOfAnotherChat`,
+  `TestInboxAct_WatchmanLineNeedsDelivery`).
 - **Grants** are read when the action is applied, not when it was sent, and again right before the write, after the
   slow preparation (the learning estimate, the worktree lookups): a grant taken away, or a phone unlinked or linked
   anew, in between refuses it `not_permitted` and nothing is written (`TestHubWatchmanHandOver_NoGrantNotPermitted`,

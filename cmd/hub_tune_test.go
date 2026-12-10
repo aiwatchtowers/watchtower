@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/inboxtune"
+	"watchtower/internal/tools"
 )
 
 // resetAIQueryFlags puts every `ai query` flag (and the persistent ones it
@@ -56,6 +57,26 @@ func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 	require.Equal(t, "/hub/config.yaml", flagConfig)
 	require.Equal(t, "inbox_tune.chat", aiFlagPurpose)
 	require.Equal(t, "zenith", flagWorkspace)
+}
+
+// TestTuneRunner_WatchmanTurnMountsItsSurface: the hub's Watchman child's
+// argv, parsed by `ai query`'s own flags, is a tool turn of the watchman
+// surface that passes the binding checks on its own target's chat and on no
+// other; the surface has its three tools (TestWatchmanChat_MountsOnlyItsThreeTools).
+func TestTuneRunner_WatchmanTurnMountsItsSurface(t *testing.T) {
+	resetAIQueryFlags(t)
+	database := openMCPTestDB(t)
+	_, err := database.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+		VALUES (12, 'c', 'watchman_goal', '7', 1, 1), (13, 'c', 'watchman_goal', '8', 1, 1)`)
+	require.NoError(t, err)
+	turn := handlers.TuneTurn{ConversationID: 12, ContextType: "watchman_goal", ContextID: "7", TurnID: "hub-K1"}
+	argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", turn, true)
+	require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
+	require.NoError(t, checkComposedBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType))
+	require.Equal(t, []string{"chat", tools.SurfaceWatchman, "watchman_goal", ""},
+		[]string{aiFlagTools, aiFlagSurface, aiFlagCompose, aiFlagPurpose})
+	require.NoError(t, checkNarrowContext(database, aiFlagSurface, aiFlagConversation, aiFlagContextID))
+	require.Error(t, checkNarrowContext(database, aiFlagSurface, 13, aiFlagContextID))
 }
 
 // TestTuneRunner_ChildRunsInTheHubsWorkspace: with several workspaces
