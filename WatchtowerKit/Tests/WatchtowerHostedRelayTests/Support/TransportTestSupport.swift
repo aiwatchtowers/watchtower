@@ -18,6 +18,8 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
         var ops: [String] = []
         var hold: ((Relay_V1_Request) -> Bool)?
         var held: CheckedContinuation<Void, Never>?
+        var holdGet: ((URL) -> Bool)?
+        var heldGet: CheckedContinuation<Void, Never>?
         var park: ((Relay_V1_Request) -> Bool)?
         var nextParked = 0
         var parked: [Int: (request: Relay_V1_Request, continuation: CheckedContinuation<Void, any Error>)] = [:]
@@ -62,6 +64,27 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
         let held = state.withLock { state -> CheckedContinuation<Void, Never>? in
             defer { state.held = nil }
             return state.held
+        }
+        held?.resume()
+    }
+
+    /// Holds the next blob GET `matches` accepts until `releaseGet()` (`holdingGet` once it waits); a release that
+    /// comes first lets it through.
+    func holdNextGet(where matches: @escaping (URL) -> Bool) {
+        state.withLock { $0.holdGet = matches }
+    }
+
+    var holdingGet: Bool {
+        state.withLock { $0.heldGet != nil }
+    }
+
+    func releaseGet() {
+        let held = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            defer {
+                state.heldGet = nil
+                state.holdGet = nil
+            }
+            return state.heldGet
         }
         held?.resume()
     }
@@ -148,6 +171,13 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
     }
 
     func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
+        if state.withLock({ state in
+            guard let hold = state.holdGet, hold(url) else { return false }
+            state.holdGet = nil
+            return true
+        }) {
+            await withCheckedContinuation { continuation in state.withLock { $0.heldGet = continuation } }
+        }
         let hook = state.withLock { state -> ((URL) -> Int?)? in
             state.gets.append(url)
             return state.download

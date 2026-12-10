@@ -68,6 +68,11 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// The pull's waker, waiting for a zone owed mid-pull, and a wake that came before it waited (`runLanes`).
     var laneWake: CheckedContinuation<Void, Never>?
     var laneWakeOwed = false
+    /// Socket events' watch on the pull they started or joined (`pullForEvent`), one per pull, and the zones owed by
+    /// events that came while a cancelled pull was still ending.
+    var eventPullWatchers: [Task<Void, any Error>: Task<Void, Never>] = [:]
+    var zonesAfterCancelledPull: Set<CloudZoneID> = []
+    var afterCancelledPullWatcher: Task<Void, Never>?
     /// Until when a stalled resync of a zone waits (`HostedRelayTransport+Pull.swift`).
     var resyncHolds: [CloudZoneID: Date] = [:]
     /// The flush in flight and how many flushes have started (`HostedRelayTransport+Save.swift`).
@@ -312,11 +317,9 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
             // The lanes the event's own records do not bring up to date are read (live link R1).
             let lanes = cloudZones(zone).filter { !applyInline(zone: $0, seq: seq, records: records) }
             guard !lanes.isEmpty else { return }
-            do {
-                try await pullZones(Set(lanes))
-            } catch {
-                Self.logger.error("relay pull after a zone event failed, \(Self.kind(lanes[0]), privacy: .public)")
-            }
+            // Never awaits the pull: the session delivers this owner's events one at a time, and a mailbox event
+            // (the Mac's heartbeat copy) must reach the running pull while a long data-zone read goes on (#2771).
+            pullForEvent(lanes)
         case let .zoneRefused(zone, error):
             if generation == nil || generation == attachGeneration { refusedZones.insert(zone) }
             // A pair zone is both lanes: the refusal is noted once, for the relay lane (the hello's).
@@ -363,6 +366,9 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     func detachFromSession() async {
         guard attached else { return }
         attached = false
+        // The pulls socket events started or joined stop with the socket, as when the event reader awaited them.
+        for watcher in eventPullWatchers.values { watcher.cancel() }
+        afterCancelledPullWatcher?.cancel()
         await session.detach(owner: ObjectIdentifier(owner))
     }
 

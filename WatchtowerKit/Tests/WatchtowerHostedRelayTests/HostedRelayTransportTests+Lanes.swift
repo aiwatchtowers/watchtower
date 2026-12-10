@@ -70,7 +70,7 @@ extension HostedRelayTransportTests {
 
         // The hub's newer heartbeat copy lands in the mailbox mid-pull.
         let seq = try await macSave(mac, mailboxZone, "m3")
-        let event = Task { await transport.handle(.zoneChanged(zone: mailboxZone, seq: seq)) }
+        let event = Task { await self.deliver(transport, .zoneChanged(zone: mailboxZone, seq: seq)) }
         await settle("the mailbox is read again before the data page comes") {
             pages.withLock { $0 } == [.relay, .relay]
         }
@@ -108,7 +108,7 @@ extension HostedRelayTransportTests {
         }
 
         let seq = try await macSave(mac, data, "d3")
-        let event = Task { await transport.handle(.zoneChanged(zone: data, seq: seq)) }
+        let event = Task { await self.deliver(transport, .zoneChanged(zone: data, seq: seq)) }
         await settle("the data event joined the pull") { await transport.zonesToPull.contains(.data) }
         // Give the pull every chance to start a second data read alongside the held one.
         for _ in 0..<1_000 { await Task.yield() }
@@ -124,5 +124,49 @@ extension HostedRelayTransportTests {
         XCTAssertEqual(reads.count, 2, "the held read, then one read from its cursor")
         XCTAssertLessThan(try XCTUnwrap(reads.first), try XCTUnwrap(reads.last), "the second read starts past the first")
         XCTAssertEqual(log.fetches, fetchesBefore + 1, "one engine call for the whole round")
+    }
+
+    /// Through the session's reader, which hands this transport its events one at a time: a data event whose pull is
+    /// held mid-page (its attachment's download) does not hold the next event, so the mailbox's (the Mac's heartbeat
+    /// copy) is read and buffered while the data pull still waits.
+    func testSocketMailboxEventDuringAHeldDataPullIsBufferedAtOnce() async throws {
+        var http: InterceptingRelayHTTP?
+        let (mac, phone) = try await hub { base in
+            let intercepting = InterceptingRelayHTTP(base)
+            http = intercepting
+            return intercepting
+        }
+        let intercepting = try XCTUnwrap(http)
+        let data = dataZone(mac)
+        let mailboxZone = mailbox(mac, phone)
+        try await macSave(mac, data, "d1")
+        try await macSave(mac, mailboxZone, "m1")
+        let store = try TransportStore.inMemory()
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
+        await transport.start()
+        await waitUntilLive(await transport.session)
+        await settle("the connect's first reads ended") {
+            await transport.pullTask == nil
+                && (try? self.names(store, .data)) == ["d1"] && (try? self.names(store, .relay)) == ["m1"]
+        }
+        let pages = await recordPageZones(transport)
+
+        // The data pull's page waits on its attachment's download: a long data-zone read.
+        defer { intercepting.releaseGet() }
+        intercepting.holdNextGet { _ in true }
+        let attachment = try await macUpload(mac, data, Data("blob".utf8))
+        try await macSave(mac, data, "d2", attachmentID: attachment)
+        await settle("the data event's pull is held on the download") { intercepting.holdingGet }
+
+        try await macSave(mac, mailboxZone, "m2")
+        await settle("the mailbox event is read while the data pull is held") {
+            (try? self.names(store, .relay)) == ["m1", "m2"]
+        }
+        XCTAssertTrue(intercepting.holdingGet, "the data pull still waits")
+        XCTAssertEqual(pages.withLock { $0 }, [.relay], "the mailbox page is announced before the data page")
+        XCTAssertEqual(try names(store, .data), ["d1"])
+
+        intercepting.releaseGet()
+        await settle("the data pull ends") { (try? self.names(store, .data)) == ["d1", "d2"] }
     }
 }

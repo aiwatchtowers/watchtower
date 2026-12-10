@@ -33,6 +33,58 @@ extension HostedRelayTransport {
         }
     }
 
+    /// A socket event's pull of `lanes`, started or joined without waiting for it (#2771): the zones are owed and the
+    /// lanes woken (or a pull started) in this step on the actor, so the next event is delivered at once. A watcher
+    /// per pull logs its failure and is cancelled with the socket (`detachFromSession`), which cancels the pull, as it
+    /// did while the event reader awaited it. A cancelled pull still ending is not waited on here either: the zones
+    /// wait aside, and its watcher pulls them once it has ended (unless the socket went meanwhile).
+    func pullForEvent(_ lanes: [CloudZoneID]) {
+        if let ending = pullTask, ending.isCancelled {
+            zonesAfterCancelledPull.formUnion(lanes)
+            guard afterCancelledPullWatcher == nil else { return }
+            afterCancelledPullWatcher = Task { [weak self] in
+                _ = await ending.result
+                await self?.pullAfterCancelledPull()
+            }
+            return
+        }
+        zonesToPull.formUnion(lanes)
+        let task: Task<Void, any Error>
+        if let running = pullTask {
+            wakeLanes()
+            task = running
+        } else {
+            task = Task { try await self.drainPulls() }
+            pullTask = task
+        }
+        guard eventPullWatchers[task] == nil else { return }
+        let kind = Self.kind(lanes[0])
+        eventPullWatchers[task] = Task { [weak self] in
+            do {
+                try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+            } catch {
+                Self.logger.error("relay pull after a zone event failed, \(kind, privacy: .public)")
+            }
+            await self?.forgetEventPullWatcher(task)
+        }
+    }
+
+    private func pullAfterCancelledPull() {
+        afterCancelledPullWatcher = nil
+        let zones = zonesAfterCancelledPull
+        zonesAfterCancelledPull = []
+        guard !zones.isEmpty, !Task.isCancelled else { return }
+        pullForEvent(CloudZoneID.allCases.filter(zones.contains))
+    }
+
+    private func forgetEventPullWatcher(_ task: Task<Void, any Error>) {
+        eventPullWatchers[task] = nil
+    }
+
     /// Buffers a zone event's own records in place of a `changes` read (live link R1); true when `zone` needs no
     /// read for this event. Only while no pull is in flight (a pull reads from the cursor this would move), no
     /// resync or first load is owed, and the transport is neither stopped nor held; an event at the cursor is
