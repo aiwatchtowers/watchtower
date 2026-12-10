@@ -522,6 +522,13 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 	if errors.Is(parentErr, sql.ErrNoRows) {
 		parentErr = nil
 	}
+	// The status it leaves, for the goal judge's trigger; a failed read only
+	// misses the end of a review (the judge's pass catches up on those).
+	var oldStatus string
+	oldErr := q.QueryRow(`SELECT status FROM targets WHERE id = ?`, id).Scan(&oldStatus)
+	if errors.Is(oldErr, sql.ErrNoRows) {
+		oldErr = nil
+	}
 
 	var err error
 	if column == nil {
@@ -545,6 +552,17 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 	if parentErr != nil {
 		cascadeErr = fmt.Errorf("looking up target %d parent failed, so its progress was not recomputed: %w",
 			id, parentErr)
+	}
+
+	if oldErr != nil {
+		cascadeErr = errors.Join(cascadeErr, fmt.Errorf("reading target %d's status before its change: %w", id, oldErr))
+	}
+	// A task done, or its review over, makes the judge due for the goals over
+	// it (watchman mode spec §5).
+	if judgeWorthy(oldStatus, newStatus) {
+		if err := markGoalsDueOn(q, int64(id), time.Now()); err != nil {
+			cascadeErr = errors.Join(cascadeErr, err)
+		}
 	}
 
 	// Recompute own progress from status (leaf target with no children).
