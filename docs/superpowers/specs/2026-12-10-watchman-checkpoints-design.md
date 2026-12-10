@@ -4,7 +4,7 @@ Target #2732, umbrella #2729 "Watchman v2" (branch `feature/watchman-v2`).
 Adds to [Watchman mode](2026-12-09-watchman-mode-design.md) (the hand-over sheet, the phone) and to
 [Watchman settings](2026-12-08-watchman-settings-design.md) (#2730: the settings store, the setup card, Project setup).
 Mockups (approved, ask #2342): [docs/design/mockups/watchman-checkpoints/](../../design/mockups/watchman-checkpoints/README.md),
-live copy https://claude.ai/artifact/VsbMttUMJBEXgZ12KzzTLe. Section 6 (other states of the sheet) came later and is approved with this spec.
+live copy https://claude.ai/artifact/VsbMttUMJBEXgZ12KzzTLe. Section 6 (other states of the sheet) came later and was approved with this spec (ask #2347).
 
 ## Problem
 
@@ -23,11 +23,11 @@ owner wants a setting per project: for the design, the spec and the plan, "me" o
 | C5 | A design review is a review ask with the new `doc_type: design`. A review without a label the app knows is `other`, and Watchman decides it. | ask #2303 |
 | C6 | On the very first project all three are pre-set to Me, and the person is made to set them up. | ask #2342 |
 | C7 | Work already handed over on a project without these settings goes on as now (Watchman approves) until the owner chooses. | ask #2342 |
-| C8 | How C6 is enforced: no new hand-over goes through on a project until all three are stored. The three rows are open in the sheet, and pressing Hand over (or Save on the setup card) with them on screen stores them. Skipping the setup card moves the question to the first hand-over. There is no extra "confirm" button, so an owner can press Hand over without reading the rows; they then get the pre-set values, which on the first project are all Me. | author's reading of C6, **for the owner to confirm in this review** |
+| C8 | How C6 is enforced: no new hand-over goes through on a project until all three are stored. The three rows are open in the sheet, and pressing Hand over (or Save on the setup card) with them on screen stores them. Skipping the setup card moves the question to the first hand-over. There is no extra "confirm" button, so an owner can press Hand over without reading the rows; they then get the pre-set values, which on the first project are all Me. | author's reading of C6, confirmed in ask #2347 |
 | C9 | The setting is enforced in code before any model call. No goal, instruction or learned rule can give Watchman a review the owner kept. | author; follows from C1 |
-| C10 | On a project with work already handed over and no choice yet, the rows are pre-set to Watchman, the value in force (C7), not to the last project's choice: pressing Hand over must not silently change how the running sessions are treated. The hint says so. | author, **for the owner to confirm in this review**; narrows C3 |
-| C11 | Switching to Watchman does not hand over a review that already waits for the owner; the next one is Watchman's. The caption in Project setup says so. | author, **for the owner to confirm in this review** |
-| C12 | The order is design, spec, plan: a session cannot file the next document while its earlier one waits for an answer or was sent back. An approval lets the next one through, and so does the owner's Dismiss, which already tells the agent not to wait and to go on with its own default. An earlier document cannot be filed beside an open later one. This holds in every workbench session, also one not handed to Watchman; today only an open spec holds a plan. | author, **for the owner to confirm in this review**; from the mockup's promise that the session waits (ask #2342) |
+| C10 | On a project with work already handed over and no choice yet, the rows are pre-set to Watchman, the value in force (C7), not to the last project's choice: pressing Hand over must not silently change how the running sessions are treated. The hint says so. | ask #2347; narrows C3 |
+| C11 | Switching to Watchman does not hand over a review that already waits for the owner; the next one is Watchman's. The caption in Project setup says so. | ask #2347 |
+| C12 | The order is design, spec, plan: a session cannot file the next document while its earlier one waits for an answer or was sent back. An approval lets the next one through, and so does the owner's Dismiss, which already tells the agent not to wait and to go on with its own default. An earlier document cannot be filed beside an open later one. This holds in every workbench session, also one not handed to Watchman; today only an open spec holds a plan. | ask #2347; from the mockup's promise that the session waits (ask #2342) |
 
 ## Out of scope
 
