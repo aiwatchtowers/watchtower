@@ -1342,6 +1342,9 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 		}
 		if n > 0 {
 			_, err := j.t.startFixSession(ctx, j, p, j.it.FixReason)
+			if errors.Is(err, errStartUnwanted) {
+				return
+			}
 			if err != nil {
 				log.Printf("watchman twin: item %d: %v", j.it.ID, err)
 			}
@@ -1550,7 +1553,7 @@ func (t *Twin) deliverFix(ctx context.Context, j *job, p mergePlace, session int
 // with tries left (waitFix tries again). False when the item was settled
 // here: parked (no target to start on, target not armed at its own scope),
 // settled by the start path (cap card, third failed start), deferred (a start
-// that is refused for now), or failed.
+// that is refused for now), failed, or left to the owner meanwhile.
 func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason string) bool {
 	if j.it.TargetID == 0 {
 		j.park(ctx, fixParkPrefix+reason)
@@ -1583,6 +1586,8 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 			log.Printf("watchman twin: item %d: %v", j.it.ID, err)
 		}
 		return true
+	case errors.Is(err, errStartUnwanted):
+		return false
 	case errors.Is(err, errPlaceDeferred):
 		// No place on the branch now (the worktree list, the fetch or the
 		// worktree failed): asked again like a refused start, nothing spent;
@@ -1617,10 +1622,14 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 }
 
 // startFixSession starts a fix session on the item's target for reason, in
-// the item's place (fixPlace).
+// the item's place (fixPlace). A session that is to make the merge is started
+// only while the merge is still Watchman's (mergeStillOurs).
 func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
 	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
 		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}
+	if isMergeRequest(reason) {
+		r.Wanted = j.mergeStillOurs
+	}
 	// A start the start path would refuse anyway makes no worktree.
 	if ok, err := t.canStart(ctx, r); err != nil || !ok {
 		return false, err

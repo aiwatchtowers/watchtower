@@ -170,6 +170,48 @@ func TestSessionInstructions_MergeLine(t *testing.T) {
 	}
 }
 
+// Under umbrella the line follows the branch the session's checkout is on, as
+// the merge gate does, not the one its target records; a checkout that names
+// no work branch (the default branch, a detached HEAD) leaves the recorded one.
+func TestSessionInstructions_MergeLineFollowsCheckout(t *testing.T) {
+	const umbrella, detached = "feature/billing", ""
+	for _, c := range []struct{ name, checkout, recorded, want string }{
+		{"on the umbrella, a task recorded", umbrella, "task/export", ownerMergesLine},
+		{"on the umbrella, nothing recorded", umbrella, "", ownerMergesLine},
+		{"on a task, the umbrella recorded", "task/export", umbrella, mergeFact},
+		{"on the default branch, the umbrella recorded", "main", umbrella, ownerMergesLine},
+		{"on the default branch, a task recorded", "main", "task/export", mergeFact},
+		{"detached, the umbrella recorded", detached, umbrella, ownerMergesLine},
+		{"detached, a task recorded", detached, "task/export", mergeFact},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "auto_merge", "umbrella", time.Now())
+			e.must(err)
+			root := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "Billing")
+			_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, umbrella, root)
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE targets SET parent_id = ?, branch = ? WHERE id = ?`, root, c.recorded, e.target)
+			e.must(err)
+			dir := t.TempDir()
+			gitInit(t, dir)
+			gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			switch c.checkout {
+			case "main":
+			case detached:
+				gitCmd(t, dir, "checkout", "-q", "--detach")
+			default:
+				gitCmd(t, dir, "checkout", "-q", "-b", c.checkout)
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ?, folder_path = ? WHERE id = ?`, e.target, dir, e.session)
+			e.must(err)
+			if got := sessionInstructionsOf(t, e); got != c.want {
+				t.Fatalf("session_instructions = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // The setting cannot be read: the twin is told the owner merges, one line is
 // logged, and the item is still decided.
 func TestSessionInstructions_SettingsReadErrorOwnerMerges(t *testing.T) {
