@@ -448,6 +448,7 @@ var cliNoContentCommands = map[string]bool{
 	"watchman arm":                    true, // arming state and the arm sheet's estimate only
 	"watchman backtest":               true,
 	"watchman disarm":                 true,
+	"watchman goal draft":             true, // a draft of the owner's own target or session text; writes nothing
 	"watchman goal get":               true, // the owner's goal and criteria, the judge's verdicts on the session's own work
 	"watchman goal set":               true, // as goal get
 	"watchman instruct":               true, // the owner's own instruction, echoed back

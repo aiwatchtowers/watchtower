@@ -123,6 +123,7 @@ package enum LLMPurposeNames {
             ("watchman.profile", "Watchman — profiles"),
             ("watchman.decide", "Watchman — decisions"),
             ("watchman.judge", "Watchman — backtest judge"),
+            ("watchman.draft", "Watchman — goal draft"),
             ("watchman.relevance", "Watchman — task relevance")
         ]),
         ("Assistant", [
