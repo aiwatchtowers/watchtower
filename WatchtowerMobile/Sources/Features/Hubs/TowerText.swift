@@ -267,3 +267,8 @@ enum InboxTowerText {
         host == .mac ? "Open on the Mac" : "Open on your tower"
     }
 }
+
+/// The Watchman limits on the phone are read-only.
+enum WatchmanLimitsText {
+    static let footer = "Built-in: main, releases, messages to people. Remove on the Mac."
+}

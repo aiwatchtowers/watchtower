@@ -456,10 +456,13 @@ var cliNoContentCommands = map[string]bool{
 	"watchman limits add":             true, // the owner's own extra limits
 	"watchman limits list":            true,
 	"watchman limits remove":          true,
+	"watchman merged":                 true, // a status line with the item's id only
 	"watchman profile":                true,
 	"watchman profile set":            true,
 	"watchman profile unpin":          true,
 	"watchman progress":               true, // the session's board targets, criteria and Watchman decisions, as workbench board and asks, and the agents' open tool calls
+	"watchman settings get":           true, // the owner's own settings
+	"watchman settings set":           true, // the owner's own settings and goal before the save
 	"watchman status":                 true,
 	"workbench ask-guard":             true,
 	"workbench asks":                  true,

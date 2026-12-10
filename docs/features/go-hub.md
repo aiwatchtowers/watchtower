@@ -994,6 +994,25 @@ The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features
 - **Exactly once.** `actions.KindOptions.NonIdempotentFor` decides per action from its params: `inbox_act` claims approve, retry, every press and Run Now begun before the handler (`inboxfeed.ActIdempotent`), so a hub stopped mid-apply answers `outcome_unknown` and never runs them again; a guarded verb is dispatched again after a restart and the tower's ledger answers its stored result. The table is pinned in `hub_contract_cases.json` (`inbox_act_idempotency`, read by Go and the Kit).
 - **Background applies.** A phone approve answers `applying` after the decision; the tool runs on the daemon's `towerBackground` (`ActDeps.Background`), which the daemon waits for, at most 30 s, after the hub and the socket stopped and before the database closes.
 
+## Watchman from the phone: `watchman_act` (2026-12-10, #2730)
+
+One action kind carries Watchman's tower commands (`handlers/watchman.go`): params `{command, params}`, `params` being
+the command's generated request. `watchmanCommands` is a closed table command → grant (`permissions` or `chat`) and
+idempotency; `watchman.settings_set` and `watchman.merged` are in it, both `permissions` and idempotent, and a new command
+is one more row. The handler reads the device row at each call and passes the grants it holds in `tower.Origin.Grants`.
+
+- **Refusals**, nothing written: a missing grant `device_not_allowed`; an unreadable device row `write_failed`; a command
+  outside the table, no tower or `MobileSync` `off` `not_supported`; unreadable params `invalid_params`. The tower's own
+  refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind.
+- **No result when applied.** The processor repeats a stored outcome without asking the handler, so after a revoke it would
+  still hand out what the result held (`prev`, the old goal).
+- **A 10-minute window** (`watchmanActMaxAge`, the whole kind): a save made while the Mac was away is answered `expired`
+  instead of overriding a newer choice made on the Mac. The phone stops waiting after the same time
+  (`WatchmanSettingsModel.answerWindow`; change both together) and withdraws the action from its outbox if it can. A Retry
+  is a new action dated at its tap. The age is counted from the phone's clock, which may run `MaxClockSkew` (300 s) ahead:
+  a save that could not be withdrawn (already sent, or sent without ordered actions) can still be applied up to that long
+  after the phone gave up.
+
 ## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
 
 - **The log names the reason.** A failed publish cycle, a kind's source read, a phone's mailbox read and the relay readers sync log a

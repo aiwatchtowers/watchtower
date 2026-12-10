@@ -37,9 +37,10 @@ extension HubSession {
         boardWriter: BoardWriter? = nil,
         chats: ChatsCenter? = nil,
         inbox: InboxCenter? = nil,
+        watchmanSettings watchman: WatchmanSettingsCenter? = nil,
         overlays: OverlayBook? = nil
     ) -> @Sendable (ActionRequestPayload) -> Void {
-        { [weak askAnswerer, weak sessionStarts, weak sessionInputs, weak boardWriter, weak chats, weak inbox, weak overlays] action in
+        { [weak askAnswerer, weak sessionStarts, weak sessionInputs, weak boardWriter, weak chats, weak inbox, weak watchman, weak overlays] action in
             let arrived = Date()
             Task { @MainActor in
                 askAnswerer?.receiveApplied(action)
@@ -48,6 +49,7 @@ extension HubSession {
                 boardWriter?.receiveApplied(action)
                 chats?.receiveApplied(action)
                 inbox?.receiveApplied(action)
+                watchman?.receiveApplied(action)
                 overlays?.receiveEcho(action, now: arrived)
             }
         }

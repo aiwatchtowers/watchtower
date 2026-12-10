@@ -98,15 +98,13 @@ final class WatchmanMockCopyTests: XCTestCase {
         XCTAssertEqual(Copy.nightCost, "Cost tonight $3.40")
     }
 
-    /// Phase 2's Settings editing frames draw the real view on the
-    /// status/profile/limits fixtures; their strings are pinned by
-    /// `WatchmanSettingsCopyTests`.
-    func testSettingsEditingFrames() {
+    /// The project setup's frames draw the real views; their strings are
+    /// pinned by `WatchmanSetupCopyTests`.
+    func testProjectSetupFrames() {
         let names = Set(WatchmanShotFixtures.shots.map(\.name))
-        for name in ["watchman-settings-results", "watchman-settings-add-limit", "watchman-settings-profile-edit"] {
+        for name in ["watchman-setup-card", "watchman-setup-card-armed", "watchman-setup-section"] {
             XCTAssertTrue(names.contains(name), name)
         }
-        XCTAssertEqual(WatchmanShotFixtures.addLimitError, WatchmanSettingsCopy.limitToolBlanks)
     }
 
     func testEveryFrameHasAShot() {
@@ -120,9 +118,7 @@ final class WatchmanMockCopyTests: XCTestCase {
         // The frames this spec names (§2, §10, §11).
         for name in ["journal-night", "journal-empty", "journal-loading", "journal-error", "journal-busy",
                      "journal-narrow", "journal-correct-sheet", "home-row", "strip-armed", "strip-unarmed",
-                     "arm-first-time", "settings-results", "settings-never-run", "settings-running",
-                     "settings-failed", "tray-menu", "target-panel-armed", "target-panel-unarmed",
-                     "settings-not-learned", "journal-not-running", "journal-night-unsure"] {
+                     "arm-first-time", "tray-menu", "target-panel-armed", "target-panel-unarmed", "journal-not-running", "journal-night-unsure"] {
             XCTAssertTrue(names.contains("watchman-\(name)"), name)
         }
     }

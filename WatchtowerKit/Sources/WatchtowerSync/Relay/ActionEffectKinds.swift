@@ -40,6 +40,7 @@ public enum ActionEffectKinds {
         "chat_entity_search": [],
         "chat_skills_list": [],
         "inbox_act": ["inbox_card", "inbox_folder", "inbox_brief_day"],
+        "watchman_act": ["inbox_card", "inbox_folder"],
         "tune_start": ["tune_feed"],
         "tune_turn": ["tune_feed"],
         "tune_cancel": ["tune_feed"],
