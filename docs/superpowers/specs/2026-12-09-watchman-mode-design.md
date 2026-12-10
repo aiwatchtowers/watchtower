@@ -193,8 +193,9 @@ files an `agent_actions` row in `pending`, the feed draws it as the existing
 with the owner's origin: `watchman_goal_set` (passes the revision the model
 saw; stale → the card shows "Goal changed — ask again"), `watchman_instruction_set`,
 `watchman_agent_line` (a line to the session's agent through
-`Answerer.DeliverLine`, shown on the card verbatim and delivered as the owner's
-only after Approve). No arm/disarm tool, and no other tool of any kind: no shared
+`Answerer.DeliverLineSettled`, shown on the card verbatim and delivered as the owner's
+only after Approve; only the daemon runs it, through `inbox.act` and the twin's
+`Answerer`, and any other process refuses the Approve and leaves the card pending). No arm/disarm tool, and no other tool of any kind: no shared
 read or write, Quick Connection, connector, built-in or folder (ask #2332). The
 prompt lists the latest proposals of the chat with what became of each. Nothing in the chat writes without an
 Approve, so `refuseUnderAgent` stays the rule for the CLI and the chat adds no

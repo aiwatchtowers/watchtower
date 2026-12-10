@@ -72,6 +72,7 @@ import (
 	"watchtower/internal/tracks"
 	"watchtower/internal/ui"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -1091,7 +1092,8 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		return watchmanact.EnsureHooks(ctx, worktree, cfg.WorkspaceDir())
 	})
 	// The twin worker: its own Answerer and session port, beside the hub's.
-	defer wireWatchmanTwin(d, cfg, database)()
+	twinLines, closeTwinPort := wireWatchmanTwin(d, cfg, database)
+	defer closeTwinPort()
 	// The weekly backtest is background work: the child carries its origin
 	// (BGAI-01), as the spec review sweep's does.
 	d.SetWatchmanBacktestLaunch(func(ctx context.Context, workbenchID int64) error {
@@ -1202,10 +1204,11 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	reads, closeReads := openTowerReads(ctx, database, logger)
 	defer closeReads()
 	bg := &towerBackground{}
+	lines, stopLines := chatLineDelivery(ctx, twinLines, d.WatchmanTwinRunning)
 	defer bg.wait(towerBackgroundBudget)
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
-		Act:              towerActDeps(cfg, database, d.WakeAutomations, bg.run),
+		Act:              towerActDeps(cfg, database, lines, d.WakeAutomations, bg.run),
 	}, logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
@@ -1218,6 +1221,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		// The tower socket, hub or no hub: stopped (its calls waited for)
 		// before the database closes.
 		defer serveTower(ctx, ws, tw, logger)()
+		// First of all: the socket's calls and the background runs wait for
+		// the lines still held.
+		defer stopLines()
 		return d.Run(ctx)
 	})
 }
@@ -1361,16 +1367,33 @@ const watchmanHeldKey = "watchman_held_asks"
 // port of its own — the hub, on or off, keeps its own — whose held lines
 // live in the workspace, and the session start of a handover the twin
 // continues (no arming: a new session is armed only through its target's).
-// The returned func closes the port.
-func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (closePort func()) {
+// It returns the Answerer, which also types the Watchman chat's approved
+// lines (chatLineDelivery), and the func that closes the port.
+func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (answerer *askanswer.Answerer, closePort func()) {
 	port := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
-	answerer := askanswer.New(askanswer.Deps{
+	answerer = askanswer.New(askanswer.Deps{
 		DB: database, Sessions: port,
 		Held: watchmanact.FileHeldStore{Dir: cfg.WorkspaceDir()}, HeldKey: watchmanHeldKey,
 	})
 	start, stop, startIn := watchmanStarts(port)
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
-	return func() { _ = port.Close() }
+	return answerer, func() { _ = port.Close() }
+}
+
+// chatLineDelivery types the Watchman chat's approved lines through the
+// twin's answerer, whose passes retry a held line; running reports that the
+// twin runs. stop (or ctx's end) is the daemon's clean stop: it takes every
+// held line out, so its card fails with nothing typed, and no later approve
+// is taken. After a crash the card stays executing and nothing retypes it.
+func chatLineDelivery(ctx context.Context, answerer *askanswer.Answerer, running func() bool) (lines *watchmangoal.LineDelivery, stop func()) {
+	ctx, stop = context.WithCancel(ctx)
+	return &watchmangoal.LineDelivery{
+		Ready: func() bool { return ctx.Err() == nil && running() },
+		// The daemon's ctx, not the call's: the line outlives the approve.
+		Deliver: func(_ context.Context, session int64, line string, still func() bool) (string, bool) {
+			return answerer.DeliverLineSettled(ctx, session, line, still)
+		},
+	}, stop
 }
 
 // watchmanPort is the session port's two calls the twin's starts use.
@@ -1460,14 +1483,15 @@ func serveTower(ctx context.Context, ws string, t *tower.Tower, logger *log.Logg
 }
 
 // towerActDeps are inbox.act's dependencies in the daemon: the tools
-// registry `watchtower actions` uses, Run Now as `automations run` queues it
+// registry `watchtower actions` uses, here with lines, the delivery of the
+// Watchman chat's approved lines; Run Now as `automations run` queues it
 // (a slot run asks for a sync now, as the CLI does; any other wakes the
 // executor), the in-process executor wake, and `tracks start` for an
 // approved create_track; background runs the tool a phone approval applies
 // after the hub answered.
-func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background func(fn func())) inboxfeed.ActDeps {
+func towerActDeps(cfg *config.Config, database *db.DB, lines *watchmangoal.LineDelivery, wake func(), background func(fn func())) inboxfeed.ActDeps {
 	return inboxfeed.ActDeps{
-		Registry: buildToolRegistry(cfg, database),
+		Registry: buildDeliveringRegistry(cfg, database, lines),
 		RunNow: func(_ context.Context, automationID int64) (int64, error) {
 			a, err := database.GetAutomation(automationID)
 			if errors.Is(err, db.ErrAutomationNotFound) {

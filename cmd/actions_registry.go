@@ -186,6 +186,13 @@ func slackSenderFactory(cfg *config.Config, database *db.DB) tools.SlackSenderFa
 // about what exists. It also installs the approval hook on database
 // (installApprovalHook): every approval write goes through a registry.
 func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
+	return buildDeliveringRegistry(cfg, database, nil)
+}
+
+// buildDeliveringRegistry is buildToolRegistry for a process that types an
+// approved watchman_agent_line into its session through lines: the daemon's
+// inbox.act only. nil: the line cannot be approved or run from here.
+func buildDeliveringRegistry(cfg *config.Config, database *db.DB, lines *watchmangoal.LineDelivery) *tools.Registry {
 	installApprovalHook(cfg, database)
 	reg := tools.New(database)
 	regTools := []*tools.Tool{
@@ -260,9 +267,7 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
 	// The Watchman chat's three proposals (ask #2332): that chat's only tools.
-	// No process types into a session from here yet, so an approved
-	// watchman_agent_line fails and says that nothing was typed.
-	regTools = append(regTools, watchmangoal.ChatTools(nil)...)
+	regTools = append(regTools, watchmangoal.ChatTools(lines)...)
 	// Every migrated read tool. Chat mode dispatches these through the registry's
 	// read branch; the runtime-B loop calls them in-process. Dev-mode MCP mounts
 	// the same list via tools.NewReadRegistry.

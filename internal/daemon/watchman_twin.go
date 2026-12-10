@@ -132,6 +132,11 @@ func (d *Daemon) watchmanTwinGenerator(ctx context.Context) digest.Generator {
 	return digest.WithCallTimeout(watchmanGeneratorFactory(config.RoutingSnapshot(ctx, d.config)), digest.DaemonAICallTimeout)
 }
 
+// WatchmanTwinRunning reports whether the twin worker runs, so a line its
+// Answerer holds is tried again: false before Run starts it, once it stops,
+// and in a daemon without one.
+func (d *Daemon) WatchmanTwinRunning() bool { return d.watchmanTwinOn.Load() }
+
 // startWatchmanTwin runs the twin worker beside the sync loop: once at start,
 // then on every Watchman wake (a wait point's writer) and every cycle's
 // nudge, without waiting for the cycle; and every watchmanStallTick the
@@ -167,7 +172,9 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 			}
 		}
 	}()
+	d.watchmanTwinOn.Store(true)
 	return func() {
+		d.watchmanTwinOn.Store(false)
 		cancel()
 		<-done
 		<-relDone

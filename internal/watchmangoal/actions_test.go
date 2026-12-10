@@ -28,6 +28,10 @@ type chatEnv struct {
 	delivery        string
 	unsure          bool
 	lines           []string
+	// beforeTry, when set, runs before the delivery asks whether the line is
+	// still wanted (while the line is held).
+	beforeTry func()
+	away      bool // the twin does not run
 }
 
 func newChatEnv(t *testing.T) *chatEnv {
@@ -39,9 +43,18 @@ func newChatEnv(t *testing.T) *chatEnv {
 	e.session = newSession(t, e.d, e.wb, "claude", e.target)
 	arm(t, e.d, e.session, "cli")
 	e.reg = tools.New(e.d)
-	for _, tool := range ChatTools(func(_ context.Context, session int64, line string) (string, bool) {
-		e.lines = append(e.lines, fmt.Sprintf("%d:%s", session, line))
-		return e.delivery, e.unsure
+	for _, tool := range ChatTools(&LineDelivery{
+		Ready: func() bool { return !e.away },
+		Deliver: func(_ context.Context, session int64, line string, still func() bool) (string, bool) {
+			if e.beforeTry != nil {
+				e.beforeTry()
+			}
+			if !still() {
+				return askanswer.DeliveryDropped, false
+			}
+			e.lines = append(e.lines, fmt.Sprintf("%d:%s", session, line))
+			return e.delivery, e.unsure
+		},
 	}) {
 		require.NoError(t, e.reg.Register(tool))
 	}
@@ -280,20 +293,111 @@ func TestWatchmanChatActions_ProcessDiesAfterTheClaim(t *testing.T) {
 }
 
 // TestWatchmanChatActions_ProcessThatCannotType: a registry without a
-// delivery fails an approved line and says that nothing was typed.
+// delivery, or whose twin is off, refuses to approve a line and leaves the
+// card pending; the goal and instruction cards run there, and a reject does.
 func TestWatchmanChatActions_ProcessThatCannotType(t *testing.T) {
 	e := newChatEnv(t)
-	e.reg = tools.New(e.d)
+	bare := tools.New(e.d)
 	for _, tool := range ChatTools(nil) {
-		require.NoError(t, e.reg.Register(tool))
+		require.NoError(t, bare.Register(tool))
 	}
-	row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
-	assert.Equal(t, "failed", row.Status)
-	assert.Contains(t, row.Error, "this process cannot type into a session: nothing was typed")
+	e.away = true
+	for name, reg := range map[string]*tools.Registry{"no delivery": bare, "twin off": e.reg} {
+		e.reg = reg
+		id := e.propose(t, agentLineName, e.lineArgs())
+		ok, err := reg.Approve(context.Background(), id, nil)
+		require.ErrorIs(t, err, tools.ErrNoDelivery, name)
+		assert.False(t, ok)
+		row, err := e.d.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, "pending", row.Status, name)
+		ok, err = reg.Reject(id)
+		require.NoError(t, err)
+		assert.True(t, ok, name)
+		row = e.decide(t, e.propose(t, instructionSetName, e.instructionArgs("target", e.target)))
+		assert.Equal(t, "applied", row.Status, name)
+	}
+	assert.Empty(t, e.lines)
 }
 
-// TestWatchmanChatActions_AgentLineDelivery: only a line that reached the
-// session, or waits for it, makes an applied card.
+// TestWatchmanChatActions_LineNoLongerWanted: what commits while the line
+// waits for the session (after Apply's own check) drops it: nothing is typed
+// and the card says why.
+func TestWatchmanChatActions_LineNoLongerWanted(t *testing.T) {
+	for name, c := range map[string]struct{ change, says string }{
+		"session deleted":       {`DELETE FROM terminal_sessions WHERE id = ?1`, "is closed"},
+		"session being deleted": {`UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T10:00:00Z' WHERE id = ?1`, "is closed"},
+		"not an agent":          {`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?1`, "is closed"},
+		"off the target":        {`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?1`, "is closed"},
+		"taken back":            {`DELETE FROM watchman_arming WHERE ref_id = ?1`, "is closed"},
+		"chat deleted":          {`DELETE FROM chat_conversations WHERE ?1 > 0`, "chat of target"},
+		"unreadable":            {`ALTER TABLE terminal_sessions RENAME TO gone`, "no such table"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newChatEnv(t)
+			e.beforeTry = func() {
+				if name == "unreadable" {
+					exec(t, e.d, c.change)
+					return
+				}
+				exec(t, e.d, c.change, e.session)
+			}
+			row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+			assert.Equal(t, "failed", row.Status)
+			assert.Contains(t, row.Error, c.says)
+			assert.Contains(t, row.Error, "nothing was typed")
+			assert.Empty(t, e.lines)
+		})
+	}
+}
+
+// TestWatchmanChatActions_ForceWhileTheLineWaits: `actions apply --force`
+// fails the card while the daemon still holds its line. The force wins: the
+// line is dropped and the late outcome does not change the row.
+func TestWatchmanChatActions_ForceWhileTheLineWaits(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	e.beforeTry = func() {
+		ok, err := e.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	e.approve(t, id)
+	_, _ = e.reg.Apply(context.Background(), id)
+	row, err := e.d.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "reclaimed after an interrupted apply", row.Error)
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_ApproveAgainstReject: the two decisions at once on
+// one card: the first write of the pending row wins, the other is told no.
+func TestWatchmanChatActions_ApproveAgainstReject(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	var approved, rejected bool
+	var approveErr, rejectErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { approved, approveErr = e.reg.Approve(context.Background(), id, nil) })
+	wg.Go(func() { rejected, rejectErr = e.reg.Reject(id) })
+	wg.Wait()
+	require.NoError(t, approveErr)
+	require.NoError(t, rejectErr)
+	require.NotEqual(t, approved, rejected, "one decision")
+	row, err := e.reg.Apply(context.Background(), id)
+	if rejected {
+		require.ErrorIs(t, err, tools.ErrBadTransition)
+		assert.Empty(t, e.lines)
+		return
+	}
+	require.NoError(t, err)
+	assert.Equal(t, "applied", row.Status)
+	assert.Len(t, e.lines, 1)
+}
+
+// TestWatchmanChatActions_AgentLineDelivery: only a line that was typed into
+// the session makes an applied card.
 func TestWatchmanChatActions_AgentLineDelivery(t *testing.T) {
 	for _, c := range []struct {
 		delivery string
@@ -303,7 +407,7 @@ func TestWatchmanChatActions_AgentLineDelivery(t *testing.T) {
 	}{
 		{askanswer.DeliverySubmitted, false, "applied", `"delivery":"submitted"`},
 		{askanswer.DeliveryTyped, false, "applied", `"delivery":"typed"`},
-		{askanswer.DeliveryHeld, false, "applied", `"delivery":"held"`},
+		{askanswer.DeliveryHeld, false, "failed", "when Watchtower stopped: nothing was typed"},
 		{askanswer.DeliveryNoSession, false, "failed", "nothing was typed"},
 		{askanswer.DeliveryNoSession, true, "failed", "may have been typed"},
 		{askanswer.DeliveryCannotType, false, "failed", "nothing was typed"},

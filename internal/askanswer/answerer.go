@@ -324,6 +324,32 @@ func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line 
 	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still})
 }
 
+// DeliverLineSettled is DeliverLineUnsure that returns only how the line
+// ended: it waits while the line is held (DeliverHeld tries it again). ctx's
+// end takes a held line out of the queue and returns DeliveryHeld: nothing
+// was typed and nothing will be. A try under way at that moment is waited
+// for, and its own outcome is returned.
+func (a *Answerer) DeliverLineSettled(ctx context.Context, sessionID int64, line string, still func() bool) (delivery string, unsure bool) {
+	settled := make(chan lineOutcome, 1)
+	delivery, unsure = a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still,
+		settled: settled, until: ctx.Done()})
+	if delivery != DeliveryHeld {
+		return delivery, unsure
+	}
+	select {
+	case o := <-settled:
+		return o.delivery, o.unsure
+	case <-ctx.Done():
+	}
+	if a.takeHeld(func(l heldLine) bool { return l.settled == settled }) {
+		return DeliveryHeld, false
+	}
+	// A DeliverHeld has it: it settles the line, or finds until closed when
+	// it would keep it again (hold).
+	o := <-settled
+	return o.delivery, o.unsure
+}
+
 // DeliverLineOnce is DeliverLine that never keeps the line for later: with
 // the same gates (no live session or another launch → no_session; a failed
 // read of the host or of the state, or a permission prompt → held), but a

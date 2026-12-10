@@ -47,9 +47,11 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 		d, database, _ := newBackfillDaemon(t)
 		twin := &fakeTwin{}
 		d.watchmanTwin = twin
+		require.False(t, d.WatchmanTwinRunning(), "wired, not started")
 		stop := d.startWatchmanTwin(context.Background())
 		synctest.Wait()
 		require.Equal(t, int32(1), twin.runs.Load(), "a pass at start")
+		require.True(t, d.WatchmanTwinRunning())
 
 		// An armed session's open ask that no writer queued.
 		wb, err := database.CreateWorkbench("acme", t.TempDir())
@@ -80,12 +82,14 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 
 		stop()
 		require.True(t, twin.waited.Load(), "stop waits for the deciding items")
+		require.False(t, d.WatchmanTwinRunning())
 	})
 }
 
 func TestWatchmanTwinPhase_NotWiredIsOff(t *testing.T) {
 	d, _, _ := newBackfillDaemon(t)
 	stop := d.startWatchmanTwin(context.Background())
+	require.False(t, d.WatchmanTwinRunning())
 	d.nudgeWatchmanTwin() // no channel: a no-op
 	stop()
 }

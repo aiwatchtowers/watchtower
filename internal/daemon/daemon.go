@@ -133,6 +133,7 @@ type Daemon struct {
 	automationWakeCh    <-chan struct{}  // AutomationWakeSignal watcher (WatchAutomationWake)
 	watchmanWakeCh      chan struct{}    // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
 	watchmanTwin        WatchmanTwin     // nil = the twin worker is not wired (SetWatchmanTwin)
+	watchmanTwinOn      atomic.Bool      // the twin worker's loop runs (WatchmanTwinRunning)
 	watchmanTwinCycle   chan struct{}    // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
 	watchmanRelWake     chan struct{}    // the relevance pass's wake (wakeWatchmanRelevance)
 	watchmanLearnWake   chan struct{}    // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
