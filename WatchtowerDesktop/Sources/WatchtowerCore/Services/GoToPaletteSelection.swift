@@ -10,14 +10,11 @@ package struct GoToPaletteSelection: Equatable, Sendable {
         case open
         /// ⌘↵
         case openInSplit
-        /// esc
-        case close
     }
 
     package enum Outcome: Equatable, Sendable {
         /// The selection moved, or there is nothing to act on.
         case ignored
-        case close
         case open(GoToItem)
         /// A session of the workbench on screen, beside the focused pane.
         case openInSplit(TerminalSession)
@@ -37,6 +34,15 @@ package struct GoToPaletteSelection: Equatable, Sendable {
         selectedID = id
     }
 
+    /// Whether a key-down closes the palette: a bare Esc (key code 53) while
+    /// no input method is composing in the field. Read by the palette's
+    /// local event monitor, which runs before the window sees the key — a
+    /// full-screen window would otherwise take the first Esc to leave full
+    /// screen.
+    package static func closes(keyCode: UInt16, hasModifiers: Bool, composing: Bool) -> Bool {
+        keyCode == 53 && !hasModifiers && !composing
+    }
+
     /// A query edit: back to the first row.
     package mutating func reset() {
         selectedID = nil
@@ -52,8 +58,6 @@ package struct GoToPaletteSelection: Equatable, Sendable {
         case .down:
             move(by: 1, in: items)
             return .ignored
-        case .close:
-            return .close
         case .open:
             return selected(in: items).map(Outcome.open) ?? .ignored
         case .openInSplit:

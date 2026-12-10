@@ -2,7 +2,7 @@ import XCTest
 @testable import WatchtowerCore
 
 /// The ⌘K palette's keyboard model (board #252): ↑↓ without wrapping,
-/// ↵ opens, ⌘↵ splits only a current-workbench session, esc closes.
+/// ↵ opens, ⌘↵ splits only a current-workbench session, a bare esc closes.
 final class GoToPaletteSelectionTests: XCTestCase {
     private let current = Workbench(row: ["id": 1, "name": "alpha", "folder_path": "/tmp/1"])
     private let other = Workbench(row: ["id": 2, "name": "beta", "folder_path": "/tmp/2"])
@@ -75,17 +75,11 @@ final class GoToPaletteSelectionTests: XCTestCase {
                        "no workbench page: nothing to split")
     }
 
-    func testEscapeCloses() {
-        var selection = GoToPaletteSelection()
-        XCTAssertEqual(press(.close, on: &selection), .close)
-    }
-
     func testNothingListedOpensNothing() {
         var selection = GoToPaletteSelection()
         for key in [GoToPaletteSelection.Key.up, .down, .open, .openInSplit] {
             XCTAssertEqual(selection.handle(key, items: [], currentWorkbenchID: current.id), .ignored)
         }
-        XCTAssertEqual(selection.handle(.close, items: [], currentWorkbenchID: current.id), .close)
     }
 
     /// New results (a reload) keep the selected row while it is listed;
@@ -103,5 +97,15 @@ final class GoToPaletteSelectionTests: XCTestCase {
         XCTAssertEqual(selection.selected(in: items)?.id, "session-3")
         selection.reset()
         XCTAssertEqual(selection.selected(in: items)?.id, "session-1")
+    }
+
+    /// A bare Esc closes — the palette's monitor takes it before a
+    /// full-screen window can (one press, not two); a modified Esc or one
+    /// an input method is composing with stays with the window.
+    func testOnlyABareEscOutsideCompositionCloses() {
+        XCTAssertTrue(GoToPaletteSelection.closes(keyCode: 53, hasModifiers: false, composing: false))
+        XCTAssertFalse(GoToPaletteSelection.closes(keyCode: 53, hasModifiers: true, composing: false))
+        XCTAssertFalse(GoToPaletteSelection.closes(keyCode: 53, hasModifiers: false, composing: true))
+        XCTAssertFalse(GoToPaletteSelection.closes(keyCode: 36, hasModifiers: false, composing: false), "Return")
     }
 }
