@@ -79,7 +79,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 @media(max-width:1100px){.win{grid-template-columns:minmax(0,1fr)}.top{grid-column:1}.rail,.sp,.askp{display:none}.ctr{border-right:0}}
 </style></head><body>
 <h1>Watchman — the project's console</h1>
-<p class="note">Target #2731. The workbench header capsule becomes <b>Session | Board | Watchman</b>; Files leaves the capsule and appears as a closable tab only while a file is open. The Watchman tab fills the centre; the sessions panel (left) and the asks panel (right) stay. Main screen: the “Now” paragraph and one feed — what each session's Watchman did, folded per session, coach suggestions for this project, and your conversation with the orchestrator. The gear opens <b>Project setup</b>: Workflow (from Agent Settings), Board columns, Watchman switches. Sample data (acme).</p>
+<p class="note">Target #2731. The workbench header capsule becomes <b>Session | Board | Watchman</b>; Files leaves the capsule and appears as a closable tab only while a file is open. The Watchman tab fills the centre; the sessions panel (left) and the asks panel (right) stay. Main screen: the “Now” paragraph and one feed — what each session's Watchman did, folded per session, coach suggestions for this project, and your conversation with the orchestrator. The gear opens <b>Project setup</b>: Workflow (from Agent Settings), Board columns, Watchman settings. Sample data (acme).</p>
 
 <h2>1 · The Watchman tab</h2>
 <div class="win">
@@ -175,9 +175,11 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="bcol"><span class="g">＋</span><span class="d">Add a column</span></div></div>
 <h3>Watchman</h3>
 <div class="sc">
-<div class="sr"><div class="l">Merge<small>Off · into the umbrella · everywhere but main</small></div><span class="pill">Into the umbrella ⌄</span></div>
-<div class="sr"><div class="l">Project goal<small>What the Watchman steers toward on this project.</small></div><span class="btn">Edit</span></div>
-<div class="sr"><div class="l">Hard limits, product default merge<small>Product-wide</small></div><span class="ref">Settings → Watchman</span></div></div>
+<div class="sr"><div class="l">Who merges<small>Finished work of this project</small></div><span class="pill">Tasks: Watchman ⌄</span></div>
+<div class="sr"><div class="l">Who approves<small>Yours wait in your asks.</small></div><span>Design <span class="pill">Me ⌄</span> &nbsp;Spec <span class="pill">Me ⌄</span> &nbsp;Plan <span class="pill">Watchman ⌄</span></span></div>
+<div class="sr"><div class="l">Goal<small>Never touch billing without me.</small></div><span class="btn">Edit</span></div>
+<div class="sr"><div class="l">Limits, all projects<small>force push · deploy *</small></div><span class="btn">Add</span></div>
+<div class="sr"><div class="l">Learning<small>On · learned rules below</small></div></div></div>
 </div></div>
 </div>
 <div class="askp ask"><div class="k">Asks</div><div class="bx">unchanged</div></div>
@@ -198,8 +200,14 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="nv"><span class="bk">‹ acme-web</span><span class="tt">Project setup</span><span></span></div>
 <div class="bd"><div class="set" style="padding:0">
 <h3>Workflow</h3><div class="sc"><div class="sr"><div class="l">Session instructions<small>Speak Russian with me. Run only…</small></div></div><div class="sr"><div class="l">Target procedure<small>Spec → owner review → plan…</small></div></div></div>
-<h3>Watchman</h3><div class="sc"><div class="sr"><div class="l">On</div><span class="sw"></span></div><div class="sr"><div class="l">Merge<small>Into the umbrella</small></div></div></div>
-<p class="lab">Read-only on the phone; change it on the Mac or ask the Watchman in the chat.</p></div></div></div></div>
+<p class="lab">Change it on the Mac or ask the Watchman in the chat.</p>
+<h3>Watchman</h3><div class="sc"><b>Who merges?</b><div class="seg" style="margin:4px 0 8px"><span>Me</span><span class=on>Tasks: Watchman</span><span>All: Watchman</span></div><b>Who approves</b><div class="sr"><div class="l">Design</div><div style="width:150px"><div class="seg" style="margin:4px 0 8px"><span class=on>Me</span><span>Watchman</span></div></div></div><div class="sr"><div class="l">Spec</div><div style="width:150px"><div class="seg" style="margin:4px 0 8px"><span class=on>Me</span><span>Watchman</span></div></div></div><div class="sr"><div class="l">Plan</div><div style="width:150px"><div class="seg" style="margin:4px 0 8px"><span>Me</span><span class=on>Watchman</span></div></div></div><div class="sr"><div class="l">Goal<small>Never touch billing without me.</small></div></div><div class="sr"><div class="l">Limits, all projects<small>Remove on the Mac</small></div></div></div></div></div></div><p class="lab">Who merges, who approves and the goal change here; the rest is read-only.</p></div>
+<div><div class="ph"><div class="sb"><span>9:41</span><span>●●● 100%</span></div>
+<div class="nv"><span class="bk">‹ Workbench</span><span class="tt">acme-web</span><span class="bk">⚙</span></div>
+<div class="seg"><span>Sessions</span><span>Board</span><span class="on">Watchman</span></div>
+<div class="bd"><div class="sc" style="padding:10px 12px;margin-bottom:10px"><p style="margin:0 0 8px"><span class="dot d-p"></span> <b>Setup for acme-web</b></p><b>Who merges?</b><div class="seg" style="margin:4px 0 8px"><span>Me</span><span class=on>Tasks: Watchman</span><span>All: Watchman</span></div><b>Who approves before work goes on?</b><div class="sr"><div class="l">Design</div><div style="width:150px"><div class="seg" style="margin:4px 0 8px"><span class=on>Me</span><span>Watchman</span></div></div></div><div class="sr"><div class="l">Spec</div><div style="width:150px"><div class="seg" style="margin:4px 0 8px"><span class=on>Me</span><span>Watchman</span></div></div></div><div class="sr"><div class="l">Plan</div><div style="width:150px"><div class="seg" style="margin:4px 0 8px"><span>Me</span><span class=on>Watchman</span></div></div></div><div class="sr"><div class="l">Goal<small>Optional · e.g. Never touch billing…</small></div></div><p style="text-align:right;margin:8px 0 0"><span class="btn">Save</span></p></div>
+<div class="now"><div class="t"><b>Now</b>· 14:02</div><p>No session is with the Watchman yet.</p></div></div>
+<div class="cmp">Message the Watchman…</div></div><p class="lab">First time: the setup card stands above Now until who merges is saved.</p></div>
 <div><div class="ph"><div class="sb"><span>9:41</span><span>●●● 100%</span></div>
 <div class="nv"><span class="bk">‹ Workbench</span><span class="tt">acme-web</span><span class="bk">⚙</span></div>
 <div class="seg"><span>Sessions</span><span>Board</span><span class="on">Watchman</span></div>
