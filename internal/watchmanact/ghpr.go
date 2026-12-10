@@ -28,6 +28,7 @@ type PRInfo struct {
 	HeadOID   string
 	Mergeable string // MERGEABLE, CONFLICTING, UNKNOWN
 	URL       string
+	Title     string
 	Checks    []Check
 	// EndedAt is when a MERGED or CLOSED PR was merged or closed (RFC 3339,
 	// "" when open or unknown).
@@ -76,6 +77,7 @@ type prRaw struct {
 	HeadOID           string        `json:"headRefOid"`
 	Mergeable         string        `json:"mergeable"`
 	URL               string        `json:"url"`
+	Title             string        `json:"title"`
 	CreatedAt         string        `json:"createdAt"`
 	MergedAt          string        `json:"mergedAt"`
 	ClosedAt          string        `json:"closedAt"`
@@ -84,7 +86,7 @@ type prRaw struct {
 }
 
 // prFields is the --json field list of the PR lookups.
-const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,mergedAt,closedAt,isCrossRepository,statusCheckRollup"
+const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,title,createdAt,mergedAt,closedAt,isCrossRepository,statusCheckRollup"
 
 // ReadPR reads the PR whose head is branch in dir (looked up by head, so a
 // numeric branch name is not a PR number): the open one if any, else the
@@ -139,7 +141,7 @@ func ReadPRNumber(ctx context.Context, run RunFunc, dir string, n int) (*PRInfo,
 // info maps a gh PR record to PRInfo.
 func (raw *prRaw) info() *PRInfo {
 	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
-		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
+		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Title: raw.Title, Checks: latestChecks(raw.Rollup)}
 	switch raw.State {
 	case "MERGED":
 		pr.EndedAt = zeroTime(raw.MergedAt)

@@ -66,7 +66,7 @@ func TestWaitFix_CountsRequests(t *testing.T) {
 	for i := 1; i <= 2; i++ {
 		_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`, wmTime(lease), id)
 		require.NoError(t, err)
-		ok, err := d.WaitFixWatchmanItem(id, lease, nb, "conflict", "head"+string(rune('0'+i)), lease.Add(time.Duration(i)*time.Minute))
+		ok, err := d.WaitFixWatchmanItem(id, lease, nb, "conflict", "head"+string(rune('0'+i)), lease.Add(time.Duration(i)*time.Minute), none, lease)
 		require.NoError(t, err)
 		require.True(t, ok)
 		var state, reason, head string
@@ -86,13 +86,13 @@ func TestWaitFix_CountsRequests(t *testing.T) {
 	// A defer moves not_before but never fix_requested_at.
 	_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', lease_until = ? WHERE id = ?`, wmTime(lease), id)
 	require.NoError(t, err)
-	moved, err := d.DeferWatchmanItem(id, lease, lease.Add(48*time.Hour), 0, false)
+	moved, err := d.DeferWatchmanItem(id, lease, lease.Add(48*time.Hour), 0, false, none, lease)
 	require.NoError(t, err)
 	require.True(t, moved)
 	var at2 string
 	require.NoError(t, d.QueryRow(`SELECT fix_requested_at FROM watchman_items WHERE id = ?`, id).Scan(&at2))
 	assert.Equal(t, at, at2)
-	ok, err := d.WaitFixWatchmanItem(id, lease, nb, "x", "y", lease)
+	ok, err := d.WaitFixWatchmanItem(id, lease, nb, "x", "y", lease, none, lease)
 	require.NoError(t, err)
 	assert.False(t, ok, "a waiting item has no lease")
 }
@@ -585,7 +585,7 @@ func TestDeferFixStart_StampsOnceCountsNothing(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`, wmTime(lease), id)
 		require.NoError(t, err)
-		ok, err := d.DeferFixStartWatchmanItem(id, lease, lease.Add(10*time.Minute), "conflict", lease.Add(time.Duration(i)*time.Hour))
+		ok, err := d.DeferFixStartWatchmanItem(id, lease, lease.Add(10*time.Minute), "conflict", lease.Add(time.Duration(i)*time.Hour), none, lease)
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -597,7 +597,7 @@ func TestDeferFixStart_StampsOnceCountsNothing(t *testing.T) {
 	assert.Zero(t, attempts)
 	assert.Equal(t, wmTime(lease), at, "the first refusal's time is kept")
 	assert.Empty(t, head, "the item stays a fresh request")
-	ok, err := d.DeferFixStartWatchmanItem(id, lease, lease, "x", lease)
+	ok, err := d.DeferFixStartWatchmanItem(id, lease, lease, "x", lease, none, lease)
 	require.NoError(t, err)
 	assert.False(t, ok, "a stale lease writes nothing")
 }

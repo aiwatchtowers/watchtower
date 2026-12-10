@@ -26,8 +26,12 @@ import (
 //     only when it still is the token the pass read (ask and its stamp), so a
 //     gesture made during a pass — the same verb again included — stays for
 //     the next pass, and that pass's defer does not push it back.
-//   - a marker clear (ClearWatchmanOwnerMerge, the call mark) drops any
-//     gesture with it: there is nothing left to answer.
+//   - a write that leaves the item elsewhere (a defer, a fix wait, the call
+//     mark, any end of the item) drops the marker, the card and any gesture in
+//     the same UPDATE (dropOwnerMerge); a gesture made during that pass still
+//     makes the next one run at once (ownerMergeNotBefore), which looks at the
+//     PR or the umbrella again. A pass that judged nothing (a release, a failed
+//     attempt) keeps all four.
 
 // OwnerMergeAsk is the owner's pending gesture as a pass read it: Ask is
 // check | settle, At its token (time plus a random suffix, unique per write;
@@ -80,6 +84,21 @@ func ownerMergeToken(now time.Time) string {
 // was, so it may appear in several of them.
 const ownerMergeAskIs = `(owner_merge_ask = ? AND COALESCE(owner_merge_ask_at, '') = ?)`
 
+// clearServedAsk clears the gesture only when it still is the token given
+// twice as its arguments (ask, at, ask, at).
+const clearServedAsk = `owner_merge_ask = CASE WHEN ` + ownerMergeAskIs + ` THEN NULL ELSE owner_merge_ask END,
+	owner_merge_ask_at = CASE WHEN ` + ownerMergeAskIs + ` THEN NULL ELSE owner_merge_ask_at END`
+
+// ownerMergeNotBefore sets not_before in every lease-holding write that ends a
+// pass: now when the stored gesture is not the one the pass read (served) — the
+// owner made it meanwhile, so the next pass runs at once — else the pass's own
+// time. Its arguments are served.Ask, served.At, wmTime(now), wmTime(notBefore).
+const ownerMergeNotBefore = `not_before = CASE WHEN owner_merge_ask IS NOT NULL AND NOT ` + ownerMergeAskIs + ` THEN ? ELSE ? END`
+
+// dropOwnerMerge takes an item off the owner-merge gate; every write that
+// leaves the item elsewhere carries it.
+const dropOwnerMerge = `owner_merge_since = NULL, owner_merge_card = NULL, owner_merge_ask = NULL, owner_merge_ask_at = NULL`
+
 // watchmanLeaseHeld is the WHERE clause of a lease-guarded item write; its two
 // arguments are the item id and wmTime(lease).
 const watchmanLeaseHeld = `id = ? AND state = 'deciding' AND lease_until = ?`
@@ -106,8 +125,7 @@ func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, al
 		}
 	}
 	args = append(args, item, wmTime(lease))
-	res, err := db.Exec(`UPDATE watchman_items SET error = ?, owner_merge_since = NULL, owner_merge_card = NULL,
-		owner_merge_ask = NULL, owner_merge_ask_at = NULL
+	res, err := db.Exec(`UPDATE watchman_items SET error = ?, `+dropOwnerMerge+`
 		WHERE `+cond+` AND `+watchmanLeaseHeld, args...)
 	if err != nil {
 		return 0, fmt.Errorf("noting the merge call of watchman item %d: %w", item, err)
@@ -134,7 +152,8 @@ func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, al
 // not_landed_at is kept, and the item goes back to the queue without spending
 // an attempt — until notBefore, or until now when a gesture other than served
 // (the one the pass read) is pending, so a gesture made during the pass is
-// served at once. ok is false when the pass no longer holds the lease.
+// served at once. The served gesture itself is cleared: the pass answered it.
+// ok is false when the pass no longer holds the lease.
 func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMergeCard, served OwnerMergeAsk, notBefore, now time.Time) (first, ok bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var since, stored sql.NullString
@@ -162,9 +181,9 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 		}
 		res, err := tx.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
 			owner_merge_since = COALESCE(owner_merge_since, ?), owner_merge_card = ?,
-			not_before = CASE WHEN owner_merge_ask IS NOT NULL AND NOT `+ownerMergeAskIs+` THEN ? ELSE ? END
+			`+ownerMergeNotBefore+`, `+clearServedAsk+`
 			WHERE `+watchmanLeaseHeld,
-			wmTime(now), string(raw), served.Ask, served.At, wmTime(now), wmTime(notBefore), item, wmTime(lease))
+			wmTime(now), string(raw), served.Ask, served.At, wmTime(now), wmTime(notBefore), served.Ask, served.At, served.Ask, served.At, item, wmTime(lease))
 		if err != nil {
 			return err
 		}
@@ -186,8 +205,7 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 // else. Callers that write a new state fold the same NULLs into that write
 // instead.
 func (db *DB) ClearWatchmanOwnerMerge(item int64, lease time.Time) (bool, error) {
-	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_since = NULL, owner_merge_card = NULL,
-		owner_merge_ask = NULL, owner_merge_ask_at = NULL WHERE `+watchmanLeaseHeld,
+	res, err := db.Exec(`UPDATE watchman_items SET `+dropOwnerMerge+` WHERE `+watchmanLeaseHeld,
 		item, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("clearing the owner merge of watchman item %d: %w", item, err)
@@ -205,8 +223,7 @@ func (db *DB) ClearWatchmanOwnerMerge(item int64, lease time.Time) (bool, error)
 func (db *DB) NoteWatchmanOwnerMergeNotLanded(item int64, lease, at time.Time, served OwnerMergeAsk) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_card = CASE WHEN json_valid(owner_merge_card)
 			THEN json_set(owner_merge_card, '$.not_landed_at', ?1) ELSE json_object('pr', -1, 'not_landed_at', ?1) END,
-		owner_merge_ask = CASE WHEN `+ownerMergeAskIs+` THEN NULL ELSE owner_merge_ask END,
-		owner_merge_ask_at = CASE WHEN `+ownerMergeAskIs+` THEN NULL ELSE owner_merge_ask_at END
+		`+clearServedAsk+`
 		WHERE owner_merge_since IS NOT NULL AND owner_merge_card IS NOT NULL AND `+watchmanLeaseHeld,
 		wmTime(at), served.Ask, served.At, served.Ask, served.At, item, wmTime(lease))
 	if err != nil {

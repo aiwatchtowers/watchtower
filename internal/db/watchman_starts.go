@@ -97,7 +97,7 @@ func supersedeWatchmanItemTx(ctx context.Context, tx *sql.Tx, id int64, now time
 	if id == 0 {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'superseded', lease_until = NULL, decided_at = ?
+	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'superseded', lease_until = NULL, decided_at = ?, `+dropOwnerMerge+`
 		WHERE id = ? AND state != 'done'`, wmTime(now), id); err != nil {
 		return fmt.Errorf("superseding watchman item %d: %w", id, err)
 	}
@@ -256,7 +256,7 @@ func (db *DB) ParkWatchmanItemOpen(ctx context.Context, id, targetID int64, reas
 	if armed, err := watchmanTargetArmedTx(ctx, tx, targetID); err != nil || !armed {
 		return false, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, lease_until = NULL, decided_at = ?
+	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, lease_until = NULL, decided_at = ?, `+dropOwnerMerge+`
 		WHERE id = ? AND state != 'done'`, reason, wmTime(now), id)
 	if err != nil {
 		return false, fmt.Errorf("parking watchman item %d: %w", id, err)

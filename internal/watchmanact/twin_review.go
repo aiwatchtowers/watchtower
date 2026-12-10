@@ -155,7 +155,7 @@ func (j *job) deferMoved(ctx context.Context) {
 // putBack defers the item for reviewWait with this attempt's cost.
 func (j *job) putBack(moved bool) {
 	notBefore := j.now().Add(reviewWait)
-	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, j.outcome("").CostUSD, moved); err != nil {
+	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, j.outcome("").CostUSD, moved, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
 	}

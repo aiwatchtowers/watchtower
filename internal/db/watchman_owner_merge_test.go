@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"regexp"
 	"testing"
 	"time"
@@ -505,4 +507,160 @@ func TestNoteWatchmanOwnerMerge_UndecodableCardDropsNotLanded(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, taskCard, *readItem(t, d, it.ID).OwnerMergeCard)
+}
+
+// ownerMergeCols is the item's four owner-merge columns, NULLs included.
+func ownerMergeCols(t *testing.T, d *DB, id int64) (set int) {
+	t.Helper()
+	require.NoError(t, d.QueryRow(`SELECT (owner_merge_since IS NOT NULL) + (owner_merge_card IS NOT NULL) +
+		(owner_merge_ask IS NOT NULL) + (owner_merge_ask_at IS NOT NULL) FROM watchman_items WHERE id = ?`, id).Scan(&set))
+	return set
+}
+
+// Every lease-holding write that sets not_before makes the item due now when
+// the owner's gesture came during the pass, and defers it as asked when the
+// stored gesture is the one the pass read. The writers that take the item off
+// the gate drop the marker, the card and the gesture in the same write; the
+// ones of a pass that judged nothing (release, requeue) keep them.
+func TestWatchmanItemWriters_OwnerMergeGesture(t *testing.T) {
+	later := at(40)
+	writers := []struct {
+		name   string
+		clears bool
+		write  func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error)
+	}{
+		{"defer", true, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
+			return d.DeferWatchmanItem(it.ID, *it.LeaseUntil, later, 0, false, served, now)
+		}},
+		{"wait fix", true, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
+			return d.WaitFixWatchmanItem(it.ID, *it.LeaseUntil, later, "conflict", "h1", now, served, now)
+		}},
+		{"note fix, then rewait", true, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
+			// The note drops the card, not the gesture: the wait reads it.
+			if ok, err := d.NoteFixRequestWatchmanItem(it.ID, *it.LeaseUntil, "conflict", "h1", now); err != nil || !ok {
+				return ok, err
+			}
+			if ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", now); err != nil || ok {
+				return !ok, err
+			}
+			return d.RewaitFixWatchmanItem(it.ID, *it.LeaseUntil, later, "", served, now)
+		}},
+		{"defer fix start", true, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
+			return d.DeferFixStartWatchmanItem(it.ID, *it.LeaseUntil, later, "conflict", now, served, now)
+		}},
+		{"release", false, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
+			return d.ReleaseWatchmanItem(it.ID, *it.LeaseUntil, 0, later, served, now)
+		}},
+		{"requeue", false, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
+			return d.RequeueWatchmanItem(it.ID, *it.LeaseUntil, later, "gh failed", served, now)
+		}},
+	}
+	for _, w := range writers {
+		for _, during := range []bool{true, false} {
+			name := w.name + "/gesture served"
+			if during {
+				name = w.name + "/gesture during the pass"
+			}
+			t.Run(name, func(t *testing.T) {
+				d := openTestDB(t)
+				_, it := leasedMergeItem(t, d)
+				stamped(t, d, it, taskCard)
+				ask := func(m int) {
+					ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(m))
+					require.NoError(t, err)
+					require.True(t, ok)
+				}
+				ask(1)
+				pass := releaseLease(t, d, at(10))
+				want := later
+				if during {
+					ask(11) // the same verb again: another token
+					want = at(12)
+				}
+				ok, err := w.write(d, pass, pass.OwnerMergeAsk, at(12))
+				require.NoError(t, err)
+				require.True(t, ok)
+				got := readItem(t, d, it.ID)
+				require.NotNil(t, got.NotBefore)
+				assert.True(t, want.Equal(*got.NotBefore), "not_before = %v, want %v", got.NotBefore, want)
+				set := 4
+				if w.clears {
+					set = 0
+				}
+				assert.Equal(t, set, ownerMergeCols(t, d, it.ID), "owner-merge columns set")
+			})
+		}
+	}
+}
+
+// Every write that ends an item drops the four columns with it: no card and
+// no gesture outlive the item.
+func TestWatchmanItemEnds_DropOwnerMerge(t *testing.T) {
+	ctx := context.Background()
+	inTx := func(f func(d *DB, tx *sql.Tx, it *WatchmanItem) error) func(*DB, *WatchmanItem) error {
+		return func(d *DB, it *WatchmanItem) error {
+			return d.WithTx(func(tx *sql.Tx) error { return f(d, tx, it) })
+		}
+	}
+	for name, end := range map[string]func(*DB, *WatchmanItem) error{
+		"finish": inTx(func(d *DB, tx *sql.Tx, it *WatchmanItem) error {
+			_, err := d.FinishWatchmanItemTx(tx, it.ID, *it.LeaseUntil, WatchmanOutcome{Outcome: "merged", DecidedAt: at(12)})
+			return err
+		}),
+		"supersede": inTx(func(_ *DB, tx *sql.Tx, it *WatchmanItem) error {
+			return supersedeWatchmanItemTx(ctx, tx, it.ID, at(12))
+		}),
+		"settle merged": inTx(func(_ *DB, tx *sql.Tx, it *WatchmanItem) error {
+			_, err := SettleWatchmanMergedTx(ctx, tx, it.ID, "PR #7 into main", "", at(60))
+			return err
+		}),
+		"settle closed": inTx(func(_ *DB, tx *sql.Tx, it *WatchmanItem) error {
+			_, err := SettleWatchmanMergeClosedTx(ctx, tx, it.ID, at(60))
+			return err
+		}),
+		"park open": func(d *DB, it *WatchmanItem) error {
+			res, err := d.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
+				VALUES ('Billing', 'custom', 'project', '2026-12-09', '2026-12-09', 'chat', ?)`, it.WorkbenchID)
+			if err != nil {
+				return err
+			}
+			target, _ := res.LastInsertId()
+			if err := d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: target, ArmedAt: at(0), ArmedBy: "cli"}); err != nil {
+				return err
+			}
+			_, err = d.ParkWatchmanItemOpen(ctx, it.ID, target, "gave up", at(12))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			_, it := leasedMergeItem(t, d)
+			stamped(t, d, it, taskCard)
+			ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(1))
+			require.NoError(t, err)
+			require.True(t, ok)
+			pass := releaseLease(t, d, at(10))
+			require.NoError(t, end(d, pass))
+			assert.Equal(t, "done", readItem(t, d, it.ID).State)
+			assert.Zero(t, ownerMergeCols(t, d, it.ID), "owner-merge columns set")
+		})
+	}
+}
+
+// The gate's stamp answers the gesture the pass read (a settle it refused):
+// cleared, not served again; one made during the pass stays.
+func TestNoteWatchmanOwnerMerge_ClearsServedAsk(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	stamped(t, d, it, taskCard)
+	ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(1))
+	require.NoError(t, err)
+	require.True(t, ok)
+	pass := releaseLease(t, d, at(10))
+	_, ok, err = d.NoteWatchmanOwnerMerge(it.ID, *pass.LeaseUntil, taskCard, pass.OwnerMergeAsk, at(20), at(10))
+	require.NoError(t, err)
+	require.True(t, ok)
+	got := readItem(t, d, it.ID)
+	assert.Equal(t, none, got.OwnerMergeAsk)
+	assert.True(t, at(20).Equal(*got.NotBefore))
 }

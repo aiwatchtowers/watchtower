@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,6 +114,68 @@ func sessionInstructionsOf(t *testing.T, e *twinEnv) string {
 		t.Fatal(err)
 	}
 	return got
+}
+
+const ownerMergesLine = "The owner merges this session's work; the agent does not merge it."
+
+// The twin's merge line follows the project's auto_merge and where the
+// session's branch lands; without a setting Watchman merges, as before.
+func TestSessionInstructions_MergeLine(t *testing.T) {
+	const onMain, underUmbrella, umbrellaItself = "main", "umbrella", "the umbrella itself"
+	for _, c := range []struct{ mode, base, want string }{
+		{"off", onMain, ownerMergesLine},
+		{"off", underUmbrella, ownerMergesLine},
+		{"umbrella", underUmbrella, mergeFact},
+		{"umbrella", onMain, ownerMergesLine},
+		{"umbrella", umbrellaItself, ownerMergesLine},
+		{"all", onMain, mergeFact},
+		{"all", underUmbrella, mergeFact},
+		{"", onMain, mergeFact},
+	} {
+		t.Run(c.mode+" into "+c.base, func(t *testing.T) {
+			e := newTwinEnv(t)
+			if c.mode != "" {
+				_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "auto_merge", c.mode, time.Now())
+				e.must(err)
+			}
+			root := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "Billing")
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, e.target)
+			e.must(err)
+			branch := map[string]string{onMain: "main", underUmbrella: "feature/billing", umbrellaItself: "feature/billing"}[c.base]
+			_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, root)
+			e.must(err)
+			if c.base == umbrellaItself {
+				_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, e.target)
+				e.must(err)
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
+			e.must(err)
+			if got := sessionInstructionsOf(t, e); got != c.want {
+				t.Fatalf("session_instructions = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The setting cannot be read: the twin is told the owner merges, one line is
+// logged, and the item is still decided.
+func TestSessionInstructions_SettingsReadErrorOwnerMerges(t *testing.T) {
+	e := newTwinEnv(t)
+	_, err := e.db.Exec(`ALTER TABLE watchman_project_settings RENAME TO watchman_project_settings_gone`)
+	e.must(err)
+	gen := &replyGenerator{reply: sqliteReply}
+	logs := e.liveDecide(gen)
+	_, itemID := e.question("Which store?")
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	var got string
+	e.must(json.Unmarshal(decidePayload(t, gen.users[0])["session_instructions"], &got))
+	if got != ownerMergesLine {
+		t.Fatalf("session_instructions = %q, want the owner's line", got)
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "auto_merge") {
+		t.Fatalf("logs = %q, want one line on auto_merge", *logs)
+	}
 }
 
 // The instructions cannot be read: the item is decided without them, a log

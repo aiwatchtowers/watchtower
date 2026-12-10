@@ -613,7 +613,7 @@ func (j *job) release() {
 	log.Printf("watchman twin: item %d: released", j.it.ID)
 	// The released attempt's calls stay on the item's cost.
 	notBefore := j.now().Add(ReleaseBackoff)
-	if _, err := j.t.d.DB.ReleaseWatchmanItem(j.it.ID, j.lease, j.outcome("").CostUSD, notBefore); err != nil {
+	if _, err := j.t.d.DB.ReleaseWatchmanItem(j.it.ID, j.lease, j.outcome("").CostUSD, notBefore, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
 	}
@@ -623,7 +623,7 @@ func (j *job) release() {
 // requeue hands the item back to the queue, not before notBefore.
 func (j *job) requeue(notBefore time.Time, errText string) {
 	log.Printf("watchman twin: item %d: attempt %d did not decide, queued again", j.it.ID, j.it.Attempts)
-	if _, err := j.t.d.DB.RequeueWatchmanItem(j.it.ID, j.lease, notBefore, errText); err != nil {
+	if _, err := j.t.d.DB.RequeueWatchmanItem(j.it.ID, j.lease, notBefore, errText, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
 	}
@@ -689,7 +689,11 @@ func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prom
 				logf("watchman twin: item %d decided without its project goal: %v", it.ItemID, err)
 			}
 		}
-		it.SessionInstructions = sessionInstructions(project, target, session)
+		merges, err := watchmanMerges(d, it)
+		if err != nil && logf != nil {
+			logf("watchman twin: item %d is told the owner merges, auto_merge not resolved: %v", it.ItemID, err)
+		}
+		it.SessionInstructions = sessionInstructions(project, target, session, merges && err == nil)
 	}
 	return watchman.Decide(ctx, d, gen, store, it)
 }
@@ -700,8 +704,9 @@ var readProjectGoal = (*db.DB).WatchmanProjectInstruction
 
 // sessionInstructions labels the project goal, the covering target's text
 // and the session's own, in that order (each refines the one before); empty
-// parts are left out. The merge fact always closes the block.
-func sessionInstructions(project, target, session string) string {
+// parts are left out. Who merges always closes the block: Watchman when it
+// will land this session's branch itself, else the owner.
+func sessionInstructions(project, target, session string, watchmanMerges bool) string {
 	var parts []string
 	if project != "" {
 		parts = append(parts, "Project: "+project)
@@ -712,13 +717,21 @@ func sessionInstructions(project, target, session string) string {
 	if session != "" {
 		parts = append(parts, "Session: "+session)
 	}
-	parts = append(parts, watchmanMergesFact)
+	who := ownerMergesFact
+	if watchmanMerges {
+		who = watchmanMergesFact
+	}
+	parts = append(parts, who)
 	return strings.Join(parts, "\n")
 }
 
-// watchmanMergesFact tells the twin, on every armed session's item, that a
-// merge is not the agent's to ask about: autofinish merges the PR itself.
-const watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
+// The twin is told on every armed session's item that a merge is not the
+// agent's to ask about: autofinish merges the PR itself, or, where the
+// project's auto_merge leaves it to him, the owner does.
+const (
+	watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
+	ownerMergesFact    = "The owner merges this session's work; the agent does not merge it."
+)
 
 // labelParkReason is the park reason when the label call finds a hard limit.
 const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release or a message outside the workbench)"

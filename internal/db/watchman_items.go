@@ -646,7 +646,8 @@ func (db *DB) CountDecidingWatchmanItemsExcept(now time.Time, kinds ...string) (
 
 // FinishWatchmanItemTx records the outcome inside tx (the answer's transaction)
 // while the item is still deciding under the lease the caller holds; false
-// when the lease is stale and nothing was written.
+// when the lease is stale and nothing was written. A merge item's owner-merge
+// columns are dropped with it.
 func (db *DB) FinishWatchmanItemTx(tx *sql.Tx, id int64, lease time.Time, o WatchmanOutcome) (bool, error) {
 	prec := o.PrecedentIDs
 	if prec == nil {
@@ -662,7 +663,7 @@ func (db *DB) FinishWatchmanItemTx(tx *sql.Tx, id int64, lease time.Time, o Watc
 	}
 	res, err := tx.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, choice = ?, rationale = ?, confidence = ?,
 			importance = ?, category = ?, park_reason = ?, delivery = ?, error = ?, precedent_ids = ?, round_id = ?,
-			cost_usd = cost_usd + ?, decided_at = ?, lease_until = NULL
+			cost_usd = cost_usd + ?, decided_at = ?, lease_until = NULL, `+dropOwnerMerge+`
 		WHERE id = ? AND state = 'deciding' AND lease_until = ?`,
 		o.Outcome, o.Choice, o.Rationale, o.Confidence, o.Importance, o.Category, o.ParkReason, o.Delivery, o.Error,
 		string(precJSON), wmNullID(o.RoundID), o.CostUSD, wmTime(decided), id, wmTime(lease))
@@ -674,12 +675,14 @@ func (db *DB) FinishWatchmanItemTx(tx *sql.Tx, id int64, lease time.Time, o Watc
 }
 
 // RequeueWatchmanItem hands a deciding item back to the queue, not before
-// notBefore, keeping errText; false when the lease is stale.
-func (db *DB) RequeueWatchmanItem(id int64, lease time.Time, notBefore time.Time, errText string) (bool, error) {
+// notBefore, keeping errText; false when the lease is stale. The attempt judged
+// nothing, so a merge item's owner-merge card and gesture stay (served and now:
+// ownerMergeNotBefore).
+func (db *DB) RequeueWatchmanItem(id int64, lease time.Time, notBefore time.Time, errText string, served OwnerMergeAsk, now time.Time) (bool, error) {
 	// A handover promoted and held meanwhile keeps its hold.
-	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, not_before = ?,
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, `+ownerMergeNotBefore+`,
 			error = CASE WHEN kind = 'handover' AND error = ? THEN error ELSE ? END
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), WatchmanHandoverHeld, errText, id, wmTime(lease))
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, served.Ask, served.At, wmTime(now), wmTime(notBefore), WatchmanHandoverHeld, errText, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("requeueing watchman item %d: %w", id, err)
 	}
@@ -704,11 +707,13 @@ func (db *DB) DropWatchmanItem(id int64, lease time.Time) (bool, error) {
 // a release that repeats (a kind changed, a read that failed) cannot spin
 // the twin's wake-on-finish: the worker stopped (shutdown) or the item
 // changed under it. costUSD, what the released attempt's calls cost, is
-// added to the item's cost. False when the lease is stale.
-func (db *DB) ReleaseWatchmanItem(id int64, lease time.Time, costUSD float64, notBefore time.Time) (bool, error) {
+// added to the item's cost. The attempt judged nothing, so a merge item's
+// owner-merge card and gesture stay (served and now: ownerMergeNotBefore).
+// False when the lease is stale.
+func (db *DB) ReleaseWatchmanItem(id int64, lease time.Time, costUSD float64, notBefore time.Time, served OwnerMergeAsk, now time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
-			cost_usd = cost_usd + ?, not_before = ?
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, costUSD, wmTime(notBefore), id, wmTime(lease))
+			cost_usd = cost_usd + ?, `+ownerMergeNotBefore+`
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, costUSD, served.Ask, served.At, wmTime(now), wmTime(notBefore), id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("releasing watchman item %d: %w", id, err)
 	}
@@ -721,16 +726,18 @@ func (db *DB) ReleaseWatchmanItem(id int64, lease time.Time, costUSD float64, no
 // something outside the twin (a spec review still running, the owner
 // writing review comments), or — moved — its diff moved after the
 // decision, counted in moves (never in attempts). costUSD, what the
-// attempt's calls cost, is added to the item's cost. False when the lease
-// is stale.
-func (db *DB) DeferWatchmanItem(id int64, lease, notBefore time.Time, costUSD float64, moved bool) (bool, error) {
+// attempt's calls cost, is added to the item's cost. A merge item that waits
+// here is off the owner-merge gate: its card and gesture are dropped (served
+// and now: ownerMergeNotBefore). False when the lease is stale.
+func (db *DB) DeferWatchmanItem(id int64, lease, notBefore time.Time, costUSD float64, moved bool, served OwnerMergeAsk, now time.Time) (bool, error) {
 	move := 0
 	if moved {
 		move = 1
 	}
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
-			not_before = ?, cost_usd = cost_usd + ?, moves = COALESCE(moves, 0) + ?
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), costUSD, move, id, wmTime(lease))
+			`+ownerMergeNotBefore+`, cost_usd = cost_usd + ?, moves = COALESCE(moves, 0) + ?,
+			`+dropOwnerMerge+`
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, served.Ask, served.At, wmTime(now), wmTime(notBefore), costUSD, move, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("deferring watchman item %d: %w", id, err)
 	}
