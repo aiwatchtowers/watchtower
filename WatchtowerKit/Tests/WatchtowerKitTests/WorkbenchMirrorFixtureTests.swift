@@ -975,6 +975,15 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
                 params: #"{"intent":"CSV first","priority":"high","text":"Export","workbench_id":7}"#
             )
         )
+        try assertParams(
+            BoardTargetCreateParams(workbenchID: 7, text: "Export", intent: "", priority: .high, uploadIDs: ["u1", "u2"]),
+            entityID: nil,
+            wire(
+                "board_target_create",
+                entity: nil,
+                params: #"{"intent":"","priority":"high","text":"Export","upload_ids":["u1","u2"],"workbench_id":7}"#
+            )
+        )
     }
 
     func testSessionParamsRoundTrip() throws {

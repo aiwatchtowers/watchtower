@@ -628,6 +628,48 @@
         "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-9",
         "status": "pending"
       }
+    },
+    {
+      "name": "board_target_create_uploads",
+      "json": {
+        "id": "A10",
+        "kind": "board_target_create",
+        "params": {
+          "workbench_id": 1,
+          "text": "With an image",
+          "priority": "medium",
+          "upload_ids": [
+            "8f1c2b3a-0000-4000-8000-0000000000aa"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 10
+      },
+      "expect": {
+        "id": "A10",
+        "kind": "board_target_create",
+        "params": {
+          "workbench_id": 1,
+          "text": "With an image",
+          "priority": "medium",
+          "upload_ids": [
+            "8f1c2b3a-0000-4000-8000-0000000000aa"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 10
+      },
+      "kit": {
+        "action_seq": 10,
+        "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-10",
+        "status": "pending"
+      }
     }
   ],
   "control": [
