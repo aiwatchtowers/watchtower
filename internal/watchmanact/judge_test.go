@@ -287,7 +287,7 @@ func TestJudge_MissingEvidenceStaysOpen(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newJudgeEnv(t)
 			e.tests += "--- PASS: TestBroken (0.01s)\n--- FAIL: TestBroken (0.02s)\n"
-			e.says(e.mark(0, tc.verdict, "trust me", tc.refs...))
+			e.says(e.mark(0, tc.verdict, "trust me", tc.refs...), e.mark(1, "open", ""))
 			require.NoError(t, e.pass())
 			c := e.goal().Criteria[0]
 			assert.Equal(t, "open", c.Verdict)
@@ -318,7 +318,7 @@ func TestJudge_ReviewAndTaskEvidence(t *testing.T) {
 		{ev{Kind: "target", Ref: fmt.Sprint(todo)}, "open"},
 	} {
 		e.setDue(e.clock)
-		e.says(e.mark(0, "met", "seen", tc.e))
+		e.says(e.mark(0, "met", "seen", tc.e), e.mark(1, "open", ""))
 		require.NoError(t, e.pass())
 		assert.Equal(t, tc.want, e.goal().Criteria[0].Verdict, "%+v", tc.e)
 	}
@@ -328,13 +328,34 @@ func TestJudge_UnknownCriterionIgnored(t *testing.T) {
 	e := newJudgeEnv(t)
 	good := ev{Kind: "commit", Ref: e.commit}
 	e.says(judgedCriterion{ID: 9999, Verdict: "met", Evidence: []ev{good}},
-		e.mark(0, "not_met", "first wins"), e.mark(0, "met", "second", good), e.mark(1, "great", "?", good))
+		e.mark(0, "not_met", "first wins"), e.mark(0, "met", "second", good), e.mark(1, "open", ""))
 	require.NoError(t, e.pass())
 	g := e.goal()
 	assert.Equal(t, []string{"not_met", "open"}, verdicts(g))
 	assert.Equal(t, "first wins", g.Criteria[0].Why)
-	assert.Nil(t, g.Criteria[1].JudgedAt)
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`))
+}
+
+// An answer that leaves a criterion out, or gives it no known verdict, is a
+// failed run: settled, the goal would wait for a trigger that never comes.
+func TestJudge_PartialAnswerFails(t *testing.T) {
+	for name, second := range map[string][]judgedCriterion{"left out": nil, "no such verdict": {{Verdict: "great"}}} {
+		t.Run(name, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			cs := []judgedCriterion{e.mark(0, "met", "seen", ev{Kind: "commit", Ref: e.commit})}
+			for _, c := range second {
+				c.ID = e.goal().Criteria[1].ID
+				cs = append(cs, c)
+			}
+			e.says(cs...)
+			require.Error(t, e.pass())
+			g := e.goal()
+			assert.Equal(t, []string{"open", "open"}, verdicts(g))
+			assert.Equal(t, 1, g.JudgeFailures)
+			assert.NotNil(t, g.JudgeDueAt)
+			assert.Nil(t, g.JudgedAt)
+		})
+	}
 }
 
 func TestJudge_DailyCap(t *testing.T) {
@@ -508,9 +529,101 @@ func TestJudge_TakeBackMidRunStillWrites(t *testing.T) {
 	require.NoError(t, e.pass())
 	g := e.goal()
 	assert.Equal(t, []string{"met", "met"}, verdicts(g))
-	assert.NotNil(t, g.ReachedAt)
+	assert.Nil(t, g.ReachedAt, "the owner took the work back: nothing is Watchman's to end")
+	assert.NotNil(t, g.JudgeDueAt, "due for the next hand-over")
+	assert.Empty(t, e.reports())
+	assert.Zero(t, e.synced)
+	assert.Empty(t, e.notified)
+}
+
+// secondGoal is another target with an armed session and a goal, due after
+// the first one's.
+func (e *judgeEnv) secondGoal() (target, session int64) {
+	e.t.Helper()
+	target = e.otherTarget()
+	_, err := watchmangoal.Set(context.Background(), e.db, watchmangoal.SetRequest{TargetID: target, Goal: "Another", Criteria: []string{"a"}, By: "owner_ui"})
+	e.must(err)
+	session = e.newSession(target)
+	e.armRow("session", session)
+	e.setDue(e.clock.Add(-time.Minute))
+	e.exec(`UPDATE watchman_goals SET judge_due_at = ? WHERE target_id = ?`, judgeStamp(e.clock), target)
+	return target, session
+}
+
+func TestJudge_TakenBackDuringTheBatchIsNotJudged(t *testing.T) {
+	e := newJudgeEnv(t)
+	_, session := e.secondGoal()
+	raw := e.allMet()
+	e.reply = func(context.Context) (string, error) {
+		_, err := e.db.DeleteWatchmanArming("session", session)
+		e.must(err)
+		return raw, nil
+	}
+	require.NoError(t, e.pass())
+	assert.Len(t, e.users, 1, "the second goal's work is not sent to the model")
+	assert.Zero(t, e.count(`SELECT judge_runs FROM watchman_goals WHERE goal = 'Another'`))
+}
+
+func TestJudge_ConsentPausedDuringTheBatchStopsIt(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.secondGoal()
+	allowed := true
+	raw := e.allMet()
+	e.reply = func(context.Context) (string, error) { allowed = false; return raw, nil }
+	deps := e.deps()
+	deps.Allowed = func() bool { return allowed }
+	require.NoError(t, RunDueJudges(context.Background(), deps, e.clock))
+	assert.Len(t, e.users, 1)
+	assert.Zero(t, e.count(`SELECT judge_runs FROM watchman_goals WHERE goal = 'Another'`))
+	allowed, e.reply = true, func(context.Context) (string, error) { return "", errors.New("called") }
+	require.Error(t, RunDueJudges(context.Background(), deps, e.clock), "it stayed due")
+	assert.Len(t, e.users, 2)
+}
+
+// overlap runs a second pass, as another process would, while the first waits
+// for the model and a trigger has pulled the goal's due time back to now.
+func (e *judgeEnv) overlap(deps JudgeDeps) {
+	e.t.Helper()
+	raw := e.allMet()
+	inner := false
+	e.reply = func(context.Context) (string, error) {
+		if !inner {
+			inner = true
+			e.setDue(e.clock)
+			require.NoError(e.t, RunDueJudges(context.Background(), deps, e.clock))
+		}
+		return raw, nil
+	}
+	require.NoError(e.t, RunDueJudges(context.Background(), deps, e.clock))
+	require.True(e.t, inner)
+}
+
+func TestJudge_OverlappingPassesJudgeOnce(t *testing.T) {
+	e := newJudgeEnv(t)
+	deps := e.deps()
+	deps.LockPath = filepath.Join(t.TempDir(), "judge.lock")
+	e.overlap(deps)
+	assert.Len(t, e.users, 1, "the second pass leaves at once")
+	assert.Equal(t, 1, e.goal().JudgeRuns)
+
+	// The lock goes with the pass.
+	e.exec(`UPDATE watchman_goals SET reached_at = NULL`)
+	e.arm()
+	e.setDue(e.clock)
+	require.NoError(t, RunDueJudges(context.Background(), deps, e.clock))
+	assert.Len(t, e.users, 2)
+}
+
+// Even without the lock a goal ends once: the later writer finds it reached.
+func TestJudge_ReachedGoalIsNotSettledAgain(t *testing.T) {
+	e := newJudgeEnv(t)
+	above := e.otherTarget()
+	e.exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, above, e.target)
+	e.armRow("target", above) // still armed after the first end
+	e.overlap(e.deps())
+	require.Len(t, e.users, 2)
+	assert.NotNil(t, e.goal().ReachedAt)
 	assert.Len(t, e.reports(), 1)
-	assert.Zero(t, e.synced, "nothing was armed any more")
 	assert.Equal(t, []int64{e.target}, e.notified)
 }
 

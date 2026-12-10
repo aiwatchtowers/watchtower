@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,13 +35,15 @@ type planState struct {
 	tasks     []db.Target
 	sessions  []db.WatchmanGoalSession
 	// arming is the goal's rows at the start of the run: one taken back and
-	// armed again while the judge works is not among them and stays.
+	// armed again while the judge works is not among them and stays, and so
+	// does one that left the goal meanwhile (reach reads them again).
 	arming []db.WatchmanArming
 	// finished: every task is finished, by mode.
 	finished bool
 	// converged are the in_review tasks with an open PR whose review
-	// converged (mode off); prs are those PRs' numbers.
-	converged map[int64]bool
+	// converged (mode off), each with the PR's head; prs are those PRs'
+	// numbers.
+	converged map[int64]string
 	prs       []int
 	umbrella  string // the target's own branch when it is not the default one
 	def       string // the default branch, when it was read
@@ -50,7 +53,7 @@ type planState struct {
 // tasks' statuses leave it open; when GitHub cannot be read the run
 // fails, so the goal stays due.
 func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
-	p := planState{converged: map[int64]bool{}}
+	p := planState{converged: map[int64]string{}}
 	tg, err := r.DB.GetTargetByID(int(r.goal.TargetID))
 	if err != nil {
 		return p, err
@@ -83,11 +86,11 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 		if err != nil {
 			return p, err
 		}
-		if pr == 0 {
+		if pr == nil {
 			return p, nil
 		}
-		p.converged[int64(t.ID)] = true
-		p.prs = append(p.prs, pr)
+		p.converged[int64(t.ID)] = pr.HeadOID
+		p.prs = append(p.prs, pr.Number)
 	}
 	if branch := strings.TrimSpace(p.target.Branch); branch != "" && p.workbench != 0 && p.mode != mergeModeOff {
 		p.umbrella = branch
@@ -145,12 +148,12 @@ func (r *judgeRun) umbrellaLanded(ctx context.Context, p *planState, branch stri
 
 var trailingNumberRe = regexp.MustCompile(`(\d+)/?$`)
 
-// convergedPR is the number of task t's open PR when its review converged:
+// convergedPR is task t's open PR when its review converged:
 // the newest round on its branch ended approved, on the head the PR has now.
-// 0 = it did not.
-func (r *judgeRun) convergedPR(ctx context.Context, p planState, t db.Target) (int, error) {
+// nil = it did not.
+func (r *judgeRun) convergedPR(ctx context.Context, p planState, t db.Target) (*PRInfo, error) {
 	if p.workbench == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	branch, folder := strings.TrimSpace(t.Branch), t.WorkbenchFolderID
 	if branch == "" && t.PR == "" {
@@ -162,7 +165,7 @@ func (r *judgeRun) convergedPR(ctx context.Context, p planState, t db.Target) (i
 	}
 	dir, err := goalFolder(ctx, r.DB, p.workbench, folder)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	var pr *PRInfo
 	if branch != "" {
@@ -170,21 +173,21 @@ func (r *judgeRun) convergedPR(ctx context.Context, p planState, t db.Target) (i
 	} else if sm := trailingNumberRe.FindStringSubmatch(strings.TrimSpace(t.PR)); sm != nil {
 		n, convErr := strconv.Atoi(sm[1])
 		if convErr != nil {
-			return 0, nil //nolint:nilerr // a number too long for an int names no PR, so nothing converged
+			return nil, nil //nolint:nilerr // a number too long for an int names no PR, so nothing converged
 		}
 		pr, err = ReadPRNumber(ctx, r.Run, dir, n)
 	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if pr == nil || pr.State != "OPEN" || pr.HeadOID == "" {
-		return 0, nil
+		return nil, nil
 	}
 	ok, err := db.WatchmanReviewConverged(ctx, r.DB, p.workbench, pr.HeadOID)
 	if err != nil || !ok {
-		return 0, err
+		return nil, err
 	}
-	return pr.Number, nil
+	return pr, nil
 }
 
 // goalEnd is what reaching the goal writes, prepared before the transaction.
@@ -209,20 +212,34 @@ func (r *judgeRun) prepareEnd(ctx context.Context, marks map[int64]judgeMark, pl
 }
 
 // reach ends the goal inside the verdicts' transaction: reached_at, the
-// arming rows that are still the ones read, and the report in the goal's
-// chat. The plan is read again first: a task reopened since, or another
-// auto_merge, leaves the goal open and due (false).
+// arming rows that are still the goal's and the ones read, and the report in
+// the goal's chat. What can have changed during the model call is read again
+// first: a task reopened, a review round opened, another auto_merge or work
+// the owner took back leaves the goal open and due (false).
 func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	ctx := context.Background() // a few local reads; the commit is not cut short
 	tasks, err := db.WatchmanGoalTasks(ctx, tx, r.goal.TargetID)
 	if err != nil {
 		return false, err
 	}
-	same := true
+	same, err := db.WatchmanGoalArmed(ctx, tx, r.goal.TargetID)
+	if err != nil {
+		return false, err
+	}
 	for _, t := range tasks {
-		if t.Status != "done" && !(t.Status == "in_review" && end.plan.converged[int64(t.ID)]) {
-			same = false
+		if t.Status == "done" {
+			continue
 		}
+		head := end.plan.converged[int64(t.ID)]
+		if t.Status != "in_review" || head == "" {
+			same = false
+			continue
+		}
+		ok, err := db.WatchmanReviewConverged(ctx, tx, end.plan.workbench, head)
+		if err != nil {
+			return false, err
+		}
+		same = same && ok
 	}
 	if end.plan.workbench != 0 {
 		settings, err := db.WatchmanEffectiveSettings(tx, end.plan.workbench)
@@ -238,8 +255,15 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 		judgeStamp(r.Clock()), r.goal.TargetID); err != nil {
 		return false, fmt.Errorf("marking the goal reached: %w", err)
 	}
+	arming, err := db.WatchmanGoalArming(ctx, tx, r.goal.TargetID)
+	if err != nil {
+		return false, err
+	}
 	end.disarmed = 0
 	for _, a := range end.plan.arming {
+		if !slices.ContainsFunc(arming, func(b db.WatchmanArming) bool { return a.Scope == b.Scope && a.RefID == b.RefID }) {
+			continue // its session moved to another target
+		}
 		ok, err := db.DisarmWatchmanIfTx(tx, a)
 		if err != nil {
 			return false, err
@@ -248,12 +272,20 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 			end.disarmed++
 		}
 	}
+	still, err := db.WatchmanGoalArmed(ctx, tx, r.goal.TargetID)
+	if err != nil {
+		return false, err
+	}
+	last := "The work is yours again: finish the session, or give me a new goal."
+	if still { // through a target above, or handed over again since
+		last = "The work is still handed to me: take it back, or give me a new goal."
+	}
 	conv, err := watchmangoal.ConversationFor(tx, r.goal.TargetID)
 	if err != nil {
 		return false, err
 	}
 	key := fmt.Sprintf("%sreached:%d:%d", db.WatchmanChatKeyPrefix, r.goal.Revision, r.started.UnixNano())
-	return true, insertChatNote(tx, conv, end.report, key)
+	return true, insertChatNote(tx, conv, end.report+"\n\n"+last, key)
 }
 
 // insertChatNote adds one finished assistant message that belongs to no turn
@@ -284,7 +316,7 @@ func (r *judgeRun) afterReached(ctx context.Context, end *goalEnd) {
 }
 
 // goalReport is the last message of a reached goal: each criterion with its
-// evidence, and what is left for the owner.
+// evidence, and what is left for the owner. reach adds who has the work now.
 func goalReport(g watchmangoal.Goal, marks map[int64]judgeMark, p planState) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Goal reached:** %s\n\nDone when:\n", strings.Join(strings.Fields(g.Goal), " "))
@@ -303,7 +335,7 @@ func goalReport(g watchmangoal.Goal, marks map[int64]judgeMark, p planState) str
 		}
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "\n%s\n\nThe work is yours again: finish the session, or give me a new goal.", leftForOwner(p))
+	b.WriteString("\n" + leftForOwner(p))
 	return b.String()
 }
 

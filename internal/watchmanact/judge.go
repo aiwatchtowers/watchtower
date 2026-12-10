@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
@@ -50,6 +51,11 @@ type JudgeDeps struct {
 	DB      *db.DB
 	Gen     digest.Generator
 	Prompts *prompts.Store
+	// LockPath is the file that keeps a second process' pass out ("" = none).
+	LockPath string
+	// Allowed reports whether background AI may still run; it is read before
+	// each goal (nil = allowed).
+	Allowed func() bool
 	// Run runs gh, Read runs git (nil = ExecRun, GitRead).
 	Run, Read RunFunc
 	// Fetch brings origin/<branch> up to date (nil = the refs as they are).
@@ -71,7 +77,9 @@ type JudgeDeps struct {
 
 // RunDueJudges judges, one after another, every goal that is due at now and
 // handed to Watchman. A goal whose run fails is tried again later; the error
-// names the ones that failed.
+// names the ones that failed. While another process' pass holds the lock this
+// one does nothing: a trigger during a run makes its goal due again before
+// the run ends, so the due time alone does not keep a second run away.
 func RunDueJudges(ctx context.Context, deps JudgeDeps, now time.Time) error {
 	if deps.Run == nil {
 		deps.Run = ExecRun
@@ -82,6 +90,13 @@ func RunDueJudges(ctx context.Context, deps JudgeDeps, now time.Time) error {
 	if deps.Clock == nil {
 		deps.Clock = func() time.Time { return now }
 	}
+	if deps.LockPath != "" {
+		unlock, ok, err := fsutil.TryLockFile(deps.LockPath)
+		if err != nil || !ok {
+			return err
+		}
+		defer unlock()
+	}
 	var errs []error
 	if err := deps.DB.CatchUpWatchmanGoalsDue(ctx, now); err != nil {
 		errs = append(errs, err)
@@ -91,7 +106,7 @@ func RunDueJudges(ctx context.Context, deps JudgeDeps, now time.Time) error {
 		return errors.Join(append(errs, err)...)
 	}
 	for _, id := range due {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || (deps.Allowed != nil && !deps.Allowed()) {
 			break
 		}
 		if err := judgeGoal(ctx, deps, id); err != nil {
@@ -124,6 +139,10 @@ func judgeGoal(ctx context.Context, deps JudgeDeps, targetID int64) error {
 	r := &judgeRun{JudgeDeps: deps, goal: g, started: deps.Clock()}
 	if g.JudgeDueAt == nil || g.JudgeRunsOn(r.started) >= watchmangoal.MaxJudgeRuns {
 		return nil // paused until tomorrow: it stays due
+	}
+	// Taken back while the goals before it were judged: it stays due.
+	if armed, err := db.WatchmanGoalArmed(ctx, deps.DB, targetID); err != nil || !armed {
+		return err
 	}
 	if ok, err := r.take(); err != nil || !ok {
 		return err
@@ -220,8 +239,10 @@ func (r *judgeRun) judge(ctx context.Context) (map[int64]judgeMark, planState, e
 	if err := ctx.Err(); err != nil {
 		return nil, plan, err
 	}
-	if len(marks) == 0 {
-		return nil, plan, errors.New("the answer judges none of the criteria")
+	// Settled without a verdict on each, a finished plan would wait for a
+	// trigger that never comes.
+	if len(marks) < len(known) {
+		return nil, plan, fmt.Errorf("the answer judges %d of %d criteria", len(marks), len(known))
 	}
 	return marks, plan, nil
 }
@@ -297,8 +318,8 @@ func oneLine(s string, limit int) string {
 
 // settle writes the run in one transaction: the verdicts, an event for each
 // that changed, the counters and, when that completes the goal, its end
-// (reach). An owner's edit since the read makes it a no-op: the edit's own
-// due time brings the next run. What follows the commit is never undone by a
+// (reach). An owner's edit since the read makes it a no-op (the edit's own
+// due time brings the next run), and so does a goal already reached. What follows the commit is never undone by a
 // stop.
 func (r *judgeRun) settle(ctx context.Context, marks map[int64]judgeMark, plan planState) error {
 	done := plan.finished
@@ -316,7 +337,7 @@ func (r *judgeRun) settle(ctx context.Context, marks map[int64]judgeMark, plan p
 	err := r.DB.WithTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE watchman_goals SET judge_failures = 0, judged_at = ?1,
 				judge_due_at = CASE WHEN judge_due_at = ?2 THEN NULL ELSE judge_due_at END
-			WHERE target_id = ?3 AND revision = ?4`, judgeStamp(r.started), r.claim, r.goal.TargetID, r.goal.Revision)
+			WHERE target_id = ?3 AND revision = ?4 AND reached_at IS NULL`, judgeStamp(r.started), r.claim, r.goal.TargetID, r.goal.Revision)
 		if err != nil {
 			return fmt.Errorf("writing the run: %w", err)
 		}
@@ -324,10 +345,8 @@ func (r *judgeRun) settle(ctx context.Context, marks map[int64]judgeMark, plan p
 			return err
 		}
 		for _, c := range r.goal.Criteria {
-			if m, ok := marks[c.ID]; ok {
-				if err := r.writeVerdict(tx, c, m); err != nil {
-					return err
-				}
+			if err := r.writeVerdict(tx, c, marks[c.ID]); err != nil {
+				return err
 			}
 		}
 		if end != nil {

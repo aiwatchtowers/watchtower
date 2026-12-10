@@ -75,7 +75,7 @@ type judgeReview struct {
 type judgeFacts struct {
 	input    judgeInput
 	hashes   []string
-	reviewed map[int64]bool // in_review tasks whose review converged
+	reviewed map[int64]string // in_review tasks whose review converged
 	places   []judgePlace
 }
 
@@ -389,7 +389,7 @@ func (r *judgeRun) checkRef(ctx context.Context, f *judgeFacts, e watchmangoal.E
 	case "target":
 		for _, tg := range f.input.Tasks {
 			if strconv.Itoa(tg.ID) == strings.TrimPrefix(ref, "#") {
-				return strconv.Itoa(tg.ID), !met || tg.Status == "done" || f.reviewed[int64(tg.ID)]
+				return strconv.Itoa(tg.ID), !met || tg.Status == "done" || f.reviewed[int64(tg.ID)] != ""
 			}
 		}
 	}

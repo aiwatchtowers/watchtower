@@ -21,6 +21,8 @@ func (d *Daemon) SetWatchmanJudge(deps watchmanact.JudgeDeps) {
 	// The arming rows are gone: what the twin held for them is looked at again.
 	// The owner's push needs no call: the hub reads reached_at (WorkAlert).
 	deps.Notify = func(int64) { d.wakeWatchmanTwin() }
+	// Between two goals of a pass too: one run takes minutes.
+	deps.Allowed = d.watchmanJudgeAllowed
 	d.watchmanJudge = func(ctx context.Context, now time.Time) error {
 		pass := deps
 		pass.Gen = d.watchmanTwinGenerator(ctx)
@@ -57,6 +59,14 @@ func (d *Daemon) startWatchmanJudge(ctx context.Context) (stop func()) {
 	}
 }
 
+func (d *Daemon) watchmanJudgeAllowed() bool {
+	read := d.consent
+	if read == nil {
+		read = aiconsent.Current
+	}
+	return read().Allowed()
+}
+
 // phaseWatchmanJudge is one pass under the current routing, only while
 // background AI is allowed (BGAI-01): paused, the goals stay due.
 func (d *Daemon) phaseWatchmanJudge(ctx context.Context) {
@@ -66,11 +76,7 @@ func (d *Daemon) phaseWatchmanJudge(ctx context.Context) {
 	if d.routingJob != nil {
 		ctx, _ = d.routingJob(ctx, ctx)
 	}
-	read := d.consent
-	if read == nil {
-		read = aiconsent.Current
-	}
-	if !read().Allowed() {
+	if !d.watchmanJudgeAllowed() {
 		return
 	}
 	if err := d.watchmanJudge(aiconsent.WithAdmitted(ctx, "phase:watchman-judge"), time.Now()); err != nil {

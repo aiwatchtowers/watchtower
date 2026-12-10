@@ -149,7 +149,7 @@ func TestGoalReached_SetsReachedAt(t *testing.T) {
 
 func TestGoalReached_OneCriterionOpenHolds(t *testing.T) {
 	e := newJudgeEnv(t)
-	e.says(e.mark(0, "met", "", ev{Kind: "commit", Ref: e.commit}))
+	e.says(e.mark(0, "met", "", ev{Kind: "commit", Ref: e.commit}), e.mark(1, "open", ""))
 	require.NoError(t, e.pass())
 	assert.Nil(t, e.goal().ReachedAt)
 	assert.Empty(t, e.notified)
@@ -194,6 +194,16 @@ func (e *judgeEnv) newSession(target int64) int64 {
 	return id
 }
 
+// otherTarget is a target outside the goal's tree.
+func (e *judgeEnv) otherTarget() int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
+		VALUES ('Other', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?)`, e.wb)
+	e.must(err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
 func (e *judgeEnv) armRow(scope string, id int64) {
 	e.t.Helper()
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: scope, RefID: id, ArmedAt: time.Now(), ArmedBy: "owner"}))
@@ -203,11 +213,7 @@ func TestGoalReached_DisarmsEverySessionOfTarget(t *testing.T) {
 	e := newJudgeEnv(t)
 	e.armRow("session", e.newSession(e.target))
 	e.armRow("session", e.newSession(e.task("done")))
-	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
-		VALUES ('Other', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?)`, e.wb)
-	e.must(err)
-	other, _ := res.LastInsertId()
-	foreign := e.newSession(other)
+	foreign := e.newSession(e.otherTarget())
 	e.armRow("session", foreign)
 	require.True(t, e.reached())
 	rows, err := e.db.ListWatchmanArming()
@@ -215,6 +221,57 @@ func TestGoalReached_DisarmsEverySessionOfTarget(t *testing.T) {
 	require.Len(t, rows, 1, "only the other target's session stays armed")
 	assert.Equal(t, foreign, rows[0].RefID)
 	assert.Equal(t, 1, e.synced)
+}
+
+// A session moved to another target while the judge works takes its hand-over
+// along: that arming is the other target's now.
+func TestGoalReached_ReboundSessionStaysArmed(t *testing.T) {
+	e := newJudgeEnv(t)
+	moved := e.newSession(e.target)
+	e.armRow("session", moved)
+	other := e.otherTarget()
+	raw := e.allMet()
+	e.reply = func(context.Context) (string, error) {
+		e.exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, other, moved)
+		return raw, nil
+	}
+	require.NoError(t, e.pass())
+	require.NotNil(t, e.goal().ReachedAt)
+	rows, err := e.db.ListWatchmanArming()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, moved, rows[0].RefID)
+}
+
+// A new review round of the task opens while the judge works.
+func TestGoalReached_ReviewReopenedMidRunHolds(t *testing.T) {
+	e := newJudgeEnv(t)
+	task := e.task("in_review")
+	e.exec(`UPDATE targets SET branch = 'task/export' WHERE id = ?`, task)
+	e.gh.pr = openPR("h1")
+	e.round("h1", "sent", "approved")
+	raw := e.allMet()
+	e.reply = func(context.Context) (string, error) { e.round("h1", "open", ""); return raw, nil }
+	require.NoError(t, e.pass())
+	g := e.goal()
+	assert.Equal(t, []string{"met", "met"}, verdicts(g))
+	assert.Nil(t, g.ReachedAt)
+	assert.NotNil(t, g.JudgeDueAt)
+	assert.Empty(t, e.reports())
+}
+
+// Work handed over through a target above stays Watchman's: the report does
+// not say it is the owner's again.
+func TestGoalReached_ArmedAboveReportsItStays(t *testing.T) {
+	e := newJudgeEnv(t)
+	above := e.otherTarget()
+	e.exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, above, e.target)
+	e.disarm()
+	e.armRow("target", above)
+	require.True(t, e.reached())
+	assert.Equal(t, 1, e.armedRows())
+	assert.NotContains(t, e.reports()[0], "yours again")
+	assert.Contains(t, e.reports()[0], "still handed to me")
 }
 
 func TestGoalReached_DisarmsTargetScopeRow(t *testing.T) {

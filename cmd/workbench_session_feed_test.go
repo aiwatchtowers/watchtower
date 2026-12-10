@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentlog"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 )
@@ -479,6 +480,8 @@ func TestWatchmanTestOutput_FromTranscripts(t *testing.T) {
 
 func TestWatchmanJudgeDeps_Wired(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
-	d := watchmanJudgeDeps(nil, fx.database)
+	cfg := &config.Config{ActiveWorkspace: "acme"}
+	d := watchmanJudgeDeps(cfg, fx.database)
+	assert.Equal(t, filepath.Join(cfg.WorkspaceDir(), "watchman-judge.lock"), d.LockPath)
 	assert.True(t, d.Fetch != nil && d.TestOutput != nil && d.Feed != nil && d.ArmedRoots != nil && d.Sync != nil)
 }

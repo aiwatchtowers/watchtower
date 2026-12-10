@@ -1379,6 +1379,7 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 // the sessions' transcripts and the workspace's arming effects.
 func watchmanJudgeDeps(cfg *config.Config, database *db.DB) watchmanact.JudgeDeps {
 	return watchmanact.JudgeDeps{
+		LockPath:   filepath.Join(cfg.WorkspaceDir(), "watchman-judge.lock"),
 		Fetch:      watchmanact.UnattendedFetch,
 		TestOutput: watchmanTestOutput(database),
 		Feed:       watchmanSessionFeed(database),
