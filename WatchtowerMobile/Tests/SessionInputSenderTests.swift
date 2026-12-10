@@ -347,6 +347,10 @@ final class WorkchatDraftSenderTests: XCTestCase {
 
         draft = nil
         try await poll({ images.images.isEmpty }, "the images went with the composer")
+
+        // A library photo that finished loading after that.
+        images.add(.library([try png()]))
+        XCTAssertTrue(images.images.isEmpty, "a gone composer takes no image")
     }
 
     /// The feed shows an image line as its text and file paths, or with image markers for them.

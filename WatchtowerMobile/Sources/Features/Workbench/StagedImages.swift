@@ -56,6 +56,7 @@ final class StagedImages {
     /// Where the prepared plaintext waits (one folder per image).
     @ObservationIgnored private let staging: URL
     @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var closed = false
     @ObservationIgnored private static let logger = Logger(subsystem: "WatchtowerMobile", category: "StagedImages")
 
     init(
@@ -88,6 +89,7 @@ final class StagedImages {
     }
 
     func add(_ pick: ImagePick) {
+        guard !closed else { return }
         refusal = nil
         let datas: [Data]
         switch pick {
@@ -122,6 +124,12 @@ final class StagedImages {
         images.forEach { ChatAttachmentPrep.discard($0.file) }
         images = []
         refusal = nil
+    }
+
+    /// The draft is gone for good: a library photo that finishes loading after this is not staged.
+    func close() {
+        closed = true
+        clear()
     }
 
     /// Waits for every upload in flight (tests).

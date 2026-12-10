@@ -559,15 +559,15 @@ func TestAskWriteRunningOutOfTimeIsATimeout(t *testing.T) {
 	defer cancel()
 	accepted := make(chan net.Conn, 1)
 	go func() {
+		defer close(accepted)
 		if c, err := l.Accept(); err == nil {
 			accepted <- c // held open, never read
 		}
 	}()
 	t.Cleanup(func() {
-		select {
-		case c := <-accepted:
+		_ = l.Close() // ends an Accept still waiting
+		if c, ok := <-accepted; ok {
 			_ = c.Close()
-		default:
 		}
 	})
 	trustPeer(t, nil)
