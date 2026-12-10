@@ -44,7 +44,7 @@ final class KitFixtureTests: XCTestCase {
     func testActionKindsKeepTheBranchKindsPlusProbe() {
         XCTAssertEqual(ActionKind.probe.rawValue, "probe")
         XCTAssertEqual(ActionKind.allCases.firstIndex(of: .probe), 15)
-        XCTAssertEqual(ActionKind.allCases.count, 50)
+        XCTAssertEqual(ActionKind.allCases.count, 52)
     }
 
     func testReasonCodesAreExactlyTheSpecList() {

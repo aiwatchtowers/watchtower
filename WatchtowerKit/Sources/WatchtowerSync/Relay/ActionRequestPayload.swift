@@ -91,7 +91,7 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// No entity; params `command` (a Watchman tower command the hub lists) and `params` (its generated request).
     /// `watchman.settings_set` and `watchman.merged` need the permissions grant; the applied echo has no result.
     case watchmanAct = "watchman_act"
-    // The Inbox Tune chat over the relay (inbox redesign spec, "Phone Tune over the hub"): each turn runs on the Mac
+    // The Inbox Tune chat (and, but for `tune_start`, the Watchman chat) over the relay (inbox redesign spec, "Phone Tune over the hub"): each turn runs on the Mac
     // as the Mac's own Tune panel runs it. Every kind needs the `chat` grant; the typed params live in the phone app.
     /// No entity; params `folder_id`, `new`, `client_key`. The newest Tune chat, or a new one in that folder; a
     /// repeated `client_key` answers the first id.
@@ -116,6 +116,12 @@ public enum ActionKind: String, Codable, CaseIterable {
     case watchmanUndoTakeBack = "watchman_undo_take_back"
     /// Entity: the target; params `goal`, `criteria`, `revision`. Not idempotent. Needs the `typing` grant.
     case watchmanGoalSet = "watchman_goal_set"
+    /// Entity: the session; no params. Writes nothing, needs no grant. The echo's result is the draft: `target_id` (what
+    /// it was drafted for, 0 = the session alone), `goal`, `criteria`. May come late (`held` first).
+    case watchmanGoalDraft = "watchman_goal_draft"
+    /// Entity: the session; params `target_id` (as the slice gave it). The target's Watchman chat in
+    /// `result.conversation_id`; its turns, Stop and feed are the `tune_*` kinds. Needs the `chat` grant.
+    case watchmanChatStart = "watchman_chat_start"
 }
 
 /// Wire status of one action record (spec §5.2). Only the Mac moves a record

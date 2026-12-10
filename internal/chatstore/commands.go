@@ -309,7 +309,7 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 		log.Printf("chat.delete: chat %d deleted, its attachment folder was not removed", q.ConversationID)
 	}
 	removeWorkDirs(c.DB, []int64{q.ConversationID})
-	if q.ContextType == TuneContextType || q.ContextType == db.WatchmanGoalContextType {
+	if slices.Contains(ComposedContextTypes, q.ContextType) {
 		removeTurnLock(ctx, c.DB, q.ConversationID)
 	}
 	return out, nil
@@ -541,9 +541,13 @@ func dbFile(ctx context.Context, d *db.DB) string {
 }
 
 // TuneContextType is inboxtune.ContextType, the context of an Inbox Tune
-// chat: the hub's Tune kinds and tune_feed act on it alone (neither can
-// import inboxtune).
+// chat (neither the hub's Tune kinds nor tune_feed can import inboxtune).
 const TuneContextType = "inbox_tuning"
+
+// ComposedContextTypes are the chats whose turns `ai query --compose` builds
+// (cmd's composeKinds): the hub's tune_turn, tune_cancel and tune_feed act on
+// these and on no other chat.
+var ComposedContextTypes = []string{TuneContextType, db.WatchmanGoalContextType}
 
 // removeTurnLock removes a deleted composed chat's turn lock file, after the
 // delete committed: a composed turn started later is refused by

@@ -1,6 +1,7 @@
 package watchmangoal
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,6 +10,43 @@ import (
 
 	"watchtower/internal/db"
 )
+
+// OpenChat is the Watchman chat of targetID, opened from sessionID (the phone).
+// ErrStale when the session works on another target by now; a finished,
+// deleted or shell session is refused as a hand-over refuses it.
+func OpenChat(ctx context.Context, d *db.DB, sessionID, targetID int64) (convID int64, err error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("opening the Watchman chat: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	s, err := readSession(tx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if !s.target.Valid || s.target.Int64 != targetID {
+		return 0, ErrStale
+	}
+	if convID, err = ConversationFor(tx, targetID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("opening the Watchman chat: %w", err)
+	}
+	return convID, nil
+}
+
+// SessionTarget is the target sessionID works on (0 = none), or why the
+// session cannot be handed over.
+func SessionTarget(ctx context.Context, d *db.DB, sessionID int64) (targetID int64, err error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, fmt.Errorf("reading session %d: %w", sessionID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	s, err := readSession(tx, sessionID)
+	return s.target.Int64, err
+}
 
 // ConversationFor is targetID's Watchman chat, created (titled with the
 // target's text) when there is none.

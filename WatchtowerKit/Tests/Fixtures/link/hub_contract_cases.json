@@ -2278,6 +2278,16 @@
       "slice_kinds": [
         "watchman_session"
       ]
+    },
+    {
+      "action_kind": "watchman_chat_start",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "watchman_goal_draft",
+      "slice_kinds": []
     }
   ],
   "epoch_ack": [

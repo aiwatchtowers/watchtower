@@ -3,7 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -13,7 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/hostkind"
 	"watchtower/internal/hub/state"
@@ -141,7 +145,7 @@ func TestPhoneWatchmanDeps(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "acme"}
 	var buf bytes.Buffer
-	d := phoneWatchmanDeps(cfg, log.New(&buf, "", 0))
+	d := phoneWatchmanDeps(cfg, nil, log.New(&buf, "", 0))
 	assert.Equal(t, cfg.WorkspaceDir(), d.Workspace)
 	d.Nudge()
 	d.WakeLearner()
@@ -153,4 +157,22 @@ func TestPhoneWatchmanDeps(t *testing.T) {
 	d.WakeLearner()
 	assert.Contains(t, buf.String(), "the arming change waits for the next cycle")
 	assert.Contains(t, buf.String(), "learning waits for the next cycle")
+}
+
+// The phone's draft runs while background AI is paused: the owner asked for it.
+func TestPhoneWatchmanDeps_DraftIsTheOwners(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d := db.OpenTestDB(t)
+	sid := phoneTitleSession(t, d, "claude", "auto")
+	gen := &phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, d, log.New(io.Discard, "", 0))
+	goal, criteria, err := deps.Draft(context.Background(), 0, sid)
+	require.NoError(t, err)
+	assert.Equal(t, "Ship it", goal)
+	assert.Equal(t, []string{"Tests pass"}, criteria)
+	assert.Equal(t, aiconsent.OriginOwner, gen.origin)
+	assert.Equal(t, "watchman.draft", gen.source)
+	_, _, err = deps.Draft(context.Background(), 0, 9999)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 }

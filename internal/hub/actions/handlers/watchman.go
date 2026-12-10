@@ -31,6 +31,9 @@ type WatchmanDeps struct {
 	// starts the learning of a workbench Watchman was just turned on for
 	// (both nil = the daemon's next cycle does it).
 	Nudge, WakeLearner func()
+	// Draft asks the model for a goal and criteria for targetID, or for the
+	// session itself when it is 0; it writes nothing (nil = not supported).
+	Draft func(ctx context.Context, targetID, sessionID int64) (goal string, criteria []string, err error)
 	// prepared (tests) runs when a change that needs a grant is prepared,
 	// right before its grant is read again and it is written.
 	prepared func()
@@ -76,6 +79,8 @@ const (
 	watchmanThroughTargetMsg = "This session was handed to Watchman with its target — take the target back on your tower"
 	watchmanStillCoveredMsg  = "Watchman still decides here: this session's target was handed over too — take the target back on your tower"
 	watchmanArmedAgainMsg    = "This session was handed to Watchman again right after — take it back again if you mean to"
+	watchmanDraftFailedMsg   = "Couldn't draft — write them yourself"
+	watchmanDraftTimeoutMsg  = "Your tower is slow to draft — write them yourself or try again"
 	watchmanTargetGoneMsg    = "This target no longer exists on your tower"
 	watchmanSidecarWarning   = "Your tower could not update Watchman's list of sessions yet — it tries again at its next sync"
 	watchmanHooksWarning     = "Your tower could not set up Watchman's git guard for this folder yet — it tries again at its next sync"
@@ -95,13 +100,16 @@ var watchmanKindGrants = map[string]string{
 // watchmanKinds: a hand-over, an undo and a goal are claimed before they run
 // (actions.NonIdempotentKinds), so a hub that stopped half-way never applies
 // one twice. A Take back is not: run again it ends in the same state, and an
-// unknown outcome must not leave the twin working.
+// unknown outcome must not leave the twin working. Nor are a draft, which
+// writes nothing, and a chat's start, which finds the chat it made.
 func (h *Handlers) watchmanKinds() map[string]actions.Handler {
 	return map[string]actions.Handler{
 		"watchman_hand_over":      h.watchmanAction(watchmanTimeoutMsg, h.watchmanHandOver),
 		"watchman_take_back":      h.watchmanAction(watchmanTimeoutMsg, h.watchmanTakeBack),
 		"watchman_undo_take_back": h.watchmanAction(watchmanTimeoutMsg, h.watchmanUndoTakeBack),
 		"watchman_goal_set":       h.watchmanAction(watchmanGoalTimeoutMsg, h.watchmanGoalSet),
+		"watchman_goal_draft":     h.watchmanAction(watchmanDraftTimeoutMsg, h.watchmanGoalDraft),
+		"watchman_chat_start":     h.watchmanChatStart,
 	}
 }
 
@@ -315,6 +323,48 @@ func (h *Handlers) watchmanGoalSet(ctx context.Context, r actions.Request, deps 
 		return watchmanFailure("watchman_goal_set", err, watchmanTargetGoneMsg, unsaved)
 	}
 	return applied(map[string]any{"revision": g.Revision})
+}
+
+// watchmanGoalDraft is `watchman_goal_draft` (entity: the session): a goal and
+// criteria for the hand-over sheet. It writes nothing. Result {target_id, goal,
+// criteria}: target_id is what it was drafted for (0 = the session alone); a
+// session that moved to another target since is refused by the hand-over.
+func (h *Handlers) watchmanGoalDraft(ctx context.Context, r actions.Request, _ watchmangoal.Deps) actions.Outcome {
+	sessionID, ok := entityID(r)
+	if !ok {
+		return failed(reasonInvalidParams, "watchman_goal_draft needs a session id")
+	}
+	if h.d.Watchman.Draft == nil {
+		return failed(reasonNotSupported, watchmanNotSupportedMsg)
+	}
+	targetID, err := watchmangoal.SessionTarget(ctx, h.d.DB, sessionID)
+	if err != nil {
+		return watchmanFailure("watchman_goal_draft: reading the session", err, sessionGoneMessage, sessionUnreadableMessage)
+	}
+	goal, criteria, err := h.d.Watchman.Draft(ctx, targetID, sessionID)
+	if err != nil {
+		return watchmanFailure("watchman_goal_draft", err, sessionGoneMessage, watchmanDraftFailedMsg)
+	}
+	return applied(map[string]any{"target_id": targetID, "goal": goal, "criteria": criteria})
+}
+
+// watchmanChatStart is `watchman_chat_start` (entity: the session; params
+// {target_id} as the slice gave it): the target's Watchman chat, made when
+// there is none. Result {conversation_id}: its turns, Stop and feed are
+// tune_turn, tune_cancel and tune_feed_request, behind the same chat grant.
+func (h *Handlers) watchmanChatStart(ctx context.Context, r actions.Request) actions.Outcome {
+	return h.tuneAction(ctx, "watchman_chat_start", r, func(ctx context.Context, _ *ChatDeps) actions.Outcome {
+		sessionID, ok := entityID(r)
+		targetID, okTarget := intParam(r, "target_id")
+		if !ok || !okTarget || targetID <= 0 {
+			return failed(reasonInvalidParams, "watchman_chat_start needs a session id and its target_id")
+		}
+		conv, err := watchmangoal.OpenChat(ctx, h.d.DB, sessionID, targetID)
+		if err != nil {
+			return watchmanFailure("watchman_chat_start", err, sessionGoneMessage, chatWriteFailedMessage)
+		}
+		return applied(map[string]any{"conversation_id": conv})
+	})
 }
 
 // goalParams are the goal, the criteria and the revision the phone read (0 or

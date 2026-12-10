@@ -51,7 +51,8 @@ final class RelayPayloadTests: XCTestCase {
                 "chat_branch_select", "chat_manage", "chat_action_answer",
                 "chat_entity_search", "chat_skills_list", "inbox_act", "watchman_act",
                 "tune_start", "tune_turn", "tune_cancel", "tune_feed_request",
-                "watchman_hand_over", "watchman_take_back", "watchman_undo_take_back", "watchman_goal_set"
+                "watchman_hand_over", "watchman_take_back", "watchman_undo_take_back", "watchman_goal_set",
+                "watchman_goal_draft", "watchman_chat_start"
             ]
         )
     }

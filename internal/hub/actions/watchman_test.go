@@ -11,10 +11,12 @@ import (
 // A Watchman action read twice gets its stored echo. When the hub stopped
 // after the handler and before the outcome was stored, a hand-over, an undo
 // and a goal answer outcome_unknown and never run again; a Take back runs
-// again (its handler ends in the same state).
+// again (its handler ends in the same state), and so do a draft, which writes
+// nothing, and a chat's start, which finds the chat.
 func TestWatchmanActions_Replay(t *testing.T) {
 	for kind, again := range map[string]bool{
 		"watchman_hand_over": false, "watchman_undo_take_back": false, "watchman_goal_set": false, "watchman_take_back": true,
+		"watchman_goal_draft": true, "watchman_chat_start": true,
 	} {
 		t.Run(kind, func(t *testing.T) {
 			eachKind(t, func(t *testing.T, w *world) {
