@@ -81,6 +81,9 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     /// the chat's messages with their parts, whether a reply runs and whether it is this phone's, its proposals and
     /// the last save notice. Written only while the phone watches it and holds the `chat` grant.
     case tuneFeed = "tune_feed"
+    /// Watchman's side of one session, `watchman_session-<session id>`: whether it is handed over, its target's goal
+    /// with the criteria, and the merge setting.
+    case watchmanSession = "watchman_session"
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"

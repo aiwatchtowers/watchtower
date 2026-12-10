@@ -136,26 +136,21 @@ func (db *DB) SessionBindings(workbenchID int64) ([]SessionBinding, error) {
 // itself. It writes no link row per leaf: the binding stamp on the session is
 // what takes the subtree's leaves for the progress count.
 func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
+	return db.WithTx(func(tx *sql.Tx) error { return SetSessionTargetTx(tx, sessionID, targetID) })
+}
+
+// SetSessionTargetTx is SetSessionTarget inside the caller's transaction.
+func SetSessionTargetTx(tx *sql.Tx, sessionID int64, targetID sql.NullInt64) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	boundAt := sql.NullString{String: now, Valid: targetID.Valid}
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`UPDATE terminal_sessions SET target_id = ?, target_bound_at = ? WHERE id = ?`,
 		targetID, boundAt, sessionID); err != nil {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
 	}
-	if targetID.Valid {
-		if err := upsertStatusLink(tx, sessionID, targetID.Int64, now); err != nil {
-			return err
-		}
+	if !targetID.Valid {
+		return nil
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
-	}
-	return nil
+	return upsertStatusLink(tx, sessionID, targetID.Int64, now)
 }
 
 // SessionLinkedTargets is the ids of the targets session sessionID's agent

@@ -44,6 +44,7 @@ type fakeGH struct {
 	readyErr  error
 	fetchErr  error
 	inUmb     bool   // the approved head is in origin/<umbrella>
+	merged    string // the tree git merge-tree writes; "" = a conflict
 	local     string // refs/heads/<branch>
 	tree      string // <head>^{tree}; "" = t1
 	remote    string // the branch's head on GitHub; "" = local
@@ -238,6 +239,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 		}
 		f.pr.IsDraft = false
 		return nil, nil
+	}
+	return f.git(cmd)
+}
+
+// git answers a git command; the caller holds f.mu.
+func (f *fakeGH) git(cmd string) ([]byte, error) {
+	switch {
 	case strings.HasPrefix(cmd, "git fetch"):
 		return nil, f.fetchErr
 	case cmd == "git worktree list --porcelain":
@@ -253,6 +261,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 			return nil, nil
 		}
 		return nil, exitCode(1)
+	case strings.HasPrefix(cmd, "git config "): // no merge driver configured
+		return nil, exitCode(1)
+	case strings.Contains(cmd, " merge-tree --write-tree "):
+		if f.merged == "" {
+			return nil, exitCode(1)
+		}
+		return []byte(f.merged + "\n"), nil
 	case strings.HasPrefix(cmd, "git rev-parse") && strings.HasSuffix(cmd, "^{tree}"):
 		if f.tree == "" {
 			return []byte("t1\n"), nil

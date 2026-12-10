@@ -90,11 +90,24 @@ extension WorkbenchesViewModel {
         }
     }
 
+    /// The workbench's layout with the sessions Watchman has in their
+    /// Watchman view (spec 2026-12-09-watchman-mode §4). While the arming is
+    /// not read yet it is as it was saved.
     func layout(projectID: Int64) -> WorkspaceLayout {
-        layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+        withWatchman(
+            layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+        )
+    }
+
+    private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
+        guard let held = watchman?.heldSessions else { return layout }
+        var layout = layout
+        layout.reconcile(watchmanSessions: held)
+        return layout
     }
 
     func setLayout(_ layout: WorkspaceLayout, projectID: Int64) {
+        let layout = withWatchman(layout)
         layouts[projectID] = layout
         // The ask drawer sits beside its session's terminal: once that
         // session leaves the screen, the drawer (and the stack's highlight)

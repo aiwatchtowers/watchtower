@@ -3,13 +3,16 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chatstore"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/inboxtune"
@@ -36,7 +39,7 @@ func resetAIQueryFlags(t *testing.T) {
 // mode the child checks against the conversation row.
 func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 	resetAIQueryFlags(t)
-	turn := handlers.TuneTurn{ConversationID: 12, Folder: "7", TurnID: "hub-K1"}
+	turn := handlers.TuneTurn{ConversationID: 12, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K1"}
 	argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", turn, true)
 	require.Equal(t, []string{"ai", "query"}, argv[:2])
 	require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
@@ -68,7 +71,7 @@ func TestTuneRunner_ChildRunsInTheHubsWorkspace(t *testing.T) {
 	seedWorkspaceDB(t, home, "zenith")
 	require.NoError(t, os.WriteFile(configPath, []byte("db:\n  schema_format: 2\nai:\n  provider: claude\n"), 0o600))
 	dbPath := filepath.Join(t.TempDir(), "watchtower.db")
-	turn := handlers.TuneTurn{ConversationID: 12, Folder: "7", TurnID: "hub-K1"}
+	turn := handlers.TuneTurn{ConversationID: 12, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K1"}
 	run := func(workspace string) map[string]any {
 		t.Helper()
 		p := startRawCLI(t, []byte(`{"prompt":"hi","owner_text":"hi"}`), hub.TuneArgv(workspace, configPath, dbPath, turn, false)...)
@@ -93,8 +96,14 @@ func TestTuneRunner_ChildRunsInTheHubsWorkspace(t *testing.T) {
 // so needs no binding.
 func TestTuneRunner_DraftOnlyArgvHasNoTools(t *testing.T) {
 	resetAIQueryFlags(t)
-	argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", handlers.TuneTurn{ConversationID: 12, Folder: "7", TurnID: "hub-K1"}, false)
+	argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", handlers.TuneTurn{ConversationID: 12, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K1"}, false)
 	require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
 	require.Empty(t, aiFlagTools)
 	require.Equal(t, inboxtune.ContextType, aiFlagCompose)
+}
+
+// The chats the hub and the chat store treat as composed are the ones
+// `ai query --compose` composes.
+func TestTuneRunner_ComposedChatsAreComposeKinds(t *testing.T) {
+	require.ElementsMatch(t, slices.Collect(maps.Keys(composeKinds)), chatstore.ComposedContextTypes)
 }

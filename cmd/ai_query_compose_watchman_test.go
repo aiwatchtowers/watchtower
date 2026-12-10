@@ -1,0 +1,233 @@
+package cmd
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlog"
+	"watchtower/internal/chat"
+	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
+)
+
+// newGoalComposeEnv is composeEnv with a target's Watchman chat as its chat.
+func newGoalComposeEnv(t *testing.T) (e *composeEnv, target string) {
+	t.Helper()
+	e = newComposeEnv(t, false)
+	id, err := e.d.CreateTarget(db.Target{Text: "Ship the search", Intent: "", Level: "day", PeriodStart: "2026-12-10", PeriodEnd: "2026-12-10",
+		Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})
+	require.NoError(t, err)
+	require.NoError(t, e.d.WithTx(func(tx *sql.Tx) (err error) {
+		e.conv, err = watchmangoal.ConversationFor(tx, id)
+		return err
+	}))
+	return e, fmt.Sprint(id)
+}
+
+func (e *composeEnv) goalArgs(turn string, extra ...string) []string {
+	return append([]string{"ai", "query", "--config", e.cfg, "--db-path", e.dbPath, "--events", "v2", "--prompt-stdin",
+		"--persist", "--conversation", fmt.Sprint(e.conv), "--turn", turn, "--compose", "watchman_goal"}, extra...)
+}
+
+// TestQueryCompose_WatchmanGoalTurn: the turn's prompts come from the
+// target; a second child of the same key is turn_exists; a remember line is
+// plain text here (nothing in this chat writes without an Approve).
+func TestQueryCompose_WatchmanGoalTurn(t *testing.T) {
+	e, target := newGoalComposeEnv(t)
+	text := "remember: always run the tests"
+	args := e.goalArgs("hub-k1", "--context-type", "watchman_goal", "--context-id", target)
+	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
+	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	assert.Contains(t, e.captured(t, "system.txt"), "You are Watchman")
+	assert.Contains(t, e.captured(t, "prompt.txt"), "Ship the search")
+	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+	var remembered int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM instruction_chat_outcomes`).Scan(&remembered))
+	assert.Zero(t, remembered)
+
+	ev, ok := firstOf(runQuery(t, query(t, text, ptr(text), ""), args...), chat.EventError)
+	require.True(t, ok)
+	assert.Equal(t, chat.ReasonTurnExists, ev.Reason)
+	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+}
+
+// TestQueryCompose_WatchmanGoalNow: the open tool call of a task's working
+// agent is in the turn's prompt. A transcript that cannot be read leaves it
+// out, and stderr names the session, not the path or the text.
+func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
+	e, goal := newGoalComposeEnv(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err := e.d.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	insert := func(query string, args ...any) int64 {
+		t.Helper()
+		res, err := e.d.Exec(query, args...)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	insert(`UPDATE targets SET project_id = ? WHERE id = ?`, wb, goal)
+	task := insert(`INSERT INTO targets (text, period_start, period_end, project_id, parent_id, status)
+		VALUES ('Index the docs', '2026-12-10', '2026-12-10', ?, ?, 'in_progress')`, wb, goal)
+	const session = `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state)
+		VALUES (?, 'claude', 'T', ?, ?, ?, 'working')`
+	armSessionForGuard(t, e.d, insert(session, wb, folder, "conv-lead", goal))
+	agent := insert(session, wb, folder, "conv-task", task)
+	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-task.jsonl") // under the test's HOME
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	turn := func(key, transcript string) (prompt, stderr string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(transcript), 0o600))
+		p := startCLI(t, e.goalArgs(key)...)
+		_, err := p.stdin.Write(query(t, "Hi", ptr("Hi"), ""))
+		require.NoError(t, err)
+		require.NoError(t, p.stdin.Close())
+		require.NoError(t, p.wait())
+		return e.captured(t, "prompt.txt"), p.stderr.String()
+	}
+
+	prompt, stderr := turn("k1", feedUser("u1", "go")+feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index", "description": "Index the pages"}))
+	assert.Contains(t, prompt, `"now":"Index the pages"`)
+	assert.NotContains(t, stderr, "activity of session")
+
+	prompt, stderr = turn("k2", "secret words\n")
+	assert.Contains(t, prompt, "Index the docs")
+	assert.NotContains(t, prompt, `"now":`)
+	assert.Contains(t, prompt, `"working":true`)
+	assert.Contains(t, "\n"+stderr, fmt.Sprintf("\nwatchtower: activity of session %d: other\n", agent))
+	assert.NotContains(t, stderr, "secret")
+	assert.NotContains(t, stderr, "conv-task")
+}
+
+// TestWatchmanGoalNow_NoSecretReachesThePrompt: an agent's now never carries a
+// shell command, and any other text of its tool call is redacted before it is
+// cut.
+// The owner's own view keeps the command.
+func TestWatchmanGoalNow_NoSecretReachesThePrompt(t *testing.T) {
+	key := "sk-" + strings.Repeat("canary", 6)
+	fx := newSessionFeedFx(t, "conv-1")
+	home := t.TempDir()
+	prev := terminalCodexHome
+	terminalCodexHome = func() string { return home }
+	t.Cleanup(func() { terminalCodexHome = prev })
+	day := filepath.Join(home, "sessions", "2026", "10", "12")
+	require.NoError(t, os.MkdirAll(day, 0o755))
+	const rollout = "01a10000-0000-7000-8000-000000000101"
+
+	goal := plainTarget(t, fx.wb)
+	claude := fx.session
+	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'codex', 'cx', '/tmp/acme')`, fx.wb)
+	require.NoError(t, err)
+	codex, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = fx.database.SetTerminalAgentSessionID(codex, fx.wb, rollout, "")
+	require.NoError(t, err)
+	for _, s := range []int64{claude, codex} {
+		armSessionForGuard(t, fx.database, s)
+	}
+	var conv int64
+	require.NoError(t, fx.database.WithTx(func(tx *sql.Tx) (err error) {
+		conv, err = watchmangoal.ConversationFor(tx, goal)
+		return err
+	}))
+
+	bash := func(in map[string]any) string { return feedToolUse("a2", "toolu_b", "Bash", in) }
+	call := func(payload map[string]any) string {
+		payload["call_id"] = "c1"
+		return jsonRec(map[string]any{"timestamp": "2026-10-12T12:00:01Z", "type": "response_item", "payload": payload})
+	}
+	short, long := strings.Repeat("a", 110)+" ", strings.Repeat("a", 190)+" " // the feed cuts at 120 characters, the prompt at 200
+	for name, tc := range map[string]struct {
+		session          int64
+		call, want, sees string
+	}{
+		"command without a description": {claude, bash(map[string]any{"command": "deploy --pin canary"}), "Bash", "deploy --pin canary"},
+		"description":                   {claude, bash(map[string]any{"command": "deploy canary", "description": "Deploy with " + key}), "Deploy with [secret]", "Deploy with " + key},
+		"search query": {claude, feedToolUse("a2", "toolu_b", "WebSearch", map[string]any{"query": "who owns " + key}),
+			"who owns [secret]", "who owns " + key},
+		"over the feed's cut":   {claude, bash(map[string]any{"description": short + key}), short + "[secret]", short + "sk-canar…"},
+		"over the prompt's cut": {claude, bash(map[string]any{"description": long + key}), long + "[secret]", strings.Repeat("a", 119) + "…"},
+		"codex shell": {codex, call(map[string]any{"type": "function_call", "name": "shell", "arguments": `{"command":["deploy","canary"]}`}),
+			"shell", "deploy canary"},
+		"codex custom tool": {codex, call(map[string]any{"type": "custom_tool_call", "name": "functions.exec",
+			"input": `await tools.exec_command({cmd:"deploy canary"})`}), "functions.exec", "deploy canary"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_state = 'working', target_id = CASE id WHEN ? THEN ? END`, tc.session, goal)
+			require.NoError(t, err)
+			if tc.session == claude {
+				fx.transcript(t, "conv-1", feedUser("u1", "go"), tc.call)
+			} else {
+				started := jsonRec(map[string]any{"timestamp": "2026-10-12T12:00:00Z", "type": "event_msg", "payload": map[string]any{"type": "task_started"}})
+				require.NoError(t, os.WriteFile(filepath.Join(day, "rollout-2026-10-12T12-00-00-"+rollout+".jsonl"), []byte(started+tc.call), 0o600))
+			}
+			assert.Equal(t, tc.sees, sessionActivity(fx.database, t.Output())(t.Context(), tc.session).Text)
+			system, prompt, err := composeWatchmanGoal(t.Context(), fx.database, conv, "t1", "Hi", true, true, t.Logf)
+			require.NoError(t, err)
+			assert.NotContains(t, system+prompt, "canar")
+			assert.Contains(t, prompt, fmt.Sprintf(`"now":%q`, tc.want))
+		})
+	}
+}
+
+// TestQueryCompose_WatchmanGoalRetry: --expect-reply works on this kind:
+// the newest reply runs, an older one is stale.
+func TestQueryCompose_WatchmanGoalRetry(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	_, err := e.d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, created_at, turn_id)
+		VALUES (50, ?, 'user', 'Hi', 1, 'a'), (51, ?, 'assistant', 'one', 2, 'a'), (52, ?, 'assistant', 'two', 3, 'b')`, e.conv, e.conv, e.conv)
+	require.NoError(t, err)
+	ev, ok := firstOf(runQuery(t, query(t, "Hi", nil, ""), e.goalArgs("r1", "--expect-reply", "51")...), chat.EventError)
+	require.True(t, ok)
+	assert.Equal(t, chat.ReasonStaleRetry, ev.Reason)
+	evs := runQuery(t, query(t, "Hi", nil, ""), e.goalArgs("r2", "--expect-reply", "52")...)
+	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+}
+
+// TestQueryCompose_KindsDoNotMix: each kind takes its own chats, surface and
+// context only; nothing is written and no lock file is made.
+func TestQueryCompose_KindsDoNotMix(t *testing.T) {
+	e, target := newGoalComposeEnv(t)
+	for name, c := range map[string]struct {
+		args   []string
+		says   string
+		reason string
+	}{
+		"a Tune turn in a goal chat":  {e.args(e.conv, "t1"), "not a", chat.ReasonNotFound},
+		"another surface":             {e.goalArgs("t1", "--tools", "chat", "--surface", "main"), "--surface watchman", ""},
+		"the Tune context type":       {e.goalArgs("t1", "--context-type", "inbox_tuning", "--context-id", target), "--context-type watchman_goal", ""},
+		"another target's context id": {e.goalArgs("t1", "--context-type", "watchman_goal", "--context-id", target+"0"), "is not the conversation's", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), c.args...))
+			assert.Contains(t, ev.Message, c.says)
+			assert.Equal(t, c.reason, ev.Reason)
+		})
+	}
+	tune := e.newChat(t, "inbox_tuning", "3")
+	e.conv = tune
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.goalArgs("t1")...))
+	assert.Equal(t, chat.ReasonNotFound, ev.Reason)
+	assert.Contains(t, ev.Message, watchmangoal.ErrNotAGoalChat.Error())
+	_, err := os.Stat(filepath.Join(e.dir, "chat_turns"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// TestQueryCompose_WatchmanToolsWaitForTheSurface: AGENT-04 lists the chat
+// surfaces and "watchman" is not one yet, so a turn with tools is refused
+// before anything is written.
+func TestQueryCompose_WatchmanToolsWaitForTheSurface(t *testing.T) {
+	e, target := newGoalComposeEnv(t)
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
+		e.goalArgs("t1", "--tools", "chat", "--surface", watchmangoal.ChatSurface, "--context-type", "watchman_goal", "--context-id", target)...))
+	assert.Contains(t, ev.Message, "surface")
+}

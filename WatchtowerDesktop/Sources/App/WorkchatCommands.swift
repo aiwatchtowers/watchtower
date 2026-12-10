@@ -17,6 +17,12 @@ struct WorkchatCommands: Commands {
         return context.vm.workchatTogglePane(projectID: projectID)
     }
 
+    /// Why the item is off when Watchman has the session on screen.
+    private var heldHelp: String {
+        guard let context, !context.paletteOpen, let projectID = context.vm.selectedWorkbenchID else { return "" }
+        return context.vm.workchatToggleHelp(projectID: projectID)
+    }
+
     var body: some Commands {
         CommandGroup(after: .toolbar) {
             Button(sessionPane?.isWorkchat == true ? "Show Terminal" : "Show Workchat") {
@@ -26,6 +32,7 @@ struct WorkchatCommands: Commands {
             }
             .keyboardShortcut("`", modifiers: .control)
             .disabled(sessionPane == nil)
+            .help(heldHelp)
         }
     }
 }

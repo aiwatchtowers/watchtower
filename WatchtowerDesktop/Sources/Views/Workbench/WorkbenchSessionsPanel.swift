@@ -91,6 +91,7 @@ struct WorkbenchSessionsPanel: View {
             // The delete's Undo in its own bar under the list: it covers no
             // row and no FILES tree, and a click on it is not a click on
             // the list's empty space (only Undo hands the panel the keyboard).
+            if let watchman = vm.watchman { WatchmanTakeBackBar(center: watchman) }
             SessionDeleteToast(vm: vm)
             WorkbenchFilesSection(vm: vm, project: project, root: vm.activeCodeRoot(project: project)) {
                 switcherActions.putOnBench(project.id)
@@ -205,6 +206,9 @@ struct SessionRowActions {
     /// A workbench agent session's Open in Terminal (false) / Open in
     /// Workchat (true), #711; nil = no menu items.
     var openIn: ((TerminalSession, Bool) -> Void)?
+    /// Watchman has the session: it opens in its Watchman view only, so it
+    /// gets no Open in items.
+    var isWithWatchman: (TerminalSession) -> Bool = { _ in false }
     /// A workbench agent session's Session Target ▸ (board #1352): the
     /// chosen target, nil = None; nil closure = no submenu.
     var setTarget: ((TerminalSession, Int64?) -> Void)?

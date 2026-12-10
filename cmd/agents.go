@@ -133,7 +133,7 @@ func runAgentsEnable(cmd *cobra.Command, _ []string) error {
 
 // enableAgentAnalytics turns analytics on for a workbench and runs the
 // one-time move of the analytics rows out of watchtower.db (#849); the daemon
-// imports the history. `agents enable` and `watchman learn --start` share it.
+// imports the history.
 func enableAgentAnalytics(cmd *cobra.Command, database *db.DB, al *agentlogdb.DB, alPath string, workbenchID int64) error {
 	if err := database.SetWorkbenchAgentAnalytics(workbenchID, true); err != nil {
 		return err

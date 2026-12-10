@@ -6,6 +6,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/tower"
+	"watchtower/internal/watchmanact"
 )
 
 // Deps are what some commands need at call time. Its zero value is valid:
@@ -31,4 +32,5 @@ func RegisterAll(r *tower.Registry, d Deps) {
 	inboxfeed.RegisterScreens(r, d.Act)
 	// Stage 3: the conversation-level chat writes (chat.*).
 	chatstore.RegisterCommands(r)
+	watchmanact.RegisterCommands(r)
 }

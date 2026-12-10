@@ -289,6 +289,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
 		Home:     home, Away: away, Active: h.phoneLinked, View: h.sup.desktopView,
+		Activity:       o.Activity,
 		OnChatChange:   func() { h.publishSoon(slices.KindSessionChat) },
 		OnReportChange: func() { h.publishSoon(reportKinds...) },
 		OnGitChange:    func() { h.publishSoon("workbench") },
@@ -384,6 +385,7 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 		ChatWatches: watches, Sealer: sealer, LateEcho: lateEcho, ServerHost: hubKindOf(o.Desktop) == wire.HubKindServer,
 		Answerer: o.Answerer,
 		Tower:    o.Tower,
+		Watchman: o.Watchman,
 	}
 	// Typed nils stay nil interfaces.
 	if set.Sessions != nil {

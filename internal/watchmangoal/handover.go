@@ -1,0 +1,369 @@
+package watchmangoal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"watchtower/internal/db"
+	"watchtower/internal/watchman"
+)
+
+// Deps are the database and the arming effects outside it (the sidecar, the
+// git hooks, the daemon nudge: watchmanact.ArmedRoots and SyncArming).
+type Deps struct {
+	DB *db.DB
+	// ArmedRoots is read before the write: the worktrees armed until now.
+	ArmedRoots func(ctx context.Context) (map[string]bool, error)
+	// Sync runs after the commit, and only then. Nil (as a nil ArmedRoots)
+	// is ErrNoArmingSync before any write.
+	Sync func(ctx context.Context, armedBefore map[string]bool) SyncResult
+	// BeforeWrite (nil = none) runs right before the transaction, after the
+	// slow preparation; InWrite (nil = none) is the first thing inside it,
+	// with the write lock held. An error of either writes nothing, runs no
+	// effect and is returned as it is. InWrite must not wait for anything.
+	BeforeWrite, InWrite func() error
+	// Git is the first hand-over's learning estimate (nil = watchman.ExecGit).
+	Git watchman.GitRunner
+}
+
+// SyncResult is what the arming effects left behind: the rows are written
+// whatever it says, and the daemon's upkeep repairs a failure. ArmedUnknown:
+// the rows could not be read back, so a nil Armed does not mean "nothing".
+// HooksWarning is a line per repository the guard cannot be installed in,
+// whichever armed session it belongs to; Hooks tells them apart.
+type SyncResult struct {
+	Armed                      []watchman.ArmedEntry
+	ArmedUnknown               bool
+	SidecarError, HooksWarning string
+	// Hooks is the armed sessions without the git guard; HooksUnknown: the
+	// armed sessions could not be read, so none got it now.
+	Hooks        map[int64]HookProblem
+	HooksUnknown bool
+}
+
+// HookProblem is why an armed session's folder has no git guard.
+type HookProblem string
+
+const (
+	HooksUnsupported HookProblem = "unsupported" // its repository cannot have the guard
+	HooksFailed      HookProblem = "failed"      // the install failed; the upkeep tries again
+)
+
+// HandOverRequest hands SessionID to Watchman with a goal. TargetID is the
+// session's target as the caller saw it, 0 = none; any other target by now,
+// or none, is ErrStale (revisions count per target, so Revision alone does
+// not tell two targets apart). A session on no target gets a new one made
+// from the goal.
+type HandOverRequest struct {
+	SessionID, TargetID int64
+	Goal                string
+	Criteria            []string
+	Instruction         *string // nil = keep the stored one
+	AutoMerge           *string // written only while the project has no setting of its own
+	Origin              string  // owner_ui | owner_phone | orchestrator | cli
+	Revision            int     // of the goal the caller read; 0 = none
+}
+
+type HandOverResult struct {
+	TargetID      int64
+	TargetCreated bool
+	Goal          Goal
+	// TurnedOn: the first hand-over of the workbench. The caller wakes the
+	// learner when Watchman is set.
+	TurnedOn TurnedOn
+	Sync     SyncResult
+}
+
+// TakeBackResult is the arming row that was removed.
+type TakeBackResult struct {
+	Scope   string
+	RefID   int64
+	ArmedBy string
+	TakenAt time.Time
+	Sync    SyncResult
+}
+
+// origins maps who asked to watchman_arming.armed_by and
+// watchman_goals.updated_by (which has no value for the terminal).
+var origins = map[string]struct{ armedBy, updatedBy string }{
+	"owner_ui":     {"desktop", "owner_ui"},
+	"owner_phone":  {"phone", "owner_phone"},
+	"orchestrator": {"orchestrator", "orchestrator"},
+	"cli":          {"cli", "owner_ui"},
+}
+
+// write runs fn in one transaction between the read of the armed worktrees
+// and the arming effects; a failure anywhere before the commit writes
+// nothing and runs no effect.
+func (deps Deps) write(ctx context.Context, fn func(tx *sql.Tx) error) (SyncResult, error) {
+	if deps.ArmedRoots == nil || deps.Sync == nil {
+		return SyncResult{}, ErrNoArmingSync
+	}
+	before, err := deps.ArmedRoots(ctx)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	if deps.BeforeWrite != nil {
+		if err := deps.BeforeWrite(); err != nil {
+			return SyncResult{}, err
+		}
+	}
+	err = deps.DB.WithTx(func(tx *sql.Tx) error {
+		if deps.InWrite != nil {
+			if err := deps.InWrite(); err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
+	if err != nil {
+		return SyncResult{}, err
+	}
+	// The rows are written: a caller that went away (a closed phone link)
+	// must not leave the worktree without its hooks.
+	return deps.Sync(context.WithoutCancel(ctx), before), nil
+}
+
+// session is the live agent session a hand-over or an undo is for.
+type session struct {
+	workbench        int64
+	target, folderID sql.NullInt64
+}
+
+func readSession(tx *sql.Tx, id int64) (session, error) {
+	var s session
+	var kind string
+	var workbench sql.NullInt64
+	var finished bool
+	err := tx.QueryRow(`SELECT kind, project_id, target_id, finished_at IS NOT NULL,
+			(SELECT f.id FROM workbench_folders f WHERE f.id = workbench_folder_id AND f.workbench_id = project_id)
+		FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, id).
+		Scan(&kind, &workbench, &s.target, &finished, &s.folderID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return session{}, fmt.Errorf("session %d does not exist: %w", id, err)
+	case err != nil:
+		return session{}, fmt.Errorf("reading session %d: %w", id, err)
+	case kind == "shell" || !workbench.Valid:
+		return session{}, ErrSessionNotAgent
+	case finished:
+		return session{}, ErrSessionFinished
+	}
+	s.workbench = workbench.Int64
+	return s, nil
+}
+
+// Validate refuses what HandOver refuses without reading the database.
+func (r HandOverRequest) Validate() error {
+	if _, ok := origins[r.Origin]; !ok {
+		return fmt.Errorf("unknown hand-over origin %q", r.Origin)
+	}
+	if r.Instruction != nil && strings.ContainsRune(*r.Instruction, 0) {
+		return errors.New("the instruction contains a NUL character")
+	}
+	if r.AutoMerge != nil {
+		if err := db.ValidWatchmanProjectSetting("auto_merge", *r.AutoMerge); err != nil {
+			return err
+		}
+	}
+	_, _, err := normalize(r.Goal, r.Criteria)
+	return err
+}
+
+// HandOver writes the goal, the instruction, the project's merge setting
+// and the arming row in one transaction, then runs the arming effects. An
+// armed session keeps its arming row and gets the goal. The first hand-over
+// of a workbench turns Watchman and Agent analytics on there in the same
+// transaction. The preparation may take long: a session that was armed when
+// it began and was taken back since is ErrTakenBack, whoever did it.
+func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
+	if err := r.Validate(); err != nil {
+		return HandOverResult{}, err
+	}
+	armings, err := db.WatchmanSessionArmings(ctx, deps.DB)
+	if err != nil {
+		return HandOverResult{}, err
+	}
+	armed, wasArmed := armings[r.SessionID]
+	workbench, plan, err := deps.planSession(ctx, r.SessionID)
+	if err != nil {
+		return HandOverResult{}, err
+	}
+	by := origins[r.Origin]
+	var res HandOverResult
+	res.Sync, err = deps.write(ctx, func(tx *sql.Tx) error {
+		now := time.Now()
+		s, err := readSession(tx, r.SessionID)
+		if err != nil {
+			return err
+		}
+		if s.workbench != workbench {
+			return ErrStale // moved since the plan
+		}
+		if wasArmed {
+			if err := stillArmed(tx, r.SessionID, armed); err != nil {
+				return err
+			}
+		}
+		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
+			return err
+		}
+		if res.TargetID, res.TargetCreated, err = handOverTarget(deps.DB, tx, s, r); err != nil {
+			return err
+		}
+		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy, Revision: r.Revision}, now); err != nil {
+			return err
+		}
+		if r.AutoMerge != nil {
+			if err := setAutoMerge(tx, s.workbench, *r.AutoMerge, now); err != nil {
+				return err
+			}
+		}
+		_, err = db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction)
+		return err
+	})
+	if err != nil {
+		return HandOverResult{}, err
+	}
+	return res, nil
+}
+
+// stillArmed is ErrTakenBack when the arming row a covered sessionID is gone,
+// or is another one: it was taken back and armed again.
+func stillArmed(tx *sql.Tx, sessionID int64, a db.WatchmanSessionArming) error {
+	scope, ref := "session", sessionID
+	if a.TargetID != 0 {
+		scope, ref = "target", a.TargetID
+	}
+	var at string
+	err := tx.QueryRow(`SELECT armed_at FROM watchman_arming WHERE scope = ? AND ref_id = ?`, scope, ref).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTakenBack
+	}
+	if err != nil {
+		return fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	if now, err := time.Parse(time.RFC3339Nano, at); err != nil || !now.Equal(a.ArmedAt) {
+		return ErrTakenBack
+	}
+	return nil
+}
+
+// handOverTarget is the target the goal goes on; the session is bound to it.
+func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int64, created bool, err error) {
+	if r.TargetID != s.target.Int64 { // an unbound session reads as 0
+		return 0, false, ErrStale
+	}
+	if s.target.Valid {
+		return s.target.Int64, false, nil
+	}
+	actor := db.ActorOwner
+	if r.Origin == "orchestrator" {
+		actor = db.ActorAgent
+	}
+	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, actor, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
+	if err != nil {
+		return 0, false, fmt.Errorf("making a target from the goal: %w", err)
+	}
+	return ids[0], true, db.SetSessionTargetTx(tx, r.SessionID, sql.NullInt64{Int64: ids[0], Valid: true})
+}
+
+// Querier is a *db.DB or a *sql.Tx.
+type Querier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// WithoutGoal is the ids of the arming rows that have no goal: a target
+// without one, a session on such a target, on none, or gone.
+func WithoutGoal(q Querier, rows []db.WatchmanArming) ([]int64, error) {
+	var ids []int64
+	for _, r := range rows {
+		query := `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?)`
+		if r.Scope == "session" {
+			query = `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id =
+				(SELECT target_id FROM terminal_sessions WHERE id = ? AND ` + db.NotDeletingSQL + `))`
+		}
+		var has bool
+		if err := q.QueryRow(query, r.RefID).Scan(&has); err != nil {
+			return nil, fmt.Errorf("reading the goal of %s %d: %w", r.Scope, r.RefID, err)
+		}
+		if !has {
+			ids = append(ids, r.RefID)
+		}
+	}
+	return ids, nil
+}
+
+func setAutoMerge(tx *sql.Tx, workbench int64, value string, now time.Time) error {
+	settings, err := db.WatchmanEffectiveSettings(tx, workbench)
+	if err != nil {
+		return err
+	}
+	if settings.Values["auto_merge"].Source == "project" {
+		return nil
+	}
+	_, err = db.SetWatchmanProjectSetting(tx, workbench, "auto_merge", value, now)
+	return err
+}
+
+// TakeBack removes sessionID's arming row and keeps a copy for UndoTakeBack
+// in the same transaction, then runs the arming effects. The goal, the
+// criteria and the instruction stay.
+func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
+	if _, ok := origins[origin]; !ok {
+		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
+	}
+	var res TakeBackResult
+	sync, err := deps.write(ctx, func(tx *sql.Tx) error {
+		a, err := db.DeleteWatchmanArmingTx(tx, "session", sessionID)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
+		}
+		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: time.Now()}
+		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: res.TakenAt})
+	})
+	if err != nil {
+		return TakeBackResult{}, err
+	}
+	res.Sync = sync
+	return res, nil
+}
+
+// UndoTakeBack puts the arming row of the session's last Take back back,
+// with a new armed_at and its own armed_by, then runs the arming effects. It
+// is a restore, not a hand-over: a session armed without a goal before goals
+// existed comes back as it was. takenAt is the Take back the caller means
+// (TakeBackResult.TakenAt): a newer one is ErrStale; zero = the last one.
+func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.Time) (SyncResult, error) {
+	return deps.write(ctx, func(tx *sql.Tx) error {
+		if _, err := readSession(tx, sessionID); err != nil {
+			return err
+		}
+		b, err := db.TakeWatchmanTakebackTx(tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if b != nil && !takenAt.IsZero() && !b.TakenAt.Equal(takenAt) {
+			return ErrStale
+		}
+		now := time.Now()
+		if b == nil || now.Sub(b.TakenAt) > db.WatchmanTakebackKeep {
+			return ErrTooLateToUndo
+		}
+		inserted, err := db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: b.Scope, RefID: b.RefID, ArmedAt: now, ArmedBy: b.ArmedBy}}, nil)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			return ErrAlreadyArmed
+		}
+		return nil
+	})
+}

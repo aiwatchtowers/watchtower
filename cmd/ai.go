@@ -203,7 +203,7 @@ func init() {
 	aiQueryCmd.Flags().BoolVar(&aiFlagPersist, "persist", false,
 		"save the turn's rows here (an embedded chat): needs --events v2, --conversation and --turn; owner_text rides --prompt-stdin")
 	aiQueryCmd.Flags().StringVar(&aiFlagCompose, "compose", "",
-		"build the turn's prompts from the database (inbox_tuning only, with --persist): stdin's prompt is the owner's text, and no system_prompt")
+		"build the turn's prompts from the database ("+composeKindNames()+"; with --persist): stdin's prompt is the owner's text, and no system_prompt")
 	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
 		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
@@ -432,13 +432,18 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Before the prompts are composed: a Stop ends that too (it may wait for
+	// the turn lock, git and transcripts).
+	ctx, cancel := notifyShutdownContext(context.Background(), stderrLogf)
+	defer cancel()
+
 	// A composed turn's prompts are Go's; the owner's instructions are
 	// appended to its system prompt below, once, as for every embedded
 	// chat. Its turn lock is held to the process's end, after the persisted
 	// turn's final write (defers run in reverse).
 	if aiFlagCompose != "" {
 		ignoreSIGPIPE()
-		composed, err := beginCompose(dbPath, prompt)
+		composed, err := beginCompose(ctx, dbPath, prompt)
 		if err != nil {
 			emitComposeError(enc, err)
 			return nil
@@ -480,8 +485,6 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use Claude or Codex for questions about code", cfg.AI.Provider)))
 	}
 
-	ctx, cancel := notifyShutdownContext(context.Background(), stderrLogf)
-	defer cancel()
 	ctx, err = queryContext(ctx, aiFlagPurpose)
 	if err != nil {
 		return err

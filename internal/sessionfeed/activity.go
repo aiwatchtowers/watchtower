@@ -261,8 +261,24 @@ func codexSummary(name, arguments string) string {
 }
 
 func toolSummary(name string, input json.RawMessage) string {
+	s := firstLine(toolDetail(name, input))
+	if s == "" && name == "Bash" {
+		var in struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(input, &in)
+		s = firstLine(in.Command)
+	}
+	if s == "" {
+		s = name
+	}
+	return clipSummary(s)
+}
+
+// toolDetail is what a call is about, uncut and never a shell command; ""
+// when only the tool's name is left to tell.
+func toolDetail(name string, input json.RawMessage) string {
 	var in struct {
-		Command     string `json:"command"`
 		Description string `json:"description"`
 		FilePath    string `json:"file_path"`
 		Notebook    string `json:"notebook_path"`
@@ -271,38 +287,29 @@ func toolSummary(name string, input json.RawMessage) string {
 		Query       string `json:"query"`
 	}
 	_ = json.Unmarshal(input, &in)
-	s := ""
 	switch name {
-	case "Bash":
-		s = firstLine(in.Description)
-		if s == "" {
-			s = firstLine(in.Command)
-		}
+	case "Bash", "Agent", "Task":
+		return in.Description
 	case "Edit", "Write", "MultiEdit", "NotebookEdit", "Read":
 		if p := firstNonEmpty(in.FilePath, in.Notebook); p != "" {
-			s = filepath.Base(p)
+			return filepath.Base(p)
 		}
 	case "Grep", "Glob":
-		s = in.Pattern
-	case "Agent", "Task":
-		s = in.Description
+		return in.Pattern
 	case "WebFetch":
 		if u, err := url.Parse(in.URL); err == nil {
-			s = u.Host
+			return u.Host
 		}
 	case "WebSearch":
-		s = in.Query
+		return in.Query
 	default:
 		if rest, ok := strings.CutPrefix(name, "mcp__"); ok {
 			if server, tool, ok := strings.Cut(rest, "__"); ok && tool != "" {
-				s = tool + " · " + server
+				return tool + " · " + server
 			}
 		}
 	}
-	if s = firstLine(s); s == "" {
-		s = name
-	}
-	return clipSummary(s)
+	return ""
 }
 
 func firstNonEmpty(a, b string) string {
