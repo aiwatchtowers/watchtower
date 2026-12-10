@@ -267,6 +267,9 @@ func latestItems(ctx context.Context, tx *sql.Tx, sessions []int64) ([]itemData,
 		if err := rows.Scan(&it.SessionID, &it.Kind, &it.State, &it.Outcome, &it.Question, &it.Choice, &it.Rationale, &it.ParkReason, &it.CreatedAt); err != nil {
 			return nil, err
 		}
+		if it.Kind == "guard" {
+			it.Question = guardText(it.Question)
+		}
 		out = append(out, it)
 	}
 	slices.Reverse(out)

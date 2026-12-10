@@ -1,9 +1,13 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +32,10 @@ type watchmanRig struct {
 	// doing is each agent's open call, reads the sessions it was read for.
 	doing map[int64]watchmangoal.Activity
 	reads []int64
+	// loads is the progress reads, beforeLoads runs between the records' read
+	// and the first of them.
+	loads       []watchmangoal.ProgressKey
+	beforeLoads func()
 }
 
 func newWatchmanRig(t *testing.T) *watchmanRig {
@@ -41,9 +49,20 @@ func newWatchmanRig(t *testing.T) *watchmanRig {
 			r.reads = append(r.reads, session)
 			return r.doing[session]
 		},
-		Active: func() bool { return r.active },
-		Now:    func() time.Time { return r.now },
+		Active: func() bool {
+			if r.beforeLoads != nil {
+				r.beforeLoads()
+			}
+			return r.active
+		},
+		Now: func() time.Time { return r.now },
 	})
+	src := r.src.(*watchmanSessionSource)
+	load := src.load
+	src.load = func(ctx context.Context, d *db.DB, key watchmangoal.ProgressKey, now time.Time, activity watchmangoal.ActivityFunc) (watchmangoal.Progress, error) {
+		r.loads = append(r.loads, key)
+		return load(ctx, d, key, now, activity)
+	}
 	return r
 }
 
@@ -233,8 +252,10 @@ func (r *watchmanRig) task(text string) (target, session int64) {
 	return target, session
 }
 
+// A change of an armed session's plan goes out in the next build.
 func TestWatchmanSessionSlice_PublishesOnSubtreeChange(t *testing.T) {
 	r := newWatchmanRig(t)
+	r.arm("session", r.session, armedAt, "desktop")
 	task, session := r.task("Write the parser")
 	p := r.record().Progress
 	if p == nil || p.TargetID != r.target || p.Tasks != 1 || p.Merged != 0 || len(p.Items) != 1 ||
@@ -279,6 +300,7 @@ func TestWatchmanSessionSlice_PublishesOnSubtreeChange(t *testing.T) {
 // phone is linked and it works.
 func TestWatchmanSessionSlice_BoundsTheActivityReads(t *testing.T) {
 	r := newWatchmanRig(t)
+	r.arm("session", r.session, armedAt, "desktop")
 	task, session := r.task("Write the parser")
 	r.doing[session] = watchmangoal.Activity{Tool: "Read", Detail: "parser.go"}
 	now := func() string { r.t.Helper(); return r.record().Progress.Items[0].Now }
@@ -319,6 +341,7 @@ func TestWatchmanSessionSlice_BoundsTheActivityReads(t *testing.T) {
 
 func TestWatchmanSessionSlice_CapsTheReadsOfOneBuild(t *testing.T) {
 	r := newWatchmanRig(t)
+	r.arm("session", r.session, armedAt, "desktop")
 	for range nowReadsMax + 2 {
 		r.task("Task")
 	}
@@ -374,5 +397,215 @@ func TestWatchmanSessionSlice_NoTargetNoProgress(t *testing.T) {
 	r.arm("session", r.session, armedAt, "desktop")
 	if p := r.record().Progress; p == nil || p.TargetID != 0 || p.Running != 1 {
 		t.Errorf("progress %+v", p)
+	}
+}
+
+func TestWatchmanSessionSlice_ReadsProgressOncePerTarget(t *testing.T) {
+	r := newWatchmanRig(t)
+	for range 5 {
+		insertSession(t, r.d, r.bench, sessionSeed{target: &r.target})
+	}
+	var own []int64 // no target: each has its own items
+	for n := range 2 {
+		own = append(own, insertSession(t, r.d, r.bench, sessionSeed{}))
+		r.arm("session", own[n], armedAt, "desktop")
+		for i := range n + 1 {
+			exec(t, r.d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, feedback, question, created_at)
+				VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', 'corrected', 'Which?', ?)`, r.bench, own[n], 10*n+i, armedAt)
+		}
+	}
+	r.arm("session", r.session, armedAt, "desktop")
+	for build := range 2 {
+		r.loads = nil
+		got := r.records()
+		want := map[watchmangoal.ProgressKey]int{{Workbench: r.bench, Target: r.target}: 1,
+			{Workbench: r.bench, Session: own[0]}: 1, {Workbench: r.bench, Session: own[1]}: 1}
+		counts := map[watchmangoal.ProgressKey]int{}
+		for _, k := range r.loads {
+			counts[k]++
+		}
+		if !maps.Equal(counts, want) {
+			t.Errorf("build %d read %v, want %v", build, counts, want)
+		}
+		if len(got) != 8 {
+			t.Fatalf("%d records", len(got))
+		}
+		for id, p := range got {
+			running, corrections := 6, 0
+			if n := slices.Index(own, p.SessionID); n >= 0 {
+				running, corrections = 1, n+1
+			}
+			if p.Progress == nil || p.Progress.TargetID != p.TargetID || p.Progress.Running != running || p.Progress.Corrections != corrections {
+				t.Errorf("session %s on target %d: progress %+v, want %d running, %d corrections", id, p.TargetID, p.Progress, running, corrections)
+			}
+		}
+	}
+}
+
+func TestWatchmanSessionSlice_BoundsTheReadsOfUnarmedProgress(t *testing.T) {
+	r := newWatchmanRig(t)
+	step := func(what string, wantTasks, wantLoads int) {
+		t.Helper()
+		if p := r.record().Progress; p == nil || p.Tasks != wantTasks || len(r.loads) != wantLoads {
+			t.Errorf("%s: progress %+v after %d reads, want %d tasks after %d", what, p, len(r.loads), wantTasks, wantLoads)
+		}
+	}
+	add := func() { insertTarget(t, r.d, r.bench, targetSeed{parent: &r.target}) }
+	step("first build", 0, 1)
+	add()
+	for range 20 {
+		step("a commit", 0, 1)
+	}
+	r.now = r.now.Add(progressReadEvery)
+	step("later", 1, 2)
+
+	// Another session of the target handed over: both get the change at once.
+	other := insertSession(t, r.d, r.bench, sessionSeed{target: &r.target})
+	r.arm("session", other, armedAt, "desktop")
+	add()
+	step("armed", 2, 3)
+	add()
+	step("armed, a commit", 3, 4)
+
+	// After Take back the last read stands for the same time.
+	exec(t, r.d, `DELETE FROM watchman_arming`)
+	add()
+	step("taken back", 3, 4)
+	r.now = r.now.Add(-time.Hour)
+	step("the clock went back", 4, 5)
+}
+
+// One unreadable row costs only the progress it belongs to.
+func TestWatchmanSessionSlice_UnreadableProgressStaysOut(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.arm("session", r.session, armedAt, "desktop")
+	bad := insertTarget(t, r.d, r.bench, targetSeed{})
+	task := insertTarget(t, r.d, r.bench, targetSeed{parent: &bad})
+	broken := insertSession(t, r.d, r.bench, sessionSeed{target: &bad})
+	r.arm("session", broken, armedAt, "desktop")
+	const secret = "not-a-time"
+	exec(t, r.d, `DELETE FROM target_status_history WHERE target_id = ?`, task)
+	history := lastID(t, exec(t, r.d, `INSERT INTO target_status_history (target_id, to_status, changed_at, actor) VALUES (?, 'todo', ?, 'agent')`, task, secret))
+
+	var logged bytes.Buffer
+	was := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(was) })
+	step := func(what string, readable bool, wantLines int) {
+		t.Helper()
+		got := r.records()
+		if p, ok := got[strconv.FormatInt(broken, 10)]; !ok || !p.Armed || (p.Progress != nil) != readable {
+			t.Errorf("%s: the broken session's record %+v", what, p)
+		}
+		if p := got[strconv.FormatInt(r.session, 10)]; p.Progress == nil {
+			t.Errorf("%s: the good session lost its progress", what)
+		}
+		if n := strings.Count(logged.String(), "was not read (error)"); n != wantLines {
+			t.Errorf("%s: %d lines, want %d: %s", what, n, wantLines, logged.String())
+		}
+	}
+	step("broken", false, 1)
+	step("still broken", false, 1)
+	exec(t, r.d, `UPDATE target_status_history SET changed_at = ? WHERE id = ?`, armedAt, history)
+	step("repaired", true, 1)
+	exec(t, r.d, `UPDATE target_status_history SET changed_at = ? WHERE id = ?`, secret, history)
+	step("broken again", false, 2)
+	if strings.Contains(logged.String(), secret) {
+		t.Errorf("the log has the row's text: %s", logged.String())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	r.beforeLoads = cancel
+	if _, err := r.src.Items(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled build: %v", err)
+	}
+}
+
+// A session moved to another target between the records' read and the
+// progress's never shows one target's goal beside the other's progress.
+func TestWatchmanSessionSlice_ProgressIsOfTheRecordsTarget(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	r.arm("session", r.session, armedAt, "desktop")
+	other := insertTarget(t, r.d, r.bench, targetSeed{})
+	r.beforeLoads = func() {
+		exec(t, r.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, other, r.session)
+	}
+	p := r.record()
+	if p.TargetID != r.target || p.Goal == nil || p.Progress == nil || p.Progress.TargetID != r.target || p.Progress.Total != 1 {
+		t.Errorf("moved during the build: %+v, progress %+v", p, p.Progress)
+	}
+	r.beforeLoads = nil
+	if p = r.record(); p.TargetID != other || p.Goal != nil || p.Progress == nil || p.Progress.TargetID != other {
+		t.Errorf("the next build: %+v, progress %+v", p, p.Progress)
+	}
+}
+
+// BenchmarkWatchmanSessionSlice is one build over 50 sessions and 5000
+// Watchman items, by how many targets the sessions are on and how many of the
+// sessions are armed.
+func BenchmarkWatchmanSessionSlice(b *testing.B) {
+	const sessions, items, tasks = 50, 5000, 10
+	for _, c := range []struct {
+		name           string
+		targets, armed int
+	}{
+		{"one target, one armed", 1, 1},
+		{"own targets, none armed", sessions, 0},
+		{"own targets, one armed", sessions, 1},
+		{"own targets, all armed", sessions, sessions},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			d, err := db.Open(":memory:")
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Close()
+			insert := func(q string, args ...any) int64 {
+				b.Helper()
+				res, err := d.Exec(q, args...)
+				if err != nil {
+					b.Fatal(err)
+				}
+				id, err := res.LastInsertId()
+				if err != nil {
+					b.Fatal(err)
+				}
+				return id
+			}
+			target := func(bench int64, parent any) int64 {
+				return insert(`INSERT INTO targets (text, level, custom_label, period_start, period_end, parent_id, status, priority, ownership, source_type, project_id)
+					VALUES ('Task', 'custom', 'project', '2026-12-09', '2026-12-09', ?, 'in_progress', 'medium', 'mine', 'chat', ?)`, parent, bench)
+			}
+			now := time.Now().UTC()
+			bench := insert(`INSERT INTO projects (name, folder_path) VALUES ('acme', '/tmp/acme')`)
+			insert(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/acme', 0, 'owner', 'acme')`, bench)
+			var targets, ids []int64
+			for n := range c.targets {
+				targets = append(targets, target(bench, nil))
+				for range tasks {
+					target(bench, targets[n])
+				}
+			}
+			for n := range sessions {
+				ids = append(ids, insert(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, last_active_at)
+					VALUES (?, 'codex', 'Session', ?, '/tmp/acme', ?)`, bench, targets[n%c.targets], dbStamp(now)))
+				if n < c.armed {
+					insert(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, ?, 'cli')`, ids[n], dbStamp(now))
+				}
+			}
+			for n := range items {
+				insert(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at)
+					VALUES (?, ?, ?, 'ask', 'ask', ?, 'done', 'answered', 'Which cache?', 'SQLite', ?)`,
+					bench, ids[n%sessions], targets[n%c.targets], n+1, dbStamp(now))
+			}
+			src := WatchmanSession(d, TerminalSessions(d, TerminalSessionOptions{}), WatchmanSessionOptions{})
+			for b.Loop() {
+				got, err := src.Items(context.Background())
+				if err != nil || len(got) != sessions {
+					b.Fatalf("%d records: %v", len(got), err)
+				}
+			}
+		})
 	}
 }

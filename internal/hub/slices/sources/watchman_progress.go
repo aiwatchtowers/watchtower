@@ -2,7 +2,7 @@ package sources
 
 import (
 	"context"
-	"errors"
+	"log"
 	"slices"
 	"time"
 
@@ -16,6 +16,10 @@ const (
 	// leave first, the first ones before the others, and the oldest rounds.
 	watchmanTasksMax  = 60
 	watchmanRoundsMax = 10
+
+	// progressReadEvery is how often a build reads the progress of a target
+	// no session of which is armed.
+	progressReadEvery = 30 * time.Second
 
 	// The bounds of reading what the agents do: one read is a `git worktree
 	// list` and a transcript's tail, and the slice is built on almost every
@@ -49,7 +53,8 @@ type watchmanTask struct {
 	Blocked      bool       `json:"blocked"`
 	SnoozedUntil *wire.Time `json:"snoozed_until,omitempty"`
 	// Now is what the agent does, redacted; "" unless it works. It can be
-	// older than nowReadEvery while nothing builds the slice.
+	// older than nowReadEvery: while nothing builds the slice, and by
+	// progressReadEvery for a session that is not armed.
 	Now string `json:"now"`
 	// ChangedAt is the last status change, absent when unknown.
 	ChangedAt *wire.Time      `json:"changed_at,omitempty"`
@@ -70,9 +75,19 @@ type watchmanEvent struct {
 	Ref  string    `json:"ref"`
 }
 
-// addProgress fills each record's progress. A session deleted since the
-// records were read keeps its record without one: the delete is a commit, and
-// the next build drops it.
+// loadedProgress is the progress of one key as it was last read; p is nil
+// when that read failed.
+type loadedProgress struct {
+	at time.Time
+	p  *watchmanProgress
+}
+
+// addProgress fills each record's progress, read once for all sessions of one
+// target and by the target the record names, so a session moved since the
+// records were read does not get another target's. A key with an armed session
+// is read on every build, the others at most once in progressReadEvery. A
+// failed read leaves the progress out of its records and is logged when the
+// read before it did not fail.
 func (s *watchmanSessionSource) addProgress(ctx context.Context, records []watchmanSessionPayload) error {
 	now := s.o.Now()
 	if s.o.Location != nil {
@@ -84,21 +99,49 @@ func (s *watchmanSessionSource) addProgress(ctx context.Context, records []watch
 		defer cancel()
 		activity = s.now.build(reads, s.d, s.o.Activity.Redacted(), now)
 	}
+	armed := map[watchmangoal.ProgressKey]bool{}
+	for _, r := range records {
+		if r.Armed {
+			armed[r.progressKey()] = true
+		}
+	}
+	built := map[watchmangoal.ProgressKey]loadedProgress{}
 	for i := range records {
 		r := &records[i]
 		if r.TargetID == 0 && !r.Armed {
 			continue
 		}
-		p, err := watchmangoal.LoadProgress(ctx, s.d, r.workbenchID, r.SessionID, now, activity)
-		if errors.Is(err, db.ErrTerminalSessionNotFound) {
-			continue
+		key := r.progressKey()
+		if _, ok := built[key]; !ok {
+			last, seen := s.progress[key]
+			if age := now.Sub(last.at); !seen || armed[key] || age < 0 || age >= progressReadEvery {
+				failing := seen && last.p == nil
+				last = loadedProgress{at: now}
+				p, err := s.load(ctx, s.d, key, now, activity)
+				switch {
+				case ctx.Err() != nil:
+					return ctx.Err()
+				case err == nil:
+					last.p = phoneProgress(p, now)
+				case !failing:
+					log.Printf("hub slices: watchman_session: the progress of target %d (session %d) was not read (%s)", r.TargetID, r.SessionID, errClass(err))
+				}
+			}
+			built[key] = last
 		}
-		if err != nil {
-			return err
-		}
-		r.Progress = phoneProgress(p, now)
+		r.Progress = built[key].p
 	}
+	s.progress = built
 	return nil
+}
+
+// progressKey is shared by the sessions on one target.
+func (r watchmanSessionPayload) progressKey() watchmangoal.ProgressKey {
+	key := watchmangoal.ProgressKey{Workbench: r.workbenchID, Target: r.TargetID}
+	if key.Target == 0 {
+		key.Session = r.SessionID
+	}
+	return key
 }
 
 func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {

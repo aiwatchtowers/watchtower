@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -98,7 +99,32 @@ type ActivityFunc func(ctx context.Context, sessionID int64) Activity
 // A session that is not there or is being deleted is
 // db.ErrTerminalSessionNotFound.
 func LoadProgress(ctx context.Context, d *db.DB, workbenchID, sessionID int64, now time.Time, activity ActivityFunc) (Progress, error) {
-	p, working, err := loadSnapshot(ctx, d, workbenchID, sessionID, now)
+	return load(ctx, d, now, activity, func(tx *sql.Tx) (ProgressKey, error) {
+		key := ProgressKey{Workbench: workbenchID, Session: sessionID}
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL,
+			sessionID, workbenchID).Scan(&key.Target)
+		if errors.Is(err, sql.ErrNoRows) {
+			return key, db.ErrTerminalSessionNotFound
+		}
+		if err != nil {
+			return key, fmt.Errorf("reading session %d: %w", sessionID, err)
+		}
+		return key, nil
+	})
+}
+
+// ProgressKey names a progress that sessions share: the one of Target on
+// Workbench, with Session 0; or a session's own, with Target 0.
+type ProgressKey struct{ Workbench, Target, Session int64 }
+
+// LoadProgressOf is LoadProgress by key. For a session on a target of its
+// workbench both give the same.
+func LoadProgressOf(ctx context.Context, d *db.DB, key ProgressKey, now time.Time, activity ActivityFunc) (Progress, error) {
+	return load(ctx, d, now, activity, func(*sql.Tx) (ProgressKey, error) { return key, nil })
+}
+
+func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, resolve func(*sql.Tx) (ProgressKey, error)) (Progress, error) {
+	p, working, err := loadSnapshot(ctx, d, now, resolve)
 	p.Timeline = p.Timeline[:min(len(p.Timeline), maxTimeline)]
 	if err != nil || activity == nil {
 		return p, err
@@ -123,24 +149,19 @@ type snapshot struct {
 
 // loadSnapshot reads the progress without Now, and the live sessions whose
 // agent works.
-func loadSnapshot(ctx context.Context, d *db.DB, workbenchID, sessionID int64, now time.Time) (p Progress, working map[int64]bool, err error) {
+func loadSnapshot(ctx context.Context, d *db.DB, now time.Time, resolve func(*sql.Tx) (ProgressKey, error)) (p Progress, working map[int64]bool, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Progress{}, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var root int64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL,
-		sessionID, workbenchID).Scan(&root)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Progress{}, nil, db.ErrTerminalSessionNotFound
-	}
+	key, err := resolve(tx)
 	if err != nil {
-		return Progress{}, nil, fmt.Errorf("reading session %d: %w", sessionID, err)
+		return Progress{}, nil, err
 	}
-	p, working, err = readProgress(ctx, tx, workbenchID, root, sessionID, now)
+	p, working, err = readProgress(ctx, tx, key.Workbench, key.Target, key.Session, now)
 	if err != nil {
-		return Progress{}, nil, fmt.Errorf("reading the progress of session %d: %w", sessionID, err)
+		return Progress{}, nil, fmt.Errorf("reading the progress of target %d, session %d: %w", key.Target, key.Session, err)
 	}
 	return p, working, nil
 }
@@ -338,10 +359,13 @@ func (s snapshot) items(ctx context.Context, p *Progress) error {
 		return err
 	}
 	return s.events(ctx, p, subtree+`SELECT id, COALESCE(decided_at, created_at) AS happened,
-		CASE outcome WHEN 'merged' THEN 'merge' ELSE 'watchman' END, COALESCE(NULLIF(question, ''), kind), choice, outcome
+		CASE WHEN kind = 'guard' THEN 'guard' WHEN outcome = 'merged' THEN 'merge' ELSE 'watchman' END, COALESCE(NULLIF(question, ''), kind), choice, outcome
 		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC`,
 		func(ev *TimelineEvent, id int64, question, choice, outcome string) {
 			ev.Ref = fmt.Sprintf("item:%d", id)
+			if ev.Kind == "guard" {
+				ev.Kind, question = "watchman", guardText(question)
+			}
 			switch {
 			case ev.Kind == "merge":
 				ev.Text = "Merged " + line(cmp.Or(choice, question))
@@ -351,6 +375,23 @@ func (s snapshot) items(ctx context.Context, p *Progress) error {
 				ev.Text = line(question) + " (" + strings.ReplaceAll(outcome, "_", " ") + ")"
 			}
 		})
+}
+
+var guardWord = regexp.MustCompile(`^[\w.-]+$`)
+
+// guardText is the limit and the tool of a guard denial's question, which
+// the guard hook stores as "<limit> — <tool>: <command>". The command, which
+// only Redact has cleaned, goes neither to the phone nor into a prompt.
+func guardText(question string) string {
+	limit, call, _ := strings.Cut(question, " — ")
+	tool, _, named := strings.Cut(call, ":")
+	switch {
+	case call == "" || !guardWord.MatchString(limit):
+		return "guard"
+	case !named || !guardWord.MatchString(tool):
+		return limit
+	}
+	return limit + " — " + tool
 }
 
 // isToday holds for a row that happened within [?4, ?5). Some writers store

@@ -27,6 +27,9 @@ type watchmanSessionSource struct {
 	sessions *TerminalSessionSource
 	o        WatchmanSessionOptions
 	now      nowCache
+	// progress is what the last build gave; like now, it has no lock.
+	progress map[watchmangoal.ProgressKey]loadedProgress
+	load     func(context.Context, *db.DB, watchmangoal.ProgressKey, time.Time, watchmangoal.ActivityFunc) (watchmangoal.Progress, error)
 }
 
 // WatchmanSessionOptions is what the progress reads beside the database.
@@ -48,7 +51,7 @@ func WatchmanSession(d *db.DB, sessions *TerminalSessionSource, o WatchmanSessio
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &watchmanSessionSource{d: d, sessions: sessions, o: o}
+	return &watchmanSessionSource{d: d, sessions: sessions, o: o, load: watchmangoal.LoadProgressOf}
 }
 
 func (s *watchmanSessionSource) Kind() hubslices.Kind { return hubslices.KindWatchmanSession }
@@ -66,7 +69,8 @@ type watchmanSessionPayload struct {
 	ArmedTargetID int64           `json:"armed_target_id,omitempty"`
 	Goal          *watchmanGoal   `json:"goal,omitempty"`
 	Merging       watchmanMerging `json:"merging"`
-	// Progress is absent for a session that has no target and is not armed.
+	// Progress is absent for a session that has no target and is not armed,
+	// and when it cannot be read.
 	Progress *watchmanProgress `json:"progress,omitempty"`
 
 	workbenchID int64

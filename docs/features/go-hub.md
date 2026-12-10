@@ -1118,11 +1118,18 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   armed_target_id, goal{target_id, text, revision, criteria[{id, text, verdict, why, evidence}]}, merging{value,
   source}, progress}`. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back in the actions. `armed_target_id`
   is set when the session is armed only through a target, which the phone cannot take back.
-- **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgress`; absent for a session with no target that is
+- **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
   not armed): `{target_id, met, total, merged, tasks, running, rounds_today, decisions, corrections, items[{target_id,
   title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}]}], timeline[{at,
   kind, text, ref}]}`. It holds times and no spans, so time alone republishes nothing. At most 60 `items` (merged ones
   leave first; `tasks` is the whole count), the newest 10 rounds of each and 50 events.
+  A guard denial in the timeline is its limit and the tool's name, never the command.
+- **`progress` reads are bounded** because they run under the publish cycle's lock. A build reads once per (workbench,
+  target), whatever number of sessions is on it; a session with no target has its own read. A target with an armed
+  session is read on every build, so its change goes out at once; any other at most once in 30 s, so there `progress`
+  can be older than the record's `goal`, and with no commit it stays so until the next cycle
+  (`TestWatchmanSessionSlice_ReadsProgressOncePerTarget`, `_BoundsTheReadsOfUnarmedProgress`). A failed read leaves
+  `progress` out of that target's records only, and is logged once until a read succeeds.
 - **`now` is bounded** because one read is a `git worktree list` and a transcript's tail, and almost every commit builds
   the slice. Only a build reads, only for a task whose agent works and while a phone is linked: each agent at most once
   in 30 s (at once after a move to another target), at most 10 in a build and none started after 1 s; between reads the
