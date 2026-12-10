@@ -340,9 +340,6 @@ package struct WatchmanWorkbenchStatus: Decodable, Equatable, Sendable {
     package let analyticsOn: Bool
     package let precedents: [String: Int]
     package let sources: [String: WatchmanSourceProgress]
-    /// `"HH:MM-HH:MM"`; empty while not learned.
-    package let sleepWindow: String?
-    package let sleepWindowPinned: Bool
     /// The counts-only estimate of a workbench Watchman is not on for.
     package let estimate: WatchmanEstimate?
     /// The first learning pass of an enabled workbench.
@@ -357,7 +354,6 @@ package struct WatchmanWorkbenchStatus: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case workbench, name, precedents, sources, estimate, learning, backtest, running
         case enabledAt = "enabled_at", analyticsOn = "analytics_on"
-        case sleepWindow = "sleep_window", sleepWindowPinned = "sleep_window_pinned"
         case lastDone = "last_done"
     }
 
@@ -369,8 +365,6 @@ package struct WatchmanWorkbenchStatus: Decodable, Equatable, Sendable {
         analyticsOn = try container.decode(Bool.self, forKey: .analyticsOn)
         precedents = try container.decodeIfPresent([String: Int].self, forKey: .precedents) ?? [:]
         sources = try container.decodeIfPresent([String: WatchmanSourceProgress].self, forKey: .sources) ?? [:]
-        sleepWindow = try container.decodeIfPresent(String.self, forKey: .sleepWindow)
-        sleepWindowPinned = try container.decodeIfPresent(Bool.self, forKey: .sleepWindowPinned) ?? false
         estimate = try container.decodeIfPresent(WatchmanEstimate.self, forKey: .estimate)
         learning = try container.decodeIfPresent(WatchmanLearning.self, forKey: .learning)
         backtest = try container.decodeIfPresent(WatchmanBacktest.self, forKey: .backtest)
@@ -464,10 +458,9 @@ package struct WatchmanBacktest: Decodable, Equatable, Sendable {
     package let costUSD: Double
     /// `"<category>, <i> of <n> · <k> of 8 categories done"` while running.
     package let progress: String?
-    package let categories: [WatchmanBacktestCategory]
 
     enum CodingKeys: String, CodingKey {
-        case id, status, error, verdict, progress, categories
+        case id, status, error, verdict, progress
         case startedAt = "started_at", finishedAt = "finished_at", costUSD = "cost_usd"
     }
 
@@ -481,89 +474,16 @@ package struct WatchmanBacktest: Decodable, Equatable, Sendable {
         verdict = try container.decodeIfPresent(String.self, forKey: .verdict)
         costUSD = try container.decodeIfPresent(Double.self, forKey: .costUSD) ?? 0
         progress = try container.decodeIfPresent(String.self, forKey: .progress)
-        categories = try container.decodeIfPresent([WatchmanBacktestCategory].self, forKey: .categories) ?? []
     }
 
     package var isFailed: Bool { status == "failed" || status == "interrupted" }
 }
 
-/// One category's backtest row: `total` scored decisions the judge graded
-/// same (`agree`), `acceptable` or `bad`; strong = at most 5 % bad and none
-/// bad while sure (ask #1423).
-package struct WatchmanBacktestCategory: Decodable, Equatable, Sendable {
-    package let category: String
-    package let total: Int
-    package let agree: Int
-    package let acceptable: Int
-    package let bad: Int
-    /// Bad decisions taken while the twin's confidence was high.
-    package let wrongHigh: Int
-    /// Decisions handed to the owner (justified handoffs), not scored.
-    /// Missing in the JSON → 0.
-    package let handed: Int
-    package let costUSD: Double
-    /// The share of the hidden decisions that always giving the owner's most
-    /// common choice would get right (informational).
-    package let baseline: Double
-    /// The share of the decisions where the owner picked the option the agent
-    /// recommended (informational).
-    package let recBaseline: Double
-    /// `strong`, `weak` or `not_measured`.
-    package let status: String
-
-    enum CodingKeys: String, CodingKey {
-        case category, total, agree, acceptable, bad, status, baseline
-        case handed
-        case wrongHigh = "wrong_high", costUSD = "cost_usd", recBaseline = "rec_baseline"
-    }
-
-    package init(
-        category: String,
-        total: Int,
-        agree: Int,
-        acceptable: Int = 0,
-        bad: Int = 0,
-        wrongHigh: Int,
-        handed: Int = 0,
-        costUSD: Double,
-        baseline: Double = 0,
-        recBaseline: Double = 0,
-        status: String
-    ) {
-        self.category = category
-        self.total = total
-        self.agree = agree
-        self.acceptable = acceptable
-        self.bad = bad
-        self.wrongHigh = wrongHigh
-        self.handed = handed
-        self.costUSD = costUSD
-        self.baseline = baseline
-        self.recBaseline = recBaseline
-        self.status = status
-    }
-
-    package init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        category = try container.decode(String.self, forKey: .category)
-        total = try container.decode(Int.self, forKey: .total)
-        agree = try container.decode(Int.self, forKey: .agree)
-        acceptable = try container.decodeIfPresent(Int.self, forKey: .acceptable) ?? 0
-        bad = try container.decodeIfPresent(Int.self, forKey: .bad) ?? 0
-        wrongHigh = try container.decode(Int.self, forKey: .wrongHigh)
-        handed = try container.decodeIfPresent(Int.self, forKey: .handed) ?? 0
-        costUSD = try container.decodeIfPresent(Double.self, forKey: .costUSD) ?? 0
-        baseline = try container.decodeIfPresent(Double.self, forKey: .baseline) ?? 0
-        recBaseline = try container.decodeIfPresent(Double.self, forKey: .recBaseline) ?? 0
-        status = try container.decode(String.self, forKey: .status)
-    }
-}
-
 // MARK: - Screen state
 
-/// Where one workbench stands in Settings → Watchman.
+/// Where one workbench stands in its Watchman section.
 package enum WatchmanWorkbenchPhase: Equatable, Sendable {
-    /// Watchman is not on: the estimate and Start Learning.
+    /// Watchman is not on: the estimate and Start learning.
     case notLearned
     /// The first learning pass runs (here or in the daemon).
     case learning
@@ -594,7 +514,7 @@ package enum WatchmanWorkbenchPhase: Equatable, Sendable {
     }
 }
 
-/// Settings → Watchman as a whole: the phase of its focus workbench — the
+/// The Watchman status as a whole: the phase of its focus workbench — the
 /// first one Watchman is on for (or learning here), else nothing is learned.
 package enum WatchmanSettingsState: Equatable, Sendable {
     case loading

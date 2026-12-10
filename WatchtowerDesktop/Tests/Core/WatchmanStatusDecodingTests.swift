@@ -28,8 +28,6 @@ final class WatchmanStatusDecodingTests: XCTestCase {
         XCTAssertEqual(first.precedents["scope"], 3)
         XCTAssertEqual(first.sources.count, 7)
         XCTAssertEqual(first.sources["ask"], WatchmanSourceProgress(written: 3, done: false))
-        XCTAssertEqual(first.sleepWindow, "23:00-07:00")
-        XCTAssertTrue(first.sleepWindowPinned)
         XCTAssertNil(first.estimate)
         XCTAssertEqual(first.learning, WatchmanLearning(written: 6, estimated: 120, done: false, relabelPending: 5))
         XCTAssertTrue(first.running)
@@ -37,15 +35,11 @@ final class WatchmanStatusDecodingTests: XCTestCase {
         XCTAssertEqual(running.id, 2)
         XCTAssertEqual(running.status, "running")
         XCTAssertNil(running.finishedAt)
-        XCTAssertEqual(running.categories, [])
         let done = try XCTUnwrap(first.lastDone)
         XCTAssertEqual(done.id, 1)
         XCTAssertEqual(done.status, "done")
         XCTAssertEqual(done.verdict, "go")
         XCTAssertEqual(done.costUSD, 1.25)
-        XCTAssertEqual(done.categories, [WatchmanBacktestCategory(
-            category: "permission", total: 28, agree: 24, acceptable: 3, bad: 1, wrongHigh: 0, handed: 2,
-            costUSD: 0.75, baseline: 0.6, recBaseline: 0.7, status: "strong")])
         guard case let .running(progress) = WatchmanWorkbenchPhase.of(first) else {
             return XCTFail("row 1 must be running")
         }
@@ -60,7 +54,6 @@ final class WatchmanStatusDecodingTests: XCTestCase {
         XCTAssertNil(second.learning)
         XCTAssertNil(second.backtest)
         XCTAssertNil(second.lastDone)
-        XCTAssertEqual(second.sleepWindow, "")
         // `running` is the workspace-wide lock, the same on every row.
         XCTAssertTrue(second.running)
         XCTAssertEqual(WatchmanWorkbenchPhase.of(second), .notLearned)
@@ -92,8 +85,6 @@ final class WatchmanStatusDecodingTests: XCTestCase {
         XCTAssertFalse(row.analyticsOn)
         XCTAssertEqual(row.precedents["permission"], 88)
         XCTAssertEqual(row.sources["ask"], WatchmanSourceProgress(written: 120, done: true))
-        XCTAssertEqual(row.sleepWindow, "00:30-07:45")
-        XCTAssertFalse(row.sleepWindowPinned)
         XCTAssertNil(row.estimate)
         XCTAssertEqual(row.learning, WatchmanLearning(written: 317, estimated: 320, done: true))
         XCTAssertFalse(row.running)
@@ -102,12 +93,6 @@ final class WatchmanStatusDecodingTests: XCTestCase {
         XCTAssertEqual(done.status, "done")
         XCTAssertEqual(done.verdict, "go")
         XCTAssertEqual(done.costUSD, 2.75)
-        XCTAssertEqual(done.categories.first, WatchmanBacktestCategory(
-            category: "design", total: 30, agree: 25, wrongHigh: 1, costUSD: 0.4, baseline: 0.5, status: "strong"))
-        // A row from before the judge grades decodes them as 0.
-        let first = try XCTUnwrap(done.categories.first)
-        XCTAssertEqual([first.acceptable, first.bad], [0, 0])
-        XCTAssertEqual(first.recBaseline, 0)
         XCTAssertTrue(row.isLearned)
     }
 
@@ -162,24 +147,6 @@ final class WatchmanStatusDecodingTests: XCTestCase {
         guard case .failed = WatchmanSettingsState.of(status) else {
             return XCTFail("interrupted must show as failed")
         }
-    }
-
-    func testDecodesHanded() throws {
-        let status = try WatchmanStatusFixtures.decode(WatchmanStatusFixtures.results)
-        let rows = try XCTUnwrap(status.workbenches.first?.lastDone).categories
-        XCTAssertEqual(rows.last?.category, "finish")
-        XCTAssertEqual(rows.last?.handed, 18)
-        XCTAssertEqual(rows.first?.handed, 0)
-    }
-
-    func testHandedMissingIsZero() throws {
-        let status = try WatchmanStatusFixtures.decode(#"""
-        {"ok": true, "workbenches": [{"workbench": 1, "name": "acme", "enabled_at": "2026-11-02T09:00:00Z",
-          "analytics_on": true, "running": false, "last_done": {"id": 1, "status": "done", "cost_usd": 0,
-          "categories": [{"category": "permission", "total": 30, "agree": 26, "wrong_high": 1,
-                          "status": "strong", "cost_usd": 0.75}]}}]}
-        """#)
-        XCTAssertEqual(status.workbenches[0].lastDone?.categories.first?.handed, 0)
     }
 
     func testDecodesRelabelPending() throws {

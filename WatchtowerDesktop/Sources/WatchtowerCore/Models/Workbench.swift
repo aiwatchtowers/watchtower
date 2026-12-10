@@ -10,12 +10,15 @@ package enum WorkbenchPane: String, CaseIterable, Codable, Sendable {
     /// A session's Branch review pane beside its terminal (Home's click on a
     /// session ready to check); `subjectID` names the session.
     case review
+    /// The workbench's Watchman (Home's Turn On); no `subjectID`.
+    case watchman
 
     package var title: String {
         switch self {
         case .terminal: "Terminal"
         case .board: "Board"
         case .review: "Branch review"
+        case .watchman: "Watchman"
         }
     }
 }
