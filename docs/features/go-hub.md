@@ -1143,6 +1143,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
   | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
   | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
   | `watchman_goal_set` | target; `goal`, `criteria`, `revision` | `typing` | `revision` |
@@ -1152,6 +1154,13 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a
   session taken back meanwhile is `conflict` / `taken_back` and nothing is written, so an edit never hands over again
   (`TestHubWatchmanHandOver_OnlyArmed`). An edit of an existing goal is `watchman_goal_set`, which arms nothing.
+  The phone no longer sends it: a tower that predates the flag would read it as a hand-over and arm the session
+  again. It sends **`watchman_goal_edit`** (the first goal of a session armed without one; `HandOver` with
+  `OnlyArmed`, an `instruction` param is `invalid_params`, `TestHubWatchmanGoalEdit_NeverArms`) and
+  **`watchman_instruction_edit`** (`watchmangoal.SetSessionInstruction`: the session's instruction row only, under the
+  session's own arming in the same transaction; the goal, its revision, `reached_at` and `judge_due_at` stay,
+  `TestHubWatchmanInstructionEdit_LeavesTheGoal`). An older tower refuses both as unknown kinds, so nothing arms.
+  The instruction is last-writer-wins; the goal edit is refused `stale` on an old revision.
 - **Draft** is one model call the owner asked for (at most 90 s; past the 30 s deadline it is `held`). It fails with
   "Couldn't draft — write them yourself"; a process stop in the middle is `outcome_unknown`, and the phone asks again.
 - **The Watchman chat** is the `watchman_goal` conversation of the session's target, the Mac's own.
@@ -1165,7 +1174,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   (`a<action id>`). The phone answers it with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant,
   the digest of the args the owner saw, and for `watchman_agent_line` the daemon that can type it. While its Watchman
   worker does not run, the approve is refused with that sentence and the card stays
-  (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatCardOfAnotherChat`,
+  (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatApproveNeedsItsOwnDigest`,
   `TestInboxAct_WatchmanLineNeedsDelivery`).
 - **Grants** are read when the action is applied, not when it was sent, and again right before the write, after the
   slow preparation (the learning estimate, the worktree lookups): a grant taken away, or a phone unlinked or linked

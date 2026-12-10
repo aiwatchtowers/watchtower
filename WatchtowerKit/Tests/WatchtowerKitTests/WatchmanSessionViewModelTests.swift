@@ -49,9 +49,35 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(form.purpose, .goalOfArmed)
         form.criteria = [.init(text: "Works")]
         await phone.submit()
-        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
-        XCTAssertEqual(phone.last.params["only_armed"], .bool(true))
-        XCTAssertEqual(phone.last.params["revision"], .integer(0))
+        // Its own kind: a tower that does not know it refuses it, instead of reading a hand-over that arms again.
+        XCTAssertEqual(phone.last.kind, .watchmanGoalEdit)
+        XCTAssertEqual(phone.last.entity, "terminal_session-412")
+        XCTAssertEqual(phone.last.params, [
+            "target_id": .integer(318), "goal": .string("Export"), "criteria": .array([.string("Works")]),
+            "revision": .integer(0)
+        ])
+        XCTAssertFalse(phone.model.canEditGoal, "one edit at a time")
+    }
+
+    /// Held through a target above whose goal it shows (its own target has none): the Watchman screen, as on the Mac,
+    /// and the goal is written where it is stored.
+    func testArmedThroughParentWithItsGoalOpensWatchmanView() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, armedTargetID: 300, revision: 2, goalTargetID: 300))
+        XCTAssertEqual(phone.model.screen, .watchman)
+        phone.model.openGoal(targetText: "")
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .goal)
+        form.goal = "Mine"
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanGoalSet)
+        XCTAssertEqual(phone.last.entity, "workbench_target-300")
+        XCTAssertEqual(phone.last.params["revision"], .integer(2))
+        let save = phone.last
+        phone.model.receive(record: Phone.record(armed: true, armedTargetID: 300, revision: 2, goalTargetID: 300))
+        XCTAssertFalse(form.isStale, "the same goal, on the target it is stored on")
+        phone.model.receiveApplied(phone.action(save, result: ["revision": .integer(3)]))
+        XCTAssertNil(phone.model.form, "its echo is this session's")
     }
 
     /// Held through its target: it has no arming of its own to take back or to keep an instruction on.
@@ -316,8 +342,8 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(phone.model.toast)
         XCTAssertEqual(phone.last.kind, .watchmanUndoTakeBack)
         XCTAssertEqual(phone.last.params, ["taken_at": .string(takenAt)])
-        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "Too late to undo", code: "too_late")])
-        XCTAssertEqual(phone.model.problem, "Too late to undo")
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "The tower's words", code: "too_late")])
+        XCTAssertEqual(phone.model.problem, WatchmanText.tooLateToUndo)
     }
 
     func testToastLeavesAfterEightSecondsAndHasNoUndoWithoutTakenAt() async {
@@ -333,6 +359,24 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         phone.model.undo()
         XCTAssertEqual(phone.sent.count, 1)
         await phone.pass(8)
+        XCTAssertNil(phone.model.toast)
+    }
+
+    /// Taken back while a target above still hands the session to Watchman: it is not his, so no "Session is yours",
+    /// and the Mac's sentence says what still holds it.
+    func testTakeBackUnderAnArmedTargetSaysItIsStillHandedOver() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1))
+        phone.model.takeBack()
+        await phone.model.sending?.value
+        phone.model.receiveApplied(phone.action(result: ["taken_at": .string("2026-12-10T09:30:00Z"), "warning": .string("Still")]))
+        XCTAssertNil(phone.model.toast, "the record has not said yet")
+        phone.model.receive(record: Phone.record(armed: true, armedTargetID: 300, revision: 1))
+        XCTAssertNil(phone.model.toast)
+        XCTAssertEqual(phone.model.notice, WatchmanText.stillHandedOver(target: 300))
+        XCTAssertEqual(
+            phone.model.notice, "#300 is still handed over: take it back on its panel too, or Watchman keeps working on it")
+        await phone.pass(60)
         XCTAssertNil(phone.model.toast)
     }
 
@@ -511,26 +555,110 @@ final class WatchmanSessionViewModelTests: XCTestCase {
 
     // MARK: - The instruction
 
-    func testInstructionKeepsTheGoalAndNeverArms() async throws {
+    /// The instruction goes alone, on a kind of its own: the goal, its revision and its end stay as they are.
+    func testInstructionEditSendsOnlyTheInstruction() async throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record(armed: true, instruction: "Old", revision: 3, merging: .unknown))
         phone.model.openInstruction()
         let form = try XCTUnwrap(phone.model.form)
         XCTAssertEqual(form.instruction, "Old")
         XCTAssertTrue(form.canSubmit)
-        form.instruction = "New"
-        // The goal moved: the instruction goes with the goal of now.
+        form.instruction = " New "
+        // The goal moved: the instruction does not care.
         phone.model.receive(record: Phone.record(armed: true, instruction: "Old", revision: 4, goal: "Theirs", merging: .unknown))
         XCTAssertFalse(form.isStale)
         await phone.submit()
-        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
-        XCTAssertEqual(phone.last.params, [
-            "target_id": .integer(318), "goal": .string("Theirs"), "criteria": .array([.string("Tests pass")]),
-            "revision": .integer(4), "instruction": .string("New"), "only_armed": .bool(true)
-        ])
+        XCTAssertEqual(phone.last.kind, .watchmanInstructionEdit)
+        XCTAssertEqual(phone.last.entity, "terminal_session-412")
+        XCTAssertEqual(phone.last.params, ["instruction": .string("New")])
+        XCTAssertTrue(phone.model.canEditGoal, "the goal is not being written")
         phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "Taken back", code: "taken_back")])
-        XCTAssertEqual(form.instruction, "New")
+        XCTAssertEqual(form.instruction, " New ")
+        XCTAssertEqual(form.problem, WatchmanText.instructionTakenBack)
         XCTAssertFalse(form.canSubmit)
+    }
+
+    /// The spec's sentences, not the tower's, for the conflicts it names.
+    func testRefusalCodesUseTheSpecCopy() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 3))
+        phone.model.openGoal(targetText: "")
+        try XCTUnwrap(phone.model.form).goal = "Mine"
+        await phone.submit()
+        phone.model.closeForm()
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: stale", code: "stale")])
+        XCTAssertEqual(phone.model.problem, WatchmanText.changedElsewhere)
+        phone.model.dismissProblem()
+
+        let other = Phone()
+        _ = try await other.openFilled()
+        await other.submit()
+        other.model.closeForm()
+        other.model.receive(rows: [other.row(nil, .failed, reason: .conflict, message: "tower: taken", code: "taken_back")])
+        XCTAssertEqual(other.model.problem, WatchmanText.handOverTakenBack)
+    }
+
+    /// A kept text taken into a sheet is the sheet's: once that sheet's save lands, it never comes back.
+    func testRestoredDraftNeverComesBack() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, instruction: "Old", revision: 1))
+        phone.model.openGoal(targetText: "")
+        try XCTUnwrap(phone.model.form).goal = "Draft"
+        phone.model.closeForm()
+        phone.model.openGoal(targetText: "")
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.goal, "Draft")
+        form.goal = "Final"
+        await phone.submit()
+        phone.model.receiveApplied(phone.action(result: ["revision": .integer(2)]))
+        phone.model.receive(record: Phone.record(armed: true, instruction: "Old", revision: 2, goal: "Final"))
+        phone.model.openGoal(targetText: "")
+        XCTAssertEqual(phone.model.form?.goal, "Final")
+        phone.model.closeForm()
+
+        phone.model.openInstruction()
+        try XCTUnwrap(phone.model.form).instruction = "Draft"
+        phone.model.closeForm()
+        phone.model.openInstruction()
+        try XCTUnwrap(phone.model.form).instruction = "Final"
+        await phone.submit()
+        phone.model.receiveApplied(phone.action())
+        phone.model.receive(record: Phone.record(armed: true, instruction: "Final", revision: 2, goal: "Final"))
+        phone.model.openInstruction()
+        XCTAssertEqual(phone.model.form?.instruction, "Final")
+    }
+
+    /// A restored text over a goal saved elsewhere since: the sheet is not stale, and still has the saved goal to show.
+    func testRestoredOverAGoalSavedElsewhereKeepsItToShow() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1))
+        phone.model.openGoal(targetText: "")
+        try XCTUnwrap(phone.model.form).goal = "Mine"
+        phone.model.closeForm()
+        phone.model.receive(record: Phone.record(armed: true, revision: 2, goal: "Theirs"))
+        phone.model.openGoal(targetText: "")
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertFalse(form.isStale)
+        XCTAssertEqual(form.goal, "Mine")
+        XCTAssertEqual(form.savedElsewhere?.goal, "Theirs")
+    }
+
+    /// What is on its way stays as it was sent; the list's drag moves criteria otherwise.
+    func testFieldsAreReadOnlyWhileSendingAndCriteriaMove() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, criteria: ["A", "B", "C"]))
+        phone.model.openGoal(targetText: "")
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertFalse(form.isReadOnly)
+        form.moveCriteria(fromOffsets: IndexSet(integer: 0), toOffset: 3)
+        XCTAssertEqual(form.criteria.map(\.text), ["B", "C", "A"])
+        form.moveCriteria(fromOffsets: IndexSet([1, 2]), toOffset: 0)
+        XCTAssertEqual(form.criteria.map(\.text), ["C", "A", "B"])
+        await phone.submit()
+        XCTAssertEqual(phone.last.params["criteria"], .array([.string("C"), .string("A"), .string("B")]))
+        XCTAssertTrue(form.isReadOnly)
+        form.moveCriteria(fromOffsets: IndexSet(integer: 0), toOffset: 3)
+        XCTAssertEqual(form.criteria.map(\.text), ["C", "A", "B"])
     }
 
     func testInstructionLimit() throws {

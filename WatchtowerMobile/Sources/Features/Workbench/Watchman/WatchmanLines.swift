@@ -110,13 +110,7 @@ struct WatchmanMenu: View {
 
     var body: some View {
         Menu {
-            if model.record?.progress != nil { Button(WatchmanPhoneText.progress, systemImage: "chart.bar") { open(.progress) } }
-            if model.canEditGoal { Button(WatchmanPhoneText.goalAndCriteria, systemImage: "target", action: editGoal) }
-            if model.canEditInstruction { Button(WatchmanPhoneText.instruction, systemImage: "text.quote") { model.openInstruction() } }
-            if model.record?.progress != nil { Button(WatchmanPhoneText.journal, systemImage: "list.bullet") { open(.journal) } }
-            if model.canTakeBack {
-                Button(WatchmanPhoneText.takeBack, systemImage: "hand.raised", role: .destructive) { model.takeBack() }
-            }
+            WatchmanMenuItems(model: model, open: open, editGoal: editGoal)
         } label: {
             HStack(spacing: Spacing.compact) {
                 Text(WatchmanPhoneText.mark)
@@ -129,5 +123,22 @@ struct WatchmanMenu: View {
             .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
         }
         .accessibilityLabel(WatchmanPhoneText.watchmanAccessibility)
+    }
+}
+
+/// The ◈ menu's entries, by what the session allows now; the screenshot set draws them open (a menu cannot be).
+struct WatchmanMenuItems: View {
+    let model: WatchmanSessionViewModel
+    let open: (WatchmanRoute) -> Void
+    let editGoal: () -> Void
+
+    var body: some View {
+        if model.record?.progress != nil { Button(WatchmanPhoneText.progress, systemImage: "chart.bar") { open(.progress) } }
+        if model.canEditGoal { Button(WatchmanPhoneText.goalAndCriteria, systemImage: "target", action: editGoal) }
+        if model.canEditInstruction { Button(WatchmanPhoneText.instruction, systemImage: "text.quote") { model.openInstruction() } }
+        if model.record?.progress != nil { Button(WatchmanPhoneText.journal, systemImage: "list.bullet") { open(.journal) } }
+        if model.canTakeBack {
+            Button(WatchmanPhoneText.takeBack, systemImage: "hand.raised", role: .destructive) { model.takeBack() }
+        }
     }
 }

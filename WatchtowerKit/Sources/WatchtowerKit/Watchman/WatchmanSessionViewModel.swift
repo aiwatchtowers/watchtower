@@ -85,8 +85,11 @@ public final class WatchmanSessionViewModel {
 
     /// The kinds whose outcome the owner waits for. A draft has its own place in the sheet, a chat its own screen.
     private static let writeKinds: Set<ActionKind> = [
-        .watchmanHandOver, .watchmanTakeBack, .watchmanUndoTakeBack, .watchmanGoalSet
+        .watchmanHandOver, .watchmanTakeBack, .watchmanUndoTakeBack, .watchmanGoalSet, .watchmanGoalEdit,
+        .watchmanInstructionEdit
     ]
+    /// The kinds that change a goal or an instruction, never who has the session.
+    private static let editKinds: Set<ActionKind> = [.watchmanGoalSet, .watchmanGoalEdit, .watchmanInstructionEdit]
     /// Every kind the model reads from the outbox.
     public static let kinds = writeKinds.union([.watchmanGoalDraft])
 
@@ -111,6 +114,8 @@ public final class WatchmanSessionViewModel {
     @ObservationIgnored private var keptGoal: Kept<WatchmanGoalForm.Typed>?
     @ObservationIgnored private var keptInstruction: Kept<String>?
     @ObservationIgnored private var draft: (id: String, limit: Date)?
+    /// A Take back the tower applied, until the record says whether the session is the owner's now.
+    @ObservationIgnored private var takenBack: (takenAt: String?, limit: Date)?
     /// Drafts taken back once.
     @ObservationIgnored private var withdrawnDrafts: Set<String> = []
     /// Actions whose applied echo came: an older list of rows must not bring one back.
@@ -145,9 +150,9 @@ public final class WatchmanSessionViewModel {
     public var screen: Screen { record?.armed == true && record?.goal != nil ? .watchman : .workchat }
     public var showsWatchmanButton: Bool { record?.armed == true }
     public var canHandOver: Bool { record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack) }
-    public var canEditGoal: Bool { record?.armed == true && !isWriting(.watchmanHandOver, .watchmanGoalSet) }
+    public var canEditGoal: Bool { record?.armed == true && !isWriting(.watchmanHandOver, .watchmanGoalSet, .watchmanGoalEdit) }
     public var canEditInstruction: Bool {
-        record?.hasOwnArming == true && record?.goal != nil && !isWriting(.watchmanHandOver, .watchmanGoalSet)
+        record?.hasOwnArming == true && record?.goal != nil && !isWriting(.watchmanHandOver, .watchmanInstructionEdit)
     }
     public var canTakeBack: Bool { record?.hasOwnArming == true && !isWriting(.watchmanTakeBack) }
     public var waitingText: String? { writes.isEmpty ? nil : WatchmanText.sentWaits }
@@ -189,7 +194,9 @@ public final class WatchmanSessionViewModel {
     public func openInstruction() {
         guard canEditInstruction, let record else { return }
         let form = WatchmanGoalForm(record: record, purpose: .instruction, targetText: "")
+        // Taken into the sheet: from now on the sheet keeps it, and a later save carries it.
         if let keptInstruction { form.instruction = keptInstruction.text }
+        keptInstruction = nil
         self.form = form
     }
 
@@ -214,10 +221,15 @@ public final class WatchmanSessionViewModel {
     public func submit() {
         guard let form, form.canSubmit else { return }
         dropDraft()
-        if form.purpose == .goal {
+        switch form.purpose {
+        case .goal:
             let entity = SliceKind.workbenchTarget.recordName(id: String(form.targetID))
             send(form.goalSetParams, entity: entity, from: form)
-        } else {
+        case .goalOfArmed:
+            send(form.goalEditParams, entity: sessionEntity, from: form)
+        case .instruction:
+            send(form.instructionEditParams, entity: sessionEntity, from: form)
+        case .handOver:
             send(form.handOverParams, entity: sessionEntity, from: form)
         }
     }
@@ -229,12 +241,14 @@ public final class WatchmanSessionViewModel {
         // What it ends is not waited for any more.
         writes.removeAll { if case .applied = $0.step { true } else { false } }
         toast = nil
+        takenBack = nil
         send(.watchmanTakeBack, entity: sessionEntity, params: [:], arms: true)
     }
 
     public func undo() {
         guard let takenAt = toast?.takenAt else { return }
         toast = nil
+        takenBack = nil
         writes.removeAll { if case .applied = $0.step { true } else { false } }
         send(WatchmanUndoTakeBackParams(takenAt: takenAt), entity: sessionEntity)
     }
@@ -294,8 +308,9 @@ public final class WatchmanSessionViewModel {
             failures.removeAll { $0.id == action.id }
             if case let .string(warning)? = action.result?["warning"], !warning.isEmpty { notice = warning }
             if action.kind == .watchmanTakeBack {
+                // The toast waits for the record: a target above may still hand the session to Watchman.
                 let takenAt: String? = if case let .string(value)? = action.result?["taken_at"] { value } else { nil }
-                toast = Toast(takenAt: takenAt, until: now().addingTimeInterval(Self.toastTime))
+                takenBack = (takenAt, now().addingTimeInterval(Self.appliedWait))
             }
         }
         settle()
@@ -311,13 +326,14 @@ public final class WatchmanSessionViewModel {
     private func isMine(_ action: ActionRequestPayload) -> Bool {
         guard Self.kinds.contains(action.kind) else { return false }
         if action.kind != .watchmanGoalSet { return action.entityID == String(sessionID) }
+        let shown = record.map { $0.goal?.targetID ?? $0.targetID } ?? 0
         return writes.contains { $0.id == action.id } || failures.contains { $0.id == action.id }
-            || (record.map { $0.targetID != 0 && action.entityID == String($0.targetID) } ?? false)
+            || (shown != 0 && action.entityID == String(shown))
     }
 
     private func send<P: ActionParams>(_ params: P, entity: String, from form: WatchmanGoalForm? = nil) {
         do {
-            let arms = form == nil || form?.purpose == .handOver
+            let arms = !Self.editKinds.contains(P.actionKind)
             send(P.actionKind, entity: entity, params: try params.wireParams(), arms: arms, from: form)
         } catch {
             form?.refuse(id: UUID().uuidString, text: link.sendError(error), code: nil)
@@ -366,14 +382,28 @@ public final class WatchmanSessionViewModel {
         guard !failures.contains(where: { $0.id == row.id && $0.isRow }) else { return }
         let undelivered = row.delivery == .undelivered || row.undeliveredReason != nil
         let code: String? = if case let .string(value)? = row.result?["code"] { value } else { nil }
-        let edits = row.action.kind == .watchmanGoalSet || row.action.params["only_armed"] == .bool(true)
         keepText(of: row.action)
+        let text = undelivered
+            ? link.undelivered()
+            : refusalText(row.action.kind, code: code) ?? row.failureText(fallback: WatchmanText.notDone)
         fail(
             Failure(
-                id: row.id, kind: row.action.kind, arms: !edits,
-                text: undelivered ? link.undelivered() : row.failureText(fallback: WatchmanText.notDone),
+                id: row.id, kind: row.action.kind, arms: !Self.editKinds.contains(row.action.kind), text: text,
                 undelivered: undelivered),
             code: code)
+    }
+
+    /// The spec's sentence for a conflict the tower names by its code; nil = the tower's own.
+    private func refusalText(_ kind: ActionKind, code: String?) -> String? {
+        switch (code, kind) {
+        case ("too_late", _): WatchmanText.tooLateToUndo
+        case ("stale", _): WatchmanText.changedElsewhere
+        case ("taken_back", .watchmanInstructionEdit): WatchmanText.instructionTakenBack
+        case ("taken_back", .watchmanGoalEdit), ("taken_back", .watchmanGoalSet):
+            record?.targetID == 0 ? WatchmanText.goalTakenBackNoTarget : WatchmanText.goalTakenBack
+        case ("taken_back", _): WatchmanText.handOverTakenBack
+        default: nil
+        }
     }
 
     private func fail(_ failure: Failure, code: String?) {
@@ -402,20 +432,31 @@ public final class WatchmanSessionViewModel {
     /// A refused text whose sheet is gone, also one of an earlier run, is there again when the sheet opens.
     private func keepText(of action: ActionRequestPayload) {
         guard form?.writeID != action.id else { return }
-        if let sent = try? WatchmanHandOverParams(wireParams: action.params), action.kind == .watchmanHandOver {
-            if let instruction = sent.instruction {
-                keptInstruction = keptInstruction ?? Kept(text: instruction, writeID: nil)
-            } else {
-                let typed = WatchmanGoalForm.Typed(
-                    targetID: sent.targetID, revision: sent.revision, goal: sent.goal, criteria: sent.criteria,
-                    mergePick: sent.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)))
-                keptGoal = keptGoal ?? Kept(text: typed, writeID: nil)
+        let params = action.params
+        var typed: WatchmanGoalForm.Typed?
+        switch action.kind {
+        case .watchmanInstructionEdit:
+            if let sent = try? WatchmanInstructionEditParams(wireParams: params) {
+                keptInstruction = keptInstruction ?? Kept(text: sent.instruction, writeID: nil)
             }
-        } else if action.kind == .watchmanGoalSet, let sent = try? WatchmanGoalSetParams(wireParams: action.params) {
-            let typed = WatchmanGoalForm.Typed(
-                targetID: action.entityID.flatMap(Int64.init) ?? 0, revision: sent.revision, goal: sent.goal, criteria: sent.criteria)
-            keptGoal = keptGoal ?? Kept(text: typed, writeID: nil)
+        case .watchmanHandOver:
+            typed = (try? WatchmanHandOverParams(wireParams: params)).map {
+                .init(targetID: $0.targetID, revision: $0.revision, goal: $0.goal, criteria: $0.criteria,
+                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)))
+            }
+        case .watchmanGoalEdit:
+            typed = (try? WatchmanGoalEditParams(wireParams: params)).map {
+                .init(targetID: $0.targetID, revision: $0.revision, goal: $0.goal, criteria: $0.criteria,
+                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)))
+            }
+        case .watchmanGoalSet:
+            typed = (try? WatchmanGoalSetParams(wireParams: params)).map {
+                .init(targetID: action.entityID.flatMap(Int64.init) ?? 0, revision: $0.revision, goal: $0.goal, criteria: $0.criteria)
+            }
+        default:
+            break
         }
+        if let typed { keptGoal = keptGoal ?? Kept(text: typed, writeID: nil) }
     }
 
     // MARK: - The draft
@@ -425,7 +466,9 @@ public final class WatchmanSessionViewModel {
         let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText)
         self.form = form
         if let keptGoal {
+            // Taken into the sheet: from now on the sheet keeps it, and a later save carries it.
             form.restore(keptGoal.text)
+            self.keptGoal = nil
         } else if record.goal == nil {
             startDraft(form)
         }
@@ -494,6 +537,18 @@ public final class WatchmanSessionViewModel {
     private func settle() {
         let time = now()
         writes.removeAll { isOver($0, at: time) }
+        if let taken = takenBack {
+            if let record, !record.hasOwnArming {
+                takenBack = nil
+                if record.armed {
+                    notice = WatchmanText.stillHandedOver(target: record.armedTargetID)
+                } else {
+                    toast = Toast(takenAt: taken.takenAt, until: time.addingTimeInterval(Self.toastTime))
+                }
+            } else if time >= taken.limit {
+                takenBack = nil
+            }
+        }
         if let toast, time >= toast.until { self.toast = nil }
         if let draft, time >= draft.limit {
             form?.endDraft(.failed)
@@ -501,7 +556,7 @@ public final class WatchmanSessionViewModel {
         }
         timer?.cancel()
         timer = nil
-        var limits = [toast?.until, draft?.limit].compactMap { $0 }
+        var limits = [toast?.until, draft?.limit, takenBack?.limit].compactMap { $0 }
         for write in writes {
             if case let .applied(_, limit) = write.step { limits.append(limit) }
         }
@@ -524,9 +579,10 @@ public final class WatchmanSessionViewModel {
         guard let record else { return false }
         let hasGoal = revision.map { Int64(record.goal?.revision ?? 0) >= $0 } ?? true
         return switch write.kind {
-        case .watchmanHandOver: record.armed && hasGoal
+        case .watchmanHandOver, .watchmanGoalEdit: record.armed && hasGoal
         case .watchmanTakeBack: !record.hasOwnArming
         case .watchmanUndoTakeBack: record.armed
+        case .watchmanInstructionEdit: true
         default: hasGoal
         }
     }

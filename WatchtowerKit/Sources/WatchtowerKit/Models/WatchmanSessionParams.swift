@@ -10,17 +10,38 @@ public struct WatchmanHandOverParams: ActionParams {
     public let goal: String
     public let criteria: [String]
     public let revision: Int
-    /// Nil keeps the stored one; "" clears it.
-    public let instruction: String?
     /// The owner's pick on a project without a setting of its own; nil otherwise.
     public let autoMerge: String?
-    /// An edit for a session Watchman has: one taken back meanwhile is refused, never handed over again.
-    public let onlyArmed: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
-        case goal, criteria, revision, instruction, autoMerge, onlyArmed
+        case goal, criteria, revision, autoMerge
     }
+}
+
+/// `watchman_goal_edit`, entity: the session: the goal of a session Watchman has, read as a hand-over's. One taken
+/// back meanwhile is refused, never handed over again.
+public struct WatchmanGoalEditParams: ActionParams {
+    public static let actionKind = ActionKind.watchmanGoalEdit
+
+    public let targetID: Int64
+    public let goal: String
+    public let criteria: [String]
+    public let revision: Int
+    /// The owner's pick on a project without a setting of its own; nil otherwise.
+    public let autoMerge: String?
+
+    enum CodingKeys: String, CodingKey {
+        case targetID = "targetId"
+        case goal, criteria, revision, autoMerge
+    }
+}
+
+/// `watchman_instruction_edit`, entity: the session. "" clears it. The goal is not sent and not touched.
+public struct WatchmanInstructionEditParams: ActionParams {
+    public static let actionKind = ActionKind.watchmanInstructionEdit
+
+    public let instruction: String
 }
 
 /// `watchman_goal_set`, entity: the target. It arms nothing.

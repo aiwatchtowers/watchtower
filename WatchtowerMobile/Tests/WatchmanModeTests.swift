@@ -263,10 +263,25 @@ final class WatchmanSessionScreenTests: XCTestCase {
 
     func testEventRefsOpenTheirDetail() {
         XCTAssertEqual(WatchmanEventRows.route("criterion:7"), .criterion(7))
-        XCTAssertEqual(WatchmanEventRows.route("item:501"), .item(501))
-        XCTAssertNil(WatchmanEventRows.route("target:318"))
-        XCTAssertNil(WatchmanEventRows.route("item:x"))
+        XCTAssertEqual(WatchmanEventRows.route("target:501"), .item(501), "a task's line opens the task")
+        XCTAssertNil(WatchmanEventRows.route("item:501"), "an inbox item is not on this screen")
+        XCTAssertNil(WatchmanEventRows.route("target:x"))
         XCTAssertNil(WatchmanEventRows.route(""))
+    }
+
+    /// The chat is started for the session's target: once the session moves to another, a new chat starts there;
+    /// the same target, or a record gone for a moment, keeps the chat there is.
+    func testTheWatchmanChatFollowsTheSessionsTarget() {
+        typealias Key = WatchmanChatView.ChatKey
+        let record = WatchmanHub.record(armed: true, goal: true)
+        let first = WatchmanChatView.newChatKey(current: nil, record: record)
+        XCTAssertEqual(first, Key(sessionID: record.sessionID, targetID: record.targetID))
+        XCTAssertNil(WatchmanChatView.newChatKey(current: first, record: record))
+        XCTAssertNil(WatchmanChatView.newChatKey(current: first, record: nil))
+        let moved = WatchmanSession(
+            sessionID: record.sessionID, targetID: 900, armed: true, since: record.since, goal: nil,
+            merging: record.merging, progress: record.progress)
+        XCTAssertEqual(WatchmanChatView.newChatKey(current: first, record: moved), Key(sessionID: record.sessionID, targetID: 900))
     }
 
     func testTheWatchmanChatOpensForTheSession() async throws {

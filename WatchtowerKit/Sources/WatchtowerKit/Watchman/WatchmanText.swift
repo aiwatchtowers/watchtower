@@ -10,6 +10,8 @@ public enum WatchmanText {
     public static let goalTakenBack = "Not saved: this session was taken back. Reload to keep a goal on its target without handing it over."
     public static let goalTakenBackNoTarget = "Not saved: this session was taken back. Hand it over again to give it a goal."
     public static let instructionTakenBack = "Not saved: this session was taken back. Hand it over again to give it an instruction."
+    public static let handOverTakenBack = "Not handed over: this session was taken back meanwhile. Hand it over again if you mean to."
+    public static let tooLateToUndo = "Too late to undo"
     public static let mergingQuestion = "Who merges on this project"
     public static let mergingUnknown = "Can't hand over here: your Mac didn't say who merges on this project. Hand it over there."
     static let notDone = "Your tower could not do this. Try again."
@@ -28,6 +30,11 @@ public enum WatchmanText {
         case .umbrella: "Watchman merges tasks into the umbrella; I merge into main"
         case .all: "Watchman merges everything, main included"
         }
+    }
+
+    /// After a Take back, while a target above still hands the session to Watchman: the Mac's words.
+    public static func stillHandedOver(target: Int64) -> String {
+        "#\(target) is still handed over: take it back on its panel too, or Watchman keeps working on it"
     }
 
     static func tooLong(_ what: String, _ count: Int, _ limit: Int) -> String {

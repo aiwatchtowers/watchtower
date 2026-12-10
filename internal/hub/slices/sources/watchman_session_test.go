@@ -161,6 +161,33 @@ func TestWatchmanSessionSlice_ArmedThroughTarget(t *testing.T) {
 	wantArmed(t, r.record(), "2026-12-09T12:00:00Z", "phone", 0)
 }
 
+// A session armed through a target above it, whose own target has no goal,
+// shows the nearest goal from its target up, as the Mac does; the goal names
+// that target. Without an armed target on the way up it shows its own
+// target's (none).
+func TestWatchmanSessionSlice_GoalOfTheArmedAncestor(t *testing.T) {
+	r := newWatchmanRig(t)
+	root := insertTarget(t, r.d, r.bench, targetSeed{})
+	exec(t, r.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, r.target)
+	if _, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+		TargetID: root, Goal: "Ship the release", Criteria: []string{"Tagged"}, By: "owner_ui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.record(); p.Goal != nil {
+		t.Fatalf("not covered, yet the parent's goal is shown: %+v", p.Goal)
+	}
+	r.arm("target", root, armedAt, "desktop")
+	p := r.record()
+	if p.Goal == nil || p.Goal.TargetID != root || p.Goal.Text != "Ship the release" || p.TargetID != r.target {
+		t.Fatalf("covered by the parent: target %d, goal %+v", p.TargetID, p.Goal)
+	}
+	r.setGoal(0, "Tests pass")
+	if p := r.record(); p.Goal == nil || p.Goal.TargetID != r.target {
+		t.Fatalf("its own goal is the nearest: %+v", p.Goal)
+	}
+}
+
 func TestWatchmanSessionSlice_PublishesOnCriteriaChange(t *testing.T) {
 	r := newWatchmanRig(t)
 	r.changed("watchman_goals", func() { r.setGoal(0, "Tests pass", "Docs are written") })

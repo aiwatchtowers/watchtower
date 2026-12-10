@@ -159,6 +159,16 @@ struct TuneChatPane<Header: View>: View {
 
     @ViewBuilder
     private func screen(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
+        // The header is outside the gate: a session's status card and its Progress link stay when the chat is shut.
+        VStack(spacing: 0) {
+            header()
+            content(gateInputs: gateInputs, inbox: inputs)
+        }
+        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
+    }
+
+    @ViewBuilder
+    private func content(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
         Group {
             switch session.content {
             case .chat:
@@ -175,7 +185,6 @@ struct TuneChatPane<Header: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
     }
 
     private func chat(_ inputs: InboxInputs) -> some View {
@@ -183,7 +192,6 @@ struct TuneChatPane<Header: View>: View {
         let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
         let context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
         return VStack(spacing: 0) {
-            header()
             ChatFeedView(messages: conversation.messages, context: context)
             ForEach([session.notice, tune?.notice].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
                 Text(line)

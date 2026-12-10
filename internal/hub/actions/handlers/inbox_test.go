@@ -587,10 +587,11 @@ func TestInboxAct_WatchmanChatCardRunsOnce(t *testing.T) {
 	}
 }
 
-// TestInboxAct_WatchmanChatCardOfAnotherChat: an approve is for the card the
-// phone drew: under the digest of another chat's card or of another tool's it
-// is refused, and both rows stay pending.
-func TestInboxAct_WatchmanChatCardOfAnotherChat(t *testing.T) {
+// TestInboxAct_WatchmanChatApproveNeedsItsOwnDigest: an approve carries the
+// digest of the card the phone drew: under the digest of another card (another
+// session's line, or another tool's card) it is refused with args_changed, and
+// every row stays pending.
+func TestInboxAct_WatchmanChatApproveNeedsItsOwnDigest(t *testing.T) {
 	w := newWatchmanCards(t)
 	w.linkGrants(false, true)
 	line, lineSum := w.propose(74, "watchman_agent_line", watchmanLineArgs)

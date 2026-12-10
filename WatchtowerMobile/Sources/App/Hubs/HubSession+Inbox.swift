@@ -11,10 +11,7 @@ extension HubSession {
             self?.hubName ?? self?.workbenchReplica.snapshot.heartbeat?.macName ?? ""
         }
         inbox.hubName = hubName
-        watchmanSettings.hubName = hubName
-        watchmanSettings.observe()
-        watchmanSessions.hubName = hubName
-        watchmanSessions.observe()
+        watchman.start(hubName: hubName)
         inbox.observe(store: store, outbox: outbox)
         inbox.start()
         phoneRecordings.start(store: store)

@@ -105,8 +105,8 @@ public enum ActionKind: String, Codable, CaseIterable {
     case tuneFeedRequest = "tune_feed_request"
     // Watchman mode: a session handed to Watchman from the phone. `revision` and `target_id` are the ones the sheet was
     // filled from (`watchman_session`); a conflict names its cause in `result.code`.
-    /// Entity: the session; params `target_id` (0 = none), `goal`, `criteria`, `revision`, optional `instruction` and
-    /// `auto_merge`. Not idempotent. Needs the `permissions` grant.
+    /// Entity: the session; params `target_id` (0 = none), `goal`, `criteria`, `revision`, optional `auto_merge`. Not
+    /// idempotent. Needs the `permissions` grant.
     case watchmanHandOver = "watchman_hand_over"
     /// Entity: the session; no params. Idempotent, needs no grant. `result.taken_at` names this Take back in its undo;
     /// without it there is nothing to undo.
@@ -116,6 +116,13 @@ public enum ActionKind: String, Codable, CaseIterable {
     case watchmanUndoTakeBack = "watchman_undo_take_back"
     /// Entity: the target; params `goal`, `criteria`, `revision`. Not idempotent. Needs the `typing` grant.
     case watchmanGoalSet = "watchman_goal_set"
+    /// Entity: the session; params `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`. The goal of a
+    /// session Watchman has; one taken back is `taken_back`, never handed over again. Its own kind, so a tower that does
+    /// not know it refuses it instead of reading a hand-over. Not idempotent. Needs the `permissions` grant.
+    case watchmanGoalEdit = "watchman_goal_edit"
+    /// Entity: the session; params `instruction` ("" = none). Writes the session's instruction and nothing of its goal;
+    /// a session without its own hand-over is `taken_back`. Needs the `permissions` grant.
+    case watchmanInstructionEdit = "watchman_instruction_edit"
     /// Entity: the session; no params. Writes nothing, needs no grant. The echo's result is the draft: `target_id` (what
     /// it was drafted for, 0 = the session alone), `goal`, `criteria`. May come late (`held` first).
     case watchmanGoalDraft = "watchman_goal_draft"

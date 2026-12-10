@@ -22,13 +22,17 @@ struct WatchmanGoalSheet: View {
                             Spacer()
                             if model.canReload { Button(WatchmanPhoneText.reload) { model.reload() } }
                         }
-                        if let saved = form.savedElsewhere {
-                            VStack(alignment: .leading, spacing: Spacing.small) {
-                                Text(WatchmanPhoneText.savedElsewhere).font(.footnote.weight(.semibold))
-                                Text(saved.goal).font(.footnote)
-                                ForEach(Array(saved.criteria.enumerated()), id: \.offset) { _, text in
-                                    Text("• \(text)").font(.footnote).foregroundStyle(.secondary)
-                                }
+                    }
+                }
+                // Shown whenever there is one, stale or not: a restored or reloaded text over a goal saved elsewhere
+                // keeps the saved one in view, so nothing is overwritten unseen.
+                if let saved = form.savedElsewhere {
+                    Section {
+                        VStack(alignment: .leading, spacing: Spacing.small) {
+                            Text(WatchmanPhoneText.savedElsewhere).font(.footnote.weight(.semibold))
+                            Text(saved.goal).font(.footnote)
+                            ForEach(Array(saved.criteria.enumerated()), id: \.offset) { _, text in
+                                Text("• \(text)").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -37,6 +41,7 @@ struct WatchmanGoalSheet: View {
                     Section {
                         TextField(WatchmanPhoneText.instructionPlaceholder, text: $form.instruction, axis: .vertical)
                             .lineLimit(3...10)
+                            .disabled(form.isReadOnly)
                     } footer: {
                         problemText(form.instructionProblem)
                     }
@@ -68,6 +73,7 @@ struct WatchmanGoalSheet: View {
     @ViewBuilder private var goalSections: some View {
         Section {
             TextField(WatchmanPhoneText.goal, text: $form.goal, axis: .vertical).lineLimit(2...6)
+                .disabled(form.isReadOnly)
             if form.draft == .running {
                 Label(WatchmanText.drafting, systemImage: "sparkles").font(.footnote).foregroundStyle(.secondary)
             } else if form.draft == .failed {
@@ -81,9 +87,14 @@ struct WatchmanGoalSheet: View {
         Section {
             ForEach($form.criteria) { $criterion in
                 TextField(WatchmanPhoneText.criterionPlaceholder, text: $criterion.text, axis: .vertical)
+                    .disabled(form.isReadOnly)
             }
-            .onDelete { form.criteria.remove(atOffsets: $0) }
+            .onDelete { if !form.isReadOnly { form.criteria.remove(atOffsets: $0) } }
+            .onMove { form.moveCriteria(fromOffsets: $0, toOffset: $1) }
+            .deleteDisabled(form.isReadOnly)
+            .moveDisabled(form.isReadOnly)
             Button(WatchmanPhoneText.add, systemImage: "plus") { form.criteria.append(.init()) }
+                .disabled(form.isReadOnly)
         } header: {
             Text(WatchmanPhoneText.doneWhen)
         } footer: {
@@ -102,6 +113,7 @@ struct WatchmanGoalSheet: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+                .disabled(form.isReadOnly)
             }
         } else if let line = form.mergingLine {
             Section { Text(line).font(.footnote).foregroundStyle(.secondary) }

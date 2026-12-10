@@ -37,6 +37,15 @@ extension ScreenshotTourTests {
         try await host.captureThree(
             "watchman-mode-4-criterion",
             NavigationStack { WatchmanCriterionView(number: criterion.number, criterion: criterion.criterion) })
+        // Mockup 5: the ◈ menu, its entries drawn open under the button (a live menu cannot be rendered open).
+        try await host.captureThree(
+            "watchman-mode-5-menu",
+            NavigationStack {
+                List { WatchmanMenuItems(model: armed, open: { _ in }, editGoal: {}) }
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { WatchmanMenu(model: armed, open: { _ in }, editGoal: {}) } }
+                    .navigationTitle("#10")
+                    .navigationBarTitleDisplayMode(.inline)
+            })
         try await host.captureThree("watchman-mode-4b-gone", NavigationStack { WatchmanDetailView(model: armed, route: .item(999)) { _ in } })
 
         let idle = Self.model(Self.record(now: now, armed: false))
@@ -88,9 +97,9 @@ extension ScreenshotTourTests {
             .init(targetID: 436, title: "Menu items", stage: .plan, blocked: true)
         ]
         let timeline: [WatchmanProgress.Event] = [
-            .init(at: at(20), kind: "status", text: "#11 started task 437", ref: "item:437"),
-            .init(at: at(32), kind: "watchman", text: "Kept the v1 settings reader", ref: "target:430"),
-            .init(at: at(38), kind: "status", text: "Task 435 round 3 sent back", ref: "item:435"),
+            .init(at: at(20), kind: "status", text: "#11 started task 437", ref: "target:437"),
+            .init(at: at(32), kind: "watchman", text: "Kept the v1 settings reader", ref: "item:12"),
+            .init(at: at(38), kind: "status", text: "Task 435 round 3 sent back", ref: "target:435"),
             .init(at: at(130), kind: "criterion", text: "Criterion 2 met", ref: "criterion:2")
         ]
         return WatchmanSession(

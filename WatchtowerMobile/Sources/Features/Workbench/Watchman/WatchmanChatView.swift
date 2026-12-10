@@ -9,6 +9,13 @@ struct WatchmanChatView: View {
     let replica: WorkbenchReplicaModel
     let open: (WatchmanRoute) -> Void
     @State private var chat: InboxTuneSession?
+    @State private var chatKey: ChatKey?
+
+    /// What the chat was started for: a session moved to another target gets a new chat, started on that target.
+    struct ChatKey: Equatable {
+        let sessionID: Int64
+        let targetID: Int64
+    }
 
     var body: some View {
         Group {
@@ -23,11 +30,20 @@ struct WatchmanChatView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            guard chat == nil, let record = model.record else { return }
+        .onChange(of: model.record.map { ChatKey(sessionID: $0.sessionID, targetID: $0.targetID) }, initial: true) {
+            guard let key = Self.newChatKey(current: chatKey, record: model.record) else { return }
+            chatKey = key
             chat = env.chats.watchmanChat(
-                sessionID: record.sessionID, targetID: record.targetID, deviceID: env.linkedDevice?.deviceID)
+                sessionID: key.sessionID, targetID: key.targetID, deviceID: env.linkedDevice?.deviceID)
         }
+    }
+
+    /// The key of the chat to start now, or nil to keep the one there is: none yet, or the session's target changed.
+    /// A record that is gone for a moment keeps the chat.
+    static func newChatKey(current: ChatKey?, record: WatchmanSession?) -> ChatKey? {
+        guard let record else { return nil }
+        let key = ChatKey(sessionID: record.sessionID, targetID: record.targetID)
+        return key == current ? nil : key
     }
 
     private var title: String {

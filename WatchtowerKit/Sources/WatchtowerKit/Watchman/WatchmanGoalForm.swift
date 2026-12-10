@@ -10,11 +10,11 @@ public final class WatchmanGoalForm: Identifiable {
     public enum Purpose: Equatable, Sendable {
         /// Hands the session over with the goal.
         case handOver
-        /// Gives a goal to a session Watchman already has without one. Never hands it over again.
+        /// Gives a goal to a session Watchman already has without one (`watchman_goal_edit`). Never hands it over again.
         case goalOfArmed
-        /// Writes the goal of the session's target, and nothing else.
+        /// Writes the goal the session shows, its target's or an armed parent's, and nothing else.
         case goal
-        /// Changes the instruction of a session Watchman has.
+        /// Changes the instruction of a session Watchman has (`watchman_instruction_edit`), and nothing of its goal.
         case instruction
     }
 
@@ -56,7 +56,9 @@ public final class WatchmanGoalForm: Identifiable {
     public private(set) var isStale = false
     public private(set) var problem: String?
     /// The goal stored elsewhere meanwhile, while what is typed here would replace it.
+    /// The sheet shows it whenever it is set, stale or not.
     public private(set) var savedElsewhere: (goal: String, criteria: [String])?
+    /// Where the goal is written: the session's target, or for `.goal` the target whose goal the session shows.
     private(set) var targetID: Int64
     private(set) var revision: Int
     /// The action that carries this form; nil = not on its way.
@@ -71,7 +73,7 @@ public final class WatchmanGoalForm: Identifiable {
 
     init(record: WatchmanSession, purpose: Purpose, targetText: String) {
         self.purpose = purpose
-        targetID = record.targetID
+        targetID = Self.goalTarget(of: record, purpose: purpose)
         revision = record.goal?.revision ?? 0
         merging = record.merging
         let goal = record.goal?.text ?? targetText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,9 +93,17 @@ public final class WatchmanGoalForm: Identifiable {
         return record.targetID == 0 ? nil : .goal
     }
 
+    /// `.goal` writes the goal the session shows, which under an armed parent may be the parent's; the others write on
+    /// the session's own target.
+    static func goalTarget(of record: WatchmanSession, purpose: Purpose) -> Int64 {
+        purpose == .goal ? record.goal?.targetID ?? record.targetID : record.targetID
+    }
+
     // MARK: - What the sheet draws
 
     public var isSending: Bool { writeID != nil }
+    /// What is on its way is what was typed: the fields wait for the answer.
+    public var isReadOnly: Bool { isSending }
     /// The button hands over or runs the same command, so it needs to know who merges.
     private var needsMerging: Bool { purpose == .handOver || purpose == .goalOfArmed }
     public var asksMerging: Bool { needsMerging && merging == .notSet }
@@ -156,9 +166,17 @@ public final class WatchmanGoalForm: Identifiable {
     var handOverParams: WatchmanHandOverParams {
         WatchmanHandOverParams(
             targetID: targetID, goal: trimmedGoal, criteria: trimmedCriteria, revision: revision,
-            instruction: purpose == .instruction ? trimmedInstruction : nil,
-            autoMerge: asksMerging ? mergePick?.rawValue : nil,
-            onlyArmed: purpose == .handOver ? nil : true)
+            autoMerge: asksMerging ? mergePick?.rawValue : nil)
+    }
+
+    var goalEditParams: WatchmanGoalEditParams {
+        WatchmanGoalEditParams(
+            targetID: targetID, goal: trimmedGoal, criteria: trimmedCriteria, revision: revision,
+            autoMerge: asksMerging ? mergePick?.rawValue : nil)
+    }
+
+    var instructionEditParams: WatchmanInstructionEditParams {
+        WatchmanInstructionEditParams(instruction: trimmedInstruction)
     }
 
     var goalSetParams: WatchmanGoalSetParams {
@@ -188,6 +206,16 @@ public final class WatchmanGoalForm: Identifiable {
         }
     }
 
+    /// Moves criteria as the list's drag does.
+    public func moveCriteria(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !isReadOnly, let last = source.last, last < criteria.count, destination <= criteria.count else { return }
+        let moved = source.map { criteria[$0] }
+        var rest = criteria
+        for index in source.reversed() { rest.remove(at: index) }
+        rest.insert(contentsOf: moved, at: destination - source.count(in: 0..<destination))
+        criteria = rest
+    }
+
     // MARK: - Steps
 
     func begin(writeID id: String) {
@@ -210,9 +238,7 @@ public final class WatchmanGoalForm: Identifiable {
             merging = record.merging
             mergePick = nil
         }
-        guard !isSending else { return }
-        if purpose == .instruction { followGoalOfInstruction(record) }
-        guard hasMoved(record) else { return }
+        guard !isSending, hasMoved(record) else { return }
         if isTakenBack(record) {
             isStale = true
             problem = purpose == .instruction
@@ -278,7 +304,8 @@ public final class WatchmanGoalForm: Identifiable {
     private func hasMoved(_ record: WatchmanSession) -> Bool {
         if isTakenBack(record) { return true }
         if purpose == .instruction { return record.instruction != filledInstruction }
-        return record.targetID != targetID || (record.goal?.revision ?? 0) != revision || (purpose == .handOver && record.armed)
+        return Self.goalTarget(of: record, purpose: purpose) != targetID || (record.goal?.revision ?? 0) != revision
+            || (purpose == .handOver && record.armed)
     }
 
     private func take(_ record: WatchmanSession, purpose new: Purpose) {
@@ -286,7 +313,7 @@ public final class WatchmanGoalForm: Identifiable {
         if purpose == .instruction, instruction == filledInstruction { instruction = record.instruction }
         filledInstruction = record.instruction
         purpose = new
-        targetID = record.targetID
+        targetID = Self.goalTarget(of: record, purpose: new)
         revision = record.goal?.revision ?? 0
         if let stored = record.goal {
             endDraft(.none)
@@ -298,17 +325,6 @@ public final class WatchmanGoalForm: Identifiable {
         } else {
             savedElsewhere = nil
         }
-    }
-
-    /// The instruction goes with the goal as stored now: the owner does not see or change it in that sheet.
-    private func followGoalOfInstruction(_ record: WatchmanSession) {
-        guard let stored = record.goal else { return }
-        targetID = record.targetID
-        revision = stored.revision
-        goal = stored.text
-        criteria = stored.criteria.map { Criterion(text: $0.text) }
-        filledGoal = goal
-        filledCriteria = criteria.map(\.text)
     }
 
     private static func trimmed(_ text: String) -> String {

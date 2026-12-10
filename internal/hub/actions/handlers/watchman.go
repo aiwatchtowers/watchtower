@@ -71,45 +71,50 @@ func (r *watchmanRefusal) Error() string { return r.o.Message }
 const originPhone = "owner_phone"
 
 const (
-	watchmanNotSupportedMsg  = "This tower can't hand sessions to Watchman from the phone"
-	watchmanNotPermittedLead = "This phone is not allowed to hand sessions to Watchman"
-	watchmanNoTypingLead     = "This phone is not allowed to change Watchman's goal"
-	watchmanTimeoutMsg       = "Your tower is slow to answer — check there whether Watchman has this session"
-	watchmanGoalTimeoutMsg   = "Your tower is slow to answer — check there whether the goal was saved"
-	watchmanThroughTargetMsg = "This session was handed to Watchman with its target — take the target back on your tower"
-	watchmanStillCoveredMsg  = "Watchman still decides here: this session's target was handed over too — take the target back on your tower"
-	watchmanArmedAgainMsg    = "This session was handed to Watchman again right after — take it back again if you mean to"
-	watchmanDraftFailedMsg   = "Couldn't draft — write them yourself"
-	watchmanDraftTimeoutMsg  = "Your tower is slow to draft — write them yourself or try again"
-	watchmanTargetGoneMsg    = "This target no longer exists on your tower"
-	watchmanSidecarWarning   = "Your tower could not update Watchman's list of sessions yet — it tries again at its next sync"
-	watchmanHooksWarning     = "Your tower could not set up Watchman's git guard for this folder yet — it tries again at its next sync"
-	watchmanNoGuardWarning   = "Watchman's git guard can't be installed in this repository"
+	watchmanNotSupportedMsg       = "This tower can't hand sessions to Watchman from the phone"
+	watchmanNotPermittedLead      = "This phone is not allowed to hand sessions to Watchman"
+	watchmanNoTypingLead          = "This phone is not allowed to change Watchman's goal"
+	watchmanTimeoutMsg            = "Your tower is slow to answer — check there whether Watchman has this session"
+	watchmanGoalTimeoutMsg        = "Your tower is slow to answer — check there whether the goal was saved"
+	watchmanInstructionTimeoutMsg = "Your tower is slow to answer — check there whether the instruction was saved"
+	watchmanThroughTargetMsg      = "This session was handed to Watchman with its target — take the target back on your tower"
+	watchmanStillCoveredMsg       = "Watchman still decides here: this session's target was handed over too — take the target back on your tower"
+	watchmanArmedAgainMsg         = "This session was handed to Watchman again right after — take it back again if you mean to"
+	watchmanDraftFailedMsg        = "Couldn't draft — write them yourself"
+	watchmanDraftTimeoutMsg       = "Your tower is slow to draft — write them yourself or try again"
+	watchmanTargetGoneMsg         = "This target no longer exists on your tower"
+	watchmanSidecarWarning        = "Your tower could not update Watchman's list of sessions yet — it tries again at its next sync"
+	watchmanHooksWarning          = "Your tower could not set up Watchman's git guard for this folder yet — it tries again at its next sync"
+	watchmanNoGuardWarning        = "Watchman's git guard can't be installed in this repository"
 )
 
 // watchmanKindGrants is the device grant of every watchman_* action: what gives
 // the twin more needs one, taking back needs none.
 var watchmanKindGrants = map[string]string{
-	"watchman_hand_over":      "permissions",
-	"watchman_undo_take_back": "permissions",
-	"watchman_goal_set":       "typing",
-	"watchman_take_back":      "",
-	"watchman_goal_draft":     "",
+	"watchman_hand_over":        "permissions",
+	"watchman_undo_take_back":   "permissions",
+	"watchman_goal_set":         "typing",
+	"watchman_goal_edit":        "permissions",
+	"watchman_instruction_edit": "permissions",
+	"watchman_take_back":        "",
+	"watchman_goal_draft":       "",
 }
 
-// watchmanKinds: a hand-over, an undo and a goal are claimed before they run
+// watchmanKinds: a hand-over, an undo and a goal (set or edited) are claimed before they run
 // (actions.NonIdempotentKinds), so a hub that stopped half-way never applies
 // one twice. A Take back is not: run again it ends in the same state, and an
 // unknown outcome must not leave the twin working. Nor are a draft, which
 // writes nothing, and a chat's start, which finds the chat it made.
 func (h *Handlers) watchmanKinds() map[string]actions.Handler {
 	return map[string]actions.Handler{
-		"watchman_hand_over":      h.watchmanAction(watchmanTimeoutMsg, h.watchmanHandOver),
-		"watchman_take_back":      h.watchmanAction(watchmanTimeoutMsg, h.watchmanTakeBack),
-		"watchman_undo_take_back": h.watchmanAction(watchmanTimeoutMsg, h.watchmanUndoTakeBack),
-		"watchman_goal_set":       h.watchmanAction(watchmanGoalTimeoutMsg, h.watchmanGoalSet),
-		"watchman_goal_draft":     h.watchmanAction(watchmanDraftTimeoutMsg, h.watchmanGoalDraft),
-		"watchman_chat_start":     h.watchmanChatStart,
+		"watchman_hand_over":        h.watchmanAction(watchmanTimeoutMsg, h.watchmanHandOver),
+		"watchman_take_back":        h.watchmanAction(watchmanTimeoutMsg, h.watchmanTakeBack),
+		"watchman_undo_take_back":   h.watchmanAction(watchmanTimeoutMsg, h.watchmanUndoTakeBack),
+		"watchman_goal_set":         h.watchmanAction(watchmanGoalTimeoutMsg, h.watchmanGoalSet),
+		"watchman_goal_edit":        h.watchmanAction(watchmanGoalTimeoutMsg, h.watchmanGoalEdit),
+		"watchman_instruction_edit": h.watchmanAction(watchmanInstructionTimeoutMsg, h.watchmanInstructionEdit),
+		"watchman_goal_draft":       h.watchmanAction(watchmanDraftTimeoutMsg, h.watchmanGoalDraft),
+		"watchman_chat_start":       h.watchmanChatStart,
 	}
 }
 
@@ -231,6 +236,51 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps
 	}
 	return applied(withWarning(map[string]any{"target_id": res.TargetID, "target_created": res.TargetCreated, "revision": res.Goal.Revision},
 		armedWarning(res.Sync, sessionID)))
+}
+
+// watchmanGoalEdit is `watchman_goal_edit` (entity: the session; params
+// {target_id, goal, criteria, revision, auto_merge?}): the goal of a session
+// Watchman has. It is a kind of its own, not a flag on a hand-over, so a hub
+// that does not know it refuses it instead of arming the session again. A
+// session without an arming row of its own by the write is taken_back.
+// Result as a hand-over's.
+func (h *Handlers) watchmanGoalEdit(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
+	sessionID, ok := entityID(r)
+	targetID, okTarget := intParam(r, "target_id")
+	goal, criteria, revision, okGoal := goalParams(r)
+	autoMerge, okMerge := optionalString(r, "auto_merge")
+	_, instruction := r.Action.Params["instruction"]
+	if !ok || !okTarget || !okGoal || !okMerge || instruction {
+		return failed(reasonInvalidParams, "watchman_goal_edit needs a session id, target_id, goal, criteria and revision, and no instruction")
+	}
+	req := watchmangoal.HandOverRequest{SessionID: sessionID, TargetID: targetID, Goal: goal, Criteria: criteria,
+		AutoMerge: autoMerge, Origin: originPhone, Revision: revision, OnlyArmed: true}
+	if err := req.Validate(); err != nil {
+		return failed(reasonInvalidParams, sentence(err))
+	}
+	res, err := watchmangoal.HandOver(ctx, deps, req)
+	if err != nil {
+		return watchmanFailure("watchman_goal_edit", err, sessionGoneMessage, "Your tower could not save the goal — try again")
+	}
+	return applied(withWarning(map[string]any{"target_id": res.TargetID, "target_created": res.TargetCreated, "revision": res.Goal.Revision},
+		armedWarning(res.Sync, sessionID)))
+}
+
+// watchmanInstructionEdit is `watchman_instruction_edit` (entity: the
+// session; params {instruction}, "" = none). It writes the session's
+// instruction and nothing else: the goal's revision, reached_at and judge
+// stay. A session without an arming row of its own by the write is
+// taken_back. Result {}.
+func (h *Handlers) watchmanInstructionEdit(_ context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
+	sessionID, ok := entityID(r)
+	text, okText := stringParam(r, "instruction")
+	if !ok || !okText {
+		return failed(reasonInvalidParams, "watchman_instruction_edit needs a session id and an instruction")
+	}
+	if err := watchmangoal.SetSessionInstruction(deps, sessionID, text); err != nil {
+		return watchmanFailure("watchman_instruction_edit", err, sessionGoneMessage, "Your tower could not save the instruction — try again")
+	}
+	return applied(nil)
 }
 
 // watchmanTakeBack is `watchman_take_back` (entity: the session). It reads no

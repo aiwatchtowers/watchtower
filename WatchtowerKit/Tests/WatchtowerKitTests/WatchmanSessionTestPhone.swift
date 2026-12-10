@@ -55,14 +55,15 @@ final class WatchmanSessionTestPhone {
         criteria: [String] = ["Tests pass"],
         reachedAt: Date? = nil,
         merging: WatchmanSession.Merging = .stored(.umbrella),
-        progress: WatchmanProgress? = nil
+        progress: WatchmanProgress? = nil,
+        goalTargetID: Int64? = nil
     ) -> WatchmanSession {
         WatchmanSession(
             sessionID: sessionID, targetID: targetID, armed: armed, since: armed ? Date(timeIntervalSince1970: 1_764_990_000) : nil,
             armedTargetID: armedTargetID, instruction: instruction,
             goal: revision.map { revision in
                 .init(
-                    targetID: targetID, text: goal, revision: revision, reachedAt: reachedAt,
+                    targetID: goalTargetID ?? targetID, text: goal, revision: revision, reachedAt: reachedAt,
                     criteria: criteria.enumerated().map { .init(id: Int64($0.offset + 1), text: $0.element, verdict: .open) })
             },
             merging: merging, progress: progress)

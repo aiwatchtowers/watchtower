@@ -136,13 +136,14 @@ struct WatchmanEventRows: View {
         }
     }
 
-    /// `criterion:N` and `item:N` open their detail; `target:N` and anything newer open nothing.
+    /// `criterion:N` opens the criterion and `target:N` the task's detail (its items are keyed by target id);
+    /// `item:N` (an inbox item, not on the phone's screen) and anything newer open nothing.
     static func route(_ ref: String) -> WatchmanRoute? {
         let parts = ref.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, let id = Int64(parts[1]) else { return nil }
         switch parts[0] {
         case "criterion": return .criterion(id)
-        case "item": return .item(id)
+        case "target": return .item(id)
         default: return nil
         }
     }
