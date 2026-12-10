@@ -113,11 +113,10 @@ package final class WatchmanProjectSetupModel {
     /// About the review rows' pre-fill, while the card asks about any.
     package var reviewHint: String? { cardReviewDocs.isEmpty ? nil : settings?.reviewHint }
 
-    /// The section's value in force for `doc`: the project's own, else the
-    /// default the CLI reads.
-    package func reviewer(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? {
-        rows?.reviews[doc] ?? settings?.reviews.map { WatchmanReviewer(stored: $0[doc]) }
-    }
+    /// The section's selection for `doc`: the project's own value only. An
+    /// unset one shows no segment, so either pick is a click that saves it
+    /// (a segmented picker ignores a click on the selected segment).
+    package func reviewer(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? { rows?.reviews[doc] }
     package var goalText: String { typedGoal?.text ?? rows?.goal ?? "" }
     /// A pre-fill the owner did not pick is saved only while it is current:
     /// not during a reread and not after a failed one. A project's own value

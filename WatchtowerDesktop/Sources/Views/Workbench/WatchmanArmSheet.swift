@@ -80,7 +80,7 @@ struct WatchmanArmSheet: View {
                 ForEach(content.leftOut.lines, id: \.self) { line(icon: "minus.circle", tone: .secondary, text: $0) }
             }
             if let goal { WatchmanGoalFields(model: goal, busy: busy, focus: $focus, onSubmit: confirm) }
-            if !lines.isEmpty || showsMerging {
+            if !lines.isEmpty || showsChoices {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
                     ForEach(lines.dropLast(), id: \.self) { line(icon: $0.icon, tone: .secondary, text: $0.text) }
                     if let goal {
@@ -142,7 +142,7 @@ struct WatchmanArmSheet: View {
         goal.map { content.lines(mergesMain: $0.mergesMain) } ?? content.lines
     }
 
-    private var showsMerging: Bool { goal.map { $0.merging != .none || $0.reviews != .none } ?? false }
+    private var showsChoices: Bool { goal.map { $0.merging != .none || $0.reviews != .none } ?? false }
 
     private var inCriterion: Bool {
         if case .criterion = focus { true } else { false }

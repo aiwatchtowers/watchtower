@@ -829,10 +829,12 @@ final class WatchmanCenter {
                 merging: asks ? .ask : .fixed(WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off),
                 pick: WatchmanMergeChoice(rawValue: settings.preFill.autoMerge) ?? .off,
                 reviews: editing ? .none : Self.reviews(settings),
-                reviewPreFill: Dictionary(uniqueKeysWithValues: WatchmanReviewDoc.allCases.map {
-                    ($0, settings.reviewPreFill($0))
-                }))
+                reviewPreFill: Self.reviewPreFill(settings))
         }
+    }
+
+    private static func reviewPreFill(_ settings: WatchmanProjectSettings) -> [WatchmanReviewDoc: WatchmanReviewer] {
+        Dictionary(uniqueKeysWithValues: WatchmanReviewDoc.allCases.map { ($0, settings.reviewPreFill($0)) })
     }
 
     private static func reviews(_ settings: WatchmanProjectSettings) -> WatchmanArmSheetModel.Reviews {
@@ -1056,13 +1058,15 @@ final class WatchmanCenter {
         let keptOther = picks.contains { doc, pick in kept[doc.key].map { WatchmanReviewer(stored: $0) != pick } ?? false }
         if case let .success(settings) = now, settings.missingReviews.isEmpty {
             let stored = settings.storedReviews
-            goal.setReviews(.fixed(stored), preFill: goal.reviewPreFill)
+            goal.setReviews(.fixed(stored), preFill: reviewPreFill(settings))
             let differs = keptOther || picks.contains { stored[$0.key] != $0.value }
             return differs ? WatchmanArmingCopy.reviewsSetElsewhere : nil
         }
         if let failure { return WatchmanArmingCopy.saveFailed(failure) }
         if case let .failure(problem) = now { return WatchmanArmingCopy.reviewsUnread(problem.line) }
-        if case let .success(settings) = now { goal.setReviews(reviews(settings), preFill: goal.reviewPreFill) }
+        // The rows, the pre-fill and the hint all from this read; the owner's
+        // own picks stay for rows still asked.
+        if case let .success(settings) = now { goal.setReviews(reviews(settings), preFill: reviewPreFill(settings)) }
         return WatchmanArmingCopy.reviewsToChoose
     }
 
@@ -1163,10 +1167,14 @@ final class WatchmanCenter {
                 goal.setMerging(read.merging, pick: read.pick)
                 goal.setReviews(read.reviews, preFill: read.reviewPreFill)
             }
-            // Only who approves was refused: the typed goal and criteria stay.
+            // Only who approves was refused: the typed goal and criteria stay,
+            // and later writes go to the project the scope is on now.
             if !goal.isStale {
-                sheetError = nil
-                return
+                if goal.rebase(now) {
+                    sheetError = nil
+                    return
+                }
+                goal.markStale()
             }
             let drafts = goal.reload(now)
             sheetError = goal.isTakenBack ? Self.takenBackLine(goal) : nil

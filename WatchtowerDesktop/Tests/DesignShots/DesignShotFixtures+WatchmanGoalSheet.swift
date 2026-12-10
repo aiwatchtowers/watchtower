@@ -61,7 +61,8 @@ enum WatchmanGoalSheetShotFixtures {
     }
 
     private static func reviewsStale() -> WatchmanArmSheetModel {
-        let model = model(.fixed(.umbrella), reviews: .fixed(WatchmanSetupFixtures.mockupReviews))
+        // Mockup §6: the rows the owner picked in, refused by Go.
+        let model = model(.fixed(.umbrella), reviews: ask)
         model.markReviewsStale()
         return model
     }

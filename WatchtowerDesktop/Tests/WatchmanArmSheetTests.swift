@@ -1575,6 +1575,30 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertEqual(runner.args("arm"), [])
     }
 
+    /// Editing a session handed over before goals: who merges was not read,
+    /// and the confirm's read finds it unset, so the sheet asks and arms
+    /// nothing. Who approves is not asked while editing.
+    func testGoalEditUnreadMergingAsks() async throws {
+        let runner = Runner()
+        runner.reply("settings", "", exitCode: 1, stderr: "error: locked")
+        let snapshot = WatchmanGoalSnapshot(scope: .session(5), workbenchID: 1, sessionTarget: 9, text: "Export settings",
+                                            ownRow: true)
+        let center = center(runner, Store(snapshot))
+        await center.editGoal(sessionID: 5, title: "Export settings")
+        let model = try XCTUnwrap(center.sheet?.goal)
+        await model.draftTask?.value
+        XCTAssertEqual(model.save, .handOver)
+        XCTAssertEqual(model.merging, .unread("error: locked"))
+        XCTAssertEqual(model.reviews, .none)
+        model.goal = "Typed"
+        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "off", source: "default"))
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.mergingToChoose)
+        XCTAssertEqual(model.merging, .ask)
+        XCTAssertEqual(runner.args("arm"), [])
+        XCTAssertEqual(runner.args("merge"), [])
+    }
+
     /// A target stores the choices in one call before the arm; a failed arm
     /// retries alone, and a value kept elsewhere stops before the arm.
     func testTargetRetryAfterReviews() async throws {
@@ -1623,6 +1647,72 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertNil(second.sheet)
         XCTAssertEqual(other.args("arm"), [Self.armTarget])
         XCTAssertEqual(other.args("merge").count, 1)
+    }
+
+    /// Go found who approves unset because a workbench merge moved the target
+    /// to another project meanwhile: Reload reads that project, and the
+    /// approvers picked then are stored there, not on the project gone.
+    func testTargetReloadAfterWorkbenchMerge() async throws {
+        let runner = Runner()
+        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "off", source: "default", reviews: [:]))
+        runner.reply("merge", #"{"stored":["auto_merge","review_design","review_spec","review_plan"]}"#)
+        runner.on("merge") {
+            runner.reply("settings", WatchmanSetupFixtures.settings(
+                autoMerge: "all", source: "project", reviews: SetupFixtures.mockupReviews))
+        }
+        runner.reply("arm", #"{"ok":false,"error":"Choose who approves the design, the spec and the plan first"}"#,
+                     exitCode: 1)
+        let store = Store(Self.target("Ship it", ["Tests pass"], revision: 3))
+        let center = center(runner, store)
+        let model = try await openedTarget(center)
+        let token = try XCTUnwrap(center.sheet?.token)
+        model.mergePick = .all
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.reviewsToChoose)
+
+        store.set(WatchmanGoalSnapshot(scope: .target(9), workbenchID: 2, sessionTarget: 9, text: "Export settings",
+                                       goal: "Ship it", criteria: ["Tests pass"], revision: 3))
+        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "all", source: "project", reviews: [:]))
+        await center.reloadSheet(token: token)
+        XCTAssertNil(center.sheetError)
+        XCTAssertEqual(model.snapshot.workbenchID, 2)
+        XCTAssertEqual(model.merging, .fixed(.all))
+        runner.reply("merge", #"{"stored":["review_design","review_spec","review_plan"]}"#)
+        runner.reply("arm", #"{"ok":true}"#)
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("merge").last, [
+            "watchman", "settings", "set", "--workbench", "2", "--set", "review_design=me", "--set", "review_spec=me",
+            "--set", "review_plan=watchman", "--if-unset", "--json"
+        ])
+    }
+
+    /// The read-back finds a stored approver removed meanwhile: the row is
+    /// asked again with the pre-fill and hint of that same read.
+    func testTargetReadBackAsksARemovedRow() async throws {
+        let runner = Runner()
+        runner.reply("settings", WatchmanSetupFixtures.settings(source: "project", reviews: [.design: .me]))
+        runner.reply("merge", #"{"stored":["review_spec","review_plan"]}"#)
+        let hint = "Watchman approves designs on acme-api."
+        runner.on("merge") {
+            runner.reply("settings", WatchmanSetupFixtures.settings(
+                source: "project", reviews: [.spec: .me, .plan: .me], reviewPreFill: [.design: .watchman],
+                reviewHint: hint))
+        }
+        let center = center(runner, Store(Self.target("Ship it", ["Tests pass"], revision: 3)))
+        let model = try await openedTarget(center)
+        XCTAssertEqual(model.reviews, .ask(missing: [.spec, .plan], hint: SetupFixtures.reviewLastHint))
+        XCTAssertEqual(model.reviewPick(.design), .me)
+        model.pickReview(.plan, .me)
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("merge").last, [
+            "watchman", "settings", "set", "--workbench", "1", "--set", "review_spec=me", "--set", "review_plan=me",
+            "--if-unset", "--json"
+        ])
+        XCTAssertEqual(runner.args("arm"), [])
+        XCTAssertEqual(center.sheetError, Copy.reviewsToChoose)
+        XCTAssertEqual(model.reviews, .ask(missing: [.design], hint: hint))
+        XCTAssertEqual(model.reviewPick(.design), .watchman)
     }
 
     /// The tray leaves out sessions on projects without approvers, also when

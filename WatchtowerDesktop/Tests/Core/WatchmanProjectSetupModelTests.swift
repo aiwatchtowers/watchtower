@@ -823,9 +823,17 @@ final class WatchmanProjectSetupModelTests: XCTestCase {
         XCTAssertNil(model.mergeError)
     }
 
-    /// Unset in the project: the value in force the CLI reads.
-    func testRowShowsTheDefaultInForce() async {
-        let (model, _, _) = await make(Fixtures.rows(reviews: [:]), settings: noReviews)
+    /// Unset in the project: no segment is selected, and picking Watchman
+    /// (the default Go reads) saves it.
+    func testUnsetRowSavesTheDefault() async {
+        let (model, runner, store) = await make(Fixtures.rows(reviews: [:]), settings: noReviews)
+        XCTAssertNil(model.reviewer(.plan))
+        store.set(Fixtures.rows(reviews: [.plan: .watchman]))
+        let saved = await model.setReview(.plan, .watchman)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(runner.calls("set"), [["watchman", "settings", "set", "--workbench", "1", "--key", "review_plan",
+                                              "--value", "watchman"]])
         XCTAssertEqual(model.reviewer(.plan), .watchman)
+        XCTAssertNil(model.reviewer(.spec))
     }
 }

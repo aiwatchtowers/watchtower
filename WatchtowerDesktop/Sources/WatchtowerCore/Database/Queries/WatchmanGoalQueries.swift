@@ -16,9 +16,10 @@ package enum WatchmanGoalQueries {
     /// How every session stands with the tray, which asks for neither a goal
     /// (Go's `WithoutGoal` refuses a session whose own target has none), nor who
     /// merges (a project without a readable choice of its own never chose), nor
-    /// who approves (Go's `watchmanNeedReviews` wants all three `review_*` rows;
-    /// a session in no project has none). A session short of several counts
-    /// once: no goal first, then merging.
+    /// who approves (Go's `watchmanNeedReviews` wants all three `review_*` rows).
+    /// A session in no project never reaches the tray: Go's `--all-running`
+    /// check lists only sessions on a workbench. A session short of several
+    /// counts once: no goal first, then merging.
     package static func trayStandings(_ db: Database) throws -> [Int64: WatchmanTrayStanding] {
         let held = try WatchmanArmingQueries.armedSessions(db)
         let rows = try Row.fetchAll(db, sql: """

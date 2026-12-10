@@ -109,4 +109,16 @@ final class WatchmanProjectSetupCardTests: XCTestCase {
         XCTAssertEqual(try section.findAll(WatchmanReviewRows.self).count, 1)
         XCTAssertNoThrow(try section.find(text: "mockups and layouts"))
     }
+
+    /// A row with no selection: a click on Watchman picks it (the section
+    /// saves it). A click on the selected segment does nothing.
+    func testUnselectedRowPicksWatchman() throws {
+        var picks: [WatchmanReviewDoc: WatchmanReviewer] = [:]
+        let rows = WatchmanReviewRows(docs: [.plan], selection: { _ in nil }, onPick: { picks[$0] = $1 })
+        let toggles = try rows.inspect().findAll(ViewType.Toggle.self)
+        XCTAssertEqual(toggles.count, 2)
+        XCTAssertFalse(try toggles[1].isOn())
+        try toggles[1].tap()
+        XCTAssertEqual(picks, [.plan: .watchman])
+    }
 }

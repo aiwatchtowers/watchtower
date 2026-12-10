@@ -326,6 +326,17 @@ package final class WatchmanArmSheetModel {
 
     private var isTyped: Bool { goal != filledGoal || trimmedCriteria != filledCriteria }
 
+    /// Reload after only who approves was refused: the typed goal and
+    /// criteria stay, and the writes that follow go where the scope lives
+    /// now (a workbench merge moves it to another project). False when the
+    /// goal or what Save runs changed too: the sheet reloads whole.
+    package func rebase(_ now: WatchmanGoalSnapshot) -> Bool {
+        guard now.goalTarget == snapshot.goalTarget, now.sessionTarget == snapshot.sessionTarget,
+              now.revision == snapshot.revision, Self.save(now, editing: editing) == save else { return false }
+        snapshot = now
+        return true
+    }
+
     /// Goes on from what is stored now. A stored goal replaces the fields;
     /// without one the owner's text stays, and text of the sheet's own gives
     /// way to the new target's. What Save runs follows; with nowhere to keep

@@ -4,7 +4,7 @@ Watchman learns how you decide in a workbench and tests, on your own past decisi
 
 ## Why use it
 
-A session stops whenever it needs you: an ask, a permission prompt, a review. Watchman answers in your place, checked against your own record.
+A session stops whenever it needs you: an ask, a permission prompt, a review. Before anything answers for you, Watchman checks the idea against your own record.
 
 ## How it works
 <!-- learn
@@ -19,11 +19,11 @@ replaces: [watchman-learning]
 changed: Learning moved from Settings to the workbench's own **Project setup**.
 -->
 
-Watchman reads your own decisions in one workbench: asks you answered, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your own lines to agents (needs **Agent analytics**, which Start learning turns on), and your own commits (made with the folder's git email) and merged pull requests in the workbench folder. Automations, dismissed asks and others' commits are left out. Secrets are blanked.
+Watchman reads your own decisions in one workbench: asks you answered, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your own lines to agents (needs **Agent analytics**, which Start learning turns on), and your own commits (by the folder's git email) and merged pull requests there. Automations, dismissed asks and others' commits are left out. Secrets are blanked.
 
 Each decision is filed under one of eight categories: design, scope, UX text, tests, code review, document review, permission and finish. Where a source does not say which, a light AI model labels it, so learning costs tokens; one it cannot place is not stored.
 
-Once a week the daemon turns each category's recent decisions into a short list of rules and works out your sleep window, the usual quiet stretch between 20:00 and 12:00 from your activity in the last 28 days (it needs seven active days).
+Once a week the daemon turns each category's recent decisions into a short list of rules and works out your sleep window: your usual quiet stretch from 20:00 to 12:00 over the last 28 days (seven active days needed).
 
 Only real decisions are tested: a line that answers nothing, and anything Watchman never does alone (merging, releasing, messaging people), stay examples. Earlier decisions are sorted once first; meanwhile **Project setup** shows "Sorting earlier decisions: N left" and the backtest waits.
 
@@ -55,9 +55,9 @@ replaces: [watchman-settings-editing]
 changed: Rules and limits moved from Settings to the workbench's own **Project setup**.
 -->
 
-In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them, so the weekly rebuild leaves them alone until you press **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; the built-in ones stay.
+In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them against the weekly rebuild until **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; the built-in ones stay.
 
-From a terminal, `watchtower watchman learn --workbench N` prints the estimate (`--start` begins), `watchman profile --workbench N` shows what it learned (`profile set` sets the sleep window), `watchman limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`; Watchman parks a match), and `watchman backtest --workbench N` runs a backtest once learning is done (`--force` runs it earlier). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `arm` (not `arm --check`) and `disarm` are refused.
+From a terminal, with `--workbench N`: `watchtower watchman learn` prints the estimate (`--start` begins), `watchman profile` shows what it learned (`profile set` sets the sleep window) and `watchman backtest` runs a backtest once learning is done (`--force` runs it earlier). `watchman limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`; Watchman parks a match). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `arm` (not `arm --check`) and `disarm` are refused.
 
 ### Hand a session to Watchman
 <!-- learn
@@ -72,20 +72,20 @@ replaces: [watchman-hand-over]
 changed: Each hand-over takes an instruction, learning runs first, and a stopped agent is nudged.
 -->
 
-**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, later ones too; **Hand all running sessions to Watchman** in the menu bar, all with a goal and merging chosen. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish. The strip then reads "Watchman · 2/5 · 6 h" and its own view replaces the terminal.
+**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, later ones too; **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, "Watchman · 2/5 · 6 h", and its own view replaces the terminal.
 
-The sheet drafts the goal and **Done when** list. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. **Goal and criteria…** and **Instruction…** in the armed button's menu edit them. On "Changed elsewhere", **Reload** shows the newer goal in place of your text.
+The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. **Goal and criteria…** and **Instruction…** in the armed button's menu edit them. On "Changed elsewhere", **Reload** shows the newer goal in place of your text.
 
 A stopped agent is nudged after 3 minutes, three times at most, then waits for you or is [restarted once](watchman-finish.md).
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
 
-The first hand-over on a workbench starts its learning; the sheet shows the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them, and a guard stops the agent doing them itself. It merges approved work unless you [keep merging](watchman-finish.md#who-merges). Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), and commands hidden from the guard.
+The first hand-over on a workbench starts its learning; the sheet shows the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them and a guard blocks the agent. It merges approved work unless you [keep merging](watchman-finish.md#who-merges). Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), and commands hidden from the guard.
 
 ### Who approves
 <!-- learn
 id: watchman-who-approves
-title: Choose who approves designs, specs and plans
+title: Choose who approves the documents
 text: In a workbench's **Project setup**, set **Who approves** to Me or Watchman for the design, the spec and the plan.
 area: development
 level: power
@@ -93,7 +93,7 @@ kind: feature
 since: next
 -->
 
-Per project, a design, spec or plan sent for review goes to you or to Watchman: choose in **Project setup → Who approves**, on the setup card or on the first hand-over's sheet. Yours wait in your asks. A change counts from the next review; one waiting for you stays yours.
+Per project, a design, spec or plan sent for review goes to you (it waits in your asks) or to Watchman. Set it in **Project setup → Who approves**, on the setup card or on the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.
 
 ### Read the night's journal
 <!-- learn
@@ -112,7 +112,7 @@ All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon 
 - **Decided**: each decision with what it chose, why, the earlier decisions it leaned on and its confidence (**Unsure** in this version).
 - **Checks nobody ran**: checks a session asked for that Watchman passed on.
 
-Its header shows the span, the Mac's sleep and the cost. While Watchman works, a "Deciding: …" line shows its current item; with the daemon stopped, "Watchman is not running" sits above the last night. A menu narrows it to one workbench.
+Its header shows the span, the Mac's sleep and the cost. A "Deciding: …" line shows what Watchman works on; with the daemon stopped, "Watchman is not running" sits above the last night. A menu narrows it to one workbench.
 
 ### OK and Correct…
 <!-- learn
@@ -125,7 +125,7 @@ kind: feature
 since: 0.29.0
 -->
 
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided: the text goes to the session as a typed line, or, if the session ended, a new session starts on its target with it (not handed to Watchman). Your words are saved first, so a failed send shows "Not sent — …" with **Retry**. **Open session** shows the session; **Mark done** clears a check or waiting item you dealt with.
+**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided: the text goes to the session as a typed line, or, if the session ended, a new session starts on its target with it (not handed to Watchman). Your words are saved first, so a failed send shows "Not sent — …" with **Retry**. **Open session** opens it; **Mark done** clears a check or waiting item you dealt with.
 
 ## When it's empty or wrong
 

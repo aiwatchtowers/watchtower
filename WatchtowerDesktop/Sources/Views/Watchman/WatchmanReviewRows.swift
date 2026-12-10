@@ -29,7 +29,7 @@ struct WatchmanReviewRows: View {
         }
     }
 
-    func picker(_ doc: WatchmanReviewDoc) -> some View {
+    private func picker(_ doc: WatchmanReviewDoc) -> some View {
         KitSegmentedPicker(
             title: Copy.reviewDoc(doc),
             selection: Binding(get: { selection(doc) }, set: { if let reviewer = $0 { onPick(doc, reviewer) } }),
