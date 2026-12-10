@@ -262,7 +262,7 @@ the gate logs, review verdicts and the session report. Output per criterion:
 verdict, why, evidence refs. Refs are checked in Go (a commit that does not
 exist, a test name not in the logs → the criterion stays `open`, "evidence not
 found"). Written with the revision compare-and-set (§1). Cost goes to the LLM
-usage ledger under `watchman_judge`.
+usage ledger under `watchman.judge`.
 
 **Goal reached** when every criterion is `met` and every task of the plan is
 finished, where finished depends on `auto_merge`:
