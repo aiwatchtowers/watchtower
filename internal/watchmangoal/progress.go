@@ -170,9 +170,9 @@ func loadSnapshot(ctx context.Context, d *db.DB, now time.Time, resolve func(*sq
 // session on it or under it. session (0 = none) counts too when it has no
 // target, where root is 0. The timeline is the whole day's, newest first.
 func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int64, now time.Time) (p Progress, working map[int64]bool, err error) {
-	y, m, day := now.Date()
+	dayStart, dayEnd := today(now)
 	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, now: now,
-		dayStart: time.Date(y, m, day, 0, 0, 0, 0, now.Location()), dayEnd: time.Date(y, m, day+1, 0, 0, 0, 0, now.Location())}
+		dayStart: dayStart, dayEnd: dayEnd}
 	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}
 	for _, read := range []struct {
 		what string
@@ -190,6 +190,12 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 	}
 	slices.SortStableFunc(p.Timeline, func(a, b TimelineEvent) int { return b.At.Compare(a.At) })
 	return p, s.working, nil
+}
+
+// today is the day of now in its location, as [start, end).
+func today(now time.Time) (start, end time.Time) {
+	y, m, day := now.Date()
+	return time.Date(y, m, day, 0, 0, 0, 0, now.Location()), time.Date(y, m, day+1, 0, 0, 0, 0, now.Location())
 }
 
 // subtree is the progress's target (?1) and the targets under it on its
@@ -369,20 +375,24 @@ func (s snapshot) items(ctx context.Context, p *Progress) error {
 	return s.events(ctx, p, subtree+`SELECT id, COALESCE(decided_at, created_at) AS happened,
 		CASE WHEN kind = 'guard' THEN 'guard' WHEN outcome = 'merged' THEN 'merge' ELSE 'watchman' END, COALESCE(NULLIF(question, ''), kind), choice, outcome
 		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC`,
-		func(ev *TimelineEvent, id int64, question, choice, outcome string) {
-			ev.Ref = fmt.Sprintf("item:%d", id)
-			if ev.Kind == "guard" {
-				ev.Kind, question = "watchman", guardText(question)
-			}
-			switch {
-			case ev.Kind == "merge":
-				ev.Text = "Merged " + line(cmp.Or(choice, question))
-			case choice != "" && (outcome == "answered" || outcome == "approved" || outcome == "changes"):
-				ev.Text = line(question) + " → " + line(choice)
-			default:
-				ev.Text = line(question) + " (" + strings.ReplaceAll(outcome, "_", " ") + ")"
-			}
-		})
+		itemEvent)
+}
+
+// itemEvent sets the Ref and Text of a finished Watchman item's event; Kind
+// comes in as guard, merge or watchman, and a guard leaves as watchman.
+func itemEvent(ev *TimelineEvent, id int64, question, choice, outcome string) {
+	ev.Ref = fmt.Sprintf("item:%d", id)
+	if ev.Kind == "guard" {
+		ev.Kind, question = "watchman", guardText(question)
+	}
+	switch {
+	case ev.Kind == "merge":
+		ev.Text = "Merged " + line(cmp.Or(choice, question))
+	case choice != "" && (outcome == "answered" || outcome == "approved" || outcome == "changes"):
+		ev.Text = line(question) + " → " + line(choice)
+	default:
+		ev.Text = line(question) + " (" + strings.ReplaceAll(outcome, "_", " ") + ")"
+	}
 }
 
 var guardWord = regexp.MustCompile(`^[\w.-]+$`)
@@ -406,13 +416,15 @@ func guardText(question string) string {
 // fractions of a second, so whole seconds are compared.
 const isToday = `substr(happened, 1, 19) >= ?4 AND substr(happened, 1, 19) < ?5`
 
+// dayStamp is how isToday's bounds are written.
+const dayStamp = "2006-01-02T15:04:05"
+
 // events appends the rows of query (id, happened, kind and three texts) to
 // the timeline; fill sets an event's Text and Ref. query reads the same
 // parameters as ofProgress and isToday.
 func (s snapshot) events(ctx context.Context, p *Progress, query string, fill func(ev *TimelineEvent, id int64, a, b, c string)) error {
-	const seconds = "2006-01-02T15:04:05"
 	rows, err := s.tx.QueryContext(ctx, query, s.root, s.workbench, s.session,
-		s.dayStart.UTC().Format(seconds), s.dayEnd.UTC().Format(seconds))
+		s.dayStart.UTC().Format(dayStamp), s.dayEnd.UTC().Format(dayStamp))
 	if err != nil {
 		return err
 	}

@@ -201,6 +201,62 @@ func TestWatchmanSessionSlice_GoalOfTheArmedAncestor(t *testing.T) {
 	}
 }
 
+// Two sessions under one armed goal share its progress timeline, but each
+// "Journal for this session" holds only that session's own Watchman items,
+// capped per session: a busier sibling never pushes them out.
+func TestWatchmanSessionSlice_JournalIsTheSessionsOwn(t *testing.T) {
+	r := newWatchmanRig(t)
+	root := insertTarget(t, r.d, r.bench, targetSeed{})
+	exec(t, r.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, r.target)
+	if _, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+		TargetID: root, Goal: "Ship the release", Criteria: []string{"Tagged"}, By: "owner_ui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.arm("target", root, armedAt, "desktop")
+	sibling := insertTarget(t, r.d, r.bench, targetSeed{parent: &root})
+	other := insertSession(t, r.d, r.bench, sessionSeed{target: &sibling})
+	ref := 0
+	item := func(session, target int64, kind, outcome string, ago time.Duration) int64 {
+		ref++
+		return execID(t, r.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at, decided_at)
+			VALUES (?, ?, ?, ?, 'ask', ?, 'done', ?, 'Which cache?', 'SQLite', ?, ?)`,
+			r.bench, session, target, kind, ref, outcome, dbStamp(r.now.Add(-ago-time.Minute)), dbStamp(r.now.Add(-ago)))
+	}
+	own := map[string]bool{}
+	for n := range 3 {
+		own["item:"+strconv.FormatInt(item(r.session, r.target, "ask", "answered", 3*time.Hour+time.Duration(n)*time.Minute), 10)] = true
+	}
+	item(r.session, r.target, "merge", "merged", 2*time.Hour) // a merge is the timeline's, not the journal's
+	theirs := map[string]bool{}
+	for n := range 60 {
+		theirs["item:"+strconv.FormatInt(item(other, sibling, "ask", "answered", time.Hour+time.Duration(n)*time.Second), 10)] = true
+	}
+	records := r.records()
+	mine, sib := records[strconv.FormatInt(r.session, 10)], records[strconv.FormatInt(other, 10)]
+	if len(mine.Journal) != len(own) {
+		t.Fatalf("own journal has %d events, want %d: %+v", len(mine.Journal), len(own), mine.Journal)
+	}
+	for _, e := range mine.Journal {
+		if !own[e.Ref] || e.Kind != "watchman" {
+			t.Errorf("own journal holds %+v", e)
+		}
+	}
+	if len(sib.Journal) != 50 {
+		t.Fatalf("sibling's journal has %d events, want the cap 50", len(sib.Journal))
+	}
+	for _, e := range sib.Journal {
+		if !theirs[e.Ref] {
+			t.Errorf("sibling's journal holds %+v", e)
+		}
+	}
+	// The progress stays the goal's: one timeline for both, the sibling's 60 crowding the cap.
+	if mine.Progress == nil || sib.Progress == nil || mine.Progress.TargetID != root ||
+		len(mine.Progress.Timeline) != 50 || mine.Progress.Timeline[0] != sib.Progress.Timeline[0] || !theirs[mine.Progress.Timeline[0].Ref] {
+		t.Fatalf("shared progress: %+v / %+v", mine.Progress, sib.Progress)
+	}
+}
+
 func TestWatchmanSessionSlice_PublishesOnCriteriaChange(t *testing.T) {
 	r := newWatchmanRig(t)
 	r.changed("watchman_goals", func() { r.setGoal(0, "Tests pass", "Docs are written") })

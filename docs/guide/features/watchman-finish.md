@@ -39,9 +39,9 @@ Each workbench has its own choice. A card asks for it the first time you open th
 - **Watchman merges tasks, I merge into main**: tasks go into their umbrella branch without you; the pull request into main is yours.
 - **Watchman merges everything**: the default for a workbench where you never chose.
 
-When a merge is yours, Watchman still reviews the work and asks for fixes, then shows a card once it is ready. Merge it (and push, for a task's branch) and Watchman notices by itself, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella branch (a squash with resolved conflicts, for example), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
+When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready. Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
 
-On the iPhone the same choice reads **Me**, **Tasks: Watchman** or **All: Watchman**. Saving needs your Mac on: with no answer in 10 minutes the old value comes back.
+On the iPhone it reads **Me**, **Tasks: Watchman** or **All: Watchman**; saving needs your Mac on, and with no answer in 10 minutes the old value returns.
 
 ### Merging an approved pull request
 <!-- learn
@@ -92,10 +92,10 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. From the menu bar, sessions without a goal, or in a project where you never chose who merges, are left out and counted: hand those over from their own strip. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or in the session's or target's instruction.
+1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or in the session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks (with **Undo**) and finished targets are cards of their own.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
-4. On the iPhone, **Hand to Watchman** in a session's **⋯** asks for a goal, its **Done when** lines and, if nobody chose, who merges. Then **◈** opens **Progress**, goal, instruction, journal and **Take back**. Your Mac must be on.
+4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal, **Done when** lines and, if unset, who merges; **◈** opens **Progress**, goal, instruction, journal, **Take back**, and **Finish** / **New goal…** when reached. Needs your Mac on and the phone allowed to decide; refusals say why.
 
 ## When it's empty or wrong
 <!-- learn: none -->
@@ -104,7 +104,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 - A **Target** card that says "the target keeps restarting" (`cap`): 10 starts in 24 hours were used; a `start_failed` card names the failure. Start the session yourself or wait.
 - A pull request you merge by hand in the workbench's home repository is learned as yours; a local merge with no PR and one Watchman made are not.
 - A finished target you hand over again does not go to main a second time.
-- "Can't hand over here: your Mac didn't say who merges" on the iPhone: update Watchtower on the Mac, or hand over there.
+- iPhone "Can't hand over here: your Mac didn't say who merges": update Watchtower on the Mac or hand over there.
 
 ## Related
 <!-- learn: none -->

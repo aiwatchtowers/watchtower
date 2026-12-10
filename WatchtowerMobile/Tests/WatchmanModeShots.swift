@@ -109,6 +109,7 @@ extension ScreenshotTourTests {
             merging: merging,
             progress: WatchmanProgress(
                 met: criteria.filter { $0.verdict == .met }.count, total: criteria.count, merged: reachedAt == nil ? 1 : 4,
-                tasks: items.count, items: items, timeline: timeline))
+                tasks: items.count, items: items, timeline: timeline),
+            journal: timeline.filter { $0.kind == "watchman" })
     }
 }

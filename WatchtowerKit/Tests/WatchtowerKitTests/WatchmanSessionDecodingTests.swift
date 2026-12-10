@@ -18,7 +18,8 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         "progress":{"target_id":318,"met":2,"total":5,"merged":4,"tasks":7,"running":2,"rounds_today":3,"decisions":9,"corrections":1,
           "items":[{"target_id":5,"title":"Atomic","stage":"review","blocked":false,"now":"go test","changed_at":1765000000,
             "session_id":412,"rounds":[{"start":1765000000,"end":1765000060,"sent_back":true},{"start":1765000090,"sent_back":false}]}],
-          "timeline":[{"at":1765000000,"kind":"criterion","text":"Not met","ref":"criterion:1"}]}}
+          "timeline":[{"at":1765000000,"kind":"criterion","text":"Not met","ref":"criterion:1"}]},
+        "journal":[{"at":1765000030,"kind":"watchman","text":"Which cache? → SQLite","ref":"item:7"}]}
         """)
         XCTAssertEqual(record.since, Date(timeIntervalSince1970: 1_765_000_000))
         XCTAssertTrue(record.hasOwnArming)
@@ -30,6 +31,7 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(record.progress?.items.first?.rounds.map(\.sentBack), [true, false])
         XCTAssertNil(record.progress?.items.first?.rounds.last?.end)
         XCTAssertEqual(record.progress?.timeline.first?.ref, "criterion:1")
+        XCTAssertEqual(record.journal.map(\.ref), ["item:7"], "the session's own journal, apart from the goal's timeline")
     }
 
     func testSmallestRecord() throws {
@@ -37,6 +39,7 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(record.merging, .notSet)
         XCTAssertNil(record.goal)
         XCTAssertNil(record.progress)
+        XCTAssertEqual(record.journal, [])
         XCTAssertFalse(record.hasOwnArming)
     }
 

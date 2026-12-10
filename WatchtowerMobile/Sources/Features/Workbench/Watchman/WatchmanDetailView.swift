@@ -17,8 +17,8 @@ struct WatchmanDetailView: View {
                 gone(WatchmanPhoneText.progress)
             }
         case .journal:
-            if let progress = model.record?.progress {
-                WatchmanJournalView(events: progress.timeline.filter { $0.kind == "watchman" }, open: open)
+            if let record = model.record, record.progress != nil {
+                WatchmanJournalView(events: record.journal, open: open)
             } else {
                 gone(WatchmanPhoneText.journal)
             }

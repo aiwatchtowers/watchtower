@@ -48,6 +48,8 @@ public final class WatchmanSessionViewModel {
         /// Names the Take back in its undo; nil = nothing to undo.
         public let takenAt: String?
         let until: Date
+        /// When the Undo goes away while the toast stays: the end of the tower's undo window.
+        var undoUntil: Date?
     }
 
     private struct Write {
@@ -547,24 +549,28 @@ public final class WatchmanSessionViewModel {
                 if record.armed {
                     notice = WatchmanText.stillHandedOver(target: record.armedTargetID)
                 } else {
-                    // Past the undo window the toast still says the session is the owner's, with no Undo.
+                    // The toast always shows its 8 s; its Undo only within the undo window.
                     let shown = time.addingTimeInterval(Self.toastTime)
                     toast = time < taken.undoBy
-                        ? Toast(takenAt: taken.takenAt, until: min(shown, taken.undoBy))
+                        ? Toast(takenAt: taken.takenAt, until: shown, undoUntil: taken.undoBy)
                         : Toast(takenAt: nil, until: shown)
                 }
             } else if time >= taken.limit {
                 takenBack = nil
             }
         }
-        if let toast, time >= toast.until { self.toast = nil }
+        if let toast, time >= toast.until {
+            self.toast = nil
+        } else if let toast, let undoUntil = toast.undoUntil, time >= undoUntil {
+            self.toast = Toast(takenAt: nil, until: toast.until)
+        }
         if let draft, time >= draft.limit {
             form?.endDraft(.failed)
             dropDraft()
         }
         timer?.cancel()
         timer = nil
-        var limits = [toast?.until, draft?.limit, takenBack?.limit].compactMap { $0 }
+        var limits = [toast?.until, toast?.undoUntil, draft?.limit, takenBack?.limit].compactMap { $0 }
         for write in writes {
             if case let .applied(_, limit) = write.step { limits.append(limit) }
         }

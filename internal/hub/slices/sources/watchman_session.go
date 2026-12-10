@@ -29,7 +29,10 @@ type watchmanSessionSource struct {
 	now      nowCache
 	// progress is what the last build gave; like now, it has no lock.
 	progress map[watchmangoal.ProgressKey]loadedProgress
-	load     func(context.Context, *db.DB, watchmangoal.ProgressKey, time.Time, watchmangoal.ActivityFunc) (watchmangoal.Progress, error)
+	// journalFailing is whether the last journals read failed, so a failure
+	// is logged once.
+	journalFailing bool
+	load           func(context.Context, *db.DB, watchmangoal.ProgressKey, time.Time, watchmangoal.ActivityFunc) (watchmangoal.Progress, error)
 }
 
 // WatchmanSessionOptions is what the progress reads beside the database.
@@ -74,6 +77,10 @@ type watchmanSessionPayload struct {
 	// Progress is absent for a session that has no target and is not armed,
 	// and when it cannot be read.
 	Progress *watchmanProgress `json:"progress,omitempty"`
+	// Journal is "Journal for this session": today's Watchman decisions on
+	// this session's own items, newest first. Progress's timeline is the
+	// goal's, shared with the other sessions under it.
+	Journal []watchmanEvent `json:"journal,omitempty"`
 
 	workbenchID int64
 }

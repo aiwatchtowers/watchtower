@@ -298,8 +298,11 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   workchat everywhere a session opens: the **Watchman chat** (`WatchmanChatView`: a status card over the target's
   `watchman_goal` chat on the Tune path, composer "Message Watchman…") while the session is armed with a goal, else
   the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed; the toolbar's **◈**
-  (while armed) opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** (today's
-  timeline events of kind `watchman`) and **Take back** (8 s **Undo** toast, `taken_at` sent back unchanged). Drill-ins
+  (while armed) opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** (the record's
+  `journal`: today's finished items this session raised itself, merges left out, 50 per session —
+  `watchmangoal.LoadJournals`, one query per build; the progress timeline is the goal's, shared by its sessions,
+  `TestWatchmanSessionSlice_JournalIsTheSessionsOwn`) and **Take back** (an 8 s toast; its **Undo** only within 30 s
+  of the applied take-back, `taken_at` sent back unchanged). Drill-ins
   (Progress, task, criterion) hang off the session screen, so a take-back elsewhere keeps them open and they say
   "gone" when their item leaves the record. A reached goal shows **Finish** / **New goal…** / **Progress** over the
   workchat. An armed session with no goal stays in the workchat and opens **Goal and criteria…** as
@@ -308,7 +311,7 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   with that goal's progress and Watchman chat, and opens the Watchman screen; **Goal and criteria…** then writes that
   target's goal. The chat pane is keyed on the shown goal's target, so a move starts the new chat. After **Take
   back**, a session still held through a target above gets the Mac's "#N is still handed over…" line instead of the
-  **Undo** toast; the Undo ends 30 s after the applied Take back (the tower keeps it 38 s), later the toast has none.
+  **Undo** toast; the toast shows 8 s, its Undo only until 30 s after the applied Take back (the tower keeps it 38 s); later, none.
 - **Merging on the phone's hand-over.** The sheet never arms past a merging choice nobody made: `merging` unset →
   the sheet asks **Who merges on this project** and sends `auto_merge`, no pick means no **Hand over**; `merging`
   stored → read-only, nothing sent; no `merging` (an older Mac, unreadable) → no **Hand over**, one line says why.

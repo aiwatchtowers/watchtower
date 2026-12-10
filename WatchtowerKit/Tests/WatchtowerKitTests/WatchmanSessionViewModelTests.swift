@@ -381,10 +381,12 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     }
 
     /// The tower keeps a Take back for its undo 38 s (`db.WatchmanTakebackKeep`): a record that comes late never offers
-    /// an Undo the tower would refuse as too late. The toast's Undo ends by `undoWait` after the applied echo; past
-    /// it the toast says the session is the owner's, with no Undo.
+    /// an Undo the tower would refuse as too late. The toast always shows its 8 s; only its Undo ends `undoWait` after
+    /// the applied echo, and past that window the toast comes without Undo.
     func testTakeBackUndoEndsBeforeTheTowerForgetsIt() async throws {
-        for (late, undo) in [(25.0, true), (35.0, false)] {
+        XCTAssertLessThanOrEqual(WatchmanSessionViewModel.undoWait, 38 - 5, "margin for the undo's way to the tower")
+        let toastTime = WatchmanSessionViewModel.toastTime
+        for (late, undoFor) in [(0.0, toastTime), (29.0, 1.0), (35.0, 0.0)] {
             let phone = Phone()
             phone.model.receive(record: Phone.record(armed: true, revision: 1))
             phone.model.takeBack()
@@ -393,15 +395,15 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             // The clock moves by hand: nothing the model waits for is due yet, so `pass` would wait forever.
             phone.clock.advance(late)
             phone.model.receive(record: Phone.record(revision: 1))
-            let toast = try XCTUnwrap(phone.model.toast, "after \(late) s")
-            XCTAssertEqual(toast.takenAt != nil, undo, "after \(late) s")
-            XCTAssertLessThanOrEqual(WatchmanSessionViewModel.undoWait, 38 - 5, "margin for the undo's way to the tower")
-            if undo {
-                // A new record settles the model at the end of the window: the Undo is gone, not left until the toast's 8 s.
-                phone.clock.advance(WatchmanSessionViewModel.undoWait - late)
-                phone.model.receive(record: Phone.record(instruction: "next", revision: 1))
-                XCTAssertNil(phone.model.toast?.takenAt, "no Undo past the window")
+            XCTAssertEqual(phone.model.toast?.takenAt != nil, undoFor > 0, "Undo after \(late) s")
+            let undoEnds = undoFor > 0 && undoFor < toastTime ? undoFor : 0
+            if undoEnds > 0 {
+                await phone.pass(undoEnds)
+                XCTAssertNotNil(phone.model.toast, "the toast outlives its Undo (record after \(late) s)")
+                XCTAssertNil(phone.model.toast?.takenAt, "no Undo past the window (record after \(late) s)")
             }
+            await phone.pass(toastTime - undoEnds)
+            XCTAssertNil(phone.model.toast, "the toast shows 8 s (record after \(late) s)")
         }
     }
 

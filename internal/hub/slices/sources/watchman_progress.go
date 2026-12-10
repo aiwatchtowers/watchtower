@@ -132,6 +132,36 @@ func (s *watchmanSessionSource) addProgress(ctx context.Context, records []watch
 		r.Progress = built[key].p
 	}
 	s.progress = built
+	return s.addJournals(ctx, records, now)
+}
+
+// addJournals fills the journal of each record that has a progress, read in
+// one query on every build. A failed read leaves the journals out and is
+// logged when the read before it did not fail.
+func (s *watchmanSessionSource) addJournals(ctx context.Context, records []watchmanSessionPayload, now time.Time) error {
+	var ids []int64
+	for _, r := range records {
+		if r.Progress != nil {
+			ids = append(ids, r.SessionID)
+		}
+	}
+	journals, err := watchmangoal.LoadJournals(ctx, s.d, ids, now)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		if !s.journalFailing {
+			log.Printf("hub slices: watchman_session: the journals were not read (%s)", errClass(err))
+		}
+		s.journalFailing = true
+		return nil
+	}
+	s.journalFailing = false
+	for i := range records {
+		for _, e := range journals[records[i].SessionID] {
+			records[i].Journal = append(records[i].Journal, watchmanEvent{At: wire.Time{Time: e.At}, Kind: e.Kind, Text: e.Text, Ref: e.Ref})
+		}
+	}
 	return nil
 }
 
