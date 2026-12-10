@@ -13,6 +13,7 @@ The phone shows "<tower> · offline", never finds the Mac, an answered ask stays
 - "<tower> hasn't synced for a day" or "<tower> removed this phone".
 - "Couldn't read this phone's permissions from <tower>." or "Update Watchtower on this iPhone: your tower uses a newer format." where starting sessions, typing or chat would be.
 - A red line under the tower on **Inbox** and **Workbench**: "Updated 15:20 · <tower> is not sending updates", "Updated 8:26 · <tower> is not sending some updates" or "Updated 15:20 · this iPhone can't reach Relay". The time is how fresh the data on screen is.
+- A gray line in the same place: "Updated yesterday 18:02 · loading from <tower>".
 - On a Mac that runs over Relay, **Settings → Mobile** shows "Relay unavailable for <N> min.", "This Mac's Relay storage is full (5 GB).", "<phone>'s Relay mailbox is full.", "Doesn't get updates: this Mac runs over Relay.", "On this Mac's side, <N> actions from this phone are not applied yet." or "Notifications aren't set up on this iPhone."
 
 ## Why
@@ -39,9 +40,10 @@ The Mac is the hub. It publishes your data into your iCloud and applies the phon
 16. **Notifications aren't set up on this iPhone:** open Watchtower on that iPhone once.
 17. **Is not sending updates:** the tower has sent nothing for 35 minutes. Wake it and check its connection. On a server, `watchtower hub status` says e.g. "relay unavailable since 15:22 (last saved 15:20)".
 18. **Is not sending some updates:** the tower keeps running but one kind of data has failed to publish for 10 minutes or more, so some screens are stale since that time. Its log (`watchtower logs`) names the failing kinds and the reason. Report it if it stays.
-19. **This iPhone can't reach Relay:** the phone's own connection fails. Check its network; the line goes once Relay answers.
-20. **Has not shown up here yet** after **Start session:** the tower started the session, but its record has not reached the phone within 3 minutes. Look for it on the tower; it opens on the phone once it arrives.
-21. **Couldn't read this phone's permissions from <tower>:** the tower's answer about what this phone may do reached it but did not open, so the phone does not guess "not allowed". First update Watchtower on this iPhone. If it stays, change any **Allow…** for the phone on the tower (or run `watchtower hub allow` again on a server) so it writes the answer again; still there, tap **Forget** and link again. With **your tower uses a newer format**, only updating the iPhone app helps.
+19. **Loading from <tower>:** the tower is running and the phone is still catching up on what it missed, e.g. after a night away. Keep Watchtower open; the line goes when the data arrives. If it turns red, nothing arrived for 5 minutes.
+20. **This iPhone can't reach Relay:** the phone's own connection fails. Check its network; the line goes once Relay answers.
+21. **Has not shown up here yet** after **Start session:** the tower started the session, but its record has not reached the phone within 3 minutes. Look for it on the tower; it opens on the phone once it arrives.
+22. **Couldn't read this phone's permissions from <tower>:** the tower's answer about what this phone may do reached it but did not open, so the phone does not guess "not allowed". First update Watchtower on this iPhone. If it stays, change any **Allow…** for the phone on the tower (or run `watchtower hub allow` again on a server) so it writes the answer again; still there, tap **Forget** and link again. With **your tower uses a newer format**, only updating the iPhone app helps.
 
 ## How to check
 
