@@ -1104,19 +1104,34 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
   | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
-  | `watchman_take_back` | session | none | `warning` |
-  | `watchman_undo_take_back` | session | `permissions` | `warning` |
+  | `watchman_take_back` | session | none | `taken_at`, `warning` |
+  | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
   | `watchman_goal_set` | target; `goal`, `criteria`, `revision` | `typing` | `revision` |
 
-- **Grants** are read when the action is applied, not when it was sent: a grant taken away in between refuses it
-  `not_permitted` and nothing is written (`TestHubWatchmanHandOver_NoGrantNotPermitted`, `TestWatchmanActGrant`).
+- **Grants** are read when the action is applied, not when it was sent, and again right before the write, after the
+  slow preparation (the learning estimate, the worktree lookups): a grant taken away, or a phone unlinked or linked
+  anew, in between refuses it `not_permitted` and nothing is written (`TestHubWatchmanHandOver_NoGrantNotPermitted`,
+  `TestWatchmanActGrant`, `TestHubWatchman_GrantReadAgainBeforeWrite`). A hub that stopped meanwhile has closed its
+  sidecar: the grant cannot be read, and the action is `write_failed`.
 - **Refusals.** `conflict` names its cause in `result.code`: `stale` (the goal or the session's target changed since
-  the phone read them), `finished`, `not_agent`, `too_late`, `already_armed`, `through_target`. A refused hand-over
+  the phone read them, or the undo names an older Take back), `finished`, `not_agent`, `too_late`, `already_armed`,
+  `through_target`, `taken_back` (below). A refused hand-over
   writes nothing, the first-time turn-on of Watchman included.
 - **After the commit.** A sidecar or git hook failure does not undo a hand-over: the echo is `applied` with a
   `warning` sentence, and the daemon's upkeep repairs both at its next cycle, as it does when the hub stops between
-  the commit and the effects (`TestHubWatchmanHandOver_WarnsWhenEffectsFail`). Effects that outlive the 30 s deadline
-  are `held`, then echoed late.
+  the commit and the effects (`TestHubWatchmanHandOver_WarnsWhenEffectsFail`). The effects cover every armed session;
+  the hook warnings are only those of the session acted on (`SyncResult.Hooks`,
+  `TestHubWatchmanHandOver_WarnsOnlyAboutItsOwnHooks`). A folder outside any git repository needs no hooks; one whose
+  checkout git cannot inspect counts as failed. Work that outlives the 30 s deadline is `held`, then echoed late.
+- **Undo names its Take back.** `taken_at` in the Take back's result goes back in the undo as it is; a newer Take back
+  (the Mac's) is `stale` and stays. A Take back that found nothing to take back has no `taken_at`, so no undo.
+- **A Take back supersedes what the hub accepted before it.** A hand-over or an undo still preparing (past its deadline
+  too) does not arm a session taken back since: it ends `conflict` / `taken_back` and writes nothing, also when that
+  Take back found nothing armed. `Running.takeBacks` counts the Take backs per session; a hand-over remembers the count
+  it was accepted at and compares it inside its `BEGIN IMMEDIATE` transaction. A Take back counts itself before it asks
+  for the write lock, so either the check sees it, or it waits for the hand-over's commit and removes the row. The
+  count is per process, as the late work is: it outlives a hub restarted in the process, and after a process stop
+  nothing held is left to arm (`TestHubWatchmanTakeBack_Supersedes*`, `TestHubWatchmanTakeBack_RacesHandOver`).
 - **Replay** (`TestWatchmanActions_Replay`). A second delivery gets the stored echo. A hub that stopped before the
   outcome was stored answers a hand-over, an undo and a goal `outcome_unknown` and never runs them again; it runs a
   Take back again, which ends in the same state and keeps the first undo copy. A hand-over and an undo older than 24 h

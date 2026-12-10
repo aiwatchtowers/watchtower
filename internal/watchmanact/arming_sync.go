@@ -3,7 +3,10 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -52,7 +55,7 @@ func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map
 	if !res.ArmedUnknown {
 		res.Armed = watchman.ArmedEntries(arming)
 	}
-	res.HooksWarning, res.HooksFailed = ensureArmedHooks(ctx, workspace, d)
+	ensureArmedHooks(ctx, workspace, d, &res)
 	restoreHooks(ctx, workspace, d, armedBefore)
 	if nudge != nil {
 		nudge()
@@ -61,38 +64,64 @@ func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map
 }
 
 // ensureArmedHooks gives every armed session's worktree Watchman's git hooks
-// (spec 2026-11-16-watchman-design §5 item 1) and returns a line for each
-// repository the guard cannot be installed in; failed is whether an install
-// failed in a repository that can have it (a folder that is no git worktree
-// has no hooks to install).
-func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB) (warning string, failed bool) {
+// (spec 2026-11-16-watchman-design §5 item 1) and puts into res what is
+// missing: per session, and a line for each repository the guard cannot be
+// installed in. A folder outside any git repository has no hooks to install.
+func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB, res *watchmangoal.SyncResult) {
 	sessions, err := d.WatchmanArmedSessions()
 	if err != nil {
 		log.Printf("watchman arming: the git hooks were not installed (the daemon installs them at its next cycle): %v", err)
-		return "", true
+		res.HooksUnknown = true
+		return
 	}
 	var warnings []string
-	done := map[string]bool{}
+	res.Hooks = map[int64]watchmangoal.HookProblem{}
+	done := map[string]watchmangoal.HookProblem{}
 	for _, s := range sessions {
-		if done[s.Folder] {
-			continue
+		problem, seen := done[s.Folder]
+		if !seen {
+			err := EnsureHooks(ctx, s.Folder, workspace)
+			var unsupported *GuardUnsupportedError
+			switch {
+			case errors.As(err, &unsupported):
+				problem = watchmangoal.HooksUnsupported
+				if !slices.Contains(warnings, unsupported.Error()) {
+					warnings = append(warnings, unsupported.Error())
+				}
+			case err != nil:
+				log.Printf("watchman arming: the git hooks for session %d were not installed (the daemon installs them at its next cycle): %v", s.SessionID, err)
+				if !outsideGit(s.Folder) {
+					problem = watchmangoal.HooksFailed
+				}
+			}
+			done[s.Folder] = problem
 		}
-		done[s.Folder] = true
-		err := EnsureHooks(ctx, s.Folder, workspace)
-		var unsupported *GuardUnsupportedError
-		switch {
-		case errors.As(err, &unsupported):
-			if !slices.Contains(warnings, unsupported.Error()) {
-				warnings = append(warnings, unsupported.Error())
-			}
-		case err != nil:
-			log.Printf("watchman arming: the git hooks for session %d were not installed (the daemon installs them at its next cycle): %v", s.SessionID, err)
-			if _, rerr := WorktreeRoot(ctx, s.Folder); rerr == nil {
-				failed = true
-			}
+		if problem != "" {
+			res.Hooks[s.SessionID] = problem
 		}
 	}
-	return strings.Join(warnings, "\n"), failed
+	res.HooksWarning = strings.Join(warnings, "\n")
+}
+
+// outsideGit reports whether folder exists and neither it nor a parent holds
+// a .git entry. It asks the file system, not git: git calls a checkout it
+// may not read "not a git repository" too. What cannot be read is not
+// confirmed.
+func outsideGit(folder string) bool {
+	dir, err := filepath.EvalSymlinks(folder)
+	if err != nil || !filepath.IsAbs(dir) {
+		return false
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return true
+		}
+		dir = parent
+	}
 }
 
 // restoreHooks gives the worktree roots armed before and not now their

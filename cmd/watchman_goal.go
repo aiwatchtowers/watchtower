@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -217,7 +218,7 @@ func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
-	res, err := watchmangoal.UndoTakeBack(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), watchmanArmFlagSession)
+	res, err := watchmangoal.UndoTakeBack(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), watchmanArmFlagSession, time.Time{})
 	if err != nil {
 		return err
 	}

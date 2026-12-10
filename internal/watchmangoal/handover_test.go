@@ -3,6 +3,7 @@ package watchmangoal
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -230,7 +231,7 @@ func TestSyncArming_TxFailedNoEffects(t *testing.T) {
 	stale.TargetID, stale.Revision = target, 4
 	_, err = HandOver(context.Background(), deps, stale)
 	require.ErrorIs(t, err, ErrStale)
-	_, err = UndoTakeBack(context.Background(), deps, session)
+	_, err = UndoTakeBack(context.Background(), deps, session, time.Time{})
 	require.ErrorIs(t, err, ErrTooLateToUndo)
 	assert.Zero(t, *syncs)
 }
@@ -250,7 +251,7 @@ func TestHandOver_NilSyncRefused(t *testing.T) {
 		require.ErrorIs(t, err, ErrNoArmingSync, name)
 		_, err = TakeBack(context.Background(), deps, armed, "owner_ui")
 		require.ErrorIs(t, err, ErrNoArmingSync, name)
-		_, err = UndoTakeBack(context.Background(), deps, session)
+		_, err = UndoTakeBack(context.Background(), deps, session, time.Time{})
 		require.ErrorIs(t, err, ErrNoArmingSync, name)
 		assert.Equal(t, before, written(t, d), name)
 	}
@@ -330,7 +331,7 @@ func TestUndoTakeBack_RestoresGoallessLegacy(t *testing.T) {
 	_, err := TakeBack(context.Background(), deps, session, "owner_phone")
 	require.NoError(t, err)
 	exec(t, d, `INSERT INTO watchman_stalls (session_id, stopped_at) VALUES (?, 'x')`, session)
-	got, err := UndoTakeBack(context.Background(), deps, session)
+	got, err := UndoTakeBack(context.Background(), deps, session, time.Time{})
 	require.NoError(t, err)
 	assert.Equal(t, "from sync", got.HooksWarning)
 	assert.Equal(t, 2, *syncs)
@@ -366,7 +367,7 @@ func TestUndoTakeBack_Refusals(t *testing.T) {
 			c.setup(t, d, session)
 			before, by := written(t, d), armedBy(t, d, session)
 			deps, syncs := fakeDeps(d)
-			_, err := UndoTakeBack(context.Background(), deps, session)
+			_, err := UndoTakeBack(context.Background(), deps, session, time.Time{})
 			require.ErrorIs(t, err, c.want)
 			assert.Equal(t, before, written(t, d))
 			assert.Equal(t, by, armedBy(t, d, session))
@@ -389,5 +390,51 @@ func TestHandOverRequest_Validate(t *testing.T) {
 		r := request(1)
 		change(&r)
 		assert.Error(t, r.Validate(), name)
+	}
+}
+
+// An undo names its Take back: a newer one stays, with its own copy.
+func TestUndoTakeBack_NamesItsTakeBack(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	deps, syncs := fakeDeps(d)
+	take := func() time.Time {
+		arm(t, d, session, "desktop")
+		res, err := TakeBack(context.Background(), deps, session, "owner_phone")
+		require.NoError(t, err)
+		return res.TakenAt
+	}
+	first := take()
+	second := take()
+	_, err := UndoTakeBack(context.Background(), deps, session, first)
+	require.ErrorIs(t, err, ErrStale)
+	assert.Equal(t, 2, *syncs)
+	assert.Empty(t, armedBy(t, d, session))
+	_, err = UndoTakeBack(context.Background(), deps, session, second)
+	require.NoError(t, err, "the refused undo kept the copy")
+	assert.Equal(t, "desktop", armedBy(t, d, session))
+}
+
+// A refusal before or inside the write writes nothing and runs no effect.
+func TestDeps_WriteHooks(t *testing.T) {
+	refusal := errors.New("acme")
+	for name, set := range map[string]func(*Deps, func() error){
+		"before": func(d *Deps, f func() error) { d.BeforeWrite = f },
+		"inside": func(d *Deps, f func() error) { d.InWrite = f },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb := board(t)
+			session := newSession(t, d, wb, "claude", 0)
+			keepCopy(t, d, session, 0)
+			deps, syncs := fakeDeps(d)
+			before := written(t, d)
+			set(&deps, func() error { return refusal })
+			_, err := HandOver(context.Background(), deps, request(session))
+			require.ErrorIs(t, err, refusal)
+			_, err = UndoTakeBack(context.Background(), deps, session, time.Time{})
+			require.ErrorIs(t, err, refusal)
+			assert.Equal(t, before, written(t, d))
+			assert.Zero(t, *syncs)
+		})
 	}
 }

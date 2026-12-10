@@ -105,9 +105,11 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// Entity: the session; params `target_id` (0 = none), `goal`, `criteria`, `revision`, optional `instruction` and
     /// `auto_merge`. Not idempotent. Needs the `permissions` grant.
     case watchmanHandOver = "watchman_hand_over"
-    /// Entity: the session; no params. Idempotent, needs no grant.
+    /// Entity: the session; no params. Idempotent, needs no grant. `result.taken_at` names this Take back in its undo;
+    /// without it there is nothing to undo.
     case watchmanTakeBack = "watchman_take_back"
-    /// Entity: the session; no params. Puts back what Take back removed a moment ago. Needs the `permissions` grant.
+    /// Entity: the session; params `taken_at`, the Take back's own as it came. Puts back what that Take back removed a
+    /// moment ago; a newer one is `stale`. Needs the `permissions` grant.
     case watchmanUndoTakeBack = "watchman_undo_take_back"
     /// Entity: the target; params `goal`, `criteria`, `revision`. Not idempotent. Needs the `typing` grant.
     case watchmanGoalSet = "watchman_goal_set"

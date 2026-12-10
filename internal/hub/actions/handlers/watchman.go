@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -29,7 +31,38 @@ type WatchmanDeps struct {
 	// starts the learning of a workbench Watchman was just turned on for
 	// (both nil = the daemon's next cycle does it).
 	Nudge, WakeLearner func()
+	// prepared (tests) runs when a change that needs a grant is prepared,
+	// right before its grant is read again and it is written.
+	prepared func()
 }
+
+// takeBacks counts the Take backs accepted per session in this process. A
+// hand-over or an undo remembers the count it was accepted at and compares it
+// inside its write transaction (watchmanDeps).
+type takeBacks struct {
+	mu sync.Mutex
+	n  map[int64]uint64
+}
+
+func (t *takeBacks) add(sessionID int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.n == nil {
+		t.n = map[int64]uint64{}
+	}
+	t.n[sessionID]++
+}
+
+func (t *takeBacks) of(sessionID int64) uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.n[sessionID]
+}
+
+// watchmanRefusal carries an outcome out of watchmangoal's write.
+type watchmanRefusal struct{ o actions.Outcome }
+
+func (r *watchmanRefusal) Error() string { return r.o.Message }
 
 // originPhone is who writes: armed_by 'phone', updated_by 'owner_phone'.
 const originPhone = "owner_phone"
@@ -42,6 +75,8 @@ const (
 	watchmanGoalTimeoutMsg   = "Your tower is slow to answer — check there whether the goal was saved"
 	watchmanThroughTargetMsg = "This session was handed to Watchman with its target — take the target back on your tower"
 	watchmanStillCoveredMsg  = "Watchman still decides here: this session's target was handed over too — take the target back on your tower"
+	watchmanArmedAgainMsg    = "This session was handed to Watchman again right after — take it back again if you mean to"
+	watchmanTakenBackMsg     = "This session was taken back after this — hand it over again if you mean to"
 	watchmanTargetGoneMsg    = "This target no longer exists on your tower"
 	watchmanSidecarWarning   = "Your tower could not update Watchman's list of sessions yet — it tries again at its next sync"
 	watchmanHooksWarning     = "Your tower could not set up Watchman's git guard for this folder yet — it tries again at its next sync"
@@ -72,9 +107,11 @@ func (h *Handlers) watchmanKinds() map[string]actions.Handler {
 }
 
 // watchmanAction checks the kind's grant as it stands now, not when the
-// phone sent the action, then runs work with a late outcome: the git hooks
-// may take longer than the deadline.
-func (h *Handlers) watchmanAction(timeoutMsg string, work func(context.Context, actions.Request) actions.Outcome) actions.Handler {
+// phone sent the action, then runs work with a late outcome: the preparation
+// and the git hooks may take longer than the deadline. What orders it against
+// a Take back is read here, before work starts, so in the order the hub
+// accepts the actions.
+func (h *Handlers) watchmanAction(timeoutMsg string, work func(context.Context, actions.Request, watchmangoal.Deps) actions.Outcome) actions.Handler {
 	return func(ctx context.Context, r actions.Request) actions.Outcome {
 		if h.d.Watchman == nil {
 			return failed(reasonNotSupported, watchmanNotSupportedMsg)
@@ -82,10 +119,16 @@ func (h *Handlers) watchmanAction(timeoutMsg string, work func(context.Context, 
 		if o, ok := h.watchmanGrant(r); !ok {
 			return o
 		}
-		return h.withLateOutcome(ctx, r, "watchman", timeoutMsg, func(ctx context.Context) actions.Outcome { return work(ctx, r) })
+		deps := h.watchmanDeps(r)
+		if sessionID, ok := entityID(r); ok && r.Action.Kind == "watchman_take_back" {
+			h.d.Running.takeBacks.add(sessionID)
+		}
+		return h.withLateOutcome(ctx, r, "watchman", timeoutMsg, func(ctx context.Context) actions.Outcome { return work(ctx, r, deps) })
 	}
 }
 
+// watchmanGrant is whether r's phone is still linked, under the link r came
+// in on, and holds its kind's grant.
 func (h *Handlers) watchmanGrant(r actions.Request) (actions.Outcome, bool) {
 	grant, known := watchmanGrants[r.Action.Kind]
 	if known && grant == "" {
@@ -99,7 +142,8 @@ func (h *Handlers) watchmanGrant(r actions.Request) (actions.Outcome, bool) {
 	if grant == "typing" {
 		allowed, lead = d.TypingAllowed, watchmanNoTypingLead
 	}
-	if known && linked && allowed {
+	sameLink := r.LinkedAt.IsZero() || r.LinkedAt.UnixMilli() == d.LinkedAt.UnixMilli()
+	if known && linked && sameLink && allowed {
 		return actions.Outcome{}, true
 	}
 	step := macTypingAllowStep
@@ -109,22 +153,51 @@ func (h *Handlers) watchmanGrant(r actions.Request) (actions.Outcome, bool) {
 	return failed(reasonNotPermitted, lead+step), false
 }
 
-func (h *Handlers) watchmanDeps() watchmangoal.Deps {
+// watchmanDeps is what r's write runs on. For the kinds that need a grant the
+// grant is read again right before the write (not inside it: the sidecar is
+// another database, and the write lock must not wait for it), and a session
+// taken back since r was accepted is refused inside it. A Take back counts
+// itself before it asks for the write lock, so either the check sees it, or
+// the check came first and the Take back's transaction waits for this commit
+// and removes the row.
+func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 	w := h.d.Watchman
-	return watchmangoal.Deps{
+	deps := watchmangoal.Deps{
 		DB:         h.d.DB,
 		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, h.d.DB) },
 		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
 			return watchmanact.SyncArming(ctx, w.Workspace, h.d.DB, before, w.Nudge)
 		},
 	}
+	if watchmanGrants[r.Action.Kind] == "" {
+		return deps
+	}
+	deps.BeforeWrite = func() error {
+		if w.prepared != nil {
+			w.prepared()
+		}
+		if o, ok := h.watchmanGrant(r); !ok {
+			return &watchmanRefusal{o}
+		}
+		return nil
+	}
+	if sessionID, ok := entityID(r); ok && r.Action.Kind != "watchman_goal_set" {
+		accepted := h.d.Running.takeBacks.of(sessionID)
+		deps.InWrite = func() error {
+			if h.d.Running.takeBacks.of(sessionID) != accepted {
+				return &watchmanRefusal{conflict("taken_back", watchmanTakenBackMsg)}
+			}
+			return nil
+		}
+	}
+	return deps
 }
 
 // watchmanHandOver is `watchman_hand_over` (entity: the session; params
 // {target_id, goal, criteria, revision, instruction?, auto_merge?}, the first
 // and the revision as the slice gave them, 0 = none). Result {target_id,
 // target_created, revision, warning?}.
-func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request) actions.Outcome {
+func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
 	sessionID, ok := entityID(r)
 	targetID, okTarget := intParam(r, "target_id")
 	goal, criteria, revision, okGoal := goalParams(r)
@@ -138,7 +211,7 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request) acti
 	if err := req.Validate(); err != nil {
 		return failed(reasonInvalidParams, sentence(err))
 	}
-	res, err := watchmangoal.HandOver(ctx, h.watchmanDeps(), req)
+	res, err := watchmangoal.HandOver(ctx, deps, req)
 	if err != nil {
 		return watchmanFailure("watchman_hand_over", err, sessionGoneMessage, "Your tower could not hand this session to Watchman — try again")
 	}
@@ -146,19 +219,21 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request) acti
 		h.d.Watchman.WakeLearner()
 	}
 	return applied(withWarning(map[string]any{"target_id": res.TargetID, "target_created": res.TargetCreated, "revision": res.Goal.Revision},
-		armedWarning(res.Sync)))
+		armedWarning(res.Sync, sessionID)))
 }
 
 // watchmanTakeBack is `watchman_take_back` (entity: the session). It reads no
 // revision: taking back is never refused as stale. A session that is not with
 // Watchman any more is applied; one armed only through its target is refused,
-// as the phone cannot take the target back. Result {warning?}.
-func (h *Handlers) watchmanTakeBack(ctx context.Context, r actions.Request) actions.Outcome {
+// as the phone cannot take the target back. Result {taken_at?, warning?}:
+// taken_at names this Take back in its undo, and is missing when there was
+// nothing to take back.
+func (h *Handlers) watchmanTakeBack(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
 	sessionID, ok := entityID(r)
 	if !ok {
 		return failed(reasonInvalidParams, "watchman_take_back needs a session id")
 	}
-	res, err := watchmangoal.TakeBack(ctx, h.watchmanDeps(), sessionID, originPhone)
+	res, err := watchmangoal.TakeBack(ctx, deps, sessionID, originPhone)
 	notArmed := errors.Is(err, watchmangoal.ErrNotArmed)
 	if err != nil && !notArmed {
 		return watchmanFailure("watchman_take_back", err, sessionGoneMessage, "Your tower could not take this session back — try again")
@@ -170,26 +245,35 @@ func (h *Handlers) watchmanTakeBack(ctx context.Context, r actions.Request) acti
 		}
 		log.Printf("hub handlers: %s", failureClass("watchman_take_back: reading what still covers the session", err))
 	}
-	_, covered := armings[sessionID]
+	a, covered := armings[sessionID]
+	var result map[string]any
+	if !notArmed {
+		result = map[string]any{"taken_at": res.TakenAt.UTC().Format(time.RFC3339Nano)}
+	}
 	switch {
-	case notArmed && covered:
+	case covered && a.TargetID == 0: // handed over again since the write
+		return applied(withWarning(result, watchmanArmedAgainMsg))
+	case covered && notArmed:
 		return conflict("through_target", watchmanThroughTargetMsg)
 	case covered:
-		return applied(withWarning(nil, watchmanStillCoveredMsg))
+		return applied(withWarning(result, watchmanStillCoveredMsg))
 	case res.Sync.SidecarError != "":
-		return applied(withWarning(nil, watchmanSidecarWarning))
+		return applied(withWarning(result, watchmanSidecarWarning))
 	}
-	return applied(nil)
+	return applied(result)
 }
 
-// watchmanUndoTakeBack is `watchman_undo_take_back` (entity: the session). A
-// session with an arming row of its own again is applied. Result {warning?}.
-func (h *Handlers) watchmanUndoTakeBack(ctx context.Context, r actions.Request) actions.Outcome {
+// watchmanUndoTakeBack is `watchman_undo_take_back` (entity: the session;
+// params {taken_at}, the Take back's own: a newer one is stale). A session
+// with an arming row of its own again is applied. Result {warning?}.
+func (h *Handlers) watchmanUndoTakeBack(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
 	sessionID, ok := entityID(r)
-	if !ok {
-		return failed(reasonInvalidParams, "watchman_undo_take_back needs a session id")
+	raw, _ := stringParam(r, "taken_at")
+	takenAt, err := time.Parse(time.RFC3339Nano, raw)
+	if !ok || err != nil || takenAt.IsZero() {
+		return failed(reasonInvalidParams, "watchman_undo_take_back needs a session id and taken_at")
 	}
-	res, err := watchmangoal.UndoTakeBack(ctx, h.watchmanDeps(), sessionID)
+	res, err := watchmangoal.UndoTakeBack(ctx, deps, sessionID, takenAt)
 	if errors.Is(err, watchmangoal.ErrTooLateToUndo) || errors.Is(err, watchmangoal.ErrAlreadyArmed) {
 		armings, rerr := db.WatchmanSessionArmings(ctx, h.d.DB)
 		if rerr != nil {
@@ -202,12 +286,12 @@ func (h *Handlers) watchmanUndoTakeBack(ctx context.Context, r actions.Request) 
 	if err != nil {
 		return watchmanFailure("watchman_undo_take_back", err, sessionGoneMessage, "Your tower could not undo the Take back — try again")
 	}
-	return applied(withWarning(nil, armedWarning(res)))
+	return applied(withWarning(nil, armedWarning(res, sessionID)))
 }
 
 // watchmanGoalSet is `watchman_goal_set` (entity: the target; params {goal,
 // criteria, revision}). Result {revision}.
-func (h *Handlers) watchmanGoalSet(ctx context.Context, r actions.Request) actions.Outcome {
+func (h *Handlers) watchmanGoalSet(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
 	targetID, ok := entityID(r)
 	goal, criteria, revision, okGoal := goalParams(r)
 	if !ok || !okGoal {
@@ -223,6 +307,9 @@ func (h *Handlers) watchmanGoalSet(ctx context.Context, r actions.Request) actio
 	}
 	if !workbench.Valid {
 		return failed(reasonNotOnBoard, "That target is not on a workbench's board")
+	}
+	if err := deps.BeforeWrite(); err != nil {
+		return watchmanFailure("watchman_goal_set", err, watchmanTargetGoneMsg, unsaved)
 	}
 	g, err := watchmangoal.Set(ctx, h.d.DB, watchmangoal.SetRequest{TargetID: targetID, Goal: goal, Criteria: criteria, By: originPhone, Revision: revision})
 	if err != nil {
@@ -259,6 +346,10 @@ func optionalString(r actions.Request, name string) (v *string, ok bool) {
 // their own words with result.code, a missing row as not_found with gone,
 // anything else as write_failed with msg.
 func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
+	var refusal *watchmanRefusal
+	if errors.As(err, &refusal) {
+		return refusal.o
+	}
 	for _, c := range []struct {
 		err  error
 		code string
@@ -285,17 +376,18 @@ func conflict(code, message string) actions.Outcome {
 	return o
 }
 
-// armedWarning is what the owner should know about a hand-over that stands;
-// "" = nothing. Fixed sentences: the details are paths and error texts.
-func armedWarning(s watchmangoal.SyncResult) string {
+// armedWarning is what the owner should know about sessionID's hand-over that
+// stands; "" = nothing. The effects cover every armed session: another one's
+// hooks are not this one's. Fixed sentences: the details are paths and error texts.
+func armedWarning(s watchmangoal.SyncResult, sessionID int64) string {
 	var lines []string
 	if s.SidecarError != "" {
 		lines = append(lines, watchmanSidecarWarning)
 	}
-	if s.HooksFailed {
+	if s.HooksUnknown || s.Hooks[sessionID] == watchmangoal.HooksFailed {
 		lines = append(lines, watchmanHooksWarning)
 	}
-	if s.HooksWarning != "" {
+	if s.Hooks[sessionID] == watchmangoal.HooksUnsupported {
 		lines = append(lines, watchmanNoGuardWarning)
 	}
 	return strings.Join(lines, "\n")

@@ -21,6 +21,11 @@ type Deps struct {
 	// Sync runs after the commit, and only then. Nil (as a nil ArmedRoots)
 	// is ErrNoArmingSync before any write.
 	Sync func(ctx context.Context, armedBefore map[string]bool) SyncResult
+	// BeforeWrite (nil = none) runs right before the transaction, after the
+	// slow preparation; InWrite (nil = none) is the first thing inside it,
+	// with the write lock held. An error of either writes nothing, runs no
+	// effect and is returned as it is. InWrite must not wait for anything.
+	BeforeWrite, InWrite func() error
 	// Git is the first hand-over's learning estimate (nil = watchman.ExecGit).
 	Git watchman.GitRunner
 }
@@ -28,14 +33,25 @@ type Deps struct {
 // SyncResult is what the arming effects left behind: the rows are written
 // whatever it says, and the daemon's upkeep repairs a failure. ArmedUnknown:
 // the rows could not be read back, so a nil Armed does not mean "nothing".
-// HooksWarning is a line per repository the guard cannot be installed in;
-// HooksFailed: an install failed in a repository that can have it.
+// HooksWarning is a line per repository the guard cannot be installed in,
+// whichever armed session it belongs to; Hooks tells them apart.
 type SyncResult struct {
 	Armed                      []watchman.ArmedEntry
 	ArmedUnknown               bool
 	SidecarError, HooksWarning string
-	HooksFailed                bool
+	// Hooks is the armed sessions without the git guard; HooksUnknown: the
+	// armed sessions could not be read, so none got it now.
+	Hooks        map[int64]HookProblem
+	HooksUnknown bool
 }
+
+// HookProblem is why an armed session's folder has no git guard.
+type HookProblem string
+
+const (
+	HooksUnsupported HookProblem = "unsupported" // its repository cannot have the guard
+	HooksFailed      HookProblem = "failed"      // the install failed; the upkeep tries again
+)
 
 // HandOverRequest hands SessionID to Watchman with a goal. TargetID is the
 // session's target as the caller saw it, 0 = none; any other target by now,
@@ -91,7 +107,20 @@ func (deps Deps) write(ctx context.Context, fn func(tx *sql.Tx) error) (SyncResu
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if err := deps.DB.WithTx(fn); err != nil {
+	if deps.BeforeWrite != nil {
+		if err := deps.BeforeWrite(); err != nil {
+			return SyncResult{}, err
+		}
+	}
+	err = deps.DB.WithTx(func(tx *sql.Tx) error {
+		if deps.InWrite != nil {
+			if err := deps.InWrite(); err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
+	if err != nil {
 		return SyncResult{}, err
 	}
 	// The rows are written: a caller that went away (a closed phone link)
@@ -278,8 +307,9 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 // UndoTakeBack puts the arming row of the session's last Take back back,
 // with a new armed_at and its own armed_by, then runs the arming effects. It
 // is a restore, not a hand-over: a session armed without a goal before goals
-// existed comes back as it was.
-func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64) (SyncResult, error) {
+// existed comes back as it was. takenAt is the Take back the caller means
+// (TakeBackResult.TakenAt): a newer one is ErrStale; zero = the last one.
+func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.Time) (SyncResult, error) {
 	return deps.write(ctx, func(tx *sql.Tx) error {
 		if _, err := readSession(tx, sessionID); err != nil {
 			return err
@@ -287,6 +317,9 @@ func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64) (SyncResult, 
 		b, err := db.TakeWatchmanTakebackTx(tx, sessionID)
 		if err != nil {
 			return err
+		}
+		if b != nil && !takenAt.IsZero() && !b.TakenAt.Equal(takenAt) {
+			return ErrStale
 		}
 		now := time.Now()
 		if b == nil || now.Sub(b.TakenAt) > db.WatchmanTakebackKeep {

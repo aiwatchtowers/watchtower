@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,7 +108,7 @@ func TestUndoTakeBack_ReinstallsHooks(t *testing.T) {
 	_, err := watchmangoal.TakeBack(context.Background(), r.deps, r.session, "owner_ui")
 	require.NoError(t, err)
 	require.Empty(t, r.hooksPath())
-	res, err := watchmangoal.UndoTakeBack(context.Background(), r.deps, r.session)
+	res, err := watchmangoal.UndoTakeBack(context.Background(), r.deps, r.session, time.Time{})
 	require.NoError(t, err)
 	assert.Equal(t, HooksDir(r.ws), r.hooksPath())
 	assert.Equal(t, []int64{r.session}, r.sidecarSessions(t))
@@ -133,20 +134,41 @@ func TestSyncArming_ReportsWhatFailed(t *testing.T) {
 	assert.Equal(t, 1, bare.nudges)
 }
 
-// HooksFailed is an install that failed in a repository that can have the
-// guard; a folder that is no git worktree has none to install.
+// A session whose folder may have the guard and did not get it is reported;
+// only a folder outside any git repository has none to install.
 func TestSyncArming_HooksFailed(t *testing.T) {
 	r := newArmingRig(t)
 	require.NoError(t, os.MkdirAll(filepath.Dir(HooksDir(r.ws)), 0o755))
 	require.NoError(t, os.WriteFile(HooksDir(r.ws), nil, 0o600))
 	res := r.handOver(t)
-	assert.True(t, res.Sync.HooksFailed)
+	assert.Equal(t, map[int64]watchmangoal.HookProblem{r.session: watchmangoal.HooksFailed}, res.Sync.Hooks)
 	assert.Len(t, res.Sync.Armed, 1, "the hand-over stands")
 
-	plain := newArmingRig(t)
-	_, err := plain.d.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, t.TempDir(), plain.session)
-	require.NoError(t, err)
-	res = plain.handOver(t)
-	assert.False(t, res.Sync.HooksFailed)
-	assert.Len(t, res.Sync.Armed, 1)
+	for name, c := range map[string]struct {
+		folder func(t *testing.T) string
+		failed bool
+	}{
+		"no repository": {func(t *testing.T) string { return t.TempDir() }, false},
+		// What a checkout git cannot inspect looks like: both its lookups fail.
+		"broken checkout": {func(t *testing.T) string {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(dir, "gone")+"\n"), 0o600))
+			sub := filepath.Join(dir, "sub")
+			require.NoError(t, os.Mkdir(sub, 0o755))
+			return sub
+		}, true},
+		"missing folder": {func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newArmingRig(t)
+			folder := c.folder(t)
+			_, err := WorktreeRoot(context.Background(), folder)
+			require.Error(t, err)
+			_, err = r.d.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, r.session)
+			require.NoError(t, err)
+			res := r.handOver(t)
+			assert.Equal(t, c.failed, res.Sync.Hooks[r.session] == watchmangoal.HooksFailed)
+			assert.Len(t, res.Sync.Armed, 1)
+		})
+	}
 }
