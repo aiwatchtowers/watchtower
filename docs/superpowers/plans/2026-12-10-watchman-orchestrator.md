@@ -222,7 +222,7 @@ Rules: a session, target or ask of another workbench is "not found". Stop uses t
 Rules: check, read target and revision in one read, `HandOver` once. `AutoMerge` is the saved value; `Reviews` is not sent; `Origin` is `orchestrator`. After a commit: the undo row, then `WakeLearner` if `TurnedOn.Watchman`. The first hand-over's line gives the estimate from `watchman.Estimate`; if that read fails, the line omits the number. A lost undo row is not an error of the hand-over. The result of `take_back` holds `undo_until` = `TakeBackResult.TakenAt` + `db.WatchmanTakebackKeep`; its test pins the value.
 
 - [ ] **Step 1: Failing tests**
-  - `TestOrchestratorHandOver_AsksWhoMergesFirst`: no row → ⊘ "Choose who merges first", `open = setup_card`, nothing armed.
+  - `TestOrchestratorHandOver_AsksWhoMergesFirst`: no row → ⊘ "Choose who merges first", `open = setup_card`, nothing armed. The same answer when `HandOver` returns `watchmangoal.ErrAutoMergeUnset` (#2732's check in its own transaction; the row was deleted between our read and its write), matched with `errors.Is`.
   - `TestOrchestratorHandOver_AsksWhoApprovesFirst`: ⊘ "Choose who approves the design, the spec and the plan first"; `setup_card` while who merges is unset too, else `project_setup`; the same for start; a key deleted after the check → `ErrReviewsUnset`, the same text, nothing armed.
   - `TestOrchestratorHandOver_PassesSavedMerge`: the row deleted after the check → armed with the saved value, never `all`.
   - `TestOrchestratorHandOver_FirstTurnsLearningOn`: both on, the line says so with the estimate, the learner is woken once; the second hand-over says nothing and wakes nothing.
