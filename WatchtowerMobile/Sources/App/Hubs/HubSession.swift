@@ -273,6 +273,8 @@ final class HubSession {
     /// a call after every successful fetch (the heartbeat checks).
     @ObservationIgnored var onLinkSignal: (@MainActor (LinkSignal) -> Void)?
     @ObservationIgnored var onFetched: (@MainActor () -> Void)?
+    /// `heartbeat`'s stamp moved (`readHeartbeat`), maybe midway through a fetch (#2771).
+    @ObservationIgnored var onHeartbeatMoved: (@MainActor () -> Void)?
     /// A keybox (this phone's `device_grant`) was indexed: a rotation's new
     /// epoch keys, or Remove on the Mac. Fires after unlock, from the
     /// hydrator's `onRecordsApplied`.

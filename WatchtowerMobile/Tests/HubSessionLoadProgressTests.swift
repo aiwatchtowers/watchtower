@@ -104,8 +104,8 @@ final class HubSessionLoadProgressTests: XCTestCase {
         XCTAssertEqual(wired.env.loadProgressAt, wired.clock.now, "a mailbox page counts too")
     }
 
-    /// One page of two attachments over the real relay transport: the first one downloaded moves the load while the
-    /// second still downloads, the page not stored yet, through the handler the session installs at its start.
+    /// One page of three attachments over the real relay transport: each one downloaded moves the load while the next
+    /// still downloads, the page not stored yet, through the handler the session installs at its start.
     func testLoadProgressMovesOnEveryAttachmentWithinAPage() async throws {
         let gate = DownloadGate()
         let clock = MutableClock()
@@ -114,7 +114,7 @@ final class HubSessionLoadProgressTests: XCTestCase {
         let session = try bed.session()
         await session.waitForBoot()
         await session.waitForFetches()
-        try await bed.publishRelayBriefingsWithAttachments(["first", "second"])
+        try await bed.publishRelayBriefingsWithAttachments(["first", "second", "third"])
 
         let began = clock.now
         let fetch = Task { await session.refresh(.pull) }
@@ -125,6 +125,11 @@ final class HubSessionLoadProgressTests: XCTestCase {
         gate.passOne()
         try await pollBounded({ gate.held == 2 }, "the pull did not ask for the second attachment")
         try await pollBounded({ session.loadProgressAt == clock.now }, "the first attachment did not move the load")
+
+        clock.advance(4 * 60)
+        gate.passOne()
+        try await pollBounded({ gate.held == 3 }, "the pull did not ask for the third attachment")
+        try await pollBounded({ session.loadProgressAt == clock.now }, "the second attachment did not move the load")
         XCTAssertEqual(try bed.briefings(session), [], "the page is not stored before its last attachment")
 
         gate.open()
@@ -328,6 +333,92 @@ final class HubSessionLoadProgressTests: XCTestCase {
     func testBothStampsADayOldGiveTheNotice() async throws {
         let notice = try await noticeAfterFetch(dataAge: 26 * 3_600, copyAge: 25 * 3_600)
         XCTAssertEqual(notice, .stale(macName: "Work Mac"))
+    }
+
+    /// The relay `Bed` (with a second Mac, `home`, off screen) whose data reads `gate` can hold, one record a page.
+    private func makePaged(_ gate: DataPageGate, home: String? = nil) async throws -> (bed: Bed, session: HubSession) {
+        let bed = try await Bed.make(self, on: .relay, relayHTTP: gate.wrap, relaySockets: { _ in NoSocketDialer() }, secondRelayHub: home)
+        addTeardownBlock { gate.release() }
+        let session = try bed.session()
+        await session.waitForBoot()
+        await session.waitForFetches()
+        var limits = bed.fake.limits
+        limits.changesPageBytes = 1
+        bed.fake.limits = limits
+        return (bed, session)
+    }
+
+    private func ago(_ age: TimeInterval) -> Date {
+        Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - age).rounded(.down))
+    }
+
+    /// The Mac was away for a day and is back: its mailbox copy takes the notice down while the data still loads. Only
+    /// the notice: the link check (the removal, the grants) waits for the fetch's end.
+    func testAFreshMailboxStampClearsTheNoticeWhileTheDataStillLoads() async throws {
+        let gate = DataPageGate()
+        let (bed, session) = try await makePaged(gate)
+        try await bed.publishRelayHeartbeat(updatedAt: ago(25 * 3_600))
+        _ = await session.refresh(.pull)
+        let check = try XCTUnwrap(bed.root.linkChecks[bed.hubID])
+        await check.value
+        XCTAssertEqual(bed.root.linking.notice, .stale(macName: "Work Mac"))
+
+        try await bed.publishBriefings(["first", "second"], on: .relay)
+        let copyAt = ago(0)
+        try await bed.writeHeartbeatCopy(updatedAt: copyAt)
+        gate.holdSecondPage()
+        let fetch = Task { await session.refresh(.pull) }
+        try await pollBounded({ gate.isHolding }, "the pull did not ask for its second data page")
+        try await pollBounded({ session.heartbeat?.updatedAt == copyAt }, "the mailbox copy was not read")
+
+        XCTAssertNil(bed.root.linking.notice, "the Mac is alive")
+        XCTAssertTrue(gate.isHolding, "the data still loads")
+        XCTAssertEqual(bed.root.linkChecks[bed.hubID], check, "no link check before the fetch ends")
+
+        gate.release()
+        _ = await fetch.value
+        XCTAssertNotEqual(bed.root.linkChecks[bed.hubID], check, "the fetch's end checks the link")
+        await bed.root.linkChecks[bed.hubID]?.value
+        XCTAssertNil(bed.root.linking.notice)
+    }
+
+    /// A day-old heartbeat read midway raises nothing: a newer one may be on a later page. The fetch's end judges it.
+    func testADayOldHeartbeatReadMidwayRaisesTheNoticeOnlyAtTheFetchsEnd() async throws {
+        let gate = DataPageGate()
+        let (bed, session) = try await makePaged(gate)
+        let dataAt = ago(25 * 3_600)
+        try await bed.publishRelayHeartbeat(updatedAt: dataAt)
+        try await bed.publishBriefings(["first", "second"], on: .relay)
+        gate.holdSecondPage()
+        let fetch = Task { await session.refresh(.pull) }
+        try await pollBounded({ gate.isHolding }, "the pull did not ask for its second data page")
+        try await pollBounded({ session.heartbeat?.updatedAt == dataAt }, "the first page was not applied")
+        XCTAssertNil(bed.root.linking.notice, "the load is not over")
+
+        gate.release()
+        _ = await fetch.value
+        await bed.root.linkChecks[bed.hubID]?.value
+        XCTAssertEqual(bed.root.linking.notice, .stale(macName: "Work Mac"))
+    }
+
+    /// A Mac off screen that moves its heartbeat leaves the notice of the one on screen.
+    func testAnInactiveHubsFreshStampLeavesTheActiveHubsNotice() async throws {
+        let home = "hub-home"
+        let (bed, session) = try await makePaged(DataPageGate(), home: home)
+        try await bed.publishRelayHeartbeat(updatedAt: ago(25 * 3_600))
+        _ = await session.refresh(.pull)
+        await bed.root.linkChecks[bed.hubID]?.value
+        XCTAssertEqual(bed.root.linking.notice, .stale(macName: "Work Mac"))
+        XCTAssertEqual(bed.root.env.activeHubID, bed.hubID)
+
+        // The bed holds no keys of the second Mac: its heartbeat is set as a read would leave it.
+        let homeSession = try XCTUnwrap(bed.root.env.session(home))
+        let now = ago(0)
+        homeSession.heartbeat = HeartbeatPayload(
+            updatedAt: now, appVersion: "1", hubID: home, macName: "Home Mac", flavor: .default, lastPublishAt: now,
+            lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now, ownerUser: "", sharing: .none)
+        try XCTUnwrap(homeSession.onHeartbeatMoved)()
+        XCTAssertEqual(bed.root.linking.notice, .stale(macName: "Work Mac"))
     }
 }
 

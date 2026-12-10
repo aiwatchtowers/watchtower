@@ -335,7 +335,7 @@ private final class DataReadGate: @unchecked Sendable {
 }
 
 /// The relay's HTTP with a data zone's second page read held, once armed, until `release()` (#2758).
-private final class DataPageGate: @unchecked Sendable {
+final class DataPageGate: @unchecked Sendable {
     private let lock = NSLock()
     private var reads: Int?
     private var waiter: CheckedContinuation<Void, Never>?

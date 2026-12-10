@@ -18,7 +18,9 @@ import WatchtowerSync
 extension HubSession {
     /// Reads the Mac's heartbeat from the replica into `heartbeat`, merged with the mailbox stamp
     /// (`ReplicaStore.heartbeat(from:store:)`). A read that fails keeps the last one: the fetch itself succeeded.
+    /// A moved stamp is told (`onHeartbeatMoved`), whichever read saw it: a mailbox peek, a page apply, a fetch's end.
     func readHeartbeat() {
+        let last = heartbeat?.updatedAt
         do {
             heartbeat = try store.reader.read { [store] db in
                 try ReplicaStore.heartbeat(from: db, store: store)
@@ -26,6 +28,7 @@ extension HubSession {
         } catch {
             Self.logger.error("heartbeat read failed: \(String(describing: error), privacy: .public)")
         }
+        if heartbeat?.updatedAt != last { onHeartbeatMoved?() }
     }
 
     func noteForegroundLoad() {
