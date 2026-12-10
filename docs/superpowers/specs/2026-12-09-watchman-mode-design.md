@@ -231,7 +231,9 @@ no chat, no decision lines, no judge — exactly phase 2. No new screen.
 
 **Take back** (menu) → `TakeBack`; the strip and pane return; a toast
 "Session is yours · Undo" for 8 s; Undo runs `watchman arm --undo-take-back
---session N` (the phone: hub action `watchman_undo_take_back {session_id}`) →
+--session N` (the phone: hub action `watchman_undo_take_back
+{session_id, taken_at}`, `taken_at` sent back unchanged from the Take back's
+result, so an Undo restores only the Take back it was offered for) →
 `watchmangoal.UndoTakeBack`, which reads the copy Take back stored in
 `watchman_takebacks` (scope, ref_id, armed_by, taken_at) and, in one
 transaction, reinserts it with a new armed_at and deletes the copy — only if the
