@@ -32,8 +32,8 @@ struct StagedImage: Identifiable, Equatable {
 
 /// The images staged for one workbench action — a workchat line, a session start or a new target (phone images spec
 /// §2): up to four, each uploaded as soon as it is added, Send held until every one is on the hub. The caller sends
-/// `uploadIDs` with the action and calls `clear()` only on its `applied` echo; a `failed` or `outcome_unknown` keeps
-/// the images, so the resend names the same upload ids.
+/// `uploadIDs` with the action and calls `clear()` on its `applied` echo or when the draft is dismissed; a `failed`
+/// or `outcome_unknown` keeps the images, so the resend names the same upload ids.
 @MainActor
 @Observable
 final class StagedImages {
@@ -48,14 +48,26 @@ final class StagedImages {
     private(set) var refusal: String?
 
     let workbenchID: Int64
+    /// The hub the uploads address and this phone's linked device, read at each upload (the hub refuses an upload
+    /// without the device that later names it).
+    @ObservationIgnored private let hubID: String?
+    @ObservationIgnored private let deviceID: @MainActor () -> String?
     @ObservationIgnored private let uploader: any WorkbenchUploading
     /// Where the prepared plaintext waits (one folder per image).
     @ObservationIgnored private let staging: URL
     @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private static let logger = Logger(subsystem: "WatchtowerMobile", category: "StagedImages")
 
-    init(workbenchID: Int64, uploader: any WorkbenchUploading, staging: URL) {
+    init(
+        workbenchID: Int64,
+        hubID: String?,
+        deviceID: @escaping @MainActor () -> String?,
+        uploader: any WorkbenchUploading,
+        staging: URL
+    ) {
         self.workbenchID = workbenchID
+        self.hubID = hubID
+        self.deviceID = deviceID
         self.uploader = uploader
         self.staging = staging
     }
@@ -102,7 +114,8 @@ final class StagedImages {
         ChatAttachmentPrep.discard(images.remove(at: index).file)
     }
 
-    /// The action was applied: the hub holds the images, the plaintext goes.
+    /// The action was applied, or its draft was dismissed (sheet cancelled, composer gone): uploads in flight stop and
+    /// every image's plaintext goes. Callers call it on both; an applied upload left on the hub goes with its sweep.
     func clear() {
         uploads.values.forEach { $0.cancel() }
         uploads = [:]
@@ -144,7 +157,8 @@ final class StagedImages {
 
     private func start(_ image: StagedImage) {
         let payload = WorkbenchUploadPayload(
-            uploadID: image.id, workbenchID: workbenchID, name: image.name, mime: image.mime, size: image.size
+            uploadID: image.id, workbenchID: workbenchID, name: image.name, mime: image.mime, size: image.size,
+            deviceID: deviceID(), hubID: hubID
         )
         uploads[image.id] = Task { [weak self, uploader] in
             let echo = await uploader.upload(payload, file: image.file)
@@ -184,7 +198,10 @@ extension StagedImages {
 extension HubSession {
     /// A fresh set of staged images for one workbench action on this hub, uploading through its relay feed.
     func stagedImages(workbenchID: Int64) -> StagedImages {
-        StagedImages(workbenchID: workbenchID, uploader: workbenchUploads, staging: StagedImages.stagingDirectory(hubID: hubID))
+        StagedImages(
+            workbenchID: workbenchID, hubID: hubID, deviceID: { [weak self] in self?.linkedDevice?.deviceID },
+            uploader: workbenchUploads, staging: StagedImages.stagingDirectory(hubID: hubID)
+        )
     }
 }
 
@@ -225,10 +242,13 @@ actor WorkbenchUploadLedger: WorkbenchUploading, WorkbenchUploadAcking {
                 record = try await WorkbenchUploader.seal(payload, file: file, sealedFile: target, transport: transport)
                 sealed[id] = record
             }
+            // Removed (✕) while it was sealing: it does not go out.
+            try Task.checkCancellation()
             try await WorkbenchUploader.send(record, transport: transport)
         } catch {
             Self.logger.warning("workbench upload not sent: \(String(describing: type(of: error)), privacy: .public)")
             drop(id)
+            early[id] = nil
             return nil
         }
         if let echo = early.removeValue(forKey: id) { return echo }

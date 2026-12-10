@@ -36,13 +36,13 @@ struct WorkbenchImageStrip: View {
             .overlay { if image.state == .uploading { uploadingCover } }
             .overlay(alignment: .topTrailing) {
                 if !isFailed(image) {
-                    badge("xmark", color: .gray, lift: -Spacing.small) { images.remove(id: image.id) }
+                    badge("xmark", color: .gray, down: false) { images.remove(id: image.id) }
                         .accessibilityLabel("Remove image \(number)")
                 }
             }
             .overlay(alignment: .bottomTrailing) {
                 if isFailed(image) {
-                    badge("exclamationmark", color: .red, lift: Spacing.small) { failedShown = image }
+                    badge("exclamationmark", color: .red, down: true) { failedShown = image }
                         .accessibilityLabel("Image \(number) failed to upload")
                         .accessibilityHint("Retry or remove")
                 }
@@ -71,7 +71,10 @@ struct WorkbenchImageStrip: View {
             .overlay { ProgressView() }
     }
 
-    private func badge(_ symbol: String, color: Color, lift: CGFloat, action: @escaping () -> Void) -> some View {
+    /// A 20 pt badge hanging off the thumbnail's corner, inside a 44 pt tap area.
+    private func badge(_ symbol: String, color: Color, down: Bool, action: @escaping () -> Void) -> some View {
+        let reach = Spacing.small + (PhoneMetrics.minTouch - PhoneMetrics.iconColumn) / 2
+        return
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.caption2.weight(.bold))
@@ -79,9 +82,11 @@ struct WorkbenchImageStrip: View {
                 .frame(width: PhoneMetrics.iconColumn, height: PhoneMetrics.iconColumn)
                 .background(color, in: Circle())
                 .overlay(Circle().stroke(.white, lineWidth: Stroke.selection))
+                .frame(width: PhoneMetrics.minTouch, height: PhoneMetrics.minTouch)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .offset(x: Spacing.small, y: lift)
+        .offset(x: reach, y: down ? reach : -reach)
     }
 
     private func isFailed(_ image: StagedImage) -> Bool {

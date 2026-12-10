@@ -23,6 +23,7 @@ final class WorkbenchImageStripTests: XCTestCase {
     }
 
     private var staging: URL!
+    private var deviceID: String? = "device-1"
     private var uploads: FakeUploads!
 
     override func setUp() {
@@ -37,7 +38,7 @@ final class WorkbenchImageStripTests: XCTestCase {
     }
 
     private func staged() -> StagedImages {
-        StagedImages(workbenchID: 7, uploader: uploads, staging: staging)
+        StagedImages(workbenchID: 7, hubID: "hub-1", deviceID: { [weak self] in self?.deviceID }, uploader: uploads, staging: staging)
     }
 
     private func png() throws -> Data {
@@ -101,7 +102,7 @@ final class WorkbenchImageStripTests: XCTestCase {
         XCTAssertTrue(images.canSend)
     }
 
-    func testDraftKeptUntilAppliedEcho() async throws {
+    func testUploadIDsStableUntilClear() async throws {
         let images = staged()
         images.add(.pasted([try png(), try png()]))
         await images.settled()
@@ -117,6 +118,18 @@ final class WorkbenchImageStripTests: XCTestCase {
         XCTAssertTrue(images.images.isEmpty)
         XCTAssertTrue(images.uploadIDs.isEmpty)
         XCTAssertEqual(images.remaining, 4)
+    }
+
+    func testUploadCarriesTheLinkedDeviceAndHub() async throws {
+        let images = staged()
+        images.add(.camera(try png()))
+        await images.settled()
+        deviceID = "device-2"
+        images.add(.camera(try png()))
+        await images.settled()
+
+        XCTAssertEqual(uploads.sent.map(\.deviceID), ["device-1", "device-2"], "the device is read at each upload")
+        XCTAssertEqual(uploads.sent.map(\.hubID), ["hub-1", "hub-1"])
     }
 
     func testAttachDisabledAtFour() async throws {
