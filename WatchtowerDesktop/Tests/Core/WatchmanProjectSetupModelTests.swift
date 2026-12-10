@@ -720,15 +720,112 @@ final class WatchmanProjectSetupModelTests: XCTestCase {
                 ('command', 'terraform apply', '2026-12-09T12:00:00Z', 'chat'),
                 ('tool', 'create_page', '2026-11-20T12:00:00Z', NULL)
                 """)
+            try db.execute(sql: """
+                INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES
+                (?, 'review_design', 'me', '2026-12-09T12:00:00Z'), (?, 'review_plan', 'watchman', '2026-12-09T12:00:00Z'),
+                (?, 'review_spec', 'someday', '2026-12-09T12:00:00Z')
+                """, arguments: [id, id, other])
             let rows = try XCTUnwrap(WatchmanProjectSettingsQueries.rows(db, workbenchID: id))
+            XCTAssertEqual(rows.reviews, [.design: .me, .plan: .watchman], "an unset one is missing")
             XCTAssertEqual(rows.autoMerge, "umbrella")
             XCTAssertEqual(rows.goal, "Ship billing")
             XCTAssertEqual(rows.limits.map(\.pattern), ["terraform apply", "create_page"])
             XCTAssertEqual(rows.limits.map(\.addedVia), ["chat", nil])
             let otherRows = try XCTUnwrap(WatchmanProjectSettingsQueries.rows(db, workbenchID: other))
             XCTAssertNil(otherRows.autoMerge, "a setting belongs to its project")
+            XCTAssertEqual(otherRows.reviews, [.spec: .me], "an unlisted value reads me, as in Go")
             XCTAssertEqual(otherRows.limits.count, 2, "limits are for all projects")
             XCTAssertNil(try WatchmanProjectSettingsQueries.rows(db, workbenchID: 999))
         }
+    }
+
+    // MARK: - Who approves
+
+    private let noReviews = Fixtures.settings(reviews: [:])
+
+    /// The card asks the three with the pre-fill and saves them with the
+    /// merge choice and the goal in one call; a failed call keeps the picks.
+    func testCardSavesReviews() async {
+        let (model, runner, store) = await make(Fixtures.rows(reviews: [:]), settings: noReviews)
+        XCTAssertEqual(model.cardReviewDocs, [.design, .spec, .plan])
+        XCTAssertEqual(WatchmanReviewDoc.allCases.map { model.reviewChoice($0) }, [.me, .me, .watchman])
+        XCTAssertEqual(model.reviewHint, Fixtures.reviewLastHint)
+        model.pickReview(.plan, .me)
+        model.setGoal("Prefer small PRs")
+        runner.fail("set", stderr: "database is locked")
+        let failed = await model.save()
+        XCTAssertFalse(failed)
+        let sent = ["watchman", "settings", "set", "--workbench", "1", "--set", "review_design=me", "--set", "review_spec=me",
+                    "--set", "review_plan=me", "--set", "auto_merge=umbrella", "--goal", "Prefer small PRs"]
+        XCTAssertEqual(runner.calls("set"), [sent])
+        XCTAssertEqual(model.reviewChoice(.plan), .me, "the pick stays")
+        XCTAssertEqual(model.goalText, "Prefer small PRs")
+
+        runner.succeed("set")
+        store.set(Fixtures.rows(autoMerge: "umbrella", goal: "Prefer small PRs", reviews: [.design: .me, .spec: .me, .plan: .me]))
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(runner.calls("set"), [sent, sent])
+        XCTAssertEqual(model.cardReviewDocs, [])
+        XCTAssertNil(model.reviewHint)
+    }
+
+    /// Only the documents the project has not stored are asked and sent.
+    func testCardAsksOnlyTheUnsetReviews() async {
+        let (model, runner, _) = await make(Fixtures.rows(reviews: [.design: .watchman]),
+                                            settings: Fixtures.settings(reviews: [.design: .watchman]))
+        XCTAssertEqual(model.cardReviewDocs, [.spec, .plan])
+        _ = await model.save()
+        XCTAssertEqual(runner.calls("set"), [["watchman", "settings", "set", "--workbench", "1", "--set", "review_spec=me",
+                                              "--set", "review_plan=watchman", "--set", "auto_merge=umbrella"]])
+    }
+
+    /// A pre-fill read during a reread is not saved: the card waits for it.
+    func testCardWaitsForAReadReviewPreFill() async {
+        let (model, runner, _) = await make(Fixtures.rows(reviews: [:]), settings: noReviews)
+        runner.fail("get", stderr: "database is locked")
+        await model.load()
+        model.pick(.off)
+        XCTAssertFalse(model.canSave, "the review pre-fill is not current")
+        for doc in WatchmanReviewDoc.allCases { model.pickReview(doc, .watchman) }
+        XCTAssertTrue(model.canSave)
+    }
+
+    /// The card shows while the merge choice is unset, whatever the reviews.
+    func testCardFollowsTheMergeRule() async {
+        let chosen = await make(Fixtures.rows(autoMerge: "off", reviews: [:]),
+                                settings: Fixtures.settings(autoMerge: "off", source: "project", reviews: [:]))
+        XCTAssertFalse(chosen.model.needsSetup)
+        XCTAssertFalse(chosen.model.showsCard)
+        let fresh = await make(Fixtures.rows(), settings: Fixtures.settings())
+        XCTAssertTrue(fresh.model.showsCard)
+        XCTAssertEqual(fresh.model.cardReviewDocs, [], "all three stored: none asked")
+    }
+
+    /// A Project setup control sends its own key alone; a failed save shows
+    /// its line and the stored value.
+    func testRowSavesOneKey() async {
+        let (model, runner, store) = await make(Fixtures.rows(autoMerge: "off", reviews: Fixtures.mockupReviews),
+                                                settings: Fixtures.settings(reviews: Fixtures.mockupReviews))
+        XCTAssertEqual(model.reviewer(.spec), .me)
+        store.set(Fixtures.rows(autoMerge: "off", reviews: [.design: .me, .spec: .watchman, .plan: .watchman]))
+        let saved = await model.setReview(.spec, .watchman)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(runner.calls("set"), [["watchman", "settings", "set", "--workbench", "1", "--key", "review_spec",
+                                              "--value", "watchman"]])
+        XCTAssertEqual(model.reviewer(.spec), .watchman)
+
+        runner.fail("set", stderr: "database is locked")
+        let failed = await model.setReview(.design, .watchman)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(model.reviewer(.design), .me, "the stored value")
+        XCTAssertEqual(model.reviewError, "Couldn't save: database is locked")
+        XCTAssertNil(model.mergeError)
+    }
+
+    /// Unset in the project: the value in force the CLI reads.
+    func testRowShowsTheDefaultInForce() async {
+        let (model, _, _) = await make(Fixtures.rows(reviews: [:]), settings: noReviews)
+        XCTAssertEqual(model.reviewer(.plan), .watchman)
     }
 }

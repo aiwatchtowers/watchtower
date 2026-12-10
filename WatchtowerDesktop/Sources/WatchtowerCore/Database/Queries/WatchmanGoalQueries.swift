@@ -14,13 +14,18 @@ package enum WatchmanGoalQueries {
     }
 
     /// How every session stands with the tray, which asks for neither a goal
-    /// (Go's `WithoutGoal` refuses a session whose own target has none) nor who
-    /// merges: a project without a readable choice of its own never chose.
+    /// (Go's `WithoutGoal` refuses a session whose own target has none), nor who
+    /// merges (a project without a readable choice of its own never chose), nor
+    /// who approves (Go's `watchmanNeedReviews` wants all three `review_*` rows;
+    /// a session in no project has none). A session short of several counts
+    /// once: no goal first, then merging.
     package static func trayStandings(_ db: Database) throws -> [Int64: WatchmanTrayStanding] {
         let held = try WatchmanArmingQueries.armedSessions(db)
         let rows = try Row.fetchAll(db, sql: """
             SELECT ts.id, ts.project_id, s.value AS auto_merge,
-              EXISTS (SELECT 1 FROM watchman_goals g WHERE g.target_id = ts.target_id) AS has_goal
+              EXISTS (SELECT 1 FROM watchman_goals g WHERE g.target_id = ts.target_id) AS has_goal,
+              (SELECT COUNT(*) FROM watchman_project_settings r WHERE r.workbench_id = ts.project_id
+                 AND r.key IN ('review_design', 'review_spec', 'review_plan')) AS reviews
             FROM terminal_sessions ts
             LEFT JOIN watchman_project_settings s ON s.workbench_id = ts.project_id AND s.key = 'auto_merge'
             WHERE ts.delete_requested_at IS NULL
@@ -28,9 +33,12 @@ package enum WatchmanGoalQueries {
         return Dictionary(uniqueKeysWithValues: rows.map { row -> (Int64, WatchmanTrayStanding) in
             let (id, project, hasGoal): (Int64, Int64?, Bool) = (row["id"], row["project_id"], row["has_goal"])
             let choice = (row["auto_merge"] as String?).flatMap(WatchmanMergeChoice.init(rawValue:))
-            if hasGoal, project == nil || choice != nil { return (id, .ready(mergesMain: choice == .all)) }
+            let merging = project == nil || choice != nil
+            let reviewed = (row["reviews"] as Int) == WatchmanReviewDoc.allCases.count
+            if hasGoal, merging, reviewed { return (id, .ready(mergesMain: choice == .all)) }
             if held[id] != nil { return (id, .held) }
-            return (id, hasGoal ? .mergingUnset : .noGoal)
+            if !hasGoal { return (id, .noGoal) }
+            return (id, merging ? .reviewsUnset : .mergingUnset)
         })
     }
 

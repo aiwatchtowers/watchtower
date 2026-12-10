@@ -118,6 +118,13 @@ package enum WatchmanArmingCopy {
     package static let mergingSetElsewhere = "Who merges is already set on this project, as shown. Check it, then confirm again."
     /// The setting was read only at the confirm, and nobody chose yet.
     package static let mergingToChoose = "Choose who merges on this project, then confirm again."
+    /// Go's `ErrReviewsChanged`: the project stored another approver than
+    /// the one picked here.
+    package static let reviewsSetElsewhere = "Who approves was set elsewhere. Check it, then hand over again."
+    /// Go's `ErrReviewsUnset`: the choice was removed before the arm.
+    package static let reviewsToChoose = "Choose who approves the design, the spec and the plan, then hand over again."
+    /// The block above the merging row on a first hand-over.
+    package static let reviewsQuestion = "Who approves on this project"
     /// How Go's `ErrTakenBack` begins.
     package static let takenBackRefusal = "This session was taken back after this"
     package static let goalTakenBack = "Not saved: this session was taken back. Reload to keep a goal on its target without handing it over."
@@ -130,6 +137,9 @@ package enum WatchmanArmingCopy {
 
     package static func goalReadFailed(_ error: String) -> String { "Could not read the goal: \(error)" }
     package static func mergingUnread(_ error: String) -> String { "Could not read who merges on this project: \(error)" }
+    package static func reviewsUnread(_ error: String) -> String {
+        "Could not read who approves on this project: \(error)"
+    }
     package static func criterionRepeats(_ text: String) -> String { "Criterion repeats: \(text)" }
     package static func goalTooLong(_ count: Int) -> String {
         "The goal has \(count) characters, at most \(WatchmanArmSheetModel.maxGoal) are kept"
@@ -417,6 +427,16 @@ package enum WatchmanArmingCopy {
                 + "Hand each over from the session itself."
     }
 
+    /// The tray's running sessions with a goal, in projects where nobody
+    /// chose who approves. Under the no-goal line.
+    package static func leftOutReviewsLine(_ count: Int) -> String {
+        count == 1
+            ? "1 running session is on a project where you have not chosen who approves, so it is left out. "
+                + "Hand it over from the session itself."
+            : "\(count) running sessions are on projects where you have not chosen who approves, so they are left out. "
+                + "Hand each over from the session itself."
+    }
+
     /// The instruction typed before Project settings, over one stored since:
     /// its beginning is enough to know it.
     package static func instructionChanged(_ stored: String) -> String {
@@ -449,15 +469,18 @@ package enum WatchmanArmingCopy {
 package struct WatchmanLeftOut: Equatable, Sendable {
     package var noGoal: Int
     package var mergingUnset: Int
+    /// With a goal and a merge choice, but who approves is not chosen.
+    package var reviewsUnset: Int
 
-    package init(noGoal: Int = 0, mergingUnset: Int = 0) {
-        (self.noGoal, self.mergingUnset) = (noGoal, mergingUnset)
+    package init(noGoal: Int = 0, mergingUnset: Int = 0, reviewsUnset: Int = 0) {
+        (self.noGoal, self.mergingUnset, self.reviewsUnset) = (noGoal, mergingUnset, reviewsUnset)
     }
 
-    package var isEmpty: Bool { noGoal == 0 && mergingUnset == 0 }
+    package var isEmpty: Bool { noGoal == 0 && mergingUnset == 0 && reviewsUnset == 0 }
 
     package var lines: [String] {
         (noGoal > 0 ? [WatchmanArmingCopy.leftOutLine(noGoal)] : [])
+            + (reviewsUnset > 0 ? [WatchmanArmingCopy.leftOutReviewsLine(reviewsUnset)] : [])
             + (mergingUnset > 0 ? [WatchmanArmingCopy.leftOutMergingLine(mergingUnset)] : [])
     }
 }

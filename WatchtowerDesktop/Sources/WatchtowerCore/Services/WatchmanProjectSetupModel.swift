@@ -40,6 +40,8 @@ package final class WatchmanProjectSetupModel {
     package private(set) var isSaving = false
     package private(set) var saveError: String?
     package private(set) var mergeError: String?
+    /// The section's last failed approver save; its row shows the stored value.
+    package private(set) var reviewError: String?
     /// Limits whose Remove runs.
     package private(set) var removing: Set<Int64> = []
     package private(set) var limitNote: LimitNote?
@@ -48,6 +50,7 @@ package final class WatchmanProjectSetupModel {
     /// the card hid: a goal or a pick not stored, or a workbench that is gone.
     private var holdsCard = false
     private var picked: WatchmanMergeChoice?
+    private var reviewPicked: [WatchmanReviewDoc: WatchmanReviewer] = [:]
     /// The owner's goal text while it differs from the one he started from.
     private var typedGoal: (base: String, text: String)?
 
@@ -90,13 +93,40 @@ package final class WatchmanProjectSetupModel {
 
     /// About the pre-fill, so only while the card shows one.
     package var hint: String? { needsSetup ? settings?.preFill.hint : nil }
+
+    // MARK: Who approves
+
+    /// The documents the card asks about: those the project has not stored.
+    package var cardReviewDocs: [WatchmanReviewDoc] {
+        guard let rows else { return [] }
+        return WatchmanReviewDoc.allCases.filter { rows.reviews[$0] == nil }
+    }
+
+    /// A card row's selection: the owner's pick, else the project's own
+    /// value, else the pre-fill; nil while the CLI has not answered.
+    package func reviewChoice(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? {
+        reviewPicked[doc] ?? rows?.reviews[doc] ?? settings?.reviewPreFill(doc)
+    }
+
+    package func pickReview(_ doc: WatchmanReviewDoc, _ reviewer: WatchmanReviewer) { reviewPicked[doc] = reviewer }
+
+    /// About the review rows' pre-fill, while the card asks about any.
+    package var reviewHint: String? { cardReviewDocs.isEmpty ? nil : settings?.reviewHint }
+
+    /// The section's value in force for `doc`: the project's own, else the
+    /// default the CLI reads.
+    package func reviewer(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? {
+        rows?.reviews[doc] ?? settings?.reviews.map { WatchmanReviewer(stored: $0[doc]) }
+    }
     package var goalText: String { typedGoal?.text ?? rows?.goal ?? "" }
     /// A pre-fill the owner did not pick is saved only while it is current:
     /// not during a reread and not after a failed one. A project's own value
     /// is not written back, so it needs no check.
     package var canSave: Bool {
         guard !isSaving, !isGone else { return false }
-        return picked != nil || rows?.autoMerge != nil || (choice != nil && !isLoading && settingsError == nil)
+        let current = settings != nil && !isLoading && settingsError == nil
+        let reviewsReady = cardReviewDocs.allSatisfy { reviewPicked[$0] != nil } || current
+        return reviewsReady && (picked != nil || rows?.autoMerge != nil || (choice != nil && current))
     }
 
     /// The section's value in force; an unknown stored one is off, as in Go.
@@ -121,7 +151,7 @@ package final class WatchmanProjectSetupModel {
     /// fails, the next visit shows it once.
     package func leaveCard() {
         guard !isSaving else { return }
-        if !needsSetup { (picked, typedGoal) = (nil, nil) }
+        if !needsSetup { (picked, typedGoal, reviewPicked) = (nil, nil, [:]) }
         (holdsCard, saveError) = (false, nil)
     }
 
@@ -172,6 +202,7 @@ package final class WatchmanProjectSetupModel {
     package func save() async -> Bool {
         guard canSave else { return false }
         let value = picked ?? (rows?.autoMerge == nil ? choice : nil)
+        let reviews = Dictionary(uniqueKeysWithValues: cardReviewDocs.compactMap { doc in reviewChoice(doc).map { (doc, $0) } })
         saveError = nil
         if let refusal = (typedGoal?.text).flatMap(Self.refusal) {
             (saveError, holdsCard) = (refusal.message, true)
@@ -179,10 +210,10 @@ package final class WatchmanProjectSetupModel {
         }
         isSaving = true
         var failure = await goalConflict()
-        if failure == nil { failure = await write(value, goal: typedGoal?.text) }
+        if failure == nil { failure = await write(value, reviews: reviews, goal: typedGoal?.text) }
         isSaving = false
         (saveError, holdsCard) = (failure, failure != nil)
-        if failure == nil { (picked, typedGoal) = (nil, nil) }
+        if failure == nil { (picked, typedGoal, reviewPicked) = (nil, nil, [:]) }
         // After a failure too: a call that timed out may have saved.
         await load()
         releaseCard()
@@ -196,10 +227,26 @@ package final class WatchmanProjectSetupModel {
     package func setMerge(_ choice: WatchmanMergeChoice) async -> Bool {
         guard !isSaving else { return false }
         isSaving = true
-        let failure = await write(choice, goal: nil)
+        let failure = await write(choice, reviews: [:], goal: nil)
         isSaving = false
         mergeError = failure
         if failure == nil { picked = nil }
+        await load()
+        releaseCard()
+        return failure == nil
+    }
+
+    /// The section's row for `doc`: that key alone, at once. It answers the
+    /// card's question for it, so the card's pick goes. A failed save shows
+    /// its line and the stored value.
+    @discardableResult
+    package func setReview(_ doc: WatchmanReviewDoc, _ reviewer: WatchmanReviewer) async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        let failure = await write(nil, reviews: [doc: reviewer], goal: nil)
+        isSaving = false
+        reviewError = failure
+        if failure == nil { reviewPicked[doc] = nil }
         await load()
         releaseCard()
         return failure == nil
@@ -211,7 +258,8 @@ package final class WatchmanProjectSetupModel {
         if isGone { return }
         let goalStored = typedGoal.map { WatchmanInstructionQueries.storedText($0.text) == rows?.goal } ?? true
         let pickStored = picked.map { $0.rawValue == rows?.autoMerge } ?? true
-        if goalStored, pickStored { holdsCard = false }
+        let reviewsStored = reviewPicked.allSatisfy { rows?.reviews[$0.key] == $0.value }
+        if goalStored, pickStored, reviewsStored { holdsCard = false }
     }
 
     /// Why a typed goal must not be written now: the stored one changed since
@@ -236,14 +284,22 @@ package final class WatchmanProjectSetupModel {
 
     /// `watchman settings set` with what is given; its failure line, nil once
     /// saved or with nothing to save.
-    private func write(_ choice: WatchmanMergeChoice?, goal: String?) async -> String? {
-        if choice == nil, goal == nil { return nil }
-        let args = ["watchman", "settings", "set", "--workbench", String(workbenchID)]
-            + (choice.map { ["--key", "auto_merge", "--value", $0.rawValue] } ?? [])
+    private func write(
+        _ choice: WatchmanMergeChoice?, reviews: [WatchmanReviewDoc: WatchmanReviewer], goal: String?
+    ) async -> String? {
+        if choice == nil, reviews.isEmpty, goal == nil { return nil }
+        // One value goes as --key/--value; several as --set, in one call.
+        var values = WatchmanReviewDoc.allCases.compactMap { doc in reviews[doc].map { (doc.key, $0.rawValue) } }
+        if let choice { values.append(("auto_merge", choice.rawValue)) }
+        let flags = values.count == 1
+            ? ["--key", values[0].0, "--value", values[0].1]
+            : values.flatMap { ["--set", "\($0.0)=\($0.1)"] }
+        let args = ["watchman", "settings", "set", "--workbench", String(workbenchID)] + flags
             + (goal.map { ["--goal", $0] } ?? [])
         if let failure = await call(args).failure { return WatchmanSettingsCopy.saveFailed(failure) }
         loadToken += 1
         if let choice { rows?.autoMerge = choice.rawValue }
+        for (doc, reviewer) in reviews { rows?.reviews[doc] = reviewer }
         if let goal { rows?.goal = WatchmanInstructionQueries.storedText(goal) }
         return nil
     }
