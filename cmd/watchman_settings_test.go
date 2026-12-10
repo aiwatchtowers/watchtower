@@ -108,6 +108,7 @@ func TestWatchmanSettingsSet_RefusesBadInput(t *testing.T) {
 		{"--workbench", wb, "--key", "auto_merge", "--value", ""},
 		{"--workbench", wb, "--key", "auto_merge", "--value", "off", "--inherit"},
 		{"--workbench", wb, "--value", "off", "--goal", "Ship billing"},
+		{"--workbench", wb, "--value", "", "--goal", "Ship billing"},
 		{"--workbench", wb, "--inherit", "--goal", "Ship billing"},
 		{"--workbench", wb, "--key", "auto_merge", "--value", "sometimes", "--goal", "Ship billing"},
 		{"--workbench", wb, "--key", "nope", "--inherit", "--goal", "Ship billing"},
@@ -125,16 +126,37 @@ func TestWatchmanSettingsSet_RefusesBadInput(t *testing.T) {
 	assert.Empty(t, goal)
 }
 
+// An empty --value (an unset shell variable) is a given flag, not an absent
+// one: with --inherit it must not reset the project to the loosest value.
+func TestWatchmanSettingsSet_EmptyValueNeverInherits(t *testing.T) {
+	id := agentsFixture(t)
+	wb := strconv.FormatInt(id, 10)
+	_, err := settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--value", "off")
+	require.NoError(t, err)
+	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--value", "", "--inherit")
+	require.ErrorContains(t, err, "exactly one of --value V or --inherit")
+	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--value", "")
+	require.ErrorContains(t, err, "--value is empty; use --inherit")
+	var path string
+	merge, _ := storedSetup(t, openAgentsTestMain(t, &path), id)
+	assert.Equal(t, "off", merge)
+}
+
 func TestWatchmanSettingsSet_RefusedUnderAgent(t *testing.T) {
 	id := agentsFixture(t)
-	t.Setenv(agentEnvMarkers[0], "1")
-	_, err := settingsCLI(t, "settings", "set", "--workbench", strconv.FormatInt(id, 10),
-		"--key", "auto_merge", "--value", "off", "--goal", "Ship billing")
-	require.ErrorContains(t, err, agentEnvMarkers[0])
 	var path string
-	merge, goal := storedSetup(t, openAgentsTestMain(t, &path), id)
-	assert.Empty(t, merge)
-	assert.Empty(t, goal)
+	d := openAgentsTestMain(t, &path)
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			_, err := settingsCLI(t, "settings", "set", "--workbench", strconv.FormatInt(id, 10),
+				"--key", "auto_merge", "--value", "off", "--goal", "Ship billing")
+			require.ErrorContains(t, err, marker)
+			merge, goal := storedSetup(t, d, id)
+			assert.Empty(t, merge)
+			assert.Empty(t, goal)
+		})
+	}
 }
 
 func TestWatchmanSettingsSet_MergeAndGoalOneTx(t *testing.T) {
@@ -185,12 +207,16 @@ func TestWatchmanMerged_RefusedUnderAgent(t *testing.T) {
 	var path string
 	d := openAgentsTestMain(t, &path)
 	item := ownerMergeItem(t, d, wb, failedTaskMergeCard)
-	t.Setenv(agentEnvMarkers[0], "1")
-	for _, args := range [][]string{{}, {"--anyway"}} {
-		_, err := settingsCLI(t, append([]string{"merged", "--item", strconv.FormatInt(item, 10)}, args...)...)
-		require.ErrorContains(t, err, agentEnvMarkers[0])
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			for _, args := range [][]string{{}, {"--anyway"}} {
+				_, err := settingsCLI(t, append([]string{"merged", "--item", strconv.FormatInt(item, 10)}, args...)...)
+				require.ErrorContains(t, err, marker)
+			}
+			assert.Empty(t, ownerMergeAsk(t, d, item))
+		})
 	}
-	assert.Empty(t, ownerMergeAsk(t, d, item))
 }
 
 func TestWatchmanMerged_RefusedWithoutMarker(t *testing.T) {

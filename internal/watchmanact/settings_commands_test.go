@@ -35,6 +35,36 @@ func settingsTower(t *testing.T) (*tower.Tower, *db.DB, int64) {
 	return tower.New(d, tower.Options{Registry: r, Now: func() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) }}), d, wb
 }
 
+// queuedMerge queues a merge item of wb that does not wait for the owner yet.
+func queuedMerge(t *testing.T, d *db.DB, wb int64) (item int64) {
+	t.Helper()
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
+		item, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 7,
+			Question: "feature/billing", CreatedAt: time.Now()})
+		return err
+	}))
+	return item
+}
+
+func waitForOwner(t *testing.T, d *db.DB, item int64, card string) {
+	t.Helper()
+	_, err := d.Exec(`UPDATE watchman_items SET owner_merge_since = '2026-12-01T10:00:00Z', owner_merge_card = ? WHERE id = ?`, card, item)
+	require.NoError(t, err)
+}
+
+// mergeGesture is the item's stored gesture and its stamp ("" = none).
+func mergeGesture(t *testing.T, d *db.DB, item int64) (ask, at string) {
+	t.Helper()
+	require.NoError(t, d.QueryRow(`SELECT COALESCE(owner_merge_ask, ''), COALESCE(owner_merge_ask_at, '') FROM watchman_items WHERE id = ?`, item).Scan(&ask, &at))
+	return ask, at
+}
+
+const failedTaskCard = `{"pr":0,"base":"feature/billing","branch":"wt/7-invoices","title":"Invoices","not_landed_at":"2026-12-01T11:00:00Z"}`
+
+func mergedParams(id string, item int64, anyway bool) api.WatchmanMergedRequest {
+	return api.WatchmanMergedRequest{WriteParams: api.WriteParams{RequestID: id}, Item: item, Anyway: anyway}
+}
+
 func callSettings(t *testing.T, tw *tower.Tower, o tower.Origin, command string, params any) api.Response {
 	t.Helper()
 	raw, err := json.Marshal(params)
@@ -142,45 +172,60 @@ func TestWatchmanSettingsSet_Refusals(t *testing.T) {
 
 func TestWatchmanMergedCommand_Refusals(t *testing.T) {
 	tw, d, wb := settingsTower(t)
-	var item int64
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
-		item, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 7,
-			Question: "feature/billing", CreatedAt: time.Now()})
-		return err
-	}))
-	ask := func() (ask, at string) {
-		require.NoError(t, d.QueryRow(`SELECT COALESCE(owner_merge_ask, ''), COALESCE(owner_merge_ask_at, '') FROM watchman_items WHERE id = ?`, item).Scan(&ask, &at))
-		return ask, at
-	}
+	item := queuedMerge(t, d, wb)
 	call := func(o tower.Origin, id string, anyway bool) api.Response {
-		return callSettings(t, tw, o, "watchman.merged", api.WatchmanMergedRequest{WriteParams: api.WriteParams{RequestID: id}, Item: item, Anyway: anyway})
-	}
-	card := func(card string) {
-		_, err := d.Exec(`UPDATE watchman_items SET owner_merge_since = '2026-12-01T10:00:00Z', owner_merge_card = ? WHERE id = ?`, card, item)
-		require.NoError(t, err)
+		return callSettings(t, tw, o, "watchman.merged", mergedParams(id, item, anyway))
 	}
 
 	requireRefused(t, call(phoneAllowed, "r1", false), api.CodeChanged) // not waiting for the owner
-	card(`{"pr":12,"base":"main","branch":"feature/billing","title":"Billing","not_landed_at":"2026-12-01T11:00:00Z"}`)
+	waitForOwner(t, d, item, `{"pr":12,"base":"main","branch":"feature/billing","title":"Billing","not_landed_at":"2026-12-01T11:00:00Z"}`)
 	requireRefused(t, call(phoneAllowed, "r2", true), api.CodeChanged) // anyway on a PR
 	for name, o := range deniedOrigins {
 		t.Run(name, func(t *testing.T) { requireRefused(t, call(o, "r3", false), api.CodeNotPermitted) })
 	}
-	got, _ := ask()
+	got, _ := mergeGesture(t, d, item)
 	assert.Empty(t, got, "a refusal writes nothing")
+}
 
-	resp := call(phoneAllowed, "r4", false)
+func TestWatchmanMergedCommand_StoresTheGesture(t *testing.T) {
+	_, d, wb := settingsTower(t)
+	item := queuedMerge(t, d, wb)
+	waitForOwner(t, d, item, failedTaskCard)
+	r := &tower.Registry{}
+	RegisterCommands(r)
+	var changed [][]string
+	tw := tower.New(d, tower.Options{Registry: r, Changed: func(tables []string) { changed = append(changed, tables) }})
+
+	resp := callSettings(t, tw, phoneAllowed, "watchman.merged", mergedParams("r1", item, false))
 	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
 	assert.JSONEq(t, `{"requested":true}`, string(resp.Result))
-	got, at := ask()
-	assert.Equal(t, "check", got)
-	require.Equal(t, api.StatusOK, call(phoneAllowed, "r4", false).Status)
-	_, again := ask()
-	assert.Equal(t, at, again, "a repeat does not stamp a new gesture")
+	ask, _ := mergeGesture(t, d, item)
+	assert.Equal(t, "check", ask)
+	assert.Equal(t, [][]string{{"watchman_items", "targets", "inbox_items", "target_status_history"}}, changed)
 
-	card(`{"pr":0,"base":"feature/billing","branch":"wt/7-invoices","title":"Invoices","not_landed_at":"2026-12-01T11:00:00Z"}`)
-	resp = call(macDesktop, "r5", true)
+	resp = callSettings(t, tw, macDesktop, "watchman.merged", mergedParams("r2", item, true))
 	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
-	got, _ = ask()
-	assert.Equal(t, "settle", got)
+	ask, at := mergeGesture(t, d, item)
+	assert.Equal(t, "settle", ask)
+
+	// The first request again (its answer was lost): the later settle stays.
+	resp = callSettings(t, tw, phoneAllowed, "watchman.merged", mergedParams("r1", item, false))
+	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
+	ask, again := mergeGesture(t, d, item)
+	assert.Equal(t, "settle", ask)
+	assert.Equal(t, at, again)
+}
+
+// The gesture and the ledger row are one transaction: a call that could not
+// be recorded, so is refused, leaves no gesture behind.
+func TestWatchmanMergedCommand_LedgerFailureLeavesNoGesture(t *testing.T) {
+	tw, d, wb := settingsTower(t)
+	item := queuedMerge(t, d, wb)
+	waitForOwner(t, d, item, failedTaskCard)
+	_, err := d.Exec(`CREATE TRIGGER ledger_fails BEFORE INSERT ON tower_requests BEGIN SELECT RAISE(ABORT, 'ledger write failed'); END`)
+	require.NoError(t, err)
+	resp := callSettings(t, tw, phoneAllowed, "watchman.merged", mergedParams("r1", item, false))
+	require.Equal(t, api.StatusRefused, resp.Status)
+	ask, _ := mergeGesture(t, d, item)
+	assert.Empty(t, ask)
 }

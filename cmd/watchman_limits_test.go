@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -115,19 +118,43 @@ func TestWatchmanLimits_RefusedUnderAgent(t *testing.T) {
 	require.NoError(t, err, out)
 }
 
-// A sidecar that cannot be rewritten is a warning: the change stands and the
-// verb succeeds.
+// A bad pattern is refused before the database is opened (and migrated).
+func TestWatchmanLimits_BadPatternOpensNoDatabase(t *testing.T) {
+	agentsFixture(t)
+	require.NoError(t, os.WriteFile(flagConfig, []byte("active_workspace: untouched\n"), 0o600))
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	_, err = limitsCLI(t, "add", "--kind", "tool", "--pattern", "two words")
+	require.Error(t, err)
+	assert.NoFileExists(t, cfg.DBPath())
+}
+
+// A sidecar that cannot be rewritten is one warning on stderr: the change
+// stands and the verb succeeds.
 func TestWatchmanLimits_SidecarFailureIsAWarning(t *testing.T) {
 	agentsFixture(t)
 	require.NoError(t, os.MkdirAll(testSidecarPath(t)+".lock", 0o755)) // a folder: the lock cannot be taken
+	var logged bytes.Buffer                                            // log's stderr, which cobra's does not see
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	warned := func() {
+		t.Helper()
+		stderr, ok := rootCmd.ErrOrStderr().(*bytes.Buffer) // runWatchman's
+		require.True(t, ok)
+		assert.Equal(t, 1, strings.Count(stderr.String(), "warning: the arm sidecar was not rewritten"), stderr.String())
+		assert.Empty(t, logged.String(), "shown once")
+	}
 	out, err := limitsCLI(t, "add", "--kind", "command", "--pattern", "terraform apply")
 	require.NoError(t, err)
 	rows := ownerLimits(t)
 	require.Len(t, rows, 1)
 	id := strconv.FormatInt(rows[0].ID, 10)
 	assert.Equal(t, "Limit "+id+": Watchman leaves command \"terraform apply\" to you.\n", out)
+	warned()
 	out, err = limitsCLI(t, "remove", "--id", id)
 	require.NoError(t, err)
 	assert.Equal(t, "Limit "+id+" removed.\n", out)
+	warned()
 	assert.Empty(t, ownerLimits(t))
 }

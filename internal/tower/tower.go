@@ -18,9 +18,10 @@ type Origin struct {
 	Transport string // "socket" | "hub"
 	Device    string
 	// Grants are the hub grants the calling device holds (wire names, such
-	// as "permissions"), read by the hub from its own device store, never
-	// from the request. A command that checks them refuses without one;
-	// Call itself does not enforce Spec.Grant. Empty on the socket.
+	// as "permissions"). The transport sets them, never the request; a hub
+	// caller without them holds no grants, so a command that checks them
+	// refuses it. Call itself does not enforce Spec.Grant. Unused on the
+	// socket.
 	Grants []string
 	// Desktop reports whether the caller is the signed Watchtower Desktop
 	// (nil error), checked once per socket connection: the owner gestures

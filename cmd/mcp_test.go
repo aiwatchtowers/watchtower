@@ -692,8 +692,11 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 		assert.NotRegexp(t, settings, string(raw), tool.Name)
 	}
 
-	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck|RequestOwnerMerge)\(` +
-		`|(INSERT INTO|UPDATE|DELETE FROM) watchman_(project_settings|extra_limits)\b`)
+	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge)\(` +
+		`|(?i:\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+["\[]?watchman_(project_settings|extra_limits)\b)`)
+	for _, form := range []string{"INSERT INTO", "INSERT OR REPLACE INTO", "REPLACE INTO", "UPDATE", "UPDATE OR IGNORE", "DELETE FROM", "insert or ignore\n\tinto"} {
+		assert.Regexp(t, writers, form+" watchman_extra_limits", "the scan sees every write form")
+	}
 	got := map[string]bool{}
 	for _, dir := range []string{".", "../internal"} {
 		require.NoError(t, filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {

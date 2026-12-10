@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -224,6 +225,12 @@ func (db *DB) NoteWatchmanOwnerMergeNotLanded(item int64, lease, at time.Time, s
 // served this very one (ask and stamp). False when the item is not waiting
 // for the owner (or, for settle, is not a failed task).
 func (db *DB) RequestWatchmanOwnerMergeCheck(item int64, ask string, now time.Time) (bool, error) {
+	return RequestWatchmanOwnerMergeCheckIn(context.Background(), db, item, ask, now)
+}
+
+// RequestWatchmanOwnerMergeCheckIn is RequestWatchmanOwnerMergeCheck on q, for
+// a caller whose transaction writes more than the gesture.
+func RequestWatchmanOwnerMergeCheckIn(ctx context.Context, q Querier, item int64, ask string, now time.Time) (bool, error) {
 	var extra string
 	switch ask {
 	case "check":
@@ -233,7 +240,7 @@ func (db *DB) RequestWatchmanOwnerMergeCheck(item int64, ask string, now time.Ti
 	default:
 		return false, fmt.Errorf("owner-merge ask %q, want check or settle", ask)
 	}
-	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_ask = ?, owner_merge_ask_at = ?, not_before = ?
+	res, err := q.ExecContext(ctx, `UPDATE watchman_items SET owner_merge_ask = ?, owner_merge_ask_at = ?, not_before = ?
 		WHERE id = ? AND state IN ('queued', 'deciding') AND owner_merge_since IS NOT NULL`+extra,
 		ask, ownerMergeToken(now), wmTime(now), item)
 	if err != nil {

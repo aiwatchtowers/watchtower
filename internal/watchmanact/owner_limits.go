@@ -2,7 +2,6 @@ package watchmanact
 
 import (
 	"context"
-	"log"
 	"strings"
 
 	"watchtower/internal/db"
@@ -12,6 +11,7 @@ import (
 // SidecarWarning is AddOwnerLimit's and RemoveOwnerLimit's error when the
 // change is stored but the arm sidecar was not rewritten (the daemon's upkeep
 // rewrites it next cycle): the other results are valid and the change stands.
+// Nothing is logged here: the caller reports it.
 type SidecarWarning struct{ Err error }
 
 func (w *SidecarWarning) Error() string { return w.Err.Error() }
@@ -46,7 +46,6 @@ func RemoveOwnerLimit(ctx context.Context, workspace string, d *db.DB, id int64)
 
 func refreshLimitsSidecar(ctx context.Context, workspace string, d *db.DB) error {
 	if _, err := RefreshSidecar(ctx, workspace, d); err != nil {
-		log.Printf("watchman: the owner's limits changed but the sidecar was not rewritten: %v", err)
 		return &SidecarWarning{Err: err}
 	}
 	return nil

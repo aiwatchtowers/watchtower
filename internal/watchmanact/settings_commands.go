@@ -146,28 +146,33 @@ func merged(ctx context.Context, c *tower.Ctx, req api.WatchmanMergedRequest) (a
 	if err := ownerAllowed(ctx, c.Origin, what); err != nil {
 		return api.WatchmanMergedResult{}, err
 	}
-	// One conditional UPDATE, so no Write: the ledger row follows it. A crash
-	// between the two lets a retry stamp the gesture again, which costs one
-	// more landing check.
-	refusal, err := RequestOwnerMerge(c.DB, req.Item, req.Anyway, c.Now())
-	if err != nil {
+	res := api.WatchmanMergedResult{Requested: true}
+	// The gesture commits with its ledger row, so a retried check can never
+	// overwrite a later settle.
+	if _, err := c.Write(ctx, func(tx *sql.Tx) (any, error) {
+		refusal, err := RequestOwnerMerge(ctx, tx, req.Item, req.Anyway, c.Now())
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			return nil, tower.Refuse(api.CodeChanged, "Couldn't "+what+": "+refusal+".")
+		}
+		return res, nil
+	}); err != nil {
 		return api.WatchmanMergedResult{}, err
 	}
-	if refusal != "" {
-		return api.WatchmanMergedResult{}, tower.Refuse(api.CodeChanged, "Couldn't "+what+": "+refusal+".")
-	}
-	return api.WatchmanMergedResult{Requested: true}, nil
+	return res, nil
 }
 
 // RequestOwnerMerge stores the owner's "I merged it" (or, anyway, "Settle
 // anyway") on item for the next pass to serve. refusal, when not empty, says
 // why it does not apply; nothing is written then.
-func RequestOwnerMerge(d *db.DB, item int64, anyway bool, now time.Time) (refusal string, err error) {
+func RequestOwnerMerge(ctx context.Context, q db.Querier, item int64, anyway bool, now time.Time) (refusal string, err error) {
 	ask, refusal := "check", "this merge isn't waiting for you"
 	if anyway {
 		ask, refusal = "settle", "only a task's merge that Watchman looked for and didn't find can be settled anyway"
 	}
-	ok, err := d.RequestWatchmanOwnerMergeCheck(item, ask, now)
+	ok, err := db.RequestWatchmanOwnerMergeCheckIn(ctx, q, item, ask, now)
 	if err != nil {
 		return "", err
 	}

@@ -137,6 +137,10 @@ func runWatchmanLimitsAdd(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	kind, pattern := strings.TrimSpace(watchmanLimitsAddFlagKind), strings.TrimSpace(watchmanLimitsAddFlagPat)
+	// Also checked by AddOwnerLimit; here a bad pattern opens no database.
+	if err := watchman.ValidateLimitPattern(kind, pattern); err != nil {
+		return err
+	}
 	cfg, database, err := openWatchmanLimitsDB()
 	if err != nil {
 		return err

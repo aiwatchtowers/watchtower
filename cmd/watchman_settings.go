@@ -118,11 +118,15 @@ func runWatchmanSettingsSet(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	key, value := watchmanSettingsSetFlagKey, watchmanSettingsSetFlagValue
-	if key != "" && !exactlyOne(value != "", watchmanSettingsSetFlagInherit) {
+	valueGiven := cmd.Flags().Changed("value")
+	if key != "" && !exactlyOne(valueGiven, watchmanSettingsSetFlagInherit) {
 		return errors.New("--key needs exactly one of --value V or --inherit")
 	}
-	if key == "" && (value != "" || watchmanSettingsSetFlagInherit) {
+	if key == "" && (valueGiven || watchmanSettingsSetFlagInherit) {
 		return errors.New("--value and --inherit need --key")
+	}
+	if valueGiven && value == "" {
+		return errors.New("--value is empty; use --inherit to drop the project's own value")
 	}
 	var goal *string
 	if cmd.Flags().Changed("goal") {
@@ -172,7 +176,7 @@ func runWatchmanMerged(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer database.Close()
-	refusal, err := watchmanact.RequestOwnerMerge(database, watchmanMergedFlagItem, watchmanMergedFlagAnyway, time.Now())
+	refusal, err := watchmanact.RequestOwnerMerge(cmd.Context(), database, watchmanMergedFlagItem, watchmanMergedFlagAnyway, time.Now())
 	if err != nil {
 		return err
 	}
