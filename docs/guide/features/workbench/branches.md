@@ -1,6 +1,6 @@
 # Switching branches
 
-The branch button shows the folder's git branch and opens a menu to switch, create or fetch branches. It sits on the strip on top of the session pane whose folder the page follows, or in the title row after the workbench name when no such pane is on screen. This page is for anyone who changes branches without leaving Watchtower.
+The branch menu switches, creates or fetches branches. On a session's strip it opens from the folder chip (`📁 watchtower ▾`) of the pane whose folder the page follows; with no such pane on screen, the branch button sits in the title row after the workbench name. This page is for anyone who changes branches without leaving Watchtower.
 
 ## Why use it
 
@@ -10,7 +10,7 @@ Switching branches swaps every file in the folder. Done blindly, it can bury you
 
 ### What the button shows
 
-The branch name, an orange dot for uncommitted changes, and `↑2`/`↓1` when the branch is ahead of or behind its upstream. On a detached HEAD it shows the short commit hash. When the page shows a session that works in its own worktree, the button is that worktree's and sits on that session's strip. Files on its own, after you click a file with the terminal full-screen, stays in that session's worktree too; the board on its own uses the main folder. There is no button in a folder that is not a git repository, or on a Mac without git; Watchtower never asks you to install anything.
+On a strip the folder chip names the folder only: an orange dot marks uncommitted changes, `?` a switch waiting for you, a warning a status that could not be read, a spinner a switch under way. The branch, `↑2`/`↓1` against its upstream and the session's worktree (with **Show in Finder**) are at the top of the menu. The title row's button shows the branch name, the dot and the counters; on a detached HEAD, the short commit hash. When the page shows a session that works in its own worktree, the menu is that worktree's. Files on its own, after you click a file with the terminal full-screen, stays in that session's worktree too; the board on its own uses the main folder. There is no button in a folder that is not a git repository, or on a Mac without git; Watchtower never asks you to install anything.
 
 ### How a switch keeps your work
 
@@ -36,7 +36,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-1. Click the branch button. Type part of a name in **Find branch** to filter.
+1. Click the folder chip on the strip (or the branch button in the title row). Type part of a name in **Find branch** to filter.
 2. Click a branch under **LOCAL BRANCHES** to switch to it. A branch open in another worktree is greyed out.
 3. Under **REMOTE ONLY**, click a branch you have no local copy of to **Check out**. Watchtower creates a local branch that tracks origin's and switches to it, with the same questions as a switch.
 4. **New branch from current…** starts a branch from the current commit and takes your uncommitted changes along.

@@ -9,6 +9,10 @@ struct WatchmanArmControl: View {
     enum Style {
         /// One row in the session strip.
         case strip
+        /// The strip of a split pane (spec 2026-12-09
+        /// workbench-header-compact §4): the buttons are their icons, the
+        /// armed chip Watchman's filled shield; the words are the tooltips.
+        case stripCompact
         /// The target panel's block with its caption.
         case panel
     }
@@ -119,6 +123,7 @@ struct WatchmanArmControl: View {
         Group {
             switch style {
             case .strip: strip
+            case .stripCompact: strip.labelStyle(.iconOnly)
             case .panel: panel
             }
         }
@@ -155,15 +160,13 @@ struct WatchmanArmControl: View {
             if hasNotices { notices.frame(maxWidth: ListLayout.textColumn).layoutPriority(1) }
             switch arming {
             case .armed:
-                Chip(text: chipText, color: Self.tone, dot: true)
-                    .fixedSize()
-                    .help(instructionHelp ?? "")
+                armedChip
+                    .help([chipText, instructionHelp].compactMap(\.self).joined(separator: "\n"))
                 instructionButton
                 takeBackButton.help(Copy.takeBackHelp)
             case .viaTarget:
-                Chip(text: chipText, color: Self.tone, dot: true)
-                    .fixedSize()
-                    .help(Self.chipHelp(viaTarget: viaTargetHelp, instruction: instructionHelp))
+                armedChip
+                    .help([chipText, Self.chipHelp(viaTarget: viaTargetHelp, instruction: instructionHelp)].joined(separator: "\n"))
                 instructionButton
                 // Also handed over itself: Take back removes that row only.
                 if let target = Self.directUnderTarget(scope, in: center.lastStatus) {
@@ -172,6 +175,19 @@ struct WatchmanArmControl: View {
             case .unarmed:
                 handButton.help(Copy.handHelp)
             }
+        }
+    }
+
+    /// The handed-over mark: `● Watchman · since 01:40`, or in a split
+    /// Watchman's filled shield with that text as its label.
+    @ViewBuilder private var armedChip: some View {
+        if style == .stripCompact {
+            Image(systemName: "checkmark.shield.fill")
+                .foregroundStyle(Self.tone)
+                .accessibilityLabel(chipText)
+        } else {
+            Chip(text: chipText, color: Self.tone, dot: true)
+                .fixedSize()
         }
     }
 
@@ -238,7 +254,7 @@ struct WatchmanArmControl: View {
         }
         .buttonStyle(.kitSecondary)
         .fixedSize()
-        .help(instructionHelp ?? "")
+        .help(instructionHelp ?? Copy.instructionButton)
         .disabled(busy)
     }
 

@@ -4,13 +4,13 @@ A session is one Claude Code or Codex conversation in an embedded terminal in a 
 
 ## Why use it
 
-With several sessions running, the terminals say nothing until you open each one. Watchtower reads each session's state from the agent's hooks, so the panel shows which works, which needs a permission and which waits for you.
+Terminals say nothing until you open each one. Watchtower reads each session's state from the agent's hooks, so the panel shows which works, which needs a permission and which waits for you.
 
 ## How it works
 
 A session runs the agent as your own terminal does: the same login, permissions and project memory. Click a workbench in the left panel to see its sessions; a filled dot is running. Sessions keep running as you change sessions, workbenches or tabs.
 
-Copying works as in your own terminal: what Claude Code, vim or tmux copies lands on your clipboard. Clipboard reads hidden in program output get no answer, so a file cannot pull in what you copied; programs you run still can (`pbpaste`). Paste with ⌘V.
+Copy and paste (⌘V) work as in your own terminal. Clipboard reads hidden in program output get no answer, so a file cannot pull in what you copied; programs you run still can (`pbpaste`).
 
 Updating never stops your sessions; quitting asks you. See [Updates and quitting](updates-and-quitting.md).
 
@@ -28,7 +28,7 @@ replaces: [sessions-states-idle]
 changed: A session whose spec or plan is being reviewed reads **Spec review**.
 -->
 
-A caption under the session name says what the agent does. When several apply, the first row wins.
+A caption under the session name says what the agent does. When several apply, the first row wins. On the strip it is a chip, such as "2 agents ▾"; click it for the helpers, asks, sub-sessions or error behind it.
 
 | State | Colour | Meaning |
 |---|---|---|
@@ -47,7 +47,7 @@ A caption under the session name says what the agent does. When several apply, t
 
 A ring instead of a filled dot means the session is not running: blue is finished, orange still has a question, purple still has checks or reviews for you. A state from before an exit, a Restart or a Watchtower restart is never shown.
 
-Only sessions started in Watchtower's workbench terminal report a state.
+Only sessions started in the workbench terminal report a state.
 
 After 30 minutes without news from a helper, Watchtower asks Claude Code every 30 minutes whether the session still works, and shows **Idle** on a no or after two failed checks.
 

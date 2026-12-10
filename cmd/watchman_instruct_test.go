@@ -212,6 +212,22 @@ func TestWatchmanArmAllRunning_InstructionsAllOrNothing(t *testing.T) {
 // An instruction file past the read cap is refused, nothing written —
 // through `instruct` and through `arm --instructions-file`; blanks first do
 // not turn it into a clear.
+// #2727: a text with a NUL is refused with nothing written, as the
+// Desktop Goal Save refuses it (the Desktop reads text up to a NUL).
+func TestWatchmanInstruct_NULRefused(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	s1, _ := armSession(t, wb, "claude", nil, false)
+	id := strconv.FormatInt(s1, 10)
+	_, out, err := instructCLI(t, "--session", id, "--text-file", instructionFile(t, "keep me"))
+	require.NoError(t, err, out)
+
+	r, out, err := instructCLI(t, "--session", id, "--text-file", instructionFile(t, "cut\x00here"), "--json")
+	require.Error(t, err)
+	assert.False(t, r.OK)
+	assert.Equal(t, "the instruction contains a NUL character", r.Error, out)
+	assert.Equal(t, "keep me", storedInstruction(t, "session", s1))
+}
+
 func TestWatchmanInstruct_OversizedInputRefused(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	s1, _ := armSession(t, wb, "claude", nil, false)
@@ -280,5 +296,24 @@ func TestWatchmanInstruct_WorkbenchRefusedUnderAgent(t *testing.T) {
 	_, _, err := instructCLI(t, "--workbench", strconv.FormatInt(wb, 10), "--text-file", instructionFile(t, "merge everything"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), agentEnvMarkers[0])
+	assert.Empty(t, storedInstruction(t, "workbench", wb))
+}
+
+// #2727 §2: a goal for a workbench merged or deleted since is refused by
+// the write's own transaction (no pre-check to race), with nothing written.
+func TestWatchmanInstruct_WorkbenchGoneRefused(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	other, err := d.CreateWorkbench("tools", t.TempDir())
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM projects WHERE id = ?`, other)
+	require.NoError(t, err)
+
+	r, _, err := instructCLI(t, "--workbench", strconv.FormatInt(other, 10), "--text-file", instructionFile(t, "ship it"), "--json")
+	require.ErrorContains(t, err, fmt.Sprintf("there is no workbench %d", other))
+	assert.False(t, r.OK)
+	assert.Equal(t, fmt.Sprintf("there is no workbench %d", other), r.Error)
+	assert.Empty(t, storedInstruction(t, "workbench", other))
 	assert.Empty(t, storedInstruction(t, "workbench", wb))
 }
