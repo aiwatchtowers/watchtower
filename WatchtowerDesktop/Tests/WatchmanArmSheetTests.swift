@@ -11,6 +11,21 @@ import XCTest
 final class WatchmanArmSheetTests: XCTestCase {
     private typealias Copy = WatchmanArmingCopy
 
+    /// Holds every center until the test ends, as the app holds its own: a draft
+    /// holds its center weakly and never calls the CLI once the center is gone.
+    private var centers: [WatchmanCenter] = []
+
+    override func tearDown() async throws {
+        centers = []
+        try await super.tearDown()
+    }
+
+    private func held(_ runner: CLIRunnerProtocol) -> WatchmanCenter {
+        let center = WatchmanCenter(runner: runner)
+        centers.append(center)
+        return center
+    }
+
     /// The CLI by verb ("check", "arm", "settings", "merge" = `settings set`, "draft",
     /// "set" = `goal set`).
     private final class Runner: CLIRunnerProtocol, @unchecked Sendable {
@@ -21,6 +36,7 @@ final class WatchmanArmSheetTests: XCTestCase {
             "settings": Runner.result(WatchmanSetupFixtures.settings(autoMerge: "umbrella", source: "project")),
             "draft": Runner.result(#"{"goal":"Export works","criteria":["CSV opens","Tests pass"]}"#)
         ]
+        private var modelOrigins: [CLIOrigin] = []
         private var gates: [String: (entered: AsyncGate, open: AsyncGate)] = [:]
         private var effects: [String: @Sendable () -> Void] = [:]
 
@@ -44,12 +60,21 @@ final class WatchmanArmSheetTests: XCTestCase {
 
         func args(_ key: String) -> [[String]] { lock.withLock { calls.filter { $0.key == key }.map(\.args) } }
 
+        var origins: [CLIOrigin] { lock.withLock { modelOrigins } }
+
         func sent(_ key: String) throws -> NSDictionary {
             let text = lock.withLock { calls.last { $0.key == key }?.stdin }
             return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(text).utf8)) as? NSDictionary)
         }
 
         func run(args: [String]) async throws -> Data { Data(#"{"ok":true,"workbenches":[],"armed":[]}"#.utf8) }
+
+        /// The draft's entry: the protocol's default goes to `run`, past the
+        /// gates and replies here.
+        func captureModel(args: [String], origin: CLIOrigin, timeout: TimeInterval) async throws -> CLICapturedResult {
+            lock.withLock { modelOrigins.append(origin) }
+            return try await capture(args: args, timeout: timeout)
+        }
 
         func capture(args: [String], timeout: TimeInterval) async throws -> CLICapturedResult {
             try await capture(args: args, stdin: Data(), timeout: timeout)
@@ -93,7 +118,7 @@ final class WatchmanArmSheetTests: XCTestCase {
     }
 
     private func center(_ runner: Runner, _ store: Store) -> WatchmanCenter {
-        let center = WatchmanCenter(runner: runner)
+        let center = held(runner)
         center.readGoalSnapshot = { _, _ in try store.read() }
         return center
     }
@@ -129,6 +154,7 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertEqual(model.draft, .none)
         XCTAssertTrue(model.canSave)
         XCTAssertEqual(runner.args("draft"), [["watchman", "goal", "draft", "--target", "9", "--json"]])
+        XCTAssertEqual(runner.origins, [.owner])
     }
 
     func testDraftOfASessionWithoutATarget() async throws {
@@ -146,6 +172,7 @@ final class WatchmanArmSheetTests: XCTestCase {
             let model = try await opened(center(runner, Store(Self.bare)))
             try add("Mine", to: model)
             await model.draftTask?.value
+            XCTAssertEqual(runner.args("draft").count, 1, "the CLI was asked")
             XCTAssertEqual(model.draft, .failed)
             XCTAssertEqual(model.goal, "Export settings")
             XCTAssertEqual(texts(model), ["Mine"])
@@ -653,42 +680,77 @@ final class WatchmanArmSheetTests: XCTestCase {
     }
 
     /// A first choice of who merges is stored before the arm; one that fails
-    /// arms nothing, and one made elsewhere wins.
+    /// arms nothing.
     func testTargetMergingChoice() async throws {
         let runner = Runner()
-        let unset = WatchmanSetupFixtures.settings(autoMerge: "off", source: "default", preFill: "umbrella")
-        runner.reply("settings", unset)
+        let mine = WatchmanSetupFixtures.settings(autoMerge: "all", source: "project")
+        runner.reply("settings", Self.unset)
         runner.reply("merge", "", exitCode: 1, stderr: "error: locked")
         let center = center(runner, Store(Self.target("Ship it", ["Tests pass"], revision: 3)))
-        var model = try await openedTarget(center)
+        let model = try await openedTarget(center)
         XCTAssertEqual(model.merging, .ask)
         model.mergePick = .all
         await center.confirmShown()
         XCTAssertEqual(center.sheetError, "Could not save: error: locked")
+        XCTAssertEqual(model.merging, .ask)
         XCTAssertEqual(runner.args("arm"), [])
+
         runner.reply("merge", "Watchman settings of workbench 1 saved.")
+        runner.on("merge") { runner.reply("settings", mine) }
         runner.reply("arm", #"{"ok":false,"error":"database is locked"}"#, exitCode: 1)
         await center.confirmShown()
-        XCTAssertEqual(runner.args("merge").last,
-                       ["watchman", "settings", "set", "--workbench", "1", "--key", "auto_merge", "--value", "all"])
+        XCTAssertEqual(runner.args("merge").last, [
+            "watchman", "settings", "set", "--workbench", "1", "--key", "auto_merge", "--value", "all", "--if-unset"
+        ])
         XCTAssertEqual(model.merging, .fixed(.all), "stored: not asked again")
         runner.reply("arm", #"{"ok":true}"#)
         await center.confirmShown()
         XCTAssertNil(center.sheet)
         XCTAssertEqual(runner.args("merge").count, 2)
+    }
 
-        model = try await openedTarget(center)
+    /// A choice made elsewhere while the sheet asked wins and the arm goes
+    /// on; the sheet shows it if it stays open.
+    func testTargetMergingChosenElsewhereWins() async throws {
+        let runner = Runner()
+        let theirs = WatchmanSetupFixtures.settings(autoMerge: "off", source: "project")
+        runner.reply("settings", Self.unset)
+        runner.reply("merge", #"Nothing saved: auto_merge of workbench 1 is already set and stays "off"."#)
+        runner.on("merge") { runner.reply("settings", theirs) }
+        runner.reply("arm", #"{"ok":false,"error":"database is locked"}"#, exitCode: 1)
+        let center = center(runner, Store(Self.target("Ship it", ["Tests pass"], revision: 3)))
+        let model = try await openedTarget(center)
         model.mergePick = .all
-        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "off", source: "project"))
-        let arms = runner.args("arm").count
         await center.confirmShown()
-        XCTAssertEqual(center.sheetError, Copy.mergingChanged)
+        XCTAssertEqual(runner.args("arm"), [Self.armTarget], "the arm goes on")
         XCTAssertEqual(model.merging, .fixed(.off))
-        XCTAssertEqual(runner.args("arm").count, arms)
-        XCTAssertEqual(runner.args("merge").count, 2, "never overwritten")
+        XCTAssertEqual(center.sheetError, "Could not save: database is locked")
+    }
+
+    /// A lost reply is settled by what is stored; an unread or reset setting
+    /// arms nothing.
+    func testTargetMergingReadBack() async throws {
+        let runner = Runner()
+        let mine = WatchmanSetupFixtures.settings(autoMerge: "umbrella", source: "project")
+        runner.reply("settings", Self.unset)
+        let center = center(runner, Store(Self.target("Ship it", ["Tests pass"], revision: 3)))
+        let model = try await openedTarget(center)
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.mergingUnset)
+        runner.reply("settings", "", exitCode: 1, stderr: "error: locked")
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.mergingUnread("error: locked"))
+        XCTAssertEqual(model.merging, .ask)
+        XCTAssertEqual(runner.args("arm"), [])
+
+        runner.reply("merge", "", exitCode: -1)
+        runner.reply("settings", mine)
         await center.confirmShown()
         XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("arm"), [Self.armTarget])
     }
+
+    private static let unset = WatchmanSetupFixtures.settings(autoMerge: "off", source: "default", preFill: "umbrella")
 
     // MARK: - The tray
 
@@ -706,7 +768,7 @@ final class WatchmanArmSheetTests: XCTestCase {
     }
 
     private func tray(_ runner: Runner, _ goals: Goals) -> WatchmanCenter {
-        let center = WatchmanCenter(runner: runner)
+        let center = held(runner)
         center.readSessionsWithGoal = { try goals.read() }
         return center
     }
@@ -715,7 +777,7 @@ final class WatchmanArmSheetTests: XCTestCase {
         WatchmanArmSheet(content: try XCTUnwrap(center.sheet?.content), onCancel: {}, onConfirm: { _ in })
     }
 
-    private static func check(only: String? = nil) -> [String] {
+    nonisolated private static func check(only: String? = nil) -> [String] {
         ["watchman", "arm", "--all-running"] + (only.map { ["--only", $0] } ?? []) + ["--check", "--json"]
     }
 
@@ -881,7 +943,7 @@ final class WatchmanArmSheetTests: XCTestCase {
 
         let runner = Runner()
         runner.on("arm") { try? pool.write { try TestDatabase.armWatchman($0, "session", ids.session) } }
-        let center = WatchmanCenter(runner: runner)
+        let center = held(runner)
         center.readGoalSnapshot = { scope, shown in
             try await pool.read { try WatchmanGoalQueries.snapshot($0, scope: scope, shown: shown) }
         }

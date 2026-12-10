@@ -887,27 +887,24 @@ final class WatchmanCenter {
         return nil
     }
 
-    /// The first merging choice on the project, by `settings set`. A setting
-    /// made since the sheet opened wins: the sheet shows it, and one that
-    /// differs from the pick asks for another press. The line to show, nil
-    /// when the arm may run.
+    /// The first merging choice on the project, stored only while it has none
+    /// (`--if-unset`): one made since the sheet opened wins and the arm goes
+    /// on. What is in force is read back, which also settles a lost reply, so
+    /// a sheet that stays open shows it. The line to show, nil when the arm
+    /// may run.
     private func storeMerging(_ goal: WatchmanArmSheetModel) async -> String? {
         guard goal.merging == .ask, let workbench = goal.snapshot.workbenchID else { return nil }
-        let pick = goal.mergePick
-        switch await effectiveAutoMerge(workbench: workbench) {
-        case let .failure(problem):
-            return WatchmanArmingCopy.mergingUnread(problem.line)
-        case let .success(settings) where settings.sources.autoMerge == "project":
-            let now = WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off
-            goal.fixMerging(now)
-            return now == pick ? nil : WatchmanArmingCopy.mergingChanged
-        case .success:
-            let outcome = await call(["watchman", "settings", "set", "--workbench", String(workbench),
-                                      "--key", "auto_merge", "--value", pick.rawValue], timeout: Self.editTimeout)
-            if let failure = outcome.failure { return WatchmanArmingCopy.saveFailed(failure) }
-            goal.fixMerging(pick)
+        let outcome = await call(["watchman", "settings", "set", "--workbench", String(workbench), "--key", "auto_merge",
+                                  "--value", goal.mergePick.rawValue, "--if-unset"], timeout: Self.editTimeout)
+        let now = await effectiveAutoMerge(workbench: workbench)
+        if case let .success(settings) = now, settings.sources.autoMerge == "project" {
+            goal.fixMerging(WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off)
             return nil
         }
+        if let failure = outcome.failure { return WatchmanArmingCopy.saveFailed(failure) }
+        if case let .failure(problem) = now { return WatchmanArmingCopy.mergingUnread(problem.line) }
+        // Stored, then reset to the default elsewhere: asked again.
+        return WatchmanArmingCopy.mergingUnset
     }
 
     private func setGoal(_ snapshot: WatchmanGoalSnapshot, _ body: Data) async -> (failure: String?, refused: Bool, stdout: Data) {

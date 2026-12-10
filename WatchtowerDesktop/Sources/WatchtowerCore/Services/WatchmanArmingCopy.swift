@@ -112,8 +112,8 @@ package enum WatchmanArmingCopy {
     package static let reloadHelp = "Shows the goal stored now in place of what is typed here"
     package static let sessionGone = "the session is gone"
     package static let targetGone = "the target is gone"
-    /// Someone set who merges while the sheet asked it.
-    package static let mergingChanged = "Who merges was set elsewhere. Check it, then hand over again."
+    /// The choice was stored and reset elsewhere before the arm.
+    package static let mergingUnset = "Who merges was reset elsewhere. Check it, then hand over again."
     package static let mergingQuestion = "Who merges on this project"
     package static let projectSettings = "Project settings"
     /// An SF Symbol name: the merging line.

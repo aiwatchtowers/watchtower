@@ -41,9 +41,9 @@ package final class WatchmanArmSheetModel {
         case none
     }
 
-    package static let maxGoal = 500
-    package static let maxCriterion = 300
-    package static let maxCriteria = 12
+    nonisolated package static let maxGoal = 500
+    nonisolated package static let maxCriterion = 300
+    nonisolated package static let maxCriteria = 12
 
     package private(set) var snapshot: WatchmanGoalSnapshot
     package let save: Save

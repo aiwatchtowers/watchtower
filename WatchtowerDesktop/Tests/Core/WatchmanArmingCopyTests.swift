@@ -163,7 +163,7 @@ final class WatchmanArmingCopyTests: XCTestCase {
                            + "take #4 back on its panel")
         XCTAssertEqual(Copy.nothingToHandOver, "Nothing to hand over: no agent session is running")
         XCTAssertTrue(Copy.updateCLI.hasPrefix("Update Watchtower's command-line tool"))
-        XCTAssertEqual(Copy.sessionsChanged, "The running sessions changed since this opened — this is the new set.")
+        XCTAssertEqual(Copy.sessionsChanged, "The sessions to hand over changed since this opened — this is the new set.")
         XCTAssertTrue(Copy.sidecarNote.hasPrefix("Handed to Watchman"))
     }
 

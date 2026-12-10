@@ -18,6 +18,7 @@ enum WatchmanGoalSheetShotFixtures {
             shot("hand-over-sheet-goal-draft-failed", model(.fixed(.umbrella), stored: false, draft: .failed)),
             shot("hand-over-sheet-goal-stale", stale(), content: .goal(subject: "#412 Export settings"),
                  error: WatchmanArmingCopy.changedElsewhere),
+            shot("hand-over-sheet-target", model(.ask, scope: .target(9)), content: target),
             shot("hand-over-sheet-tray-left-out", nil, content: tray(["#412 Export settings", "#415 Fix the login redirect"])),
             shot("hand-over-sheet-tray-no-goal", nil, content: tray([]))
         ]
@@ -28,14 +29,17 @@ enum WatchmanGoalSheetShotFixtures {
     }
 
     private static func model(
-        _ merging: WatchmanArmSheetModel.Merging, stored: Bool = true, draft: WatchmanArmSheetModel.DraftState = .none
+        _ merging: WatchmanArmSheetModel.Merging,
+        scope: WatchmanArmScope = .session(412),
+        stored: Bool = true,
+        draft: WatchmanArmSheetModel.DraftState = .none
     ) -> WatchmanArmSheetModel {
         WatchmanArmSheetModel(
             snapshot: WatchmanGoalSnapshot(
-                scope: .session(412), workbenchID: 1, sessionTarget: 9, text: "Export settings",
+                scope: scope, workbenchID: 1, sessionTarget: 9, text: "Export settings",
                 goal: stored ? "Settings can be exported and imported" : nil, criteria: stored ? criteria : [],
                 revision: stored ? 1 : 0),
-            save: .handOver, merging: merging, draft: draft)
+            save: scope == .target(9) ? .goalThenArm : .handOver, merging: merging, draft: draft)
     }
 
     private static func stale() -> WatchmanArmSheetModel {
@@ -48,6 +52,9 @@ enum WatchmanGoalSheetShotFixtures {
         .session(412), workbench: "acme-web",
         reply: WatchmanArmReply(protectionWarning: WatchmanArmingCopy.protectionWarning),
         subject: "#412 Export settings", sessions: ["#412 Export settings"])
+
+    private static let target = WatchmanArmSheetContent.handOver(
+        .target(9), workbench: "acme-web", reply: WatchmanArmReply(firstTime: false), subject: "#9 Export settings", sessions: [])
 
     private static func shot(
         _ name: String, _ model: WatchmanArmSheetModel?, content: WatchmanArmSheetContent = firstTime, error: String? = nil
