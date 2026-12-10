@@ -45,7 +45,7 @@ The same tab exists on the iPhone, over the relay.
 
 - **#2730 owns** the settings storage (migration 00222, already in the umbrella), `db.WatchmanEffectiveSettings`, `db.SetWatchmanProjectSetting` (returns the previous value; an empty value deletes the row and the default returns), `db.SetWatchmanProjectSettingIf`, the CLI/tower commands, the product tab in Settings, and the self-contained view `WatchmanProjectSettingsSection(workbenchID:)`. The key list is #2730's; this spec never hard-codes keys — the chat tool takes the list from #2730's package.
 - **#2732 owns** goals and criteria (`internal/watchmangoal`, migration 00224), the session's Watchman view, the per-goal chat (`context_type = 'watchman_goal'`), and the arming side-effects (`watchmanact.SyncArming`).
-- **This spec owns** the Watchman tab, the orchestrator chat and its tools, the Now paragraph, the feed, the Project setup page (mounting #2730's section), the header change, the Inbox journal move, the phone segment, and the WATCHMAN-04/AGENT-07 amendment with its guards. Migration **00223**.
+- **This spec owns** the Watchman tab, the orchestrator chat and its tools, the Now paragraph, the feed, the Project setup page (mounting #2730's section), the header change, the Inbox journal move, the phone segment, and the WATCHMAN-04/AGENT-07 amendment with its guards. Migration **00225**.
 
 ## 4. Mac UI
 
@@ -90,7 +90,7 @@ A `WorkbenchPageScreen.projectSetup` replaces `agentSettings` (`WorkbenchesViewM
 
 ### 6.1 The chat
 
-- A conversation with `context_type = 'orchestrator'`, `context_id = <workbench id>`, `project_id = <workbench id>`; created on first use, one per workbench (`chatstore` lookup by context; a unique partial index in 00223 keeps it single).
+- A conversation with `context_type = 'orchestrator'`, `context_id = <workbench id>`, `project_id = <workbench id>`; created on first use, one per workbench (`chatstore` lookup by context; a unique partial index in 00225 keeps it single).
 - A turn runs the **compose route** (the Inbox Tune precedent): `watchtower ai query --persist --compose orchestrator --conversation N --context-type orchestrator --context-id <wb> --tools chat --surface orchestrator --prompt-stdin`. One process per turn: the system prompt is built per turn, so the **fresh project state** (D8) needs no extra machinery, and the warm pool (CHAT-03) is not touched. #2732 adds `watchman_goal` to the same route. Both use one registry, agreed with #2732 and introduced by whichever task reaches the umbrella first: `composeKinds map[string]composeKind` in `cmd/ai_query_compose.go` (`Surface`, `ContextID(ctx, d, conv)`, `NotThisKind error`, `Compose(…) (system, prompt, err)`); `checkQueryCompose` requires `--compose` ∈ the registry, `--surface == kind.Surface`, `--context-type ==` the key, and refuses `--read-folder*` for every kind; the hub keeps one set of compose kinds keyed by the payload's `context_type` (no new `tune_*`-style kinds). The `TestTune*` and compose tests stay green unedited. The orchestrator row: `Surface = "orchestrator"`, `ContextID` = the workbench id, `Compose` = `orchestrator.SystemPrompt(Brief)` + the replay.
 - The compose turn lock already serialises turns of one conversation: a second send while a turn runs is refused `turn_running` (Mac: composer disabled; phone: "a turn is running").
 - Model: the chat tier of the owner's provider (`chat` routing), so `provider-fallback` applies. Owner-started (`aiconsent.WithOwnerStarted`), so it runs with background AI paused.
@@ -124,7 +124,7 @@ New surface `orchestrator` in `tools.ChatSurfaces()`, `testdata/chat_surfaces.tx
 
 Not on this surface: shell, file write, merge/push/release/TestFlight, product settings (`owner_instructions`, product keys, removing or editing any hard limit), `coach accept|decline` (owner buttons in the feed), arming of another workbench's sessions.
 
-**Trust.** Migration 00223 seeds `tool_trust (tool, 'orchestrator', 'execute')` for the write tools above (`INSERT OR IGNORE`); `TrustSurfaces` gains `orchestrator`. External tools on this surface resolve `ask` as everywhere (AGENT-03). Every call is an `agent_actions` row with `surface = 'orchestrator'`, `context_type`/`context_id` set.
+**Trust.** Migration 00225 seeds `tool_trust (tool, 'orchestrator', 'execute')` for the write tools above (`INSERT OR IGNORE`); `TrustSurfaces` gains `orchestrator`. External tools on this surface resolve `ask` as everywhere (AGENT-03). Every call is an `agent_actions` row with `surface = 'orchestrator'`, `context_type`/`context_id` set.
 
 **First hand-over (D23).** `HandOver` does not turn Watchman on; today only `watchman arm` does (`watchmanTurnOnAll` in `cmd/watchman_arming.go`). Its body moves into a function without the cobra command, which `arm` and this surface both call: the MCP server gets it as a `TurnOn(ctx, workbenchID) (estimate, turnedOn, err)` closure from `cmd`. It writes nothing to stdout, which is the MCP stream; what it has to say goes into the result. Order for `hand_over` and `start_session` with `watchman`: the D22 check, `TurnOn`, the session start (if any), `HandOver`, then the learner wake that `arm` does. A `TurnOn` error starts and arms nothing.
 
@@ -132,13 +132,13 @@ Not on this surface: shell, file write, merge/push/release/TestFlight, product s
 
 ### 6.3 Undo
 
-Table `orchestrator_undo (action_id INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE, kind TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL, undone_at TEXT)` (00223). When the tool's write takes a transaction (`set_watchman_setting`, `move_target`, `set_instructions`, `set_board_columns`, `set_project_goal`), the undo row is written in it. `hand_over`, `take_back`, `set_goal` and `add_hard_limit` call functions that commit on their own (`watchmangoal`, `watchmanact`), so their undo row is written right after. A crash in between leaves the change **without** an undo: the action settles as "interrupted — result unknown" (§7), nothing is rolled back by itself, and the line names the place to revert by hand (the session's Watchman switch, the target's goal, Project setup → Watchman → Limits). A limit left this way only restricts.
+Table `orchestrator_undo (action_id INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE, kind TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL, undone_at TEXT)` (00225). When the tool's write takes a transaction (`set_watchman_setting`, `move_target`, `set_instructions`, `set_board_columns`, `set_project_goal`), the undo row is written in it. `hand_over`, `take_back`, `set_goal` and `add_hard_limit` call functions that commit on their own (`watchmangoal`, `watchmanact`), so their undo row is written right after. A crash in between leaves the change **without** an undo: the action settles as "interrupted — result unknown" (§7), nothing is rolled back by itself, and the line names the place to revert by hand (the session's Watchman switch, the target's goal, Project setup → Watchman → Limits). A limit left this way only restricts.
 
 `undo` (tool) and `orchestrator.undo` (tower command, the feed's **undo** link) apply `before` only if the current value still equals `after` (compare-and-set); otherwise ⊘ "changed after — not undone". An undo is itself an action row; `undone_at` is set by CAS so two undos of one action do one write.
 
 ### 6.4 The Now paragraph
 
-Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, trigger TEXT NOT NULL, built_at TEXT NOT NULL, error TEXT, error_at TEXT)` (00223).
+Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, trigger TEXT NOT NULL, built_at TEXT NOT NULL, error TEXT, error_at TEXT)` (00225).
 
 - **Rebuild on event**, not on a timer: a session started or finished, an ask opened or answered, a twin item finished, a target status change. The daemon marks the workbench dirty; a mechanical sweep rebuilds dirty workbenches at most once per 5 minutes each, via `orchestrator.BuildNow` (light tier, input = `Brief`, ≤ 600 chars out).
 - It is a **background** model call: behind `aiPhase` (background AI consent). Paused → no rebuild, the card shows the last paragraph with "paused".
@@ -152,7 +152,7 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 ### 6.6 Tower and hub
 
 - Tower commands (registered in `internal/tower/commands`, `make gen-interface`): `orchestrator.feed`, `orchestrator.now_refresh`, `orchestrator.undo`, `orchestrator.clear`, `orchestrator.confirm`, `orchestrator.setup` (read: instructions, procedure, columns, the project goal, and the Watchman block #2730 asked for — `auto_merge` with its source (`project|default`) and last-saved value, hard limits read-only, and #2730's learning line, plus `Armed`, `PreFill` and `PreFillHint` (`db.WatchmanEffectiveSettings` → `{Values, LastSaved, Armed, PreFill, PreFillHint}`, plan `2026-12-09-watchman-settings.md` Task 1; hint strings are #2730's) so the phone pre-fills the setup card as the Mac does — all read through `db.WatchmanEffectiveSettings`; #2730 dropped its own `watchman.settings` read for this).
-- Hub: slice `orchestrator_feed` (per workbench, pushed on the same events that dirty Now plus chat writes); chat turns over the shared compose kinds keyed by `context_type` (§6.1); these kinds are not in `NonIdempotentKinds`: as in `tune_turn`, the phone sends a `client_key`, the turn id is `hub-<client_key>`, and a resend finds that turn under the conversation's lock and answers it with `already: true` instead of running it again — also after a hub restart or a Clear. Clear deletes the messages, so the key lives apart: table `orchestrator_turns (turn_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL, owner_message_id INTEGER NOT NULL, created_at TEXT NOT NULL)` (00223), written in the transaction that stores the owner's message. For an `orchestrator` conversation both checks read it: the hub's lookup and the child's `turn_exists` check under the turn lock. Clear keeps its rows; the retention sweep deletes them after 14 days, past the 7 days an action can wait (`ActionMaxAge`).
+- Hub: slice `orchestrator_feed` (per workbench, pushed on the same events that dirty Now plus chat writes); chat turns over the shared compose kinds keyed by `context_type` (§6.1); these kinds are not in `NonIdempotentKinds`: as in `tune_turn`, the phone sends a `client_key`, the turn id is `hub-<client_key>`, and a resend finds that turn under the conversation's lock and answers it with `already: true` instead of running it again — also after a hub restart or a Clear. Clear deletes the messages, so the key lives apart: table `orchestrator_turns (turn_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL, owner_message_id INTEGER NOT NULL, created_at TEXT NOT NULL)` (00225), written in the transaction that stores the owner's message. For an `orchestrator` conversation both checks read it: the hub's lookup and the child's `turn_exists` check under the turn lock. Clear keeps its rows; the retention sweep deletes them after 14 days, past the 7 days an action can wait (`ActionMaxAge`).
 - **Phone reads**: the phone has no general route to tower commands, so the setup reaches it as a second slice `orchestrator_setup` (per workbench), built from the same Go function as the tower command `orchestrator.setup`; the feed is `orchestrator_feed`. Record `orchestrator_setup-<workbench id>`:
 
   ```json
@@ -207,7 +207,7 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 | Phone tap | Confirm, undo or Clear reaches the Mac after more than 10 minutes | `expired`, nothing written, the card stays (§6.6) | `TestWatchmanAct_StaleOrchestratorTapExpires` (one row per command) |
 | Phone turn | the answer was lost, the chat was cleared, the phone resends | the first turn is answered, nothing runs again | `TestOrchestratorTurn_ResendAfterClear` |
 | Retention sweep | crash mid-delete | one `DELETE … WHERE created_at < ?` per table (messages, `orchestrator_turns`); a rerun is idempotent | `TestOrchestratorRetention_Idempotent` |
-| Migration 00223 | fails mid-way | additive tables + `INSERT OR IGNORE`, one goose transaction | schema goldens |
+| Migration 00225 | fails mid-way | additive tables + `INSERT OR IGNORE`, one goose transaction | schema goldens |
 
 ## 8. Races and writers
 
@@ -232,9 +232,9 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
   - `TestWatchmanArm_RefusedUnderAgent` — unchanged.
   - new `TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn` — the tool refuses with no conversation, with another context type, on the `project`/`main`/`target` surfaces, and when the turn's last user message is not the owner's.
   - new `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` — `mcp --surface project` (terminal sessions) and automation surfaces never list an orchestrator write tool.
-- **AGENT-07** — "only the owner approves" stays for `actions approve|apply|trust`; amended: the `orchestrator` surface's write tools are `execute` by the 00223 seed, which a migration writes, not an agent; `actions trust <tool> --surface orchestrator` stays an owner verb. Guards:
+- **AGENT-07** — "only the owner approves" stays for `actions approve|apply|trust`; amended: the `orchestrator` surface's write tools are `execute` by the 00225 seed, which a migration writes, not an agent; `actions trust <tool> --surface orchestrator` stays an owner verb. Guards:
   - the existing `TestAgent07_*` — unchanged.
-  - new `TestAgent07_OrchestratorTrustIsSeedOnly` — 00223 seeds exactly the listed tools, and `actions trust … orchestrator` under agent markers is refused.
+  - new `TestAgent07_OrchestratorTrustIsSeedOnly` — 00225 seeds exactly the listed tools, and `actions trust … orchestrator` under agent markers is refused.
   - Amended as well: a third phone approve path. `orchestrator.confirm` approves or rejects a pending card of an `orchestrator` conversation, external actions included. It has the conditions `chat_action_answer` has: the owner's tap on a linked phone, the `permissions` grant read at the call, and `Registry.ApproveSeen` pinned to the `args_sha256` the phone showed. It offers no Allow always. No tool and no CLI verb reaches it.
   - new `TestAgent07_OrchestratorConfirmIsPhoneOwnerOnly` — refused over the socket, without the grant, with a missing or different `args_sha256`, and for an action of another conversation; nothing is executed.
   - new `TestAgent07_OrchestratorUndoClearNeedDesktop` — over the socket both are refused for a caller that is not the signed Desktop.
@@ -264,9 +264,11 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 | Inbox journal view tests (`WatchmanJournalViewModel` tests) | yes | they move with the view to the console; the WATCHMAN-03 feedback test (`WatchmanFeedbackQueriesTests`) stays unchanged |
 | TestProj23 delivery, TestFeed05 phone slice tests | no | new slice gets its own tests |
 
-## 10. Migration 00223
+## 10. Migration 00225
 
-`00223_watchman_orchestrator.sql`: `orchestrator_now`, `orchestrator_undo`, `orchestrator_turns`, the unique partial index `ON chat_conversations(context_id) WHERE context_type = 'orchestrator'`, the `tool_trust` seed. Mirrored into `schema.sql`; Down drops the tables, the index and the seeded rows.
+The number is after #2732's 00224, which is already in the umbrella: goose runs without allow-missing, so a database at 00224 would refuse a later 00223. 00223 stays unused (gaps are allowed). If another migration takes 00225 first, this one takes the next free number when it merges.
+
+`00225_watchman_orchestrator.sql`: `orchestrator_now`, `orchestrator_undo`, `orchestrator_turns`, the unique partial index `ON chat_conversations(context_id) WHERE context_type = 'orchestrator'`, the `tool_trust` seed. Mirrored into `schema.sql`; Down drops the tables, the index and the seeded rows.
 
 ## 11. Promises → tests
 
