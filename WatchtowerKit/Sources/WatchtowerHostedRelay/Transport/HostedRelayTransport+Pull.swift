@@ -21,6 +21,8 @@ extension HostedRelayTransport {
             _ = await ending.result
         }
         zonesToPull.formUnion(zones)
+        // A pull in flight starts the zone's lane again at once if its lane is done (`runLanes`).
+        if pullTask != nil { wakeLanes() }
         let task = pullTask ?? Task { try await self.drainPulls() }
         pullTask = task
         // A caller cancelled (the app left mid-read, `HubSession.setActive(false)`) stops the pull it waits on.
@@ -29,6 +31,58 @@ extension HostedRelayTransport {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// A socket event's pull of `lanes`, started or joined without waiting for it (#2771): the zones are owed and the
+    /// lanes woken (or a pull started) in this step on the actor, so the next event is delivered at once. A watcher
+    /// per pull logs its failure; the end of the attach cancels the pull (`endAttach`), as it did while the event
+    /// reader awaited it. A cancelled pull still ending is not waited on here either: the zones wait aside, and its
+    /// watcher pulls them once it has ended (unless the socket went meanwhile).
+    func pullForEvent(_ lanes: [CloudZoneID]) {
+        if let ending = pullTask, ending.isCancelled {
+            zonesAfterCancelledPull.formUnion(lanes)
+            guard afterCancelledPullWatcher == nil else { return }
+            let token = afterCancelledPullToken
+            afterCancelledPullWatcher = Task { [weak self] in
+                _ = await ending.result
+                await self?.pullAfterCancelledPull(token: token)
+            }
+            return
+        }
+        zonesToPull.formUnion(lanes)
+        eventOwedZones.formUnion(lanes)
+        let task: Task<Void, any Error>
+        if let running = pullTask {
+            wakeLanes()
+            task = running
+        } else {
+            task = Task { try await self.drainPulls() }
+            pullTask = task
+        }
+        guard eventPullWatchers[task] == nil else { return }
+        let kind = Self.kind(lanes[0])
+        eventPullWatchers[task] = Task { [weak self] in
+            do {
+                try await task.value
+            } catch {
+                Self.logger.error("relay pull after a zone event failed, \(kind, privacy: .public)")
+            }
+            await self?.forgetEventPullWatcher(task)
+        }
+    }
+
+    private func pullAfterCancelledPull(token: Int) {
+        // A watcher an ended attach left behind: the state belongs to the next attach's watcher.
+        guard token == afterCancelledPullToken else { return }
+        afterCancelledPullWatcher = nil
+        let zones = zonesAfterCancelledPull
+        zonesAfterCancelledPull = []
+        guard !zones.isEmpty, !Task.isCancelled else { return }
+        pullForEvent(CloudZoneID.allCases.filter(zones.contains))
+    }
+
+    private func forgetEventPullWatcher(_ task: Task<Void, any Error>) {
+        eventPullWatchers[task] = nil
     }
 
     /// Buffers a zone event's own records in place of a `changes` read (live link R1); true when `zone` needs no
@@ -62,59 +116,123 @@ extension HostedRelayTransport {
         return true
     }
 
-    /// Pulls the owed zones until none is owed, each pass reading its zones concurrently. The last check and the
-    /// end of the pull are one step on the actor, so a caller that joins is always served. A zone that fails does
-    /// not stop the others' reads; the pull then throws the first failure.
+    /// Pulls the owed zones until none is owed and no lane runs, each zone in its own lane (#2771). A zone owed while
+    /// its lane runs is read again as soon as that lane ends, even while another zone's lane still runs: the mailbox
+    /// (the Mac's heartbeat copy) never waits for an overnight data-zone tail. One zone never has two lanes at once
+    /// (each lane pages from the cursor the other would move). The last check and the end of the pull are one step on
+    /// the actor, so a caller that joins is always served. A zone that fails does not stop the lanes already running;
+    /// after it only a zone a new event owes starts a lane, and only beside one still running (`runLanes`). The pull
+    /// then throws the first failure, clearing what is still owed. A zone an event owes that got no lane (it
+    /// joined the last lane running, or came as that lane ended) gets one fresh pull, as the event's own read: the
+    /// failed lane is not retried, so a zone that keeps failing is read again only on its next event. A cancelled
+    /// pull (the socket went, the app left) starts none, and the events of an ended attach owe nothing (`endAttach`).
     private func drainPulls() async throws {
         var buffered = false
-        do {
-            while !zonesToPull.isEmpty {
-                let zones = CloudZoneID.allCases.filter(zonesToPull.contains)
-                zonesToPull.removeAll()
-                let (pulled, failure) = await pullConcurrently(zones)
-                buffered = buffered || pulled
-                if let failure { throw failure }
-            }
-        } catch {
-            zonesToPull.removeAll()
-            pullTask = nil
-            traffic.logPass(to: Self.logger)
-            if buffered { engineFetchedHandler?() }
-            throw error
-        }
+        var failure: (any Error)?
+        // Leaving the lanes' task group may suspend: a zone owed then is read by another round, not dropped.
+        repeat {
+            let round = await runLanes()
+            buffered = buffered || round.buffered
+            failure = round.failure
+        } while failure == nil && !zonesToPull.isEmpty
+        if failure != nil { zonesToPull.removeAll() }
+        let rescued = eventOwedZones
+        eventOwedZones = []
         pullTask = nil
         traffic.logPass(to: Self.logger)
         if buffered { engineFetchedHandler?() }
+        if failure != nil, !Task.isCancelled, !rescued.isEmpty {
+            pullForEvent(CloudZoneID.allCases.filter(rescued.contains))
+        }
+        if let failure { throw failure }
     }
 
-    /// Reads `zones` concurrently; whether any buffered, and the first failure. Only the starts are in order (the
-    /// data zone first): each zone's first request is handed over for sending before the next zone starts.
-    private func pullConcurrently(_ zones: [CloudZoneID]) async -> (buffered: Bool, failure: (any Error)?) {
-        await withTaskGroup(of: Result<Bool, any Error>.self) { group in
-            for zone in zones {
-                let started = Latch()
-                group.addTask {
-                    defer { started.fire() }
-                    do {
-                        let pulled = try await HostedRelayClient.$submitted.withValue({ started.fire() }, operation: {
-                            try await self.pullZone(zone)
-                        })
-                        return .success(pulled)
-                    } catch {
-                        return .failure(error)
-                    }
-                }
-                await started.wait()
-            }
+    /// Runs a lane for every owed zone without one until none is owed and none runs; whether any buffered, and the
+    /// first failure. Only the starts are in order (the data zone first): each lane's first request is handed over for
+    /// sending before the next lane starts. While a lane runs, a waker child waits for `pullZones` to owe a zone, so a
+    /// zone owed after its own lane ended starts again without waiting for the others. After a failure the same holds
+    /// only for a zone a socket event owes (the Mac's next heartbeat copy, its first read failed, does not wait for a
+    /// long data zone): a zone only a fetch owes stays owed until the pull ends, and so does any zone once no lane
+    /// runs. A cancelled pull starts no new lane: what it still owes is its failure.
+    private func runLanes() async -> (buffered: Bool, failure: (any Error)?) {
+        laneWakeOwed = false
+        return await withTaskGroup(of: (CloudZoneID, Result<Bool, any Error>)?.self) { group in
+            var running: Set<CloudZoneID> = []
+            var waking = false
             var buffered = false
             var failure: (any Error)?
-            for await result in group {
+            while true {
+                for zone in CloudZoneID.allCases where zonesToPull.contains(zone) && !running.contains(zone) {
+                    if Task.isCancelled {
+                        failure = failure ?? CancellationError()
+                        break
+                    }
+                    // Past a refused zone, not out of the pass: the next one may be an event's.
+                    guard failure == nil || (!running.isEmpty && eventOwedZones.contains(zone)) else { continue }
+                    zonesToPull.remove(zone)
+                    eventOwedZones.remove(zone)
+                    running.insert(zone)
+                    let started = Latch()
+                    group.addTask {
+                        defer { started.fire() }
+                        do {
+                            let pulled = try await HostedRelayClient.$submitted.withValue({ started.fire() }, operation: {
+                                try await self.pullZone(zone)
+                            })
+                            return (zone, .success(pulled))
+                        } catch {
+                            return (zone, .failure(error))
+                        }
+                    }
+                    await started.wait()
+                }
+                if running.isEmpty {
+                    // Ending the waker suspends, and a caller may owe a zone meanwhile: check again after it.
+                    if waking {
+                        wakeLanes()
+                        _ = await group.next()
+                        waking = false
+                        continue
+                    }
+                    // The start pass started nothing, without suspending: the pull ends in this step.
+                    break
+                }
+                if !waking {
+                    group.addTask { await self.waitForOwedZone(); return nil }
+                    waking = true
+                }
+                guard let next = await group.next() else { break }
+                guard let (zone, result) = next else {
+                    waking = false
+                    continue
+                }
+                running.remove(zone)
                 switch result {
                 case .success(let pulled): buffered = buffered || pulled
                 case .failure(let error): failure = failure ?? error
                 }
             }
+            laneWakeOwed = false
             return (buffered, failure)
+        }
+    }
+
+    /// The waker's wait: returns at once for a wake that came before it.
+    private func waitForOwedZone() async {
+        if laneWakeOwed {
+            laneWakeOwed = false
+            return
+        }
+        await withCheckedContinuation { laneWake = $0 }
+    }
+
+    /// Wakes the pull's waker, or leaves the wake for it if it is not waiting yet.
+    private func wakeLanes() {
+        if let wake = laneWake {
+            laneWake = nil
+            wake.resume()
+        } else {
+            laneWakeOwed = true
         }
     }
 
@@ -147,6 +265,9 @@ extension HostedRelayTransport {
             request.limit = Self.pageLimit
             request.resync = fromZero
             energy?.record(zone == .data ? .dataZonePoll : .relayZonePoll)
+            // The pass this page belongs to, read before it is requested: a resync starting while the page's
+            // attachments download makes all of them the old pass's (`reportProgress`).
+            let generation = store.relayResyncGeneration(zone)
             let page: Relay_V1_ChangesResult
             do {
                 page = try await call(zone) { try await self.session.changes(request) }
@@ -185,15 +306,15 @@ extension HostedRelayTransport {
                 if record.deleted {
                     deleted.append(record.name)
                 } else {
-                    changed.append(try await incoming(record, zone: zone))
+                    changed.append(try await incoming(record, zone: zone, generation: generation))
                 }
             }
             try store.bufferRelayPage(zone: zone, changed: changed, deleted: deleted, newSeq: page.newSeq, resync: resync)
             if !changed.isEmpty || !deleted.isEmpty {
                 buffered = true
                 // After the page's transaction: the stored page is what the phone may show while the rest downloads.
-                // The data zone only: the replica reads nothing else, and the relay feed waits for the pull's end.
-                if zone == .data { pageBufferedHandler?() }
+                // Every zone, named: a mailbox page carries the Mac's heartbeat copy (#2771).
+                pageBufferedHandler?(zone)
             }
             since = page.newSeq
             if !page.more { break }
@@ -244,13 +365,33 @@ extension HostedRelayTransport {
     /// A server record as the buffer keeps it (R7: the writer's clock is `serverAt`; no author),
     /// its attachment downloaded to the stash first, except an attachment this device uploaded
     /// itself (a recording: nothing on the phone reads it back) or one gone by the download
-    /// (`download` answers nil): those records are kept without a file (#1469).
-    private func incoming(_ record: Relay_V1_Record, zone: CloudZoneID) async throws -> CloudRecord {
+    /// (`download` answers nil): those records are kept without a file (#1469). Each attachment that came back is
+    /// progress (`reportProgress`) when it is new ground; a gone one downloaded nothing and is not. `generation`: the
+    /// store's resync generation when the page was requested.
+    private func incoming(_ record: Relay_V1_Record, zone: CloudZoneID, generation: UInt64) async throws -> CloudRecord {
         guard !record.attachmentID.isEmpty,
               try !store.isRelayOwnAttachment(record.attachmentID, name: record.name, zone: zone) else {
             return Self.cloudRecord(record, zone: zone)
         }
-        return Self.cloudRecord(record, zone: zone, asset: try await download(record, zone: zone))
+        let asset = try await download(record, zone: zone)
+        if asset != nil { reportProgress(record.recordSeq, zone: zone, generation: generation) }
+        return Self.cloudRecord(record, zone: zone, asset: asset)
+    }
+
+    /// Calls `progressHandler` for a download past the zone's mark and raises the mark (#2771). A page that fails
+    /// on one attachment keeps its cursor, so the next pull downloads the same records again: below the mark, they
+    /// are not progress, and a page stuck that way reports nothing. The mark starts over once per resync start
+    /// (the store's `relayResyncGeneration`), never per pull: a resync reads the zone from 0 again, which is real
+    /// progress, while a resync still pending after a failed page keeps its generation and its mark. `generation` is
+    /// the one the page was requested under: when a resync started since, the page's downloads belong to the pass it
+    /// replaced and are dropped, the new pass's mark untouched.
+    private func reportProgress(_ seq: UInt64, zone: CloudZoneID, generation: UInt64) {
+        guard generation == store.relayResyncGeneration(zone) else { return }
+        var mark = progressMarks[zone] ?? (generation: generation, seq: 0)
+        if mark.generation != generation { mark = (generation, 0) }
+        guard seq > mark.seq else { return }
+        progressMarks[zone] = (generation, seq)
+        progressHandler?()
     }
 
     /// The relay's `Record` as a `CloudRecord` of `zone` (pages and conflicts).

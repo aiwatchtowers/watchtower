@@ -14,22 +14,34 @@ final class ReplicaFreshnessTests: XCTestCase {
     /// 2026-11-16 16:00 UTC.
     private let now = Date(timeIntervalSince1970: 1_794_844_800)
 
+    /// `age` is the merged stamp's (the Mac alive by its newer of the DataZone and mailbox stamps), `dataAge` the
+    /// DataZone record's own (default: the same, no newer mailbox stamp).
     private func beat(
-        age: TimeInterval, published: TimeInterval? = nil, stuck: TimeInterval? = nil, name: String = "Acme Mac"
+        age: TimeInterval,
+        dataAge: TimeInterval? = nil,
+        published: TimeInterval? = nil,
+        stuck: TimeInterval? = nil,
+        name: String = "Acme Mac"
     ) -> HeartbeatPayload {
         HeartbeatPayload(
             updatedAt: now.addingTimeInterval(-age), appVersion: "1", hubID: "h", macName: name, flavor: .default,
             lastPublishAt: published.map { now.addingTimeInterval(-$0) }, lastRelayAt: nil, relayBacklog: 0,
             accounts: [], enabledAt: now, ownerUser: "", sharing: .none,
-            stuckSince: stuck.map { now.addingTimeInterval(-$0) })
+            stuckSince: stuck.map { now.addingTimeInterval(-$0) }, dataUpdatedAt: now.addingTimeInterval(-(dataAge ?? age)))
     }
 
+    /// `movedAgo`: how long since the load last moved (`HubSession.loadProgressAt`); nil while no load runs.
     private func line(
-        _ heartbeat: HeartbeatPayload?, linked: Bool = true, unansweredFor: TimeInterval? = nil, showsOffline: Bool = true
+        _ heartbeat: HeartbeatPayload?,
+        linked: Bool = true,
+        unansweredFor: TimeInterval? = nil,
+        movedAgo: TimeInterval? = nil,
+        showsOffline: Bool = true
     ) -> ReplicaFreshness? {
         ReplicaFreshness(
             heartbeat: heartbeat, linked: linked, relayUnansweredSince: unansweredFor.map { now.addingTimeInterval(-$0) },
-            showsOffline: showsOffline, now: now, calendar: calendar, locale: locale)
+            loadProgressAt: movedAgo.map { now.addingTimeInterval(-$0) }, showsOffline: showsOffline, now: now,
+            calendar: calendar, locale: locale)
     }
 
     func testFreshDataShowsNothing() {
@@ -105,5 +117,85 @@ final class ReplicaFreshnessTests: XCTestCase {
         let model = try XCTUnwrap(line(beat(age: 3_600)))
         XCTAssertNotEqual(model.toneUse.tone, .orange)
         XCTAssertFalse(model.toneUse.isWaitingOrAsk)
+    }
+
+    // MARK: - Catching up (#2771)
+
+    /// A night away: the data's own stamp yesterday 18:02, the Mac alive by its mailbox stamp a minute ago.
+    private let yesterday1802: TimeInterval = 21 * 3_600 + 58 * 60
+
+    func testCatchingUpWhenMacFreshButDataOld() throws {
+        let model = try XCTUnwrap(line(beat(age: 60, dataAge: yesterday1802, published: yesterday1802), movedAgo: 10))
+        XCTAssertEqual(model.state, .catchingUp)
+        XCTAssertEqual(model.text, "Updated yesterday 18:02 · loading from Acme Mac")
+        XCTAssertEqual(model.tone, .secondary)
+        XCTAssertEqual(model.toneUse.tone, .secondary)
+        XCTAssertEqual(model.glyph, "arrow.triangle.2.circlepath")
+    }
+
+    func testTheWarningStatesKeepRedAndTheWarningGlyph() throws {
+        let stale = try XCTUnwrap(line(beat(age: 3_600, published: 3_600)))
+        let stuck = try XCTUnwrap(line(beat(age: 60, published: 60, stuck: 3_600)))
+        let offline = try XCTUnwrap(line(beat(age: 60, published: 60), unansweredFor: 60))
+        for model in [stale, stuck, offline] {
+            XCTAssertEqual(model.tone, .red, "\(model.state)")
+            XCTAssertEqual(model.glyph, "exclamationmark.arrow.circlepath", "\(model.state)")
+        }
+    }
+
+    /// The Mac's own last stamp is old (the mailbox copy too): it is gone, whatever the load does.
+    func testStaleWinsOverCatchingUp() throws {
+        let model = try XCTUnwrap(line(beat(age: 3_600, dataAge: 2 * 3_600, published: 2 * 3_600), movedAgo: 10))
+        XCTAssertEqual(model.state, .stale)
+        XCTAssertEqual(model.text, "Updated 14:00 · Acme Mac is not sending updates")
+        XCTAssertEqual(line(beat(age: 60, dataAge: 3_600), unansweredFor: 60, movedAgo: 10)?.state, .offline, "offline first")
+    }
+
+    /// Yesterday's `stuck_since` says nothing while the data itself is that old: the line says the load.
+    func testOldStuckSinceNeverShownWhileCatchingUp() throws {
+        let model = try XCTUnwrap(line(beat(age: 60, dataAge: yesterday1802, stuck: yesterday1802 + 600), movedAgo: 10))
+        XCTAssertEqual(model.state, .catchingUp)
+        XCTAssertEqual(line(beat(age: 60, dataAge: yesterday1802, stuck: yesterday1802 + 600))?.state, .stale, "no load: stale")
+    }
+
+    func testNoLoadRunningIsStaleNotCatchingUp() throws {
+        let model = try XCTUnwrap(line(beat(age: 60, dataAge: yesterday1802, published: yesterday1802), movedAgo: nil))
+        XCTAssertEqual(model.state, .stale)
+        XCTAssertEqual(model.text, "Updated yesterday 18:02 · Acme Mac is not sending updates")
+    }
+
+    func testNoPageForTheCapIsStale() {
+        let old = beat(age: 60, dataAge: yesterday1802)
+        XCTAssertEqual(line(old, movedAgo: ReplicaFreshness.catchUpLimit - 1)?.state, .catchingUp)
+        XCTAssertEqual(line(old, movedAgo: ReplicaFreshness.catchUpLimit)?.state, .stale)
+        XCTAssertEqual(ReplicaFreshness.catchUpLimit, 5 * 60)
+    }
+
+    /// The cap counts from the last page, not the load's start: a load that has run for an hour, a page every four
+    /// minutes, is still catching up at each check, whatever the data's age.
+    func testSlowLoadThatKeepsDeliveringPagesStaysCatchingUp() {
+        for dataAge: TimeInterval in [yesterday1802, 2 * 86_400] {
+            for movedAgo in [0.0, 60, 239, ReplicaFreshness.catchUpLimit - 1] {
+                XCTAssertEqual(line(beat(age: 60, dataAge: dataAge), movedAgo: movedAgo)?.state, .catchingUp, "\(movedAgo)")
+            }
+        }
+    }
+
+    /// The merged stamp is only ever the Mac's own: one older than the stale limit reads stale, loading or not.
+    func testMailboxStampNeverMakesAGoneMacLookAlive() {
+        let gone = beat(age: 35 * 60, dataAge: yesterday1802)
+        XCTAssertEqual(line(gone, movedAgo: 1)?.state, .stale)
+        XCTAssertEqual(line(gone, movedAgo: 1)?.text, "Updated yesterday 18:02 · Acme Mac is not sending updates")
+    }
+
+    func testCatchingUpWithoutLastPublishShowsTheDataStamp() throws {
+        let model = try XCTUnwrap(line(beat(age: 0, dataAge: yesterday1802, published: nil), movedAgo: 0))
+        XCTAssertEqual(model.text, "Updated yesterday 18:02 · loading from Acme Mac", "the data's stamp, never the merged one")
+    }
+
+    /// Fresh data: a load running changes nothing, the line stays away (or says stuck, as before).
+    func testFreshDataWhileLoadingShowsNothing() {
+        XCTAssertNil(line(beat(age: 60, published: 60), movedAgo: 10))
+        XCTAssertEqual(line(beat(age: 60, published: 60, stuck: 3_600), movedAgo: 10)?.state, .stuck)
     }
 }

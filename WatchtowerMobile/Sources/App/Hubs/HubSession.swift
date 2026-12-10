@@ -273,6 +273,8 @@ final class HubSession {
     /// a call after every successful fetch (the heartbeat checks).
     @ObservationIgnored var onLinkSignal: (@MainActor (LinkSignal) -> Void)?
     @ObservationIgnored var onFetched: (@MainActor () -> Void)?
+    /// `heartbeat`'s stamp moved (`readHeartbeat`), maybe midway through a fetch (#2771).
+    @ObservationIgnored var onHeartbeatMoved: (@MainActor () -> Void)?
     /// A keybox (this phone's `device_grant`) was indexed: a rotation's new
     /// epoch keys, or Remove on the Mac. Fires after unlock, from the
     /// hydrator's `onRecordsApplied`.
@@ -301,9 +303,11 @@ final class HubSession {
     /// When the phone last fetched from the Mac successfully (Settings →
     /// Your Mac → Last sync); nil before the first successful fetch.
     private(set) var lastSyncAt: Date?
-    /// The Mac's heartbeat as the last successful fetch left it in the
-    /// replica; nil before one, or when the replica has none.
-    private(set) var heartbeat: HeartbeatPayload?
+    /// The Mac's heartbeat as the last read left it (`readHeartbeat`, merged with the mailbox stamp, #2771, its only
+    /// writer: settable for `HubSession+LoadProgress`); nil before one, or when the replica's DataZone has none.
+    var heartbeat: HeartbeatPayload?
+    /// When the current load last moved (#2771); its writers and their order are in `HubSession+LoadProgress`.
+    var loadProgressAt: Date?
     /// Why the last fetch failed (multi-hub spec §6.3: the hub's row shows
     /// it); a successful fetch clears it.
     private(set) var lastFetchError: String?
@@ -354,7 +358,7 @@ final class HubSession {
     /// session's clock: the start of an outage for the side reader's 60 s rule (sim rule 12) and Now's banner.
     private(set) var relayUnansweredSince: Date?
     @ObservationIgnored let hydrator: ReplicaHydrator
-    @ObservationIgnored private let feed: RelayFeed
+    @ObservationIgnored let feed: RelayFeed
     @ObservationIgnored let uploader: RecordingUploader
     /// Open while the app is active: only then may the uploader re-send a
     /// recording it saved before (board #724) — never on a launch into the
@@ -397,6 +401,9 @@ final class HubSession {
     @ObservationIgnored var pageApplyRunning = false
     @ObservationIgnored var pageApplyOwed = false
     @ObservationIgnored var pageApplied = 0
+    /// `peekMailboxHeartbeat`'s own pair, the shape of the two above (never theirs: a relay page owes no data apply).
+    @ObservationIgnored var heartbeatPeekRunning = false
+    @ObservationIgnored var heartbeatPeekOwed = false
     @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
     /// The boot's first fetch, begun as soon as the transport has started
     /// (`beginLaunchFetch`).
@@ -936,10 +943,9 @@ final class HubSession {
                 await cloud.setEngineFetchedHandler { [weak self] in
                     Task { @MainActor in await self?.applyBuffered() }
                 }
-                // A relay pull's stored page, while the rest of a long backlog still downloads (#2758).
-                await cloud.setPageBufferedHandler { [weak self] in
-                    Task { @MainActor in await self?.applyPulledPage() }
-                }
+                // A relay pull's stored page (#2758), and each new attachment within one (#2771): the load moved.
+                await cloud.setPageBufferedHandler { [weak self] zone in Task { @MainActor in await self?.pageBuffered(zone) } }
+                await cloud.setProgressHandler { [weak self] in Task { @MainActor in self?.noteLoadProgress() } }
                 // A launch into the background on the relay wants no socket: its fetches go over HTTPS, logging in when
                 // they must, and the first activation starts the transport (`setActive`). Read and set with no suspension,
                 // so an activation either finds this owed or came first and starts here.
@@ -1135,6 +1141,7 @@ final class HubSession {
 
     private func performFetch(_ trigger: FetchTrigger, depth: RemoteFetchDepth) async -> FetchOutcome {
         energy?.record(trigger.energyEvent)
+        noteLoadStarted()
         let hydrated: (applied: Int, deleted: Int)
         var remoteError: (any Error)?
         fetchesAwaitingRemote += 1
@@ -1187,6 +1194,7 @@ final class HubSession {
         let fetchedAt = now()
         lastSyncAt = fetchedAt
         lastFetchError = nil
+        loadProgressAt = nil
         sweepDeliveredAlerts(fetchedAt: fetchedAt)
         await postSharedAlerts()
         await adoptOrderedActions()
@@ -1253,18 +1261,6 @@ final class HubSession {
         onFetched?()
     }
 
-    /// Reads the Mac's heartbeat from the replica into `heartbeat`. A read
-    /// that fails keeps the last one: the fetch itself succeeded.
-    func readHeartbeat() {
-        do {
-            heartbeat = try store.reader.read { [store] db in
-                try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
-            }
-        } catch {
-            Self.logger.error("heartbeat read failed: \(String(describing: error), privacy: .public)")
-        }
-    }
-
     /// Scene phase: the safety poll pauses while the app is not active. On
     /// the return it fetches at once, unless the last successful fetch is
     /// under `SessionCadence.foregroundRefetchAfter(role:)` old (a Control
@@ -1294,6 +1290,7 @@ final class HubSession {
             return
         }
         activatedAt = now()
+        noteForegroundLoad()
         startOwedRelay()
         // A relay feed parked while away reads again on the return (relay client Phase 5).
         feedResumeOwed = true

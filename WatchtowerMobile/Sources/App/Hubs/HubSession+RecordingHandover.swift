@@ -157,7 +157,7 @@ extension HubSession {
     /// The Mac's name for this hub, from its last heartbeat.
     private func heldMacName() -> String? {
         let heartbeat = try? store.reader.read { db in
-            try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
+            try ReplicaStore.heartbeat(from: db, store: store)
         }
         guard let heartbeat, heartbeat.hubID == hubID else { return nil }
         return heartbeat.macName

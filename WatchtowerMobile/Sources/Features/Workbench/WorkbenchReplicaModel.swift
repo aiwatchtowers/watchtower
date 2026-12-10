@@ -59,7 +59,7 @@ struct WorkbenchReplicaSnapshot: Equatable {
             PermissionRequest.self, store: store, from: db, cache: cache, versions: versions
         )
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
-            try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
+            try ReplicaStore.heartbeat(from: db, store: store)
         }
         (snapshot.grants, snapshot.grantProblem) = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
             try readGrants(store: store, from: db)
