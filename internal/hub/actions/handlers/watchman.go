@@ -76,7 +76,6 @@ const (
 	watchmanThroughTargetMsg = "This session was handed to Watchman with its target — take the target back on your tower"
 	watchmanStillCoveredMsg  = "Watchman still decides here: this session's target was handed over too — take the target back on your tower"
 	watchmanArmedAgainMsg    = "This session was handed to Watchman again right after — take it back again if you mean to"
-	watchmanTakenBackMsg     = "This session was taken back after this — hand it over again if you mean to"
 	watchmanTargetGoneMsg    = "This target no longer exists on your tower"
 	watchmanSidecarWarning   = "Your tower could not update Watchman's list of sessions yet — it tries again at its next sync"
 	watchmanHooksWarning     = "Your tower could not set up Watchman's git guard for this folder yet — it tries again at its next sync"
@@ -185,7 +184,7 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 		accepted := h.d.Running.takeBacks.of(sessionID)
 		deps.InWrite = func() error {
 			if h.d.Running.takeBacks.of(sessionID) != accepted {
-				return &watchmanRefusal{conflict("taken_back", watchmanTakenBackMsg)}
+				return watchmangoal.ErrTakenBack
 			}
 			return nil
 		}
@@ -355,6 +354,7 @@ func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
 		code string
 	}{
 		{watchmangoal.ErrStale, "stale"},
+		{watchmangoal.ErrTakenBack, "taken_back"},
 		{watchmangoal.ErrSessionFinished, "finished"},
 		{watchmangoal.ErrSessionNotAgent, "not_agent"},
 		{watchmangoal.ErrTooLateToUndo, "too_late"},

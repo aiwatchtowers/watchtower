@@ -178,11 +178,17 @@ func (r HandOverRequest) Validate() error {
 // and the arming row in one transaction, then runs the arming effects. An
 // armed session keeps its arming row and gets the goal. The first hand-over
 // of a workbench turns Watchman and Agent analytics on there in the same
-// transaction.
+// transaction. The preparation may take long: a session that was armed when
+// it began and was taken back since is ErrTakenBack, whoever did it.
 func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
 	if err := r.Validate(); err != nil {
 		return HandOverResult{}, err
 	}
+	armings, err := db.WatchmanSessionArmings(ctx, deps.DB)
+	if err != nil {
+		return HandOverResult{}, err
+	}
+	armed, wasArmed := armings[r.SessionID]
 	workbench, plan, err := deps.planSession(ctx, r.SessionID)
 	if err != nil {
 		return HandOverResult{}, err
@@ -197,6 +203,11 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		}
 		if s.workbench != workbench {
 			return ErrStale // moved since the plan
+		}
+		if wasArmed {
+			if err := stillArmed(tx, r.SessionID, armed); err != nil {
+				return err
+			}
 		}
 		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
 			return err
@@ -219,6 +230,27 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		return HandOverResult{}, err
 	}
 	return res, nil
+}
+
+// stillArmed is ErrTakenBack when the arming row a covered sessionID is gone,
+// or is another one: it was taken back and armed again.
+func stillArmed(tx *sql.Tx, sessionID int64, a db.WatchmanSessionArming) error {
+	scope, ref := "session", sessionID
+	if a.TargetID != 0 {
+		scope, ref = "target", a.TargetID
+	}
+	var at string
+	err := tx.QueryRow(`SELECT armed_at FROM watchman_arming WHERE scope = ? AND ref_id = ?`, scope, ref).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTakenBack
+	}
+	if err != nil {
+		return fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	if now, err := time.Parse(time.RFC3339Nano, at); err != nil || !now.Equal(a.ArmedAt) {
+		return ErrTakenBack
+	}
+	return nil
 }
 
 // handOverTarget is the target the goal goes on; the session is bound to it.

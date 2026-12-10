@@ -438,3 +438,55 @@ func TestDeps_WriteHooks(t *testing.T) {
 		})
 	}
 }
+
+// A hand-over of a session that was armed when it began never arms it again
+// after a Take back made while it prepared, whoever took it back and whatever
+// arming covered it; a newer hand-over and an undo in between keep theirs.
+func TestHandOver_TakenBackWhilePreparing(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		scope     string // of the arming before
+		meanwhile func(t *testing.T, deps Deps, session, target int64)
+		want      error
+		by        string // the session's own arming after
+	}{
+		"session": {scope: "session", want: ErrTakenBack, meanwhile: func(t *testing.T, deps Deps, session, _ int64) {
+			_, err := TakeBack(ctx, deps, session, "owner_ui")
+			require.NoError(t, err)
+		}},
+		"through its target": {scope: "target", want: ErrTakenBack, meanwhile: func(t *testing.T, deps Deps, _, target int64) {
+			exec(t, deps.DB, `DELETE FROM watchman_arming WHERE scope = 'target' AND ref_id = ?`, target)
+		}},
+		"handed over again": {scope: "session", want: ErrTakenBack, by: "cli", meanwhile: func(t *testing.T, deps Deps, session, _ int64) {
+			_, err := TakeBack(ctx, deps, session, "owner_ui")
+			require.NoError(t, err)
+			_, err = deps.DB.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: testNow.Add(time.Minute), ArmedBy: "cli"})
+			require.NoError(t, err)
+		}},
+		"nothing": {scope: "session", by: "cli", meanwhile: func(*testing.T, Deps, int64, int64) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb := board(t)
+			target := newTarget(t, d, wb, 0)
+			session := newSession(t, d, wb, "claude", target)
+			ref := session
+			if c.scope == "target" {
+				ref = target
+			}
+			_, err := d.ArmWatchman(db.WatchmanArming{Scope: c.scope, RefID: ref, ArmedAt: testNow, ArmedBy: "cli"})
+			require.NoError(t, err)
+			other, _ := fakeDeps(d)
+			deps, syncs := fakeDeps(d)
+			deps.BeforeWrite = func() error { c.meanwhile(t, other, session, target); return nil }
+			r := request(session)
+			r.TargetID = target
+			_, err = HandOver(ctx, deps, r)
+			require.ErrorIs(t, err, c.want)
+			assert.Equal(t, c.by, armedBy(t, d, session))
+			if c.want != nil {
+				assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_goals`))
+				assert.Zero(t, *syncs)
+			}
+		})
+	}
+}

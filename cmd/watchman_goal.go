@@ -211,8 +211,16 @@ func watchmanGoalDeps(cmd *cobra.Command, cfg *config.Config, database *db.DB) w
 	}
 }
 
-// watchmanUndoTakeBack puts the session's last Take back back.
+// watchmanUndoTakeBack puts the session's Take back named by --taken-at back,
+// or the last one.
 func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
+	var takenAt time.Time // zero = the last one
+	if cmd.Flags().Changed("taken-at") {
+		var err error
+		if takenAt, err = time.Parse(time.RFC3339Nano, watchmanArmFlagTakenAt); err != nil || takenAt.IsZero() {
+			return fmt.Errorf("--taken-at %q is not the taken_at of a Take back", watchmanArmFlagTakenAt)
+		}
+	}
 	cfg, err := workspaceConfigFromFlags()
 	if err != nil {
 		return err
@@ -222,7 +230,7 @@ func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
-	res, err := watchmangoal.UndoTakeBack(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), watchmanArmFlagSession, time.Time{})
+	res, err := watchmangoal.UndoTakeBack(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), watchmanArmFlagSession, takenAt)
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // watchmanEnv is the env with a claude session in a real git worktree and
@@ -445,6 +446,22 @@ func TestHubWatchmanTakeBack_SupersedesHeldHandOver(t *testing.T) {
 	e.handOver()
 	if e.armings() != 1 {
 		t.Fatal("the later hand-over did not arm")
+	}
+}
+
+// A Take back on the Mac or in the terminal does not pass the hub: it beats a
+// held hand-over of a session that was armed already.
+func TestHubWatchmanHandOver_TakenBackElsewhere(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	finish := e.hold("watchman_hand_over", goalOf(target, 1))
+	deps := e.h.watchmanDeps(actions.Request{Action: wire.ActionRequest{Kind: "watchman_take_back"}})
+	if _, err := watchmangoal.TakeBack(context.Background(), deps, e.sid, "owner_ui"); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, finish(), "taken_back")
+	if e.armings() != 0 || e.scalar(`SELECT revision FROM watchman_goals WHERE target_id = ?`, target) != "1" {
+		t.Fatal("the hand-over wrote after the Take back")
 	}
 }
 

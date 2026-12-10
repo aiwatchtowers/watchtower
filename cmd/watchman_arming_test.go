@@ -88,6 +88,10 @@ func resetWatchmanArmFlags() {
 	watchmanArmFlagAllRunning, watchmanArmFlagCheck, watchmanArmFlagJSON = false, false, false
 	watchmanArmFlagOnly = nil
 	watchmanArmFlagInstructionsFile, watchmanArmFlagHandOverFile, watchmanArmFlagUndoTakeBack = "", "", false
+	watchmanArmFlagTakenAt = ""
+	if arm, _, err := watchmanCmd.Find([]string{"arm"}); err == nil {
+		arm.Flags().Lookup("taken-at").Changed = false
+	}
 	watchmanGoalFlagTarget, watchmanGoalFlagRevision = 0, 0
 	watchmanGoalFlagFile, watchmanGoalFlagJSON = "", false
 	watchmanInstructFlagSession, watchmanInstructFlagTarget, watchmanInstructFlagBench = 0, 0, 0
@@ -243,7 +247,7 @@ func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 
 	_, out, err = armCLI(t, "disarm", "--session", strconv.FormatInt(s1, 10), "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"armed", "error", "ok", "sidecar_error"}, jsonKeys(t, out))
+	assert.Equal(t, []string{"armed", "error", "ok", "sidecar_error", "taken_at"}, jsonKeys(t, out))
 
 	// A refused arm still prints its JSON.
 	_, out, err = armCLI(t, "arm", "--session", "999", "--json")

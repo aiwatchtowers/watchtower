@@ -40,6 +40,7 @@ var (
 	watchmanArmFlagInstructionsFile string
 	watchmanArmFlagHandOverFile     string
 	watchmanArmFlagUndoTakeBack     bool
+	watchmanArmFlagTakenAt          string
 
 	watchmanDisarmFlagSession int64
 	watchmanDisarmFlagTarget  int64
@@ -72,6 +73,8 @@ func init() {
 		"with --session: hand it over with the goal in this JSON file (- = stdin): target_id (the session's target, 0 = none), goal, criteria, instruction, auto_merge, revision")
 	arm.Flags().BoolVar(&watchmanArmFlagUndoTakeBack, "undo-take-back", false,
 		"with --session: put back what `watchman disarm --session` took back a moment ago")
+	arm.Flags().StringVar(&watchmanArmFlagTakenAt, "taken-at", "",
+		"with --undo-take-back: undo only the Take back with this taken_at (from `watchman disarm --session N --json`); without it the last one")
 	disarm := &cobra.Command{
 		Use:   "disarm",
 		Short: "Take a session, a target or everything back from Watchman",
@@ -134,6 +137,8 @@ type watchmanDisarmJSON struct {
 	Armed        []watchman.ArmedEntry `json:"armed"`
 	Error        string                `json:"error"`
 	SidecarError string                `json:"sidecar_error"` // as on arm
+	// TakenAt names the Take back of --session for `arm --undo-take-back --taken-at`.
+	TakenAt string `json:"taken_at,omitempty"`
 	// For the text form only: as on arm.
 	ArmedUnknown bool   `json:"-"`
 	HooksWarning string `json:"-"`
@@ -405,6 +410,9 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	}
 	if watchmanArmFlagUndoTakeBack {
 		return watchmanUndoTakeBack(cmd, out)
+	}
+	if cmd.Flags().Changed("taken-at") {
+		return errors.New("--taken-at goes with --undo-take-back")
 	}
 	// The hand-over is read and checked before anything is written too.
 	var handOver *watchmangoal.HandOverRequest
@@ -739,6 +747,7 @@ func watchmanDisarm(cmd *cobra.Command, out *watchmanDisarmJSON) error {
 		if err != nil {
 			return err
 		}
+		out.TakenAt = res.TakenAt.UTC().Format(time.RFC3339Nano)
 		out.synced(res.Sync)
 		return nil
 	}
