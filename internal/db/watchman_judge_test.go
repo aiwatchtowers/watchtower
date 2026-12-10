@@ -119,6 +119,30 @@ func TestCatchUpWatchmanGoalsDue(t *testing.T) {
 	}
 }
 
+// Two branches on one head: the newer round holds it until it is approved.
+func TestWatchmanReviewConverged_NewerRoundOfTheSameHead(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	task := childTarget(t, d, wb, 0)
+	round := func(branch, status, outcome string) {
+		_, err := d.Exec(`INSERT INTO review_rounds (project_id, session_id, source, folder_root, base_sha, tree_sha, status, outcome, branch, head_sha)
+			VALUES (?, ?, ?, '/w', 'b', 't', ?, ?, ?, 'h1')`, wb, driveSession(t, d, wb, task), ReviewSourceBranch, status, outcome, branch)
+		require.NoError(t, err)
+	}
+	converged := func() bool {
+		ok, err := WatchmanReviewConverged(context.Background(), d, wb, "h1")
+		require.NoError(t, err)
+		return ok
+	}
+	round("a", "sent", "approved")
+	assert.True(t, converged())
+	round("b", "open", "")
+	assert.False(t, converged())
+	_, err := d.Exec(`UPDATE review_rounds SET status = 'sent', outcome = 'approved' WHERE branch = 'b'`)
+	require.NoError(t, err)
+	assert.True(t, converged())
+}
+
 func TestWatchmanReviewConverged_NewerRoundOfTheSameWork(t *testing.T) {
 	type round struct {
 		session, branch, root, status, outcome string

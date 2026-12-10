@@ -62,10 +62,13 @@ type TestEvidence struct {
 // sees each command and output whole, before either is cut.
 //
 // An edit is a file tool's call, a patch, or a shell command that plainly
-// writes the tree (readShell). One that hides in a script, a build step or a
-// variable is not seen: a run before it looks current.
+// writes the tree (readShell). One that hides in a script file, a build step
+// or a variable is not seen: a run before it looks current.
 func TestOutput(ctx context.Context, convs []Conversation, redact func(string) string, limit int) (TestEvidence, error) {
-	files, errs := testFiles(convs)
+	files, err := testFiles(convs)
+	if err != nil {
+		return TestEvidence{}, err
+	}
 	c := testReader{redact: redact}
 	unread := func(at time.Time) {
 		if at.After(c.ev.Unread) {
@@ -83,9 +86,7 @@ func TestOutput(ctx context.Context, convs []Conversation, redact func(string) s
 		}
 		buf, cut, err := readTailCut(f.path, testTranscriptMax)
 		if err != nil {
-			unread(f.mod)
-			errs = append(errs, err)
-			continue
+			return TestEvidence{}, err // it may hold the edit that makes a run stale
 		}
 		total += len(buf)
 		if cut {
@@ -112,7 +113,7 @@ func TestOutput(ctx context.Context, convs []Conversation, redact func(string) s
 		first--
 	}
 	c.ev.Runs = c.ev.Runs[first:]
-	return c.ev, errors.Join(errs...)
+	return c.ev, nil
 }
 
 type testFile struct {
@@ -123,14 +124,15 @@ type testFile struct {
 
 // testFiles are the conversations' transcripts and their subagents', the
 // newest first. A subagent's symlink is never read.
-func testFiles(convs []Conversation) (out []testFile, errs []error) {
+func testFiles(convs []Conversation) ([]testFile, error) {
+	var out []testFile
 	for _, c := range convs {
 		fi, err := os.Stat(c.Path)
 		switch {
 		case err == nil:
 			out = append(out, testFile{path: c.Path, codex: c.Codex, mod: fi.ModTime()})
 		case !errors.Is(err, fs.ErrNotExist):
-			errs = append(errs, err)
+			return nil, err
 		}
 		if c.Codex {
 			continue
@@ -147,7 +149,7 @@ func testFiles(convs []Conversation) (out []testFile, errs []error) {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b testFile) int { return b.mod.Compare(a.mod) })
-	return out, errs
+	return out, nil
 }
 
 // firstStamp is the time of buf's first line that has one, else def.
@@ -177,9 +179,12 @@ type testReader struct {
 	open   map[string]testCall
 }
 
+// notCodeRe matches the files whose change ages no test run.
+var notCodeRe = regexp.MustCompile(`(?i)\.(?:md|log|diff|patch)$`)
+
 func (c *testReader) edit(at time.Time, paths ...string) {
 	for _, p := range paths {
-		if p != "" && !strings.EqualFold(filepath.Ext(p), ".md") { // prose is not code
+		if p != "" && !notCodeRe.MatchString(p) {
 			c.ev.Edits = append(c.ev.Edits, TreeEdit{At: at, Path: p})
 		}
 	}
@@ -250,6 +255,7 @@ func (c *testReader) codex(buf []byte) {
 		var l codexLine
 		var p struct {
 			Type      string          `json:"type"`
+			Name      string          `json:"name"`
 			Cwd       string          `json:"cwd"`
 			Arguments string          `json:"arguments"`
 			Input     string          `json:"input"`
@@ -275,17 +281,22 @@ func (c *testReader) codex(buf []byte) {
 			}
 			_ = json.Unmarshal([]byte(p.Arguments), &args)
 			call.command = codexCommand(p.Arguments)
-			call.shellFacts = readShell(call.command, under(cwd, args.Workdir))
+			dir := under(cwd, args.Workdir)
+			call.shellFacts = readShell(call.command, dir)
+			if !call.patched {
+				call.after = append(call.after, patchFiles(p.Arguments, dir)...)
+			}
 		case "custom_tool_call":
-			call.command, call.shellFacts = readScript(p.Input, cwd)
+			if p.Name == "apply_patch" {
+				call.after = patchFiles(p.Input, cwd)
+			} else {
+				call.command, call.shellFacts = readScript(p.Input, cwd)
+			}
 		case "function_call_output", "custom_tool_call_output":
 			c.result(p.CallID, l.Timestamp, codexRunOutput(p.Output), false)
 			continue
 		default:
 			continue
-		}
-		for _, m := range patchFileRe.FindAllStringSubmatch(p.Arguments+"\n"+p.Input, -1) {
-			call.after = append(call.after, under(cwd, strings.TrimSpace(m[1])))
 		}
 		c.open[p.CallID] = call
 	}
@@ -295,48 +306,84 @@ func (c *testReader) codex(buf []byte) {
 // string literal.
 var patchFileRe = regexp.MustCompile(`\*\*\* (?:(?:Update|Add|Delete) File|Move to): ([^\n"'\\` + "`" + `]+)`)
 
+func patchFiles(text, dir string) []string {
+	var out []string
+	for _, m := range patchFileRe.FindAllStringSubmatch(text, -1) {
+		out = append(out, under(dir, strings.TrimSpace(m[1])))
+	}
+	return out
+}
+
+// A command and a workdir in a script; the group is empty when the value is
+// not a literal.
 var (
-	scriptCmdRe = regexp.MustCompile(`\bcmd["']?\s*:\s*("(?:[^"\\]|\\.)*"|` + "`(?:[^`\\\\]|\\\\[\\s\\S])*`" + `)`)
+	scriptCmdRe = regexp.MustCompile(`\bcmd\b["']?(?:\s*:\s*("(?:[^"\\]|\\.)*"|` + "`(?:[^`\\\\]|\\\\[\\s\\S])*`" + `))?`)
 	scriptDirRe = regexp.MustCompile(`\bworkdir\b["']?(?:\s*:\s*("(?:[^"\\]|\\.)*"))?`)
 )
 
 // readScript reads the shell commands in a custom tool call's JS source. They
-// share one output, so they are one command.
+// share one output, so they are one run. Which command names which workdir is
+// not read: unless all of them work in one place, the run has no directory
+// and an edit counts in each place.
 func readScript(src, cwd string) (string, shellFacts) {
 	var cmds []string
-	for _, m := range scriptCmdRe.FindAllStringSubmatch(src, -1) {
+	calls := scriptCmdRe.FindAllStringSubmatch(src, -1)
+	for _, m := range calls {
 		var cmd string
-		if m[1][0] == '`' {
+		if strings.HasPrefix(m[1], "`") {
 			cmd = templateEscapes.Replace(m[1][1 : len(m[1])-1])
 		} else if json.Unmarshal([]byte(m[1]), &cmd) != nil {
 			continue
 		}
 		cmds = append(cmds, cmd)
 	}
-	dirs := map[string]bool{}
-	for _, m := range scriptDirRe.FindAllStringSubmatch(src, -1) {
+	named := scriptDirRe.FindAllStringSubmatch(src, -1)
+	patchTool := strings.Contains(src, "apply_patch(")
+	var dirs []string
+	if len(named) == 0 || len(named) < len(calls) || patchTool {
+		dirs = append(dirs, cwd)
+	}
+	for _, m := range named {
 		var dir string
-		_ = json.Unmarshal([]byte(m[1]), &dir) // not a literal: ""
-		if dir != "" {
-			dir = under(cwd, dir)
+		if json.Unmarshal([]byte(m[1]), &dir) != nil {
+			dirs = append(dirs, cwd, "") // not a literal: anywhere
+			continue
 		}
-		dirs[dir] = true
+		dirs = append(dirs, under(cwd, dir))
 	}
-	command := strings.Join(cmds, "\n")
-	if len(dirs) == 0 {
-		return command, readShell(command, cwd)
-	}
+	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
 	var all shellFacts
-	for dir := range dirs {
-		f := readShell(command, dir)
-		all.runs, all.dir = f.runs, f.dir
-		all.before = append(all.before, f.before...)
-		all.after = append(all.after, f.after...)
+	for _, dir := range dirs {
+		var one shellFacts
+		for _, cmd := range cmds { // each in a shell of its own
+			one.then(readShell(cmd, dir))
+		}
+		if patchTool || !one.patched {
+			one.after = append(one.after, patchFiles(src, dir)...)
+		}
+		all.runs, all.dir = one.runs, one.dir
+		all.before = append(all.before, one.before...)
+		all.after = append(all.after, one.after...)
 	}
 	if len(dirs) > 1 {
-		all.dir = "" // which command ran where is not told
+		all.dir = ""
 	}
-	return command, all
+	return strings.Join(cmds, "\n"), all
+}
+
+// then adds the facts of a command that ran after f's.
+func (f *shellFacts) then(g shellFacts) {
+	f.patched = f.patched || g.patched
+	switch {
+	case !f.runs:
+		f.before = append(f.before, g.before...)
+		f.after, f.runs, f.dir = g.after, g.runs, g.dir
+		return
+	case g.runs && g.dir != f.dir:
+		f.dir = ""
+	}
+	f.after = append(append(f.after, g.before...), g.after...)
 }
 
 var templateEscapes = strings.NewReplacer("\\\\", "\\", "\\`", "`", "\\$", "$", "\\n", "\n")

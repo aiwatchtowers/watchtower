@@ -1,6 +1,8 @@
 package watchmanact
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +59,12 @@ func TestJudge_TestRunMustBeCurrentAndOurs(t *testing.T) {
 		"began later and never ended": {func(e *judgeEnv) {
 			e.ran(-20, e.dir, "go test -v .", "=== RUN   TestExport\npanic: boom")
 		}, "open"},
-		"a later run of other tests": {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "--- FAIL: TestOther (0s)") }, "met"},
+		"only mentioned later":             {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "TestExport left a file") }, "met"},
+		"a log written after it":           {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".superpowers/sdd/x.txt")) }, "met"},
+		"the CI edited after it":           {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".github/workflows/ci.yml")) }, "open"},
+		"a dot file edited after it":       {func(e *judgeEnv) { e.edited(-30, filepath.Join(e.dir, ".golangci.yml")) }, "open"},
+		"in a dot folder no checkout owns": {func(e *judgeEnv) { e.tests.Runs[0].Dir = filepath.Join(e.dir, ".wt/gone") }, "open"},
+		"a later run of other tests":       {func(e *judgeEnv) { e.ran(-20, e.dir, "go test .", "--- FAIL: TestOther (0s)") }, "met"},
 		"named only in a later command": {func(e *judgeEnv) {
 			e.ran(-20, e.dir, "go test -run TestExport . > o.log", "")
 		}, "met"},
@@ -70,6 +77,27 @@ func TestJudge_TestRunMustBeCurrentAndOurs(t *testing.T) {
 			assert.Equal(t, tc.want, e.goal().Criteria[0].Verdict)
 		})
 	}
+}
+
+// A run that matches no test of a package does not undo the package's pass.
+func TestTestEvidence_NoTestsToRunIsNeutral(t *testing.T) {
+	runs := []sessionfeed.TestRun{{Output: "ok  \tacme/export\t0.1s"}, {Output: "ok  \tacme/export\t0.1s [no tests to run]"}}
+	assert.True(t, testEvidence(runs, "acme/export", true))
+}
+
+// Without the transcripts nothing says which tests hold: the run fails and
+// comes back, it is not judged on less.
+func TestJudge_UnreadableTestOutputFails(t *testing.T) {
+	e := newJudgeEnv(t)
+	deps := e.deps()
+	deps.TestOutput = func(context.Context, []int64) (sessionfeed.TestEvidence, error) {
+		return e.tests, errors.New("disk died")
+	}
+	require.Error(t, RunDueJudges(context.Background(), deps, e.clock))
+	assert.Empty(t, e.users, "no call is spent")
+	g := e.goal()
+	assert.Equal(t, 1, g.JudgeFailures)
+	assert.NotNil(t, g.JudgeDueAt)
 }
 
 func TestTestEvidence(t *testing.T) {
@@ -86,7 +114,9 @@ func TestTestEvidence(t *testing.T) {
 		{"TestA", cmd, "--- SKIP: TestA (0.00s)", false, true},
 		{"TestA", cmd, "=== RUN   TestA", false, true},
 		{"TestA", cmd, "=== RUN   TestA\npanic: test timed out", false, true},
-		{"TestA", cmd, "--- PASS: TestA (0.00s)\npanic: in TestA", false, true},
+		{"TestA", cmd, "=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestA\npanic: boom", false, true},
+		{"TestA", cmd, "=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestA\n--- PASS: TestA (0.00s)", true, true},
+		{"TestA", cmd, "--- PASS: TestA (0.00s)\nTestA failed to say why", true, true},
 		{"TestA", cmd, "    a_test.go:12: TestA passed", false, true},
 		{"TestFailed", cmd, "--- PASS: TestFailed (0.00s)", true, true},
 		{"TestA", "go test -run TestA", "ok  \tacme\t0.1s", false, false},
@@ -104,6 +134,19 @@ func TestTestEvidence(t *testing.T) {
 		{"test_a", "pytest -v", "tests/test_x.py::test_a PASSED   [ 50%]", true, true},
 		{"test_a", "pytest -v", "tests/test_x.py::test_a FAILED   [ 50%]", false, true},
 		{"test_a", "pytest -rA", "PASSED tests/test_x.py::test_a", true, true},
+		{"test_a", "pytest -v", "tests/errors/test_x.py::test_a PASSED [ 50%]", true, true},
+		{"test_a", "pytest -v", "tests/test_a.py::test_a PASSED [ 50%]", true, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_a[error-404] PASSED", true, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_a[1] PASSED\ntests/test_x.py::test_a[2] FAILED", false, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_b[test_a] PASSED", false, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_a SKIPPED (no net) [ 50%]", false, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_a PASSED\nFAILED tests/test_x.py::test_b - test_a left a file", true, true},
+		{"test_a", "pytest -v", "tests/test_x.py::test_a PASSED\nERROR tests/test_x.py::test_a - teardown", false, true},
+		{"test_a", "pytest -n 2", "[gw0] [ 50%] PASSED tests/x.py::test_a", true, true},
+		{"test_a", "pytest -n 2", "[gw0] [ 50%] FAILED tests/x.py::test_a", false, true},
+		{"returns 404", "vitest", "stderr | src/api.test.ts > api errors > returns 404\n ✓ src/api.test.ts > api errors > returns 404 3ms", true, true},
+		{"check passed", "vitest", "stderr | src/api.test.ts > check passed", false, true},
+		{"testExport", "swift test", "Test Case '-[A.B testExport]' failed (0.001 seconds).", false, true},
 		{"testExport", "swift test", "Test Case '-[A.B testExport]' started.\nTest Case '-[A.B testExport]' passed (0.001 seconds).", true, true},
 		{"exports()", "swift test", "✔ Test exports() passed after 0.001 seconds.", true, true},
 		{"testExport", "swift test", "testExport has not passed", false, true},

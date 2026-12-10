@@ -134,9 +134,9 @@ func (r *judgeRun) gatherReviews(ctx context.Context, f *judgeFacts) error {
 	return nil
 }
 
-// gatherSessions reads the agents' own words and test output. Both live in
-// transcript files that may be gone: one that cannot be read is logged and
-// left out.
+// gatherSessions reads the agents' own words and test output. Words that
+// cannot be read are logged and left out; without the test output the goal is
+// not judged.
 func (r *judgeRun) gatherSessions(ctx context.Context, f *judgeFacts, plan planState) error {
 	for _, s := range plan.sessions {
 		text := s.FinishSummary
@@ -159,7 +159,7 @@ func (r *judgeRun) gatherSessions(ctx context.Context, f *judgeFacts, plan planS
 		}
 		out, err := r.TestOutput(ctx, ids)
 		if err != nil {
-			log.Printf("watchman judge: reading the test output of target %d: %v", r.goal.TargetID, err)
+			return fmt.Errorf("reading the test output of target %d: %w", r.goal.TargetID, err)
 		}
 		if len(out.Runs) > 0 {
 			f.runs = currentRuns(out, r.checkouts(ctx, f.dirs, plan.workers))

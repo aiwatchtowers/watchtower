@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,67 @@ func TestTestOutput_CodexShapes(t *testing.T) {
 	assert.Equal(t, []string{"10:05:30 /w/in/a.go", "10:06:30 /w/b.go"}, stamps(out.Edits))
 }
 
+// A patch lands where its call works, and a script's commands are booked to
+// every place they may have run in.
+func TestTestOutput_CodexDirs(t *testing.T) {
+	const patch = "*** Begin Patch\n*** Update File: a.go\n@@\n*** End Patch"
+	type payload = map[string]any
+	call := func(args payload) payload {
+		b, err := json.Marshal(args)
+		require.NoError(t, err)
+		return payload{"type": "function_call", "name": "x", "arguments": string(b)}
+	}
+	script := func(src string) payload {
+		return payload{"type": "custom_tool_call", "name": "exec", "input": src}
+	}
+	for name, tc := range map[string]struct {
+		call  payload
+		runs  []string
+		edits []string
+	}{
+		"patch with a workdir":                     {call: call(payload{"input": patch, "workdir": "/w-wt"}), edits: []string{"/w-wt/a.go"}},
+		"patch command, its workdir":               {call: call(payload{"cmd": "apply_patch <<'P'\n" + patch + "\nP", "workdir": "/w-wt"}), edits: []string{"/w-wt/a.go"}},
+		"patch command after a cd":                 {call: call(payload{"cmd": "cd /w-wt && apply_patch <<'P'\n" + patch + "\nP"}), edits: []string{"/w-wt/a.go"}},
+		"patch argument after a cd":                {call: call(payload{"cmd": "cd /w-wt && apply_patch '" + patch + "'"}), edits: []string{"/w-wt/a.go"}},
+		"patch command after a cd nobody can read": {call: call(payload{"cmd": "cd $X && apply_patch '" + patch + "'"}), edits: []string{"/w/a.go"}},
+		"patch argv":                               {call: call(payload{"command": []string{"apply_patch", patch}, "workdir": "/w-wt"}), edits: []string{"/w-wt/a.go"}},
+		"patch tool":                               {call: payload{"type": "custom_tool_call", "name": "apply_patch", "input": patch + "\n+ workdir:\"/x\""}, edits: []string{"/w/a.go"}},
+		"script: patch after a cd":                 {call: script("tools.exec_command({cmd:`cd /w-wt && apply_patch <<'P'\n" + patch + "\nP`})"), edits: []string{"/w-wt/a.go"}},
+		"script: patch beside a call":              {call: script(`tools.exec_command({cmd:"ls", workdir:"/x"}); tools.apply_patch("*** Update File: a.go\n")`), edits: []string{"/w/a.go", "/x/a.go"}},
+		"script: one workdir for all":              {call: script(`run({cmd:"git pull", workdir:"/x"}); run({cmd:"go test ./cmd", workdir:"/x"})`), runs: []string{"/x"}, edits: []string{"/x"}},
+		"script: one names no workdir": {call: script(`run({cmd:"ls", workdir:"/x"}); run({cmd:"go test"}); run({cmd:"git pull"})`),
+			runs: []string{""}, edits: []string{"/w", "/x"}},
+		"script: a cd ends with its command": {call: script(`run({cmd:"cd b && ls"}); run({cmd:"go test"})`), runs: []string{"/w"}},
+		"script: the workdir is a variable":  {call: script(`run({cmd:"git pull && go test", workdir: dir})`), runs: []string{""}, edits: []string{"/w"}},
+	} {
+		lines := []payload{{"type": "session_meta", "payload": payload{"cwd": "/w"}}}
+		tc.call["call_id"] = "1"
+		lines = append(lines, payload{"type": "response_item", "timestamp": "2026-12-10T10:00:00Z", "payload": tc.call},
+			payload{"type": "response_item", "timestamp": "2026-12-10T10:00:30Z", "payload": payload{"type": tc.call["type"].(string) + "_output", "call_id": "1", "output": "x"}})
+		var text strings.Builder
+		for _, l := range lines {
+			require.NoError(t, json.NewEncoder(&text).Encode(l))
+		}
+		out := readTests(t, oneTranscript(t, true, text.String()), 1<<20)
+		var runs, edits []string
+		for _, r := range out.Runs {
+			runs = append(runs, r.Dir)
+		}
+		for _, e := range out.Edits {
+			edits = append(edits, e.Path)
+		}
+		slices.Sort(edits)
+		assert.Equal(t, tc.runs, runs, name)
+		assert.Equal(t, tc.edits, edits, name)
+	}
+}
+
+// What a test writes beside the code is not an edit of it.
+func TestTestOutput_NotCode(t *testing.T) {
+	out := readTests(t, oneTranscript(t, false, claudeRun("1", "10:00", "git diff > a.diff; git show > b.patch; ls > c.log; ls > d.MD; ls > e.go", "")), 1<<20)
+	assert.Equal(t, []string{"10:00:30 /w/e.go"}, stamps(out.Edits))
+}
+
 // What a limit left out may hold an edit: Unread names its moment.
 func TestTestOutput_Unread(t *testing.T) {
 	dir := t.TempDir()
@@ -188,18 +250,41 @@ func TestReadShell(t *testing.T) {
 		"cd s && git cherry-pick 1":                 wrote("/w/s"),
 		"git revert 1; git reset --hard":            wrote("/w", "/w"),
 		"git stash pop":                             wrote("/w"),
-		"git stash; git status; git log merge":      {},
-		"git merge-base a b 2>/dev/null":            wrote("/dev/null"),
-		"sed -i '' 's/a/$b/' a.go c.md":             wrote("/w/a.go", "/w/c.md"),
-		"sed -i.bak -e s/a/b/ a.go 2>&1":            wrote("/w/a.go"),
-		"grep -l x . | xargs sed -i s/a/b/":         wrote("/w"),
-		"find . -exec sed -Ei s/a/b/ {} +":          wrote("/w"),
-		"sed -n 1p a.go":                            {},
-		"cat > a.go <<EOF\nx > y.go\nEOF":           wrote("/w/a.go"),
-		"cat <<-EOF >>a.go\n\tx\n\tEOF\ngit pull":   wrote("/w/a.go", "/w"),
-		"tee a.go <<EOF\nx\nEOF":                    wrote("/w/a.go"),
-		`echo "a > b" 'c' >&2`:                      {},
-		"X=1 timeout 5 git pull # git merge":        wrote("/w"),
+		"git stash list; git stash show; git stash drop; git stash clear; git status; git log merge": {},
+		"git stash":                                 wrote("/w"),
+		"git stash push -u":                         wrote("/w"),
+		"git stash -- a.go":                         wrote("/w"),
+		"git checkout main":                         wrote("/w"),
+		"git checkout -- a.go":                      wrote("/w"),
+		"git checkout -b x main":                    wrote("/w"),
+		"git checkout -b x; git switch -c y":        {},
+		"git switch main; git restore a.go":         wrote("/w", "/w"),
+		"git restore --staged a.go":                 {},
+		"git am p; git clean -fd":                   wrote("/w", "/w"),
+		"git reset --soft HEAD~1":                   {},
+		"python3 - <<'E'\nopen(p, 'w').write(s)\nE": wrote("/w"),
+		"cd s; python3 - <<'E' && go test\nPath(p).write_text(s)\nE":                      {runs: true, dir: "/w/s", before: []string{"/w/s"}},
+		"go test; python3 -c \"open('a.go', mode='a')\"":                                  {runs: true, dir: "/w", after: []string{"/w"}},
+		"python3 - <<E\nprint(open(p).read(), 'w')\nsys.stdout.write(s)\nE":               {},
+		"python3 tool.py write_text":                                                      {},
+		`node -e "fs.writeFileSync('a.js', s)"`:                                           wrote("/w"),
+		"ruby -e 'File.write(p, s)'":                                                      wrote("/w"),
+		"perl -pi -e s/a/b/ a.go":                                                         wrote("/w"),
+		"perl -i.bak -pe s/a/b/ a.go":                                                     wrote("/w"),
+		"perl -ne print a.go":                                                             {},
+		"cat <<E | grep x\nopen(p, 'w')\nE":                                               {},
+		"git commit -m \"$(cat <<'E'\nsay \"git pull\"; open(p, 'w')\nE\n)\" && git pull": wrote("/w"),
+		"git merge-base a b 2>/dev/null":                                                  wrote("/dev/null"),
+		"sed -i '' 's/a/$b/' a.go c.md":                                                   wrote("/w/a.go", "/w/c.md"),
+		"sed -i.bak -e s/a/b/ a.go 2>&1":                                                  wrote("/w/a.go"),
+		"grep -l x . | xargs sed -i s/a/b/":                                               wrote("/w"),
+		"find . -exec sed -Ei s/a/b/ {} +":                                                wrote("/w"),
+		"sed -n 1p a.go":                                                                  {},
+		"cat > a.go <<EOF\nx > y.go\nEOF":                                                 wrote("/w/a.go"),
+		"cat <<-EOF >>a.go\n\tx\n\tEOF\ngit pull":                                         wrote("/w/a.go", "/w"),
+		"tee a.go <<EOF\nx\nEOF":                                                          wrote("/w/a.go"),
+		`echo "a > b" 'c' >&2`:                                                            {},
+		"X=1 timeout 5 git pull # git merge":                                              wrote("/w"),
 	} {
 		assert.Equal(t, want, readShell(cmd, "/w"), cmd)
 	}

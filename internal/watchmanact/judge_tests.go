@@ -84,6 +84,8 @@ func realPath(path string) string {
 // unread after it. A commit alone changes no file and ages no run.
 func currentRuns(ev sessionfeed.TestEvidence, roots []string) []sessionfeed.TestRun {
 	known := map[string]string{}
+	// rootOf is the checkout a file belongs to; none for one in a dot-folder
+	// (notes, caches, a worktree that is gone), CI's aside.
 	rootOf := func(path string) string {
 		if path == "" {
 			return ""
@@ -98,6 +100,10 @@ func currentRuns(ev sessionfeed.TestEvidence, roots []string) []sessionfeed.Test
 				best = root
 			}
 		}
+		rel, _ := filepath.Rel(best, full)
+		if top, _, ok := strings.Cut(rel, "/"); ok && strings.HasPrefix(top, ".") && top != ".github" {
+			best = ""
+		}
 		known[path] = best
 		return best
 	}
@@ -109,7 +115,10 @@ func currentRuns(ev sessionfeed.TestEvidence, roots []string) []sessionfeed.Test
 	}
 	var out []sessionfeed.TestRun
 	for _, run := range ev.Runs {
-		if root := rootOf(run.Dir); root != "" && !edited[root].After(run.At) && !ev.Unread.After(run.At) {
+		if run.Dir == "" {
+			continue
+		}
+		if root := rootOf(filepath.Join(run.Dir, "x")); root != "" && !edited[root].After(run.At) && !ev.Unread.After(run.At) {
 			out = append(out, run)
 		}
 	}
@@ -150,12 +159,15 @@ func tail(s string, limit int) string {
 	return s
 }
 
+// A status is read only where a runner puts it: at the head of the line, or
+// right behind the name.
 var (
 	passMarkRe = regexp.MustCompile(`^(?:--- PASS: |[✓✔])`)
 	failMarkRe = regexp.MustCompile(`^(?:--- (?:FAIL|SKIP): |[✕✗✘×❌↓○])`)
-	// passed, as the first word of a line or the last before a timing.
-	passedRe  = regexp.MustCompile(`(?i)^passed\s|\bpassed\b(?:\s+(?:after|at|in|on)\b.*|\s*[(\[].*|[\s.]*)$`)
-	failedRe  = regexp.MustCompile(`(?i)\b(?:fail(?:ed|ures?|ing|s)?|not|never|skip(?:ped)?|errors?|panic(?:ked)?)\b`)
+	headRe     = regexp.MustCompile(`^(?:\[gw\d+\] )?(?:\[ *\d+%\] )?(PASSED|FAILED|FAIL|ERROR|SKIPPED|XFAIL|XPASS)\s+(.*)$`)
+	// behind the name: a parameter id, the end of a quoted name, the status,
+	// a timing or a reason.
+	tailRe    = regexp.MustCompile(`^(?:\[.*\])?(?:\(\)|\]?'|:)?\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|passed|failed|skipped|started)[\s.]*(?:[(\[].*|(?:after|at|in) .*)?$`)
 	logLineRe = regexp.MustCompile(`^\S+\.\w+:\d+: `) // a test's own log
 	okLineRe  = regexp.MustCompile(`^ok\s+(\S+)\s`)
 	// statusWords stand in any test output and name no test.
@@ -164,7 +176,7 @@ var (
 )
 
 // testEvidence reports whether a run names the test (or package) in its
-// output; with met, the last run that names it must say it passed, and
+// output; with met, the last run with a status for it must say it passed, and
 // nowhere that it did not. A line that stands in the command itself is not
 // the runner's and says nothing.
 func testEvidence(runs []sessionfeed.TestRun, name string, met bool) bool {
@@ -172,50 +184,84 @@ func testEvidence(runs []sessionfeed.TestRun, name string, met bool) bool {
 		return false
 	}
 	for _, run := range slices.Backward(runs) {
-		named, passed, failed := false, false, false
+		seen, passed, failed := false, false, false
 		for line := range strings.Lines(run.Output) {
 			line = strings.TrimSpace(line)
-			rest, ok := cutName(line, name)
-			if !ok || strings.Contains(run.Command, line) {
+			behind := behindName(line, name)
+			if len(behind) == 0 || strings.Contains(run.Command, line) {
 				continue
 			}
-			named = true
-			switch {
-			case passMarkRe.MatchString(line):
-				passed = true
-			case failMarkRe.MatchString(line):
-				failed = true
-			case logLineRe.MatchString(line):
-			case okLineRe.MatchString(line):
-				pkg := okLineRe.FindStringSubmatch(line)[1]
-				passed = passed || (pkg == name || strings.HasSuffix(pkg, "/"+name)) && !strings.Contains(line, "[no tests to run]")
-			case failedRe.MatchString(rest):
-				failed = true
-			case passedRe.MatchString(rest):
-				passed = true
+			if !met {
+				return true
 			}
+			status := testStatus(line, name, behind)
+			switch status {
+			case "":
+				continue
+			case "passed":
+				passed = true
+			case "started": // again: the result before it is not the last
+				passed = false
+			default:
+				failed = true
+			}
+			seen = true
 		}
-		if named {
-			return !met || passed && !failed
+		if seen {
+			return passed && !failed
 		}
 	}
 	return false
 }
 
-// cutName takes name, as a whole, out of line. "TestA/b" and "TestA-b" are
-// other names than "TestA".
-func cutName(line, name string) (rest string, ok bool) {
+// testStatus is what line says of name: passed, started, another word for
+// any other result, "" for none.
+func testStatus(line, name string, behind []string) string {
+	switch {
+	case passMarkRe.MatchString(line):
+		return "passed"
+	case failMarkRe.MatchString(line):
+		return "failed"
+	case strings.HasPrefix(line, "=== RUN "):
+		return "started"
+	case logLineRe.MatchString(line):
+		return ""
+	}
+	if m := okLineRe.FindStringSubmatch(line); m != nil {
+		if (m[1] == name || strings.HasSuffix(m[1], "/"+name)) && !strings.Contains(line, "[no tests to run]") {
+			return "passed"
+		}
+		return ""
+	}
+	if m := headRe.FindStringSubmatch(line); m != nil {
+		if subject, _, _ := strings.Cut(m[2], " - "); len(behindName(subject, name)) > 0 { // a reason may follow
+			return strings.ToLower(m[1])
+		}
+		return ""
+	}
+	for _, rest := range behind {
+		if m := tailRe.FindStringSubmatch(rest); m != nil {
+			return strings.ToLower(m[1])
+		}
+	}
+	return ""
+}
+
+// behindName is what follows name in line, for each place it stands as a
+// whole. "TestA/b" and "TestA-b" are other names than "TestA".
+func behindName(line, name string) []string {
 	word := func(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
+	var out []string
 	for from := 0; ; {
 		i := strings.Index(line[from:], name)
 		if i < 0 {
-			return "", false
+			return out
 		}
 		start, end := from+i, from+i+len(name)
 		before, _ := utf8.DecodeLastRuneInString(line[:start])
 		after, _ := utf8.DecodeRuneInString(line[end:])
 		if !word(before) && !word(after) && after != '/' && after != '-' {
-			return line[:start] + line[end:], true
+			out = append(out, line[end:])
 		}
 		from = end
 	}

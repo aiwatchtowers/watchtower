@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"watchtower/internal/shellread"
@@ -19,10 +20,11 @@ type shellFacts struct {
 	// included, after those written later. A command without a runner has
 	// them all in before.
 	before, after []string
+	patched       bool // an apply_patch command is among them, its files known
 }
 
 var (
-	heredocRe   = regexp.MustCompile(`(?:^|[^<])<<-?\s*\\?(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_]\w*))`)
+	heredocRe   = regexp.MustCompile(`(^|[^<])<<-?\s*\\?(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_]\w*))`)
 	bodyStartRe = regexp.MustCompile(`^(?:(?:if|then|elif|else|while|until|do|!|\{)\s+)+`)
 	assignRe    = regexp.MustCompile(`^[A-Za-z_]\w*=`)
 	redirectRe  = regexp.MustCompile(`^(?:\d|&)?>>?\|?([^>&=].*)?$`)
@@ -30,12 +32,14 @@ var (
 )
 
 // readShell follows command from cwd. It knows cd, git -C and the like, the
-// git commands that write the tree, sed -i, and a > or a heredoc into a file.
+// git commands that write the tree, sed -i, apply_patch, a > or a heredoc into
+// a file, and an inline script that writes files.
 func readShell(command, cwd string) shellFacts {
 	var f shellFacts
 	var outer []string // the directories around the open subshells
 	at, started, inFirst := cwd, false, false
-	for _, part := range shellread.SplitCommands(dropHeredocs(command)) {
+	command, bodies := cutHeredocs(command)
+	for _, part := range shellread.SplitCommands(command) {
 		if part.Sep != "|" {
 			inFirst = false
 		}
@@ -55,6 +59,13 @@ func readShell(command, cwd string) shellFacts {
 		}
 		words, readable := shellread.SplitWords(text)
 		words = program(words)
+		for i, w := range words {
+			if n, ok := strings.CutPrefix(w, "<<\x00"); ok {
+				if n, err := strconv.Atoi(n); err == nil && n < len(bodies) {
+					words[i] = "<<" + bodies[n]
+				}
+			}
+		}
 		if m := testRunRe.FindStringIndex(text); m != nil && m[0] == 0 {
 			dir := ""
 			if readable {
@@ -73,10 +84,12 @@ func readShell(command, cwd string) shellFacts {
 			case "popd":
 				at = ""
 			default:
+				paths := writes(at, words)
+				f.patched = f.patched || words[0] == "apply_patch" && len(paths) > 0 && !slices.Contains(paths, "")
 				if started && !inFirst {
-					f.after = append(f.after, writes(at, words)...)
+					f.after = append(f.after, paths...)
 				} else {
-					f.before = append(f.before, writes(at, words)...)
+					f.before = append(f.before, paths...)
 				}
 			}
 		}
@@ -87,24 +100,29 @@ func readShell(command, cwd string) shellFacts {
 	return f
 }
 
-// dropHeredocs takes the bodies of the heredocs out: they are text, not
-// commands.
-func dropHeredocs(command string) string {
+// cutHeredocs takes the bodies of the heredocs out: they are text, not
+// commands. <<E becomes <<, a NUL and the index of its body.
+func cutHeredocs(command string) (rest string, bodies []string) {
 	if !strings.Contains(command, "<<") {
-		return command
+		return command, nil
 	}
 	lines := strings.Split(command, "\n")
 	var out []string
 	for i := 0; i < len(lines); i++ {
-		out = append(out, lines[i])
-		for _, m := range heredocRe.FindAllStringSubmatch(lines[i], -1) {
-			end := slices.IndexFunc(lines[i+1:], func(l string) bool { return strings.TrimLeft(l, "\t") == m[1]+m[2]+m[3] })
-			if end >= 0 {
-				i += end + 1
+		next := i + 1
+		out = append(out, heredocRe.ReplaceAllStringFunc(lines[i], func(open string) string {
+			m := heredocRe.FindStringSubmatch(open)
+			end := slices.IndexFunc(lines[next:], func(l string) bool { return strings.TrimLeft(l, "\t") == m[2]+m[3]+m[4] })
+			if end < 0 {
+				return open
 			}
-		}
+			bodies = append(bodies, strings.Join(lines[next:next+end], "\n"))
+			next += end + 1
+			return m[1] + "<<\x00" + strconv.Itoa(len(bodies)-1)
+		}))
+		i = next - 1
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), bodies
 }
 
 // program drops the assignments and wrappers in front of a command's program.
@@ -176,8 +194,48 @@ func flagDir(at string, words []string) string {
 	return at
 }
 
-var gitWrites = map[string]bool{"merge": true, "rebase": true, "pull": true, "cherry-pick": true, "revert": true,
-	"reset": true, "apply": true, "stash": true}
+// gitWrites reports whether a git command changes the files of the tree.
+func gitWrites(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	has := func(flag string) bool { return slices.Contains(args, flag) }
+	switch args[0] {
+	case "merge", "rebase", "pull", "cherry-pick", "revert", "apply", "am", "clean":
+		return true
+	case "reset":
+		return !has("--soft")
+	case "restore":
+		return !has("--staged") || has("--worktree")
+	case "checkout", "switch": // a new branch where the tree stands changes nothing
+		return len(args) != 3 || args[1] != "-b" && args[1] != "-c"
+	case "stash":
+		return len(args) == 1 || !slices.Contains([]string{"list", "show", "drop", "clear"}, args[1])
+	}
+	return false
+}
+
+var (
+	interpreterRe = regexp.MustCompile(`^(?:python[\d.]*|node|perl|ruby)$`)
+	scriptInRe    = regexp.MustCompile(`^-[a-zA-Z0-9]*[ce]$|^--eval$|^<<`) // an inline script follows, or is a heredoc
+	perlInPlaceRe = regexp.MustCompile(`^-[pnlaw0]*i`)
+	stdStreamRe   = regexp.MustCompile(`std(?:out|err)\.write\(`)
+	scriptWriteRe = regexp.MustCompile(`\bopen\((?:[^()]|\([^()]*\))*,\s*(?:mode\s*=\s*)?["'][rbt]*[wa]|write_(?:text|bytes)\(|\.write\(|(?:write|append)File`)
+)
+
+// scriptWrites reports whether an interpreter's inline script plainly writes
+// files; which ones is not read.
+func scriptWrites(words []string) bool {
+	name := filepath.Base(words[0])
+	if !interpreterRe.MatchString(name) {
+		return false
+	}
+	if (name == "perl" || name == "ruby") && slices.ContainsFunc(words[1:], perlInPlaceRe.MatchString) {
+		return true
+	}
+	return slices.ContainsFunc(words[1:], scriptInRe.MatchString) &&
+		scriptWriteRe.MatchString(stdStreamRe.ReplaceAllString(strings.Join(words[1:], "\n"), ""))
+}
 
 // writes are the paths one command plainly writes.
 func writes(at string, words []string) []string {
@@ -193,9 +251,15 @@ func writes(at string, words []string) []string {
 			}
 			args = args[1:]
 		}
-		if len(args) > 0 && gitWrites[args[0]] && (args[0] != "stash" || len(args) > 1 && (args[1] == "pop" || args[1] == "apply")) {
+		if gitWrites(args) {
 			out = append(out, at)
 		}
+	}
+	if scriptWrites(words) {
+		out = append(out, at)
+	}
+	if words[0] == "apply_patch" {
+		out = append(out, patchFiles(strings.Join(words, "\n"), at)...)
 	}
 	if i := slices.IndexFunc(words, func(w string) bool { return w == "sed" || w == "gsed" }); i >= 0 && slices.ContainsFunc(words[i+1:], inPlaceRe.MatchString) {
 		out = append(out, sedFiles(at, words[i+1:])...)

@@ -303,15 +303,15 @@ func roundFolderSQL(alias string) string {
 // the workbench: a round (or a merge Watchman queued from one) approved that
 // head, and the same work has no newer round, open ones included. The same
 // work is the same branch (a namesake in another folder of the workbench is
-// not), the same folder for two folder rounds, or the same session unless it
-// went on to another branch.
+// not), the same folder for two folder rounds, the same session unless it
+// went on to another branch, or the same head on any branch.
 func WatchmanReviewConverged(ctx context.Context, q Querier, workbenchID int64, head string) (bool, error) {
 	var ok bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM review_rounds r
 		WHERE r.project_id = ?1 AND r.status IN ('sent', 'delivered') AND r.outcome = 'approved'
 		  AND (r.head_sha = ?2 OR EXISTS (SELECT 1 FROM watchman_items i
 			WHERE i.kind = 'merge' AND i.ref_kind = 'round' AND i.ref_id = r.id AND i.approved_head = ?2))
-		  AND NOT EXISTS (SELECT 1 FROM review_rounds n WHERE n.project_id = r.project_id AND n.id > r.id AND (
+		  AND NOT EXISTS (SELECT 1 FROM review_rounds n WHERE n.project_id = r.project_id AND n.id > r.id AND (n.head_sha = ?2 OR
 			(n.branch = r.branch AND r.branch <> '' AND (`+roundFolderSQL("n")+` <> `+roundFolderSQL("r")+`) IS NOT TRUE)
 			OR (n.branch = '' AND r.branch = '' AND n.folder_root = r.folder_root)
 			OR (n.session_id = r.session_id AND (n.branch = r.branch OR n.branch = '' OR r.branch = '')))))`,
