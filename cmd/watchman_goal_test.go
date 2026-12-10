@@ -93,7 +93,7 @@ func TestWatchmanArm_HandOverFile(t *testing.T) {
 		`{"goal": "ship it", "criteria": ["a"], "revision": 3}`:                            "Changed elsewhere — reload",
 		`{"goal": "ship it", "criteria": ["a"], "auto_merge": "acme"}`:                     "auto_merge",
 		`{"goal": "ship it", "criteria": ["a"], "instruction": "cut\u0000", "revision":0}`: "NUL",
-		`{"goal": "ship it", "criterias": ["a"]}`:                                          "criterias",
+		`{"goal": "ship it", "done_when": ["a"]}`:                                          "done_when",
 		`not json`: "hand-over file",
 	} {
 		r, out, err := armCLI(t, "arm", "--session", id, "--json", "--hand-over-file", instructionFile(t, file))

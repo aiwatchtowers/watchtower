@@ -266,6 +266,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/projects.go:deleteProject":           "the deleted project's conversation ids, no text",
 	"chatengine/projects.go:dropSessionsTx":          "clears the session id of a project's chats",
 	"chatstore/attachments.go:SaveProjectAttachment": "inserts a project file row and clears the project chats' session ids, no text read",
+	"watchmangoal/conversation.go:ConversationFor":   "finds or inserts a goal's conversation row and returns its id, no chat text read",
 }
 
 // TestLIVE01_ReaderList fails when a non-test function in internal/ mentions
