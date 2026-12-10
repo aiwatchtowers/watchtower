@@ -188,6 +188,11 @@ struct OwnerAskDrawer: View {
     /// The spec review screen is up (or about to be): its own Send and
     /// Approve answer the ask, so the footer's verdict buttons and the keys
     /// that write the classic draft stand aside.
+    /// The loaded model when it is the shown ask's: on a switch to the
+    /// next ask it is the previous one's until `loadSpecReview` runs, and
+    /// its panel, verdicts and ⌘↩ must not act for the new ask.
+    private var shownSpecReview: SpecReviewModel? { specReview?.ask.id == ask.id ? specReview : nil }
+
     private var showsSpecReview: Bool { specReviewMode == .review || specReviewMode == .loading }
 
     /// Input goes to the draft only while the ask is open and no answer is
@@ -302,9 +307,7 @@ struct OwnerAskDrawer: View {
                 }
             }
             Divider()
-            // The model is the shown ask's (not the previous one's while
-            // the next loads), so the panel's count and fold match the card.
-            if showsSpecReview, let specReview, specReview.ask.id == ask.id, specReview.hasQuestions {
+            if showsSpecReview, let specReview = shownSpecReview, specReview.hasQuestions {
                 SpecReviewQuestionsPanel(model: specReview, drawerHeight: layerHeight) { questionCard }
                 Divider()
             }
@@ -312,7 +315,7 @@ struct OwnerAskDrawer: View {
                 asks: asks,
                 ask: ask,
                 showsVerdicts: !showsSpecReview,
-                specReview: showsSpecReview ? specReview : nil,
+                specReview: showsSpecReview ? shownSpecReview : nil,
                 statusLine: OwnerAskPresentation.askStatusLine(ask, replacedBy: asks.replacements[ask.projectID]?[ask.id])
             )
         }
@@ -519,7 +522,7 @@ struct OwnerAskDrawer: View {
     /// nothing while it is off.
     private func pressAnswerKey(_ shift: Bool) {
         if showsSpecReview {
-            specReview?.pressKey(shift: shift)
+            shownSpecReview?.pressKey(shift: shift)
             return
         }
         asks.pressKey(on: ask, shift: shift)

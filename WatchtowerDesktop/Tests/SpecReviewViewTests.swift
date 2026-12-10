@@ -113,6 +113,10 @@ final class SpecReviewViewTests: XCTestCase {
         typealias Pres = SpecReviewPresentation
         XCTAssertEqual(Pres.questionsTitle(count: 1, answered: false), "1 question from the agent")
         XCTAssertEqual(Pres.questionsTitle(count: 2, answered: true), "2 questions from the agent · answered")
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 0), 240, "unmeasured: the full box")
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 1200), 240)
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 600), 150, "a short drawer keeps most of its height for the step")
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 200), 80)
     }
 
     func testLoopDisputeAndFixLines() throws {
@@ -373,6 +377,20 @@ final class SpecReviewViewTests: XCTestCase {
         let card = NSHostingController(rootView: SpecReviewFindingCard(model: model, finding: .agreement(finding)))
         let height = card.sizeThatFits(in: CGSize(width: 260, height: 4000)).height
         XCTAssertLessThan(height, 100, "the text has the row's full width")
+
+        // A text with a line break never goes inline, where one line would hide the rest.
+        let lines = try await makeModel(
+            status: "done",
+            result: #"{"agreements":[{"key":"ag:1","text":"Mute\nlasts one day","status":"as_agreed"}]}"#
+        )
+        let broken = try XCTUnwrap(lines.row?.result?.agreements.first)
+        let twoLines = NSHostingController(rootView: SpecReviewFindingCard(model: lines, finding: .agreement(broken)))
+        let oneLine = NSHostingController(rootView: SpecReviewFindingCard(model: model, finding: .agreement(finding)))
+        XCTAssertGreaterThan(
+            twoLines.sizeThatFits(in: CGSize(width: 2000, height: 4000)).height,
+            oneLine.sizeThatFits(in: CGSize(width: 2000, height: 4000)).height + 20,
+            "both lines show under the chip"
+        )
     }
 
     func testAppliesOnlyToOpenSpecAndPlanReviews() {

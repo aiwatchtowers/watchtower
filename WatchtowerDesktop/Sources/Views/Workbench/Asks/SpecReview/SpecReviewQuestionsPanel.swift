@@ -8,8 +8,8 @@ import WatchtowerCore
 /// card scrolls in its own box, so the step above keeps its room.
 struct SpecReviewQuestionsPanel<Card: View>: View {
     let model: SpecReviewModel
-    /// The drawer's height (0 before it is measured): the card's box takes
-    /// at most `cardCap(drawerHeight:)` of it.
+    /// The drawer's question layer height (0 before it is measured): the
+    /// card's box takes at most `SpecReviewPresentation.questionsCardCap`.
     var drawerHeight: CGFloat = 0
     @ViewBuilder let card: () -> Card
     @State private var cardHeight: CGFloat = 0
