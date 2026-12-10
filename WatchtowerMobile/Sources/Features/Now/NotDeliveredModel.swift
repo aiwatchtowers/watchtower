@@ -99,9 +99,18 @@ enum ActionSummary {
             return "Run \(quoted(name, or: "an automation"))"
         case .inboxAct:
             return InboxPhoneText.verb(of: item.params).map(InboxPhoneText.inInbox) ?? InboxPhoneText.inboxAction
+        case .watchmanAct:
+            return watchman(item.params, snapshot: snapshot)
         default:
             return fallback
         }
+    }
+
+    private static func watchman(_ params: [String: JSONValue], snapshot: WorkbenchReplicaSnapshot) -> String {
+        if let save = try? WatchmanSettingsSetParams(wireParams: params), save.command == WatchmanSettingsSetParams.commandName {
+            return "Save Watchman settings for \(quoted(snapshot.workbench(save.params.workbenchID)?.name, or: "a workbench"))"
+        }
+        return params["command"] == .string("watchman.merged") ? "Tell Watchman a merge is done" : "A Watchman action"
     }
 
     /// `owner_ask-109` → 109: everything after the first hyphen.

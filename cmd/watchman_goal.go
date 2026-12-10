@@ -29,8 +29,12 @@ var (
 	watchmanGoalFlagJSON     bool
 )
 
+// watchmanGoalCmd is the `watchman goal` group; the verbs of the other files
+// register on it in their own init.
+var watchmanGoalCmd = &cobra.Command{Use: "goal", Short: "A target's goal and its acceptance criteria"}
+
 func init() {
-	goal := &cobra.Command{Use: "goal", Short: "A target's goal and its acceptance criteria"}
+	goal := watchmanGoalCmd
 	get := &cobra.Command{
 		Use:   "get",
 		Short: "Show a target's goal and criteria",

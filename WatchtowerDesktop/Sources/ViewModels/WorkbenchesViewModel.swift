@@ -981,6 +981,14 @@ final class WorkbenchesViewModel {
         }
     }
 
+    /// The workbench on screen last, else (none opened since launch) the one
+    /// with the latest session activity; nil without workbenches.
+    func mostRecentWorkbenchID() async -> Int64? {
+        if let selectedWorkbenchID { return selectedWorkbenchID }
+        await loadSwitcherSummaries()
+        return WorkbenchSwitcherPresentation.ordered(switcherSummaries).first?.id
+    }
+
     /// Deletes a project (spec §6.1, Review Focus #5). Order matters: the
     /// terminal — and with it the Claude Code session writing through
     /// `mcp --workbench` — closes first, then `watchtower workbench delete N`
@@ -1073,6 +1081,8 @@ final class WorkbenchesViewModel {
     private func showPane(of route: WorkbenchRoute) {
         switch route.pane {
         case .board: layout.show(.board)
+        // The Watchman tab arrives with #2731; the board until then.
+        case .watchman: layout.show(.board)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID

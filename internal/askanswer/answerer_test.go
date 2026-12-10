@@ -590,6 +590,32 @@ func TestAnswerer_DeliverLineHeldInMemoryOnly(t *testing.T) {
 	}
 }
 
+// A line's own check is asked again when the held line goes out: refused, the
+// line is dropped for good and never typed.
+func TestAnswerer_HeldLineDroppedByItsCheck(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.port.start(s.session)
+	e.hooksReport(s.session, "approval")
+	ok := true
+	still := func() bool { return ok }
+
+	if got, _ := e.a.DeliverLineUnsure(context.Background(), s.session, "Merge it", still); got != DeliveryHeld {
+		t.Fatalf("delivery = %q, want held", got)
+	}
+	e.hooksReport(s.session, "waiting")
+	ok = false
+	e.a.DeliverHeld(context.Background())
+	if got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "Merge it", still); got != DeliveryDropped || unsure {
+		t.Fatalf("delivery = %q (unsure %v), want dropped", got, unsure)
+	}
+	ok = true
+	e.a.DeliverHeld(context.Background())
+	if lines := e.port.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %+v, want the dropped line never typed", lines)
+	}
+}
+
 // A one-shot line the session cannot take now (a permission prompt) comes
 // back held and is dropped: a later delivery pass sends nothing.
 func TestAnswerer_DeliverLineOnceNeverQueued(t *testing.T) {
@@ -942,7 +968,7 @@ func TestAnswerer_DeliverLineUnsure(t *testing.T) {
 			s := e.seedAsk()
 			e.port.start(s.session)
 			e.port.result, e.port.err = c.result, c.err
-			got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "x")
+			got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "x", nil)
 			if got != DeliveryNoSession || unsure != c.unsure {
 				t.Fatalf("delivery = %q unsure %v, want no_session unsure %v", got, unsure, c.unsure)
 			}
