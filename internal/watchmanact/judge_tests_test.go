@@ -114,33 +114,97 @@ func TestJudge_TestRunMustBeCurrentAndOurs(t *testing.T) {
 	}
 }
 
+// codexLog writes a Codex transcript, a line a minute from an hour ago.
+type codexLog struct {
+	e    *judgeEnv
+	text strings.Builder
+	at   time.Time
+}
+
+func newCodexLog(e *judgeEnv) *codexLog {
+	l := &codexLog{e: e, at: e.clock.Add(-time.Hour)}
+	l.add("session_meta", map[string]any{"cwd": e.dir})
+	return l
+}
+
+func (l *codexLog) add(kind string, payload map[string]any) {
+	l.at = l.at.Add(time.Minute)
+	require.NoError(l.e.t, json.NewEncoder(&l.text).Encode(map[string]any{"type": kind, "timestamp": l.at, "payload": payload}))
+}
+
+func (l *codexLog) call(id, name, args, output string) {
+	l.add("response_item", map[string]any{"type": "function_call", "name": name, "call_id": id, "arguments": args})
+	l.add("response_item", map[string]any{"type": "function_call_output", "call_id": id, "output": output})
+}
+
+// script is a call that runs src; each of prints is a block of its result.
+func (l *codexLog) script(id, src string, prints ...string) {
+	blocks := []map[string]any{{"type": "input_text", "text": "Script completed\n"}}
+	for _, p := range prints {
+		blocks = append(blocks, map[string]any{"type": "input_text", "text": p})
+	}
+	l.add("response_item", map[string]any{"type": "custom_tool_call", "name": "exec", "call_id": id, "input": src})
+	l.add("response_item", map[string]any{"type": "custom_tool_call_output", "call_id": id, "output": blocks})
+}
+
+// verdict is the judge's on TestExport, which the model says it saw pass.
+func (l *codexLog) verdict() string {
+	e := l.e
+	path := filepath.Join(e.t.TempDir(), "rollout.jsonl")
+	require.NoError(e.t, os.WriteFile(path, []byte(l.text.String()), 0o600))
+	var err error
+	e.tests, err = sessionfeed.TestOutput(context.Background(), []sessionfeed.Conversation{{Path: path, Codex: true}}, func(s string) string { return s }, 1<<20)
+	require.NoError(e.t, err)
+	e.says(e.mark(0, "met", "seen", ev{Kind: "test", Ref: "TestExport"}), e.mark(1, "open", ""))
+	require.NoError(e.t, e.pass())
+	return e.goal().Criteria[0].Verdict
+}
+
 // A run that went on after its first result and ended badly, read from the
 // transcript: its output names no test, and the pass before it is over.
 func TestJudge_LateBadEndEndsAnOlderPass(t *testing.T) {
 	for code, want := range map[string]string{"0": "met", "1": "open"} {
-		e := newJudgeEnv(t)
-		var text strings.Builder
-		at := e.clock.Add(-time.Hour)
-		add := func(kind string, payload map[string]any) {
-			at = at.Add(time.Minute)
-			require.NoError(t, json.NewEncoder(&text).Encode(map[string]any{"type": kind, "timestamp": at, "payload": payload}))
-		}
-		call := func(id, name, args, output string) {
-			add("response_item", map[string]any{"type": "function_call", "name": name, "call_id": id, "arguments": args})
-			add("response_item", map[string]any{"type": "function_call_output", "call_id": id, "output": output})
-		}
-		add("session_meta", map[string]any{"cwd": e.dir})
-		call("1", "exec_command", `{"cmd":"go test -v ."}`, "Process exited with code 0\nOutput:\n--- PASS: TestExport (0.01s)")
-		call("2", "exec_command", `{"cmd":"go test ."}`, "Process running with session ID 7\nOutput:\n")
-		call("3", "write_stdin", `{"session_id":7}`, "Process exited with code "+code+"\nOutput:\nx")
-		path := filepath.Join(t.TempDir(), "rollout.jsonl")
-		require.NoError(t, os.WriteFile(path, []byte(text.String()), 0o600))
-		var err error
-		e.tests, err = sessionfeed.TestOutput(context.Background(), []sessionfeed.Conversation{{Path: path, Codex: true}}, func(s string) string { return s }, 1<<20)
-		require.NoError(t, err)
-		e.says(e.mark(0, "met", "seen", ev{Kind: "test", Ref: "TestExport"}), e.mark(1, "open", ""))
-		require.NoError(t, e.pass())
-		assert.Equal(t, want, e.goal().Criteria[0].Verdict, "exit code %s", code)
+		l := newCodexLog(newJudgeEnv(t))
+		l.call("1", "exec_command", `{"cmd":"go test -v ."}`, "Process exited with code 0\nOutput:\n--- PASS: TestExport (0.01s)")
+		l.call("2", "exec_command", `{"cmd":"go test ."}`, "Process running with session ID 7\nOutput:\n")
+		l.call("3", "write_stdin", `{"session_id":7}`, "Process exited with code "+code+"\nOutput:\nx")
+		assert.Equal(t, want, l.verdict(), "exit code %s", code)
+	}
+}
+
+// One script's result holds two runs: the pass in it may be the wrong one's.
+func TestJudge_MixedResultProvesNothing(t *testing.T) {
+	const (
+		pass   = `{"exit_code":0,"output":"--- PASS: TestExport (0.01s)"}`
+		others = `{"exit_code":0,"output":"ok  \tacme/b\t0.1s"}`
+		goes   = "Process running with session ID "
+	)
+	for name, tc := range map[string]struct {
+		arrange func(l *codexLog)
+		want    string
+	}{
+		"polled alone": {func(l *codexLog) {
+			l.call("1", "exec_command", `{"cmd":"go test -v ./b"}`, goes+"7")
+			l.script("2", `tools.write_stdin({session_id:7})`, pass)
+		}, "met"},
+		"polled with another checkout's": {func(l *codexLog) {
+			l.call("1", "exec_command", `{"cmd":"go test -v ./a","workdir":"`+l.e.t.TempDir()+`"}`, goes+"8")
+			l.call("2", "exec_command", `{"cmd":"go test ./b"}`, goes+"7")
+			l.script("3", `tools.write_stdin({session_id:7}); tools.write_stdin({session_id:8})`, others, pass)
+		}, "open"},
+		"polled by a script that starts one, after an edit": {func(l *codexLog) {
+			l.call("1", "exec_command", `{"cmd":"go test -v ./a"}`, goes+"7")
+			l.call("2", "exec_command", `{"cmd":"sed -i s/a/b/ export/export.go"}`, "Process exited with code 0")
+			l.script("3", `tools.write_stdin({session_id:7}); tools.exec_command({cmd:"go test ./b"})`, pass, others)
+		}, "open"},
+		"a start in a mixed result ends an older pass": {func(l *codexLog) {
+			l.call("1", "exec_command", `{"cmd":"go test -v ./a"}`, "Process exited with code 0\nOutput:\n--- PASS: TestExport (0.01s)")
+			l.script("2", `tools.write_stdin({session_id:7}); tools.exec_command({cmd:"go test ./b"})`, others, others)
+		}, "open"},
+	} {
+		l := newCodexLog(newJudgeEnv(t))
+		tc.arrange(l)
+		assert.Equal(t, tc.want, l.verdict(), name)
 	}
 }
 

@@ -366,6 +366,87 @@ func TestTestOutput_LateEndCodex(t *testing.T) {
 	}
 }
 
+// A result of two runs at once proves nothing for any of them: no text, no
+// clean end. A bad end in it is the end of each.
+func TestTestOutput_MixedResult(t *testing.T) {
+	type call struct {
+		tool, input string
+		prints      []string // after the script's header
+	}
+	const (
+		done  = "Script completed"
+		cell  = "Script running with cell ID 5"
+		poll7 = `tools.write_stdin({session_id:7});`
+		both  = poll7 + `tools.write_stdin({"session_id": 8})`
+		start = poll7 + `tools.exec_command({cmd:"go test ./c"})`
+	)
+	ends := func(code int, out string) string { return fmt.Sprintf(`{"exit_code":%d,"output":%q}`, code, out) }
+	goes := func(id int) string { return fmt.Sprintf(`{"session_id":%d,"output":"first"}`, id) }
+	exec := func(src string, prints ...string) call { return call{"exec", src, append([]string{done}, prints...)} }
+	cellOf := func(src string) call { return call{"exec", src, []string{cell}} }
+	wait := func(prints ...string) call { return call{"wait", `{"cell_id":"5"}`, prints} }
+	alone := func(id int) call {
+		return call{"write_stdin", fmt.Sprintf(`{"session_id":%d}`, id), []string{ends(0, fmt.Sprint("alone ", id))}}
+	}
+	a, b := exec(`tools.exec_command({cmd:"go test ./a"})`, goes(7)), exec(`tools.exec_command({cmd:"go test ./b"})`, goes(8))
+	clean, bad := []string{ends(0, "ok"), ends(0, "PASS")}, []string{ends(0, "ok"), ends(1, "FAIL")}
+	for name, tc := range map[string]struct {
+		calls []call
+		want  []string // of each run: its end, its output
+	}{
+		"two polls":                     {[]call{a, b, exec(both, clean...)}, []string{"bad first", "bad first"}},
+		"two polls, then one alone":     {[]call{a, b, exec(both, clean...), alone(7)}, []string{"clean first|alone 7", "bad first"}},
+		"two polls, then each alone":    {[]call{a, b, exec(both, goes(7), goes(8)), alone(8), alone(7)}, []string{"clean first|alone 7", "clean first|alone 8"}},
+		"two polls, one bad":            {[]call{a, b, exec(both, bad...), alone(7), alone(8)}, []string{"bad first|alone 7", "bad first|alone 8"}},
+		"two polls, one bad, one goes":  {[]call{a, b, exec(both, goes(7), ends(1, "FAIL")), alone(7)}, []string{"bad first|alone 7", "bad first"}},
+		"two polls, one of no run":      {[]call{a, exec(both, clean...)}, []string{"bad first"}},
+		"two polls in a cell":           {[]call{a, b, cellOf(both), wait(cell), wait(append([]string{done}, clean...)...), alone(8)}, []string{"bad first", "clean first|alone 8"}},
+		"two polls in a cell, bad":      {[]call{a, b, cellOf(both), wait(append([]string{done}, bad...)...), alone(7), alone(8)}, []string{"bad first|alone 7", "bad first|alone 8"}},
+		"one polled twice":              {[]call{a, exec(poll7+poll7, ends(0, "ok"))}, []string{"clean first|ok"}},
+		"a start":                       {[]call{a, exec(start, clean...)}, []string{"bad first", "bad "}},
+		"a start, the old one alone":    {[]call{a, exec(start, clean...), alone(7)}, []string{"clean first|alone 7", "bad "}},
+		"a start, bad":                  {[]call{a, exec(start, bad...), alone(7)}, []string{"bad first|alone 7", "bad "}},
+		"a start that goes on":          {[]call{a, exec(start, ends(0, "PASS"), goes(9))}, []string{"bad first", "bad "}},
+		"a start, then alone":           {[]call{a, exec(start, ends(0, "PASS"), goes(9)), alone(9)}, []string{"bad first", "clean alone 9"}},
+		"a start, bad, then alone":      {[]call{a, exec(start, ends(1, "FAIL"), goes(9)), alone(9), alone(7)}, []string{"bad first|alone 7", "bad alone 9"}},
+		"a start, the old one goes on":  {[]call{a, exec(start, goes(7), ends(0, "PASS")), alone(7)}, []string{"clean first|alone 7", "bad "}},
+		"a start, an unknown one":       {[]call{exec(start, clean...)}, []string{"bad "}},
+		"a start in a cell":             {[]call{a, cellOf(start), wait(cell), wait(append([]string{done}, clean...)...), alone(7)}, []string{"clean first|alone 7", "bad "}},
+		"a start in a cell, bad":        {[]call{a, cellOf(start), wait(append([]string{done}, bad...)...), alone(7)}, []string{"bad first|alone 7", "bad "}},
+		"a start in a cell, then alone": {[]call{a, cellOf(start), wait(done, ends(0, "PASS"), goes(9)), alone(9)}, []string{"bad first", "clean alone 9"}},
+		"a start in a cell that goes on, then alone": {[]call{a, cellOf(start), wait(cell, goes(9)), wait(done, ends(0, "PASS")), alone(9)},
+			[]string{"bad first", "clean alone 9"}},
+		"a start in a cell that fails": {[]call{a, cellOf(start), wait("Script failed", goes(9)), alone(9), alone(7)},
+			[]string{"clean first|alone 7", "bad alone 9"}},
+	} {
+		var lines strings.Builder
+		for i, c := range tc.calls {
+			kind, in := "function_call", "arguments"
+			if c.tool == "exec" {
+				kind, in = "custom_tool_call", "input"
+			}
+			var blocks []map[string]any
+			for _, text := range c.prints {
+				blocks = append(blocks, map[string]any{"type": "input_text", "text": text})
+			}
+			for _, p := range []map[string]any{{"type": kind, "name": c.tool, in: c.input}, {"type": kind + "_output", "output": blocks}} {
+				p["call_id"] = fmt.Sprint(i)
+				lines.WriteString(jsonLine(map[string]any{"type": "response_item", "timestamp": fmt.Sprintf("2026-12-10T10:%02d:00Z", i), "payload": p}))
+			}
+		}
+		var got []string
+		for _, r := range readTests(t, oneTranscript(t, true, lines.String()), 1<<20).Runs {
+			end := "clean "
+			if r.Failed {
+				end = "bad "
+			}
+			printed := slices.DeleteFunc(strings.Split(r.Output, "\n"), func(l string) bool { return l == done })
+			got = append(got, end+strings.Join(printed, "|"))
+		}
+		assert.Equal(t, tc.want, got, name)
+	}
+}
+
 // What a limit left out may hold an edit: Unread names its moment.
 func TestTestOutput_Unread(t *testing.T) {
 	dir := t.TempDir()

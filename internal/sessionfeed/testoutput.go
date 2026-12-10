@@ -97,7 +97,7 @@ func TestOutput(ctx context.Context, convs []Conversation, redact func(string) s
 		if cut {
 			unread(firstStamp(buf, f.mod))
 		}
-		c.open, c.live, c.cells, c.runs = map[string]testCall{}, map[string]*openRun{}, map[string]string{}, nil
+		c.open, c.live, c.cells, c.runs = map[string]testCall{}, map[string]*openRun{}, map[string][]string{}, nil
 		if f.codex {
 			c.codex(buf)
 		} else {
@@ -178,7 +178,7 @@ type testCall struct {
 	at       time.Time
 	command  string
 	fileTool bool
-	polls    string // the key in live it asks for news
+	polls    []string // the keys in live it asks for news
 	shellFacts
 }
 
@@ -197,7 +197,7 @@ type testReader struct {
 	// live are the parts of runs that still run: a Claude call in the
 	// background by its id, a Codex session or script cell.
 	live  map[string]*openRun
-	cells map[string]string // a cell that goes on with a poll: what it polls
+	cells map[string][]string // a cell that goes on with a poll: what it polls
 }
 
 // goesOn notes that the part key of run still runs.
@@ -377,9 +377,11 @@ func (c *testReader) codex(buf []byte) {
 			call.command = codexCommand(p.Arguments)
 			switch p.Name {
 			case "write_stdin":
-				call.polls = sessionKey + args.Session.String()
+				call.polls = []string{sessionKey + args.Session.String()}
 			case "wait":
-				call.polls = cmp.Or(c.cells[cellKey+args.Cell], cellKey+args.Cell)
+				if call.polls = c.cells[cellKey+args.Cell]; call.polls == nil {
+					call.polls = []string{cellKey + args.Cell}
+				}
 			}
 			dir := under(cwd, args.Workdir)
 			call.shellFacts = readShell(call.command, dir)
@@ -391,8 +393,12 @@ func (c *testReader) codex(buf []byte) {
 				call.after = patchFiles(p.Input, cwd)
 			} else {
 				call.command, call.shellFacts = readScript(p.Input, cwd)
-				if m := sessionRe.FindStringSubmatch(p.Input); m != nil && strings.Contains(p.Input, "write_stdin") {
-					call.polls = sessionKey + m[1]
+				if strings.Contains(p.Input, "write_stdin") {
+					for _, m := range sessionRe.FindAllStringSubmatch(p.Input, -1) {
+						if key := sessionKey + m[1]; !slices.Contains(call.polls, key) {
+							call.polls = append(call.polls, key)
+						}
+					}
 				}
 			}
 		case "function_call_output", "custom_tool_call_output":
@@ -405,20 +411,19 @@ func (c *testReader) codex(buf []byte) {
 	}
 }
 
-// codexResult closes a call: a run of its own, news of one that still runs,
-// or both.
+// codexResult closes a call: a run of its own, or news of one that still runs.
 func (c *testReader) codexResult(id, stamp string, res codexResult) {
-	polls := c.open[id].polls
-	polled := c.live[polls]
+	all := c.open[id].polls
 	run := c.result(id, stamp, res.output, res.failed)
-	cell := strings.HasPrefix(polls, cellKey)
+	if len(all) > 1 || len(all) == 1 && run != nil {
+		c.mixedResult(all, run, res)
+		return
+	}
+	polls := strings.Join(all, "") // the one, or none
+	polled := c.live[polls]
 	if polled != nil {
-		if run == nil { // else the output is the new run's
-			polled.output = append(polled.output, res.output)
-		}
-		// What a script polled has ended only if an exit code says so: the
-		// script's own end is none of it.
-		if !slices.Contains(res.going, polls) && (res.exited || cell && res.scriptEnded) {
+		polled.output = append(polled.output, res.output)
+		if !slices.Contains(res.going, polls) && res.ends(polls) {
 			c.ended(polls, res.failed)
 		}
 	}
@@ -430,11 +435,52 @@ func (c *testReader) codexResult(id, stamp string, res codexResult) {
 			c.goesOn(run, key)
 		case polls == "":
 			delete(c.live, key) // another command has the id now
-		case polled != nil && cell && c.live[key] == nil:
+		case polled != nil && strings.HasPrefix(polls, cellKey) && c.live[key] == nil:
 			c.goesOn(polled, key)
 		case polled != nil && strings.HasPrefix(key, cellKey):
-			c.cells[key] = polls
+			c.cells[key] = all
 		}
+	}
+}
+
+// mixedResult reads a result that is about more than one run: the script
+// polled several sessions, or polled and started a runner (run). Which text
+// and which end is whose is not told, so it proves nothing for any of them:
+// its text goes to no run and it ends none cleanly, but a bad end in it is the
+// end of each. A later result about one of them alone counts as usual.
+func (c *testReader) mixedResult(polls []string, run *openRun, res codexResult) {
+	started := run != nil
+	if started {
+		run.output = nil
+	}
+	cell := "" // the runner's, when the script went on as one
+	for _, key := range polls {
+		polled := c.live[key]
+		if polled == nil {
+			continue
+		}
+		polled.Failed = polled.Failed || res.failed && res.ends(key)
+		if strings.HasPrefix(key, cellKey) {
+			cell, run = key, polled
+		}
+	}
+	for _, key := range res.going {
+		if slices.Contains(polls, key) {
+			continue
+		}
+		if strings.HasPrefix(key, cellKey) { // the same script: still mixed
+			delete(c.live, key)
+			c.cells[key] = append(slices.Clone(polls), key)
+		}
+		if run != nil && c.live[key] == nil {
+			c.goesOn(run, key)
+		}
+	}
+	switch {
+	case started && run.going == 0:
+		run.Failed = true // no later result can be about it
+	case cell != "" && run.going > 1 && res.scriptEnded:
+		c.ended(cell, false) // its session's end decides
 	}
 }
 
@@ -555,6 +601,13 @@ type codexResult struct {
 func (r *codexResult) exit(code int) {
 	r.exited = true
 	r.failed = r.failed || code != 0
+}
+
+// ends tells whether what key names has ended, when nothing says it goes on.
+// A session has only if an exit code says so: the end of the script that
+// polled it is none of it.
+func (r *codexResult) ends(key string) bool {
+	return r.exited || r.scriptEnded && strings.HasPrefix(key, cellKey)
 }
 
 // readCodexResult reads a string, or text blocks: the tool's header, then what
