@@ -27,7 +27,7 @@ final class WorkchatDraft {
     /// The composer is gone for good (a screen pushed over it keeps it): its staged images go with it.
     deinit {
         guard let images = _images else { return }
-        Task { @MainActor in images.clear() }
+        Task { @MainActor in images.close() }
     }
 
     func attach(_ images: StagedImages?) {
