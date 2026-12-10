@@ -133,6 +133,8 @@ func TestHandOver_Origins(t *testing.T) {
 		res, err := HandOver(context.Background(), deps, r)
 		require.NoError(t, err, origin)
 		assert.Equal(t, want, [2]string{armedBy(t, d, session), res.Goal.UpdatedBy}, origin)
+		assert.Equal(t, target, res.TargetID, origin)
+		assert.False(t, res.TargetCreated, origin)
 	}
 	d, wb := board(t)
 	deps, _ := fakeDeps(d)

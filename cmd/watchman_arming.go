@@ -374,6 +374,22 @@ func armedText(armed []watchman.ArmedEntry) string {
 	return s
 }
 
+// checkWatchmanArmFlags refuses flags of `watchman arm` that do not go
+// together.
+func checkWatchmanArmFlags() error {
+	if !exactlyOne(watchmanArmFlagSession != 0, watchmanArmFlagTarget != 0, watchmanArmFlagAllRunning) {
+		return errors.New("name exactly one of --session N, --target N or --all-running")
+	}
+	if len(watchmanArmFlagOnly) > 0 && !watchmanArmFlagAllRunning {
+		return errors.New("--only goes with --all-running")
+	}
+	if (watchmanArmFlagHandOverFile != "" || watchmanArmFlagUndoTakeBack) && (watchmanArmFlagSession == 0 || watchmanArmFlagCheck ||
+		watchmanArmFlagInstructionsFile != "" || watchmanArmFlagHandOverFile != "" && watchmanArmFlagUndoTakeBack) {
+		return errors.New("--hand-over-file or --undo-take-back goes with --session N alone")
+	}
+	return nil
+}
+
 // watchmanArm arms what the flags name, or with --check only reports.
 // First the workbenches it is the first time on get Watchman and Agent
 // analytics, then the arming rows are written, then the sidecar is
@@ -384,15 +400,8 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 			return err
 		}
 	}
-	if !exactlyOne(watchmanArmFlagSession != 0, watchmanArmFlagTarget != 0, watchmanArmFlagAllRunning) {
-		return errors.New("name exactly one of --session N, --target N or --all-running")
-	}
-	if len(watchmanArmFlagOnly) > 0 && !watchmanArmFlagAllRunning {
-		return errors.New("--only goes with --all-running")
-	}
-	if (watchmanArmFlagHandOverFile != "" || watchmanArmFlagUndoTakeBack) && (watchmanArmFlagSession == 0 || watchmanArmFlagCheck ||
-		watchmanArmFlagInstructionsFile != "" || watchmanArmFlagHandOverFile != "" && watchmanArmFlagUndoTakeBack) {
-		return errors.New("--hand-over-file or --undo-take-back goes with --session N alone")
+	if err := checkWatchmanArmFlags(); err != nil {
+		return err
 	}
 	if watchmanArmFlagUndoTakeBack {
 		return watchmanUndoTakeBack(cmd, out)
