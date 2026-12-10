@@ -300,6 +300,10 @@ struct OwnerAskDrawer: View {
                 }
             }
             Divider()
+            if showsSpecReview, let specReview, specReview.hasQuestions {
+                SpecReviewQuestionsPanel(model: specReview) { questionCard }
+                Divider()
+            }
             OwnerAskAnswerBar(
                 asks: asks,
                 ask: ask,
@@ -334,6 +338,18 @@ struct OwnerAskDrawer: View {
     /// The notice, the agent's header card and the question card.
     @ViewBuilder
     private var topSections: some View {
+        askHeader
+        if !ask.payload.questions.isEmpty { questionCard }
+    }
+
+    private var questionCard: some View {
+        QuestionPartView(card: ChatQuestionCard(questions: ask.payload.questions), draft: questionDraft)
+            .environment(\.chatUIStyle, DesignKitChatStyle(look: .ask))
+    }
+
+    /// The notice and the agent's header card.
+    @ViewBuilder
+    private var askHeader: some View {
         if let notice = asks.answerNotices[ask.id] {
             noticeRow(notice)
         }
@@ -342,10 +358,6 @@ struct OwnerAskDrawer: View {
             showDiff: ask.kind == .review && ask.previousAskID != nil ? { showingDiff = true } : nil,
             focusAction: focusAction
         )
-        if !ask.payload.questions.isEmpty {
-            QuestionPartView(card: ChatQuestionCard(questions: ask.payload.questions), draft: questionDraft)
-                .environment(\.chatUIStyle, DesignKitChatStyle(look: .ask))
-        }
     }
 
     /// Under the spec review screen a field's ⌘↩ never answers the ask (spec 2026-10-28 §5): only the key catcher
@@ -437,10 +449,11 @@ struct OwnerAskDrawer: View {
         if mode == .loading {
             Color.clear
         } else if let specReview, mode == .review {
-            // The ask's own header and questions sit on Summary: the answer
-            // the screen sends carries their answers (and the margin
-            // comments made under Read the spec).
-            SpecReviewView(model: specReview, onReadSpec: { showClassic = true }, askContext: { topSections })
+            // The ask's own header sits on Summary, its questions above the
+            // verdicts (`questionLayer`): the answer the screen sends
+            // carries their answers (and the margin comments made under
+            // Read the spec).
+            SpecReviewView(model: specReview, onReadSpec: { showClassic = true }, askContext: { askHeader })
                 .environment(\.specReviewThreads, specReview.threads)
         } else {
             if let specReview, case let .classic(strip?) = mode {

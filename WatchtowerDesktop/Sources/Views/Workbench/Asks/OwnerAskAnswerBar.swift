@@ -39,7 +39,7 @@ struct OwnerAskAnswerBar: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .help("Sent as Didn't check")
             }
-            HStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: Spacing.regular) {
                 if ask.isOpen {
                     Button("Dismiss") { asks.dismiss(ask) }
                         .disabled(answering)
