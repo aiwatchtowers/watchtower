@@ -3,8 +3,9 @@ import SwiftUI
 import WatchtowerChatText
 import WatchtowerDesign
 
-/// The phone's text field in the shared composer field: it grows with its text; the caret is taken as the end of
-/// the text (the `@`/`/` picker reads the query before it). Return adds a line; Send sends.
+/// The phone's text field in the shared composer field (`PastingTextField`): it grows with its text up to six lines
+/// and reports the real caret (the `@`/`/` picker reads the query before it); a pasted image goes to `onPasteData`
+/// as "Pasted image.<ext>". Return adds a line; Send sends.
 struct ChatComposerTextInput: View {
     @Binding var text: String
     @Binding var height: CGFloat
@@ -30,11 +31,20 @@ struct ChatComposerTextInput: View {
     let onSubmit: () -> Void
 
     var body: some View {
-        TextField(placeholder, text: $text, axis: .vertical)
-            .lineLimit(1...6)
-            .font(.body)
-            .onChange(of: text) { _, new in onCursorChange?(new, new.utf16.count) }
+        PastingTextField(text: $text, placeholder: placeholder, onPasteImages: pasteImages, onCursorChange: onCursorChange)
             .accessibilityIdentifier("chat.composer.field")
+    }
+
+    /// Each pasted image through the composer's paste hook, one after another; nil without the hook (text only).
+    private var pasteImages: (([Data]) -> Void)? {
+        guard let onPasteData else { return nil }
+        return { images in
+            Task {
+                for data in images {
+                    _ = await onPasteData(data, PastedImageName.for(data))
+                }
+            }
+        }
     }
 }
 #endif

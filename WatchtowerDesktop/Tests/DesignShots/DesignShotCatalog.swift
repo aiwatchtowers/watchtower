@@ -551,6 +551,13 @@ enum DesignShotCatalog {
             DesignShot(name: "spec-review-loop-chapters", size: NSSize(width: 760, height: 1000)) {
                 SpecReviewShotFixtures.loopChapters()
             },
+            // An unanswered question above the verdicts, wide and narrow (board #2787).
+            DesignShot(name: "spec-review-question", size: NSSize(width: 760, height: 900)) {
+                SpecReviewShotFixtures.openQuestion()
+            },
+            DesignShot(name: "spec-review-question-narrow", size: NSSize(width: 480, height: 900)) {
+                SpecReviewShotFixtures.openQuestion()
+            },
             DesignShot(name: "spec-review-footer", size: NSSize(width: 760, height: 110)) {
                 SpecReviewShotFixtures.footers()
             },

@@ -336,7 +336,8 @@ final class ScreenshotTourTests: XCTestCase {
             return AnyView(VStack(spacing: 0) {
                 Spacer()
                 ChatComposerView(model: model, field: ChatComposerFieldConfig(placeholder: model.placeholder),
-                                 onAttach: {}, routing: routing, shellFiles: files)
+                                 attachButton: AnyView(ImageAddMenu(remaining: 4, allowsFiles: true) { _ in }), routing: routing,
+                                 shellFiles: files)
             }
             .background(PhoneSurface.page)
             .environment(\.chatUIStyle, PhoneChatStyle()))
@@ -417,7 +418,7 @@ final class ScreenshotTourTests: XCTestCase {
             return AnyView(VStack(spacing: 0) {
                 Spacer()
                 ChatComposerView(model: model, field: ChatComposerFieldConfig(placeholder: model.placeholder),
-                                 onAttach: {}, routing: routing)
+                                 attachButton: AnyView(ImageAddMenu(remaining: 4, allowsFiles: true) { _ in }), routing: routing)
             }
             .background(PhoneSurface.page)
             .environment(\.chatUIStyle, PhoneChatStyle()))
@@ -470,8 +471,8 @@ final class ScreenshotTourTests: XCTestCase {
         return rows
     }
 
-    /// C2a–C2i, C3a–C3c (iPhone chat mockups 2a–2i, 3a–3c): each conversation in the full app over its own center;
-    /// the sheets on their own.
+    /// C2a–C2i, C3b–C3c (iPhone chat mockups 2a–2i, 3b–3c; 3a, the + menu, is a system menu now): each conversation in
+    /// the full app over its own center; the sheets on their own.
     private func captureConversations(
         host: ScreenshotHost, list: ChatList, heartbeat: HeartbeatPayload, relay: HubRoute, grant: DeviceGrant, now: Date
     ) async throws -> [ScreenshotHost.IndexRow] {
@@ -518,13 +519,6 @@ final class ScreenshotTourTests: XCTestCase {
         quoting.keepDraft(Feeds.roadmap, text: "", quotes: [Feeds.quote])
         try await shot("C2i", "chat-quote", "a quote waits, older history above", ChatRoute(id: Feeds.roadmap), quoting)
 
-        let menu = NavigationStack {
-            Color.clear
-                .navigationTitle(ChatConversationView.newChatTitle)
-                .navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge: .bottom) { ChatAttachmentMenu { _ in }.padding(.bottom, Spacing.wide).background(.regularMaterial) }
-        }
-        try await sheet("C3a", "chat-attach-menu", menu, "ChatAttachmentPicker")
         let vendor = Feeds.artifactAndError(now: now)
         let drafts = vendor.messages.flatMap { ArtifactParser.parse($0.text, final: true).artifacts }
         let draft = try XCTUnwrap(drafts.last { $0.key == "reply-to-vendor" })
@@ -1794,7 +1788,7 @@ final class ScreenshotTourTests: XCTestCase {
                 ) { _ in }
             }),
             Shot(number: "19", slug: "new-target", source: source + "NewBoardTargetSheet.swift", reached: .sheet, make: leaf {
-                NewBoardTargetSheet(replica: $0.workbenchReplica, writer: $0.boardWriter, workbenchID: acme)
+                NewBoardTargetSheet(replica: $0.workbenchReplica, writer: $0.boardWriter, images: $0.activeSession.stagedImages(workbenchID: acme))
             })
         ]
     }

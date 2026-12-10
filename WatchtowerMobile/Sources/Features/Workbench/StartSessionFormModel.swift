@@ -8,7 +8,8 @@ import WatchtowerSync
 /// Mac's full one).
 ///
 /// Without a target (#1189) the brief is the owner's task description: it
-/// starts empty and always goes on the wire.
+/// starts empty and always goes on the wire. Images go with either start,
+/// from a phone allowed to type.
 struct StartSessionDraft: Equatable {
     static let briefLimit = 4_000
 
@@ -66,12 +67,16 @@ struct StartSessionDraft: Equatable {
         !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func params(workbenchID: Int64, mode: SessionStartParams.Mode, grant: StartGrant) -> SessionStartParams {
+    /// `uploadIDs`: the sheet's images on the hub.
+    func params(
+        workbenchID: Int64, mode: SessionStartParams.Mode, grant: StartGrant, uploadIDs: [String] = []
+    ) -> SessionStartParams {
         let edited = brief.trimmingCharacters(in: .whitespacesAndNewlines)
         let sendsBrief = isUntargeted || (grant.typingAllowed && !edited.isEmpty && brief != prefill)
         return SessionStartParams(
             workbenchID: workbenchID, mode: mode, planFirst: planFirst, bringForward: bringForward,
-            brief: sendsBrief ? brief : nil
+            brief: sendsBrief ? brief : nil,
+            uploadIDs: grant.typingAllowed && !uploadIDs.isEmpty ? uploadIDs : nil
         )
     }
 }
@@ -116,7 +121,8 @@ struct StartSessionFormModel {
     let briefCaption: String?
     let existing: ExistingSession?
     let progress: StartProgressModel?
-    /// Start (and Open it) can send; a start without a target needs its task and the typing grant.
+    /// Start (and Open it) can send: every image is on the hub, and a start without a target has its task
+    /// (text or images) and the typing grant.
     let canStart: Bool
     /// Try again can send. The refused row carries its own params, so the task text never gates it;
     /// a target's start needs the live target, a start without one the typing grant (the hub
@@ -139,11 +145,16 @@ struct StartSessionFormModel {
     }
 
     /// `untargetedTask`: the task of a start with no target; nil for a
-    /// target's start.
+    /// target's start. `hasImages`, `imagesUploaded`: the sheet's images;
+    /// `loadingPhotos`: picked photos not staged yet, so Start waits for them.
+    /// Neither holds a phone not allowed to type (its images are not sent).
     init?(
         workbenchID: Int64,
         targetID: Int64?,
         untargetedTask: String? = nil,
+        hasImages: Bool = false,
+        imagesUploaded: Bool = true,
+        loadingPhotos: Bool = false,
         snapshot: WorkbenchReplicaSnapshot,
         grant: DeviceGrant?,
         attempt: StartAttempt?,
@@ -176,10 +187,10 @@ struct StartSessionFormModel {
         let subject: StartSubject? = isUntargeted ? .untargeted(workbenchID: workbenchID) : target.map { .target($0.id) }
         progress = subject.flatMap { StartProgressModel.of($0, attempt: attempt, snapshot: snapshot, now: now) }
         let sending = subject.map { inFlight.contains(SessionStarter.startKey($0)) } ?? false
-        let hasTask = untargetedTask.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let hasTask = hasImages || untargetedTask.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
         let ready = isUntargeted ? hasTask && grant.typingAllowed : target.map { !$0.archived } == true
-        canStart = ready && startsTurnedOn && grant.startSessionsAllowed && !sending
         let mayStart = startsTurnedOn && grant.startSessionsAllowed && !sending
+        canStart = ready && mayStart && ((imagesUploaded && !loadingPhotos) || !grant.typingAllowed)
         canRetry = mayStart && (isUntargeted ? grant.typingAllowed : ready)
         canStartAnother = canStart || (isUntargeted && canRetry)
         bringForwardTitle = host.bringForwardTitle

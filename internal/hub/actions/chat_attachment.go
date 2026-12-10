@@ -72,20 +72,64 @@ func (p *Processor) chatAttachment(ctx context.Context, b mailbox, r record, o s
 	if intake == nil {
 		return nil // a hub that cannot take files: the upload stays pending
 	}
+	return p.sealedUpload(ctx, b, r, o, attachment, ps, uploadRoute{
+		kind: KindChatAttachment, prefix: ChatUploadPrefix, what: "chat attachment", resultKey: "attachment_id", nudges: nudges,
+		run: func(ctx context.Context, f uploadFile, payload map[string]json.RawMessage) Outcome {
+			return intake(ctx, ChatAttachmentIntake{
+				Device: f.device, UploadID: f.id, ConversationID: intField(payload, "conversation_id"),
+				Name: f.name, Mime: f.mime, Size: f.size, TargetHub: f.target, ThisHub: f.hub,
+				Descriptor: f.descriptor, Download: f.download,
+			})
+		},
+	})
+}
+
+// uploadRoute is one sealed-upload record kind (chat_attachment,
+// workbench_upload): its kind and plain-name prefix, the log's word for it,
+// the applied result key copied into the echo ("" = none), the slices a
+// stored upload refreshes, and run, which hands the file to the kind's
+// intake.
+type uploadRoute struct {
+	kind, prefix, what, resultKey string
+	nudges                        []string
+	run                           func(ctx context.Context, f uploadFile, payload map[string]json.RawMessage) Outcome
+}
+
+// uploadFile is what every sealed upload carries: the phone, the upload id,
+// the declared name, mime and size, the hub it addressed (nil = unchecked),
+// this hub, the asset's descriptor (nil = none) and its download (nil = no
+// asset attached).
+type uploadFile struct {
+	device         secure.ID
+	id, name, mime string
+	size           int64
+	target         *secure.ID
+	hub            secure.ID
+	descriptor     *secure.AssetDescriptor
+	download       func(ctx context.Context, dst string) error
+}
+
+// sealedUpload handles one phone upload record of route u read from b's
+// mailbox: the same checks for every kind (the record names its sender and
+// itself, the device is linked and not relinked, the payload's device and
+// hub, the relay's delivery), the intake once per upload (ledgered under
+// the plain name: an upload stored before gets its stored answer again),
+// and the echo.
+func (p *Processor) sealedUpload(ctx context.Context, b mailbox, r record, o secure.Opened, attachment string, ps *pass, u uploadRoute) error {
 	var payload map[string]json.RawMessage
 	if !decodes(o.Frame.Payload, &payload) {
-		log.Printf("hub: undecodable chat attachment of device %s dropped", b.id)
+		log.Printf("hub: undecodable %s of device %s dropped", u.what, b.id)
 		return nil
 	}
 	id := strField(payload, "upload_id")
-	if !uploadIDOK(id) || o.Sender != b.id || o.Frame.ID != ChatUploadPrefix+id {
-		log.Printf("hub: chat attachment of device %s names another record: dropped", b.id)
+	if !uploadIDOK(id) || o.Sender != b.id || o.Frame.ID != u.prefix+id {
+		log.Printf("hub: %s of device %s names another record: dropped", u.what, b.id)
 		return nil
 	}
 	if strField(payload, "status") != wire.StatusPending {
 		return nil
 	}
-	plain := ChatUploadPrefix + id
+	plain := u.prefix + id
 	dev, linked, err := p.cfg.Store.Device(b.id.String())
 	if err != nil || !linked {
 		return err
@@ -118,36 +162,34 @@ func (p *Processor) chatAttachment(ctx context.Context, b mailbox, r record, o s
 		case p.uploadNotDelivered(b, r.at):
 			out = failed(reasonNotDelivered, notDeliveredUploadMessage)
 		default:
-			in := ChatAttachmentIntake{Device: b.id, UploadID: id, TargetHub: target, ThisHub: hub,
-				Name: strField(payload, "name"), Mime: strField(payload, "mime")}
-			in.ConversationID = intField(payload, "conversation_id")
-			in.Size = intField(payload, "size")
+			f := uploadFile{device: b.id, id: id, target: target, hub: hub,
+				name: strField(payload, "name"), mime: strField(payload, "mime"), size: intField(payload, "size")}
 			if d := o.Frame.Asset; d != nil {
 				c := *d
-				in.Descriptor = &c
+				f.descriptor = &c
 				defer clear(c.Key[:])
 			}
 			if attachment != "" {
 				zone := b.zone
-				in.Download = func(ctx context.Context, dst string) error {
+				f.download = func(ctx context.Context, dst string) error {
 					return p.cfg.Transport.Download(ctx, zone, attachment, dst)
 				}
 			}
-			out = intake(ctx, in)
+			out = u.run(ctx, f, payload)
 		}
 	}
 	out = normalize(out)
-	return p.echoChatAttachment(ctx, b, r, o, payload, plain, out, ps, nudges)
+	return p.echoSealedUpload(ctx, b, r, o, payload, plain, out, ps, u)
 }
 
-// echoChatAttachment rewrites the upload record with out (no asset) and
-// ledgers it, in one transaction with the record's mark.
-func (p *Processor) echoChatAttachment(ctx context.Context, b mailbox, r record, o secure.Opened,
-	in map[string]json.RawMessage, plain string, out Outcome, ps *pass, nudges []string,
+// echoSealedUpload rewrites the upload record with out (no asset) and ledgers it,
+// in one transaction with the record's mark.
+func (p *Processor) echoSealedUpload(ctx context.Context, b mailbox, r record, o secure.Opened,
+	in map[string]json.RawMessage, plain string, out Outcome, ps *pass, u uploadRoute,
 ) error {
 	payload := make(map[string]json.RawMessage, len(in)+3)
 	for k, v := range in {
-		if k != "error_message" && k != "reason" && k != "attachment_id" {
+		if k != "error_message" && k != "reason" && (u.resultKey == "" || k != u.resultKey) {
 			payload[k] = v
 		}
 	}
@@ -160,18 +202,18 @@ func (p *Processor) echoChatAttachment(ctx context.Context, b mailbox, r record,
 			payload["error_message"], _ = json.Marshal(out.Message)
 		}
 	}
-	if v, ok := out.Result["attachment_id"]; ok && out.Status == wire.StatusApplied {
+	if v, ok := out.Result[u.resultKey]; ok && u.resultKey != "" && out.Status == wire.StatusApplied {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			return err
 		}
-		payload["attachment_id"] = raw
+		payload[u.resultKey] = raw
 	}
 	body, err := wire.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	rec, err := p.cfg.Sealer.ToPhone(b.zone, b.id, r.name, KindChatAttachment, plain, body)
+	rec, err := p.cfg.Sealer.ToPhone(b.zone, b.id, r.name, u.kind, plain, body)
 	if err != nil {
 		return err
 	}
@@ -196,7 +238,7 @@ func (p *Processor) echoChatAttachment(ctx context.Context, b mailbox, r record,
 	ps.report.Applied++
 	ps.report.Echoed++
 	if out.Status == wire.StatusApplied {
-		ps.nudges = append(ps.nudges, nudges...)
+		ps.nudges = append(ps.nudges, u.nudges...)
 	}
 	return nil
 }

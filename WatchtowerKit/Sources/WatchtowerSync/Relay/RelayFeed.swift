@@ -102,6 +102,8 @@ public actor RelayFeed {
     private let uploads: (any RecordingUploadAcking)?
     /// Receives `chat_attachment` echoes (`applied` / `failed`); nil drops them with a log line.
     private let chatUploads: (any ChatAttachmentAcking)?
+    /// Receives `workbench_upload` echoes (`applied` / `failed`); nil drops them with a log line.
+    private let workbenchUploads: (any WorkbenchUploadAcking)?
     /// Wraps CloudKitTransport.pull() at composition time; nil in tests
     /// (InMemoryCloudTransport has no engine to nudge).
     private let pull: (@Sendable () async throws -> Void)?
@@ -156,6 +158,7 @@ public actor RelayFeed {
         outbox: ActionOutbox,
         uploads: (any RecordingUploadAcking)? = nil,
         chatUploads: (any ChatAttachmentAcking)? = nil,
+        workbenchUploads: (any WorkbenchUploadAcking)? = nil,
         pull: (@Sendable () async throws -> Void)? = nil,
         onActionApplied: (@Sendable () async -> Void)? = nil,
         onHubOnRelay: (@Sendable () async -> Void)? = nil,
@@ -166,6 +169,7 @@ public actor RelayFeed {
         self.outbox = outbox
         self.uploads = uploads
         self.chatUploads = chatUploads
+        self.workbenchUploads = workbenchUploads
         self.pull = pull
         self.onActionApplied = onActionApplied
         self.onHubOnRelay = onHubOnRelay
@@ -408,24 +412,31 @@ public actor RelayFeed {
             guard let control = decode(ControlPayload.self, from: record) else { break }
             return Routed(delete: try await read(control, record: record))
         case .recordingUpload:
-            guard let upload = decode(RecordingUploadPayload.self, from: record) else { break }
-            // A still-pending record is our OWN upload reflecting back —
-            // the hub's verdict is what flips the ledger. Skip.
-            guard upload.status != .pending else { break }
-            guard let uploads else {
-                logger.warning("recording upload echo skipped, no uploader wired: \(record.recordName, privacy: .public)")
-                break
-            }
-            try await uploads.applyEcho(upload)
-            return Routed(echoes: 1)
+            return try await routeRecordingUpload(record)
         case .chatAttachment:
             return try await routeChatAttachment(record)
+        case .workbenchUpload:
+            return try await routeWorkbenchUpload(record)
         case nil:
             if loggedUnknownKinds.insert(record.kind).inserted {
                 logger.warning("unknown relay record kind ignored: \(record.kind, privacy: .public)")
             }
         }
         return Routed()
+    }
+
+    /// A `recording_upload` record: the hub's verdict flips the ledger; a still-pending one is our OWN upload
+    /// reflecting back.
+    private func routeRecordingUpload(_ record: CloudRecord) async throws -> Routed {
+        guard let upload = decode(RecordingUploadPayload.self, from: record), upload.status != .pending else {
+            return Routed()
+        }
+        guard let uploads else {
+            logger.warning("recording upload echo skipped, no uploader wired: \(record.recordName, privacy: .public)")
+            return Routed()
+        }
+        try await uploads.applyEcho(upload)
+        return Routed(echoes: 1)
     }
 
     /// A `chat_attachment` record: the hub's verdict goes to `chatUploads`; a pending one is our own upload
@@ -439,6 +450,20 @@ public actor RelayFeed {
             return Routed()
         }
         try await chatUploads.applyEcho(upload)
+        return Routed(echoes: 1)
+    }
+
+    /// A `workbench_upload` record: the hub's verdict goes to `workbenchUploads`; a pending one is our own upload
+    /// reflecting back.
+    private func routeWorkbenchUpload(_ record: CloudRecord) async throws -> Routed {
+        guard let upload = decode(WorkbenchUploadPayload.self, from: record), upload.status != .pending else {
+            return Routed()
+        }
+        guard let workbenchUploads else {
+            logger.warning("workbench upload echo skipped, no consumer wired: \(record.recordName, privacy: .public)")
+            return Routed()
+        }
+        try await workbenchUploads.applyEcho(upload)
         return Routed(echoes: 1)
     }
 

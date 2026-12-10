@@ -190,8 +190,9 @@ func (w *world) launched(row int64) sessionhost.SessionInfo {
 	eventually(w.t, "session "+strconv.FormatInt(row, 10)+" launched", func() bool {
 		info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
 		got = info
-		// The stub renames cwd.N in whole: once it exists, it is written.
-		_, err := os.Stat(filepath.Join(w.stub, "cwd."+strconv.FormatInt(row, 10)))
+		// The stub opens pty.N last: once it exists, no child of the stub is
+		// still writing files into w.stub, which the test's cleanup removes.
+		_, err := os.Stat(filepath.Join(w.stub, "pty."+strconv.FormatInt(row, 10)))
 		return ok && !info.Exited && err == nil
 	})
 	return got
@@ -288,6 +289,36 @@ func TestSessionStartReturnsTheRowAtOnceInStarting(t *testing.T) {
 	argv := w.stubFile("argv", res.SessionID)
 	assert.Equal(t, "--session-id\n"+r.claudeID+"\n"+WorkOnPrompt(tid, false, true), argv)
 	assert.Equal(t, realPath(t, w.folder), w.stubFile("cwd", res.SessionID))
+}
+
+// The images follow the whole first prompt, so a target's start without a
+// brief still names its target; a long brief reaches the agent uncut.
+func TestTheFirstPromptEndsWithTheImages(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship the thing")
+	images := []string{"/u/a.png", "/u/b.jpg"}
+	const line = "Images: /u/a.png /u/b.jpg"
+	long := strings.Repeat("x", handlers.StartBriefLimit)
+	for name, tc := range map[string]struct {
+		target    *int64
+		brief     string
+		planFirst bool
+		want      string
+	}{
+		"brief":           {ptr(tid), "Match this", false, "Match this\n\n" + line},
+		"work-on prompt":  {ptr(tid), "", false, WorkOnPrompt(tid, false, true) + "\n\n" + line},
+		"plan first":      {ptr(tid), "Match this", true, "Match this " + PlanFirstSuffix + "\n\n" + line},
+		"the images only": {nil, "", false, line},
+		"longest brief":   {nil, long, false, long + "\n\n" + line},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: tc.target,
+				Brief: tc.brief, PlanFirst: tc.planFirst, Place: "folder", Images: images})
+			require.NoError(t, err)
+			w.launched(res.SessionID)
+			assert.Equal(t, "--session-id\n"+w.row(res.SessionID).claudeID+"\n"+tc.want, w.stubFile("argv", res.SessionID))
+		})
+	}
 }
 
 // A live agent already works in the folder: the next start goes into its

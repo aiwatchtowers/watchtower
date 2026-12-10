@@ -217,6 +217,7 @@ final class AppRoot {
         }
         // A demo tour a kill cut short (#174): its files and settings go.
         clearTourLeftovers()
+        StagedImages.clearLeftovers()
         let store = LinkStore(defaults: defaults)
         let keys = try PhoneKeychain.store()
         // F14: reads the device id (works while locked), never creates it.

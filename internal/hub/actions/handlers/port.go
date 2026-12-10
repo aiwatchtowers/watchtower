@@ -50,6 +50,9 @@ type StartRequest struct {
 	// Dir, when set, is an existing directory the session starts in as it
 	// is — no worktree is made (a stall restart keeps the stalled session's).
 	Dir string
+	// Images are the paths of the phone's images, named on the first
+	// prompt's last line (not sent when OpenExisting resumes a session).
+	Images []string
 }
 
 // StartResult is the started row and its state.

@@ -20,8 +20,8 @@ private final class UpdateStubProtocol: URLProtocol, @unchecked Sendable {
 
     enum Behavior {
         case answer(Answer)
-        /// Never answers.
-        case silent
+        /// Never answers; `onStart` runs once the transfer has reached the server.
+        case silent(onStart: @Sendable () -> Void = {})
     }
 
     static let host = "update-stub.invalid"
@@ -46,7 +46,14 @@ private final class UpdateStubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
             return
         }
-        guard case .answer(let answer) = behavior else { return }
+        let answer: Answer
+        switch behavior {
+        case .silent(let onStart):
+            onStart()
+            return
+        case .answer(let canned):
+            answer = canned
+        }
         let (body, chunks, interval) = (answer.body, answer.chunks, answer.interval)
         let headers = answer.announceLength ? ["Content-Length": "\(body.count)"] : [:]
         guard let response = HTTPURLResponse(
@@ -101,18 +108,18 @@ struct UpdateDownloaderTests {
 
     @Test("a transfer that gets no bytes is cancelled by the watchdog and throws Stalled")
     func silentTransferStalls() async throws {
-        let (request, unregister) = UpdateStubProtocol.register(.silent)
+        let (request, unregister) = UpdateStubProtocol.register(.silent())
         defer { unregister() }
         let (file, cleanup) = destination()
         defer { cleanup() }
-        let started = ContinuousClock.now
+        // Only the watchdog throws Stalled (the session's own timeout is a URLError), so no clock is needed: one
+        // would also count the wait for a main actor shared with the whole run.
         await #expect(throws: UpdateDownloader.Stalled.self) {
             try await UpdateDownloader.download(
                 request, to: file, configuration: configuration(),
                 stallLimit: .milliseconds(300), watchdogTick: .milliseconds(50)
             ) { _ in }
         }
-        #expect(started.duration(to: .now) < .seconds(20))
     }
 
     @Test("a slow transfer that keeps delivering bytes is never cancelled")
@@ -189,7 +196,7 @@ struct UpdateDownloaderTests {
 
     @Test("an already-cancelled caller returns at once")
     func alreadyCancelledCallerReturns() async throws {
-        let (request, unregister) = UpdateStubProtocol.register(.silent)
+        let (request, unregister) = UpdateStubProtocol.register(.silent())
         defer { unregister() }
         let (file, cleanup) = destination()
         defer { cleanup() }
@@ -202,22 +209,23 @@ struct UpdateDownloaderTests {
         #expect(throws: CancellationError.self) { try result.get() }
     }
 
-    @Test("cancelling the caller mid-transfer cancels it promptly, never a stall")
+    @Test("cancelling the caller mid-transfer cancels the transfer, never a stall")
     func cancelMidTransferReturns() async throws {
-        let (request, unregister) = UpdateStubProtocol.register(.silent)
+        let (reached, reachedServer) = AsyncStream<Void>.makeStream()
+        let (request, unregister) = UpdateStubProtocol.register(.silent { reachedServer.yield() })
         defer { unregister() }
         let (file, cleanup) = destination()
         defer { cleanup() }
         let config = configuration()
-        let started = ContinuousClock.now
         let task = Task {
             try await UpdateDownloader.download(request, to: file, configuration: config) { _ in }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        var arrivals = reached.makeAsyncIterator()
+        _ = await arrivals.next()
         task.cancel()
         let result = await task.result
-        #expect(throws: (any Error).self) { try result.get() }
-        if case .failure(let error) = result { #expect(!(error is UpdateDownloader.Stalled)) }
-        #expect(started.duration(to: .now) < .seconds(20))
+        // The transfer's own cancellation: the watchdog throws Stalled, the session's timeout is `.timedOut`.
+        let error = #expect(throws: URLError.self) { try result.get() }
+        #expect(error?.code == .cancelled)
     }
 }

@@ -6,8 +6,9 @@ import WatchtowerCore
 /// then Summary → Read by chapter → Answer over the reviewer's findings, shaped
 /// like Deep review. While the reviewer has no result the body is its
 /// status page; **Read the spec** (the classic view) is always one click away.
-/// `askContext` is the ask's own header (summary, focus points, what changed,
-/// its questions), shown on Summary.
+/// `askContext` is the ask's own header (summary, focus points, what
+/// changed), shown on Summary; its questions sit above the footer's verdicts
+/// (`SpecReviewQuestionsPanel`).
 struct SpecReviewView<AskContext: View>: View {
     let model: SpecReviewModel
     let onReadSpec: () -> Void
@@ -205,12 +206,18 @@ enum SpecReviewPresentation {
         return row.result
     }
 
-    /// The loop screen's **Go to Summary** button: only when the ask has
-    /// questions and Meaning exists — a reviewed result to show it from
-    /// (a loop whose reviewer failed has none, and the button would do
-    /// nothing).
-    static func showsGoToMeaning(row: SpecReviewRow?, hasQuestions: Bool) -> Bool {
-        hasQuestions && reviewedResult(row) != nil
+    /// The most the questions card's box takes (board #2787): 240 pt, or
+    /// a quarter of a short drawer, so the step above keeps most of it;
+    /// never under 80 pt, which still shows a question with its options.
+    static func questionsCardCap(drawerHeight: CGFloat) -> CGFloat {
+        guard drawerHeight > 0 else { return 240 }
+        return max(80, min(240, drawerHeight / 4))
+    }
+
+    /// The questions panel's title line.
+    static func questionsTitle(count: Int, answered: Bool) -> String {
+        let noun = count == 1 ? "question" : "questions"
+        return answered ? "\(count) \(noun) from the agent · answered" : "\(count) \(noun) from the agent"
     }
 
     static func title(docName: String) -> String {
