@@ -211,7 +211,7 @@ Rules: a session, target or ask of another workbench is "not found". Stop uses t
 
 ### Task 6: Hand-over, take-back and goals
 
-**Depends on:** 5; the `review_*` part also on #2732's Task 12. **Spec:** §6.2 (rows 118, 122, 123), §7 (hand-over rows), §8 WATCHMAN-04.
+**Depends on:** 5 (#2732's Task 12 is in the umbrella since f392fbeb2). **Spec:** §6.2 (rows 118, 122, 123), §7 (hand-over rows), §8 WATCHMAN-04.
 
 **Files:** Create `internal/orchestrator/tools_handover.go` and tests. Modify `cmd/actions_registry.go`, `cmd/mcp_test.go` (`TestMCP_NoWatchmanSettingsWrite` allows this file and `tools_setup.go`).
 
@@ -257,7 +257,7 @@ Rules: check, read target and revision in one read, `HandOver` once. `AutoMerge`
 
 - [ ] **Step 1: Failing tests**
   - `TestOrchestratorTools_SetupEditHasUndo`: each of the five transactional tools leaves before/after JSON and a non-empty one-line `diff` in its result (texts pinned per tool, multi-line input included); a forced failure of the undo insert rolls the change back.
-  - `TestOrchestratorTools_LooseningMergeNeedsConfirm`, `TestOrchestratorTools_FirstAllNeedsConfirm`, `TestOrchestratorTools_ReviewKeys`: pending and nothing written toward less control or for the default without a row; applied at once toward more. `ReviewKeys` waits for #2732's Task 12.
+  - `TestOrchestratorTools_LooseningMergeNeedsConfirm`, `TestOrchestratorTools_FirstAllNeedsConfirm`, `TestOrchestratorTools_ReviewKeys`: pending and nothing written toward less control or for the default without a row; applied at once toward more.
   - `TestOrchestratorTools_SettingChangedSinceProposed`: (a) a tightening to `umbrella` from `all`, the owner sets `off` before Execute → refused, `off` stays; (b) a Confirm card approved after the owner changed the value → refused, the owner's value stays.
   - `TestOrchestratorTools_AddHardLimitUndoOwnOnly`, `TestOrchestratorTools_ExistingLimitHasNoUndo` ("Already a limit · nothing changed"), `TestOrchestratorTools_LimitSidecarWarningShown`, `TestOrchestratorTools_NoLimitRemoval`, `TestOrchestratorTools_NoProductSettings`: the added line reads "Limit added, all projects"; an undo after the owner removed it reads "already removed", and so does a repeat after a crash of our own undo.
   - `TestOrchestratorUndo_ChangedSinceRefused`: one row per kind, "changed after — not undone" (a setting: "Changed since · undo not applied"), nothing written. `TestOrchestratorUndo_TwoAtOnce`: one write. `TestOrchestratorUndo_CrashMidwayCanBeRepeated`: for each of the four tools, (a) a crash before the function → `undone_at` is NULL, the repeat undoes; (b) a crash after it → the repeat sets only `undone_at` and gives the "already …" text; the owner's own revert gives the same. `TestOrchestratorUndo_TakeBackTooLate`: one row at the limit (restored) and one past it, also when the wait for the apply lock used the time up → the too-late text, the session stays taken back. `TestOrchestratorUndo_OwnerHandedOverAgain`: the owner arms the session again between the compare and the function → refused, the owner's arming stays. `TestOrchestratorUndo_OtherConversation`: not found. `TestOrchestratorUndo_LooseningFromChatNeedsConfirm`.
@@ -309,7 +309,7 @@ Rules: check, read target and revision in one read, `HandOver` once. `AutoMerge`
 
 - [ ] **Step 1: Failing tests**
   - `TestOrchestratorFeedSlice_HasOnlyLogAndMerge`: seeded with every entry kind plus an unknown one; `TestOrchestratorFeedSlice_MacAway`: the last published record stays as it was while the hub is down, and the next start publishes the new state once.
-  - `TestOrchestratorSetupSlice_MatchesCommand` (equal JSON), `TestOrchestratorSetupSlice_LearningLineErrorKeepsTheRest`, `TestProjectSetupSlice_Reviews` (after #2732's Task 12).
+  - `TestOrchestratorSetupSlice_MatchesCommand` (equal JSON), `TestOrchestratorSetupSlice_LearningLineErrorKeepsTheRest`, `TestProjectSetupSlice_Reviews`.
   - `TestOrchestratorSlices_OversizeDropsOldest`: 5 000 long messages → under the cap, the newest entry and an old pending Confirm card are present, the slice is published.
   - `TestOrchestratorChatSlice_OnlyWithChatGrant` (no phone, granted, revoked); `TestOrchestratorChatGrant_RevokeDeletesRecords` (through `OpAllow`, reads the transport; one row with a hub restart before the delete).
   - `TestOrchestratorPolicy_SwitchDeletesChatRecords` (publish under `allowed`, switch to `workbench_only`, read the transport: chat gone, log and setup there; `off`: nothing), `TestOrchestratorPolicy_FailedChatDeleteIsRetried` (also after a restart).
