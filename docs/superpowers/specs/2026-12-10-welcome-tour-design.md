@@ -96,7 +96,7 @@ Each tile carries a state chip and one action, reused from Learn and feature rea
 
 An action closes the tour for this launch (it does not set the flag) and performs it.
 
-**Before the signals load:** the window can open while `LearnCenter` and feature readiness are still loading. Tiles render at once with no chip and no action button; chips and actions appear together when both sources have loaded, never one guess replaced by another (no **Turn on** flicking to **In use**). If the Learn catalog fails to load, tiles keep **Open** only. A new customer sees mostly Turn on / Open; that is the "onboarding" half of the screen.
+**Before the signals load:** the window can open while `LearnCenter` and feature readiness are still loading. Tiles render at once with no chip and no action button; chips and actions appear together when both sources have loaded, never one guess replaced by another (no **Turn on** flicking to **In use**). If either source fails, or has not loaded within 3 s of the window opening, every tile falls back to **Open** (its screen, `openNavLink`), so each tile always has an action; when the late source arrives, chips and the other actions appear in one step. (*Builder's call* on the 3 s.) A new customer sees mostly Turn on / Open; that is the "onboarding" half of the screen.
 
 ## Approaches
 
