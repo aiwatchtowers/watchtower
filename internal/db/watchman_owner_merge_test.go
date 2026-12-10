@@ -16,12 +16,17 @@ import (
 
 var ownerMergeNow = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
-// leasedMergeItem queues a merge item on a fresh bench and leases it at
-// ownerMergeNow; it returns the bench and the leased item.
+// mergeSession is the armed session of leasedMergeItem's item (no session
+// row: a merge outlives its session).
+const mergeSession = 5
+
+// leasedMergeItem queues a merge item of an armed session on a fresh bench
+// and leases it at ownerMergeNow; it returns the bench and the leased item.
 func leasedMergeItem(t *testing.T, d *DB) (int64, *WatchmanItem) {
 	t.Helper()
 	wb := newTestWorkbench(t, d)
-	queueMergeItem(t, d, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: wb, Question: "feature/billing", CreatedAt: ownerMergeNow})
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: mergeSession, ArmedAt: ownerMergeNow, ArmedBy: "cli"}))
+	queueMergeItem(t, d, WatchmanItem{WorkbenchID: wb, SessionID: mergeSession, RefKind: "round", RefID: wb, Question: "feature/billing", CreatedAt: ownerMergeNow})
 	it, err := d.leaseWatchmanItem(ownerMergeNow, 10*time.Minute, nil, false)
 	require.NoError(t, err)
 	require.NotNil(t, it)
@@ -325,6 +330,69 @@ func TestRequestWatchmanOwnerMergeCheck_RefusedWithoutMarker(t *testing.T) {
 	ok, err = d.RequestWatchmanOwnerMergeCheck(it.ID+100, "check", at(1))
 	require.NoError(t, err)
 	assert.False(t, ok, "no such item")
+}
+
+// Work the owner took back is never passed again, so a gesture on it would
+// wait for ever: refused, nothing written. Handed over again, by its session
+// or by a target above its own, it is taken.
+func TestRequestWatchmanOwnerMergeCheck_DisarmedRefused(t *testing.T) {
+	for _, ask := range []string{"check", "settle"} {
+		t.Run(ask, func(t *testing.T) {
+			d := openTestDB(t)
+			wb, it := leasedMergeItem(t, d)
+			target := func(parent any) int64 {
+				res, err := d.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+					VALUES ('Billing', 'custom', 'project', '2026-12-09', '2026-12-09', 'chat', ?, ?)`, wb, parent)
+				require.NoError(t, err)
+				id, err := res.LastInsertId()
+				require.NoError(t, err)
+				return id
+			}
+			parent := target(nil)
+			_, err := d.Exec(`UPDATE watchman_items SET target_id = ? WHERE id = ?`, target(parent), it.ID)
+			require.NoError(t, err)
+			stamped(t, d, it, taskCard)
+			_, err = d.Exec(`UPDATE watchman_items SET owner_merge_card = json_set(owner_merge_card, '$.not_landed_at', ?) WHERE id = ?`, wmTime(at(0)), it.ID)
+			require.NoError(t, err)
+			_, err = d.Exec(`DELETE FROM watchman_arming`)
+			require.NoError(t, err)
+			before := readItem(t, d, it.ID)
+
+			ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, ask, at(1))
+			require.NoError(t, err)
+			assert.False(t, ok)
+			assert.Equal(t, before, readItem(t, d, it.ID))
+			back, err := WatchmanOwnerMergeTakenBackIn(context.Background(), d, it.ID)
+			require.NoError(t, err)
+			assert.True(t, back)
+
+			for _, a := range []WatchmanArming{{Scope: "session", RefID: mergeSession}, {Scope: "target", RefID: parent}} {
+				a.ArmedAt, a.ArmedBy = at(2), "cli"
+				require.NoError(t, d.UpsertWatchmanArming(a))
+				back, err = WatchmanOwnerMergeTakenBackIn(context.Background(), d, it.ID)
+				require.NoError(t, err)
+				assert.False(t, back, a.Scope)
+				ok, err = d.RequestWatchmanOwnerMergeCheck(it.ID, ask, at(3))
+				require.NoError(t, err)
+				assert.True(t, ok, a.Scope)
+				_, err = d.Exec(`DELETE FROM watchman_arming`)
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// An item that does not wait for the owner was not taken back from a wait.
+func TestWatchmanOwnerMergeTakenBackIn_NotWaiting(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	_, err := d.Exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, err)
+	for _, id := range []int64{it.ID, it.ID + 100} {
+		back, err := WatchmanOwnerMergeTakenBackIn(context.Background(), d, id)
+		require.NoError(t, err)
+		assert.False(t, back)
+	}
 }
 
 func TestRequestWatchmanOwnerMergeCheck_RaceWithPass(t *testing.T) {

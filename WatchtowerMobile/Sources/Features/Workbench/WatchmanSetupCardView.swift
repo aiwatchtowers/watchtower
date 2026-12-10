@@ -1,0 +1,165 @@
+import SwiftUI
+import WatchtowerKit
+import WatchtowerSync
+
+/// The first-run card over the Watchman feed (watchman-settings mockup 4): who merges and an optional goal, saved
+/// together. It draws nothing once the project has its own value, and before the first record.
+struct WatchmanSetupCardView: View {
+    let model: WatchmanSettingsModel
+    let workbenchName: String
+
+    var body: some View {
+        if model.needsSetup {
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                HStack(spacing: Spacing.compact) {
+                    Circle().fill(PhoneTone.purple.color).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(WatchmanSettingsText.title(workbenchName)).font(TypeScale.rowEmphasis).accessibilityAddTraits(.isHeader)
+                }
+                WatchmanMergePicker(selection: model.choice, isEnabled: model.canEdit) { model.pick($0) }
+                if let hint = model.armedHint {
+                    Text(hint).font(TypeScale.meta).foregroundStyle(.secondary)
+                }
+                WatchmanGoalField(model: model, isOptional: true)
+                WatchmanSaveStatus(model: model)
+                HStack {
+                    Spacer()
+                    Button(WatchmanSettingsText.save) { model.save() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.canEdit)
+                }
+            }
+            .card(.watchman)
+            .onDisappear { model.forgetSeenFailure() }
+        }
+    }
+}
+
+enum WatchmanSettingsText {
+    static let sectionTitle = "Project setup"
+    static let whoMerges = "Who merges?"
+    static let goal = "Goal"
+    static let optional = "Optional"
+    static let goalPlaceholder = "e.g. Never touch billing…"
+    static let limits = "Limits, all projects"
+    static let learning = "Learning"
+    static let save = "Save"
+
+    static func title(_ workbench: String) -> String { "Two things for \(workbench)" }
+
+    static func segment(_ value: WatchmanAutoMerge) -> String {
+        switch value {
+        case .off: "Me"
+        case .umbrella: "Tasks: Watchman"
+        case .all: "All: Watchman"
+        }
+    }
+}
+
+struct WatchmanSectionLabel: View {
+    let text: String
+
+    var body: some View {
+        Text(text).font(TypeScale.sectionHeader).accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct WatchmanMergePicker: View {
+    let selection: WatchmanAutoMerge?
+    let isEnabled: Bool
+    let select: (WatchmanAutoMerge) -> Void
+
+    var body: some View {
+        WatchmanSectionLabel(text: WatchmanSettingsText.whoMerges)
+        Picker(WatchmanSettingsText.whoMerges, selection: Binding(get: { selection }, set: { if let value = $0 { select(value) } })) {
+            ForEach(WatchmanAutoMerge.allCases, id: \.self) { value in
+                Text(WatchmanSettingsText.segment(value)).tag(Optional(value))
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(!isEnabled)
+    }
+}
+
+/// The goal as a growing field. Return ends the edit: a goal is one paragraph on the phone. `submit` runs on Return,
+/// `leave` when the owner leaves the field.
+struct WatchmanGoalField: View {
+    let model: WatchmanSettingsModel
+    var isOptional = false
+    var submit: () -> Void = {}
+    var leave: () -> Void = {}
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+            WatchmanSectionLabel(text: WatchmanSettingsText.goal)
+            if isOptional {
+                Text(WatchmanSettingsText.optional).font(TypeScale.meta).foregroundStyle(.secondary)
+            }
+        }
+        TextField(WatchmanSettingsText.goalPlaceholder, text: Binding(get: { model.goal }, set: edit), axis: .vertical)
+            .font(.subheadline)
+            .lineLimit(2...6)
+            .submitLabel(.done)
+            .focused($isFocused)
+            .disabled(!model.canEdit)
+            .accessibilityLabel(WatchmanSettingsText.goal)
+            .watchmanWell()
+            .onChange(of: isFocused) { _, focused in
+                if !focused { leave() }
+            }
+            .onDisappear {
+                if isFocused { leave() }
+            }
+    }
+
+    private func edit(_ text: String) {
+        if Self.isReturn(from: model.goal, to: text) {
+            submit()
+            isFocused = false
+        } else {
+            model.editGoal(text)
+        }
+    }
+
+    /// One typed line break, not a pasted text or a goal written with several lines.
+    static func isReturn(from old: String, to new: String) -> Bool {
+        new.count == old.count + 1 && new.filter(\.isNewline).count == old.filter(\.isNewline).count + 1
+    }
+}
+
+/// A save on its way, or why the last one did not land.
+struct WatchmanSaveStatus: View {
+    @Environment(AppEnvironment.self) private var env
+    let model: WatchmanSettingsModel
+
+    var body: some View {
+        if model.isSaving {
+            HStack(spacing: Spacing.compact) {
+                ProgressView().controlSize(.small)
+                // The heartbeat goes stale with the clock alone.
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(Self.caption(heartbeat: env.workbenchReplica.snapshot.heartbeat, now: context.date))
+                        .font(TypeScale.meta).foregroundStyle(.secondary)
+                }
+            }
+        } else if let problem = model.problem {
+            Text(problem).font(.footnote).foregroundStyle(.red).textSelection(.enabled)
+        }
+    }
+
+    static func caption(heartbeat: HeartbeatPayload?, now: Date) -> String {
+        MacStatus(heartbeat: heartbeat, now: now).isOnline ? BoardWriteText.sending : BoardWriteText.waitingForMac
+    }
+}
+
+extension View {
+    /// The setup's text well: the goal, the limits, the learning line.
+    func watchmanWell() -> some View {
+        padding(Spacing.regular)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+                .strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline))
+    }
+}

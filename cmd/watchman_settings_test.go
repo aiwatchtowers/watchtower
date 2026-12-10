@@ -47,9 +47,9 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	wb := strconv.FormatInt(agentsFixture(t), 10)
 	out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"armed", "auto_merge", "last_saved", "pre_fill", "sources", "workbench_id"}, jsonKeys(t, out))
+	assert.Equal(t, []string{"armed", "auto_merge", "last_saved", "learning_line", "pre_fill", "sources", "workbench_id"}, jsonKeys(t, out))
 	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","sources":{"auto_merge":"default"},
-		"last_saved":{"auto_merge":""},"armed":false,"pre_fill":{"auto_merge":"umbrella",
+		"last_saved":{"auto_merge":""},"armed":false,"learning_line":"Not learning on this project yet","pre_fill":{"auto_merge":"umbrella",
 		"hint":"Skip it and the first hand-over asks. Anything else — tell it in the chat below."}}`, out)
 
 	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--value", "off")
@@ -173,12 +173,13 @@ func TestWatchmanSettingsSet_MergeAndGoalOneTx(t *testing.T) {
 	assert.Empty(t, goal)
 }
 
-// ownerMergeItem queues a merge item of wb; a card (JSON) marks it as waiting
-// for the owner.
+// ownerMergeItem queues a merge item of wb, its session handed to Watchman; a
+// card (JSON) marks it as waiting for the owner.
 func ownerMergeItem(t *testing.T, d *db.DB, wb int64, card string) (id int64) {
 	t.Helper()
+	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: 5, ArmedAt: time.Now(), ArmedBy: "cli"}))
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
-		id, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 7,
+		id, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: wb, SessionID: 5, RefKind: "round", RefID: 7,
 			Question: "feature/billing", CreatedAt: time.Now()})
 		return err
 	}))
@@ -226,6 +227,20 @@ func TestWatchmanMerged_RefusedWithoutMarker(t *testing.T) {
 	item := ownerMergeItem(t, d, wb, "")
 	_, err := settingsCLI(t, "merged", "--item", strconv.FormatInt(item, 10))
 	require.ErrorContains(t, err, "isn't waiting for you")
+	assert.Empty(t, ownerMergeAsk(t, d, item))
+}
+
+func TestWatchmanMerged_RefusedOnWorkTakenBack(t *testing.T) {
+	wb := agentsFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	item := ownerMergeItem(t, d, wb, failedTaskMergeCard)
+	_, err := d.Exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, err)
+	for _, args := range [][]string{{}, {"--anyway"}} {
+		_, err := settingsCLI(t, append([]string{"merged", "--item", strconv.FormatInt(item, 10)}, args...)...)
+		require.ErrorContains(t, err, "this work is no longer handed to Watchman")
+	}
 	assert.Empty(t, ownerMergeAsk(t, d, item))
 }
 

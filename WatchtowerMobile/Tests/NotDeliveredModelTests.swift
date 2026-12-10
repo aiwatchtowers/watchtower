@@ -52,7 +52,11 @@ final class NotDeliveredModelTests: XCTestCase {
         let allow = try PermissionAnswerParams(requestID: 7, behavior: .allow).wireParams()
         let deny = try PermissionAnswerParams(requestID: 7, behavior: .deny).wireParams()
         let run = try AutomationRunParams(workbenchID: DemoSeed.acmeID, confirmed: true).wireParams()
-        let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
+        let acme = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.name)
+        func watchman(_ id: Int64) throws -> [String: JSONValue] {
+            try WatchmanSettingsSetParams(requestID: "r", workbenchID: id, autoMerge: .off, goal: nil).wireParams()
+        }
+        let cases: [(ActionKind, String?, [String: JSONValue], String)] = try [
             (.askAnswer, "owner_ask-109", pick, "Answer “Which menu wording?” — Archive Now"),
             (.askAnswer, "owner_ask-110", approve, "Answer “Review the ask guard plan” — Approved"),
             (.askAnswer, "owner_ask-999", pick, "Answer an ask — Archive Now"),
@@ -71,6 +75,10 @@ final class NotDeliveredModelTests: XCTestCase {
             (.permissionAnswer, "terminal_session-12", deny, "Deny a permission request"),
             (.automationRun, "automation-71", run, "Run “Release notes”"),
             (.automationRun, "automation-999", run, "Run an automation"),
+            (.watchmanAct, nil, watchman(DemoSeed.acmeID), "Save Watchman settings for “\(acme)”"),
+            (.watchmanAct, nil, watchman(999), "Save Watchman settings for a workbench"),
+            (.watchmanAct, nil, ["command": .string("watchman.merged")], "Tell Watchman a merge is done"),
+            (.watchmanAct, nil, [:], "A Watchman action"),
             (.boardTargetPriority, "workbench_target-415", [:], "An action from this iPhone")
         ]
         for (kind, entity, params, expected) in cases {

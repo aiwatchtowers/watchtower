@@ -243,7 +243,10 @@ func (db *DB) NoteWatchmanOwnerMergeNotLanded(item int64, lease, at time.Time, s
 // moves not_before to now so the next pass serves it. It never takes the
 // lease: a pass holding the item keeps it, and clears the gesture only if it
 // served this very one (ask and stamp). False when the item is not waiting
-// for the owner (or, for settle, is not a failed task).
+// for the owner (or, for settle, is not a failed task), or its work is no
+// longer handed to Watchman: no pass leases such an item, so the gesture
+// would never be served. The arming is read in the write itself, by the
+// lease's own rule, so a take-back just before it is seen.
 func (db *DB) RequestWatchmanOwnerMergeCheck(item int64, ask string, now time.Time) (bool, error) {
 	return RequestWatchmanOwnerMergeCheckIn(context.Background(), db, item, ask, now)
 }
@@ -261,11 +264,26 @@ func RequestWatchmanOwnerMergeCheckIn(ctx context.Context, q Querier, item int64
 		return false, fmt.Errorf("owner-merge ask %q, want check or settle", ask)
 	}
 	res, err := q.ExecContext(ctx, `UPDATE watchman_items SET owner_merge_ask = ?, owner_merge_ask_at = ?, not_before = ?
-		WHERE id = ? AND state IN ('queued', 'deciding') AND owner_merge_since IS NOT NULL`+extra,
+		WHERE id = ? AND `+waitsForOwnerMerge+` AND `+watchmanItemArmedSQL+extra,
 		ask, ownerMergeToken(now), wmTime(now), item)
 	if err != nil {
 		return false, fmt.Errorf("requesting an owner-merge %s of watchman item %d: %w", ask, item, err)
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// waitsForOwnerMerge is a watchman_items row whose merge waits for the owner.
+const waitsForOwnerMerge = `state IN ('queued', 'deciding') AND owner_merge_since IS NOT NULL`
+
+// WatchmanOwnerMergeTakenBackIn reports whether item still waits for the
+// owner's merge but its work is no longer handed to Watchman: why
+// RequestWatchmanOwnerMergeCheckIn refused it.
+func WatchmanOwnerMergeTakenBackIn(ctx context.Context, q Querier, item int64) (bool, error) {
+	var back bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_items
+		WHERE id = ? AND `+waitsForOwnerMerge+` AND NOT `+watchmanItemArmedSQL+`)`, item).Scan(&back); err != nil {
+		return false, fmt.Errorf("reading the arming of watchman item %d: %w", item, err)
+	}
+	return back, nil
 }
