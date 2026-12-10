@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
 
@@ -332,11 +333,12 @@ var beforeMergeCall = func() {}
 
 // watchmanMerges reports whether Watchman lands the work of it's session: the
 // project's auto_merge over the merge case of its branch, as at the gate
-// (leftToOwner). Both are read from the board and the session's checkout (no
-// gh call on a decision): the default branch is the one origin/HEAD names
-// there, and without it the base is not known and the owner merges. The branch
-// is the one checked out, or the one the session's target records while the
-// checkout is on no work branch (the default branch, a detached HEAD).
+// (leftToOwner). The branch is the one a review of the session would read now
+// (tools.ResolveReviewSource), since the gate merges a reviewed branch; while
+// that is no work branch (the default branch, a detached HEAD) it is the one
+// the session's target records. There is no gh call on a decision: the default
+// branch is the one origin/HEAD names locally, and without it the base is not
+// known and the owner merges.
 func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, error) {
 	mode, err := mergeModeFor(d, it.WorkbenchID)
 	if err != nil || mode != "umbrella" {
@@ -346,12 +348,16 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 	if err != nil || start == 0 {
 		return false, err
 	}
-	s, err := d.GetTerminalSession(it.SessionID)
+	wb, err := d.GetWorkbench(it.WorkbenchID)
+	if err != nil {
+		return false, err
+	}
+	src, repo, err := tools.ResolveReviewSource(ctx, d, wb, it.SessionID)
 	if err != nil {
 		return false, err
 	}
 	const origin = "refs/remotes/origin/"
-	ref, err := GitRead(ctx, s.FolderPath, "git", "symbolic-ref", "--quiet", origin+"HEAD")
+	ref, err := GitRead(ctx, src.Folder, "git", "symbolic-ref", "--quiet", origin+"HEAD")
 	if err != nil {
 		return false, fmt.Errorf("reading the default branch from origin/HEAD: %w", err)
 	}
@@ -360,11 +366,12 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	out, err := GitRead(ctx, s.FolderPath, "git", "branch", "--show-current")
-	if err != nil {
-		return false, fmt.Errorf("reading the session's branch: %w", err)
+	branch := src.Branch()
+	if branch == "" {
+		if branch, err = repo.HeadBranch(ctx); err != nil {
+			return false, fmt.Errorf("reading the session's branch: %w", err)
+		}
 	}
-	branch := strings.TrimSpace(string(out))
 	if branch == "" || branch == def {
 		tg, err := d.GetTargetByID(int(start))
 		if err != nil {
