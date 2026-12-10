@@ -995,3 +995,86 @@ func dumpText(tx *sql.Tx, q string, b *strings.Builder) error {
 	}
 	return rows.Err()
 }
+
+// ---- a goal Watchman reached ----
+
+// goal seeds a goal on a new target of project, reached at `at`, with a
+// session on a sub-target.
+func (r *alertRig) goal(project int64, at time.Time) (target, session int64) {
+	const ins = `INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+		VALUES ('t', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?, ?)`
+	target = execID(r.t, r.d, ins, project, nil)
+	sub := execID(r.t, r.d, ins, project, target)
+	session = r.session(project)
+	execID(r.t, r.d, `UPDATE terminal_sessions SET target_id = ?, title = 'Export' WHERE id = ?`, sub, session)
+	execID(r.t, r.d, `INSERT INTO watchman_goals (target_id, goal, revision, updated_at, updated_by, reached_at) VALUES (?, 'secret goal text', 1, ?, 'owner_ui', ?)`,
+		target, dbStamp(at), at.UTC().Format(time.RFC3339))
+	return target, session
+}
+
+func TestWorkAlertGoalReachedPushesOnce(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, session := r.goal(wb, r.clock())
+	key := "goal-" + strconv.FormatInt(target, 10) + "-" + strconv.FormatInt(r.clock().UnixMilli(), 10)
+	got := r.alerts()
+	if len(got) != 1 || got[0].Key != key || got[0].Event != eventSessionStopped || got[0].Body != "Goal reached" ||
+		got[0].Title != "acme · Export" || got[0].SessionID == nil || *got[0].SessionID != session {
+		t.Fatalf("alerts %+v, want %s of session %d", got, key, session)
+	}
+	p := r.publisher()
+	r.cycle(p)
+	r.advance(time.Minute)
+	r.cycle(p)
+	if saved := r.savedAlerts(); !equalStrings(saved, []string{"ask_alert-" + key}) || r.signals() != 1 {
+		t.Fatalf("saved %v, %d signals", saved, r.signals())
+	}
+	// The session goes to Undo: the goal is still reached, the alert names no session.
+	r.hidden[session] = true
+	if got := r.alerts(); len(got) != 1 || got[0].SessionID != nil {
+		t.Fatalf("alerts %+v", got)
+	}
+	// The owner edits the goal: it is open again.
+	execID(t, r.d, `UPDATE watchman_goals SET reached_at = NULL`)
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v of an open goal", got)
+	}
+}
+
+func TestWorkAlertGoalReachedGates(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	r.goal(wb, r.enabledAt.Add(-time.Minute)) // before the hub was on
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v", got)
+	}
+	r.setAway(false)
+	r.goal(wb, r.clock())
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts at the Mac: %v", got)
+	}
+	r.advance(time.Minute)
+	r.setAway(true)
+	if got := r.keys(); len(got) != 1 {
+		t.Fatalf("alerts after leaving: %v, want the goal", got)
+	}
+}
+
+// The push of a reached goal fails: the goal stays reached and the next
+// publish sends it.
+func TestWorkAlertGoalReachedFailedPushIsRetried(t *testing.T) {
+	r := newAlertRig(t)
+	target, _ := r.goal(r.workbench("acme"), r.clock())
+	key := "ask_alert-goal-" + strconv.FormatInt(target, 10) + "-" + strconv.FormatInt(r.clock().UnixMilli(), 10)
+	p := r.publisher()
+	r.tr.FailNext("save", transport.ErrUnavailable)
+	_, _ = p.Cycle(context.Background(), []slices.Kind{slices.KindAskAlert})
+	if got := r.savedAlerts(); len(got) != 0 {
+		t.Fatalf("saved %v through a failed save", got)
+	}
+	r.advance(10 * time.Minute)
+	r.cycle(p)
+	if got := r.savedAlerts(); !equalStrings(got, []string{key}) {
+		t.Fatalf("saved %v, want %s", got, key)
+	}
+}

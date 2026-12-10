@@ -25,7 +25,7 @@ const (
 )
 
 // WorkAlertMark is what the hub remembers of one alert key (ask-<id>,
-// perm-<id>, stop-<session>-<ms>, cover-<stop key>): when it was first seen,
+// perm-<id>, stop-<session>-<ms>, goal-<target>-<ms>, cover-<stop key>): when it was first seen,
 // when its push was raised (zero while only seen) and in which sync
 // generation. The ledger holds keys and times only, never alert text.
 type WorkAlertMark struct {
