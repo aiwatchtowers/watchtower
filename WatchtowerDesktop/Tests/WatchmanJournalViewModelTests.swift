@@ -67,7 +67,7 @@ final class WatchmanJournalViewModelTests: XCTestCase {
         await vm.load()
         XCTAssertEqual(vm.phase, .empty)
         XCTAssertEqual(vm.emptyCopy.title, "No night yet")
-        XCTAssertTrue(vm.emptyHint.contains("Hand to Watchman"))
+        XCTAssertTrue(vm.emptyHint.contains("Use Watchman on a session strip"))
     }
 
     func testReadFailureShowsErrorAndRetryReloads() async {

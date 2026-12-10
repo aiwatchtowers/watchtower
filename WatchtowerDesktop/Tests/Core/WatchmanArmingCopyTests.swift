@@ -16,7 +16,7 @@ final class WatchmanArmingCopyTests: XCTestCase {
     private static let since = AutomationDates.parse("2026-11-17T01:40:00Z")
 
     func testSpecCopyIsVerbatim() {
-        XCTAssertEqual(Copy.handTo, "Hand to Watchman")
+        XCTAssertEqual(Copy.handTo, "Watchman")
         XCTAssertEqual(Copy.takeBack, "Take back")
         XCTAssertEqual(Copy.trayHandAll, "Hand all running sessions to Watchman")
         XCTAssertEqual(Copy.analyticsLine, "Agent analytics turned on — Watchman learns from your sessions")

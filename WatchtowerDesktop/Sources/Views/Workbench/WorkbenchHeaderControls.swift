@@ -312,7 +312,7 @@ extension WorkspaceView {
         case .analytics: "Agent time, cost and hints for this workbench"
         case .changes: "Review this session's branch"
         // The other session views are the strip's and the Session tab's, with help of their own.
-        case .terminal, .report, .chat: title
+        case .terminal, .report, .chat, .watchman: title
         }
     }
 }

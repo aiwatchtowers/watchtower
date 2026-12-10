@@ -29,7 +29,7 @@ struct WorkspaceAreaView: View {
 }
 
 /// One pane: Board, Files, Analytics, or a session's terminal, Workchat,
-/// report or Branch review. A session's pane always has its session strip
+/// Watchman view, report or Branch review. A session's pane always has its session strip
 /// (`WorkbenchSessionStrip`, spec 2026-10-20 §2); any other pane has a strip
 /// of the same look in a split only (its own picker, expand and close, §3)
 /// — a single one has none, the title row's lit tab or Analytics icon says
@@ -57,7 +57,7 @@ struct WorkspacePaneView: View {
                 header
                 Divider()
             }
-            if isHidden, [.terminal, .report, .changes, .analytics, .chat].contains(WorkspaceView(pane)) {
+            if isHidden, [.terminal, .report, .changes, .analytics, .chat, .watchman].contains(WorkspaceView(pane)) {
                 // A hidden Session view leaves the screen too: its report
                 // stops refreshing until it is back; so do a Changes pane
                 // and the Analytics pane.
@@ -87,7 +87,9 @@ struct WorkspacePaneView: View {
             Button("Analytics") { show(.analytics) }.disabled(pane == .analytics)
             if let id = currentSessionID {
                 Button("Branch review") { show(.changes(id)) }.disabled(pane == .changes(id))
-                Button("Workchat") { show(.sessionChat(id)) }.disabled(pane == .sessionChat(id))
+                // The Watchman view in its place while Watchman has the session.
+                let view = vm.layout(projectID: project.id).offered(.sessionChat(id))
+                Button(WorkspaceView(view).title) { show(view) }.disabled(pane == view)
             }
             Divider()
             Section("Sessions") {
@@ -163,6 +165,11 @@ struct WorkspacePaneView: View {
             }
             .background(WorkchatFocusProbe { vm.workchatFocused(sessionID: id) })
             .id(id)
+        case let .sessionWatchman(id):
+            WorkchatAskDrawerHost(vm: vm, projectID: project.id, sessionID: id, pane: pane) {
+                SessionWatchmanView()
+            }
+            .id(id)
         case let .changes(id):
             if let model = vm.reviewModel(sessionID: id, projectID: project.id) {
                 ReviewChangesPaneView(
@@ -191,6 +198,8 @@ extension WorkspacePaneView {
     func reviewIdentity(sessionID id: Int64) -> ReviewSessionIdentity {
         let session = vm.session(id, projectID: project.id)
         let projectID = project.id
+        let openTerminal: () -> Void = { [vm] in Task { await vm.showTerminal(sessionID: id, projectID: projectID) } }
+        let openWorkchat: () -> Void = { [vm] in Task { await vm.showWorkchat(sessionID: id, projectID: projectID) } }
         return ReviewSessionIdentity(
             row: session.flatMap { vm.sessionRows([$0]).first },
             place: vm.sessionPlaces.currentPlace(sessionID: id),
@@ -198,8 +207,8 @@ extension WorkspacePaneView {
             mainStatus: vm.gitStatus[projectID],
             agentName: session?.kind.agent?.displayName ?? "Agent",
             openSession: { [vm] in Task { await vm.showSession(id: id) } },
-            openTerminal: { [vm] in Task { await vm.showTerminal(sessionID: id, projectID: projectID) } },
-            openWorkchat: { [vm] in Task { await vm.showWorkchat(sessionID: id, projectID: projectID) } }
+            openTerminal: vm.layout(projectID: projectID).isWithWatchman(id) ? nil : openTerminal,
+            openWorkchat: openWorkchat
         )
     }
 }
@@ -308,6 +317,7 @@ extension WorkspaceView {
         case .analytics: "Analytics"
         case .changes: "Branch review"
         case .chat: "Workchat"
+        case .watchman: WatchmanArmingCopy.handTo
         }
     }
 
@@ -320,6 +330,7 @@ extension WorkspaceView {
         case .analytics: "chart.bar.xaxis"
         case .changes: "plus.forwardslash.minus"
         case .chat: "bubble.left.and.bubble.right"
+        case .watchman: WatchmanStyle.icon
         }
     }
 }

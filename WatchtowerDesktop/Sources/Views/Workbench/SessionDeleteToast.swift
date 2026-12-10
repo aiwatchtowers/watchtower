@@ -38,6 +38,50 @@ struct SessionDeleteToast: View {
     }
 }
 
+/// "Session is yours · Undo" for 8 s after a Take back, then, when Undo did
+/// not run, why (spec 2026-12-09-watchman-mode §4). On the delete bar's
+/// places, above it.
+struct WatchmanTakeBackBar: View {
+    let center: WatchmanCenter
+
+    private typealias Copy = WatchmanArmingCopy
+
+    var body: some View {
+        if let toast = center.takeBackToast {
+            HStack(spacing: Spacing.small) {
+                switch toast.phase {
+                case .offered, .undoing:
+                    Text(Copy.sessionIsYours)
+                    Text("·").foregroundStyle(.secondary)
+                    Button(Copy.undo) {
+                        // A refusal shows in this bar.
+                        Task { try? await center.undoTakeBack(sessionID: toast.sessionID) }
+                    }
+                    .buttonStyle(.kitQuiet)
+                    .disabled(toast.phase == .undoing)
+                    .accessibilityLabel("Undo Take back")
+                    if toast.phase == .undoing { ProgressView().controlSize(.mini) }
+                case let .refused(line):
+                    Text(line).lineLimit(2).help(line)
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.callout)
+            .deleteBarChrome()
+            .accessibilityElement(children: .contain)
+            .onChange(of: toast, initial: true) { _, toast in announce(toast) }
+        }
+    }
+
+    private func announce(_ toast: WatchmanTakeBackToast) {
+        switch toast.phase {
+        case .offered: AccessibilityNotification.Announcement("\(Copy.sessionIsYours). Undo is available.").post()
+        case .undoing: break
+        case let .refused(line): AccessibilityNotification.Announcement(line).post()
+        }
+    }
+}
+
 /// "Cleaned up “T”: removed 3 worktrees and 12 branches (~2.1 GB)." on the
 /// Undo bar's place (spec 2026-11-10-auto-cleanup-on-session-delete §3):
 /// the lead in the success tone, the rest plain; several deletes in a row

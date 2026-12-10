@@ -1,0 +1,77 @@
+import Foundation
+import GRDB
+
+/// Which sessions Watchman has, with the progress of their goals (spec
+/// 2026-12-09-watchman-mode §4). Read only: `watchman_arming` is written by
+/// Go alone — the CLI (this app's buttons), the daemon (the phone's
+/// commands, the prune of finished sessions) — and the first transaction to
+/// delete a row wins. The session rules are those of Go's
+/// `internal/db/watchman_arming.go`: a live agent session with its own row,
+/// or under an armed target at any depth (the oldest arming covers it).
+package enum WatchmanArmingQueries {
+    private static let live = "ts.finished_at IS NULL AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'"
+
+    /// Every session Watchman has, by id.
+    package static func armedSessions(_ db: Database) throws -> [Int64: WatchmanArmedState] {
+        let direct = try Row.fetchAll(db, sql: """
+            SELECT ts.id, ts.target_id, a.armed_at FROM watchman_arming a
+            JOIN terminal_sessions ts ON ts.id = a.ref_id
+            WHERE a.scope = 'session' AND \(live)
+            """)
+        let covered = try Row.fetchAll(db, sql: """
+            WITH RECURSIVE sub(root, id) AS (
+              SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
+              UNION
+              SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+            )
+            SELECT ts.id, ts.target_id, sub.root, a.armed_at FROM terminal_sessions ts
+            JOIN sub ON ts.target_id = sub.id
+            JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
+            WHERE \(live) ORDER BY ts.id, a.armed_at, sub.root
+            """)
+        guard !direct.isEmpty || !covered.isEmpty else { return [:] }
+
+        let goals = try self.goals(db)
+        var states: [Int64: WatchmanArmedState] = [:]
+        for row in direct {
+            let target: Int64? = row["target_id"]
+            states[row["id"]] = WatchmanArmedState(
+                arming: .direct(since: AutomationDates.parse(row["armed_at"])), ownRow: true,
+                goal: target.flatMap { goals[$0] }
+            )
+        }
+        var seen: Set<Int64> = []
+        for row in covered {
+            let id: Int64 = row["id"]
+            guard seen.insert(id).inserted else { continue }
+            states[id] = WatchmanArmedState(
+                arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id] != nil,
+                target: row["root"], goal: try nearestGoal(db, from: row["target_id"], goals: goals)
+            )
+        }
+        return states
+    }
+
+    private static func goals(_ db: Database) throws -> [Int64: WatchmanArmedState.Progress] {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT g.target_id, COUNT(c.id) AS total, COALESCE(SUM(c.verdict = 'met'), 0) AS met
+            FROM watchman_goals g LEFT JOIN watchman_criteria c ON c.target_id = g.target_id
+            GROUP BY g.target_id
+            """)
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0["target_id"], .init(met: $0["met"], total: $0["total"])) })
+    }
+
+    /// The goal of `target`, else of its nearest ancestor with one.
+    private static func nearestGoal(
+        _ db: Database, from target: Int64?, goals: [Int64: WatchmanArmedState.Progress]
+    ) throws -> WatchmanArmedState.Progress? {
+        guard !goals.isEmpty else { return nil }
+        var visited: Set<Int64> = []
+        var next = target
+        while let id = next, visited.insert(id).inserted {
+            if let goal = goals[id] { return goal }
+            next = try Int64.fetchOne(db, sql: "SELECT parent_id FROM targets WHERE id = ?", arguments: [id])
+        }
+        return nil
+    }
+}

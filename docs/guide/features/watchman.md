@@ -59,7 +59,7 @@ From a terminal, `watchtower watchman learn --workbench N` prints the estimate (
 <!-- learn
 id: watchman-hand-over-instruction
 title: Hand a session over with an instruction
-text: Press **Hand to Watchman** on a session's strip, say what it should prefer, and it answers until **Take back**.
+text: Press **Watchman** on a session's strip, say what it should prefer, and it answers until **Take back**.
 area: development
 level: power
 kind: feature
@@ -68,13 +68,13 @@ replaces: [watchman-hand-over]
 changed: Each hand-over takes an instruction, learning runs first, and a stopped agent is nudged.
 -->
 
-**Hand to Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under the target, also later ones; **Hand all running sessions to Watchman** in the menu bar, every running agent session. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first).
+**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, also later ones; **Hand all running sessions to Watchman** in the menu bar, all of them. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first). With a goal it reads "Watchman · 2/5 · 6 h" and its own view replaces the terminal.
 
-Each hand-over takes an optional instruction, followed within its limits; **Instruction…** by the chip edits it.
+Each hand-over takes an optional instruction, followed within its limits; **Instruction…** edits it.
 
 A stopped agent is nudged after 3 minutes. If it stays stopped 3 minutes after the third nudge, with no new ask or commit, a session under an armed target is restarted once; it waits for you if that fails, the replacement stalls, or a nudge sits unsent 9 minutes. A nudge held by your draft is retried.
 
-**Take back** stops new decisions; one already under way still finishes. On a session also handed over through its target, Take back on the strip removes only the direct hand-over.
+**Take back** (**Undo** for 8 seconds) stops new decisions; one under way still finishes. If its target is handed over too, only the direct one ends.
 
 Handing over the first session on a workbench starts its learning like **Start Learning**; the sheet shows the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them, and a guard stops the agent doing them itself. It merges approved pull requests itself ([how](watchman-finish.md)). Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), and commands hidden from the guard.
 

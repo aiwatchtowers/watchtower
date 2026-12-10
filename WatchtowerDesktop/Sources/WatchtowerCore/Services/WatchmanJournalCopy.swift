@@ -27,7 +27,7 @@ package enum WatchmanJournalCopy {
 
     /// The `EmptyStateCopyTable` key of the journal with no night (C1).
     package static let emptyCopyKey = "inboxWatchman"
-    package static let emptyHint = "Use Hand to Watchman on a session strip, or Hand all running sessions to Watchman "
+    package static let emptyHint = "Use Watchman on a session strip, or Hand all running sessions to Watchman "
         + "in the menu bar."
     package static let loading = "Reading the journal…"
     package static let readFailed = "Couldn't read the journal. The decisions are stored; nothing was lost."

@@ -1,0 +1,100 @@
+import GRDB
+import WatchtowerTestSupport
+import XCTest
+@testable import WatchtowerCore
+
+/// Which sessions Watchman has, as the database says (spec
+/// 2026-12-09-watchman-mode §4).
+final class WatchmanArmingQueriesTests: XCTestCase {
+    private var pool: DatabasePool!
+    private var path: String!
+    private var project: Int64 = 0
+    private static let early = "2026-12-09T01:00:00Z"
+    private static let late = "2026-12-09T03:00:00Z"
+
+    override func setUpWithError() throws {
+        (pool, path) = try TestDatabase.createPool()
+        project = try pool.write { try TestDatabase.insertWorkbench($0, folder: "/tmp/acme") }
+    }
+
+    override func tearDown() {
+        TestDatabase.cleanup(path: path)
+        super.tearDown()
+    }
+
+    private func session(_ db: Database, target: Int64? = nil, kind: TerminalSession.Kind = .claude) throws -> Int64 {
+        let id = try TerminalSessionQueries.create(db, .init(
+            projectID: project, kind: kind, title: "one", folderPath: "/tmp/acme",
+            claudeSessionID: UUID().uuidString.lowercased())).id
+        try TestDatabase.setSessionTarget(db, session: id, target: target)
+        return id
+    }
+
+    private func date(_ text: String) -> Date? { AutomationDates.parse(text) }
+
+    func testDirectSessionHasItsTargetsProgress() throws {
+        try pool.write { db in
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met", "open", "met", "not_met", "open"])
+            let id = try session(db, target: target)
+            _ = try session(db, target: target)
+            try TestDatabase.armWatchman(db, "session", id, at: Self.early)
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [
+                id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 2, total: 5))
+            ], "its neighbour on the same target is not armed")
+        }
+    }
+
+    /// A session on a task of an armed group: the nearest goal counts, the
+    /// oldest arming covers it, and its own row is still known.
+    func testSessionUnderAnArmedTargetTakesTheNearestGoal() throws {
+        try pool.write { db in
+            let top = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: top)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: group)
+            try TestDatabase.insertWatchmanGoal(db, target: top, verdicts: ["open"])
+            try TestDatabase.insertWatchmanGoal(db, target: group, verdicts: ["met", "open"])
+            try TestDatabase.armWatchman(db, "target", group, at: Self.late)
+            try TestDatabase.armWatchman(db, "target", top, at: Self.early)
+            let id = try session(db, target: task)
+            let own = try session(db, target: task)
+            try TestDatabase.armWatchman(db, "session", own, at: Self.late)
+            let states = try WatchmanArmingQueries.armedSessions(db)
+            func covered(ownRow: Bool) -> WatchmanArmedState {
+                .init(arming: .viaTarget(since: date(Self.early)), ownRow: ownRow, target: top, goal: .init(met: 1, total: 2))
+            }
+            XCTAssertEqual(states, [id: covered(ownRow: false), own: covered(ownRow: true)])
+        }
+    }
+
+    /// Finished, being deleted and shell sessions are not Watchman's; a
+    /// session without a goal is, without progress.
+    func testOnlyLiveAgentSessionsCount() throws {
+        try pool.write { db in
+            let ids = [try session(db), try session(db), try session(db), try session(db, kind: .shell)]
+            for id in ids { try TestDatabase.armWatchman(db, "session", id) }
+            try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, ids[1]])
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?",
+                           arguments: [Self.late, ids[2]])
+            let states = try WatchmanArmingQueries.armedSessions(db)
+            XCTAssertEqual(Array(states.keys), [ids[0]])
+            XCTAssertNil(states[ids[0]]?.goal)
+        }
+    }
+
+    /// The target goes while its session is armed: the session stays armed
+    /// and falls back to the look without a goal.
+    func testTargetDeletedWhileArmedLeavesAGoallessSession() throws {
+        try pool.write { db in
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
+            let id = try session(db, target: target)
+            try TestDatabase.armWatchman(db, "session", id)
+            XCTAssertNotNil(try WatchmanArmingQueries.armedSessions(db)[id]?.goal)
+            try db.execute(sql: "DELETE FROM targets WHERE id = ?", arguments: [target])
+            let state = try XCTUnwrap(try WatchmanArmingQueries.armedSessions(db)[id])
+            XCTAssertTrue(state.isArmed)
+            XCTAssertNil(state.goal)
+        }
+    }
+}

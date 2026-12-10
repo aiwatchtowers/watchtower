@@ -1,4 +1,5 @@
 import DesignKit
+import GRDB
 import SwiftUI
 import ViewInspector
 import XCTest
@@ -22,6 +23,10 @@ private final class ArmingRunner: CLIRunnerProtocol, @unchecked Sendable {
     /// The same for the next arm (not a check).
     private var armGate: AsyncGate?
     let armEntered = AsyncGate()
+
+    /// What the CLI writes, run before a verb returns; gets the verb's args.
+    private var write: (@Sendable ([String]) -> Void)?
+    func onVerb(_ write: @escaping @Sendable ([String]) -> Void) { lock.withLock { self.write = write } }
 
     init(status: String) { statusJSON = status }
 
@@ -71,6 +76,7 @@ private final class ArmingRunner: CLIRunnerProtocol, @unchecked Sendable {
             armEntered.release()
             await gate.wait()
         }
+        lock.withLock { write }?(args)
         return lock.withLock {
             calls.append(args)
             let key = args.contains("--check") ? "check" : args[1]
@@ -1184,6 +1190,164 @@ final class WatchmanArmingTests: XCTestCase {
         await center.confirmSheet(token: pressed, instruction: "")
         XCTAssertEqual(runner.verbs.count, checks, "no recheck, no arm")
         XCTAssertNotNil(center.sheet)
+    }
+
+    // MARK: - Take back and Undo (spec 2026-12-09-watchman-mode §4)
+
+    /// A center that follows a database with one agent session, armed with
+    /// a goal of 1/2. The runner writes the row as the CLI would.
+    private struct Held {
+        let center: WatchmanCenter
+        let runner: ArmingRunner
+        let pool: DatabasePool
+        let time: StepSleep
+        let session: Int64
+        let target: Int64
+    }
+
+    private func held(viaTarget: Bool = false) async throws -> Held {
+        let (pool, path) = try TestDatabase.createPool()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        let (session, target) = try await pool.write { db -> (Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met", "open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: target)
+            try TestDatabase.armWatchman(db, viaTarget ? "target" : "session", viaTarget ? target : session)
+            return (session, target)
+        }
+        let runner = ArmingRunner(status: Self.unarmed)
+        runner.onVerb { args in
+            try? pool.write { db in
+                if args[1] == "disarm" { try Self.disarm(db, session) }
+                if args.contains("--undo-take-back") { try TestDatabase.armWatchman(db, "session", session) }
+            }
+        }
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: runner) { try await time.sleep($0) }
+        center.observeArming(pool: pool)
+        await untilObserved { center.armings != nil }
+        return Held(center: center, runner: runner, pool: pool, time: time, session: session, target: target)
+    }
+
+    nonisolated private static func disarm(_ db: Database, _ session: Int64) throws {
+        try db.execute(sql: "DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?", arguments: [session])
+    }
+
+    private func control(_ held: Held) -> WatchmanArmControl {
+        WatchmanArmControl(center: held.center, scope: .session(held.session), workbench: "acme", style: .strip)
+    }
+
+    func testTakeBackUndoRearms() async throws {
+        let h = try await held()
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [])
+        XCTAssertEqual(h.center.takeBackToast, WatchmanTakeBackToast(sessionID: h.session, phase: .offered))
+        let bar = WatchmanTakeBackBar(center: h.center)
+        XCTAssertNoThrow(try bar.inspect().find(text: "Session is yours"))
+
+        try bar.inspect().find(button: "Undo").tap()
+        await untilObserved { h.center.takeBackToast == nil }
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        let id = String(h.session)
+        XCTAssertEqual(h.runner.verbs, [["watchman", "disarm", "--session", id, "--json"],
+                                        ["watchman", "arm", "--undo-take-back", "--session", id, "--json"]])
+        XCTAssertTrue(h.center.armingHere.isEmpty)
+    }
+
+    func testUndoRefusalShown() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        h.runner.onVerb { _ in }
+        h.runner.reply("arm", #"{"ok":false,"armed":[],"error":"Too late to undo"}"#, exitCode: 1)
+        do {
+            try await h.center.undoTakeBack(sessionID: h.session)
+            XCTFail("a refused Undo throws")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Too late to undo")
+        }
+        XCTAssertEqual(h.center.heldSessions, [], "the session stays the owner's")
+        let bar = WatchmanTakeBackBar(center: h.center)
+        XCTAssertNoThrow(try bar.inspect().find(text: "Too late to undo"))
+        XCTAssertThrowsError(try bar.inspect().find(button: "Undo"))
+        await h.time.pass(WatchmanCenter.toastDuration)
+        await untilObserved { h.center.takeBackToast == nil }
+    }
+
+    /// The Undo's reply is lost but its row is back: it worked.
+    func testUndoThatLandedDespiteAnErrorIsDone() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        h.runner.reply("arm", "", exitCode: 1, stderr: "killed")
+        try await h.center.undoTakeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNil(h.center.takeBackToast)
+    }
+
+    func testTargetArmedSessionHasNoTakeBack() async throws {
+        let h = try await held(viaTarget: true)
+        XCTAssertEqual(h.center.heldSessions, [h.session], "it shows its Watchman view")
+        let sut = control(h)
+        XCTAssertNoThrow(try sut.inspect().find(button: "Journal"))
+        XCTAssertThrowsError(try sut.inspect().find(button: Copy.takeBack))
+        // Its own row too: Take back drops the row, the target keeps the
+        // session, and nothing says it is the owner's.
+        try await h.pool.write { try TestDatabase.armWatchman($0, "session", h.session) }
+        await untilObserved { h.center.armedState(sessionID: h.session).ownRow }
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.takeBack))
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNil(h.center.takeBackToast)
+    }
+
+    /// The CLI fails: the pane stays Watchman's and the strip says why.
+    func testTakeBackFailureKeepsThePaneAndShowsTheError() async throws {
+        let h = try await held()
+        h.runner.onVerb { _ in }
+        h.runner.reply("disarm", "", exitCode: 1, stderr: "error: opening database: locked")
+        do {
+            try await h.center.takeBack(sessionID: h.session)
+            XCTFail("a failed Take back throws")
+        } catch {
+            XCTAssertNoThrow(try control(h).inspect().find(text: error.localizedDescription))
+        }
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNil(h.center.takeBackToast)
+        XCTAssertTrue(h.center.armingHere.isEmpty)
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.takeBack))
+    }
+
+    /// The phone or the daemon deleted the row first: this Take back's
+    /// refusal is no error, and there is nothing of ours to undo.
+    func testTakeBackLostToAnotherWriterIsQuiet() async throws {
+        let h = try await held()
+        h.runner.reply("disarm", #"{"ok":false,"error":"session \#(h.session) was not handed to Watchman"}"#, exitCode: 1)
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [])
+        XCTAssertNil(h.center.takeBackToast)
+        XCTAssertNil(h.center.armNotices[.session(h.session)])
+    }
+
+    /// The bar goes after its 8 seconds. After a restart it is not back:
+    /// the session is the owner's, with no Undo.
+    func testTakeBackBarGoesAfterEightSecondsAndWithARestart() async throws {
+        XCTAssertEqual(WatchmanCenter.toastDuration, .seconds(8))
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        let restarted = WatchmanCenter(runner: h.runner) { try await h.time.sleep($0) }
+        restarted.observeArming(pool: h.pool)
+        await untilObserved { restarted.armings != nil }
+        XCTAssertEqual(restarted.heldSessions, [])
+        XCTAssertNil(restarted.takeBackToast)
+
+        XCTAssertNotNil(h.center.takeBackToast)
+        await h.time.pass(WatchmanCenter.toastDuration)
+        await untilObserved { h.center.takeBackToast == nil }
+        XCTAssertEqual(h.center.heldSessions, [])
     }
 }
 

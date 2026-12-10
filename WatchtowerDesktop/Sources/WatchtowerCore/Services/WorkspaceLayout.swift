@@ -20,6 +20,10 @@ package enum WorkspacePane: Codable, Hashable, Sendable {
     /// mode beside the terminal (#711). The raw name predates Workchat;
     /// persisted, so kept.
     case sessionChat(Int64)
+    /// The Watchman view of a session Watchman has, with its goal: it takes
+    /// the place of the terminal and the Workchat until Take back (spec
+    /// 2026-12-09-watchman-mode §4, `WorkspaceLayout.reconcile`).
+    case sessionWatchman(Int64)
 }
 
 extension WorkspacePane {
@@ -45,6 +49,8 @@ package enum WorkspaceView: CaseIterable, Sendable {
     case changes
     /// A session's Workchat (#711); the raw name predates it.
     case chat
+    /// A session's Watchman view.
+    case watchman
 
     /// What `pane` shows.
     package init(_ pane: WorkspacePane) {
@@ -56,6 +62,7 @@ package enum WorkspaceView: CaseIterable, Sendable {
         case .analytics: self = .analytics
         case .changes: self = .changes
         case .sessionChat: self = .chat
+        case .sessionWatchman: self = .watchman
         }
     }
 
@@ -79,6 +86,14 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// The sessions last shown in Workchat (#711); every other session opens
     /// in its terminal. Absent from a layout saved before Workchat.
     package var workchatSessions: Set<Int64> = []
+    /// The sessions Watchman has with a goal, as the last `reconcile` gave
+    /// them: each opens only in its Watchman view. Never saved — the
+    /// database says who has a session.
+    package private(set) var watchmanSessions: Set<Int64> = []
+
+    private enum CodingKeys: String, CodingKey {
+        case primary, secondary, expanded, dividerFraction, workchatSessions
+    }
 
     package static let `default` = Self(primary: .board, secondary: nil, expanded: nil, dividerFraction: 0.5)
 
@@ -90,6 +105,7 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     }
 
     package mutating func split(with pane: WorkspacePane) {
+        let pane = offered(pane)
         guard pane != primary else { return }
         secondary = pane
         expanded = nil
@@ -117,6 +133,7 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// view: it takes the other slot, and the Session view follows it. Both
     /// slots never hold the same pane.
     package mutating func show(_ pane: WorkspacePane) {
+        let pane = offered(pane)
         expanded = nil
         defer { follow(pane) }
         if pane == primary || pane == secondary { return }
@@ -136,6 +153,7 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// Returns false when `slot` is in neither slot (nothing changes).
     @discardableResult
     package mutating func replace(_ slot: WorkspacePane, with pane: WorkspacePane) -> Bool {
+        let pane = offered(pane)
         guard slot != pane else { return primary == slot || secondary == slot }
         let wasExpanded = expanded == slot
         if primary == slot {
@@ -168,6 +186,7 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// hiding `kept` (the pane the owner acted from). Visible already → nothing moves; a split
     /// replaces the other pane; a single pane switches to it.
     package mutating func reveal(_ pane: WorkspacePane, keeping kept: WorkspacePane) {
+        let pane = offered(pane)
         defer { follow(pane) }
         if visiblePanes.contains(pane) { return }
         if pane == primary || pane == secondary {
@@ -242,33 +261,32 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
 
     // MARK: - Terminal or Workchat (#711)
 
-    /// The sessions in either slot, in their terminal or their Workchat,
-    /// primary first.
+    /// The sessions in either slot, in their terminal, their Workchat or
+    /// their Watchman view, primary first.
     package var shownSessionIDs: [Int64] {
         [primary, secondary].compactMap { $0.flatMap(Self.sessionID(of:)) }
     }
 
-    /// Whether session `id` is on screen, in its terminal or its Workchat:
-    /// the two modes count alike for its asks and the owner's presence.
+    /// Whether session `id` is on screen, in its terminal, its Workchat or
+    /// its Watchman view: they count alike for its asks and the owner's presence.
     package func showsSession(_ id: Int64) -> Bool {
         visiblePanes.contains { Self.sessionID(of: $0) == id }
     }
 
-    /// Whether the other mode of `pane`'s session — its Workchat for its
-    /// terminal, its terminal for its Workchat — is on screen. A session
-    /// pane leaving the screen then keeps the session's room for an ask
-    /// drawer: the other mode holds it now (a swap, or an expansion).
+    /// Whether another view of `pane`'s session — its terminal, Workchat or
+    /// Watchman view — is on screen. A session pane leaving the screen then
+    /// keeps the session's room for an ask drawer: the other one holds it
+    /// now (a swap, or an expansion).
     package func showsOtherMode(of pane: WorkspacePane) -> Bool {
-        switch pane {
-        case let .session(id): visiblePanes.contains(.sessionChat(id))
-        case let .sessionChat(id): visiblePanes.contains(.session(id))
-        default: false
-        }
+        guard let id = Self.sessionID(of: pane) else { return false }
+        return visiblePanes.contains { $0 != pane && Self.sessionID(of: $0) == id }
     }
 
     /// Whether `toggleMode` changes what is on screen: not while both modes
-    /// sit side by side in a split, unless one of them is expanded.
+    /// sit side by side in a split, unless one of them is expanded, and not
+    /// while Watchman has the session.
     package func togglesVisibly(sessionID id: Int64) -> Bool {
+        guard !isWithWatchman(id) else { return false }
         let slots = [primary, secondary].compactMap(\.self)
         guard slots.contains(.session(id)), slots.contains(.sessionChat(id)) else { return true }
         return expanded == .session(id) || expanded == .sessionChat(id)
@@ -280,42 +298,47 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         Set(shownSessionIDs).union(workchatSessions)
     }
 
-    /// The session of a terminal or a Workchat pane; nil for any other pane.
+    /// The session of a terminal, Workchat or Watchman pane; nil for any other pane.
     package static func sessionID(of pane: WorkspacePane) -> Int64? {
         switch pane {
-        case let .session(id), let .sessionChat(id): id
+        case let .session(id), let .sessionChat(id), let .sessionWatchman(id): id
         default: nil
         }
     }
 
-    /// The session of any session-family pane — terminal, Workchat, report
-    /// or changes; nil for the Board, Files and Analytics.
+    /// The session of any session-family pane — terminal, Workchat, Watchman
+    /// view, report or changes; nil for the Board, Files and Analytics.
     package static func sessionID(ofAny pane: WorkspacePane) -> Int64? {
         switch pane {
-        case let .session(id), let .sessionChat(id), let .sessionReport(id), let .changes(id): id
+        case let .session(id), let .sessionChat(id), let .sessionWatchman(id), let .sessionReport(id), let .changes(id): id
         case .board, .files, .analytics: nil
         }
     }
 
     /// Records the mode session `id` opens in next: Workchat (`workchat`)
     /// or its terminal. A new session records the terminal: a fresh agent
-    /// may stop at a trust or login prompt only the terminal shows.
+    /// may stop at a trust or login prompt only the terminal shows. While
+    /// Watchman has the session nothing is recorded: Take back returns to
+    /// the mode it had before.
     package mutating func setMode(_ workchat: Bool, sessionID id: Int64) {
+        guard !isWithWatchman(id) else { return }
         if workchat { workchatSessions.insert(id) } else { workchatSessions.remove(id) }
     }
 
-    /// The pane session `id` opens in: its Workchat when it was last shown
-    /// there, else its terminal.
+    /// The pane session `id` opens in: its Watchman view while Watchman has
+    /// it, its Workchat when it was last shown there, else its terminal.
     package func pane(forSession id: Int64) -> WorkspacePane {
-        workchatSessions.contains(id) ? .sessionChat(id) : .session(id)
+        if watchmanSessions.contains(id) { return .sessionWatchman(id) }
+        return workchatSessions.contains(id) ? .sessionChat(id) : .session(id)
     }
 
     /// ⌃` and the header's twin switch: the slot holding session `id`
     /// shows its other mode instead — same session, same slot — and that
     /// mode is recorded. With both modes side by side in a split nothing
     /// moves; an expansion moves to the other mode. Neither on screen:
-    /// only the mode flips.
+    /// only the mode flips. While Watchman has the session nothing changes.
     package mutating func toggleMode(sessionID id: Int64) {
+        guard !isWithWatchman(id) else { return }
         let terminal = WorkspacePane.session(id)
         let chat = WorkspacePane.sessionChat(id)
         let toChat = !workchatSessions.contains(id)
@@ -337,6 +360,38 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         setMode(to == chat, sessionID: id)
     }
 
+    // MARK: - Watchman (spec 2026-12-09-watchman-mode §4)
+
+    /// Whether session `id` shows only its Watchman view. A saved Watchman
+    /// pane counts before the first `reconcile` says who has the session.
+    package func isWithWatchman(_ id: Int64) -> Bool {
+        watchmanSessions.contains(id) || primary == .sessionWatchman(id) || secondary == .sessionWatchman(id)
+    }
+
+    /// What goes on screen for `pane`: the Watchman view in place of the
+    /// terminal or Workchat of a session Watchman has.
+    package func offered(_ pane: WorkspacePane) -> WorkspacePane {
+        guard let id = Self.sessionID(of: pane), watchmanSessions.contains(id) else { return pane }
+        return .sessionWatchman(id)
+    }
+
+    /// `sessions` is what Watchman has now: a terminal or Workchat of one of
+    /// them becomes its Watchman view, and a Watchman view of any other
+    /// session goes back to the mode that session was last shown in. Slots
+    /// and an expansion stay; a split whose two panes became one closes.
+    package mutating func reconcile(watchmanSessions sessions: Set<Int64>) {
+        watchmanSessions = sessions
+        primary = settled(primary)
+        secondary = secondary.map(settled)
+        expanded = expanded.map(settled)
+        if secondary == primary { unsplit() }
+    }
+
+    private func settled(_ pane: WorkspacePane) -> WorkspacePane {
+        if case let .sessionWatchman(id) = pane { return self.pane(forSession: id) }
+        return offered(pane)
+    }
+
     /// The Session view tracks the selected session: once `pane`, a
     /// session's terminal or Workchat, is put on screen, a Session view in
     /// either slot shows its report.
@@ -351,11 +406,11 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
 
     /// A deleted session never stays in the layout; a Session view on its
     /// report stays, with no session to show until another one is picked.
-    /// Its Changes and Workchat panes go with it — its round has no session
+    /// Its Changes, Workchat and Watchman panes go with it — its round has no session
     /// to review — and so does its remembered mode.
     package mutating func forgetSession(_ id: Int64, fallback: WorkspacePane) {
         workchatSessions.remove(id)
-        for gone in [WorkspacePane.changes(id), .sessionChat(id), .session(id)] {
+        for gone in [WorkspacePane.changes(id), .sessionWatchman(id), .sessionChat(id), .session(id)] {
             if expanded == gone { expanded = nil }
             if secondary == gone { secondary = nil }
             if primary == gone {

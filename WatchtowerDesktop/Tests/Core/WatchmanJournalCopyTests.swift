@@ -115,7 +115,7 @@ final class WatchmanJournalCopyTests: XCTestCase {
         XCTAssertEqual(Copy.daemonStopped, "Watchman is not running — the daemon is stopped")
         XCTAssertEqual(Copy.retry, "Retry")
         XCTAssertTrue(Copy.readFailed.contains("nothing was lost"))
-        XCTAssertTrue(Copy.emptyHint.contains("Hand to Watchman"))
+        XCTAssertTrue(Copy.emptyHint.contains("Use Watchman on a session strip"))
         XCTAssertEqual(Copy.deciding("Store the window per workbench?\nmore"), "Deciding: Store the window per workbench?")
 
         let created = date("2026-11-17T05:12:00Z")

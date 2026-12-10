@@ -85,6 +85,19 @@ public enum PaneWidth {
     public static let noticeColumn: CGFloat = 480
 }
 
+/// The Workbench session strip's buttons: one width for all of them, so the
+/// group stays as wide when Watchman takes a session and its button covers
+/// the places of two (spec 2026-12-09-watchman-mode §4).
+public enum StripButton {
+    public static let width: CGFloat = 96
+    /// Two buttons and the strip's spacing between them.
+    public static let doubleWidth = width * 2 + Spacing.regular
+    /// An icon-only button, in the strip of a split pane.
+    public static let iconWidth: CGFloat = 28
+    /// An icon-only button, a full one and the spacing between them.
+    public static let iconDoubleWidth = iconWidth + Spacing.regular + width
+}
+
 /// A column list's layout (the Clean Up screen's): its rows' and inline
 /// lines' least height, its fixed columns' widths and an inline progress
 /// bar's width.

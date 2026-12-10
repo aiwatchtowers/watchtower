@@ -29,6 +29,7 @@ enum WatchmanShotFixtures {
         case homeRow = "home-row"
         case stripArmed = "strip-armed"
         case stripUnarmed = "strip-unarmed"
+        case stripArmedDouble = "strip-armed-double"
         case armFirstTime = "arm-first-time"
         case settingsResults = "settings-results"
         case settingsNeverRun = "settings-never-run"
@@ -60,7 +61,7 @@ enum WatchmanShotFixtures {
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
             case .homeRow: NSSize(width: 420, height: 0)
-            case .stripArmed, .stripUnarmed: NSSize(width: 760, height: 0)
+            case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
             case .settingsResults, .settingsNeverRun, .settingsRunning, .settingsFailed, .settingsRelabelling,
                  .settingsAddLimit, .settingsProfileEdit, .settingsGoal, .settingsGoalError, .settingsGoalChanged,
@@ -96,6 +97,7 @@ enum WatchmanShotFixtures {
             case .homeRow: HomeRowShot()
             case .stripArmed: WatchmanArmingShotFixture.strip(armed: true)
             case .stripUnarmed: WatchmanArmingShotFixture.strip(armed: false)
+            case .stripArmedDouble: WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 2, total: 5))
             case .armFirstTime: ArmSheetShot()
             case .settingsResults:
                 WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing())
@@ -411,16 +413,25 @@ enum WatchmanArmingShotFixture {
     }
 
     /// A center that holds the status and answers each reread with it.
-    private static func center(_ json: String) -> WatchmanCenter {
-        let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data(json.utf8)), status: WatchmanStatusFixtures.status(json))
+    /// With `armings` the sessions stand as they say, six hours in.
+    private static func center(_ json: String, armings: [Int64: WatchmanArmedState]? = nil) -> WatchmanCenter {
+        let now = (armings?.values.compactMap(\.since).first ?? Date()).addingTimeInterval(6 * 3600)
+        let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data(json.utf8)), clock: { now },
+                                    status: WatchmanStatusFixtures.status(json), armings: armings)
         kept.append(center)
         return center
     }
 
     /// The real `WorkbenchSessionStrip` of an agent session; `instructions`
     /// is its stored instruction (the chip's tooltip); `learning` (written,
-    /// estimated) has Watchman still learning its workbench.
-    static func strip(armed: Bool, instructions: String = "", learning: (written: Int, estimated: Int)? = nil) -> AnyView {
+    /// estimated) has Watchman still learning its workbench; with `goal`
+    /// the session is in Watchman mode.
+    static func strip(
+        armed: Bool,
+        instructions: String = "",
+        learning: (written: Int, estimated: Int)? = nil,
+        goal: WatchmanArmedState.Progress? = nil
+    ) -> AnyView {
         do {
             let (pool, path) = try TestDatabase.createPool()
             poolPaths.append(path)
@@ -441,12 +452,20 @@ enum WatchmanArmingShotFixture {
                     + #""analytics_on":true,"running":false,"#
                     + #""learning":{"written":\#(learning.written),"estimated":\#(learning.estimated),"done":false}}]"#
             } ?? "[]"
+            // A branch to review: the mockup's strip has its Review button.
+            if goal != nil { vm.gitStatus[project.id] = WorkbenchGitStatus(branch: "fix/login", dirty: true, changes: 3) }
+            let armings = goal.map { goal in
+                let since = AutomationDates.parse("2026-11-17T01:40:00Z")
+                return [session.id: WatchmanArmedState(arming: .direct(since: since), ownRow: true, goal: goal)]
+            }
             vm.watchman = center(statusJSON(armed: armed, scope: .session, id: session.id, sessions: [session.id],
-                                            instructions: instructions, workbenches: rows))
+                                            instructions: instructions, workbenches: rows),
+                                 armings: armings)
             kept.append(vm)
             return AnyView(VStack(spacing: 0) {
-                WorkbenchSessionStrip(vm: vm, project: project, pane: .session(session.id), sessionID: session.id,
-                                      isSplit: false, isExpanded: false)
+                WorkbenchSessionStrip(vm: vm, project: project,
+                                      pane: goal == nil ? .session(session.id) : .sessionWatchman(session.id),
+                                      sessionID: session.id, isSplit: false, isExpanded: false)
                 Rectangle().fill(.separator).frame(height: Stroke.hairline)
                 Color.clear.frame(height: Spacing.hero)
             }

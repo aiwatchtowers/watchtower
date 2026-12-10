@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Observation
 import WatchtowerCore
 
@@ -16,10 +17,15 @@ import WatchtowerCore
 /// window) and `limits list|add|remove`. Every write goes through the CLI;
 /// nothing here writes the database.
 ///
-/// Phase 2 (#1823, D47): the arming controls — Hand to Watchman / Take back
+/// Phase 2 (#1823, D47): the arming controls — Watchman / Take back
 /// on the session strip and the target panel, the tray's Hand all running
 /// sessions — go through `watchman arm|disarm --json` (one implementation of
 /// arming, its sidecar and git hooks) and read the arming from the status.
+///
+/// Watchman mode (spec 2026-12-09-watchman-mode §4): which sessions Watchman
+/// has comes from the database itself (`observeArming`), so a session armed
+/// or taken back from the CLI, the phone or the daemon flips its pane here
+/// within a second.
 @MainActor
 @Observable
 final class WatchmanCenter {
@@ -53,6 +59,14 @@ final class WatchmanCenter {
     private(set) var armingHere: Set<WatchmanArmScope> = []
     /// One line per scope under its control: a failed arm or take back.
     private(set) var armNotices: [WatchmanArmScope: String] = [:]
+    /// Every session Watchman has, from the database; nil until its first
+    /// read. A failed reread keeps the last one.
+    private(set) var armings: [Int64: WatchmanArmedState]?
+    /// The time the strip's "6 h" counts to, moved on once a minute.
+    private(set) var now: Date
+    /// The bar after a Take back: one at a time, the newest. In memory only:
+    /// after a restart the session stays the owner's, with no Undo.
+    private(set) var takeBackToast: WatchmanTakeBackToast?
     /// The arm or instruction sheet on screen. Setting it (or nil, Cancel)
     /// drops the last confirm's failure line.
     var sheet: WatchmanArmSheetRequest? {
@@ -108,8 +122,22 @@ final class WatchmanCenter {
     /// database; nil: Save reports it cannot write.
     @ObservationIgnored var writeGoal: (@Sendable (WatchmanGoalSave) async throws -> WatchmanGoalSaveOutcome)?
 
+    /// The strip menu's Journal: Inbox → Watchman. nil: the item is off.
+    @ObservationIgnored var openJournal: ((_ session: Int64) -> Void)?
+    /// The strip menu's Goal and criteria…. nil: the item is off.
+    @ObservationIgnored var openGoal: ((_ session: Int64) -> Void)?
+
     @ObservationIgnored private let runner: any CLIRunnerProtocol
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let clock: () -> Date
+    @ObservationIgnored private var armingPool: DatabasePool?
+    @ObservationIgnored private var armingTasks: [Task<Void, Never>] = []
+    /// Arming reads are numbered as they start; one that a later read
+    /// overtook publishes nothing.
+    @ObservationIgnored private var armingReads = 0
+    @ObservationIgnored private var armingApplied = 0
+    @ObservationIgnored private var armingReadFailed = false
+    @ObservationIgnored private var toastTimer: Task<Void, Never>?
     /// The status read the controls started and that runs now: controls
     /// appearing together share it.
     @ObservationIgnored private var inFlightRead: Task<Void, Never>?
@@ -129,15 +157,20 @@ final class WatchmanCenter {
     /// its workbench read for the new round.
     @ObservationIgnored private var profileGeneration = 0
 
-    /// `status`: one already read (a design shot draws the controls on it);
-    /// the app reads its own on first use.
+    /// `status`, `armings`: ones already read (a design shot draws the
+    /// controls on them); the app reads its own.
     init(
         runner: any CLIRunnerProtocol,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        status: WatchmanStatus? = nil
+        clock: @escaping () -> Date = { Date() },
+        status: WatchmanStatus? = nil,
+        armings: [Int64: WatchmanArmedState]? = nil
     ) {
         self.runner = runner
         self.sleep = sleep
+        self.clock = clock
+        now = clock()
+        self.armings = armings
         lastStatus = status
         daemon = status?.daemon ?? .unknown
         if let status { remember(status) }
@@ -630,6 +663,153 @@ final class WatchmanCenter {
         await load()
     }
 
+    // MARK: - Watchman mode (spec 2026-12-09-watchman-mode §4)
+
+    /// The database is reread this often: an observation sees only this
+    /// process's writes, and arming is written by others.
+    nonisolated static let armingInterval: Duration = .seconds(1)
+    /// How long the Take back bar offers Undo, or shows why Undo did not run.
+    nonisolated static let toastDuration: Duration = .seconds(8)
+
+    /// How session `id` stands: the database's answer, or the last status's
+    /// while the database was not read yet.
+    func armedState(sessionID id: Int64) -> WatchmanArmedState {
+        guard let armings else { return WatchmanArmedState(session: id, in: lastStatus) }
+        return armings[id] ?? .unarmed
+    }
+
+    /// The sessions that show their Watchman view: handed over, with a goal.
+    /// One without a goal keeps its terminal and Workchat. nil: not read yet.
+    var heldSessions: Set<Int64>? {
+        armings.map { Set($0.filter { $0.value.goal != nil }.keys) }
+    }
+
+    /// Follows the arming in `pool` for the app's life; a second call
+    /// replaces the first.
+    func observeArming(pool: DatabasePool) {
+        armingTasks.forEach { $0.cancel() }
+        armingPool = pool
+        let sleep = sleep
+        let observation = ValueObservation.tracking(WatchmanArmingQueries.armedSessions)
+        armingTasks = [
+            // This process's writes (a session finished, a target moved) at once.
+            Task { [weak self] in
+                do {
+                    for try await _ in observation.values(in: pool) {
+                        guard !Task.isCancelled else { return }
+                        await self?.readArming()
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    NSLog("WatchmanCenter: the arming observation ended: %@", error.localizedDescription)
+                }
+            },
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await sleep(Self.armingInterval) } catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    await readArming()
+                    advanceMinute()
+                }
+            }
+        ]
+    }
+
+    private func advanceMinute() {
+        let time = clock()
+        if Int(time.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) { now = time }
+    }
+
+    /// Reads the arming now and publishes it when it changed; the status
+    /// (the target panel, the tray) then follows.
+    private func readArming() async {
+        guard let armingPool else { return }
+        armingReads += 1
+        let number = armingReads
+        do {
+            let read = try await armingPool.read(WatchmanArmingQueries.armedSessions)
+            guard number > armingApplied else { return }
+            armingApplied = number
+            armingReadFailed = false
+            guard read != armings else { return }
+            let first = armings == nil
+            armings = read
+            if !first { Task { await load() } }
+        } catch {
+            // Once per outage: the next read is a second away.
+            if !armingReadFailed { NSLog("WatchmanCenter: could not read the arming: %@", error.localizedDescription) }
+            armingReadFailed = true
+        }
+    }
+
+    /// The truth after a command: the database, or the status without one.
+    private func settleArming() async {
+        if armingPool == nil { await load() } else { await readArming() }
+    }
+
+    /// Take back of one session: `watchman disarm`, then the database says
+    /// who has it. Whoever deletes the row first wins: when the phone or the
+    /// daemon did, this one's refusal is no error, and no Undo is offered.
+    /// Any other failure leaves the pane, shows its line and throws.
+    func takeBack(sessionID id: Int64) async throws {
+        let scope = WatchmanArmScope.session(id)
+        guard armingHere.insert(scope).inserted else { return }
+        armNotices[scope] = nil
+        let outcome = await call(["watchman", "disarm"] + scope.flags(disarm: true) + ["--json"], timeout: Self.armTimeout)
+        await settleArming()
+        armingHere.remove(scope)
+        if let failure = outcome.failure {
+            if let armings, armings[id]?.ownRow != true { return }
+            let line = WatchmanArmingCopy.takeBackFailed(failure)
+            armNotices[scope] = line
+            throw WatchmanCallError(line: line)
+        }
+        if let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout), !reply.sidecarError.isEmpty {
+            armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote
+        }
+        // Its target still hands it over: it is not the owner's yet.
+        guard !armedState(sessionID: id).isArmed else { return }
+        show(WatchmanTakeBackToast(sessionID: id, phase: .offered))
+    }
+
+    /// Undo of a Take back: `watchman arm --undo-take-back`, which restores
+    /// the row Take back deleted. A refusal shows in the bar and throws.
+    func undoTakeBack(sessionID id: Int64) async throws {
+        let scope = WatchmanArmScope.session(id)
+        guard armingHere.insert(scope).inserted else { return }
+        armNotices[scope] = nil
+        let undoing = WatchmanTakeBackToast(sessionID: id, phase: .undoing)
+        toastTimer?.cancel()
+        takeBackToast = undoing
+        let outcome = await call(["watchman", "arm", "--undo-take-back", "--session", String(id), "--json"],
+                                 timeout: Self.armTimeout)
+        await settleArming()
+        armingHere.remove(scope)
+        // Another session taken back meanwhile has the bar now.
+        let ownsBar = takeBackToast == undoing
+        if let failure = outcome.failure, armings?[id]?.ownRow != true {
+            let line = WatchmanArmingCopy.undoFailed(failure)
+            if ownsBar {
+                show(WatchmanTakeBackToast(sessionID: id, phase: .refused(line)))
+            } else {
+                armNotices[scope] = line
+            }
+            throw WatchmanCallError(line: line)
+        }
+        if ownsBar { takeBackToast = nil }
+    }
+
+    private func show(_ toast: WatchmanTakeBackToast) {
+        toastTimer?.cancel()
+        takeBackToast = toast
+        let sleep = sleep
+        toastTimer = Task { [weak self] in
+            do { try await sleep(Self.toastDuration) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.takeBackToast = nil
+        }
+    }
+
     // MARK: - Editing (phase 2)
 
     /// Reads the profile of each workbench the last status shows learned
@@ -1006,4 +1186,24 @@ struct WatchmanArmSheetRequest: Identifiable, Equatable {
     /// pressed on.
     let token = UUID()
     var id: UUID { token }
+}
+
+/// The bar after a Take back (`WatchmanTakeBackBar`).
+struct WatchmanTakeBackToast: Equatable {
+    enum Phase: Equatable {
+        /// "Session is yours · Undo".
+        case offered
+        case undoing
+        /// Why Undo did not run; no second try.
+        case refused(String)
+    }
+
+    let sessionID: Int64
+    let phase: Phase
+}
+
+/// A Take back or its Undo that did not run: the line its control shows.
+struct WatchmanCallError: LocalizedError, Equatable {
+    let line: String
+    var errorDescription: String? { line }
 }

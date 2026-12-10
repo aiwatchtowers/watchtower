@@ -1,17 +1,18 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Hand to Watchman / Take back for one session (the session strip) or one
-/// target (the target panel), over `WatchmanCenter` (spec 2026-11-16 §2,
-/// D47). The arm sheet a first arm opens is the workbench page's
+/// Watchman / Take back for one session (the session strip) or one target
+/// (the target panel), over `WatchmanCenter` (spec 2026-11-16 §2, D47). In
+/// the strip an armed session has one button over the places of two, with
+/// a menu (spec 2026-12-09-watchman-mode §4). The arm sheet a first arm opens is the workbench page's
 /// (`WatchmanArmSheet`); a failed call stays under the control.
 struct WatchmanArmControl: View {
     enum Style {
         /// One row in the session strip.
         case strip
         /// The strip of a split pane (spec 2026-12-09
-        /// workbench-header-compact §4): the buttons are their icons, the
-        /// armed chip Watchman's filled shield; the words are the tooltips.
+        /// workbench-header-compact §4): the unarmed button is its icon, the
+        /// armed one leaves out its first word; the words are the tooltips.
         case stripCompact
         /// The target panel's block with its caption.
         case panel
@@ -35,75 +36,98 @@ struct WatchmanArmControl: View {
     /// The tint of Watchman's own marks (the armed chip and card).
     static let tone = Tone.status("purple")
 
-    /// How the scope stands in the last status read.
+    /// How the scope stands.
     enum Arming: Equatable {
         case unarmed
         /// Handed over itself: Take back is here.
         case armed
         /// A session under an armed target: taken back on the target.
         case viaTarget
+
+        init(_ state: WatchmanArmedState) {
+            self = switch state.arming {
+            case .none: .unarmed
+            case .direct: .armed
+            case .viaTarget: .viaTarget
+            }
+        }
+    }
+
+    /// The scope in a status read. A session's own state comes from the
+    /// center, which reads the database (`armedState`).
+    static func state(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> WatchmanArmedState {
+        switch scope {
+        case let .session(id):
+            return WatchmanArmedState(session: id, in: status)
+        case let .target(id):
+            guard let status, let entry = status.armed.first(where: { $0.scope == .target && $0.id == id }) else {
+                return .unarmed
+            }
+            return WatchmanArmedState(arming: .direct(since: entry.armedAt ?? status.modeSince), ownRow: true)
+        case .allRunning:
+            guard let status, status.mode != .off else { return .unarmed }
+            return WatchmanArmedState(arming: .direct(since: status.modeSince))
+        }
     }
 
     static func arming(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> Arming {
-        guard let status else { return .unarmed }
-        switch scope {
-        case let .session(id):
-            // Under an armed target it stays the twin's whatever its own row
-            // says: Take back here would not return it.
-            if let entry = status.armedSessions[id], entry.target != 0 { return .viaTarget }
-            return status.isArmed(session: id) ? .armed : .unarmed
-        case let .target(id):
-            return status.isArmed(target: id) ? .armed : .unarmed
-        case .allRunning:
-            return status.mode == .off ? .unarmed : .armed
-        }
+        Arming(state(scope, in: status))
     }
 
     /// "since": the session's own arming time (its target's when it
     /// came with one) or the target row's; else the status's `mode_since`.
     static func since(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> Date? {
-        guard let status else { return nil }
-        let own: Date? = switch scope {
-        case let .session(id): status.armedSessions[id]?.armedAt
-        case let .target(id): status.armed.first { $0.scope == .target && $0.id == id }?.armedAt
-        case .allRunning: nil
-        }
-        return own ?? status.modeSince
+        state(scope, in: status).since
     }
 
-    private var arming: Arming { Self.arming(scope, in: center.lastStatus) }
+    private var state: WatchmanArmedState {
+        if case let .session(id) = scope { return center.armedState(sessionID: id) }
+        return Self.state(scope, in: center.lastStatus)
+    }
+
+    private var arming: Arming { Arming(state) }
     private var busy: Bool { center.armingHere.contains(scope) }
-    private var viaTargetHelp: String { Self.viaTargetHelp(scope, in: center.lastStatus) }
+
+    /// The covering target of a session that also has its own arming row.
+    static func directUnderTarget(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> Int64? {
+        directUnderTarget(state(scope, in: status))
+    }
+
+    private static func directUnderTarget(_ state: WatchmanArmedState) -> Int64? {
+        state.ownRow ? state.target : nil
+    }
 
     /// The via-target tooltip: the covering target, and whether the session
     /// also has its own row.
-    /// The covering target of a session that also has its own arming row.
-    static func directUnderTarget(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> Int64? {
-        guard case let .session(id) = scope, let status, let entry = status.armedSessions[id], entry.target != 0,
-              status.armed.contains(where: { $0.scope == .session && $0.id == id }) else { return nil }
-        return entry.target
-    }
-
     static func viaTargetHelp(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> String {
-        guard case let .session(id) = scope, let status, let entry = status.armedSessions[id] else { return "" }
-        let direct = status.armed.contains { $0.scope == .session && $0.id == id }
-        return Copy.viaTargetHelp(target: entry.target, direct: direct)
+        viaTargetHelp(state(scope, in: status))
     }
-    private var since: Date? { Self.since(scope, in: center.lastStatus) }
 
-    /// The strip chip: `Watchman · learning <p>%` while the workbench is
-    /// still learning (tuning spec §3), else `Watchman · since <HH:MM>`.
+    private static func viaTargetHelp(_ state: WatchmanArmedState) -> String {
+        state.target.map { Copy.viaTargetHelp(target: $0, direct: state.ownRow) } ?? ""
+    }
+
+    /// The strip's armed text: `Watchman · learning <p>%` while the workbench
+    /// is still learning (tuning spec §3), then the goal's `Watchman · 2/5 ·
+    /// 6 h`, without a goal `Watchman · since <HH:MM>`.
     static func chipText(
         _ scope: WatchmanArmScope, workbench: Int64?, in status: WatchmanStatus?, calendar: Calendar
+    ) -> String {
+        chipText(state(scope, in: status), workbench: workbench, in: status, now: Date(), calendar: calendar)
+    }
+
+    static func chipText(
+        _ state: WatchmanArmedState, workbench: Int64?, in status: WatchmanStatus?, now: Date, calendar: Calendar
     ) -> String {
         if let workbench, let percent = status?.workbench(workbench)?.learningPercent {
             return Copy.stripLearning(percent: percent)
         }
-        return Copy.stripArmed(since: since(scope, in: status), calendar: calendar)
+        if let goal = state.goal { return Copy.stripGoal(goal, since: state.since, now: now) }
+        return Copy.stripArmed(since: state.since, calendar: calendar)
     }
 
     private var chipText: String {
-        Self.chipText(scope, workbench: workbenchID, in: center.lastStatus, calendar: calendar)
+        Self.chipText(state, workbench: workbenchID, in: center.lastStatus, now: center.now, calendar: calendar)
     }
 
     /// The warning lines under a control: the daemon is stopped while it is
@@ -122,8 +146,7 @@ struct WatchmanArmControl: View {
     var body: some View {
         Group {
             switch style {
-            case .strip: strip
-            case .stripCompact: strip.labelStyle(.iconOnly)
+            case .strip, .stripCompact: strip
             case .panel: panel
             }
         }
@@ -158,36 +181,71 @@ struct WatchmanArmControl: View {
         HStack(spacing: Spacing.regular) {
             // A notice wins room over the session name, which truncates.
             if hasNotices { notices.frame(maxWidth: ListLayout.textColumn).layoutPriority(1) }
-            switch arming {
-            case .armed:
-                armedChip
-                    .help([chipText, instructionHelp].compactMap(\.self).joined(separator: "\n"))
-                instructionButton
-                takeBackButton.help(Copy.takeBackHelp)
-            case .viaTarget:
-                armedChip
-                    .help([chipText, Self.chipHelp(viaTarget: viaTargetHelp, instruction: instructionHelp)].joined(separator: "\n"))
-                instructionButton
-                // Also handed over itself: Take back removes that row only.
-                if let target = Self.directUnderTarget(scope, in: center.lastStatus) {
-                    takeBackButton.help(Copy.takeBackDirectHelp(target: target))
-                }
-            case .unarmed:
-                handButton.help(Copy.handHelp)
-            }
+            if arming == .unarmed { stripHandButton } else { armedMenu }
         }
     }
 
-    /// The handed-over mark: `● Watchman · since 01:40`, or in a split
-    /// Watchman's filled shield with that text as its label.
-    @ViewBuilder private var armedChip: some View {
-        if style == .stripCompact {
-            Image(systemName: "checkmark.shield.fill")
-                .foregroundStyle(Self.tone)
-                .accessibilityLabel(chipText)
+    private var isCompact: Bool { style == .stripCompact }
+
+    private var stripHandButton: some View {
+        Button(action: handOver) {
+            HStack(spacing: Spacing.small) {
+                stripIcon
+                if !isCompact { Text(Copy.handTo) }
+            }
+        }
+        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconWidth : StripButton.width))
+        .accessibilityLabel(Copy.handTo)
+        .help(Copy.handHelp)
+        .disabled(busy)
+    }
+
+    /// `◈ Watchman · 2/5 · 6 h ▾` over the places of the Watchman and the
+    /// mode button, so the strip keeps its width.
+    private var armedMenu: some View {
+        Menu {
+            armedMenuItems
+        } label: {
+            HStack(spacing: Spacing.small) {
+                stripIcon
+                Text(isCompact ? String(chipText.trimmingPrefix(Copy.stripPrefix)) : chipText)
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconDoubleWidth : StripButton.doubleWidth, tint: Self.tone))
+        .accessibilityLabel(chipText)
+        .help([chipText, Self.chipHelp(viaTarget: Self.viaTargetHelp(state), instruction: instructionHelp)]
+            .filter { !$0.isEmpty }.joined(separator: "\n"))
+        .disabled(busy)
+    }
+
+    /// The shield, or a spinner while this session's command runs.
+    @ViewBuilder private var stripIcon: some View {
+        if busy {
+            ProgressView().controlSize(.mini)
         } else {
-            Chip(text: chipText, color: Self.tone, dot: true)
-                .fixedSize()
+            Image(systemName: WatchmanStyle.icon)
+        }
+    }
+
+    @ViewBuilder private var armedMenuItems: some View {
+        if case let .session(id) = scope {
+            Button(Copy.menuGoal) { center.openGoal?(id) }
+                .disabled(center.openGoal == nil)
+            Button(Copy.instructionButton, action: editInstruction)
+            Button(Copy.menuJournal) { center.openJournal?(id) }
+                .disabled(center.openJournal == nil)
+            // Without a row of its own the session is taken back on its target.
+            if state.ownRow {
+                Divider()
+                Button(Copy.takeBack) {
+                    // A failure is the control's notice.
+                    Task { try? await center.takeBack(sessionID: id) }
+                }
+                .help(Self.directUnderTarget(state).map(Copy.takeBackDirectHelp) ?? Copy.takeBackHelp)
+            }
         }
     }
 
@@ -213,7 +271,7 @@ struct WatchmanArmControl: View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             HStack(spacing: Spacing.regular) {
                 Image(systemName: WatchmanStyle.icon).foregroundStyle(Self.tone)
-                Text(Copy.targetArmed(since: since, calendar: calendar))
+                Text(Copy.targetArmed(since: state.since, calendar: calendar))
                     .font(.callout.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.regular)
@@ -233,7 +291,7 @@ struct WatchmanArmControl: View {
 
     // MARK: - Parts
 
-    /// A via-target chip's tooltip: the session's own instruction first,
+    /// The armed button's tooltip: the session's own instruction first,
     /// then where it is taken back.
     static func chipHelp(viaTarget: String, instruction: String?) -> String {
         [instruction, viaTarget].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: "\n")
@@ -245,11 +303,17 @@ struct WatchmanArmControl: View {
         Copy.instructionHelp(center.instructions[scope] ?? "")
     }
 
+    private func editInstruction() {
+        Task { await center.editInstruction(scope, title: title) }
+    }
+
+    private func handOver() {
+        Task { await center.handTo(scope, workbench: workbench, title: title) }
+    }
+
     /// Instruction…: the edit sheet, the text it opens with as its tooltip.
     private var instructionButton: some View {
-        Button {
-            Task { await center.editInstruction(scope, title: title) }
-        } label: {
+        Button(action: editInstruction) {
             Label(Copy.instructionButton, systemImage: Copy.instructionIcon)
         }
         .buttonStyle(.kitSecondary)
@@ -259,9 +323,7 @@ struct WatchmanArmControl: View {
     }
 
     private var handButton: some View {
-        Button {
-            Task { await center.handTo(scope, workbench: workbench, title: title) }
-        } label: {
+        Button(action: handOver) {
             Label(Copy.handTo, systemImage: WatchmanStyle.icon)
         }
         .buttonStyle(.kitSecondary)

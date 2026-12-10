@@ -30,6 +30,7 @@ Use the token, never the number. The scale is closed: a screen that needs a new 
 | `PaneWidth` | split side list `sideListMin` 170, `sideListIdeal` 220, `sideListMax` 360 beside `detailMin` 260; `narrowPage` 420 (a centred status page); `gridCardMin` 240, the least card width in an adaptive grid. A readable text column is `ReadableColumn.maxLineWidth` (760) |
 | `ListLayout` | a column list: `rowMinHeight` 28, `lineMinHeight` 22 (a progress line above it), `markColumn` 26, `numberColumn` 84, `dateColumn` 104, `textColumn` 190, `progressBar` 160 |
 | `IconSize` | `stateDot` 7, `chevron` 8, `header` 14, `composer` 16, `composerLarge` 24, `tile` 26 |
+| `StripButton` | the session strip: `width` 96 (every button), `doubleWidth` (two of them and their gap: the armed Watchman button), `iconWidth` 28 and `iconDoubleWidth` (the same pair in a split pane) |
 | `Tracking` | `caps` 0.6 (small uppercase labels) |
 | `Motion` | `toggle` (`.snappy` 0.15 s), `panel` (`.easeInOut` 0.2 s) |
 
@@ -48,7 +49,8 @@ Shadows exist only on floating buttons (`FloatingButtonLabel`).
 | `SegmentedToggleStyle` | — | the multi-toggle header style: a capsule of independent `Toggle`s via `.toggleStyle(SegmentedToggleStyle(...))`, managing each hover yourself; a new view toggle uses `KitStripToggle`, which wraps it |
 | `KitPaneHeader` | a hand-built title `HStack` on top of a pane | a pane's title row, the Workbench's (`WorkbenchTitleRow`) and the Inbox card pane's: `KitPaneHeader { name } center: { tabs } trailing: { … }`. The center slot sits at a lower layout priority than the leading one, so with `.fixedSize()` tabs and icons inside a narrow pane truncates the name first, never a tab. It sets no button style and draws no divider |
 | `KitPaneStrip` | a hand-built caption bar on top of a pane | the slim bar over a pane's working area (the Workbench session strip, the Inbox card pane's status bar): `KitPaneStrip { dot, crumbs } trailing: { toggles, buttons }`, caption text at the small control size. The pane puts a `Divider()` under it |
-| `KitStripToggle` | `Toggle` + `SegmentedToggleStyle` + a hover `@State` | one view toggle with its own hover: `KitStripToggle("Board", systemImage: "rectangle.split.3x1", isOn: $board, help: "Show the board")`. A row of them shares one `.segmentCapsule()`; a lone one wraps its own. A single exclusive choice is `KitSegmentedPicker` |
+| `KitStripToggle` | `Toggle` + `SegmentedToggleStyle` + a hover `@State` | one view toggle with its own hover: `KitStripToggle("Board", systemImage: "rectangle.split.3x1", isOn: $board, help: "Show the board")`. A row of them shares one `.segmentCapsule()`; a lone one wraps its own. A single exclusive choice is `KitSegmentedPicker` `width: StripButton.width` fixes a lone one's width, capsule included |
+| `.kitStrip(width:tint:)` | a hand-drawn capsule button or menu | a button or a menu (`.menuStyle(.button)`) beside lone `KitStripToggle`s, at a `StripButton` width; `tint` colours it (the armed Watchman button) |
 | `Chip`, `CountBadge`, `OutlineTag` | hand-drawn capsules | status or priority chip; count badge; outlined tag. Four recipes kept apart on purpose (merging would change pixels) |
 | `MenuLabel` | default `Menu` chrome | the label of a menu or read-only value in a panel |
 | `SectionHeader` | bold `Text` plus `Divider()` | the title of a section, with optional count |

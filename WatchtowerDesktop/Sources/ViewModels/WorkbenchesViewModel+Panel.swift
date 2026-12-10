@@ -282,7 +282,7 @@ extension WorkbenchesViewModel {
         var updated = layout(projectID: projectID)
         if updated.isSplit {
             updated.unsplit()
-        } else if case .session = updated.primary {
+        } else if [.terminal, .watchman].contains(WorkspaceView(updated.primary)) {
             updated.split(with: .board)
         } else if let id = activeSessionID(projectID: projectID) {
             updated.split(with: .session(id))
@@ -313,11 +313,11 @@ extension WorkbenchesViewModel {
             guard let id = sessionViewTarget(projectID: project.id) else { return }
             updated.setMode(true, sessionID: id)
             updated.show(.sessionChat(id))
-        case .report, .changes, .chat:
+        case .report, .changes, .chat, .watchman:
             guard let id = sessionViewTarget(projectID: project.id) else { return }
             let pane: WorkspacePane = switch view {
             case .report: .sessionReport(id)
-            case .chat: .sessionChat(id)
+            case .chat, .watchman: updated.offered(.sessionChat(id))
             default: .changes(id)
             }
             Self.placeBesideItsSession(pane, sessionID: id, in: &updated)
@@ -472,6 +472,11 @@ extension WorkbenchesViewModel {
         return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
     }
 
+    /// A Watchman view is on screen: ⌃` has nothing to swap there.
+    func showsWatchmanPane(projectID: Int64) -> Bool {
+        layout(projectID: projectID).visiblePanes.contains { WorkspaceView($0) == .watchman }
+    }
+
     /// The keyboard went into session `id`'s Workchat (its composer or its
     /// feed): the owner focuses that session, the way a click on its
     /// terminal does (`TerminalCenter.focus`). ⌃` and the context session
@@ -601,7 +606,7 @@ extension WorkbenchesViewModel {
         if layout.isSplit, let own {
             layout.reveal(pane, keeping: own)
         } else {
-            layout.primary = own ?? .session(id)
+            layout.primary = own ?? layout.offered(.session(id))
             layout.split(with: pane)
         }
     }
