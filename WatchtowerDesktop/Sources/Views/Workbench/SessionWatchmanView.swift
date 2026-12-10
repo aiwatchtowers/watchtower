@@ -2,10 +2,9 @@ import DesignKit
 import SwiftUI
 import WatchtowerCore
 
-/// The body of a session's Watchman view (`.sessionWatchman`): for now only
-/// who has the session, under the line left for the owner in its terminal,
-/// if any, and every armed target over it with a link to each; its tabs come
-/// with the next task of spec 2026-12-09-watchman-mode.
+/// The body of a session's Watchman view (`.sessionWatchman`): the line left for the owner in its terminal, if any,
+/// over the chat with Watchman and its side panel (`WatchmanSessionView`, spec 2026-12-09-watchman-mode §4). A session
+/// handed over with no goal keeps the plain look: who has it and every armed target over it, each with its link.
 struct SessionWatchmanView: View {
     let vm: WorkbenchesViewModel
     let projectID: Int64
@@ -17,25 +16,12 @@ struct SessionWatchmanView: View {
             if let center = vm.terminalCenter, let session = vm.session(sessionID, projectID: projectID) {
                 SessionLineHint(center: center, session: session, asks: vm.asks, heldBy: state)
             }
-            VStack(spacing: Spacing.regular) {
-                Label(WatchmanArmingCopy.paneTitle, systemImage: WatchmanStyle.icon)
-                    .foregroundStyle(.secondary)
-                if !state.targets.isEmpty {
-                    Text(WatchmanArmingCopy.viaTargetHelp(targets: state.targets, direct: state.ownRow))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ForEach(state.targets, id: \.self) { target in
-                        Button(WatchmanArmingCopy.openTarget(target)) {
-                            vm.showTargetOnBoard(target, projectID: projectID)
-                        }
-                        .buttonStyle(.link)
-                    }
-                }
+            if let watchman = vm.watchman {
+                WatchmanSessionView(vm: vm, center: watchman, projectID: projectID, sessionID: sessionID, state: state)
+                    .id(sessionID)
+            } else {
+                WatchmanLegacyPane(state: state) { vm.showTargetOnBoard($0, projectID: projectID) }
             }
-            .padding(Spacing.regular)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

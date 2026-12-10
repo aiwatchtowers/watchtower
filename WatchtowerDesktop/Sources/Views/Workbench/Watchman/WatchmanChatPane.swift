@@ -1,0 +1,213 @@
+import ChatUI
+import ChatWire
+import DesignKit
+import SwiftUI
+import WatchtowerCore
+
+/// The chat with Watchman in the main area: Watchman's notes under a "◈ Watchman · 09:40" header, each decision as
+/// one line with OK / Correct…, the newest goal-reached report as its card, the agent's live line over the composer.
+struct WatchmanChatPane: View {
+    let chat: WatchmanChat
+    let model: WatchmanSessionViewModel
+    let actions: WatchmanSessionActions
+    @State private var artifact: ChatArtifactContent?
+
+    var body: some View {
+        let feed = feed
+        let reached = model.isReached ? chat.reachedMessage : nil
+        VStack(spacing: 0) {
+            ChatUI.ChatFeedView(messages: WatchmanFeed.messages(feed.messages, marks: chat.marks, reached: reached),
+                                context: context(feed))
+            if !chat.toolsAvailable {
+                Text(WatchmanChatSurface.noTools)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.page)
+            }
+            if let live = model.liveLine {
+                liveLine(live)
+            }
+            EmbeddedChatComposer(engine: chat.engine, placeholder: WatchmanChatSurface.placeholder,
+                                 dictationTargetID: "watchman-\(chat.targetID)")
+        }
+        .embeddedArtifactSheet($artifact)
+        .macChatStyle(hooks: .app, look: .embedded)
+        .showsActionCards(of: chat.engine.actionFeed)
+    }
+
+    private var feed: EmbeddedChatFeed<EmptyView> {
+        var feed = EmbeddedChatFeed(engine: chat.engine, density: .regular, accessory: { _ in EmptyView() }) {
+            artifact = $0
+        }
+        feed.runningElsewhereLine = WatchmanChatSurface.runningElsewhere
+        return feed
+    }
+
+    private func context(_ feed: EmbeddedChatFeed<EmptyView>) -> ChatFeedContext {
+        var context = feed.context(follows: true)
+        let calendar = model.calendar
+        context.messageHeader = { message in
+            guard message.role == "assistant" else { return nil }
+            return AnyView(Label(WatchmanSessionCopy.header(message.createdAt, calendar: calendar),
+                                 systemImage: WatchmanStyle.icon)
+                .font(.caption)
+                .foregroundStyle(.secondary))
+        }
+        context.systemRow = { message in AnyView(systemRow(message)) }
+        context.focusMessageID = model.focusMessage
+        context.follow?.onFocusApplied = { model.focusMessage = nil }
+        return context
+    }
+
+    @ViewBuilder private func systemRow(_ message: ChatFeed.Message) -> some View {
+        switch chat.marks[message.id] {
+        case let .decision(id):
+            if let item = chat.items[id] {
+                WatchmanDecisionLine(model: model, item: item, at: message.createdAt) { model.open(.decision(id)) }
+            } else {
+                Text(message.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        case .goalReached:
+            WatchmanReachedCard(model: model, actions: actions, at: message.createdAt)
+        default:
+            Text(message.text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func liveLine(_ line: String) -> some View {
+        HStack(spacing: Spacing.compact) {
+            Circle()
+                .fill(Tone.status("purple"))
+                .frame(width: IconSize.stateDot, height: IconSize.stateDot)
+            Text(line)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: Spacing.regular)
+            Button(WatchmanSessionCopy.journal, action: actions.openJournal)
+                .buttonStyle(.link)
+                .font(.caption)
+        }
+        .padding(.horizontal, Spacing.page)
+        .padding(.vertical, Spacing.small)
+    }
+}
+
+/// How Watchman's own notes enter the feed: a decision line and the newest goal-reached report draw as rows of their
+/// own (`ChatFeedContext.systemRow`); every other note and reply stays a message.
+enum WatchmanFeed {
+    static func messages(_ messages: [ChatFeed.Message], marks: [Int64: WatchmanChatMark],
+                         reached: Int64?) -> [ChatFeed.Message] {
+        messages.map { message in
+            switch marks[message.id] {
+            case .decision: row(message)
+            case .goalReached where message.id == reached: row(message)
+            default: message
+            }
+        }
+    }
+
+    private static func row(_ message: ChatFeed.Message) -> ChatFeed.Message {
+        ChatFeed.Message(id: message.id, role: ChatMessageRow.systemRole, text: message.text,
+                         createdAt: message.createdAt)
+    }
+}
+
+/// One decision in the chat: its time, what was asked and what Watchman did, on one line; OK / Correct… while it is
+/// yours to judge. The line opens the decision in the side panel.
+struct WatchmanDecisionLine: View {
+    let model: WatchmanSessionViewModel
+    let item: WatchmanItem
+    let at: Date
+    let open: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            HStack(spacing: Spacing.compact) {
+                Button(action: open) {
+                    HStack(spacing: Spacing.compact) {
+                        Text(WatchmanJournalCopy.time(at, calendar: model.calendar))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(WatchmanSessionCopy.decisionLine(item))
+                            .font(.callout)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                WatchmanFeedbackButtons(model: model, item: item)
+            }
+            if let line = model.feedbackLines[item.id] {
+                Text(line).font(.caption).foregroundStyle(Tone.warning)
+            }
+        }
+    }
+}
+
+/// The goal-reached report while the goal stays reached: the goal, its numbers, each criterion with its evidence,
+/// what is left for the owner, and Finish session / New goal… / Progress ›.
+struct WatchmanReachedCard: View {
+    let model: WatchmanSessionViewModel
+    let actions: WatchmanSessionActions
+    let at: Date
+
+    var body: some View {
+        if let panel = model.panel {
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                Label(WatchmanSessionCopy.reachedLine(at, calendar: model.calendar), systemImage: WatchmanStyle.icon)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    Text(panel.goal).font(.callout.weight(.semibold))
+                    Text(WatchmanSessionCopy.reachedStats(since: nil, reached: panel.reachedAt ?? at,
+                                                          progress: model.progress,
+                                                          decisions: model.snapshot?.decisions.total ?? 0))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(panel.criteria) { criterion in
+                        HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+                            Text(WatchmanMarks.verdict(criterion.verdict))
+                                .foregroundStyle(WatchmanMarks.tone(criterion.verdict))
+                            Text(criterion.text)
+                            if let label = criterion.evidence?.first?.label, !label.isEmpty {
+                                Text(label).foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.callout)
+                    }
+                    left(panel)
+                    HStack(spacing: Spacing.compact) {
+                        Button(WatchmanSessionCopy.finish, action: actions.finish).buttonStyle(.kitPrimary)
+                        Button(WatchmanSessionCopy.newGoal, action: actions.newGoal).buttonStyle(.kitSecondary)
+                        Button(WatchmanSessionCopy.progress, action: model.openProgress).buttonStyle(.kitQuiet)
+                    }
+                    .controlSize(.small)
+                    .padding(.top, Spacing.small)
+                }
+                .padding(Spacing.medium)
+                .card()
+            }
+        }
+    }
+
+    @ViewBuilder private func left(_ panel: WatchmanGoalPanel) -> some View {
+        let merge = WatchmanSessionCopy.leftMerge(panel.autoMerge)
+        let decisions = model.leftForOwner
+        Text(WatchmanSessionCopy.leftForYou).font(.caption.weight(.semibold)).padding(.top, Spacing.small)
+        if merge == nil, decisions.isEmpty {
+            Text(WatchmanSessionCopy.nothingLeft).font(.callout).foregroundStyle(.secondary)
+        }
+        if let merge {
+            Text(merge).font(.callout)
+        }
+        ForEach(decisions) { item in
+            Button(WatchmanJournalCopy.question(item)) { model.open(.decision(item.id)) }
+                .buttonStyle(.link)
+                .lineLimit(1)
+        }
+    }
+}
