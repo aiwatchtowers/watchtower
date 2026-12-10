@@ -153,6 +153,18 @@ func (db *DB) WatchmanFixStartMade(targetID, itemID int64, since time.Time) (mad
 	return true, startedAt, nil
 }
 
+// WatchmanFixSession is the session the newest confirmed fix start of the
+// merge item itemID made (0 = none).
+func (db *DB) WatchmanFixSession(itemID int64) (int64, error) {
+	var id int64
+	err := db.QueryRow(`SELECT session_id FROM watchman_starts WHERE item_id = ? AND cause = ? AND ok = 1
+		ORDER BY id DESC LIMIT 1`, itemID, WatchmanStartFix).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading the fix session of watchman item %d: %w", itemID, err)
+	}
+	return id, nil
+}
+
 // RewaitFixWatchmanItem puts a deciding merge item back to waiting_fix until
 // notBefore, the attempt not spent, its error set to errText — one that
 // looked at its PR during a fix wait (errText then carries the latest

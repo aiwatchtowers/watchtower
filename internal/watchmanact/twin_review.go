@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -993,7 +994,9 @@ func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, err
 // gitbin.Locate found with gitbin.ReadArgs (no fsmonitor command, no hook,
 // no signature program, whatever the checkout's config says) under
 // gitbin.Exec's non-interactive environment; any other command runs as
-// ExecRun does. A failed git keeps exec's error (its exit code) and adds
+// ExecRun does. merge-tree reads blobs, which git would fetch from origin in a
+// partial clone: there it fails instead (GIT_NO_LAZY_FETCH, and no allowed
+// protocol for a git older than that variable). A failed git keeps exec's error (its exit code) and adds
 // git's stderr.
 func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	if name != "git" {
@@ -1003,7 +1006,11 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	if !ok {
 		return nil, gitbin.ErrUnavailable
 	}
-	out, stderr, err := gitbin.Exec(ctx, dir, nil, bin, gitbin.ReadArgs(args...)...)
+	var env []string
+	if slices.Contains(args, "merge-tree") {
+		env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+	}
+	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {
 		if msg := strings.TrimSpace(string(stderr)); msg != "" {
 			return out, fmt.Errorf("%w: %s", err, msg)

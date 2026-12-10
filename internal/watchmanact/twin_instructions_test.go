@@ -122,12 +122,15 @@ const ownerMergesLine = "The owner merges this session's work; the agent does no
 // session's branch lands; without a setting Watchman merges, as before.
 func TestSessionInstructions_MergeLine(t *testing.T) {
 	const onMain, underUmbrella, umbrellaItself = "main", "umbrella", "the umbrella itself"
+	const onDevelop, defaultUnknown = "a default branch named develop", "umbrella, the default branch unknown"
 	for _, c := range []struct{ mode, base, want string }{
 		{"off", onMain, ownerMergesLine},
 		{"off", underUmbrella, ownerMergesLine},
 		{"umbrella", underUmbrella, mergeFact},
 		{"umbrella", onMain, ownerMergesLine},
 		{"umbrella", umbrellaItself, ownerMergesLine},
+		{"umbrella", onDevelop, ownerMergesLine},
+		{"umbrella", defaultUnknown, ownerMergesLine},
 		{"all", onMain, mergeFact},
 		{"all", underUmbrella, mergeFact},
 		{"", onMain, mergeFact},
@@ -141,14 +144,24 @@ func TestSessionInstructions_MergeLine(t *testing.T) {
 			root := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "Billing")
 			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, e.target)
 			e.must(err)
-			branch := map[string]string{onMain: "main", underUmbrella: "feature/billing", umbrellaItself: "feature/billing"}[c.base]
+			branch := map[string]string{onMain: "main", underUmbrella: "feature/billing", umbrellaItself: "feature/billing",
+				onDevelop: "develop", defaultUnknown: "feature/billing"}[c.base]
+			dir := t.TempDir()
+			gitInit(t, dir)
+			switch c.base {
+			case defaultUnknown:
+			case onDevelop:
+				gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+			default:
+				gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			}
 			_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, root)
 			e.must(err)
 			if c.base == umbrellaItself {
 				_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, e.target)
 				e.must(err)
 			}
-			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ?, folder_path = ? WHERE id = ?`, e.target, dir, e.session)
 			e.must(err)
 			if got := sessionInstructionsOf(t, e); got != c.want {
 				t.Fatalf("session_instructions = %q, want %q", got, c.want)

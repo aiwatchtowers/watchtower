@@ -21,6 +21,13 @@ import (
 // ownerMergeDefer is how long a merge left to the owner waits between looks.
 const ownerMergeDefer = 10 * time.Minute
 
+// GitHub computes a PR's mergeability after it is asked: the owner's card
+// waits for the answer in steps of unknownRetry, but not past unknownMax.
+const (
+	unknownRetry = time.Minute
+	unknownMax   = 10 * time.Minute
+)
+
 // allowedModes are the auto_merge values under which Watchman lands c.
 func (c mergeCase) allowedModes() []string {
 	if c == caseTaskUnderUmbrella {
@@ -39,28 +46,70 @@ func mergeModeFor(d *db.DB, workbenchID int64) (string, error) {
 }
 
 // ownerMerges reports whether the merge is the owner's on this project. ok is
-// false when the setting cannot be read: the item is released for
-// ownerMergeDefer, no attempt spent, and the caller merges nothing. The
-// release keeps a card and a gesture already there: nothing was judged.
+// false when the setting cannot be read: the item is held for
+// ownerMergeDefer and the caller merges nothing. The error is logged once per
+// item until a read succeeds.
 func (j *job) ownerMerges(p mergePlace) (owner, ok bool) {
 	mode, err := mergeModeFor(j.t.d.DB, j.it.WorkbenchID)
 	if err == nil {
+		delete(j.t.settingsUnread, j.it.ID)
 		return !slices.Contains(p.mergeCase().allowedModes(), mode), true
 	}
-	log.Printf("watchman twin: item %d: not merging: %v", j.it.ID, err)
-	notBefore := j.now().Add(ownerMergeDefer)
+	if !j.t.settingsUnread[j.it.ID] {
+		j.t.settingsUnread[j.it.ID] = true
+		log.Printf("watchman twin: item %d: not merging: %v", j.it.ID, err)
+	}
+	j.holdFor(ownerMergeDefer)
+	return false, false
+}
+
+// holdFor puts the item back for d as if the pass never ran: no attempt
+// spent, and a card, a gesture and a fix request already there are kept, as
+// nothing was judged.
+func (j *job) holdFor(d time.Duration) {
+	notBefore := j.now().Add(d)
 	if _, err := j.t.d.DB.ReleaseWatchmanItem(j.it.ID, j.lease, 0, notBefore, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
-		return false, false
+		return
 	}
 	j.t.wakeAt(notBefore)
-	return false, false
+}
+
+// parkUnlessOwner ends a wait past mergeWaitMax: parked for reason, or
+// deferred for d again when the merge is the owner's, who may take his time.
+func (j *job) parkUnlessOwner(ctx context.Context, p mergePlace, reason string, d time.Duration) {
+	switch owner, ok := j.ownerMerges(p); {
+	case !ok:
+	case owner:
+		j.deferFor(d)
+	default:
+		j.park(ctx, reason)
+	}
+}
+
+// stopPRForOwner is stopForOwner for an open PR. While GitHub has not said
+// whether it merges cleanly the card waits, up to unknownMax from the first
+// such read (a restart counts anew); a pending gesture is answered at once.
+func (j *job) stopPRForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
+	if pr.Mergeable == "UNKNOWN" && j.it.OwnerMergeAsk.Ask == "" {
+		since, seen := j.t.unknownSince[j.it.ID]
+		if !seen {
+			since = j.now()
+			j.t.unknownSince[j.it.ID] = since
+		}
+		if j.now().Sub(since) < unknownMax {
+			j.holdFor(unknownRetry)
+			return
+		}
+	}
+	j.stopForOwner(ctx, p, pr)
 }
 
 // stopForOwner leaves the merge to the owner: the item waits with its card
 // (pr nil = a task into its umbrella), and the agent of a task is told once,
-// when the item reaches the gate, not to merge it. A "check" that got here
-// found nothing landed.
+// when the item reaches the gate, not to merge it — in the item's session and
+// in the one started to make that merge, if any. A "check" that got here found
+// nothing landed.
 func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 	card := db.OwnerMergeCard{Base: p.umbrella, Branch: p.branch}
 	if pr != nil {
@@ -85,12 +134,20 @@ func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 		return
 	}
 	j.t.wakeAt(notBefore)
-	if !first || pr != nil || j.it.SessionID == 0 {
+	if !first || pr != nil {
 		return
+	}
+	started, err := d.WatchmanFixSession(j.it.ID)
+	if err != nil {
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
 	}
 	// "Watchman: " as in fixLine: never read as the owner's words.
 	line := fmt.Sprintf("Watchman: Merging into %s is the owner's on this project: do not merge it; the owner will.", p.umbrella)
-	log.Printf("watchman twin: item %d: telling the agent the owner merges: %s", j.it.ID, j.t.d.Answerer.DeliverLine(ctx, j.it.SessionID, line))
+	for _, id := range []int64{j.it.SessionID, started} {
+		if id != 0 {
+			log.Printf("watchman twin: item %d: telling session %d the owner merges: %s", j.it.ID, id, j.t.d.Answerer.DeliverLine(ctx, id, line))
+		}
+	}
 }
 
 // taskTitle is the text of the target a task branch closes, the branch when
@@ -115,11 +172,12 @@ func (j *job) taskTitle(p mergePlace) string {
 
 // settlesUnchecked reports the owner's "Settle anyway" on a task whose check
 // found nothing. Read from the card again here, whatever let the gesture in:
-// PR 0 exactly, as -1 is unknown and may be a PR.
-func (j *job) settlesUnchecked() bool {
+// PR 0 exactly, as -1 is unknown and may be a PR, and the branch and base he
+// confirmed are still the ones the item merges.
+func (j *job) settlesUnchecked(p mergePlace) bool {
 	card := j.it.OwnerMergeCard
 	return j.it.OwnerMergeAsk.Ask == "settle" && j.it.OwnerMergeSince != nil &&
-		card != nil && card.PR == 0 && card.NotLandedAt != ""
+		card != nil && card.PR == 0 && card.NotLandedAt != "" && card.Branch == p.branch && card.Base == p.umbrella
 }
 
 // landedByContent reports whether merging head into umbrellaRef would change
@@ -165,10 +223,11 @@ var beforeMergeCall = func() {}
 
 // watchmanMerges reports whether Watchman lands the work of it's session: the
 // project's auto_merge over the branch's base. The base is read from the
-// board alone (no gh call on a decision): main or master counts as the
-// default branch, and the work of a session on the umbrella's own target, or
-// on its branch, goes there.
-func watchmanMerges(d *db.DB, it watchman.Item) (bool, error) {
+// board and the session's checkout (no gh call on a decision): the default
+// branch is the one origin/HEAD names there, and without it the base is not
+// known and the owner merges. The work of a session on the umbrella's own
+// target, or on its branch, goes into the default branch.
+func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, error) {
 	mode, err := mergeModeFor(d, it.WorkbenchID)
 	if err != nil || mode != "umbrella" {
 		return mode == "all", err
@@ -177,7 +236,16 @@ func watchmanMerges(d *db.DB, it watchman.Item) (bool, error) {
 	if err != nil || start == 0 {
 		return false, err
 	}
-	umbrella, carrier, err := umbrellaOf(d, start, "main", "master")
+	s, err := d.GetTerminalSession(it.SessionID)
+	if err != nil {
+		return false, err
+	}
+	const origin = "refs/remotes/origin/"
+	def, err := GitRead(ctx, s.FolderPath, "git", "symbolic-ref", "--quiet", origin+"HEAD")
+	if err != nil {
+		return false, fmt.Errorf("reading the default branch from origin/HEAD: %w", err)
+	}
+	umbrella, carrier, err := umbrellaOf(d, start, strings.TrimPrefix(strings.TrimSpace(string(def)), origin))
 	if err != nil || umbrella == "" || carrier == start {
 		return false, err
 	}

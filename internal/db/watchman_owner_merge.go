@@ -16,8 +16,8 @@ import (
 // The owner-merge columns of a merge item (00222, spec
 // 2026-12-08-watchman-settings-design.md §3). Writers and who wins:
 //   - the merge pass, holding the item's lease, stamps the marker and the card
-//     (NoteWatchmanOwnerMerge), clears both (ClearWatchmanOwnerMerge, and
-//     NoteWatchmanMergeCall when it marks the call), and records a failed
+//     (NoteWatchmanOwnerMerge), clears both when it marks the call
+//     (NoteWatchmanMergeCall), and records a failed
 //     check (NoteWatchmanOwnerMergeNotLanded); every such write is guarded by
 //     the lease, so a pass that lost it writes nothing;
 //   - the owner's gesture (RequestWatchmanOwnerMergeCheck) writes only
@@ -59,8 +59,8 @@ const (
 // OwnerMergeCard is the facts the owner-merge card shows, as the last pass
 // saw them. PR 0 is a task merging into its umbrella, -1 unknown (a garbled
 // card NotLanded replaced; the next stamp restores it). NotLandedAt is when the
-// owner's "I merged it" found nothing (RFC3339, "" = never); it is only
-// dropped with the marker.
+// owner's "I merged it" found nothing (RFC3339, "" = never); it is dropped
+// with the marker, and when PR, Base or Branch change.
 type OwnerMergeCard struct {
 	PR          int    `json:"pr"`
 	Base        string `json:"base"`
@@ -149,8 +149,10 @@ func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, al
 // NoteWatchmanOwnerMerge records that the merge waits for the owner: the
 // marker is set at now if it was not (first reports that, for the once-only
 // line to the agent), the card's facts are rewritten but a stored
-// not_landed_at is kept, and the item goes back to the queue without spending
-// an attempt — until notBefore, or until now when a gesture other than served
+// not_landed_at is kept while it is about the same PR, base and branch, a fix
+// request left on the item ends, and the item goes back to the queue with its
+// attempts given back (the pass judged it, so earlier failures do not add up
+// over a long wait) — until notBefore, or until now when a gesture other than served
 // (the one the pass read) is pending, so a gesture made during the pass is
 // served at once. The served gesture itself is cleared: the pass answered it.
 // ok is false when the pass no longer holds the lease.
@@ -171,7 +173,8 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 			var old OwnerMergeCard
 			if err := json.Unmarshal([]byte(stored.String), &old); err != nil {
 				slog.Warn("watchman: rewriting an unreadable owner-merge card", "item", item, "err", err)
-			} else {
+			} else if old.PR == -1 || (old.PR == card.PR && old.Base == card.Base && old.Branch == card.Branch) {
+				// -1: NotLanded just replaced a garbled card in this pass.
 				card.NotLandedAt = old.NotLandedAt
 			}
 		}
@@ -179,7 +182,8 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 		if err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
+		res, err := tx.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = 0,
+			fix_head = '', fix_reason = '', fix_requested_at = NULL,
 			owner_merge_since = COALESCE(owner_merge_since, ?), owner_merge_card = ?,
 			`+ownerMergeNotBefore+`, `+clearServedAsk+`
 			WHERE `+watchmanLeaseHeld,
@@ -198,20 +202,6 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 		return false, false, fmt.Errorf("noting the owner merge of watchman item %d: %w", item, err)
 	}
 	return first, ok, nil
-}
-
-// ClearWatchmanOwnerMerge drops the marker, the card (with its
-// not_landed_at) and any pending gesture under the lease; it records nothing
-// else. Callers that write a new state fold the same NULLs into that write
-// instead.
-func (db *DB) ClearWatchmanOwnerMerge(item int64, lease time.Time) (bool, error) {
-	res, err := db.Exec(`UPDATE watchman_items SET `+dropOwnerMerge+` WHERE `+watchmanLeaseHeld,
-		item, wmTime(lease))
-	if err != nil {
-		return false, fmt.Errorf("clearing the owner merge of watchman item %d: %w", item, err)
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
 }
 
 // NoteWatchmanOwnerMergeNotLanded records that the owner's "I merged it" found

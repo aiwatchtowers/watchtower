@@ -44,6 +44,18 @@ func releaseLease(t *testing.T, d *DB, at time.Time) *WatchmanItem {
 	return it
 }
 
+// offGate defers the leased item off the owner-merge gate at when and leases
+// it again.
+func offGate(t *testing.T, d *DB, it *WatchmanItem, when time.Time) *WatchmanItem {
+	t.Helper()
+	ok, err := d.DeferWatchmanItem(it.ID, *it.LeaseUntil, when, 0, false, it.OwnerMergeAsk, when)
+	require.NoError(t, err)
+	require.True(t, ok)
+	it = releaseLease(t, d, when)
+	require.Nil(t, it.OwnerMergeSince)
+	return it
+}
+
 // at is ownerMergeNow plus m minutes.
 func at(m int) time.Time { return ownerMergeNow.Add(time.Duration(m) * time.Minute) }
 
@@ -169,18 +181,6 @@ func TestNoteWatchmanOwnerMerge_StoresCardFacts(t *testing.T) {
 	got = readItem(t, d, it.ID)
 	assert.Equal(t, at(0), *got.OwnerMergeSince, "the marker keeps its first stamp")
 	assert.Equal(t, "Billing v2", got.OwnerMergeCard.Title, "the card's facts are rewritten")
-
-	it = releaseLease(t, d, at(20))
-	ok, err = d.ClearWatchmanOwnerMerge(it.ID, *it.LeaseUntil)
-	require.NoError(t, err)
-	require.True(t, ok)
-	got = readItem(t, d, it.ID)
-	assert.Nil(t, got.OwnerMergeSince)
-	assert.Nil(t, got.OwnerMergeCard)
-	assert.Equal(t, "deciding", got.State, "the clear records nothing else")
-	ok, err = d.ClearWatchmanOwnerMerge(it.ID, it.LeaseUntil.Add(time.Second))
-	require.NoError(t, err)
-	assert.False(t, ok, "a stale lease")
 }
 
 func TestNoteWatchmanOwnerMerge_KeepsNotLandedAcrossPasses(t *testing.T) {
@@ -202,14 +202,58 @@ func TestNoteWatchmanOwnerMerge_KeepsNotLandedAcrossPasses(t *testing.T) {
 	assert.Equal(t, wmTime(at(10)), got.OwnerMergeCard.NotLandedAt)
 	assert.Equal(t, "wt/42-x", got.OwnerMergeCard.Branch)
 
-	it = releaseLease(t, d, at(20))
-	ok, err = d.ClearWatchmanOwnerMerge(it.ID, *it.LeaseUntil)
-	require.NoError(t, err)
-	require.True(t, ok)
+	it = offGate(t, d, releaseLease(t, d, at(20)), at(20))
 	_, ok, err = d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, taskCard, none, at(30), at(20))
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Empty(t, readItem(t, d, it.ID).OwnerMergeCard.NotLandedAt, "dropped with the marker")
+}
+
+// not_landed_at answers for one merge: another PR, base or branch drops it,
+// a new title or CI does not.
+func TestNoteWatchmanOwnerMerge_ChangedPlaceDropsNotLanded(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*OwnerMergeCard)
+		keeps  bool
+	}{
+		"title":  {func(c *OwnerMergeCard) { c.Title = "Renamed" }, true},
+		"CI":     {func(c *OwnerMergeCard) { c.HasCI = false }, true},
+		"base":   {func(c *OwnerMergeCard) { c.Base = "feature/invoices" }, false},
+		"branch": {func(c *OwnerMergeCard) { c.Branch = "wt/43-x" }, false},
+		"pr":     {func(c *OwnerMergeCard) { c.PR = 7 }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			_, it := leasedMergeItem(t, d)
+			old := taskCard
+			old.NotLandedAt = wmTime(at(0))
+			stamped(t, d, it, old)
+			it = releaseLease(t, d, at(10))
+			card := taskCard
+			c.change(&card)
+			_, ok, err := d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, card, none, at(20), at(10))
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, c.keeps, readItem(t, d, it.ID).OwnerMergeCard.NotLandedAt != "")
+		})
+	}
+}
+
+// A stamp gives the attempts of earlier failures back and ends a fix request
+// left from before the gate.
+func TestNoteWatchmanOwnerMerge_ResetsAttemptsAndFixRequest(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	_, err := d.Exec(`UPDATE watchman_items SET attempts = 3, fix_head = 'h1', fix_reason = 'x', fix_requested_at = ?, fix_requests = 1 WHERE id = ?`,
+		wmTime(at(0)), it.ID)
+	require.NoError(t, err)
+	stamped(t, d, it, taskCard)
+	got := readItem(t, d, it.ID)
+	assert.Zero(t, got.Attempts)
+	assert.Empty(t, got.FixHead)
+	assert.Empty(t, got.FixReason)
+	assert.Nil(t, got.FixRequestedAt)
+	assert.Equal(t, 1, got.FixRequests, "the request still counts")
 }
 
 func TestRequestWatchmanOwnerMergeCheck_RefusedWithoutMarker(t *testing.T) {
@@ -342,26 +386,6 @@ func TestRequestWatchmanOwnerMergeCheck_SameVerbRetapDuringPass(t *testing.T) {
 	assert.Equal(t, at(18), *got.NotBefore)
 }
 
-// Clearing the marker drops a pending gesture with it, so the next stamp's
-// defer is not held at the old gesture (F1).
-func TestClearWatchmanOwnerMerge_DropsAsk(t *testing.T) {
-	d := openTestDB(t)
-	_, it := leasedMergeItem(t, d)
-	stamped(t, d, it, taskCard)
-	it = releaseLease(t, d, at(10))
-	ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(11))
-	require.NoError(t, err)
-	require.True(t, ok)
-	ok, err = d.ClearWatchmanOwnerMerge(it.ID, *it.LeaseUntil)
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, none, readItem(t, d, it.ID).OwnerMergeAsk)
-	_, ok, err = d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, taskCard, none, at(22), at(12))
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, at(22), *readItem(t, d, it.ID).NotBefore)
-}
-
 func TestRequestWatchmanOwnerMergeCheck_SettleOnlyFailedTask(t *testing.T) {
 	d := openTestDB(t)
 	_, it := leasedMergeItem(t, d)
@@ -377,9 +401,7 @@ func TestRequestWatchmanOwnerMergeCheck_SettleOnlyFailedTask(t *testing.T) {
 	assert.False(t, ok, "pr 7")
 
 	// A task before a check failed.
-	ok, err = d.ClearWatchmanOwnerMerge(it.ID, *it.LeaseUntil)
-	require.NoError(t, err)
-	require.True(t, ok)
+	it = offGate(t, d, it, at(11))
 	_, ok, err = d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, OwnerMergeCard{Base: "feature/billing", Branch: "wt/42-x"}, none, at(20), at(11))
 	require.NoError(t, err)
 	require.True(t, ok)

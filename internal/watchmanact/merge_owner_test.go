@@ -1,10 +1,12 @@
 package watchmanact
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -335,10 +337,6 @@ func TestWatchmanMerge_UmbrellaModeStopsAtMain(t *testing.T) {
 // The setting cannot be read: nothing is merged and no attempt is spent,
 // however often; a card and a gesture already there stay.
 func TestWatchmanMerge_SettingsReadErrorMergesNothing(t *testing.T) {
-	breakSettings := func(e *mergeEnv) {
-		_, err := e.db.Exec(`ALTER TABLE watchman_project_settings RENAME TO watchman_project_settings_gone`)
-		e.must(err)
-	}
 	for name, setup := range map[string]func(*mergeEnv){
 		"PR":          func(*mergeEnv) {},
 		"PR no CI":    func(e *mergeEnv) { e.gh.pr.Rollup = nil; e.advance(mergeGrace) },
@@ -347,7 +345,7 @@ func TestWatchmanMerge_SettingsReadErrorMergesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newMergeEnv(t)
 			setup(e)
-			breakSettings(e)
+			e.breakSettings()
 			for range MaxAttempts + 1 {
 				e.run()
 				e.wantQueued(e.itemID, ownerMergeDefer)
@@ -359,7 +357,7 @@ func TestWatchmanMerge_SettingsReadErrorMergesNothing(t *testing.T) {
 	}
 	t.Run("keeps the card", func(t *testing.T) {
 		e := stoppedTask(t)
-		breakSettings(e)
+		e.breakSettings()
 		e.ask("check")
 		e.run()
 		it := e.wantAtGate()
@@ -569,7 +567,7 @@ func TestWatchmanMerge_FailedReadKeepsCard(t *testing.T) {
 	e.set(func(g *fakeGH) { g.listErr = errors.New("network down") })
 	e.run()
 	it := e.full(e.itemID)
-	assert.Equal(t, 1, it.Attempts)
+	assert.Zero(t, it.Attempts, "an offline wait spends none")
 	require.NotNil(t, it.OwnerMergeSince)
 	assert.Equal(t, "check", it.OwnerMergeAsk.Ask)
 }
@@ -721,4 +719,376 @@ func TestWatchmanMerge_NotLandedChangesNothing(t *testing.T) {
 	assert.Equal(t, before, snapshot())
 	assert.Len(t, e.lines(), 1, "the agent is not told again")
 	assert.Equal(t, "in_progress", e.targetStatus(e.target))
+}
+
+// --- the owner's merge waits without parking or a stale merge request ------
+
+// breakSettings makes every auto_merge read fail.
+func (e *mergeEnv) breakSettings() {
+	e.t.Helper()
+	_, err := e.db.Exec(`ALTER TABLE watchman_project_settings RENAME TO watchman_project_settings_gone`)
+	e.must(err)
+}
+
+// A merge asked of a live session under all, then switched to off: the fix
+// wait ends at the gate, the session is told not to merge, and the old
+// request's deadline never parks the item.
+func TestWatchmanMerge_OffEndsMergeRequestWait(t *testing.T) {
+	e := newMergeEnv(t)
+	e.task()
+	e.run()
+	require.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	e.autoMerge("off")
+	e.advance(fixWaitMax)
+	e.run()
+	it := e.wantAtGate()
+	assert.Empty(t, it.FixHead)
+	assert.Empty(t, it.FixReason)
+	assert.Nil(t, it.FixRequestedAt)
+	assert.Equal(t, []string{fixLine(notInUmbrellaLine("feature/billing"), "task/export"), ownerMergesBilling}, e.lines())
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantAtGate()
+	assert.Len(t, e.lines(), 2)
+}
+
+// The merge request's failed start is not tried again once the merge is the
+// owner's, nor while the setting cannot be read.
+func TestWatchmanMerge_OffStartsNoMergeSession(t *testing.T) {
+	start := func(t *testing.T) *fixStartEnv {
+		e := newFixStartEnv(t)
+		e.task()
+		e.startErr = errors.New("no terminal")
+		e.run()
+		require.Len(t, e.briefs, 1)
+		require.Equal(t, "waiting_fix", e.full(e.itemID).State)
+		e.startErr = nil
+		e.advance(StartRetryAfter)
+		return e
+	}
+	t.Run("off", func(t *testing.T) {
+		e := start(t)
+		e.autoMerge("off")
+		e.run()
+		e.wantAtGate()
+		assert.Len(t, e.briefs, 1)
+	})
+	t.Run("settings unreadable", func(t *testing.T) {
+		e := start(t)
+		e.breakSettings()
+		e.run()
+		e.wantQueued(e.itemID, ownerMergeDefer)
+		assert.Len(t, e.briefs, 1)
+		assert.NotEmpty(t, e.full(e.itemID).FixHead, "still the same request")
+	})
+	t.Run("all", func(t *testing.T) {
+		e := start(t)
+		e.run()
+		assert.Len(t, e.briefs, 2, "retried as before")
+	})
+}
+
+// Under off a fix of the PR itself keeps its retries.
+func TestWatchmanMerge_OffRetriesGenuineFixStart(t *testing.T) {
+	for name, set := range map[string]func(*prRaw){
+		"conflict": func(*prRaw) {},
+		"CI":       func(pr *prRaw) { pr.Mergeable, pr.Rollup = "MERGEABLE", redCI() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFixStartEnv(t)
+			set(e.gh.pr)
+			e.autoMerge("off")
+			e.startErr = errors.New("no terminal")
+			e.run()
+			require.Len(t, e.briefs, 1)
+			e.startErr = nil
+			e.advance(StartRetryAfter)
+			e.run()
+			assert.Len(t, e.briefs, 2)
+			assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+		})
+	}
+}
+
+// A session started to make the merge is told to stop too, and switched back
+// to all much later the merge is asked again, not parked on the old request.
+func TestWatchmanMerge_OffStopsStartedMergeSessionThenOnAsksAgain(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.task()
+	e.run()
+	require.Len(t, e.briefs, 1) // session 601
+	_, err := e.db.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, agent_state, agent_state_at)
+		SELECT 601, project_id, kind, 'Fix', folder_path, 'uuid601', agent_state, agent_state_at FROM terminal_sessions WHERE id = ?`, e.session)
+	e.must(err)
+	e.port.mu.Lock()
+	e.port.live[601] = true
+	e.port.mu.Unlock()
+	e.autoMerge("off")
+	e.advance(mergeDefer)
+	e.run()
+	e.wantAtGate()
+	e.port.mu.Lock()
+	var told []int64
+	for _, l := range e.port.lines {
+		if l.Text == ownerMergesBilling {
+			told = append(told, l.SessionID)
+		}
+	}
+	e.port.mu.Unlock()
+	assert.Equal(t, []int64{601}, told)
+
+	e.live[601] = false
+	e.autoMerge("all")
+	e.advance(2 * fixWaitMax)
+	e.run()
+	assert.Len(t, e.briefs, 2, "asked again")
+	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+}
+
+// The owner merged with resolved conflicts and deleted the task branch: the
+// check still answers "not there yet", and Settle anyway closes the item.
+func TestWatchmanMerge_OwnerDeletedBranchStillSettles(t *testing.T) {
+	e := stoppedTask(t)
+	e.set(func(g *fakeGH) { g.noLocal = true })
+	for range MaxAttempts {
+		e.run()
+		e.wantAtGate()
+		e.advance(ownerMergeDefer)
+	}
+	e.notLanded()
+	e.ask("settle")
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	assert.Equal(t, db.WatchmanSettledByOwner, e.item(e.itemID).Rationale)
+}
+
+// Under all a missing branch fails the pass as before, and a git failure is
+// never read as a missing branch.
+func TestWatchmanMerge_MissingBranchIsNotAGitFailure(t *testing.T) {
+	t.Run("missing under all", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.task()
+		e.gh.noLocal = true
+		e.run()
+		assert.Equal(t, 1, e.full(e.itemID).Attempts)
+		assert.Empty(t, e.lines())
+	})
+	t.Run("git failure at the gate", func(t *testing.T) {
+		e := stoppedTask(t)
+		run := e.twin.d.Run
+		e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+			if name == "git" && strings.Contains(strings.Join(args, " "), "refs/heads/task/export") {
+				return nil, exitCode(128)
+			}
+			return run(ctx, dir, name, args...)
+		}
+		e.ask("check")
+		e.run()
+		it := e.full(e.itemID)
+		assert.Equal(t, "check", it.OwnerMergeAsk.Ask, "not judged")
+		assert.Empty(t, it.OwnerMergeCard.NotLandedAt)
+	})
+}
+
+// Neither a long offline period nor scattered failures park a merge that
+// waits for the owner; the card and the gesture outlive them.
+func TestWatchmanMerge_OfflineNeverParksOwnersWait(t *testing.T) {
+	down := errors.New("network down")
+	for name, c := range map[string]struct {
+		start func(*testing.T) *mergeEnv
+		fail  func(*mergeEnv) (restore func())
+	}{
+		"PR read": {stoppedPR, func(e *mergeEnv) func() {
+			e.set(func(g *fakeGH) { g.listErr = down })
+			return func() { e.set(func(g *fakeGH) { g.listErr = nil }) }
+		}},
+		"umbrella fetch": {stoppedTask, func(e *mergeEnv) func() {
+			e.set(func(g *fakeGH) { g.fetchErr = down })
+			return func() { e.set(func(g *fakeGH) { g.fetchErr = nil }) }
+		}},
+		"default branch": {stoppedTask, func(e *mergeEnv) func() {
+			run := e.twin.d.Run
+			e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+				if name == "gh" {
+					return nil, down
+				}
+				return run(ctx, dir, name, args...)
+			}
+			return func() { e.twin.d.Run = run }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := c.start(t)
+			e.ask("check")
+			restore := c.fail(e)
+			for range MaxAttempts + 2 {
+				e.run()
+				it := e.full(e.itemID)
+				e.wantQueued(e.itemID, mergeRetry)
+				require.NotNil(t, it.OwnerMergeCard)
+				assert.Equal(t, "check", it.OwnerMergeAsk.Ask)
+				e.advance(mergeRetry)
+			}
+			restore()
+			e.run()
+			assert.NotEmpty(t, e.wantAtGate().OwnerMergeCard.NotLandedAt, "the check is answered")
+		})
+	}
+	t.Run("settle", func(t *testing.T) {
+		e := stoppedTask(t)
+		e.notLanded()
+		e.ask("settle")
+		run := e.twin.d.Run
+		e.twin.d.Run = func(context.Context, string, string, ...string) ([]byte, error) { return nil, down }
+		for range MaxAttempts + 1 {
+			e.run()
+			e.wantQueued(e.itemID, mergeRetry)
+			e.advance(mergeRetry)
+		}
+		e.twin.d.Run = run
+		e.run()
+		assert.Equal(t, db.WatchmanSettledByOwner, e.item(e.itemID).Rationale)
+	})
+}
+
+// A merge Watchman called after the gate is no longer the owner's wait: a
+// failed read after it spends attempts as before.
+func TestWatchmanMerge_FailureAfterCallFromGateSpendsAttempt(t *testing.T) {
+	e := stoppedPR(t)
+	e.autoMerge("all")
+	e.set(func(g *fakeGH) { g.mergeErr = errors.New("timeout") })
+	run := e.twin.d.Run
+	e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		if len(args) > 1 && args[0] == "pr" && args[1] == "view" {
+			return nil, errors.New("network down")
+		}
+		return run(ctx, dir, name, args...)
+	}
+	e.run()
+	it := e.full(e.itemID)
+	assert.Equal(t, 1, it.Attempts)
+	assert.Contains(t, it.Error, db.WatchmanMergeCallPrefix)
+	e.wantOffGate()
+}
+
+// Past a day, pending CI and a draft park only when Watchman merges.
+func TestWatchmanMerge_AgeLimitsSpareOwnersMerge(t *testing.T) {
+	for name, c := range map[string]struct {
+		set    func(*prRaw)
+		wait   time.Duration
+		reason string
+	}{
+		"CI pending": {func(pr *prRaw) {
+			pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", Status: "IN_PROGRESS"}}
+		}, ciDefer, reasonNoCI},
+		"draft": {func(pr *prRaw) { pr.IsDraft = true }, mergeDefer, reasonPROpenFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			c.set(e.gh.pr)
+			e.autoMerge("off")
+			e.advance(mergeWaitMax)
+			for range 2 {
+				e.run()
+				e.wantQueued(e.itemID, c.wait)
+				e.wantOffGate()
+				e.advance(c.wait)
+			}
+			e.autoMerge("all")
+			e.run()
+			wantOutcome(t, e.item(e.itemID), OutcomeParked)
+			assert.Equal(t, c.reason, e.item(e.itemID).ParkReason)
+		})
+	}
+}
+
+// The umbrella changed after the owner's "Settle anyway": he confirmed
+// another branch, so nothing settles and the new card starts unchecked.
+func TestWatchmanMerge_SettleRefusedWhenUmbrellaChanged(t *testing.T) {
+	e := stoppedTask(t)
+	e.notLanded()
+	e.ask("settle")
+	_, err := e.db.Exec(`UPDATE targets SET branch = 'feature/invoices' WHERE branch = 'feature/billing'`)
+	e.must(err)
+	e.run()
+	it := e.wantAtGate()
+	assert.Equal(t, "feature/invoices", it.OwnerMergeCard.Base)
+	assert.Empty(t, it.OwnerMergeCard.NotLandedAt)
+	assert.Equal(t, db.OwnerMergeAsk{}, it.OwnerMergeAsk)
+}
+
+// GitHub has not computed mergeability yet: the card waits shortly, one
+// already shown stays, and an UNKNOWN that lasts shows the card anyway.
+func TestWatchmanMerge_UnknownMergeabilityHoldsCardShortly(t *testing.T) {
+	unknown := func(g *fakeGH) { g.pr.Mergeable = "UNKNOWN" }
+	t.Run("no card until known", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.autoMerge("off")
+		e.set(unknown)
+		e.run()
+		e.wantQueued(e.itemID, unknownRetry)
+		e.wantOffGate()
+		e.set(func(g *fakeGH) { g.pr.Mergeable = "MERGEABLE" })
+		e.advance(unknownRetry)
+		e.run()
+		e.wantAtGate()
+	})
+	t.Run("shown after the bound", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.autoMerge("off")
+		e.set(unknown)
+		for range int(unknownMax / unknownRetry) {
+			e.run()
+			e.wantOffGate()
+			e.advance(unknownRetry)
+		}
+		e.run()
+		e.wantAtGate()
+	})
+	t.Run("a shown card stays", func(t *testing.T) {
+		e := stoppedPR(t)
+		e.set(unknown)
+		e.run()
+		e.wantQueued(e.itemID, unknownRetry)
+		assert.NotNil(t, e.full(e.itemID).OwnerMergeCard)
+	})
+	t.Run("a check is answered at once", func(t *testing.T) {
+		e := stoppedPR(t)
+		e.set(unknown)
+		e.ask("check")
+		e.run()
+		assert.NotEmpty(t, e.wantAtGate().OwnerMergeCard.NotLandedAt)
+	})
+	t.Run("Watchman merges as before", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.set(unknown)
+		e.run()
+		assert.Len(t, e.gh.mergeCalls(), 1)
+	})
+}
+
+// An unreadable setting is logged once per item until a read succeeds.
+func TestWatchmanMerge_SettingsReadErrorLoggedOnce(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	e := newMergeEnv(t)
+	e.task()
+	e.autoMerge("off")
+	logged := func() int { return strings.Count(buf.String(), "not merging: ") }
+	e.breakSettings()
+	for range 3 {
+		e.run()
+		e.advance(ownerMergeDefer)
+	}
+	assert.Equal(t, 1, logged())
+	_, err := e.db.Exec(`ALTER TABLE watchman_project_settings_gone RENAME TO watchman_project_settings`)
+	e.must(err)
+	e.run()
+	e.wantAtGate()
+	e.advance(ownerMergeDefer)
+	e.breakSettings()
+	e.run()
+	assert.Equal(t, 2, logged(), "a new failure after a good read")
 }

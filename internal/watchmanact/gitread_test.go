@@ -85,3 +85,25 @@ func gitOutputIn(t *testing.T, dir, stdin string, args ...string) string {
 	require.NoError(t, err)
 	return strings.TrimSpace(string(out))
 }
+
+// The content check never fetches the blobs a partial clone lacks: it fails,
+// which its caller reads as "not landed".
+func TestGitRead_ContentCheckFetchesNothing(t *testing.T) {
+	src, head := gitTask(t)
+	// Both sides add export.txt, so the merge has to read its blobs.
+	require.NoError(t, os.WriteFile(filepath.Join(src, "export.txt"), []byte("the umbrella's\n"), 0o600))
+	gitCmd(t, src, "add", ".")
+	gitCmd(t, src, "commit", "-q", "-m", "conflicting export")
+	gitCmd(t, src, "config", "uploadpack.allowFilter", "true")
+	gitCmd(t, src, "config", "uploadpack.allowAnySHA1InWant", "true")
+	dir := filepath.Join(t.TempDir(), "clone")
+	gitCmd(t, src, "clone", "-q", "--no-checkout", "--filter=blob:none", "file://"+src, dir)
+	missing := func() int {
+		return strings.Count("\n"+gitOutput(t, dir, "rev-list", "--objects", "--all", "--missing=print"), "\n?")
+	}
+	before := missing()
+	require.NotZero(t, before, "the clone must lack blobs")
+	_, err := landedByContent(context.Background(), GitRead, dir, "origin/feature/billing", head)
+	require.Error(t, err)
+	assert.Equal(t, before, missing(), "the check fetched blobs")
+}

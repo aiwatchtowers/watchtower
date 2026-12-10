@@ -151,6 +151,11 @@ type Twin struct {
 	// merging runs one merge pass at a time: two items on one branch never
 	// both read the PR open and both merge it.
 	merging sync.Mutex
+	// settingsUnread holds the merge items whose unreadable auto_merge was
+	// logged, unknownSince when GitHub first said UNKNOWN on a merge item's PR
+	// since it last knew its mergeability (both guarded by merging).
+	settingsUnread map[int64]bool
+	unknownSince   map[int64]time.Time
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -180,7 +185,7 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	return &Twin{d: d, starting: map[int64]bool{}}
+	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}}
 }
 
 // twinKinds are the item kinds this worker leases, each with the ref kind
@@ -573,7 +578,9 @@ func (j *job) drop() {
 // fail is an attempt that did not decide: queued again now, or parked once
 // it was the MaxAttempts-th. A merge item is queued again after mergeRetry
 // and parks reasonPROpenFailed (a failed gh pr create/ready),
-// reasonGitHubDown (another gh or git failure) or failedReason. A stopping worker releases the item instead
+// reasonGitHubDown (another gh or git failure) or failedReason; one that waits
+// for the owner's merge is held for mergeRetry on a gh or git failure, however
+// many there are. A stopping worker releases the item instead
 // (no park, the attempt given back). A park whose answer cannot be written
 // is queued again, and from the MaxAttempts-th attempt finished parked
 // without its answer (the ask stays the owner's).
@@ -584,6 +591,9 @@ func (j *job) fail(ctx context.Context, err error) {
 	}
 	text := watchman.Clip(err.Error(), errorTextLimit)
 	switch {
+	case j.it.OwnerMergeSince != nil && (errors.Is(err, errGitHub) || errors.Is(err, errPROpen)):
+		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, text)
+		j.holdFor(mergeRetry)
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:
 		j.finishParked(ctx, *j.parked)
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errPROpen):
@@ -689,7 +699,7 @@ func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prom
 				logf("watchman twin: item %d decided without its project goal: %v", it.ItemID, err)
 			}
 		}
-		merges, err := watchmanMerges(d, it)
+		merges, err := watchmanMerges(ctx, d, it)
 		if err != nil && logf != nil {
 			logf("watchman twin: item %d is told the owner merges, auto_merge not resolved: %v", it.ItemID, err)
 		}

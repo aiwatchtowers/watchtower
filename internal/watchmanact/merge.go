@@ -112,10 +112,15 @@ func conflictLine(base string) string {
 	return fmt.Sprintf("The PR conflicts with %s. Merge %s into the branch, resolve, push, finish the session; Watchman reviews and merges again.", base, base)
 }
 
+// mergeRequestPrefix leads notInUmbrellaLine, the one fix request that tells
+// the agent to merge; a pending one is recognised by it whatever umbrella it
+// names.
+const mergeRequestPrefix = "The approved branch is not merged into "
+
 // notInUmbrellaLine is the fix request for a task branch not merged into its
 // umbrella.
 func notInUmbrellaLine(umbrella string) string {
-	return fmt.Sprintf("The approved branch is not merged into %s yet. Run the gate, merge it into %s locally, push the umbrella, finish the session.", umbrella, umbrella)
+	return fmt.Sprintf(mergeRequestPrefix+"%s yet. Run the gate, merge it into %s locally, push the umbrella, finish the session.", umbrella, umbrella)
 }
 
 // fixLine is a fix request typed into a live session. The "Watchman: "
@@ -250,8 +255,20 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 		return
 	}
 	if it.FixHead != "" {
-		j.waitFix(ctx, p)
-		return
+		// A merge asked of the agent ends when the merge became the owner's:
+		// judged afresh below, it stops at his gate.
+		owner, ok := false, true
+		if strings.HasPrefix(it.FixReason, mergeRequestPrefix) {
+			owner, ok = j.ownerMerges(p)
+		}
+		if !ok {
+			return
+		}
+		if !owner {
+			j.waitFix(ctx, p)
+			return
+		}
+		j.it.FixHead, j.it.FixReason, j.it.FixRequestedAt = "", "", nil
 	}
 	switch p.mergeCase() {
 	case caseTaskUnderUmbrella:
@@ -553,7 +570,7 @@ const maxUmbrellaDepth = 64
 func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 	o := j.outcome(OutcomeMerged)
 	o.Choice = fmt.Sprintf("%s into %s", p.branch, p.umbrella)
-	if j.settlesUnchecked() {
+	if j.settlesUnchecked(p) {
 		o.Rationale = db.WatchmanSettledByOwner
 		j.finishMerge(ctx, p, o, intoUmbrella)
 		return
@@ -570,30 +587,32 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 		j.finishMerge(ctx, p, o, intoUmbrella)
 		return
 	}
-	head, err := localHead(ctx, j.t.read, p.dir, p.branch)
+	head, here, err := optionalRef(ctx, j.t.read, p.dir, "refs/heads/"+p.branch)
 	if err != nil {
-		j.fail(ctx, err)
+		j.fail(ctx, ghErr(err))
 		return
 	}
-	if head != p.head {
+	if here && head != p.head {
 		// Commits after the Approve: they go through a new review first,
 		// never into the umbrella on this item's say-so.
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 		return
 	}
-	if j.now().Sub(j.it.CreatedAt) < mergeGrace {
+	if here && j.now().Sub(j.it.CreatedAt) < mergeGrace {
 		j.deferFor(mergeDefer)
 		return
 	}
-	owner, ok := j.ownerMerges(p)
-	if !ok {
-		return
-	}
-	if owner {
+	switch owner, ok := j.ownerMerges(p); {
+	case !ok:
+	case owner:
+		// A branch gone from here has not moved: the owner may delete it once
+		// he merged it.
 		j.stopForOwner(ctx, p, nil)
-		return
+	case !here:
+		j.fail(ctx, ghErr(fmt.Errorf("reading the head of %s: no such local branch", p.branch)))
+	default:
+		j.t.requestFix(ctx, j, p, notInUmbrellaLine(p.umbrella), head)
 	}
-	j.t.requestFix(ctx, j, p, notInUmbrellaLine(p.umbrella), head)
 }
 
 // umbrellaFailed settles a failed umbrella check: an umbrella gone from
@@ -759,7 +778,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 			// CI is read again on a fresh pass, never from the draft's rollup.
 			j.deferFor(ciDefer)
 		case age >= mergeWaitMax:
-			j.park(ctx, reasonPROpenFailed)
+			j.parkUnlessOwner(ctx, p, reasonPROpenFailed, mergeDefer)
 		default:
 			j.deferFor(mergeDefer)
 		}
@@ -774,11 +793,14 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.t.requestFix(ctx, j, p, conflictLine(pr.BaseRef), pr.HeadOID)
 		return
 	}
+	if pr.Mergeable != "UNKNOWN" {
+		delete(j.t.unknownSince, j.it.ID)
+	}
 	state, failed := ClassifyChecks(pr.Checks)
 	switch state {
 	case CIPending:
 		if age >= mergeWaitMax {
-			j.park(ctx, reasonNoCI)
+			j.parkUnlessOwner(ctx, p, reasonNoCI, ciDefer)
 			return
 		}
 		j.deferFor(ciDefer)
@@ -855,7 +877,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	case !ok:
 		return
 	case owner:
-		j.stopForOwner(ctx, p, pr)
+		j.stopPRForOwner(ctx, p, pr)
 		return
 	case state == CINone: // the setting changed since the CI check
 		j.park(ctx, reasonNoCI)
@@ -867,7 +889,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	mark := mergeMark(pr.Number, j.now())
 	marked, err := j.t.d.DB.NoteWatchmanMergeCall(j.it.ID, j.lease, mark, p.mergeCase().allowedModes())
 	if err == nil && marked == db.MergeCallRefused {
-		j.stopForOwner(ctx, p, pr)
+		j.stopPRForOwner(ctx, p, pr)
 		return
 	}
 	if err == nil && marked == db.MergeCallLeaseLost {
@@ -877,7 +899,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		log.Printf("watchman twin: item %d: marking the merge: %v", j.it.ID, err)
 		return
 	}
-	j.it.Error = mark
+	j.it.Error, j.it.OwnerMergeSince = mark, nil // as the mark's write left them
 	if err := MergePR(ctx, run, p.dir, pr.Number, p.head); err != nil {
 		if j.parent.Err() != nil {
 			j.release()
@@ -1342,6 +1364,11 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	since := j.it.CreatedAt
 	if j.it.FixRequestedAt != nil {
 		since = *j.it.FixRequestedAt
+	}
+	// Nor one from before the merge was left to the owner: he gave it back, so
+	// this is a new request.
+	if s := j.it.OwnerMergeSince; s != nil && s.After(since) {
+		since = *s
 	}
 	requestedAt := j.now()
 	delivered := false
