@@ -103,6 +103,9 @@ func TestWatchmanArm_HandOverFile(t *testing.T) {
 		`{"target_id": ` + other + `, "goal": "ship it", "criteria": ["a"], "revision": 0}`:                 "Changed elsewhere — reload",
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "auto_merge": "acme"}`:                      "auto_merge",
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "instruction": "cut\u0000", "revision": 0}`: "NUL",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "only_armed": true}`:                        "This session was taken back",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "reviews": {"code": "me"}}`:                 `unknown document type "code"`,
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "reviews": {"spec": "acme"}}`:               "review_spec",
 		`{"target_id": 0, "goal": "ship it", "done_when": ["a"]}`:                                           "done_when",
 		`{"goal": "ship it", "criteria": ["a"], "revision": 0}`:                                             "target_id",
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"]}{"goal": "or not"}`:                          "hand-over file",
@@ -274,7 +277,7 @@ func TestWatchmanGoal_GetSetJSON(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &raw))
 	require.NoError(t, json.Unmarshal([]byte(out), &keys))
-	assert.Equal(t, []string{"criteria", "goal", "judge_due_at", "judge_failures", "judge_runs", "judged_at", "reached_at", "revision",
+	assert.Equal(t, []string{"criteria", "goal", "judge_due_at", "judge_failures", "judge_paused", "judge_runs", "judged_at", "reached_at", "revision",
 		"target_id", "updated_at", "updated_by"}, mapKeys(keys.Goal))
 	require.Len(t, raw.Goal.Criteria, 2)
 	assert.Equal(t, []string{"evidence", "id", "judged_at", "pos", "text", "verdict", "why"}, mapKeys(raw.Goal.Criteria[0]))

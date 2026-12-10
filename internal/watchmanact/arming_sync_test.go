@@ -48,10 +48,14 @@ func newArmingRig(t *testing.T) *armingRig {
 	return r
 }
 
+// ownerReviews is the owner's choice of who approves, which a new hand-over
+// needs (WATCHMAN-09).
+var ownerReviews = map[string]string{"design": "me", "spec": "me", "plan": "me"}
+
 func (r *armingRig) handOver(t *testing.T) watchmangoal.HandOverResult {
 	t.Helper()
 	res, err := watchmangoal.HandOver(context.Background(), r.deps, watchmangoal.HandOverRequest{
-		SessionID: r.session, Goal: "ship it", Criteria: []string{"tests pass"}, Origin: "owner_ui"})
+		SessionID: r.session, Goal: "ship it", Criteria: []string{"tests pass"}, Origin: "owner_ui", Reviews: ownerReviews})
 	require.NoError(t, err)
 	return res
 }
@@ -75,7 +79,7 @@ func (r *armingRig) sidecarSessions(t *testing.T) []int64 {
 func TestHandOver_SyncsArmingAfterCommit(t *testing.T) {
 	r := newArmingRig(t)
 	_, err := watchmangoal.HandOver(context.Background(), r.deps, watchmangoal.HandOverRequest{
-		SessionID: r.session, Goal: "ship it", Criteria: []string{"a"}, Origin: "owner_ui", Revision: 4})
+		SessionID: r.session, Goal: "ship it", Criteria: []string{"a"}, Origin: "owner_ui", Revision: 4, Reviews: ownerReviews})
 	require.ErrorIs(t, err, watchmangoal.ErrStale)
 	assert.Zero(t, r.nudges)
 	assert.Empty(t, r.hooksPath())

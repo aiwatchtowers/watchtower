@@ -313,9 +313,9 @@ func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (TuneNewestReply
 func NewestEmbeddedReply(ctx context.Context, d *db.DB, conv int64, wantType string) (newest TuneNewestReply, found bool, err error) {
 	var contextType sql.NullString
 	err = d.QueryRowContext(ctx, `SELECT c.context_type,
-		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'
+		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL+`
 			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 0),
-		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'), 0)
+		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL+`), 0)
 		FROM chat_conversations c WHERE c.id = ?`, conv).Scan(&contextType, &newest.ByOrder, &newest.MaxID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TuneNewestReply{}, false, nil

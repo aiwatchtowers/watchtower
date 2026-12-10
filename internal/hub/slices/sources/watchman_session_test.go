@@ -227,6 +227,68 @@ func TestWatchmanSessionSlice_Merging(t *testing.T) {
 	}
 }
 
+// The hand-over sheet's rows: each document's choice, where it is from and
+// what an unset one is shown with.
+func TestWatchmanSessionSlice_Reviews(t *testing.T) {
+	r := newWatchmanRig(t)
+	insertSession(t, r.d, r.bench, sessionSeed{})
+	src := r.src.(*watchmanSessionSource)
+	read, reads := src.settings, 0
+	src.settings = func(q db.Querier, workbench int64) (db.WatchmanSettings, error) {
+		reads++
+		return read(q, workbench)
+	}
+	set := func(key, value string) {
+		r.changed("watchman_project_settings", func() {
+			if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, key, value, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, step := range []struct {
+		name  string
+		write func()
+		want  map[string]string
+	}{
+		{"unset", func() {}, map[string]string{"design": "default", "spec": "default", "plan": "default"}},
+		{"partly set", func() { set("review_design", "me") }, map[string]string{"design": "project", "spec": "default", "plan": "default"}},
+		{"set", func() { set("review_spec", "me"); set("review_plan", "watchman") },
+			map[string]string{"design": "project", "spec": "project", "plan": "project"}},
+	} {
+		step.write()
+		settings, err := db.WatchmanEffectiveSettings(r.d, r.bench)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads = 0
+		records := r.records()
+		if len(records) != 2 || reads != 1 {
+			t.Errorf("%s: %d records, %d reads of the settings", step.name, len(records), reads)
+		}
+		for _, p := range records {
+			if len(p.Reviews) != 3 || p.ReviewsHint != settings.ReviewPreFillHint || (p.ReviewsHint == "") != (step.name == "set") {
+				t.Errorf("%s: reviews %+v, hint %q", step.name, p.Reviews, p.ReviewsHint)
+			}
+			for doc, source := range step.want {
+				key := db.WatchmanReviewKeys[doc]
+				want := watchmanReview{Value: settings.Values[key].Value, Source: source, PreFill: settings.ReviewPreFill[key]}
+				if got := p.Reviews[doc]; got != want || got.Value == "" || got.PreFill == "" {
+					t.Errorf("%s: %s %+v, want %+v", step.name, doc, got, want)
+				}
+			}
+		}
+	}
+	items, err := r.src.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{`"design":{"pre_fill":"me","source":"project","value":"me"}`, `"plan":{"pre_fill":"watchman","source":"project","value":"watchman"}`, `"reviews_hint":""`} {
+		if !strings.Contains(string(items[0].Payload), part) {
+			t.Errorf("%s lacks %s", items[0].Payload, part)
+		}
+	}
+}
+
 // A finished session cannot be handed over: its record goes away. A hidden
 // or a shell session has none, as it has no terminal_session record.
 func TestWatchmanSessionSlice_FinishedSessionHasNoRecord(t *testing.T) {

@@ -223,25 +223,30 @@ func codexOpenCalls(tail []byte) []openCall {
 // call's JS source.
 var customCmdRe = regexp.MustCompile(`\bcmd\s*:\s*("(?:[^"\\]|\\.)*")`)
 
+// customCommand is that literal's text; "" when the source has none.
+func customCommand(input string) string {
+	var cmd string
+	if m := customCmdRe.FindStringSubmatch(input); m == nil || json.Unmarshal([]byte(m[1]), &cmd) != nil {
+		return ""
+	}
+	return cmd
+}
+
 func customToolSummary(name, input string) string {
-	if m := customCmdRe.FindStringSubmatch(input); m != nil {
-		var cmd string
-		if json.Unmarshal([]byte(m[1]), &cmd) == nil {
-			if cmd = firstLine(cmd); cmd != "" {
-				return clipSummary(cmd)
-			}
-		}
+	if cmd := firstLine(customCommand(input)); cmd != "" {
+		return clipSummary(cmd)
 	}
 	return clipSummary(name)
 }
 
-func codexSummary(name, arguments string) string {
+// codexArgv reads a function call's command: its words, or one string.
+func codexArgv(arguments string) []string {
 	var args struct {
 		Command json.RawMessage `json:"command"`
 		Cmd     json.RawMessage `json:"cmd"`
 	}
 	if json.Unmarshal([]byte(arguments), &args) != nil {
-		return clipSummary(name)
+		return nil
 	}
 	raw := args.Command
 	if len(raw) == 0 {
@@ -251,13 +256,28 @@ func codexSummary(name, arguments string) string {
 	var parts []string
 	switch {
 	case json.Unmarshal(raw, &parts) == nil && len(parts) > 0:
-		s = strings.Join(parts, " ")
+		return parts
 	case json.Unmarshal(raw, &s) == nil:
+		return []string{s}
 	}
-	if s = firstLine(s); s == "" {
-		return clipSummary(name)
+	return nil
+}
+
+// codexCommand is the shell text of a function call's command, without the
+// "bash -lc" around it.
+func codexCommand(arguments string) string {
+	argv := codexArgv(arguments)
+	if len(argv) == 3 && strings.HasPrefix(argv[1], "-") && strings.HasSuffix(argv[1], "c") {
+		return argv[2]
 	}
-	return clipSummary(s)
+	return strings.Join(argv, " ")
+}
+
+func codexSummary(name, arguments string) string {
+	if s := firstLine(strings.Join(codexArgv(arguments), " ")); s != "" {
+		return clipSummary(s)
+	}
+	return clipSummary(name)
 }
 
 func toolSummary(name string, input json.RawMessage) string {

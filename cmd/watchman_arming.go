@@ -54,7 +54,8 @@ func init() {
 		Short: "Hand a session, a target's sessions or every running session to Watchman",
 		Long: "Hands --session N, --target N (every session under it) or --all-running to Watchman: it decides for them " +
 			"until you take them back with `watchman disarm`. What is handed over needs a goal: set with `watchman goal set`, " +
-			"or given with --hand-over-file. The first time on a workbench it turns Watchman and Agent " +
+			"or given with --hand-over-file. A new hand-over also needs the project's choice of who approves the design, the spec " +
+			"and the plan: made with `watchman settings set`, or given with --hand-over-file. The first time on a workbench it turns Watchman and Agent " +
 			"analytics on there and the daemon learns the workbench. --check writes nothing and says whether this is the " +
 			"first time, with the learning estimate.",
 		Args: cobra.NoArgs,
@@ -70,7 +71,7 @@ func init() {
 	arm.Flags().StringVar(&watchmanArmFlagInstructionsFile, "instructions-file", "",
 		"set the instruction of what is handed over from this file (- = stdin; an empty file clears it); without it the stored one is kept")
 	arm.Flags().StringVar(&watchmanArmFlagHandOverFile, "hand-over-file", "",
-		"with --session: hand it over with the goal in this JSON file (- = stdin): target_id (the session's target, 0 = none), goal, criteria, instruction, auto_merge, revision")
+		"with --session: hand it over with the goal in this JSON file (- = stdin): target_id (the session's target, 0 = none), goal, criteria, instruction, auto_merge, reviews (who approves each of design, spec and plan, me or watchman: stored where the project has no choice yet), revision, only_armed (true: refuse a session Watchman does not already have)")
 	arm.Flags().BoolVar(&watchmanArmFlagUndoTakeBack, "undo-take-back", false,
 		"with --session: put back what `watchman disarm --session` took back a moment ago")
 	arm.Flags().StringVar(&watchmanArmFlagTakenAt, "taken-at", "",
@@ -533,8 +534,8 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	for i := range rows {
 		rows[i].ArmedAt, rows[i].ArmedBy = now, "cli"
 	}
-	// The goals are checked again there: a session may have moved to another
-	// target since watchmanArmGoal. Watchman is turned on in the same
+	// The goals and the review choices are checked again there: a session may
+	// have moved to another target since watchmanArmGoal, a choice may be gone. Watchman is turned on in the same
 	// transaction, so a refused arm leaves it off.
 	var changed bool
 	var turned watchmangoal.TurnedOn
@@ -543,6 +544,9 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 			return err
 		}
 		if err := watchmanNeedGoals(tx, rows); err != nil {
+			return err
+		}
+		if err := watchmanNeedReviews(cmd.Context(), tx, rows); err != nil {
 			return err
 		}
 		changed, err = db.ArmWatchmanSetTx(tx, rows, instruction)
@@ -565,8 +569,9 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 // watchmanArmGoal puts the goal of a single row's target in out, and unless
 // it is a --check refuses, before anything is written: a hand-over whose
 // session is on another target than the file names, or whose goal was
-// written since its revision, and an arm of anything without a goal (spec
-// 2026-12-09-watchman-mode-design §4). targets are the rows' targets.
+// written since its revision, an arm of anything without a goal (spec
+// 2026-12-09-watchman-mode-design §4), and a new one on a project without
+// the review choices (HandOver checks those of a hand-over). targets are the rows' targets.
 func watchmanArmGoal(ctx context.Context, database *db.DB, rows []db.WatchmanArming, targets []int64, handOver *watchmangoal.HandOverRequest,
 	out *watchmanArmJSON) error {
 	if !watchmanArmFlagAllRunning {
@@ -589,7 +594,10 @@ func watchmanArmGoal(ctx context.Context, database *db.DB, rows []db.WatchmanArm
 	if watchmanArmFlagCheck {
 		return nil
 	}
-	return watchmanNeedGoals(database, rows)
+	if err := watchmanNeedGoals(database, rows); err != nil {
+		return err
+	}
+	return watchmanNeedReviews(ctx, database, rows)
 }
 
 // watchmanNeedGoals is ErrEmpty when any of the rows has no goal; with
@@ -602,11 +610,30 @@ func watchmanNeedGoals(q watchmangoal.Querier, rows []db.WatchmanArming) error {
 	if !watchmanArmFlagAllRunning {
 		return watchmangoal.ErrEmpty
 	}
-	ids := make([]string, len(without))
-	for i, id := range without {
-		ids[i] = strconv.FormatInt(id, 10)
+	return fmt.Errorf("%w; sessions without one: %s", watchmangoal.ErrEmpty, idList(without))
+}
+
+// watchmanNeedReviews is ErrReviewsUnset when any of the rows is a new
+// hand-over on a project whose owner did not choose who approves the design,
+// the spec and the plan; with --all-running it names the sessions.
+func watchmanNeedReviews(ctx context.Context, q db.Querier, rows []db.WatchmanArming) error {
+	without, err := watchmangoal.WithoutReviews(ctx, q, rows)
+	if err != nil || len(without) == 0 {
+		return err
 	}
-	return fmt.Errorf("%w; sessions without one: %s", watchmangoal.ErrEmpty, strings.Join(ids, ", "))
+	if !watchmanArmFlagAllRunning {
+		return watchmangoal.ErrReviewsUnset
+	}
+	return fmt.Errorf("%w; sessions of projects without a choice: %s", watchmangoal.ErrReviewsUnset, idList(without))
+}
+
+// idList is "12, 14".
+func idList(ids []int64) string {
+	texts := make([]string, len(ids))
+	for i, id := range ids {
+		texts[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(texts, ", ")
 }
 
 // errNoConfirmedSession: `--only` named sessions none of which runs now.

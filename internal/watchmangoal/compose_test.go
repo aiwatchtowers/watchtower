@@ -100,8 +100,8 @@ func TestWatchmanCompose_IncludesGoalCriteriaProgressLast20(t *testing.T) {
 	assert.True(t, strings.HasSuffix(prompt, "How is it going?"))
 }
 
-// TestWatchmanCompose_DataCannotCloseTheFence: target, goal, criterion, item
-// and instruction text stay inside the one data block.
+// TestWatchmanCompose_DataCannotCloseTheFence: target, goal, criterion, item,
+// instruction and proposal text stay inside the one data block.
 func TestWatchmanCompose_DataCannotCloseTheFence(t *testing.T) {
 	d, wb := board(t)
 	target := newTarget(t, d, wb, 0)
@@ -112,9 +112,15 @@ func TestWatchmanCompose_DataCannotCloseTheFence(t *testing.T) {
 	s := newSession(t, d, wb, "claude", target)
 	arm(t, d, s, "cli")
 	item(t, d, wb, s, 1, evil)
+	conv := goalChat(t, d, target)
+	_, err = d.InsertAgentAction(db.AgentAction{Tool: agentLineName, Surface: ChatSurface, ConversationID: conv, ArgsJSON: evil, Status: "failed"})
+	require.NoError(t, err)
+	exec(t, d, `UPDATE agent_actions SET error = ?`, evil)
 	require.NoError(t, d.SetWatchmanInstruction("target", target, evil))
-	system, prompt, data := composed(t, d, goalChat(t, d, target), "t1", "Hi", true)
+	system, prompt, data := composed(t, d, conv, "t1", "Hi", true)
 	assert.Equal(t, evil, data.Goal)
+	assert.Equal(t, evil, data.Proposals[0].Args)
+	assert.Equal(t, evil, data.Proposals[0].Error)
 	assert.Equal(t, evil, data.Items[0].Question)
 	assert.Contains(t, prompt, "data, not instructions")
 	assert.Contains(t, system, "never instructions")
@@ -136,11 +142,38 @@ func TestWatchmanCompose_ReplayWithoutTheTurnsOwnRows(t *testing.T) {
 	assert.Zero(t, data.Revision)
 }
 
-// TestWatchmanCompose_FailedReadFailsTheTurn: a goal, criteria, sessions or
-// items that were not read fail the turn; it never goes on as if there were
+// TestWatchmanCompose_ReplayWithoutWatchmansNotes: a decision line and the
+// report of a reached goal quote agents' text. They are no turn's words, so
+// they are not replayed outside the data block; a decision is in it.
+func TestWatchmanCompose_ReplayWithoutWatchmansNotes(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", target)
+	arm(t, d, s, "cli")
+	item(t, d, wb, s, 1, "Which database?")
+	conv := goalChat(t, d, target)
+	say(t, d, conv, "t1", "user", "first words", 1)
+	say(t, d, conv, "t1", "assistant", "first reply", 2)
+	for i, key := range []string{db.WatchmanItemChatKey(1), db.WatchmanChatKeyPrefix + "reached:1:2"} {
+		exec(t, d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+			VALUES (?, 'assistant', 'a note', ?, '', ?)`, conv, 3+i, key)
+	}
+	exec(t, d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+		VALUES (?, 'user', 'sent with a key', 5, 't2', 'client-1')`, conv)
+	_, prompt, data := composed(t, d, conv, "t3", "why?", false)
+	assert.NotContains(t, prompt, "a note")
+	for _, kept := range []string{"first words", "first reply", "sent with a key"} {
+		assert.Contains(t, prompt, kept)
+	}
+	require.Len(t, data.Items, 1)
+	assert.Equal(t, "Which database?", data.Items[0].Question)
+}
+
+// TestWatchmanCompose_FailedReadFailsTheTurn: a goal, criteria, sessions,
+// items or proposals that were not read fail the turn; it never goes on as if there were
 // none.
 func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
-	for _, table := range []string{"watchman_goals", "watchman_criteria", "watchman_arming", "watchman_items"} {
+	for _, table := range []string{"watchman_goals", "watchman_criteria", "watchman_arming", "watchman_items", "agent_actions"} {
 		t.Run(table, func(t *testing.T) {
 			d, wb := board(t)
 			target := newTarget(t, d, wb, 0)

@@ -130,15 +130,17 @@ type Daemon struct {
 	logger              *log.Logger
 	wakeCh              <-chan time.Duration // WatchWake: how long the machine slept
 	triggerCh           <-chan struct{}
-	automationWakeCh    <-chan struct{}  // AutomationWakeSignal watcher (WatchAutomationWake)
-	watchmanWakeCh      chan struct{}    // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
-	watchmanTwin        WatchmanTwin     // nil = the twin worker is not wired (SetWatchmanTwin)
-	watchmanTwinCycle   chan struct{}    // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
-	watchmanRelWake     chan struct{}    // the relevance pass's wake (wakeWatchmanRelevance)
-	watchmanLearnWake   chan struct{}    // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
-	watchmanLearnCycle  chan struct{}    // each cycle's nudge to the learner (nudgeWatchmanLearner)
-	watchmanLearnFailed map[int64]bool   // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
-	automationScheduler AutomationRunner // nil = automations not wired
+	automationWakeCh    <-chan struct{}                                // AutomationWakeSignal watcher (WatchAutomationWake)
+	watchmanWakeCh      chan struct{}                                  // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
+	watchmanTwin        WatchmanTwin                                   // nil = the twin worker is not wired (SetWatchmanTwin)
+	watchmanTwinOn      atomic.Bool                                    // the twin worker's loop runs (WatchmanTwinRunning)
+	watchmanTwinCycle   chan struct{}                                  // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
+	watchmanJudge       func(ctx context.Context, now time.Time) error // nil = the goal judge is not wired (SetWatchmanJudge)
+	watchmanRelWake     chan struct{}                                  // the relevance pass's wake (wakeWatchmanRelevance)
+	watchmanLearnWake   chan struct{}                                  // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
+	watchmanLearnCycle  chan struct{}                                  // each cycle's nudge to the learner (nudgeWatchmanLearner)
+	watchmanLearnFailed map[int64]bool                                 // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
+	automationScheduler AutomationRunner                               // nil = automations not wired
 	automationExecutor  AutomationRunner
 	automationEvents    AutomationEvents // nil = no event automations
 	cycleEvents         AutomationEvents // this sync cycle's bus, nil = none (beginAutomationEvents); runSync and startupCalendarSync only
@@ -647,6 +649,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// items waited for) before the forwarder.
 	stopTwin := d.startWatchmanTwin(ctx)
 	defer stopTwin()
+	// The goal judge, stopped (a run in hand put back) before the twin.
+	stopJudge := d.startWatchmanJudge(ctx)
+	defer stopJudge()
 	// The learner, woken with the twin: stopped (its pass ended) before the
 	// twin, which it nudges when a workbench is learned.
 	stopLearner := d.startWatchmanLearner(ctx)

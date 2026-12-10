@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/secure"
@@ -24,6 +25,7 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
+	"watchtower/internal/watchmangoal"
 )
 
 var inboxNow = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
@@ -469,4 +471,61 @@ func TestInboxAct_ARefusalWithoutASentenceSaysRefused(t *testing.T) {
 	out := e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRead, api.ActParams{}))
 	wantOutcome(t, out, wire.StatusFailed, reasonNotSupported)
 	wantMessage(t, out, actions.RefusedMessage)
+}
+
+// TestInboxAct_WatchmanChatRowNeedsPermissions: a phone names the id of a
+// Watchman chat's card (no Inbox card). Without the permissions grant every
+// verb that could run or close it is refused before the tower and nothing is
+// typed; with it, the approve types the line.
+func TestInboxAct_WatchmanChatRowNeedsPermissions(t *testing.T) {
+	var typed []string
+	var reg *tools.Registry
+	e := newInboxEnv(t, func(d *db.DB, r *tower.Registry) {
+		reg = tools.New(d)
+		for _, tool := range watchmangoal.ChatTools(&watchmangoal.LineDelivery{
+			Ready: func() bool { return true },
+			Deliver: func(_ context.Context, _ int64, line string, still func() bool) (string, bool) {
+				if !still() {
+					return askanswer.DeliveryDropped, false
+				}
+				typed = append(typed, line)
+				return askanswer.DeliverySubmitted, false
+			},
+		}) {
+			if err := reg.Register(tool); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inboxfeed.RegisterAct(r, inboxfeed.ActDeps{Registry: reg, Background: func(fn func()) { fn() }})
+	})
+	e.exec(`INSERT INTO projects (id, name, folder_path) VALUES (71, 'acme', '/tmp/acme')`)
+	e.exec(`INSERT INTO targets (id, text, level, period_start, period_end, project_id) VALUES (72, 'Ship', 'day', '2026-12-10', '2026-12-10', 71)`)
+	e.exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (73, 71, 'claude', 'New session', '/tmp/acme', 'uuid', 72)`)
+	e.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 73, '2026-12-10T09:00:00Z', 'cli')`)
+	e.exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (74, 'c', ?, '72', 1, 1)`, db.WatchmanGoalContextType)
+	rc, err := reg.Propose(context.Background(), "watchman_agent_line", json.RawMessage(`{"session_id":73,"text":"Run the tests","reason":"r"}`),
+		tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 74, TurnID: "t1", ContextType: db.WatchmanGoalContextType, ContextID: "72"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := fmt.Sprintf("a%d", rc.ActionID)
+	status := func() string { return e.scalar(`SELECT status FROM agent_actions`) }
+	args := e.scalar(`SELECT args_json FROM agent_actions`)
+	approve := api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(args)}
+
+	e.linkGrants(true, false)
+	for _, p := range []api.ActParams{approve, {ApprovalVerb: api.ApprovalRetry}, {ApprovalVerb: api.ApprovalDismiss}} {
+		out := e.h.inboxAct(context.Background(), e.actRequest(card, api.ActApproval, p))
+		wantOutcome(t, out, wire.StatusFailed, reasonDeviceNotAllowed)
+	}
+	if s := status(); s != "pending" || len(typed) != 0 || e.count(`SELECT COUNT(*) FROM tower_requests`) != 0 {
+		t.Fatalf("row %s, typed %v: the refusal reached the tower", s, typed)
+	}
+
+	e.linkGrants(true, true)
+	wantOutcome(t, e.h.inboxAct(context.Background(), e.actRequest(card, api.ActApproval, approve)), wire.StatusApplied, "")
+	if s := status(); s != "applied" || len(typed) != 1 {
+		t.Fatalf("row %s, typed %v, want the line typed once", s, typed)
+	}
 }

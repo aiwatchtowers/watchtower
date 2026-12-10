@@ -19,7 +19,7 @@ import (
 // WithRegistry turns the server into the assistant's chat-mode server: the
 // registry's tools visible on binding.Surface are mounted — reads dispatch
 // through CallRead, writes become proposals stamped with binding — and
-// get_action is registered. The developer-surface server passes no registry, so
+// get_action is registered (on a narrow surface only when its row names it). The developer-surface server passes no registry, so
 // NewServer builds a read-only one (tools.NewReadRegistry) with mountWrites
 // false: no write tools, no get_action (AGENT-02).
 func WithRegistry(reg *tools.Registry, binding tools.Binding) ServerOption {
@@ -68,7 +68,9 @@ func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, bi
 		s.AddTool(listed, writeToolHandler(reg, tool, binding, hooks))
 	}
 
-	if !mountWrites {
+	// get_action is mounted past the registry, so the narrow surfaces' rule
+	// is asked here.
+	if !mountWrites || !tools.SurfaceAllows(binding.Surface, "get_action") {
 		return
 	}
 	registerGetAction(s, database, reg, binding)

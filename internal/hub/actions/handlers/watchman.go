@@ -201,8 +201,9 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 }
 
 // watchmanHandOver is `watchman_hand_over` (entity: the session; params
-// {target_id, goal, criteria, revision, instruction?, auto_merge?}, the first
-// and the revision as the slice gave them, 0 = none). Result {target_id,
+// {target_id, goal, criteria, revision, instruction?, auto_merge?, reviews?}, the
+// first and the revision as the slice gave them, 0 = none; reviews is who
+// approves by document type, for the choices the project lacks). Result {target_id,
 // target_created, revision, warning?}.
 func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
 	sessionID, ok := entityID(r)
@@ -210,11 +211,12 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps
 	goal, criteria, revision, okGoal := goalParams(r)
 	instruction, okInstruction := optionalString(r, "instruction")
 	autoMerge, okMerge := optionalString(r, "auto_merge")
-	if !ok || !okTarget || !okGoal || !okInstruction || !okMerge {
+	reviews, okReviews := optionalStrings(r, "reviews")
+	if !ok || !okTarget || !okGoal || !okInstruction || !okMerge || !okReviews {
 		return failed(reasonInvalidParams, "watchman_hand_over needs a session id, target_id, goal, criteria and revision")
 	}
 	req := watchmangoal.HandOverRequest{SessionID: sessionID, TargetID: targetID, Goal: goal, Criteria: criteria,
-		Instruction: instruction, AutoMerge: autoMerge, Origin: originPhone, Revision: revision}
+		Instruction: instruction, AutoMerge: autoMerge, Reviews: reviews, Origin: originPhone, Revision: revision}
 	if err := req.Validate(); err != nil {
 		return failed(reasonInvalidParams, sentence(err))
 	}
@@ -391,6 +393,15 @@ func optionalString(r actions.Request, name string) (v *string, ok bool) {
 	return &s, ok
 }
 
+// optionalStrings is params[name], an object of strings: nil when it is
+// missing or null; ok is false when it is anything else.
+func optionalStrings(r actions.Request, name string) (v map[string]string, ok bool) {
+	if isNull(r, name) {
+		return nil, true
+	}
+	return v, json.Unmarshal(r.Action.Params[name], &v) == nil
+}
+
 // watchmanFailure is the echo of a refused write: watchmangoal's refusals in
 // their own words with result.code, a missing row as not_found with gone,
 // anything else as write_failed with msg.
@@ -409,6 +420,8 @@ func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
 		{watchmangoal.ErrSessionNotAgent, "not_agent"},
 		{watchmangoal.ErrTooLateToUndo, "too_late"},
 		{watchmangoal.ErrAlreadyArmed, "already_armed"},
+		{watchmangoal.ErrReviewsUnset, "reviews_unset"},
+		{watchmangoal.ErrReviewsChanged, "reviews_changed"},
 	} {
 		if errors.Is(err, c.err) {
 			return conflict(c.code, c.err.Error())

@@ -200,6 +200,13 @@ type Tool struct {
 	// RetryAction) refuses such a row and no card offers it; the tool's own
 	// Execute refuses Call.Retry, which covers `actions apply`.
 	NoRetry bool
+	// DeliversHere marks a tool that only the process which owns the delivery
+	// into terminal sessions may run (Watchtower's daemon), and reports
+	// whether this process is it now. While it is false, an approve and an
+	// Apply are refused before the row changes (ErrNoDelivery) and no trust
+	// applies the proposal; Reject and Dismiss work in every process. nil:
+	// any process runs the tool.
+	DeliversHere func() bool
 	// Surfaces lists the chat surfaces that may see the tool; empty = every
 	// surface.
 	Surfaces []string
@@ -368,7 +375,21 @@ var (
 	// it outside its chat session (Apply, `actions apply`). Wrapped after the
 	// tool name: "claude_ai_connector_call runs only in …".
 	ErrSessionApplied = errors.New("runs only in the chat session that proposed it")
+	// ErrNoDelivery: a Tool.DeliversHere row was approved or applied in a
+	// process that cannot deliver into a session now. The row did not change.
+	ErrNoDelivery = errors.New("only Watchtower's daemon can run this, while its Watchman worker runs: nothing was typed and the action did not change")
 )
+
+func (t *Tool) runsHere() bool { return t.DeliversHere == nil || t.DeliversHere() }
+
+// deliverable is ErrNoDelivery, as the approver reads it, for a tool this
+// process may not run now.
+func (t *Tool) deliverable() error {
+	if t.runsHere() {
+		return nil
+	}
+	return &ValidationError{Msg: ErrNoDelivery.Error(), Err: ErrNoDelivery}
+}
 
 // Registry holds the tools and the DB the proposal rows live in.
 type Registry struct {
@@ -480,13 +501,16 @@ func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 }
 
 // visibleOn reports whether surface may see t; a surface-less tool is visible
-// everywhere.
+// everywhere. On a narrow surface (narrowSurfaces) only the row's names are,
+// whatever t.Surfaces says.
 func visibleOn(t *Tool, surface string) bool {
+	if NarrowSurface(surface) {
+		return SurfaceAllows(surface, t.Name)
+	}
 	return len(t.Surfaces) == 0 || slices.Contains(t.Surfaces, surface)
 }
 
-// VisibleOn reports whether surface may see t (a surface-less tool is
-// visible everywhere) — the check Propose makes, for a caller that wants it
+// VisibleOn reports whether surface may see t (visibleOn) — the check Propose makes, for a caller that wants it
 // before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
 
@@ -584,7 +608,7 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) {
+		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) || !visibleOn(t, s) {
 			continue
 		}
 		out = append(out, s)
@@ -755,6 +779,11 @@ func (r *Registry) approveSeen(ctx context.Context, id int64, patch json.RawMess
 			ErrBadTransition, ErrArgsChanged, id)
 	}
 	t, known := r.Get(row.Tool)
+	if known {
+		if err := t.deliverable(); err != nil {
+			return false, err
+		}
+	}
 	hasPatch := len(bytes.TrimSpace(patch)) > 0
 	args, err := r.revisedArgs(ctx, row, t, known, hasPatch, patch)
 	if err != nil {
@@ -967,6 +996,9 @@ func directApplyGate(t *Tool, b Binding) error {
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
 func (r *Registry) resolveTrust(t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
+	if !t.runsHere() {
+		return TrustAsk, false, nil // pending, for the process that delivers
+	}
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)
 	}
@@ -1166,7 +1198,8 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 // bypassed by calling a write through the read path. b reaches Execute as
 // Call.Binding, so a read can scope itself (list_targets in a workbench session).
 // A CompanyData tool also passes the session's read budget and writes one
-// audit line (callCompanyRead, READ-01..02).
+// audit line (callCompanyRead, READ-01..02). A narrow surface reads only
+// through the tools its row names; the other surfaces check at the listing.
 func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessage, b Binding) (any, error) {
 	t, ok := r.Get(name)
 	if !ok {
@@ -1174,6 +1207,9 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	}
 	if t.Access != AccessRead {
 		return nil, ErrNotReadable
+	}
+	if !SurfaceAllows(b.Surface, t.Name) {
+		return nil, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
 	}
 	b, err := b.live()
 	if err != nil {
@@ -1251,6 +1287,11 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 			return nil, fmt.Errorf("%w: #%d failed and %s is never retried; a fresh proposal is", ErrBadTransition, id, row.Tool)
 		}
 		claimFrom = []string{"approved"}
+	}
+	if known, ok := r.Get(row.Tool); ok {
+		if err := known.deliverable(); err != nil {
+			return nil, fmt.Errorf("#%d: %w", id, err)
+		}
 	}
 	if r.beforeClaim != nil {
 		r.beforeClaim(id)

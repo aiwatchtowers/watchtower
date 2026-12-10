@@ -91,6 +91,9 @@ func runAISession(cmd *cobra.Command, _ []string) error {
 		return fail(chat.CodeInternal, err.Error())
 	}
 	defer database.Close()
+	if err := checkNarrowContext(database, aiSessionFlagSurface, conv.ID, conv.ContextID); err != nil {
+		return fail(chat.CodeInternal, err.Error())
+	}
 
 	ctx := cmd.Context()
 	if ctx == nil { // RunE called directly (tests)

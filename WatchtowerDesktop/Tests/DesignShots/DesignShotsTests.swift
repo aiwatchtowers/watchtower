@@ -82,6 +82,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompactActionCardsShotFixtures.shots)
     }
 
+    /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
+    func testWatchmanGoalSheetShotsRender() throws {
+        try renderShots(WatchmanGoalSheetShotFixtures.shots)
+    }
+
     func testReviewerShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("branch-review-reviewer") })
     }

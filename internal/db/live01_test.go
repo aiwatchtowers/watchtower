@@ -267,6 +267,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/projects.go:dropSessionsTx":          "clears the session id of a project's chats",
 	"chatstore/attachments.go:SaveProjectAttachment": "inserts a project file row and clears the project chats' session ids, no text read",
 	"watchmangoal/conversation.go:ConversationFor":   "finds or inserts a goal's conversation row and returns its id, no chat text read",
+	"watchmanact/goal_reached.go:insertChatNote":     "inserts a decision line or a goal's report into the goal's chat, no chat text read",
 	"watchmangoal/compose.go:ContextID":              "reads a Watchman chat's context_type and context_id (its target); no text",
 	"watchmangoal/compose.go:loadChat":               "reads a Watchman chat's context_type and context_id (its target); no text",
 	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows replayed into its next turn (the embedded replay), like tuneHistory",

@@ -53,7 +53,7 @@ type composeKind struct {
 var composeKinds = map[string]composeKind{
 	inboxtune.ContextType: {Surface: tools.SurfaceInboxTuning, ContextID: inboxtune.Folder,
 		NotThisKind: inboxtune.ErrNotATuneChat, Compose: inboxtune.Compose},
-	db.WatchmanGoalContextType: {Surface: watchmangoal.ChatSurface, ContextID: watchmangoal.ContextID,
+	db.WatchmanGoalContextType: {Surface: watchmangoal.ChatSurface, ContextID: watchmanChatTarget,
 		NotThisKind: watchmangoal.ErrNotAGoalChat, Compose: composeWatchmanGoal},
 }
 
@@ -291,4 +291,8 @@ func rememberComposed(store *chatstore.Store, d *db.DB, conv, ownerID int64, tex
 	if err := d.RecordRememberOutcome(ownerID, conv, outcome, lineID, time.Now()); err != nil {
 		stderrLogf("ai query: conversation %d: the remember outcome of message %d was not recorded", conv, ownerID)
 	}
+}
+
+func watchmanChatTarget(ctx context.Context, d *db.DB, conv int64) (string, error) {
+	return watchmangoal.ContextID(ctx, d, conv)
 }

@@ -89,6 +89,14 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertTrue(Set(Self.named(block)).isSuperset(of: Self.named(AgentToolsContract.promptBlock(surface: .main))))
     }
 
+    /// The Watchman chat's prompt, its tools' rules included, is composed in Go
+    /// (`internal/watchmangoal`): this block is empty, as `chat.ActionsContract`
+    /// returns for it.
+    func testWatchmanHasNoBlock() {
+        XCTAssertEqual(AgentSurface.watchman.rawValue, "watchman")
+        XCTAssertEqual(AgentToolsContract.promptBlock(surface: .watchman), "")
+    }
+
     private static func named(_ block: String) -> [String] {
         block.split(separator: "\n").compactMap { line -> String? in
             guard line.hasPrefix("- "), let dash = line.range(of: " — ") else { return nil }

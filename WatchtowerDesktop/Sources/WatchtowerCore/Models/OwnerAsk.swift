@@ -207,8 +207,8 @@ package struct OwnerAsk: FetchableRecord, Identifiable, Equatable, Sendable {
     /// The workbench folder `docPath` is relative to (00209); nil = the home
     /// folder (every ask filed before multi-folder benches).
     package let docFolderID: Int64?
-    /// A review's document kind (00158): spec, plan or other; empty for
-    /// other kinds and for asks filed before it. Only a spec or a plan
+    /// A review's document kind (00158): design, spec, plan or other;
+    /// empty for other kinds and for asks filed before it. Only a spec or a plan
     /// gets a spec review.
     package let docType: String
     package let docSnapshot: String

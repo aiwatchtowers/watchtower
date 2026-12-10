@@ -43,6 +43,17 @@ type heldLine struct {
 	// still, when set, is asked right before every try to type the line:
 	// false drops it (DeliverLineUnsure).
 	still func() bool
+	// settled and until are set together (DeliverLineSettled): settled gets
+	// the held line's one final outcome; a line whose until is closed is not
+	// kept any more.
+	settled chan lineOutcome
+	until   <-chan struct{}
+}
+
+// lineOutcome is how a held line ended, as DeliverLineUnsure returns it.
+type lineOutcome struct {
+	delivery string
+	unsure   bool
 }
 
 // heldRecord is a held answer as Held keeps it.
@@ -59,6 +70,12 @@ func (a *Answerer) hold(line heldLine) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	select {
+	case <-line.until: // nil (never ready) on every other line
+		line.settled <- lineOutcome{delivery: DeliveryHeld}
+		return
+	default:
+	}
 	a.seq++
 	line.id = a.seq
 	a.held = append(a.held, line)
@@ -137,26 +154,30 @@ func (a *Answerer) DeliverHeld(ctx context.Context) {
 	held := append([]heldLine(nil), a.held...)
 	a.mu.Unlock()
 	for _, line := range held {
-		if !a.takeHeld(line) {
+		if !a.takeHeld(func(l heldLine) bool { return l.id == line.id }) {
 			continue // an overlapping call took it
 		}
 		line, ok := a.stillAnswered(line)
 		if !ok {
 			continue
 		}
-		if a.deliver(ctx, line) == DeliveryCannotType {
+		delivery, unsure := a.deliverUnsure(ctx, line)
+		if delivery == DeliveryCannotType {
 			log.Printf("askanswer: ask %d: held line cannot be typed", line.askID)
+		}
+		if delivery != DeliveryHeld && line.settled != nil {
+			line.settled <- lineOutcome{delivery, unsure}
 		}
 	}
 }
 
-// takeHeld removes line from the held set and Held; false when it was no
-// longer there.
-func (a *Answerer) takeHeld(line heldLine) bool {
+// takeHeld removes the line match finds from the held set and Held; false
+// when it was no longer there.
+func (a *Answerer) takeHeld(match func(heldLine) bool) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for i, l := range a.held {
-		if l.id == line.id {
+		if match(l) {
 			a.held = append(a.held[:i:i], a.held[i+1:]...)
 			a.saveHeldLocked()
 			return true

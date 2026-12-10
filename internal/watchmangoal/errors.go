@@ -1,6 +1,10 @@
 package watchmangoal
 
-import "errors"
+import (
+	"errors"
+
+	"watchtower/internal/db"
+)
 
 // The refusals, worded as the owner reads them in the sheet and the toast.
 var (
@@ -22,6 +26,9 @@ var (
 	// ErrNotArmed: a Take back of a session without an arming row of its own.
 	// It is wrapped with the session's id.
 	ErrNotArmed = errors.New("was not handed to Watchman")
+	// ErrReviewsUnset and ErrReviewsChanged: a new hand-over on a project
+	// whose review choices are missing, or are not the ones given.
+	ErrReviewsUnset, ErrReviewsChanged = db.ErrReviewsUnset, db.ErrReviewsChanged
 )
 
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing

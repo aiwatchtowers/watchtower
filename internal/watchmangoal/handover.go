@@ -64,8 +64,16 @@ type HandOverRequest struct {
 	Criteria            []string
 	Instruction         *string // nil = keep the stored one
 	AutoMerge           *string // written only while the project has no setting of its own
-	Origin              string  // owner_ui | owner_phone | orchestrator | cli
-	Revision            int     // of the goal the caller read; 0 = none
+	// Reviews is who approves ("me" or "watchman") by document type ("design",
+	// "spec", "plan"), any subset: a new hand-over stores the ones the project
+	// has no choice for. One still missing is ErrReviewsUnset, one that
+	// differs from the stored choice ErrReviewsChanged.
+	Reviews  map[string]string
+	Origin   string // owner_ui | owner_phone | orchestrator | cli
+	Revision int    // of the goal the caller read; 0 = none
+	// OnlyArmed: a goal for a session Watchman already has. Without an arming
+	// row of its own by the write it is ErrTakenBack, so an edit never arms.
+	OnlyArmed bool
 }
 
 type HandOverResult struct {
@@ -170,18 +178,43 @@ func (r HandOverRequest) Validate() error {
 			return err
 		}
 	}
+	if _, err := r.reviewsByKey(); err != nil {
+		return err
+	}
 	_, _, err := normalize(r.Goal, r.Criteria)
 	return err
 }
 
-// HandOver writes the goal, the instruction, the project's merge setting
-// and the arming row in one transaction, then runs the arming effects. An
-// armed session keeps its arming row and gets the goal. The first hand-over
+// reviewsByKey is Reviews by project setting key.
+func (r HandOverRequest) reviewsByKey() (map[string]string, error) {
+	byKey := make(map[string]string, len(r.Reviews))
+	for doc, value := range r.Reviews {
+		key, ok := db.WatchmanReviewKeys[doc]
+		if !ok {
+			return nil, fmt.Errorf("unknown document type %q: design, spec or plan", doc)
+		}
+		if err := db.ValidWatchmanProjectSetting(key, value); err != nil {
+			return nil, err
+		}
+		byKey[key] = value
+	}
+	return byKey, nil
+}
+
+// HandOver writes the goal, the instruction, the project's merge setting,
+// its missing review choices and the arming row in one transaction, then
+// runs the arming effects. An armed session keeps its arming row and gets
+// the goal; the review choices are neither asked for nor stored then. The first hand-over
 // of a workbench turns Watchman and Agent analytics on there in the same
 // transaction. The preparation may take long: a session that was armed when
-// it began and was taken back since is ErrTakenBack, whoever did it.
+// it began and was taken back since is ErrTakenBack, whoever did it;
+// OnlyArmed also refuses one taken back before.
 func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
 	if err := r.Validate(); err != nil {
+		return HandOverResult{}, err
+	}
+	reviews, err := r.reviewsByKey()
+	if err != nil {
 		return HandOverResult{}, err
 	}
 	armings, err := db.WatchmanSessionArmings(ctx, deps.DB)
@@ -204,6 +237,11 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		if s.workbench != workbench {
 			return ErrStale // moved since the plan
 		}
+		if r.OnlyArmed {
+			if err := ownArming(tx, r.SessionID); err != nil {
+				return err
+			}
+		}
 		if wasArmed {
 			if err := stillArmed(tx, r.SessionID, armed); err != nil {
 				return err
@@ -223,6 +261,21 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
+		// A new hand-over, whoever asks for it, needs the owner's review
+		// choices. Covered when it began is not enough: the session's target
+		// may have left the armed subtree since, so the coverage is read
+		// again here.
+		covered := false
+		if wasArmed {
+			if covered, err = stillCovered(ctx, tx, r.SessionID); err != nil {
+				return err
+			}
+		}
+		if !covered && !r.OnlyArmed {
+			if err := db.StoreWatchmanReviews(tx, s.workbench, reviews, now); err != nil {
+				return err
+			}
+		}
 		_, err = db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction)
 		return err
 	})
@@ -230,6 +283,30 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		return HandOverResult{}, err
 	}
 	return res, nil
+}
+
+// ownArming is ErrTakenBack when sessionID has no arming row of its own; an
+// armed target above it does not count.
+func ownArming(tx *sql.Tx, sessionID int64) error {
+	var own bool
+	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
+	if err != nil {
+		return fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	if !own {
+		return ErrTakenBack
+	}
+	return nil
+}
+
+// stillCovered reports whether an arming covers sessionID now, read in tx.
+func stillCovered(ctx context.Context, tx *sql.Tx, sessionID int64) (bool, error) {
+	armings, err := db.WatchmanSessionArmings(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := armings[sessionID]
+	return ok, nil
 }
 
 // stillArmed is ErrTakenBack when the arming row a covered sessionID is gone,
@@ -292,6 +369,42 @@ func WithoutGoal(q Querier, rows []db.WatchmanArming) ([]int64, error) {
 			return nil, fmt.Errorf("reading the goal of %s %d: %w", r.Scope, r.RefID, err)
 		}
 		if !has {
+			ids = append(ids, r.RefID)
+		}
+	}
+	return ids, nil
+}
+
+// WithoutReviews is the ids of the arming rows that would be new hand-overs
+// on a workbench without all three review choices. What Watchman already has
+// (the row itself, or a session under an armed target) asks for none.
+func WithoutReviews(ctx context.Context, q db.Querier, rows []db.WatchmanArming) ([]int64, error) {
+	armed, err := db.WatchmanSessionArmings(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for _, r := range rows {
+		if _, ok := armed[r.RefID]; ok && r.Scope == "session" {
+			continue
+		}
+		query := `SELECT project_id, EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = targets.id) FROM targets WHERE id = ?`
+		if r.Scope == "session" {
+			query = `SELECT project_id, 0 FROM terminal_sessions WHERE id = ? AND ` + db.NotDeletingSQL
+		}
+		var workbench sql.NullInt64 // without one nobody chose
+		var has bool
+		if err := q.QueryRowContext(ctx, query, r.RefID).Scan(&workbench, &has); err != nil {
+			return nil, fmt.Errorf("reading the workbench of %s %d: %w", r.Scope, r.RefID, err)
+		}
+		if has {
+			continue
+		}
+		missing, err := db.MissingWatchmanReviews(q, workbench.Int64)
+		if err != nil {
+			return nil, err
+		}
+		if len(missing) > 0 {
 			ids = append(ids, r.RefID)
 		}
 	}

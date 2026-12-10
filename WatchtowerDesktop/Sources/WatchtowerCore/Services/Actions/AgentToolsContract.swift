@@ -10,6 +10,9 @@ package enum AgentSurface: String, Sendable, CaseIterable {
     /// `tools.SurfaceInboxTuning`: the Inbox's Tune chat (spec 2026-11-28 §4);
     /// every write waits for the owner's Approve (plan P8).
     case inboxTuning = "inbox_tuning"
+    /// `tools.SurfaceWatchman`: the Watchman chat of one target, three tools
+    /// only (AGENT-04, ask #2332).
+    case watchman
 }
 
 /// The system-prompt block that teaches an action surface how write tools
@@ -36,6 +39,9 @@ package enum AgentToolsContract {
             lines = inboxTuningHeader + inboxTuningAuthoringTools + inboxTuningTools + mainWriteTools
                 + Array(rules.prefix(3)) + inboxTuningRules + Array(rules[3..<(rules.count - 1)]) + [slackSendRule]
                 + [rules[rules.count - 1]]
+        case .watchman:
+            // Go composes this chat's whole prompt (`internal/watchmangoal`).
+            return ""
         }
         var text = lines.joined(separator: "\n")
         if surface == .target {

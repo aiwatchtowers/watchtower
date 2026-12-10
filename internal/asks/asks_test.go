@@ -340,3 +340,27 @@ func validateCard(raw []byte) error {
 	_, err := Validate(Input{Kind: KindQuestion, Title: "Card", Questions: card.Questions}, OriginAgent)
 	return err
 }
+
+// A design (a mockup or a layout to approve before the spec) is a document
+// type of a review, and of nothing else.
+func TestAsk_DesignReview(t *testing.T) {
+	review := validReview()
+	review.DocType = "design"
+	if _, err := Validate(review, OriginAgent); err != nil {
+		t.Errorf("design refused: %v", err)
+	}
+	question := validQuestion()
+	question.DocType = "design"
+	review.DocType = "mockup"
+	for _, c := range []struct {
+		in   Input
+		want string
+	}{
+		{review, "doc_type: must be design, spec, plan or other"},
+		{question, "doc_type: only a review has a document"},
+	} {
+		if _, err := Validate(c.in, OriginAgent); err == nil || err.Error() != c.want {
+			t.Errorf("%s with doc_type %q: %v, want %q", c.in.Kind, c.in.DocType, err, c.want)
+		}
+	}
+}

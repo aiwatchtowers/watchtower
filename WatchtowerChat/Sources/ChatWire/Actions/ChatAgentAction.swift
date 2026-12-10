@@ -144,7 +144,15 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
-    public static let noRetryTools: Set<String> = ["builtin_tool_call", "propose_inbox_route"]
+    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat.
+    public static let noRetryTools: Set<String> = [
+        "builtin_tool_call", "propose_inbox_route", "watchman_agent_line", "watchman_goal_set",
+        "watchman_instruction_set"
+    ]
+
+    /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction or an agent's line is approved
+    /// word for word, so Approve shows only where the whole text does.
+    public static let watchmanTools: Set<String> = ["watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"]
 
     /// A failed row of a no-retry tool the owner has not dismissed: nothing runs it again, so its card offers Dismiss
     /// (`Registry.DismissFailed`), which takes it off the Inbox badge, beside `askAgainNote`.
@@ -152,8 +160,11 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         status == "failed" && dismissedAt.isEmpty && Self.noRetryTools.contains(tool)
     }
 
-    /// Beside Dismiss on a failed no-retry row.
+    /// Beside Dismiss on a failed no-retry row: the chat that proposes again (Go `inboxfeed.noRetryReason`).
+    public var askAgainNote: String { Self.watchmanTools.contains(tool) ? Self.askWatchmanAgainNote : Self.askAgainNote }
     public static let askAgainNote = "Ask Tune to propose it again."
+    public static let askWatchmanAgainNote = "Ask Watchman to propose it again."
+
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an
     /// unknown outcome, which waits for the owner's Dismiss

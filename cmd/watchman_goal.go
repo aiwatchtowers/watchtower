@@ -178,7 +178,9 @@ func readWatchmanJSON(cmd *cobra.Command, path, what string, into any) error {
 
 // readWatchmanHandOver is the request `arm --hand-over-file` describes for
 // the session; without an instruction the stored one is kept. target_id is
-// required: the target the goal was read on, 0 = the session had none.
+// required: the target the goal was read on, 0 = the session had none. With
+// only_armed a session without an arming row of its own is refused. reviews
+// is who approves by document type, for the choices the project lacks.
 func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, error) {
 	var f struct {
 		TargetID    *int64   `json:"target_id"`
@@ -187,6 +189,9 @@ func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, er
 		Instruction *string  `json:"instruction"`
 		AutoMerge   *string  `json:"auto_merge"`
 		Revision    int      `json:"revision"`
+		OnlyArmed   bool     `json:"only_armed"`
+
+		Reviews map[string]string `json:"reviews"`
 	}
 	if err := readWatchmanJSON(cmd, watchmanArmFlagHandOverFile, "hand-over file", &f); err != nil {
 		return nil, err
@@ -195,7 +200,8 @@ func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, er
 		return nil, errors.New("the hand-over file needs target_id: the session's target, 0 when it has none")
 	}
 	r := &watchmangoal.HandOverRequest{SessionID: watchmanArmFlagSession, TargetID: *f.TargetID, Goal: f.Goal, Criteria: f.Criteria,
-		Instruction: f.Instruction, AutoMerge: f.AutoMerge, Origin: "cli", Revision: f.Revision}
+		Instruction: f.Instruction, AutoMerge: f.AutoMerge, Origin: "cli", Revision: f.Revision, OnlyArmed: f.OnlyArmed,
+		Reviews: f.Reviews}
 	return r, r.Validate()
 }
 
