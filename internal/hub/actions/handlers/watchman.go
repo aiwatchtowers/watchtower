@@ -201,20 +201,24 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 }
 
 // watchmanHandOver is `watchman_hand_over` (entity: the session; params
-// {target_id, goal, criteria, revision, instruction?, auto_merge?}, the first
-// and the revision as the slice gave them, 0 = none). Result {target_id,
-// target_created, revision, warning?}.
+// {target_id, goal, criteria, revision, instruction?, auto_merge?,
+// only_armed?}, the first and the revision as the slice gave them, 0 = none).
+// only_armed is an edit of a session Watchman has: one taken back since is
+// refused, never armed again. Result {target_id, target_created, revision,
+// warning?}.
 func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
 	sessionID, ok := entityID(r)
 	targetID, okTarget := intParam(r, "target_id")
 	goal, criteria, revision, okGoal := goalParams(r)
 	instruction, okInstruction := optionalString(r, "instruction")
 	autoMerge, okMerge := optionalString(r, "auto_merge")
-	if !ok || !okTarget || !okGoal || !okInstruction || !okMerge {
+	onlyArmed, okArmed := boolParam(r, "only_armed")
+	okArmed = okArmed || isNull(r, "only_armed")
+	if !ok || !okTarget || !okGoal || !okInstruction || !okMerge || !okArmed {
 		return failed(reasonInvalidParams, "watchman_hand_over needs a session id, target_id, goal, criteria and revision")
 	}
 	req := watchmangoal.HandOverRequest{SessionID: sessionID, TargetID: targetID, Goal: goal, Criteria: criteria,
-		Instruction: instruction, AutoMerge: autoMerge, Origin: originPhone, Revision: revision}
+		Instruction: instruction, AutoMerge: autoMerge, Origin: originPhone, Revision: revision, OnlyArmed: onlyArmed}
 	if err := req.Validate(); err != nil {
 		return failed(reasonInvalidParams, sentence(err))
 	}

@@ -1115,9 +1115,11 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
 - **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
   session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
-  armed_target_id, goal{target_id, text, revision, criteria[{id, text, verdict, why, evidence}]}, merging{value,
-  source}, progress}`. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back in the actions. `armed_target_id`
-  is set when the session is armed only through a target, which the phone cannot take back.
+  armed_target_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
+  evidence}]}, merging{value, source}, progress}`. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back
+  in the actions. `armed_target_id` is set when the session is armed only through a target, which the phone cannot take
+  back. `instruction` is the session's own text, absent when empty. `reached_at` is set once every criterion was met and
+  goes away with the next goal edit (`TestWatchmanSessionSlice_PublishesOnInstructionChange`, `_GoalReached`).
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
   not armed): `{target_id, met, total, merged, tasks, running, rounds_today, decisions, corrections, items[{target_id,
   title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}]}], timeline[{at,
@@ -1140,13 +1142,16 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
-  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
   | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
   | `watchman_goal_set` | target; `goal`, `criteria`, `revision` | `typing` | `revision` |
   | `watchman_goal_draft` | session | none | `target_id`, `goal`, `criteria`; writes nothing |
   | `watchman_chat_start` | session; `target_id` | `chat` | `conversation_id` |
 
+- **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a
+  session taken back meanwhile is `conflict` / `taken_back` and nothing is written, so an edit never hands over again
+  (`TestHubWatchmanHandOver_OnlyArmed`). An edit of an existing goal is `watchman_goal_set`, which arms nothing.
 - **Draft** is one model call the owner asked for (at most 90 s; past the 30 s deadline it is `held`). It fails with
   "Couldn't draft — write them yourself"; a process stop in the middle is `outcome_unknown`, and the phone asks again.
 - **The Watchman chat** is the `watchman_goal` conversation of the session's target, the Mac's own.

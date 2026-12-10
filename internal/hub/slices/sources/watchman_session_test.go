@@ -190,6 +190,43 @@ func TestWatchmanSessionSlice_PublishesOnCriteriaChange(t *testing.T) {
 	}
 }
 
+// The phone edits the session's instruction whole, so it has to have it.
+func TestWatchmanSessionSlice_PublishesOnInstructionChange(t *testing.T) {
+	r := newWatchmanRig(t)
+	if got := r.record().Instruction; got != "" {
+		t.Errorf("instruction %q before one was written", got)
+	}
+	r.changed("watchman_instructions", func() {
+		for scope, ref := range map[string]int64{"session": r.session, "target": r.target} {
+			if err := r.d.SetWatchmanInstruction(scope, ref, "Keep "+scope); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if got := r.record().Instruction; got != "Keep session" {
+		t.Errorf("instruction %q", got)
+	}
+}
+
+// A reached goal says when, until the owner edits it.
+func TestWatchmanSessionSlice_GoalReached(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	if at := r.record().Goal.ReachedAt; at != nil {
+		t.Errorf("reached at %v", at)
+	}
+	r.changed("watchman_goals", func() {
+		exec(t, r.d, `UPDATE watchman_goals SET reached_at = '2026-12-09T11:00:00Z' WHERE target_id = ?`, r.target)
+	})
+	if at := r.record().Goal.ReachedAt; at == nil || !at.Equal(time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)) {
+		t.Errorf("reached at %v", at)
+	}
+	r.setGoal(1, "Docs are written")
+	if at := r.record().Goal.ReachedAt; at != nil {
+		t.Errorf("a new goal is reached at %v", at)
+	}
+}
+
 // The goal goes with its target; the session's own arming stays, and the
 // phone sends target 0 in its next hand-over.
 func TestWatchmanSessionSlice_TargetDeleted(t *testing.T) {

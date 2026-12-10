@@ -465,6 +465,32 @@ func TestHubWatchmanHandOver_TakenBackElsewhere(t *testing.T) {
 	}
 }
 
+// An edit of a session Watchman has (only_armed) that arrives after a Take
+// back arms nothing and leaves the goal and the instruction as they were.
+func TestHubWatchmanHandOver_OnlyArmed(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	edit := func(revision int, text string) map[string]any {
+		p := goalOf(target, revision)
+		p["instruction"], p["only_armed"] = text, true
+		return p
+	}
+	wantOutcome(t, e.act("watchman_hand_over", e.sid, edit(1, "Keep it short")), wire.StatusApplied, "")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "Keep it short" || e.armings() != 1 {
+		t.Fatalf("instruction %q, %d armed", got, e.armings())
+	}
+	revision := e.scalar(`SELECT revision FROM watchman_goals WHERE target_id = ?`, target)
+	e.takeBack()
+	wantCode(t, e.act("watchman_hand_over", e.sid, edit(2, "Too late")), "taken_back")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "Keep it short" || e.armings() != 0 ||
+		e.scalar(`SELECT revision FROM watchman_goals WHERE target_id = ?`, target) != revision {
+		t.Fatalf("the edit wrote after the Take back: instruction %q, %d armed", got, e.armings())
+	}
+	bad := goalOf(target, 2)
+	bad["only_armed"] = "yes"
+	wantOutcome(t, e.act("watchman_hand_over", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
+}
+
 // The later hand-over arms while the superseded one still prepares.
 func TestHubWatchmanTakeBack_LaterHandOverStands(t *testing.T) {
 	e := newWatchmanSessionEnv(t)

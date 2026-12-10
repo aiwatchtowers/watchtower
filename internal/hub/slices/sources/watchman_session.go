@@ -66,9 +66,11 @@ type watchmanSessionPayload struct {
 	ArmedBy   string     `json:"armed_by,omitempty"`
 	// ArmedTargetID is the armed target a session with no arming row of its
 	// own is armed through: Take back does not apply to it.
-	ArmedTargetID int64           `json:"armed_target_id,omitempty"`
-	Goal          *watchmanGoal   `json:"goal,omitempty"`
-	Merging       watchmanMerging `json:"merging"`
+	ArmedTargetID int64 `json:"armed_target_id,omitempty"`
+	// Instruction is the session's own, which the phone edits whole.
+	Instruction string          `json:"instruction,omitempty"`
+	Goal        *watchmanGoal   `json:"goal,omitempty"`
+	Merging     watchmanMerging `json:"merging"`
 	// Progress is absent for a session that has no target and is not armed,
 	// and when it cannot be read.
 	Progress *watchmanProgress `json:"progress,omitempty"`
@@ -77,10 +79,12 @@ type watchmanSessionPayload struct {
 }
 
 type watchmanGoal struct {
-	TargetID int64               `json:"target_id"`
-	Text     string              `json:"text"`
-	Revision int                 `json:"revision"`
-	Criteria []watchmanCriterion `json:"criteria"`
+	TargetID int64  `json:"target_id"`
+	Text     string `json:"text"`
+	Revision int    `json:"revision"`
+	// ReachedAt is set from the goal's end until the next edit of the goal.
+	ReachedAt *wire.Time          `json:"reached_at,omitempty"`
+	Criteria  []watchmanCriterion `json:"criteria"`
 }
 
 type watchmanCriterion struct {
@@ -116,6 +120,9 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 				continue
 			}
 			out := watchmanSessionPayload{SessionID: p.id, workbenchID: p.workbenchID}
+			if out.Instruction, err = db.WatchmanInstructionText(tx, "session", p.id); err != nil {
+				return err
+			}
 			if a, ok := armings[p.id]; ok {
 				out.Armed, out.Since, out.ArmedBy, out.ArmedTargetID = true, &wire.Time{Time: a.ArmedAt}, a.ArmedBy, a.TargetID
 			}
@@ -170,6 +177,9 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 		return nil, err
 	}
 	out := &watchmanGoal{TargetID: target, Text: g.Goal, Revision: g.Revision, Criteria: make([]watchmanCriterion, 0, len(g.Criteria))}
+	if g.ReachedAt != nil {
+		out.ReachedAt = &wire.Time{Time: *g.ReachedAt}
+	}
 	for _, c := range g.Criteria {
 		why, _ := clipText(c.Why, watchmanWhyLimit)
 		kept, _ := clipList(c.Evidence, watchmanEvidenceMax)
