@@ -19,8 +19,9 @@ import (
 	"watchtower/internal/tools"
 )
 
-// ChatSurface is the tool surface of a Watchman chat (spec §4).
-const ChatSurface = "watchman"
+// ChatSurface is the tool surface of a Watchman chat (spec §4): narrow, with
+// ChatTools and nothing else (AGENT-04).
+const ChatSurface = tools.SurfaceWatchman
 
 const (
 	goalSetName        = "watchman_goal_set"
@@ -34,7 +35,8 @@ const maxLineRunes = 2000
 // DeliverLine types line into session's agent as the owner's words and
 // returns the delivery: askanswer.Answerer.DeliverLineUnsure. A held line
 // lives in the Answerer's memory, so it must be one of a process that stays
-// (the daemon), not of a CLI call.
+// (the daemon), not of a CLI call. A nil DeliverLine is a process that cannot
+// type: an approved line fails there with nothing typed.
 type DeliverLine func(ctx context.Context, session int64, line string) (delivery string, unsure bool)
 
 // The inputs are also the stored args the card shows: Normalize only trims.
@@ -157,6 +159,9 @@ func agentLineTool(deliver DeliverLine) *tools.Tool {
 		checkLine,
 		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
 		func(ctx context.Context, _ *db.DB, in agentLineInput, _ tools.Binding) (any, error) {
+			if deliver == nil {
+				return nil, errors.New("this process cannot type into a session: nothing was typed")
+			}
 			delivery, unsure := deliver(ctx, in.SessionID, in.Text)
 			switch {
 			case delivery == askanswer.DeliverySubmitted, delivery == askanswer.DeliveryTyped, delivery == askanswer.DeliveryHeld:
@@ -216,6 +221,14 @@ func readScopeTx(ctx context.Context, tx *sql.Tx, b tools.Binding) (chatScope, e
 	target, err := strconv.ParseInt(b.ContextID, 10, 64)
 	if b.ContextType != db.WatchmanGoalContextType || err != nil {
 		return chatScope{}, &tools.ValidationError{Msg: ErrNotAGoalChat.Error()}
+	}
+	// The card acts for its chat: a deleted chat's card changes nothing.
+	ref, err := goalContext(tx.QueryRowContext(ctx, goalContextSQL, b.ConversationID))
+	if errors.Is(err, ErrNotAGoalChat) || (err == nil && ref != b.ContextID) {
+		return chatScope{}, &tools.ValidationError{Msg: fmt.Sprintf("the Watchman chat of target %d was deleted", target)}
+	}
+	if err != nil {
+		return chatScope{}, err
 	}
 	s := chatScope{target: target}
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,

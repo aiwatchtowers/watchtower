@@ -22,7 +22,6 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
-	"watchtower/internal/inboxtune"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
@@ -266,6 +265,9 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if err != nil {
 		return nil, err
 	}
+	if err := checkNarrowContext(database, binding.Surface, binding.ConversationID, binding.ContextID); err != nil {
+		return nil, err
+	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
 }
@@ -303,25 +305,56 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,
 		ContextType: mcpFlagContextType, ContextID: mcpFlagContextID, ChatProjectID: mcpFlagChatProject,
 	}
-	if err := checkTuningBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
+	if err := checkComposedBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
 		return tools.Binding{}, err
 	}
 	return b, nil
 }
 
-// checkTuningBinding is what the Inbox's Tune chat must name: its
-// conversation and its context type. `ai query` checks it too, so a turn
-// missing either fails before the provider starts instead of running without
-// its MCP child. Other surfaces pass.
-func checkTuningBinding(surface string, conversation int64, contextType string) error {
-	if surface != tools.SurfaceInboxTuning {
+// composedSurface is the composed chat that owns a tool surface, with its
+// context type; ok is false for the surface of no composed chat.
+func composedSurface(surface string) (contextType string, kind composeKind, ok bool) {
+	for contextType, kind := range composeKinds {
+		if kind.Surface == surface {
+			return contextType, kind, true
+		}
+	}
+	return "", composeKind{}, false
+}
+
+// checkComposedBinding is what a composed chat (the Inbox's Tune chat, the
+// Watchman chat) must name on its surface: its conversation and its context
+// type. `ai query` checks it too, so a turn missing either fails before the
+// provider starts instead of running without its MCP child. Other surfaces
+// pass.
+func checkComposedBinding(surface string, conversation int64, contextType string) error {
+	want, _, ok := composedSurface(surface)
+	if !ok {
 		return nil
 	}
 	if conversation <= 0 {
 		return fmt.Errorf("--surface %s needs --conversation N", surface)
 	}
-	if contextType != inboxtune.ContextType {
-		return fmt.Errorf("--surface %s needs --context-type %s", surface, inboxtune.ContextType)
+	if contextType != want {
+		return fmt.Errorf("--surface %s needs --context-type %s", surface, want)
+	}
+	return nil
+}
+
+// checkNarrowContext checks a narrow surface's binding against the database:
+// the conversation is the chat of that very context (for the Watchman chat,
+// of that target). Other surfaces pass.
+func checkNarrowContext(database *db.DB, surface string, conversation int64, contextID string) error {
+	_, kind, ok := composedSurface(surface)
+	if !ok || !tools.NarrowSurface(surface) {
+		return nil
+	}
+	got, err := kind.ContextID(context.Background(), database, conversation)
+	if err != nil {
+		return fmt.Errorf("--surface %s: %w", surface, err)
+	}
+	if got != contextID {
+		return fmt.Errorf("--surface %s: --context-id %q is not the conversation's", surface, contextID)
 	}
 	return nil
 }

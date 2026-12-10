@@ -32,7 +32,7 @@ func resetAIQueryFlags(t *testing.T) {
 // TestTuneRunner_ToolTurnPassesTheRealBindingCheck: the hub's Tune child's
 // argv, parsed by `ai query`'s own flags, passes the real binding check a
 // tool-mode inbox_tuning turn must pass before stdin is read
-// (checkTuningBinding), and names the conversation's folder and the compose
+// (checkComposedBinding), and names the conversation's folder and the compose
 // mode the child checks against the conversation row.
 func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 	resetAIQueryFlags(t)
@@ -40,7 +40,7 @@ func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 	argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", turn, true)
 	require.Equal(t, []string{"ai", "query"}, argv[:2])
 	require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
-	require.NoError(t, checkTuningBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType))
+	require.NoError(t, checkComposedBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType))
 	require.Equal(t, "chat", aiFlagTools)
 	require.Equal(t, inboxtune.ContextType, aiFlagContextType)
 	require.Equal(t, "7", aiFlagContextID)

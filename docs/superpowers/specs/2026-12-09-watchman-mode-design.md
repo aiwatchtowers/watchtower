@@ -39,7 +39,7 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 | D13 | The phone gets the same mode: the Watchman chat with a status card, Progress, task, criterion, the ◈ menu, the hand-over sheet, goal reached. | ask #2248, #2250 |
 | D14 | The orchestrator (#2731) calls Go functions `GoalBoard`, `HandOver`, `TakeBack`, `Set`. Every writer of a goal passes the revision it read; a stale write is refused and the writer reloads — no write silently overwrites another. | conversation with #2731; revised after spec review round 1 and sent to #2731 the same day (orchestrator reads the revision from `GoalBoard`, `HandOver` on a goal-less target passes 0) |
 | D15 | A goal needs at least one criterion: Hand over stays disabled until the goal and one criterion are filled. | ask #2228 ("criteria for reaching it"), spec review round 1 |
-| D16 | The Watchman chat never acts by itself: a goal, instruction or agent-line change it suggests is an Approve card; only the owner's Approve writes. | spec review round 1 (AGENT-07) |
+| D16 | The Watchman chat never acts by itself: a goal, instruction or agent-line change it suggests is an Approve card; only the owner's Approve writes. It has these three actions and no other tool. | spec review round 1 (AGENT-07); ask #2332 (AGENT-04) |
 
 ## Out of scope
 
@@ -194,7 +194,9 @@ with the owner's origin: `watchman_goal_set` (passes the revision the model
 saw; stale → the card shows "Goal changed — ask again"), `watchman_instruction_set`,
 `watchman_agent_line` (a line to the session's agent through
 `Answerer.DeliverLine`, shown on the card verbatim and delivered as the owner's
-only after Approve). No arm/disarm tool. Nothing in the chat writes without an
+only after Approve). No arm/disarm tool, and no other tool of any kind: no shared
+read or write, Quick Connection, connector, built-in or folder (ask #2332). The
+prompt lists the latest proposals of the chat with what became of each. Nothing in the chat writes without an
 Approve, so `refuseUnderAgent` stays the rule for the CLI and the chat adds no
 path around it. Composer placeholder "Message Watchman…".
 

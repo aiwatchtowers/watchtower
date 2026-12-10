@@ -16,6 +16,7 @@ import (
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/tools"
 	"watchtower/internal/tuning"
+	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchfiles"
 )
 
@@ -258,6 +259,10 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 		OwnerTurns: sessionOwnerTurns(database),
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
+	// The Watchman chat's three proposals (ask #2332): that chat's only tools.
+	// No process types into a session from here yet, so an approved
+	// watchman_agent_line fails and says that nothing was typed.
+	regTools = append(regTools, watchmangoal.ChatTools(nil)...)
 	// Every migrated read tool. Chat mode dispatches these through the registry's
 	// read branch; the runtime-B loop calls them in-process. Dev-mode MCP mounts
 	// the same list via tools.NewReadRegistry.

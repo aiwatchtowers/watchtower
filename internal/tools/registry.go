@@ -480,13 +480,16 @@ func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 }
 
 // visibleOn reports whether surface may see t; a surface-less tool is visible
-// everywhere.
+// everywhere. On a narrow surface (narrowSurfaces) only the row's names are,
+// whatever t.Surfaces says.
 func visibleOn(t *Tool, surface string) bool {
+	if NarrowSurface(surface) {
+		return SurfaceAllows(surface, t.Name)
+	}
 	return len(t.Surfaces) == 0 || slices.Contains(t.Surfaces, surface)
 }
 
-// VisibleOn reports whether surface may see t (a surface-less tool is
-// visible everywhere) — the check Propose makes, for a caller that wants it
+// VisibleOn reports whether surface may see t (visibleOn) — the check Propose makes, for a caller that wants it
 // before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
 
@@ -584,7 +587,7 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) {
+		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) || !visibleOn(t, s) {
 			continue
 		}
 		out = append(out, s)
@@ -1166,7 +1169,8 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 // bypassed by calling a write through the read path. b reaches Execute as
 // Call.Binding, so a read can scope itself (list_targets in a workbench session).
 // A CompanyData tool also passes the session's read budget and writes one
-// audit line (callCompanyRead, READ-01..02).
+// audit line (callCompanyRead, READ-01..02). A narrow surface reads only
+// through the tools its row names; the other surfaces check at the listing.
 func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessage, b Binding) (any, error) {
 	t, ok := r.Get(name)
 	if !ok {
@@ -1174,6 +1178,9 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	}
 	if t.Access != AccessRead {
 		return nil, ErrNotReadable
+	}
+	if !SurfaceAllows(b.Surface, t.Name) {
+		return nil, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
 	}
 	b, err := b.live()
 	if err != nil {

@@ -222,12 +222,12 @@ func TestQueryCompose_KindsDoNotMix(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
-// TestQueryCompose_WatchmanToolsWaitForTheSurface: AGENT-04 lists the chat
-// surfaces and "watchman" is not one yet, so a turn with tools is refused
-// before anything is written.
-func TestQueryCompose_WatchmanToolsWaitForTheSurface(t *testing.T) {
+// TestQueryCompose_WatchmanToolTurn: a turn with its tools runs on the
+// watchman surface (AGENT-04, ask #2332) and is written like one without.
+func TestQueryCompose_WatchmanToolTurn(t *testing.T) {
 	e, target := newGoalComposeEnv(t)
-	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
-		e.goalArgs("t1", "--tools", "chat", "--surface", watchmangoal.ChatSurface, "--context-type", "watchman_goal", "--context-id", target)...))
-	assert.Contains(t, ev.Message, "surface")
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""),
+		e.goalArgs("t1", "--tools", "chat", "--surface", watchmangoal.ChatSurface, "--context-type", "watchman_goal", "--context-id", target)...)
+	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
 }

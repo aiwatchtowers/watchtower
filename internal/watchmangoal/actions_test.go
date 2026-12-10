@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -181,6 +183,113 @@ func TestWatchmanChatActions_AgentLineToAClosedSession(t *testing.T) {
 	assert.Equal(t, "failed", row.Status)
 	assert.Contains(t, row.Error, "closed")
 	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_ApproveAfterChatDeleted: the card of a deleted chat
+// changes nothing, also when the target has a new chat by then.
+func TestWatchmanChatActions_ApproveAfterChatDeleted(t *testing.T) {
+	e := newChatEnv(t)
+	ids := []int64{e.propose(t, goalSetName, e.goalArgs(1)), e.propose(t, instructionSetName, e.instructionArgs("target", e.target)),
+		e.propose(t, agentLineName, e.lineArgs())}
+	exec(t, e.d, `DELETE FROM chat_conversations WHERE id = ?`, e.b.ConversationID)
+	exec(t, e.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('new', ?, ?, 1, 1)`,
+		db.WatchmanGoalContextType, fmt.Sprint(e.target))
+	for _, id := range ids {
+		row := e.decide(t, id)
+		assert.Equal(t, "failed", row.Status)
+		assert.Contains(t, row.Error, "chat of target")
+	}
+	_, err := e.try(t, goalSetName, e.goalArgs(1))
+	require.ErrorContains(t, err, "was deleted", "nor can its still running turn propose")
+	assert.Equal(t, 1, get(t, e.d, e.target).Revision)
+	assert.Empty(t, e.instruction(t, "target", e.target))
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_ApproveAfterSessionReboundOrDeleted: a session that
+// left the goal between the proposal and Approve gets no line and no
+// instruction.
+func TestWatchmanChatActions_ApproveAfterSessionReboundOrDeleted(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *chatEnv){
+		"re-bound": func(t *testing.T, e *chatEnv) {
+			exec(t, e.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, newTarget(t, e.d, e.wb, 0), e.session)
+		},
+		"deleted": func(t *testing.T, e *chatEnv) {
+			exec(t, e.d, `DELETE FROM terminal_sessions WHERE id = ?`, e.session)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newChatEnv(t)
+			ids := []int64{e.propose(t, agentLineName, e.lineArgs()), e.propose(t, instructionSetName, e.instructionArgs("session", e.session))}
+			change(t, e)
+			for _, id := range ids {
+				row := e.decide(t, id)
+				assert.Equal(t, "failed", row.Status)
+				assert.Contains(t, row.Error, "is closed, or Watchman does not act for it")
+			}
+			assert.Empty(t, e.lines)
+			assert.Empty(t, e.instruction(t, "session", e.session))
+		})
+	}
+}
+
+// TestWatchmanChatActions_TwoDevicesAtOnce: Approve and Apply from two
+// devices at the same moment type the line once (AGENT-05).
+func TestWatchmanChatActions_TwoDevicesAtOnce(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	var wg sync.WaitGroup
+	var won, ran atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			if ok, err := e.reg.Approve(context.Background(), id, nil); err == nil && ok {
+				won.Add(1)
+			}
+			if _, err := e.reg.Apply(context.Background(), id); err == nil {
+				ran.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	assert.EqualValues(t, 1, won.Load())
+	assert.EqualValues(t, 1, ran.Load())
+	assert.Len(t, e.lines, 1)
+}
+
+// TestWatchmanChatActions_ProcessDiesAfterTheClaim: the process that claimed
+// the card died before its effect. The card stays executing, the next turn
+// says so, and no later Apply types the line, also after a reclaim.
+func TestWatchmanChatActions_ProcessDiesAfterTheClaim(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	e.approve(t, id)
+	ok, err := e.d.TransitionAgentAction(id, []string{"approved"}, "executing", "", "")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = e.reg.Apply(context.Background(), id)
+	require.ErrorIs(t, err, tools.ErrBadTransition)
+	_, _, data := composed(t, e.d, e.b.ConversationID, "t2", "Hi", true)
+	require.Len(t, data.Proposals, 1)
+	assert.Equal(t, "executing", data.Proposals[0].Status)
+	ok, err = e.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = e.reg.Apply(context.Background(), id)
+	require.ErrorIs(t, err, tools.ErrBadTransition)
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_ProcessThatCannotType: a registry without a
+// delivery fails an approved line and says that nothing was typed.
+func TestWatchmanChatActions_ProcessThatCannotType(t *testing.T) {
+	e := newChatEnv(t)
+	e.reg = tools.New(e.d)
+	for _, tool := range ChatTools(nil) {
+		require.NoError(t, e.reg.Register(tool))
+	}
+	row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.Error, "this process cannot type into a session: nothing was typed")
 }
 
 // TestWatchmanChatActions_AgentLineDelivery: only a line that reached the
