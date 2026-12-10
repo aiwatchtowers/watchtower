@@ -433,7 +433,7 @@ struct TerminalSessionRowMenu: View {
         if session.projectID != nil, session.kind.isAgent, let reviewChanges = actions.reviewChanges {
             Button("Review Branch") { reviewChanges(session) }
         }
-        if session.projectID != nil, session.kind.isAgent, let openIn = actions.openIn {
+        if session.projectID != nil, session.kind.isAgent, let openIn = actions.openIn, !actions.isWithWatchman(session) {
             Button("Open in Terminal") { openIn(session, false) }
             Button("Open in Workchat") { openIn(session, true) }
         }

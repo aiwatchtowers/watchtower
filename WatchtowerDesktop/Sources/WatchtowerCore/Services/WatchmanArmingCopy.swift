@@ -9,24 +9,54 @@ import Foundation
 package enum WatchmanArmingCopy {
     // MARK: Controls
 
-    package static let handTo = "Hand to Watchman"
+    package static let handTo = "Watchman"
     package static let takeBack = "Take back"
     package static let handHelp = "Watchman answers for this session until you take it back; "
         + "every decision lands in Inbox → Watchman"
     package static let takeBackHelp = "Take this session back from Watchman"
-    /// A session under an armed target, maybe also handed over itself: every
-    /// source that keeps it Watchman's, and where each is taken back.
-    package static func viaTargetHelp(target: Int64, direct: Bool) -> String {
-        direct
-            ? "Handed over through #\(target) and directly — Take back here removes the direct hand-over; "
-                + "take #\(target) back on its panel"
-            : "Handed over through #\(target) — take #\(target) back on its panel"
+    /// "#4", "#4 and #7", "#4, #7 and #9".
+    private static func names(_ targets: [Int64]) -> String {
+        let names = targets.map { "#\($0)" }
+        guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+        return "\(names.dropLast().joined(separator: ", ")) and \(last)"
     }
 
-    /// Take back on a session also covered by its target.
-    package static func takeBackDirectHelp(target: Int64) -> String {
-        "Takes back only this session's own hand-over; #\(target) still hands it to Watchman"
+    /// "back on its panel", or "their panels" for several targets.
+    private static func panels(_ targets: [Int64]) -> String {
+        targets.count > 1 ? "their panels" : "its panel"
     }
+
+    /// A session under armed targets, maybe also handed over itself: every
+    /// source that keeps it Watchman's, and where each is taken back.
+    package static func viaTargetHelp(targets: [Int64], direct: Bool) -> String {
+        let takeBack = "take \(names(targets)) back on \(panels(targets))"
+        guard direct else { return "Handed over through \(names(targets)) — \(takeBack)" }
+        let listed = targets.map { "#\($0)" }.joined(separator: ", ")
+        return "Handed over through \(listed) and directly — Take back here removes the direct hand-over; \(takeBack)"
+    }
+
+    /// Take back on a session also covered by armed targets.
+    package static func takeBackDirectHelp(targets: [Int64]) -> String {
+        "Takes back only this session's own hand-over; "
+            + "\(names(targets)) still \(targets.count > 1 ? "hand" : "hands") it to Watchman"
+    }
+
+    /// The menu's line over Take back, for the same session.
+    package static func alsoThroughTargets(_ targets: [Int64]) -> String {
+        "Also handed over through \(names(targets)): take \(targets.count > 1 ? "them" : "it") back on \(panels(targets)) too"
+    }
+
+    /// After Take back of a finished session under armed targets: nothing
+    /// else on the session shows that Watchman still acts for it. No word of
+    /// merging: the project's `auto_merge` may leave that to the owner.
+    package static func targetsStillArmed(_ targets: [Int64]) -> String {
+        let (are, them) = targets.count > 1 ? ("are", "them") : ("is", "it")
+        return "\(names(targets)) \(are) still handed over: take \(them) back on \(panels(targets)) too, "
+            + "or Watchman keeps working on it"
+    }
+
+    /// The Watchman view's link to a covering target.
+    package static func openTarget(_ target: Int64) -> String { "Open #\(target) on the board" }
 
     /// "since 01:40"; just "on" without a time. No mode word (tuning D8:
     /// "Sleep" meant nothing to the owner).
@@ -35,15 +65,69 @@ package enum WatchmanArmingCopy {
         return "since \(clock(since, calendar))"
     }
 
+    /// What a split pane's strip leaves out of the texts below.
+    package static let stripPrefix = "Watchman · "
+
     /// The strip's chip: "Watchman · since 01:40", "Watchman · on".
     package static func stripArmed(since: Date?, calendar: Calendar = .current) -> String {
-        "Watchman · \(self.since(since, calendar: calendar))"
+        "\(stripPrefix)\(self.since(since, calendar: calendar))"
     }
 
     /// The strip's chip while the session's workbench is still learning
     /// (tuning spec §3): "Watchman · learning 42%".
     package static func stripLearning(percent: Int) -> String {
-        "Watchman · learning \(percent)%"
+        "\(stripPrefix)learning \(percent)%"
+    }
+
+    /// The strip's button while Watchman has the session with its goal (spec
+    /// 2026-12-09-watchman-mode §4): "Watchman · 2/5 · 6 h". Without criteria
+    /// only the time, without a time only the count.
+    package static func stripGoal(_ goal: WatchmanArmedState.Progress, since: Date?, now: Date) -> String {
+        let count = goal.total > 0 ? "\(goal.met)/\(goal.total)" : nil
+        let parts = [count, since.map { elapsed(since: $0, now: now) }].compactMap(\.self)
+        return stripPrefix + (parts.isEmpty ? "on" : parts.joined(separator: " · "))
+    }
+
+    /// "12 min", "6 h", "3 d": whole units, never negative.
+    package static func elapsed(since: Date, now: Date) -> String {
+        let minutes = max(0, Int(now.timeIntervalSince(since) / 60))
+        if minutes < 60 { return "\(minutes) min" }
+        let hours = minutes / 60
+        return hours < 48 ? "\(hours) h" : "\(hours / 24) d"
+    }
+
+    package static let menuGoal = "Goal and criteria…"
+    package static let menuJournal = "Journal"
+    package static let sessionIsYours = "Session is yours"
+    package static let undo = "Undo"
+    package static let toggleHeldHelp = "Watchman has this session — Take back to switch"
+    /// What gives the terminal of a session Watchman has back to the owner:
+    /// the session's own Take back, its targets', or all of them. With `note`, the
+    /// line left for the owner in that terminal; without, why ⌃` is off.
+    package static func takeBackFirst(_ state: WatchmanArmedState, note: String? = nil) -> String {
+        let targets = state.targets
+        guard !targets.isEmpty else {
+            return note.map { "Take back first. \($0)" } ?? toggleHeldHelp
+        }
+        let way = if !state.ownRow {
+            "Take \(names(targets)) back on \(panels(targets)) first."
+        } else if targets.count > 1 {
+            "Take back this session, \(names(targets)) (on their panels) first."
+        } else {
+            "Take back both this session and \(names(targets)) (on its panel) first."
+        }
+        return note.map { "\(way) \($0)" } ?? way
+    }
+
+    package static let paneTitle = "Watchman has this session"
+
+    /// What Go refuses an Undo with: whole sentences, shown as they are.
+    private static let undoRefusals: Set = [
+        "Too late to undo", "Already with Watchman", "The session is finished", "Not an agent session"
+    ]
+
+    package static func undoFailed(_ reason: String) -> String {
+        undoRefusals.contains(reason) ? reason : "Undo did not run: \(reason)"
     }
 
     /// The target panel's line: "Watchman has this target · since 01:40";
@@ -138,7 +222,7 @@ package enum WatchmanArmingCopy {
     package static let placeholder = "What this session is for, what to prefer, what to leave to you — "
         + "e.g. \"ship task 3 only; ask me before touching the schema\""
     /// The short sheet's and the tray sheet's title and confirm.
-    package static let shortTitle = handTo
+    package static let shortTitle = "Hand to Watchman"
     package static let handOver = "Hand over"
     package static let cancel = "Cancel"
     /// The edit sheet's title (from Instruction… on the chip or the panel).

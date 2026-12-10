@@ -39,6 +39,11 @@ final class EmbeddedChatWiringTests: XCTestCase {
         XCTAssertFalse(EmbeddedChatEngineFactory.savesKnowledge(contextType: "session_decision_discuss"))
     }
 
+    /// A target's Watchman chat repeats its sessions' text (#2732).
+    func testWatchmanChatDoesNotSaveKnowledge() {
+        XCTAssertFalse(EmbeddedChatEngineFactory.savesKnowledge(contextType: "watchman_goal"))
+    }
+
     /// The owner's `решили:` line stored in a Discuss thread writes no idea;
     /// the same line in another embedded chat does.
     func testADecisionPrefixInAThreadWritesNoIdea() async throws {

@@ -730,15 +730,20 @@ const (
 	WatchmanSettledByOwner = "settled by the owner without a check"
 )
 
-// watchmanOwnerMergeRationale: a merged item with this rationale is the
-// owner's merge, not Watchman's (WATCHMAN-03).
-func watchmanOwnerMergeRationale(rationale string) bool {
+// WatchmanOwnerMergeRationale reports whether a merged item with this
+// rationale is the owner's merge, not Watchman's (WATCHMAN-03).
+func WatchmanOwnerMergeRationale(rationale string) bool {
 	switch rationale {
 	case WatchmanMergedBySomeoneElse, WatchmanMergedByOwner, WatchmanSettledByOwner:
 		return true
 	}
 	return false
 }
+
+// WatchmanOwnerMergeClause is WatchmanOwnerMergeRationale as the WHERE clause
+// of a finished item (alias-free columns).
+const WatchmanOwnerMergeClause = `outcome = 'merged' AND rationale IN ('` +
+	WatchmanMergedBySomeoneElse + `', '` + WatchmanMergedByOwner + `', '` + WatchmanSettledByOwner + `')`
 
 // WatchmanMergeCallPrefix leads the error of a merge item once its gh pr
 // merge was called: "<prefix>#<n> at <RFC3339>" (the PR and the call time).
@@ -749,7 +754,7 @@ const WatchmanMergeCallPrefix = "gh pr merge called "
 // Watchman's merge step merged or called the merge on: every merge item
 // carrying the merge-call mark, whatever its state, and every one finished
 // merged with a "PR #<n> into <base>" choice that is not the owner's
-// (watchmanOwnerMergeRationale). The git learning source leaves them out (WATCHMAN-03).
+// (WatchmanOwnerMergeRationale). The git learning source leaves them out (WATCHMAN-03).
 func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID int64) (map[int64]bool, error) {
 	home, err := db.homeFolderOrZero(ctx, workbenchID)
 	if err != nil {
@@ -774,7 +779,7 @@ func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID
 				out[n] = true
 			}
 		}
-		if outcome == "merged" && !watchmanOwnerMergeRationale(rationale) {
+		if outcome == "merged" && !WatchmanOwnerMergeRationale(rationale) {
 			if _, err := fmt.Sscanf(choice, "PR #%d into", &n); err == nil && n > 0 {
 				out[n] = true
 			}

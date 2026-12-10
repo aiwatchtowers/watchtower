@@ -244,6 +244,24 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
         XCTAssertEqual(center.keyboardFocusRequest?.since, 7, "weighed from the click")
     }
 
+    /// A session Watchman has shows no terminal: neither its row's click nor
+    /// Esc sends the keyboard into the running terminal behind its view.
+    func testTheKeyboardSkipsASessionWatchmanHas() async throws {
+        let vm = makeVM()
+        let (a, _, _) = try await threeRows(vm)
+        await vm.showSession(id: a.id)
+        XCTAssertTrue(center.liveIDs.contains(a.id))
+        let state = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, goal: .init(met: 0, total: 1))
+        let watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [a.id: state])
+        vm.watchman = watchman
+
+        await vm.openSessionRow(id: a.id)
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionWatchman(a.id)])
+        XCTAssertFalse(vm.returnKeyboardToTerminal(projectID: projectID))
+        XCTAssertNil(center.keyboardFocusSerial(for: a.id))
+        withExtendedLifetime(watchman) {}
+    }
+
     /// A standalone terminal's row click puts the keyboard into it the same
     /// way — also when it is on screen already.
     func testAStandaloneRowClickPutsTheKeyboardInItsTerminal() async throws {

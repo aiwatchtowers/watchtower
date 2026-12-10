@@ -154,13 +154,19 @@ func TestChatArtifactSource_SkipsSpecReviewThreads(t *testing.T) {
 // chat is never indexed: Changed, Keys and Build all leave it out.
 func TestChatArtifactSource_SkipsTuningChats(t *testing.T) {
 	for _, contextType := range []string{"analytics_tuning", "inbox_tuning"} {
-		t.Run(contextType, func(t *testing.T) { assertTuningChatArtifactSkipped(t, contextType) })
+		t.Run(contextType, func(t *testing.T) { assertChatArtifactSkipped(t, contextType) })
 	}
 }
 
-// assertTuningChatArtifactSkipped: Analytics' tuning chat and the Inbox's
-// Tune chat (spec 2026-11-28 §4) alike.
-func assertTuningChatArtifactSkipped(t *testing.T, contextType string) {
+// TestChatArtifactSource_SkipsWatchmanChats: nor is one kept from a target's
+// Watchman chat, which repeats its sessions' text.
+func TestChatArtifactSource_SkipsWatchmanChats(t *testing.T) {
+	assertChatArtifactSkipped(t, db.WatchmanGoalContextType)
+}
+
+// assertChatArtifactSkipped: an artifact kept from a chat of contextType is
+// left out of Changed, Keys and Build.
+func assertChatArtifactSkipped(t *testing.T, contextType string) {
 	ctx := context.Background()
 	d := db.OpenTestDB(t)
 	seedChatArtifact(t, d, 1, "document", "Plan", "body")

@@ -306,6 +306,10 @@ func TestChatHistory_RefusesSessionDecisionDiscussChats(t *testing.T) {
 	assertIsolatedChatRefused(t, "session_decision_discuss")
 }
 
+func TestChatHistory_RefusesWatchmanChats(t *testing.T) {
+	assertIsolatedChatRefused(t, "watchman_goal")
+}
+
 // TestHistoryUnreadable_GoMatchesTheSharedList (#2595 final review M-3):
 // boundConversation's isolated list is the shared fixture's, which the
 // Swift copy (EmbeddedChatReplay.historyUnreadableContextTypes) is checked

@@ -849,6 +849,81 @@ final class WatchmanCenterTests: XCTestCase {
         XCTAssertNil(center.editing.goalReadErrors[1])
     }
 
+    /// Another process (the CLI, the daemon) arms the session and takes it
+    /// back: the next reread flips its pane and returns it.
+    func testArmingObservationFlipsPane() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (project, session) = try await pool.write { db -> (Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: target)
+            return (project, session)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WatchmanCenterTests-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) { try await time.sleep($0) }
+        vm.watchman = center
+        var layout = WorkspaceLayout.default
+        layout.show(.sessionChat(session))
+        vm.setLayout(layout, projectID: project)
+        center.observeArming(pool: pool)
+        await untilObserved { center.armings != nil }
+        XCTAssertEqual(vm.layout(projectID: project).primary, .sessionChat(session))
+
+        // A connection of its own: the app's observation does not see it.
+        let other = try DatabaseQueue(path: path)
+        try await other.write { try TestDatabase.armWatchman($0, "session", session) }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { vm.layout(projectID: project).primary == .sessionWatchman(session) }
+
+        try await other.write { try $0.execute(sql: "DELETE FROM watchman_arming") }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { vm.layout(projectID: project).primary == .sessionChat(session) }
+    }
+
+    /// The database cannot be read for a while: the Watchman view stays as
+    /// last read, and the next good read follows the truth again.
+    func testAFailedArmingReadKeepsThePaneAndTheNextOneRecovers() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let session = try await pool.write { db -> Int64 in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: target)
+            try TestDatabase.armWatchman(db, "session", session)
+            return session
+        }
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) { try await time.sleep($0) }
+        center.observeArming(pool: pool)
+        await untilObserved { center.heldSessions == [session] }
+
+        let other = try DatabaseQueue(path: path)
+        try await other.write { try $0.execute(sql: "ALTER TABLE watchman_arming RENAME TO arming_away") }
+        await time.pass(WatchmanCenter.armingInterval)
+        await time.untilSleeping(WatchmanCenter.armingInterval)
+        XCTAssertTrue(center.armingReadFailed)
+        XCTAssertEqual(center.heldSessions, [session])
+
+        try await other.write {
+            try $0.execute(sql: "ALTER TABLE arming_away RENAME TO watchman_arming")
+            try $0.execute(sql: "DELETE FROM watchman_arming")
+        }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.heldSessions?.isEmpty == true }
+        XCTAssertFalse(center.armingReadFailed)
+    }
+
     /// The section's goal read restarts as it opens (the rows arrive): the
     /// cancelled first read, still running, does not stop the second.
     func testRestartedGoalReadPublishesWhileTheCancelledOneRuns() async {

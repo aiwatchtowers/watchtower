@@ -282,7 +282,7 @@ extension WorkbenchesViewModel {
         var updated = layout(projectID: projectID)
         if updated.isSplit {
             updated.unsplit()
-        } else if case .session = updated.primary {
+        } else if [.terminal, .watchman].contains(WorkspaceView(updated.primary)) {
             updated.split(with: .board)
         } else if let id = activeSessionID(projectID: projectID) {
             updated.split(with: .session(id))
@@ -313,11 +313,11 @@ extension WorkbenchesViewModel {
             guard let id = sessionViewTarget(projectID: project.id) else { return }
             updated.setMode(true, sessionID: id)
             updated.show(.sessionChat(id))
-        case .report, .changes, .chat:
+        case .report, .changes, .chat, .watchman:
             guard let id = sessionViewTarget(projectID: project.id) else { return }
             let pane: WorkspacePane = switch view {
             case .report: .sessionReport(id)
-            case .chat: .sessionChat(id)
+            case .chat, .watchman: updated.offered(.sessionChat(id))
             default: .changes(id)
             }
             Self.placeBesideItsSession(pane, sessionID: id, in: &updated)
@@ -450,17 +450,20 @@ extension WorkbenchesViewModel {
     /// decides (spec 2026-11-27 rule 6): a focused shell toggles nothing, a
     /// focused agent toggles itself; any other split keeps #711's pick.
     func workchatToggleSession(projectID: Int64) -> Int64? {
+        guard let id = workchatToggleCandidate(projectID: projectID),
+              layout(projectID: projectID).togglesVisibly(sessionID: id) else { return nil }
+        return id
+    }
+
+    /// The session ⌃` picks, whether or not the toggle would change anything.
+    private func workchatToggleCandidate(projectID: Int64) -> Int64? {
         let layout = layout(projectID: projectID)
         let shown = (layout.expanded.map { [$0] } ?? [layout.primary] + (layout.secondary.map { [$0] } ?? []))
             .compactMap(WorkspaceLayout.sessionID(of:))
         let focused = terminalCenter?.focusOrder.last(where: shown.contains)
         if let focused, !offersSessionViews(focused, projectID: projectID) { return nil }
-        guard var id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
-        if !offersSessionViews(id, projectID: projectID) {
-            guard let focused else { return nil }
-            id = focused
-        }
-        return layout.togglesVisibly(sessionID: id) ? id : nil
+        guard let id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
+        return offersSessionViews(id, projectID: projectID) ? id : focused
     }
 
     /// The pane ⌃` swaps out — the toggle session's terminal or Workchat
@@ -470,6 +473,15 @@ extension WorkbenchesViewModel {
     func workchatTogglePane(projectID: Int64) -> WorkspacePane? {
         guard let id = workchatToggleSession(projectID: projectID) else { return nil }
         return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
+    }
+
+    /// Why ⌃` is off, when Watchman's having the session it picks is the
+    /// reason, and what to take back; empty while ⌃` works or is off for
+    /// another reason (a focused shell).
+    func workchatToggleHelp(projectID: Int64) -> String {
+        guard let id = workchatToggleCandidate(projectID: projectID),
+              layout(projectID: projectID).isWithWatchman(id) else { return "" }
+        return WatchmanArmingCopy.takeBackFirst(watchman?.armedState(sessionID: id) ?? .unarmed)
     }
 
     /// The keyboard went into session `id`'s Workchat (its composer or its
@@ -601,7 +613,7 @@ extension WorkbenchesViewModel {
         if layout.isSplit, let own {
             layout.reveal(pane, keeping: own)
         } else {
-            layout.primary = own ?? .session(id)
+            layout.primary = own ?? layout.offered(.session(id))
             layout.split(with: pane)
         }
     }

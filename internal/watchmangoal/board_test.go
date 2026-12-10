@@ -29,7 +29,8 @@ func (c countingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return countingConn{conn, c.n}, nil
 }
 
-// countingConn offers only Prepare, so every statement passes through it.
+// countingConn offers only Prepare and BeginTx, so every statement passes
+// through it.
 type countingConn struct {
 	driver.Conn
 	n *atomic.Int64
@@ -38,6 +39,10 @@ type countingConn struct {
 func (c countingConn) Prepare(q string) (driver.Stmt, error) {
 	c.n.Add(1)
 	return c.Conn.Prepare(q)
+}
+
+func (c countingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 }
 
 func TestGoalBoard_OneQuery(t *testing.T) {

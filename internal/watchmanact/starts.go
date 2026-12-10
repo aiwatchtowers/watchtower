@@ -53,6 +53,9 @@ type StartReq struct {
 	// FolderID is the workbench folder the session is started for (0 = the
 	// home folder): the replaced or fixed session's, the target's.
 	FolderID int64
+	// Wanted, when set, is asked last before the start is claimed; false
+	// starts nothing (errStartUnwanted), the request settled by Wanted itself.
+	Wanted func() bool
 	// root is the armed target canStart resolved for TargetID (0 =
 	// TargetID): the cap a cap card settles.
 	root int64
@@ -86,6 +89,10 @@ var beforeCapPark = func() {}
 // worktree list unreadable, the branch not fetched, its worktree not made):
 // the start is asked again after StartRetryAfter, no attempt spent.
 var errPlaceDeferred = errors.New("the start's place could not be made")
+
+// errStartUnwanted marks a start its StartReq.Wanted refused: nothing was
+// claimed, and the requesting item is already settled.
+var errStartUnwanted = errors.New("the start is no longer wanted")
 
 // placeCardPrefix leads placeCard's text.
 const placeCardPrefix = "Watchman could not make a place for "
@@ -294,9 +301,10 @@ func (t *Twin) lockStarts(keys ...int64) (release func(), ok bool) {
 // MaxAttempts-th failure for the same (target, cause, item), ends in one
 // card — or, with r.FailPark, in the requesting item parked. started is false
 // when nothing was started; sid is the session a start made. err only for a
-// start that failed short of that final card, for a read that failed, or
+// start that failed short of that final card, for a read that failed, for
 // errStartStale (a read changed under it — the cap at the park, the armed
-// target at the claim: nothing settled, try again next pass).
+// target at the claim: nothing settled, try again next pass), or for
+// errStartUnwanted.
 //
 // The card writer finishes the requesting item without a lease check: a
 // caller whose own finish of that item then reports a stale lease treats it
@@ -324,6 +332,9 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	t.oweSweep(r.TargetID)
 	if ok, _, err := t.canStartUnder(ctx, r, root); err != nil || !ok {
 		return false, 0, err // errStartStale included: the caller tries again next pass
+	}
+	if r.Wanted != nil && !r.Wanted() {
+		return false, 0, errStartUnwanted
 	}
 	now := t.d.Clock()
 	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, RootID: root, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replaces: r.Replacing},

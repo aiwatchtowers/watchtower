@@ -200,8 +200,8 @@ func WatchmanGoalTasks(ctx context.Context, q Querier, targetID int64) ([]Target
 	return scanTargetRows(rows)
 }
 
-// WatchmanGoalSession is a session that worked on a goal.
-type WatchmanGoalSession struct {
+// WatchmanGoalWorker is a session that worked on a goal, armed or not.
+type WatchmanGoalWorker struct {
 	ID            int64
 	TargetID      int64
 	FinishSummary string
@@ -210,10 +210,10 @@ type WatchmanGoalSession struct {
 	FolderPath    string        // the checkout it was started in, which may be gone
 }
 
-// WatchmanGoalSessions lists the agent sessions bound to targetID or under
+// WatchmanGoalWorkers lists the agent sessions bound to targetID or under
 // it, finished ones included, the newest activity last; at most limit (the
 // newest ones), a negative limit = all.
-func (db *DB) WatchmanGoalSessions(ctx context.Context, targetID int64, limit int) ([]WatchmanGoalSession, error) {
+func (db *DB) WatchmanGoalWorkers(ctx context.Context, targetID int64, limit int) ([]WatchmanGoalWorker, error) {
 	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT id, target_id, finish_summary, branch, folder, folder_path FROM (
 			SELECT id, target_id, COALESCE(finish_summary, '') AS finish_summary, COALESCE(worktree_branch, '') AS branch,
 				workbench_folder_id AS folder, folder_path, last_active_at FROM terminal_sessions
@@ -223,9 +223,9 @@ func (db *DB) WatchmanGoalSessions(ctx context.Context, targetID int64, limit in
 		return nil, fmt.Errorf("reading the sessions of the goal of target %d: %w", targetID, err)
 	}
 	defer rows.Close()
-	var out []WatchmanGoalSession
+	var out []WatchmanGoalWorker
 	for rows.Next() {
-		var s WatchmanGoalSession
+		var s WatchmanGoalWorker
 		if err := rows.Scan(&s.ID, &s.TargetID, &s.FinishSummary, &s.Branch, &s.FolderID, &s.FolderPath); err != nil {
 			return nil, fmt.Errorf("reading the sessions of the goal of target %d: %w", targetID, err)
 		}
@@ -284,8 +284,12 @@ func (db *DB) WatchmanItemByID(ctx context.Context, id int64) (WatchmanItem, err
 // Watchman writes into a goal's chat outside a turn (a decision line, a
 // goal-reached report). Such a row is no turn's answer: the chat's history
 // for the model and its newest-reply check leave it out
-// (chatstore.NotWatchmanNoteSQL).
+// (NotWatchmanNoteSQL).
 const WatchmanChatKeyPrefix = "watchman:"
+
+// NotWatchmanNoteSQL keeps the chat_messages rows (alias m) that are not such
+// notes.
+const NotWatchmanNoteSQL = `(m.client_key IS NULL OR m.client_key NOT LIKE '` + WatchmanChatKeyPrefix + `%')`
 
 // WatchmanItemChatKey is the client_key of journal item itemID's decision
 // line.

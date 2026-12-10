@@ -27,7 +27,7 @@ const (
 // checkouts are the roots a run may count in: the repositories of the goal's
 // folders with all their worktrees, and the checkouts its sessions were
 // started in, also when those are gone.
-func (r *judgeRun) checkouts(ctx context.Context, dirs []string, sessions []db.WatchmanGoalSession) []string {
+func (r *judgeRun) checkouts(ctx context.Context, dirs []string, sessions []db.WatchmanGoalWorker) []string {
 	var roots []string
 	add := func(dir string) {
 		if dir = realPath(dir); !slices.Contains(roots, dir) {

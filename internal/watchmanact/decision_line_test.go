@@ -100,6 +100,10 @@ func TestDecisionLine_OnlyDecisions(t *testing.T) {
 	for outcome, want := range map[string]bool{OutcomeMerged: true, OutcomeApproved: true, OutcomeHanded: true, "owner_first": false, "superseded": false, "overridden": false} {
 		assert.Equal(t, want, decisionLine(db.WatchmanItem{Outcome: outcome, Question: "q"}) != "", outcome)
 	}
+	for _, owners := range []string{db.WatchmanMergedByOwner, db.WatchmanSettledByOwner, db.WatchmanMergedBySomeoneElse} {
+		assert.Empty(t, decisionLine(db.WatchmanItem{Outcome: OutcomeMerged, Question: "q", Choice: "PR #7 into main", Rationale: owners}), owners)
+	}
+	assert.NotEmpty(t, decisionLine(db.WatchmanItem{Outcome: OutcomeMerged, Question: "q", Choice: "PR #7 into main", Rationale: "merge commit abc"}))
 	assert.Empty(t, decisionLine(db.WatchmanItem{Outcome: OutcomeParked, Question: "q"}))
 	assert.NotEmpty(t, decisionLine(db.WatchmanItem{Outcome: OutcomeParked, Question: "q", Choice: "c"}))
 }

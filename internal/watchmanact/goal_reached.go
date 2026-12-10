@@ -33,8 +33,8 @@ type planState struct {
 	workbench int64
 	mode      string // auto_merge: off | umbrella | all
 	tasks     []db.Target
-	sessions  []db.WatchmanGoalSession // the newest judgeSessionsMax
-	workers   []db.WatchmanGoalSession // all of them
+	sessions  []db.WatchmanGoalWorker // the newest judgeSessionsMax
+	workers   []db.WatchmanGoalWorker // all of them
 	// arming is the goal's rows at the start of the run: one taken back and
 	// armed again while the judge works is not among them and stays, and so
 	// does one that left the goal meanwhile (reach reads them again).
@@ -63,7 +63,7 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 	if p.tasks, err = db.WatchmanGoalTasks(ctx, r.DB, r.goal.TargetID); err != nil {
 		return p, err
 	}
-	if p.workers, err = r.DB.WatchmanGoalSessions(ctx, r.goal.TargetID, -1); err != nil {
+	if p.workers, err = r.DB.WatchmanGoalWorkers(ctx, r.goal.TargetID, -1); err != nil {
 		return p, err
 	}
 	p.sessions = p.workers[max(0, len(p.workers)-judgeSessionsMax):]

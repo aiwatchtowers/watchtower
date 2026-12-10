@@ -267,6 +267,10 @@ func TestJudge_OwnerEditMidRunWins(t *testing.T) {
 
 func TestJudge_TriggerMidRunStaysDue(t *testing.T) {
 	e := newJudgeEnv(t)
+	// The board write stamps the real time: the run starts at it too, or the
+	// trigger falls after the run's lease.
+	e.clock = time.Now()
+	e.setDue(e.clock)
 	task := e.task("in_progress")
 	raw := e.allMet()
 	e.reply = func(context.Context) (string, error) {

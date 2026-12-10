@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
 
@@ -75,6 +76,18 @@ func (j *job) ownerMerges() (owner, ok bool) {
 	}
 	j.holdFor(ownerMergeDefer)
 	return false, false
+}
+
+// mergeStillOurs is the check right before a session is started to make the
+// merge: the setting may have changed since the pass's gate, while the start's
+// place was made. False leaves the item settled: a merge that became the
+// owner's is judged by the next pass, an unreadable setting holds it.
+func (j *job) mergeStillOurs() bool {
+	owner, ok := j.ownerMerges()
+	if ok && owner {
+		j.release()
+	}
+	return ok && !owner
 }
 
 // holdFor puts the item back for d as if the pass never ran: no attempt
@@ -319,11 +332,13 @@ func landedByContent(ctx context.Context, run RunFunc, dir, umbrellaRef, head st
 var beforeMergeCall = func() {}
 
 // watchmanMerges reports whether Watchman lands the work of it's session: the
-// project's auto_merge over the branch's base. The base is read from the
-// board and the session's checkout (no gh call on a decision): the default
-// branch is the one origin/HEAD names there, and without it the base is not
-// known and the owner merges. The work of a session on the umbrella's own
-// target, or on its branch, goes into the default branch.
+// project's auto_merge over the merge case of its branch, as at the gate
+// (leftToOwner). The branch is the one a review of the session would read now
+// (tools.ResolveReviewSource), since the gate merges a reviewed branch; while
+// that is no work branch (the default branch, a detached HEAD) it is the one
+// the session's target records. There is no gh call on a decision: the default
+// branch is the one origin/HEAD names locally, and without it the base is not
+// known and the owner merges.
 func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, error) {
 	mode, err := mergeModeFor(d, it.WorkbenchID)
 	if err != nil || mode != "umbrella" {
@@ -333,22 +348,36 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 	if err != nil || start == 0 {
 		return false, err
 	}
-	s, err := d.GetTerminalSession(it.SessionID)
+	wb, err := d.GetWorkbench(it.WorkbenchID)
+	if err != nil {
+		return false, err
+	}
+	src, repo, err := tools.ResolveReviewSource(ctx, d, wb, it.SessionID)
 	if err != nil {
 		return false, err
 	}
 	const origin = "refs/remotes/origin/"
-	def, err := GitRead(ctx, s.FolderPath, "git", "symbolic-ref", "--quiet", origin+"HEAD")
+	ref, err := GitRead(ctx, src.Folder, "git", "symbolic-ref", "--quiet", origin+"HEAD")
 	if err != nil {
 		return false, fmt.Errorf("reading the default branch from origin/HEAD: %w", err)
 	}
-	umbrella, carrier, err := umbrellaOf(d, start, strings.TrimPrefix(strings.TrimSpace(string(def)), origin))
-	if err != nil || umbrella == "" || carrier == start {
-		return false, err
-	}
-	tg, err := d.GetTargetByID(int(start))
+	def := strings.TrimPrefix(strings.TrimSpace(string(ref)), origin)
+	umbrella, _, err := umbrellaOf(d, start, def)
 	if err != nil {
 		return false, err
 	}
-	return strings.TrimSpace(tg.Branch) != umbrella, nil
+	branch := src.Branch()
+	if branch == "" {
+		if branch, err = repo.HeadBranch(ctx); err != nil {
+			return false, fmt.Errorf("reading the session's branch: %w", err)
+		}
+	}
+	if branch == "" || branch == def {
+		tg, err := d.GetTargetByID(int(start))
+		if err != nil {
+			return false, err
+		}
+		branch = strings.TrimSpace(tg.Branch)
+	}
+	return slices.Contains(branchCase(branch, umbrella, def).allowedModes(), mode), nil
 }
