@@ -343,7 +343,11 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 	if j.labelParks(ctx, watchman.Redact(text)) {
 		return false
 	}
-	it.WorkbenchID, it.Situation, it.DecidedBefore = j.it.WorkbenchID, situation, j.now()
+	if it.Situation != "" { // the goal's criteria not met, for the model only; first, past any clip
+		it.Situation += "\n\n"
+	}
+	it.Situation += situation
+	it.WorkbenchID, it.DecidedBefore = j.it.WorkbenchID, j.now()
 	it.Fact, it.Contract = fact, fact != ""
 	it.ItemID, it.SessionID = j.it.ID, j.it.SessionID
 	dec, err := j.t.d.Decide(ctx, it)

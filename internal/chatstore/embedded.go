@@ -299,6 +299,12 @@ type TuneNewestReply struct {
 	MaxID   int64
 }
 
+// NotWatchmanNoteSQL keeps the chat_messages rows (alias m) that are not
+// Watchman's own notes in a goal's chat: the decision lines and the report of
+// a reached goal (client_key under db.WatchmanChatKeyPrefix). They answer no
+// turn, so they are no newest reply and no part of a turn's history.
+const NotWatchmanNoteSQL = `(m.client_key IS NULL OR m.client_key NOT LIKE '` + db.WatchmanChatKeyPrefix + `%')`
+
 // NewestTuneReply reads conversation conv's newest reply for a composed
 // Retry's --expect-reply check, under the turn lock, in one statement: the
 // chat's existence and its replies come from one snapshot, so a delete
@@ -308,9 +314,9 @@ type TuneNewestReply struct {
 func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewestReply, found bool, err error) {
 	var contextType sql.NullString
 	err = d.QueryRowContext(ctx, `SELECT c.context_type,
-		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'
+		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant' AND `+NotWatchmanNoteSQL+`
 			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 0),
-		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'), 0)
+		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant' AND `+NotWatchmanNoteSQL+`), 0)
 		FROM chat_conversations c WHERE c.id = ?`, conv).Scan(&contextType, &newest.ByOrder, &newest.MaxID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TuneNewestReply{}, false, nil
