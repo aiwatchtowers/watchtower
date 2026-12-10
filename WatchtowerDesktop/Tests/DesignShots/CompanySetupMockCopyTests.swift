@@ -33,7 +33,7 @@ final class CompanySetupMockCopyTests: XCTestCase {
 
     func testWizardStepsAndHints() {
         XCTAssertEqual(Copy.railSteps,
-                       ["Services", "Slack", "Google", "Atlassian", "Linear", "Microsoft 365", "Link deny list", "Publish"])
+                       ["Services", "Slack", "Google", "Atlassian", "Linear", "Microsoft 365", "Publish"])
         XCTAssertEqual(Copy.stepLine(2), Copy.narrowStepLine)
         // The owner's first step: one row per supported service, the MCP note under them.
         XCTAssertEqual(Copy.servicesTitle, "What does your company use?")
@@ -121,7 +121,7 @@ final class CompanySetupMockCopyTests: XCTestCase {
         XCTAssertEqual(Copy.useOwnGoogle, CompanyBanner.Action.useOwnGoogle.title)
         XCTAssertEqual(Copy.connectTokenButton, CompanyBanner.Action.connectWithToken.title)
         XCTAssertEqual(Copy.setupInProgress, Pres.zone(
-            companies: [], errors: [], draft: .inProgress(company: "Acme", step: "Atlassian", index: 3, count: 8),
+            companies: [], errors: [], draft: .inProgress(company: "Acme", step: "Atlassian", index: 3, count: 7),
             accounts: [], portBusy: false, loading: false
         ).setup?.text)
         XCTAssertEqual(Copy.companiesReadFailed, "Could not read the company setups: acme.json is damaged.")
@@ -241,7 +241,7 @@ final class CompanySetupMockCopyTests: XCTestCase {
         XCTAssertEqual(Copy.wizardTitle, Model.wizardTitle)
         XCTAssertEqual(Copy.wizardIntro, Model.wizardIntro)
         XCTAssertEqual(Copy.railSteps, [Model.Step.services] .map(Model.railName)
-            + CompanyVendor.allCases.map { Model.railName(.vendor($0)) } + [Model.railName(.denyList), Model.railName(.publish)])
+            + CompanyVendor.allCases.map { Model.railName(.vendor($0)) } + [Model.railName(.publish)])
         XCTAssertEqual([Copy.railDone, Copy.railReused, Copy.railSkipped, Copy.railWaiting],
                        [Model.StepMark.done, .reused, .skipped, .waiting].compactMap(Model.railWord))
         XCTAssertEqual(Copy.changeServices, Model.changeServices)
@@ -343,12 +343,6 @@ final class CompanySetupMockCopyTests: XCTestCase {
         XCTAssertEqual(Copy.consentLinkLabel, Model.consentLinkLabel)
         XCTAssertEqual(Copy.checkAgain, Model.checkAgain)
         XCTAssertEqual(Copy.microsoftRejected, Model.rejectedLine(.microsoft, code: "AADSTS700016", tenant: "0000-acme"))
-        // Deny list.
-        XCTAssertEqual(Copy.denyTitle, Model.railName(.denyList))
-        XCTAssertEqual(Copy.denyBody, Model.denyBody)
-        XCTAssertEqual(Copy.addHost, Model.addHostLabel)
-        XCTAssertEqual(Copy.add, Model.addTitle)
-        XCTAssertEqual(Copy.denyInvalid, Model.denyInvalid)
         // Publish.
         XCTAssertEqual(Copy.companyName, Model.companyNameLabel)
         XCTAssertEqual(Copy.publishCaption, Model.publishCaption)

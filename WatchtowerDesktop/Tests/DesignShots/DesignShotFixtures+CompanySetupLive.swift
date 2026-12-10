@@ -95,7 +95,7 @@ enum CompanyWizardLive {
     /// A fresh setup with every service ticked, walked to `target`: Slack
     /// reuses the found app (diff, then Update the app), Google and Atlassian
     /// pass their sign-in checks, Linear passes its dry check unless skipped,
-    /// Microsoft waits for admin consent, the deny list gets two hosts.
+    /// Microsoft waits for admin consent.
     private static func walked(to target: Model.Step, _ walk: Walk = Walk()) -> (Model, CompanyScriptedCLI) {
         let (model, cli) = fresh(candidates: [slackCandidate] + walk.googleCandidates, setups: noSetups)
         for v in CompanyVendor.allCases where !model.ticked.contains(v) { model.toggle(v) }
@@ -110,8 +110,7 @@ enum CompanyWizardLive {
 
     private static func settle(_ model: Model, _ cli: CompanyScriptedCLI, _ walk: Walk) {
         switch model.current {
-        case .services, .denyList:
-            if model.current == .denyList { addHosts(model) }
+        case .services:
             run { await model.next() }
         case let .vendor(v) where walk.skip.contains(v):
             run { await model.skip() }
@@ -166,13 +165,6 @@ enum CompanyWizardLive {
         model.createNew()
         model.setField(.microsoft, .clientID, "4b1e0c9d-0000-4f00-a000-00000000077a")
         model.setField(.microsoft, .tenantID, "0000-acme")
-    }
-
-    private static func addHosts(_ model: Model) {
-        for host in Copy.denyHosts where !model.draft.denyHosts.contains(host) {
-            model.hostField = host
-            model.addHost()
-        }
     }
 
     /// Runs `work` to its end on the main actor, turning the run loop meanwhile.
@@ -339,7 +331,7 @@ enum CompanyWizardLive {
             let (model, _) = walked(to: .vendor(.linear), Walk(skip: []))
             model.createNew()
             return model
-        case "microsoft-create", "microsoft-adminConsent", "microsoft-checkFailed":
+        default: // microsoft-create, microsoft-adminConsent, microsoft-checkFailed
             let (model, cli) = walked(to: .vendor(.microsoft))
             fillMicrosoft(model)
             if name == "microsoft-adminConsent" {
@@ -348,15 +340,6 @@ enum CompanyWizardLive {
             } else if name == "microsoft-checkFailed" {
                 cli.on(["company", "check", "microsoft"], [#"{"result":"rejected","code":"AADSTS700016"}"#])
                 run { await model.next() }
-            }
-            return model
-        default: // denyList, denyList-invalid
-            let (model, _) = walked(to: .denyList, Walk(microsoftWaits: false))
-            if name == "denyList" {
-                addHosts(model)
-            } else {
-                model.hostField = "https://intranet.example.com/home"
-                model.addHost()
             }
             return model
         }

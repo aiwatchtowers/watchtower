@@ -22,14 +22,13 @@ import Observation
 @Observable
 package final class CompanySetupWizardModel {
     package enum Step: Hashable, Sendable {
-        case services, vendor(CompanyVendor), denyList, publish
+        case services, vendor(CompanyVendor), publish
 
         /// The draft's `step`.
         package var draftName: String {
             switch self {
             case .services: "services"
             case let .vendor(v): v.rawValue
-            case .denyList: "deny_list"
             case .publish: "publish"
             }
         }
@@ -37,8 +36,8 @@ package final class CompanySetupWizardModel {
         init?(draftName: String) {
             switch draftName {
             case "services": self = .services
-            case "deny_list": self = .denyList
-            case "publish": self = .publish
+            // The removed "Link deny list" step: saved progress there resumes on Publish.
+            case "deny_list", "publish": self = .publish
             default:
                 guard let v = CompanyVendor(rawValue: draftName) else { return nil }
                 self = .vendor(v)
@@ -196,9 +195,6 @@ package final class CompanySetupWizardModel {
     /// The create found the workspace's own Watchtower app, which this Mac
     /// knows only by its Client ID: the link field asks for it.
     package private(set) var slackFoundExisting = false
-    /// The deny list's field and its problem.
-    package var hostField = ""
-    package private(set) var hostInvalid = false
 
     @ObservationIgnored private let makeStreamer: @MainActor () -> (any CLILineStreaming)?
     private var streamer: (any CLILineStreaming)? { makeStreamer() }
@@ -260,20 +256,18 @@ package final class CompanySetupWizardModel {
     }
 
     package var steps: [Step] {
-        [.services] + ticked.map(Step.vendor) + [.denyList, .publish]
+        [.services] + ticked.map(Step.vendor) + [.publish]
     }
 
     package func marks() -> [Step: StepMark] {
         var out: [Step: StepMark] = [:]
         let currentIndex = steps.firstIndex(of: current) ?? 0
-        for (index, step) in steps.enumerated() {
+        for step in steps {
             switch step {
             case .services:
                 out[step] = currentIndex > 0 ? .done : .notStarted
             case let .vendor(v):
                 out[step] = vendorMark(v)
-            case .denyList:
-                out[step] = currentIndex > index ? .done : .notStarted
             case .publish:
                 if case .done = publishState { out[step] = .done } else { out[step] = .notStarted }
             }
@@ -558,8 +552,6 @@ package final class CompanySetupWizardModel {
         slackFoundExisting = false
         slackClientID = ""
         slackConfirming = false
-        hostField = ""
-        hostInvalid = false
         googleFileProblem = false
         alreadyHaveSelected = [:]
         dropWarning = nil
@@ -1364,33 +1356,6 @@ package final class CompanySetupWizardModel {
         }
     }
 
-    // MARK: Deny list (§2.9)
-
-    /// **Add**: a host name only (no scheme, path, port or wildcard).
-    package func addHost() {
-        let host = hostField.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard Self.isHostName(host) else {
-            hostInvalid = true
-            return
-        }
-        hostInvalid = false
-        hostField = ""
-        if !draft.denyHosts.contains(host) { draft.denyHosts.append(host) }
-    }
-
-    package func removeHost(_ host: String) {
-        draft.denyHosts.removeAll { $0 == host }
-    }
-
-    static func isHostName(_ host: String) -> Bool {
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.count >= 2, host.count <= 253, let top = labels.last, !top.allSatisfy(\.isNumber) else { return false }
-        return labels.allSatisfy { label in
-            !label.isEmpty && label.count <= 63 && label.first != "-" && label.last != "-"
-                && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-        }
-    }
-
     // MARK: The primary action
 
     /// **Continue** and its variants, for the current step.
@@ -1400,8 +1365,6 @@ package final class CompanySetupWizardModel {
             return Primary(title: Self.continueTitle, enabled: canContinueServices)
         case let .vendor(v):
             return vendorPrimary(v)
-        case .denyList:
-            return Primary(title: Self.continueTitle, enabled: true)
         case .publish:
             switch publishState {
             case .running: return Primary(title: Self.publishTitle, enabled: false)
@@ -1467,7 +1430,7 @@ package final class CompanySetupWizardModel {
     package func next() async {
         guard primary.enabled else { return }
         switch current {
-        case .services, .denyList:
+        case .services:
             await advance()
         case let .vendor(v):
             await vendorNext(v)
