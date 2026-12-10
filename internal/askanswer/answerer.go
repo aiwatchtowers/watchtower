@@ -36,6 +36,9 @@ const (
 	DeliveryNoSession  = "no_session"
 	DeliveryCannotType = "cannot_type"
 	DeliveryAutomation = "automation"
+	// DeliveryDropped: the line's own check refused it, nothing was typed
+	// (DeliverLineUnsure).
+	DeliveryDropped = "dropped"
 )
 
 // Deliver outcomes (session-host's DeliveredMsg): the line was submitted with
@@ -314,9 +317,11 @@ func (a *Answerer) DeliverLine(ctx context.Context, sessionID int64, line string
 // ErrDeliverNotSent), the run was lost after the paste
 // (DeliverLostAfterPaste), or the Return's write failed after it
 // (DeliverReturnLost). A caller that must never type a line twice treats
-// such a line as delivered.
-func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line string) (delivery string, unsure bool) {
-	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
+// such a line as delivered. still (nil = always) is asked right before the
+// line is typed, now or by a later DeliverHeld: false drops the line for good
+// (DeliveryDropped).
+func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line string, still func() bool) (delivery string, unsure bool) {
+	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still})
 }
 
 // DeliverLineOnce is DeliverLine that never keeps the line for later: with
@@ -356,6 +361,9 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 	if s, _, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock()); !fresh || sessionstate.NeedsApproval(s) {
 		a.hold(line)
 		return DeliveryHeld, false
+	}
+	if line.still != nil && !line.still() {
+		return DeliveryDropped, false
 	}
 	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{
 		SessionID: line.sessionID, Run: live.Run, Text: line.line, Settle: SubmitSettle,

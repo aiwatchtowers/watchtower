@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 )
@@ -45,15 +46,28 @@ func mergeModeFor(d *db.DB, workbenchID int64) (string, error) {
 	return s.Values["auto_merge"].Value, nil
 }
 
+// leftToOwner reads whether auto_merge leaves this merge to the owner. Until
+// the merge place was read only "all" says it does not.
+func (j *job) leftToOwner() (bool, error) {
+	mode, err := mergeModeFor(j.t.d.DB, j.it.WorkbenchID)
+	if err != nil {
+		return false, err
+	}
+	if j.place == nil {
+		return mode != "all", nil
+	}
+	return !slices.Contains(j.place.mergeCase().allowedModes(), mode), nil
+}
+
 // ownerMerges reports whether the merge is the owner's on this project. ok is
 // false when the setting cannot be read: the item is held for
 // ownerMergeDefer and the caller merges nothing. The error is logged once per
 // item until a read succeeds.
-func (j *job) ownerMerges(p mergePlace) (owner, ok bool) {
-	mode, err := mergeModeFor(j.t.d.DB, j.it.WorkbenchID)
+func (j *job) ownerMerges() (owner, ok bool) {
+	owner, err := j.leftToOwner()
 	if err == nil {
 		delete(j.t.settingsUnread, j.it.ID)
-		return !slices.Contains(p.mergeCase().allowedModes(), mode), true
+		return owner, true
 	}
 	if !j.t.settingsUnread[j.it.ID] {
 		j.t.settingsUnread[j.it.ID] = true
@@ -77,8 +91,8 @@ func (j *job) holdFor(d time.Duration) {
 
 // parkUnlessOwner ends a wait past mergeWaitMax: parked for reason, or
 // deferred for d again when the merge is the owner's, who may take his time.
-func (j *job) parkUnlessOwner(ctx context.Context, p mergePlace, reason string, d time.Duration) {
-	switch owner, ok := j.ownerMerges(p); {
+func (j *job) parkUnlessOwner(ctx context.Context, reason string, d time.Duration) {
+	switch owner, ok := j.ownerMerges(); {
 	case !ok:
 	case owner:
 		j.deferFor(d)
@@ -89,16 +103,23 @@ func (j *job) parkUnlessOwner(ctx context.Context, p mergePlace, reason string, 
 
 // stopPRForOwner is stopForOwner for an open PR. While GitHub has not said
 // whether it merges cleanly the card waits, up to unknownMax from the first
-// such read (a restart counts anew); a pending gesture is answered at once.
+// such read (a restart counts anew); a pending gesture is answered at once. A
+// card of another PR, which this one replaced, is dropped and the wait starts
+// anew.
 func (j *job) stopPRForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 	if pr.Mergeable == "UNKNOWN" && j.it.OwnerMergeAsk.Ask == "" {
+		wait := j.holdFor
+		if card := j.it.OwnerMergeCard; card != nil && card.PR != pr.Number {
+			delete(j.t.unknownSince, j.it.ID)
+			wait = j.deferFor
+		}
 		since, seen := j.t.unknownSince[j.it.ID]
 		if !seen {
 			since = j.now()
 			j.t.unknownSince[j.it.ID] = since
 		}
 		if j.now().Sub(since) < unknownMax {
-			j.holdFor(unknownRetry)
+			wait(unknownRetry)
 			return
 		}
 	}
@@ -108,8 +129,8 @@ func (j *job) stopPRForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 // stopForOwner leaves the merge to the owner: the item waits with its card
 // (pr nil = a task into its umbrella), and the agent of a task is told once,
 // when the item reaches the gate, not to merge it — in the item's session and
-// in the one started to make that merge, if any. A "check" that got here found
-// nothing landed.
+// in the one started to make that merge, if any, which is told on a later
+// pass while it is not up yet. A "check" that got here found nothing landed.
 func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 	card := db.OwnerMergeCard{Base: p.umbrella, Branch: p.branch}
 	if pr != nil {
@@ -123,6 +144,8 @@ func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 			log.Printf("watchman twin: %v", err)
 			return
 		}
+		// Also when the card's place changed: the look was at the new one.
+		card.NotLandedAt = now.UTC().Format(time.RFC3339)
 	}
 	notBefore := now.Add(ownerMergeDefer)
 	first, ok, err := d.NoteWatchmanOwnerMerge(j.it.ID, j.lease, card, served, notBefore, now)
@@ -134,19 +157,73 @@ func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 		return
 	}
 	j.t.wakeAt(notBefore)
-	if !first || pr != nil {
+	if pr != nil {
 		return
 	}
-	started, err := d.WatchmanFixSession(j.it.ID)
-	if err != nil {
-		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	if first {
+		started, err := d.WatchmanFixSession(j.it.ID)
+		if err != nil {
+			log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+		}
+		j.t.stopOwed[j.it.ID] = started
+		if j.it.SessionID != 0 {
+			j.tellOwnerMerges(ctx, j.it.SessionID, p)
+		}
 	}
+	if id := j.t.stopOwed[j.it.ID]; id != 0 && (j.tellOwnerMerges(ctx, id, p) || j.sessionEnded(id)) {
+		delete(j.t.stopOwed, j.it.ID)
+	}
+}
+
+// tellOwnerMerges tells the agent of session not to merge p's branch; false
+// when the line reached nobody. Right before typing, also a held line, the
+// session must still be handed to Watchman (WATCHMAN-04) and the merge must
+// not be Watchman's again; a setting that cannot be read leaves it the
+// owner's.
+func (j *job) tellOwnerMerges(ctx context.Context, session int64, p mergePlace) bool {
 	// "Watchman: " as in fixLine: never read as the owner's words.
 	line := fmt.Sprintf("Watchman: Merging into %s is the owner's on this project: do not merge it; the owner will.", p.umbrella)
-	for _, id := range []int64{j.it.SessionID, started} {
-		if id != 0 {
-			log.Printf("watchman twin: item %d: telling session %d the owner merges: %s", j.it.ID, id, j.t.d.Answerer.DeliverLine(ctx, id, line))
+	res, unsure := j.t.d.Answerer.DeliverLineUnsure(ctx, session, line, func() bool {
+		if owner, err := j.leftToOwner(); err == nil && !owner {
+			return false
 		}
+		return j.sessionArmed(session)
+	})
+	log.Printf("watchman twin: item %d: telling session %d the owner merges: %s", j.it.ID, session, res)
+	return unsure || (res != askanswer.DeliveryNoSession && res != askanswer.DeliveryDropped)
+}
+
+// sessionArmed reports whether session itself is handed to Watchman; a failed
+// read is logged and says no.
+func (j *job) sessionArmed(session int64) bool {
+	armed, err := j.t.d.DB.WatchmanItemArmed(session, 0)
+	if err != nil {
+		log.Printf("watchman twin: item %d: nothing typed into session %d: %v", j.it.ID, session, err)
+	}
+	return err == nil && armed
+}
+
+// sessionEnded reports whether session is finished or deleted.
+func (j *job) sessionEnded(session int64) bool {
+	s, err := j.t.d.DB.GetTerminalSession(session)
+	if err != nil {
+		return errors.Is(err, db.ErrTerminalSessionNotFound)
+	}
+	return s.Finished
+}
+
+// mergeStillOurs is the check of a merge request typed into session, asked
+// right before typing, also for a held line: the merge is Watchman's by a
+// setting that can be read. A refusal is noted in mergeDropped, so the
+// request does not count as made.
+func (j *job) mergeStillOurs(session int64) func() bool {
+	return func() bool {
+		owner, err := j.leftToOwner()
+		if err == nil && !owner && (session == j.it.SessionID || j.sessionArmed(session)) {
+			return true
+		}
+		j.t.mergeDropped.Store(j.it.ID, true)
+		return false
 	}
 }
 

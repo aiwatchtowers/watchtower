@@ -449,6 +449,54 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			}
 		})
 	}
+	// "Do not merge" goes only into a session still handed to Watchman, each
+	// receiver judged by itself: the item's own, and the one started to make
+	// the merge.
+	for name, c := range map[string]struct {
+		takeBack func(m *fixStartEnv) int64
+		told     func(m *fixStartEnv) int64
+	}{
+		"item's session taken back": {func(m *fixStartEnv) int64 { return m.session }, func(*fixStartEnv) int64 { return 601 }},
+		"fix session taken back":    {func(*fixStartEnv) int64 { return 601 }, func(m *fixStartEnv) int64 { return m.session }},
+	} {
+		t.Run(name+"/no stop line", func(t *testing.T) {
+			for _, held := range []bool{false, true} {
+				m := newFixStartEnv(t)
+				m.task()
+				m.run() // starts fix session 601
+				m.fixSessionUp()
+				m.port.mu.Lock()
+				m.port.live[m.session] = true
+				m.port.mu.Unlock()
+				takeBack := func() {
+					_, err := m.db.Exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, c.takeBack(m))
+					m.must(err)
+					_, err = m.db.DeleteWatchmanArming("session", c.takeBack(m))
+					m.must(err)
+				}
+				if !held {
+					takeBack()
+				}
+				m.autoMerge("off")
+				m.advance(mergeDefer)
+				if held { // both sessions at a permission prompt until after the take back
+					_, err := m.db.Exec(`UPDATE terminal_sessions SET agent_state = 'approval'`)
+					m.must(err)
+				}
+				m.run()
+				m.wantAtGate()
+				if held {
+					takeBack()
+					_, err := m.db.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting'`)
+					m.must(err)
+					m.twin.DeliverHeld(t.Context())
+				}
+				if got := m.toldToStop(); len(got) != 1 || got[0] != c.told(m) {
+					t.Fatalf("held %v: told %v, want only session %d", held, got, c.told(m))
+				}
+			}
+		})
+	}
 	// The control for the relevance rows: the same target, armed, is checked.
 	r := newRelEnv(t)
 	r.leaf("Add the export", "")

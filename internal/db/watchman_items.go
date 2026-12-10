@@ -726,18 +726,21 @@ func (db *DB) ReleaseWatchmanItem(id int64, lease time.Time, costUSD float64, no
 // something outside the twin (a spec review still running, the owner
 // writing review comments), or — moved — its diff moved after the
 // decision, counted in moves (never in attempts). costUSD, what the
-// attempt's calls cost, is added to the item's cost. A merge item that waits
+// attempt's calls cost, is added to the item's cost. fresh gives every spent
+// attempt back, not only this one: the pass succeeded, so failures before it
+// no longer count. A merge item that waits
 // here is off the owner-merge gate: its card and gesture are dropped (served
 // and now: ownerMergeNotBefore). False when the lease is stale.
-func (db *DB) DeferWatchmanItem(id int64, lease, notBefore time.Time, costUSD float64, moved bool, served OwnerMergeAsk, now time.Time) (bool, error) {
+func (db *DB) DeferWatchmanItem(id int64, lease, notBefore time.Time, costUSD float64, moved, fresh bool, served OwnerMergeAsk, now time.Time) (bool, error) {
 	move := 0
 	if moved {
 		move = 1
 	}
-	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL,
+			attempts = CASE WHEN ? THEN 0 ELSE MAX(attempts - 1, 0) END,
 			`+ownerMergeNotBefore+`, cost_usd = cost_usd + ?, moves = COALESCE(moves, 0) + ?,
 			`+dropOwnerMerge+`
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, served.Ask, served.At, wmTime(now), wmTime(notBefore), costUSD, move, id, wmTime(lease))
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, fresh, served.Ask, served.At, wmTime(now), wmTime(notBefore), costUSD, move, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("deferring watchman item %d: %w", id, err)
 	}

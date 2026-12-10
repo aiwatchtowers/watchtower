@@ -48,7 +48,7 @@ func releaseLease(t *testing.T, d *DB, at time.Time) *WatchmanItem {
 // it again.
 func offGate(t *testing.T, d *DB, it *WatchmanItem, when time.Time) *WatchmanItem {
 	t.Helper()
-	ok, err := d.DeferWatchmanItem(it.ID, *it.LeaseUntil, when, 0, false, it.OwnerMergeAsk, when)
+	ok, err := d.DeferWatchmanItem(it.ID, *it.LeaseUntil, when, 0, false, false, it.OwnerMergeAsk, when)
 	require.NoError(t, err)
 	require.True(t, ok)
 	it = releaseLease(t, d, when)
@@ -253,7 +253,7 @@ func TestNoteWatchmanOwnerMerge_ResetsAttemptsAndFixRequest(t *testing.T) {
 	assert.Empty(t, got.FixHead)
 	assert.Empty(t, got.FixReason)
 	assert.Nil(t, got.FixRequestedAt)
-	assert.Equal(t, 1, got.FixRequests, "the request still counts")
+	assert.Zero(t, got.FixRequests, "given back, the merge is asked for anew")
 }
 
 func TestRequestWatchmanOwnerMergeCheck_RefusedWithoutMarker(t *testing.T) {
@@ -552,7 +552,7 @@ func TestWatchmanItemWriters_OwnerMergeGesture(t *testing.T) {
 		write  func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error)
 	}{
 		{"defer", true, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
-			return d.DeferWatchmanItem(it.ID, *it.LeaseUntil, later, 0, false, served, now)
+			return d.DeferWatchmanItem(it.ID, *it.LeaseUntil, later, 0, false, false, served, now)
 		}},
 		{"wait fix", true, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
 			return d.WaitFixWatchmanItem(it.ID, *it.LeaseUntil, later, "conflict", "h1", now, served, now)
@@ -685,4 +685,17 @@ func TestNoteWatchmanOwnerMerge_ClearsServedAsk(t *testing.T) {
 	got := readItem(t, d, it.ID)
 	assert.Equal(t, none, got.OwnerMergeAsk)
 	assert.True(t, at(20).Equal(*got.NotBefore))
+}
+
+func TestDeferWatchmanItem_FreshGivesEveryAttemptBack(t *testing.T) {
+	for fresh, want := range map[bool]int{false: 1, true: 0} {
+		d := openTestDB(t)
+		_, it := leasedMergeItem(t, d)
+		_, err := d.Exec(`UPDATE watchman_items SET attempts = 2 WHERE id = ?`, it.ID)
+		require.NoError(t, err)
+		ok, err := d.DeferWatchmanItem(it.ID, *it.LeaseUntil, at(5), 0, false, fresh, none, at(1))
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, want, readItem(t, d, it.ID).Attempts, "fresh %v", fresh)
+	}
 }
