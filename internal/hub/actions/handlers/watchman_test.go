@@ -363,6 +363,9 @@ func TestWatchmanAct_BadParams(t *testing.T) {
 		"no command":       {"params": map[string]any{}},
 		"command a number": {"command": 7, "params": map[string]any{}},
 		"no params":        {"command": "watchman.settings_set"},
+		"command null":     {"command": nil, "params": map[string]any{}},
+		"params null":      {"command": "watchman.settings_set", "params": nil},
+		"params a list":    {"command": "watchman.settings_set", "params": []int{1}},
 	} {
 		out := e.watchmanAct(params)
 		if out.Status != wire.StatusFailed || out.Reason != reasonInvalidParams || out.Message != watchmanParamsMsg {

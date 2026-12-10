@@ -50,6 +50,14 @@ func TestWatchmanLearningLine(t *testing.T) {
 		{name: "a done run that scored nothing", estimate: 1850, unlabelled: 1850, learned: true,
 			runs: []run{{"done", ran, []db.WatchmanBacktestRow{{Category: "design", Status: "not_measured"}}}},
 			want: "Learned 1 850 decisions"},
+		{name: "categories too small to score do not count", estimate: 1850, unlabelled: 1850, learned: true,
+			runs: []run{{"done", ran, []db.WatchmanBacktestRow{
+				{Category: "permission", Total: 30, Agree: 27, Status: "strong"},
+				{Category: "design", Total: 29, Status: "not_measured"},
+			}}}, want: "Agrees with you on 90% · backtest 6 Dec"},
+		{name: "every category too small to score", estimate: 1850, unlabelled: 1850, learned: true,
+			runs: []run{{"done", ran, []db.WatchmanBacktestRow{{Category: "design", Total: 12, Status: "not_measured"}}}},
+			want: "Learned 1 850 decisions"},
 		{name: "learned", estimate: 10, unlabelled: 1234567, learned: true, want: "Learned 1 234 567 decisions"},
 		{name: "learned one", estimate: 10, unlabelled: 1, learned: true, want: "Learned 1 decision"},
 	} {

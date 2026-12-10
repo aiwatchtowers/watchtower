@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -71,7 +72,7 @@ func (h *Handlers) applyWatchmanAct(ctx context.Context, r actions.Request) acti
 	}
 	var command string
 	params := r.Action.Params["params"]
-	if err := json.Unmarshal(r.Action.Params["command"], &command); err != nil || len(params) == 0 {
+	if err := json.Unmarshal(r.Action.Params["command"], &command); err != nil || command == "" || !bytes.HasPrefix(params, []byte("{")) {
 		return failed(reasonInvalidParams, watchmanParamsMsg)
 	}
 	row, listed := watchmanCommands[command]
