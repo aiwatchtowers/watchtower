@@ -107,6 +107,14 @@ func (a Activity) forPrompt() string {
 	return cmp.Or(line(watchman.Redact(a.Detail)), line(watchman.Redact(a.Tool)))
 }
 
+// Redacted is f for a reader off this Mac (the phone): Text is what a prompt
+// gets, never a raw shell command.
+func (f ActivityFunc) Redacted() ActivityFunc {
+	return func(ctx context.Context, sessionID int64) Activity {
+		return Activity{Text: f(ctx, sessionID).forPrompt()}
+	}
+}
+
 // isOnTarget says that the session is still there and on target.
 func isOnTarget(ctx context.Context, d *db.DB, session, target int64) bool {
 	var on bool

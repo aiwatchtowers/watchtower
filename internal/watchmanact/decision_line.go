@@ -60,8 +60,8 @@ func (t *Twin) decided(ctx context.Context, itemID int64) {
 }
 
 // decisionLine is what the twin decided on it, in one or two lines; "" when
-// it decided nothing (the owner was first or merged himself, the item was
-// overtaken, or it parked without a choice).
+// it decided nothing (the owner was first, it is the owner's own merge, the
+// item was overtaken, or it parked without a choice).
 func decisionLine(it db.WatchmanItem) string {
 	choice := strings.TrimSpace(it.Choice)
 	var did string

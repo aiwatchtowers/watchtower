@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/policy"
+	"watchtower/internal/watchmangoal"
 )
 
 // Runner is a background loop of a source: the runtime starts Run in its own
@@ -46,8 +47,11 @@ type Config struct {
 	// View (nil = none) is the Desktop's view: the sessions in its Undo
 	// batch, which are neither published nor alerted, and the background
 	// counts it shows over (TerminalSessionOptions.View).
-	View         func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
-	Active       func() bool
+	View   func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
+	Active func() bool
+	// Activity (nil = none) reads what a session's agent does at the moment,
+	// for the watchman_session slice's progress.
+	Activity     watchmangoal.ActivityFunc
 	OnChatChange func()
 	// OnReportChange and OnGitChange (nil = none) are the report runner's
 	// and the git refresher's OnChange.
@@ -123,7 +127,7 @@ type StagedAssets interface{ ForgetStaged() }
 // device_grant.
 var WorkbenchOnlyKinds = []slices.Kind{
 	"workbench", "workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
-	"session_timeline", slices.KindAskAlert, "permission_request", slices.KindSessionChat,
+	"session_timeline", slices.KindAskAlert, "permission_request", slices.KindSessionChat, slices.KindWatchmanSession,
 }
 
 // ChangeTables maps each watchtower.db table a database-backed source reads
@@ -140,23 +144,29 @@ var WorkbenchOnlyKinds = []slices.Kind{
 // read hides the author loop's asks (askVisible) or reads the loop round
 // (db.SpecLoopRoundSQL): a queue or a reveal writes only that table (#1945).
 var ChangeTables = withInboxTables(map[string][]slices.Kind{
-	"projects":                 {"workbench"},
-	"automations":              {"workbench"},
-	"automation_runs":          {"workbench"},
-	"targets":                  {"workbench", "workbench_target", "session_timeline", "calendar_event"},
-	"target_status_history":    {"workbench_target", "session_timeline"},
-	"workbench_board_columns":  {"workbench_target"},
-	"terminal_session_targets": {"workbench_target", "session_timeline"},
-	"project_comments":         {"workbench_target", "workbench_comment"},
-	"terminal_sessions":        {"workbench", "workbench_target", "terminal_session", "session_timeline", "permission_request"},
-	"owner_asks":               {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert},
-	"spec_reviews":             {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert},
-	"permission_requests":      {"permission_request", slices.KindAskAlert},
-	"calendar_events":          {"calendar_event"},
-	"meeting_prep_cache":       {"calendar_event"},
-	"meeting_transcripts":      {"calendar_event", "meeting_transcript"},
-	"meeting_recaps":           {"meeting_transcript"},
-	"agent_actions":            {slices.KindChatList, slices.KindChatFeed, slices.KindTuneFeed},
+	"projects":                  {"workbench", slices.KindWatchmanSession},
+	"automations":               {"workbench"},
+	"automation_runs":           {"workbench"},
+	"targets":                   {"workbench", "workbench_target", "session_timeline", "calendar_event", slices.KindWatchmanSession},
+	"target_status_history":     {"workbench_target", "session_timeline", slices.KindWatchmanSession},
+	"workbench_board_columns":   {"workbench_target"},
+	"terminal_session_targets":  {"workbench_target", "session_timeline"},
+	"project_comments":          {"workbench_target", "workbench_comment"},
+	"terminal_sessions":         {"workbench", "workbench_target", "terminal_session", "session_timeline", "permission_request", slices.KindWatchmanSession},
+	"owner_asks":                {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert},
+	"spec_reviews":              {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert},
+	"permission_requests":       {"permission_request", slices.KindAskAlert},
+	"watchman_arming":           {slices.KindWatchmanSession},
+	"watchman_goals":            {slices.KindWatchmanSession, slices.KindAskAlert},
+	"watchman_criteria":         {slices.KindWatchmanSession},
+	"watchman_criterion_events": {slices.KindWatchmanSession},
+	"watchman_items":            {slices.KindWatchmanSession},
+	"watchman_project_settings": {slices.KindWatchmanSession},
+	"calendar_events":           {"calendar_event"},
+	"meeting_prep_cache":        {"calendar_event"},
+	"meeting_transcripts":       {"calendar_event", "meeting_transcript"},
+	"meeting_recaps":            {"meeting_transcript"},
+	"agent_actions":             {slices.KindChatList, slices.KindChatFeed, slices.KindTuneFeed},
 })
 
 // withInboxTables adds inbox_folder, inbox_card and inbox_brief_day to every
@@ -170,7 +180,8 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 
 // All assembles the sources of a MobileSync scope (MDM POLICY-03, spec §9):
 //   - workbench_only: the workbench family (workbench, workbench_target,
-//     workbench_comment), terminal sessions, the timeline, asks, permission
+//     workbench_comment), terminal sessions and what Watchman has of
+//     them (watchman_session), the timeline, asks, permission
 //     requests, alerts, the session chat and the report;
 //   - allowed: those plus calendar events, meeting transcripts, recording
 //     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search) and
@@ -232,6 +243,7 @@ func All(c Config) (*Set, error) {
 		WorkbenchTargets(c.DB, now),
 		WorkbenchComments(c.DB, now),
 		sessions,
+		WatchmanSession(c.DB, sessions, WatchmanSessionOptions{Activity: c.Activity, Active: c.Active, Now: now, Location: c.Location}),
 		timeline,
 		OwnerAsk(c.DB, now),
 		PermissionRequest(c.DB, c.Live, now),

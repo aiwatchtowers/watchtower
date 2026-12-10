@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +27,10 @@ import (
 // query --persist --compose inbox_tuning` child the hub's TuneRunner
 // spawns, which alone writes the turn's rows; the chat engine is not used.
 // Every kind sits behind chatGate (chat on, the device's chat grant) and,
-// when it names a conversation, acts only on an inbox_tuning one.
+// when it names a conversation, acts only on a composed one
+// (chatstore.ComposedContextTypes): tune_turn, tune_cancel and
+// tune_feed_request serve the Watchman chat too, which watchman_chat_start
+// opens (watchman_chat.go); tune_start is the Inbox's alone.
 
 // Wire reason of a Tune Stop of a reply this phone did not start.
 const reasonNotPermitted = "not_permitted"
@@ -40,6 +44,8 @@ const (
 	tuneStopUnknown       = "Your Mac could not stop this reply — check the chat there"
 	tuneStoppingMessage   = "Your Mac is stopping Inbox Tune right now — try again in a moment"
 	tuneNoRunnerMessage   = "Inbox Tune can't run on your Mac right now"
+	composedFullMessage   = "Your Mac is answering two chats already — try again in a moment"
+	composedStopMessage   = "Your Mac is stopping its chats right now — try again in a moment"
 )
 
 // The hub's own Tune turn ids: hub-<client_key>.
@@ -73,13 +79,15 @@ var (
 	ErrTuneTurnRunning = errors.New("handlers: this Tune turn's child still runs")
 )
 
-// TuneTurn is one Tune turn for the runner: its conversation, the folder
-// the conversation was started in (its context_id), its turn id, the
+// TuneTurn is one composed turn for the runner: its conversation, the
+// conversation's context (an Inbox Tune chat's id is the folder it was started
+// in, a Watchman chat's its target), its turn id, the
 // owner's words (stdin only, never argv: CHAT-04) and the phone that sent
 // it (only that phone may stop it).
 type TuneTurn struct {
 	ConversationID int64
-	Folder         string
+	ContextType    string
+	ContextID      string
 	TurnID         string
 	Text           string
 	Device         string
@@ -270,7 +278,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		case utf8.RuneCountInString(text) > MaxChatText:
 			return failed(reasonInvalidParams, chatTextTooLongMessage)
 		}
-		folder, refused := h.tuneChat(ctx, conv)
+		chatContext, refused := h.tuneChat(ctx, conv)
 		if refused != nil {
 			return *refused
 		}
@@ -288,8 +296,8 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		// finds the turn if it started after all).
 		startCtx, cancel := context.WithTimeout(ctx, h.d.Timeout)
 		defer cancel()
-		st, err := c.Tune.Start(startCtx, TuneTurn{ConversationID: conv, Folder: folder, TurnID: turnID, Text: text,
-			Device: r.Device.String()})
+		st, err := c.Tune.Start(startCtx, TuneTurn{ConversationID: conv, ContextType: chatContext.Type, ContextID: chatContext.ID,
+			TurnID: turnID, Text: text, Device: r.Device.String()})
 		switch {
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 			return failed(reasonOutcomeUnknown, aiChatTimeoutMessage)
@@ -299,8 +307,14 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			}
 			return failed(reasonOutcomeUnknown, tuneStillStarting)
 		case errors.Is(err, ErrTuneFull):
+			if chatContext.Type != chatstore.TuneContextType {
+				return failed(reasonConversationBusy, composedFullMessage)
+			}
 			return failed(reasonConversationBusy, tuneFullMessage)
 		case errors.Is(err, ErrTuneStopping):
+			if chatContext.Type != chatstore.TuneContextType {
+				return failed(reasonNotSupported, composedStopMessage)
+			}
 			return failed(reasonNotSupported, tuneStoppingMessage)
 		case err != nil:
 			log.Printf("hub tune: starting a turn of chat %d failed (%s)", conv, errClass(err))
@@ -421,32 +435,32 @@ func (h *Handlers) tuneFeedRequest(ctx context.Context, r actions.Request) actio
 	})
 }
 
-// tuneChat is conv's folder when it is an Inbox Tune chat; not_found when it
+// tuneChat is conv's context when its turns are composed; not_found when it
 // is gone or is any other chat (a main chat never reaches the Tune path).
-func (h *Handlers) tuneChat(ctx context.Context, conv int64) (string, *actions.Outcome) {
-	folder, ok, err := tuneChatFolder(ctx, h.d.DB, conv)
+func (h *Handlers) tuneChat(ctx context.Context, conv int64) (api.ChatContext, *actions.Outcome) {
+	c, ok, err := tuneChatFolder(ctx, h.d.DB, conv)
 	if err != nil {
 		log.Printf("hub tune: reading chat %d failed (%s)", conv, errClass(err))
 		o := failed(reasonWriteFailed, chatReadFailedMessage)
-		return "", &o
+		return c, &o
 	}
 	if !ok {
 		o := failed(reasonNotFound, chatGoneMessage)
-		return "", &o
+		return c, &o
 	}
-	return folder, nil
+	return c, nil
 }
 
-// tuneChatFolder is the context_id (the folder) of Inbox Tune chat conv; ok
-// is false when conv is gone or is not a Tune chat.
-func tuneChatFolder(ctx context.Context, d *db.DB, conv int64) (string, bool, error) {
-	var folder string
-	err := d.QueryRowContext(ctx, `SELECT COALESCE(context_id, '') FROM chat_conversations WHERE id = ? AND context_type = ?`,
-		conv, chatstore.TuneContextType).Scan(&folder)
+// tuneChatFolder is the context of chat conv (an Inbox Tune chat's folder, a
+// Watchman chat's target); ok is false when conv is gone or its turns are not
+// composed.
+func tuneChatFolder(ctx context.Context, d *db.DB, conv int64) (c api.ChatContext, ok bool, err error) {
+	err = d.QueryRowContext(ctx, `SELECT COALESCE(context_type, ''), COALESCE(context_id, '') FROM chat_conversations WHERE id = ?`,
+		conv).Scan(&c.Type, &c.ID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return c, false, nil
 	}
-	return folder, err == nil, err
+	return c, err == nil && slices.Contains(chatstore.ComposedContextTypes, c.Type), err
 }
 
 // newestTuneChat is the newest Inbox Tune chat of any folder (the Mac

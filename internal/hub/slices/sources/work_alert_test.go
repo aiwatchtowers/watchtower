@@ -1012,6 +1012,16 @@ func (r *alertRig) goal(project int64, at time.Time) (target, session int64) {
 	return target, session
 }
 
+// The alert reads watchman_goals, so a write there feeds ask_alert.
+func TestWorkAlertGoalTableFeedsTheAlert(t *testing.T) {
+	for _, k := range ChangeTables["watchman_goals"] {
+		if k == slices.KindAskAlert {
+			return
+		}
+	}
+	t.Fatalf("watchman_goals feeds %v", ChangeTables["watchman_goals"])
+}
+
 func TestWorkAlertGoalReachedPushesOnce(t *testing.T) {
 	r := newAlertRig(t)
 	wb := r.workbench("acme")

@@ -204,11 +204,34 @@ func (db *DB) WatchmanWorkbenches() ([]int64, error) {
 // EnableWatchmanWorkbench turns Watchman on for a workbench. Enabling again
 // keeps the first estimate (the learning progress's denominator).
 func (db *DB) EnableWatchmanWorkbench(id int64, at time.Time, estimatedDecisions int) error {
-	if _, err := db.Exec(`INSERT OR IGNORE INTO watchman_workbenches (workbench_id, enabled_at, estimated_decisions) VALUES (?, ?, ?)`,
-		id, wmTime(at), estimatedDecisions); err != nil {
-		return fmt.Errorf("enabling watchman on workbench %d: %w", id, err)
+	return db.WithTx(func(tx *sql.Tx) error {
+		_, err := enableWatchmanTx(tx, id, at, estimatedDecisions)
+		return err
+	})
+}
+
+func enableWatchmanTx(tx *sql.Tx, id int64, at time.Time, estimatedDecisions int) (inserted bool, err error) {
+	res, err := tx.Exec(`INSERT OR IGNORE INTO watchman_workbenches (workbench_id, enabled_at, estimated_decisions) VALUES (?, ?, ?)`,
+		id, wmTime(at), estimatedDecisions)
+	if err != nil {
+		return false, fmt.Errorf("enabling watchman on workbench %d: %w", id, err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// TurnOnWatchmanTx turns Watchman and Agent analytics on for a workbench;
+// the results are what was off until now.
+func TurnOnWatchmanTx(tx *sql.Tx, id int64, at time.Time, estimatedDecisions int) (watchman, analytics bool, err error) {
+	if watchman, err = enableWatchmanTx(tx, id, at, estimatedDecisions); err != nil {
+		return false, false, err
+	}
+	res, err := tx.Exec(`UPDATE projects SET agent_analytics = 1 WHERE id = ? AND agent_analytics = 0`, id)
+	if err != nil {
+		return false, false, fmt.Errorf("turning agent analytics on for workbench %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return watchman, n > 0, err
 }
 
 // MarkWatchmanLearned records that every source finished its backfill.

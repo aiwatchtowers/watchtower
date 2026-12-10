@@ -216,7 +216,7 @@ func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goa
 	if err != nil {
 		return goalData{}, fmt.Errorf("reading target %d: %w", target, err)
 	}
-	g, err := getTx(ctx, tx, target)
+	g, err := GetTx(ctx, tx, target)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return goalData{}, err
 	}
@@ -270,6 +270,9 @@ func latestItems(ctx context.Context, tx *sql.Tx, sessions []int64) ([]itemData,
 		var it itemData
 		if err := rows.Scan(&it.SessionID, &it.Kind, &it.State, &it.Outcome, &it.Question, &it.Choice, &it.Rationale, &it.ParkReason, &it.CreatedAt); err != nil {
 			return nil, err
+		}
+		if it.Kind == "guard" {
+			it.Question = guardText(it.Question)
 		}
 		out = append(out, it)
 	}
