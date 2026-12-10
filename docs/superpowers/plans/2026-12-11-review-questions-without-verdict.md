@@ -10,7 +10,7 @@
 
 **Spec:** docs/superpowers/specs/2026-12-11-review-questions-without-verdict-design.md (owner-approved, ask #1182, all 11 items)
 
-**Target:** #1260. **Branch:** `feature/question-ask-doc`. Lanes run in their own worktrees and branches off it, and the controller merges them back locally.
+**Target:** #1260. **Branch:** `feature/question-ask-doc`. Go lanes run in their own worktrees and branches off it, and the controller merges them back locally; Swift tasks run in this feature worktree itself (see the disk rule).
 
 ## Global Constraints
 
