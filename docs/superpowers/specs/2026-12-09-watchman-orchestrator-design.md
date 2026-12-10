@@ -40,7 +40,7 @@ The same tab exists on the iPhone, over the relay.
 | D21 | Phone feed buttons in v1: **undo**, the merge card, **Confirm**/**Cancel**, Refresh, Clear. **Accept**/**Decline** of a coach card and **OK**/**Correct…** of an unsure decision are Mac-only; the phone shows the entry with "Decide on the Mac". Accept changes instruction files and is confirmed in the Mac app; Correct… also delivers the text to a session. | this spec — narrows "the feed is full" of D14; **for the owner to confirm in this review** |
 | D22 | The chat never hands a session over while the project has no saved `auto_merge`: it asks who merges first and starts or arms nothing. | this spec — **for the owner to confirm in this review**; #2730's setup card promises "the first hand-over asks"; without it the default `all` would let the Watchman merge into main unasked |
 | D23 | The first hand-over from the chat on a project turns Watchman learning and Agent analytics on there, as the first `watchman arm` does. The chat does not stop to ask about the learning cost; the action line says both are on and gives the estimate. Undo takes the session back and leaves both on. | this spec — the owner's command to hand over is the gesture (#2730's D10: learning starts with the first hand-over); **for the owner to confirm in this review** |
-| D24 | The chat has its own closed tool set (§6.2), not the main chat's: no Slack, Jira, Linear, Confluence or mail tools, no Quick Connections, no claude.ai connectors, no built-in shell, file or web tools. Its writes run without a card, so the set stays small: an injected text it reads in a session has no outward tool to use. AGENT-04 is amended (§8). | follows ask #2230 (outward is a hard limit); **for the owner to confirm in this review** |
+| D24 | The chat has its own closed tool set (§6.2), not the main chat's: no Slack, Jira, Linear, Confluence or mail tools, no Quick Connections, no claude.ai connectors, no built-in shell, file or web tools. Its writes run without a card, so the set stays small: an injected text it reads in a session has no outward tool to use. AGENT-04 is amended (§8). | this spec. Ask #2230's option named outward as a hard limit, but the asks after it told the owner that Slack and mail go through a card, so this **reverses what the owner was told**; **for the owner to decide in this review** |
 
 ## 3. Scope boundaries
 
@@ -107,8 +107,8 @@ New surface `orchestrator` in `tools.ChatSurfaces()`, `testdata/chat_surfaces.tx
 
 | Tool | Kind | Does | Undo |
 |---|---|---|---|
-| read tools: `list_sessions`, `get_agent_session`, `list_targets`, `get_target`, `workbench_board`, `list_asks`, `get_ask`, `search_knowledge` | read | today's tools, mounted on this surface with the workbench bound | — |
-| `start_session` | write | `sessionstart.Start` on a target (or a free prompt) in the workbench; optional `watchman: {goal, criteria}` → `watchmangoal.HandOver` right after; the D22 check runs before the start, so a refusal starts nothing | stop is not undo; the line links the session |
+| read tools: `list_sessions`, `get_agent_session`, `list_targets`, `get_target`, `workbench_board`, `list_asks`, `get_ask`, `search_knowledge`, `get_action` | read | today's tools, mounted on this surface with the workbench bound | — |
+| `start_project_session` | write | `sessionstart.Start` on a target (or a free prompt) in the workbench; optional `watchman: {goal, criteria}` → `watchmangoal.HandOver` right after; the D22 check runs before the start, so a refusal starts nothing | stop is not undo; the line links the session |
 | `stop_session` | write | `sessionstart.Stop` | — |
 | `restart_session` | write | stop, then start the same target with the same place (the stall-restart path, `watchmanact`'s `StartSessionIn`) | — |
 | `message_session` | write | `sessionmsg` delivery with sender `orchestrator` (no agent session): typed when the agent can take a line, never over the owner's typing | — |
@@ -125,11 +125,15 @@ New surface `orchestrator` in `tools.ChatSurfaces()`, `testdata/chat_surfaces.tx
 
 Not on this surface: every tool of the main chat not named above, external ones first (D24); shell, file write, merge/push/release/TestFlight, product settings (`owner_instructions`, product keys, removing or editing any hard limit), `coach accept|decline` (owner buttons in the feed), arming of another workbench's sessions.
 
-**Surface lists.** `tools.ChatSurfaces()` (what `--surface` accepts) and `tools.AllChatSurfaces()` (who gets the main chat's set) are one list today. They split: `ChatSurfaces()` gains `orchestrator`, `AllChatSurfaces()` stays `main, target, automation_editor, inbox_tuning`. So no tool registered with `AllChatSurfaces()` reaches this chat, now or later. `newQueryClient` and `queryReserveCapable` load Quick Connections only for `AllChatSurfaces()`. #2732's `watchman` surface needs the same split; the one that merges first makes it, the other adds its name.
+**Surface lists.** `tools.ChatSurfaces()` (what `--surface` accepts) and `tools.AllChatSurfaces()` (who gets the main chat's set) are one list today. They split: `ChatSurfaces()` gains `orchestrator`, `AllChatSurfaces()` stays `main, target, automation_editor, inbox_tuning`. So a tool registered with `AllChatSurfaces()` does not reach this chat by its surface list. `newQueryClient` and `queryReserveCapable` load Quick Connections only for `AllChatSurfaces()`. #2732's `watchman` surface needs the same split; the one that merges first makes it, the other adds its name.
+
+**Closed set.** The split alone does not close the set: `visibleOn` (`internal/tools/registry.go`) shows a tool with empty `Surfaces` on every surface. So `internal/tools/surfaces.go` gains `orchestratorTools`, the names in the table above, and `visibleOn` answers for `orchestrator` from that list only, whatever the tool's `Surfaces` say. `List`, `ListFor`, `Propose` and the trust check already go through `visibleOn`; `CallRead` does not, and gains the same check for this surface. A tool not on the list is neither listed nor callable by name, and a tool added later stays out until someone adds its name here. `get_action` is mounted outside the registry (`registerGetAction`) and shows only rows this binding may see. Other surfaces keep today's rule for a tool without surfaces.
+
+**Names.** The registry refuses a duplicate name, and `start_session` is the terminal sessions' tool. This chat's tool is therefore `start_project_session`.
 
 **Trust.** Migration 00225 seeds `tool_trust (tool, 'orchestrator', 'execute')` for the write tools above (`INSERT OR IGNORE`); `TrustSurfaces` gains `orchestrator`. No external tool is mounted (D24), so AGENT-03 is untouched. Every call is an `agent_actions` row with `surface = 'orchestrator'`, `context_type`/`context_id` set.
 
-**First hand-over (D23).** `HandOver` does not turn Watchman on; today only `watchman arm` does (`watchmanTurnOnAll` in `cmd/watchman_arming.go`). Its body moves into a function without the cobra command, which `arm` and this surface both call: the MCP server gets it as a `TurnOn(ctx, workbenchID) (estimate, turnedOn, err)` closure from `cmd`. It writes nothing to stdout, which is the MCP stream; what it has to say goes into the result. Order for `hand_over` and `start_session` with `watchman`: the D22 check, `TurnOn`, the session start (if any), `HandOver`, then the learner wake that `arm` does. A `TurnOn` error starts and arms nothing.
+**First hand-over (D23).** `HandOver` does not turn Watchman on; today only `watchman arm` does (`watchmanTurnOnAll` in `cmd/watchman_arming.go`). Its body moves into a function without the cobra command, which `arm` and this surface both call: the MCP server gets it as a `TurnOn(ctx, workbenchID) (estimate, turnedOn, err)` closure from `cmd`. It writes nothing to stdout, which is the MCP stream; what it has to say goes into the result. Order for `hand_over` and `start_project_session` with `watchman`: the D22 check, `TurnOn`, the session start (if any), `HandOver`, then the learner wake that `arm` does. A `TurnOn` error starts and arms nothing.
 
 **Hard limits.** The tool set has no path to them; `answer_ask` and `message_session` run the text through `watchman.AskParkedBy` / `CheckLimits`' outward and main_ref rows and refuse with the limit's reason (⊘ line). A session the orchestrator starts gets the same guard hooks as any session.
 
@@ -184,7 +188,7 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
   | Tool | Grant |
   |---|---|
   | `message_session`, `stop_session` | `typing` (as `session_input`, `session_stop`) |
-  | `start_session`, `restart_session` | start sessions, as `session_start`: `StartSessionsGranted`, `StartSessionsAllowed` and `TypingAllowed`; `start_session` with `watchman` also needs `permissions` |
+  | `start_project_session`, `restart_session` | start sessions, as `session_start`: `StartSessionsGranted`, `StartSessionsAllowed` and `TypingAllowed`; `start_project_session` with `watchman` also needs `permissions` |
   | `hand_over`, `take_back`, `set_goal`, `move_target`, `set_instructions`, `set_board_columns`, `set_watchman_setting`, `add_hard_limit`, `set_project_goal`, `answer_ask`, `undo` | `permissions` |
 
   The table is one Go map beside the tool definitions; a write tool without an entry is refused on a phone turn and fails `TestOrchestratorTools_EveryWriteToolHasAGrant`. A refused tool answers "This phone is not allowed to do that" and changes nothing.
@@ -195,12 +199,12 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 | Path | Failure | Behaviour | Test |
 |---|---|---|---|
 | Chat turn | provider limit / error | the turn ends with the error line; no tools ran after the error; composer enabled | `TestOrchestratorTurn_ProviderErrorEndsCleanly` |
-| Tool call | Watchtower (daemon/Desktop) dies mid-call | the `agent_actions` row is left `executing`. A sweep settles it only when its turn's compose lock is free (the `ai query` child may outlive the Desktop and finish the call itself), as `failed` "interrupted — result unknown". There is **no Try again**: the line shows what the tool would have changed as it is now (for `start_session`: sessions on that target started after the call, with Open links; for a setup edit: the current value), so the owner sees whether it happened and re-asks in the chat if not; the next turn's brief carries the same fresh state, so a re-ask does not duplicate a session that did start | `TestOrchestratorActions_SettledOnlyWhenTurnGone`, `TestOrchestratorActions_InterruptedStartShowsSessions` |
-| `start_session` | crash after the session row, before spawn | `sessionstart`'s own recovery marks it failed; the feed shows the session failed; no retry by itself | `TestOrchestratorStart_CrashBeforeSpawnIsFailed` |
+| Tool call | Watchtower (daemon/Desktop) dies mid-call | the `agent_actions` row is left `executing`. A sweep settles it only when its turn's compose lock is free (the `ai query` child may outlive the Desktop and finish the call itself), as `failed` "interrupted — result unknown". There is **no Try again**: the line shows what the tool would have changed as it is now (for `start_project_session`: sessions on that target started after the call, with Open links; for a setup edit: the current value), so the owner sees whether it happened and re-asks in the chat if not; the next turn's brief carries the same fresh state, so a re-ask does not duplicate a session that did start | `TestOrchestratorActions_SettledOnlyWhenTurnGone`, `TestOrchestratorActions_InterruptedStartShowsSessions` |
+| `start_project_session` | crash after the session row, before spawn | `sessionstart`'s own recovery marks it failed; the feed shows the session failed; no retry by itself | `TestOrchestratorStart_CrashBeforeSpawnIsFailed` |
 | `hand_over` | `SyncArming` fails after commit | arming is committed; the line shows `SidecarError`/`HooksWarning`; the next daemon cycle re-syncs (#2732) | `TestOrchestratorHandOver_SyncWarningShown` |
 | First `hand_over` | `TurnOn` fails (analytics rows cannot be moved) | ✗ with its text; no session started, nothing armed; what it already turned on stays on, and a repeat continues from there | `TestOrchestratorHandOver_TurnOnErrorArmsNothing` |
 | First `hand_over` | crash after `TurnOn`, before `HandOver` | learning is on, nothing is armed; the action settles as interrupted; saying it again is safe, since `TurnOn` is a no-op the second time | `TestOrchestratorHandOver_RepeatAfterTurnOnCrash` |
-| `start_session` with `watchman` | the session started, `HandOver` refused or crashed | the session runs without the Watchman; the line says "#62 started, not handed over" with the reason, and the owner hands it over by a new message | `TestOrchestratorStart_HandOverFailureKeepsSession` |
+| `start_project_session` with `watchman` | the session started, `HandOver` refused or crashed | the session runs without the Watchman; the line says "#62 started, not handed over" with the reason, and the owner hands it over by a new message | `TestOrchestratorStart_HandOverFailureKeepsSession` |
 | `message_session` | the target session stopped | `sessionmsg` reports not delivered; ⊘ "#59 is not running" | `TestOrchestratorMessage_StoppedSessionRefused` |
 | `message_session` | the owner is typing in that terminal | queued; … "Queued for #59 — after your line"; delivered later | `TestOrchestratorMessage_QueuedWhileOwnerTypes` |
 | Now build | model error / paused | old body kept, `error` set / "paused"; banner on the card; feed stays live | `TestOrchestratorNow_FailureKeepsBody`, `TestOrchestratorNow_PausedSkips` |
@@ -230,15 +234,16 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 
 **Contract amendments (D9, D24).**
 
-- **WATCHMAN-04** — arming writers become: the owner verbs (`watchman arm|disarm`, refused under an AI agent's markers) **and** the orchestrator surface's `hand_over`/`take_back`/`start_session` with `watchman`, which run only in a compose turn of an `orchestrator` conversation whose last user message is the owner's, with `armed_by = 'orchestrator'`. Nothing else arms. Guards:
+- **WATCHMAN-04** — arming writers become: the owner verbs (`watchman arm|disarm`, refused under an AI agent's markers) **and** the orchestrator surface's `hand_over`/`take_back`/`start_project_session` with `watchman`, which run only in a compose turn of an `orchestrator` conversation whose last user message is the owner's, with `armed_by = 'orchestrator'`. Nothing else arms. The amendment also records D23: in the same owner turn, `hand_over` and `start_project_session` with `watchman` may turn on Watchman learning and Agent analytics for the chat's own workbench, through the `TurnOn` that `arm` uses. No other orchestrator tool turns them on, and none turns them off. The Agent analytics note in `docs/inventory/features.md` (FEAT-03 exception) names this path too. Guards:
   - `TestWATCHMAN04_NothingActsOnUnarmedSession` — unchanged.
   - `TestWatchmanArm_RefusedUnderAgent` — unchanged.
   - new `TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn` — the tool refuses with no conversation, with another context type, on the `project`/`main`/`target` surfaces, and when the turn's last user message is not the owner's.
+  - new `TestWATCHMAN04_OrchestratorTurnsOnOnlyByHandOver` — every other orchestrator tool leaves learning and analytics as they were; a hand-over touches only its own workbench; a hand-over refused by the D22 check turns nothing on.
   - new `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` — `mcp --surface project` (terminal sessions) and automation surfaces never list an orchestrator write tool.
 - **AGENT-04** — "every tool-mode chat surface mounts the main chat's whole tool set" and "every write on a chat surface stays a proposal" get one exception: `orchestrator` mounts exactly the tools of §6.2, and those writes run without a card by the seeded trust, except a Confirm card (D20, D22). `DirectApply` stays off. The `--surface` refusal text gains the name. Guards:
   - `TestChatSurfaces_PinnedOrder`, `TestMCP_SurfaceFlagRejectsUnknown` — the new name is added; every refused value stays refused.
   - `TestAllChatSurfaces_SameAsChatSurfaces` — its expected list does not change; it is renamed `TestAllChatSurfaces_FullSetChats`, since the two lists now differ.
-  - new `TestAgent04_OrchestratorToolSetIsClosed` — the mounted set equals the list of §6.2 exactly, and no mounted tool is external.
+  - new `TestAgent04_OrchestratorToolSetIsClosed` — over the real registry, the mounted set equals the list of §6.2 exactly and no mounted tool is external; an extra tool registered with no surfaces, and one with `AllChatSurfaces()`, is neither listed nor callable by name through `Propose` or `CallRead`.
   - new `TestAgent04_OrchestratorMountsNoConnections` — claude and codex turns of this surface carry no Quick Connection, claude.ai connector or built-in tool.
 - **AGENT-07** — "only the owner approves" stays for `actions approve|apply|trust`; amended: the `orchestrator` surface's write tools are `execute` by the 00225 seed, which a migration writes, not an agent; `actions trust <tool> --surface orchestrator` stays an owner verb. Guards:
   - the existing `TestAgent07_*` — unchanged.
@@ -248,7 +253,7 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
   - new `TestAgent07_OrchestratorUndoClearNeedDesktop` — over the socket both are refused for a caller that is not the signed Desktop.
 - **WATCHMAN-03** — unchanged; new `TestWATCHMAN03_OrchestratorAnswerIsNotASource` pins D7 (an ask with an applied orchestrator `answer_ask` action is left out of the `ask` source; no `owner_asks` rebuild).
 
-Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
+Changelog lines go into `docs/inventory/watchman.md`, `agent-actions.md` and `features.md`.
 
 ## 9. Guard tests touched
 
@@ -256,6 +261,7 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 |---|---|---|
 | `internal/tools/surfaces_test.go` `TestChatSurfaces_MatchSharedFixture`, `TestChatSurfaces_PinnedOrder` | yes | add `orchestrator` to `ChatSurfaces()` and `testdata/chat_surfaces.txt` |
 | Swift `AssistantToolSurfaceTests` (2 methods) | yes | add the case; the test reads the same fixture |
+| `internal/tools/registry_test.go` and `inbox_tuning_surface_test.go`: a tool without surfaces is visible everywhere | no: they check other surfaces | unchanged; the exception is pinned by `TestAgent04_OrchestratorToolSetIsClosed` |
 | `TestAllChatSurfaces_SameAsChatSurfaces` | no | same expected list, renamed (§8, AGENT-04) |
 | `cmd/mcp_test.go` `TestMCP_SurfaceFlagRejectsUnknown` | yes | the surface list in the expected text |
 | `TestNewQueryClientMountsExternalConnectionsOnEveryChatSurface`, `TestQueryReserveCapable_EveryChatSurfaceNeedsConnections`, `TestQueryReserveCapable_EveryChatSurfaceRefusesAReserveThatCannotMount` | yes: they loop over `ChatSurfaces()` | loop over `AllChatSurfaces()`, the same four surfaces as today; `orchestrator` has its own negative test (§8, AGENT-04) |
@@ -297,7 +303,7 @@ The number is after #2732's 00224, which is already in the umbrella: goose runs 
 | D20: loosening `auto_merge` from the chat is a Confirm card | `TestOrchestratorTools_LooseningMergeNeedsConfirm` |
 | D21: coach and OK/Correct… are Mac-only, shown on the phone | `WorkbenchWatchmanSegmentTests.testMacOnlyEntriesHaveNoButtons` |
 | D22: no hand-over or start-with-Watchman before who merges is saved; the chat cannot save `all` itself; a row that vanishes mid-way does not arm on the default | `TestOrchestratorHandOver_AsksWhoMergesFirst`, `TestOrchestratorStart_WatchmanRefusedStartsNothing`, `TestOrchestratorTools_FirstAllNeedsConfirm`, `TestOrchestratorHandOver_PassesSavedMerge` |
-| D23: the first hand-over turns learning and analytics on and says so; `arm` is unchanged; nothing reaches the MCP stdout | `TestOrchestratorHandOver_FirstTurnsLearningOn`, the existing first-arm tests of `cmd/watchman_arming_test.go`, `TestOrchestratorTurnOn_StdoutStaysClean` |
+| D23: the first hand-over turns learning and analytics on and says so; `arm` is unchanged; nothing reaches the MCP stdout | `TestOrchestratorHandOver_FirstTurnsLearningOn`, the existing first-arm tests of `cmd/watchman_arming_test.go`, `TestWATCHMAN04_OrchestratorTurnsOnOnlyByHandOver`, `TestOrchestratorTurnOn_StdoutStaysClean` |
 | a hand-over never lands on another target's goal | `TestOrchestratorHandOver_StaleTargetWritesNothing` |
 | Confirm from the phone; from the Mac by the usual card route | `TestOrchestratorConfirm_PhoneApproveOnce`, `TestAgent07_OrchestratorConfirmIsPhoneOwnerOnly`, `OrchestratorFeedViewModelTests.testConfirmUsesActionFeed` |
 | D18: an old phone tap changes nothing | `TestWatchmanAct_StaleOrchestratorTapExpires` |
