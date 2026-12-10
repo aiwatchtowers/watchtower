@@ -1,0 +1,573 @@
+import Foundation
+import XCTest
+@testable import WatchtowerSync
+@testable import WatchtowerKit
+
+@MainActor
+final class WatchmanSessionViewModelTests: XCTestCase {
+    private typealias Phone = WatchmanSessionTestPhone
+
+    // MARK: - Which screen
+
+    func testArmedOpensWatchmanView() {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 3))
+        XCTAssertEqual(phone.model.screen, .watchman)
+        XCTAssertTrue(phone.model.showsWatchmanButton)
+        XCTAssertTrue(phone.model.canTakeBack)
+        XCTAssertFalse(phone.model.canHandOver)
+    }
+
+    func testUnarmedKeepsWorkchat() {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(revision: 3))
+        XCTAssertEqual(phone.model.screen, .workchat)
+        XCTAssertFalse(phone.model.showsWatchmanButton)
+        XCTAssertTrue(phone.model.canHandOver)
+    }
+
+    /// A tower from before the slice: today's screen, and nothing of Watchman on it.
+    func testOlderMacKeepsWorkchatWithoutEntry() {
+        let phone = Phone()
+        XCTAssertEqual(phone.model.screen, .workchat)
+        XCTAssertFalse(phone.model.canHandOver)
+        XCTAssertFalse(phone.model.showsWatchmanButton)
+        phone.model.openHandOver(targetText: "Export")
+        XCTAssertNil(phone.model.form)
+    }
+
+    func testLegacyGoallessKeepsWorkchatWithGoalEntry() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true))
+        XCTAssertEqual(phone.model.screen, .workchat)
+        XCTAssertTrue(phone.model.showsWatchmanButton)
+        XCTAssertFalse(phone.model.canEditInstruction)
+
+        phone.model.openGoal(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .goalOfArmed)
+        form.criteria = [.init(text: "Works")]
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertEqual(phone.last.params["only_armed"], .bool(true))
+        XCTAssertEqual(phone.last.params["revision"], .integer(0))
+    }
+
+    /// Held through its target: it has no arming of its own to take back or to keep an instruction on.
+    func testArmedThroughTargetHasNoTakeBack() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, armedTargetID: 300, revision: 2))
+        XCTAssertEqual(phone.model.screen, .watchman)
+        XCTAssertFalse(phone.model.canTakeBack)
+        XCTAssertFalse(phone.model.canEditInstruction)
+        phone.model.receive(record: Phone.record(armed: true, armedTargetID: 300))
+        phone.model.openGoal(targetText: "Export")
+        XCTAssertEqual(try XCTUnwrap(phone.model.form).purpose, .goal)
+    }
+
+    // MARK: - On its way
+
+    func testSentWaitsForMac() async throws {
+        let phone = Phone()
+        _ = try await phone.openFilled()
+        await phone.submit()
+        XCTAssertEqual(phone.last.entity, "terminal_session-412")
+        XCTAssertEqual(phone.model.waitingText, "Sent — waits for your Mac")
+        XCTAssertEqual(phone.model.form?.canSubmit, false)
+        XCTAssertFalse(phone.model.canHandOver)
+        let handOver = phone.last
+        phone.model.receive(rows: [phone.row(handOver)])
+
+        // Applied, but the record still says otherwise.
+        phone.model.receiveApplied(phone.action(handOver, result: ["revision": .integer(1)]))
+        phone.model.receive(rows: [])
+        XCTAssertNil(phone.model.form)
+        XCTAssertNotNil(phone.model.waitingText)
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Typed goal"))
+        XCTAssertNil(phone.model.waitingText)
+        XCTAssertEqual(phone.model.screen, .watchman)
+    }
+
+    /// An applied change whose record never comes does not hold the screen for ever.
+    func testAppliedStopsWaitingAtItsLimit() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1))
+        phone.model.takeBack()
+        await phone.model.sending?.value
+        phone.model.receiveApplied(phone.action())
+        XCTAssertNotNil(phone.model.waitingText)
+        await phone.pass(60)
+        XCTAssertNil(phone.model.waitingText)
+    }
+
+    func testRestartKeepsActionInFlight() async throws {
+        let phone = Phone()
+        _ = try await phone.openFilled()
+        await phone.submit()
+        let handOver = phone.last
+
+        let relaunched = phone.makeModel()
+        relaunched.receive(record: Phone.record())
+        relaunched.receive(rows: [phone.row(handOver)])
+        XCTAssertNotNil(relaunched.waitingText)
+        XCTAssertFalse(relaunched.canHandOver)
+
+        // Refused while nobody looked: the line says why, and the sheet has the text.
+        relaunched.receive(rows: [phone.row(handOver, .failed, message: "No")])
+        XCTAssertNil(relaunched.waitingText)
+        XCTAssertEqual(relaunched.problem, "No")
+        relaunched.openHandOver(targetText: "Export")
+        XCTAssertEqual(relaunched.form?.goal, "Typed goal")
+        XCTAssertEqual(relaunched.form?.criteria.map(\.text), ["Typed criterion"])
+        XCTAssertEqual(relaunched.form?.draft, WatchmanGoalForm.Draft.none)
+    }
+
+    func testSendThatThrewIsToldInTheSheet() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled()
+        phone.error = Phone.NoLink()
+        await phone.submit()
+        XCTAssertEqual(form.problem, "Not sent")
+        XCTAssertTrue(form.canSubmit)
+        XCTAssertNil(phone.model.waitingText)
+    }
+
+    // MARK: - Refused
+
+    func testNotPermittedShowsReason() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled()
+        await phone.submit()
+        phone.model.receive(rows: [phone.row(nil, .failed, message: "This phone is not allowed to hand sessions to Watchman")])
+        XCTAssertEqual(form.problem, "This phone is not allowed to hand sessions to Watchman")
+        XCTAssertNil(phone.model.problem, "the sheet says it")
+        XCTAssertEqual(form.goal, "Typed goal")
+
+        // The next try replaces the refused one.
+        let refused = phone.last.id
+        await phone.submit()
+        XCTAssertEqual(phone.dismissed.last, refused)
+        XCTAssertNil(form.problem)
+    }
+
+    func testRefusedAfterSheetClosed() async throws {
+        let phone = Phone()
+        _ = try await phone.openFilled()
+        await phone.submit()
+        phone.model.receive(rows: [phone.row()])
+        phone.model.closeForm()
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "This session is finished", code: "finished")])
+        XCTAssertEqual(phone.model.problem, "This session is finished")
+        phone.model.openHandOver(targetText: "Export")
+        XCTAssertEqual(phone.model.form?.goal, "Typed goal")
+        phone.model.closeForm()
+        phone.model.dismissProblem()
+        XCTAssertNil(phone.model.problem)
+        XCTAssertEqual(phone.dismissed.last, phone.last.id)
+    }
+
+    /// One the tower never got stays in the Not delivered list, which can send it again.
+    func testUndeliveredIsHiddenNotDismissed() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1))
+        phone.model.takeBack()
+        await phone.model.sending?.value
+        let row = phone.row(nil, .failed, delivery: .undelivered)
+        phone.model.receive(rows: [row])
+        XCTAssertEqual(phone.model.problem, "Not delivered")
+        phone.model.dismissProblem()
+        phone.model.receive(rows: [row])
+        XCTAssertNil(phone.model.problem)
+        XCTAssertTrue(phone.dismissed.isEmpty)
+    }
+
+    // MARK: - Changed elsewhere
+
+    func testStaleRevisionReloads() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 3))
+        phone.model.openGoal(targetText: "")
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .goal)
+        form.goal = "Mine"
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanGoalSet)
+        XCTAssertEqual(phone.last.entity, "workbench_target-318")
+        XCTAssertEqual(phone.last.params["revision"], .integer(3))
+
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "Changed elsewhere — reload", code: "stale")])
+        XCTAssertTrue(form.isStale)
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertEqual(form.goal, "Mine")
+
+        phone.model.receive(record: Phone.record(armed: true, revision: 4, goal: "Theirs", criteria: ["Other"]))
+        phone.model.reload()
+        XCTAssertFalse(form.isStale)
+        XCTAssertEqual(form.goal, "Mine", "what was typed stays")
+        XCTAssertEqual(form.criteria.map(\.text), ["Other"], "what was not typed follows")
+        XCTAssertEqual(form.savedElsewhere?.goal, "Theirs", "nothing is overwritten unseen")
+        await phone.submit()
+        XCTAssertEqual(phone.last.params["revision"], .integer(4))
+        XCTAssertEqual(phone.last.params["goal"], .string("Mine"))
+    }
+
+    /// The refusal can be here before the record that explains it: Reload has nothing new to take yet.
+    func testReloadWaitsForTheNewRecord() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 3))
+        phone.model.openGoal(targetText: "")
+        let form = try XCTUnwrap(phone.model.form)
+        form.goal = "Mine"
+        await phone.submit()
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "Changed elsewhere — reload", code: "stale")])
+        XCTAssertFalse(phone.model.canReload)
+        phone.model.reload()
+        XCTAssertTrue(form.isStale)
+        phone.model.receive(record: Phone.record(armed: true, revision: 4))
+        XCTAssertTrue(phone.model.canReload)
+    }
+
+    func testGoalEditedElsewhereWhileTyping() throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 3))
+        phone.model.openGoal(targetText: "")
+        let form = try XCTUnwrap(phone.model.form)
+        // Untouched: the sheet follows.
+        phone.model.receive(record: Phone.record(armed: true, revision: 4, goal: "Theirs"))
+        XCTAssertEqual(form.goal, "Theirs")
+        XCTAssertFalse(form.isStale)
+        // Typed: it stays, and Save waits for Reload.
+        form.goal = "Mine"
+        phone.model.receive(record: Phone.record(armed: true, revision: 5, goal: "Theirs again"))
+        XCTAssertEqual(form.goal, "Mine")
+        XCTAssertTrue(form.isStale)
+        XCTAssertFalse(form.canSubmit)
+    }
+
+    /// An edit never hands a session over again.
+    func testTakenBackElsewhereDuringGoallessEdit() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true))
+        phone.model.openGoal(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        form.criteria = [.init(text: "Mine")]
+        phone.model.receive(record: Phone.record())
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertEqual(form.purpose, .goalOfArmed)
+        XCTAssertEqual(form.problem, WatchmanText.goalTakenBack)
+        phone.model.reload()
+        XCTAssertEqual(form.purpose, .goal)
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanGoalSet)
+
+        // Without a target there is nowhere to keep a goal.
+        let bare = Phone()
+        bare.model.receive(record: Phone.record(targetID: 0, armed: true))
+        bare.model.openGoal(targetText: "")
+        bare.model.receive(record: Phone.record(targetID: 0))
+        XCTAssertEqual(bare.model.form?.problem, WatchmanText.goalTakenBackNoTarget)
+        XCTAssertFalse(bare.model.canReload)
+    }
+
+    /// The sheet was open when the Mac handed the session over.
+    func testHandedOverElsewhereTurnsIntoAnEditOnReload() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Theirs"))
+        XCTAssertTrue(form.isStale)
+        phone.model.reload()
+        XCTAssertEqual(form.purpose, .goal)
+    }
+
+    func testTakenBackElsewhereWithDrillInOpen() {
+        let phone = Phone()
+        let item = WatchmanProgress.Item(targetID: 5, title: "Atomic apply", stage: .review)
+        let progress = WatchmanProgress(met: 0, total: 1, merged: 0, tasks: 1, items: [item])
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, progress: progress))
+        XCTAssertEqual(phone.model.item(5), item)
+        XCTAssertEqual(phone.model.criterion(1)?.number, 1)
+        phone.model.receive(record: Phone.record(revision: 1, progress: progress))
+        XCTAssertEqual(phone.model.screen, .workchat)
+        XCTAssertFalse(phone.model.canTakeBack)
+        XCTAssertEqual(phone.model.item(5), item, "the open screen keeps what it shows")
+        phone.model.receive(record: Phone.record(revision: 2, criteria: []))
+        XCTAssertNil(phone.model.item(5))
+        XCTAssertNil(phone.model.criterion(1))
+    }
+
+    // MARK: - Take back and Undo
+
+    func testUndoToast() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1))
+        phone.model.takeBack()
+        await phone.model.sending?.value
+        XCTAssertEqual(phone.last.kind, .watchmanTakeBack)
+        XCTAssertFalse(phone.model.canTakeBack)
+        XCTAssertNil(phone.model.toast, "only once the tower took it back")
+        let takenAt = "2026-12-10T09:30:00.123456789Z"
+        phone.model.receiveApplied(phone.action(result: ["taken_at": .string(takenAt)]))
+        phone.model.receive(record: Phone.record(revision: 1))
+        XCTAssertEqual(phone.model.toast?.takenAt, takenAt)
+        phone.model.undo()
+        await phone.model.sending?.value
+        XCTAssertNil(phone.model.toast)
+        XCTAssertEqual(phone.last.kind, .watchmanUndoTakeBack)
+        XCTAssertEqual(phone.last.params, ["taken_at": .string(takenAt)])
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "Too late to undo", code: "too_late")])
+        XCTAssertEqual(phone.model.problem, "Too late to undo")
+    }
+
+    func testToastLeavesAfterEightSecondsAndHasNoUndoWithoutTakenAt() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1))
+        phone.model.takeBack()
+        await phone.model.sending?.value
+        phone.model.receive(record: Phone.record(revision: 1))
+        phone.model.receiveApplied(phone.action(result: ["warning": .string("Still covered")]))
+        XCTAssertNotNil(phone.model.toast)
+        XCTAssertNil(phone.model.toast?.takenAt)
+        XCTAssertEqual(phone.model.notice, "Still covered")
+        phone.model.undo()
+        XCTAssertEqual(phone.sent.count, 1)
+        await phone.pass(8)
+        XCTAssertNil(phone.model.toast)
+    }
+
+    // MARK: - The draft
+
+    func testDraftFillsOnlyWhatIsUntouched() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        phone.model.openHandOver(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.goal, "Export")
+        XCTAssertEqual(form.draft, .running)
+        XCTAssertFalse(form.canSubmit)
+        form.goal = "Mine"
+        phone.model.receiveApplied(phone.action(result: [
+            "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A"), .string("B")])
+        ]))
+        XCTAssertEqual(form.goal, "Mine")
+        XCTAssertEqual(form.criteria.map(\.text), ["A", "B"])
+        XCTAssertEqual(form.draft, .filled)
+        XCTAssertTrue(form.canSubmit)
+    }
+
+    func testDraftForAnotherTargetOrLateIsDropped() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        phone.model.openHandOver(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        phone.model.receiveApplied(phone.action(result: [
+            "target_id": .integer(9), "goal": .string("Drafted"), "criteria": .array([.string("A")])
+        ]))
+        XCTAssertEqual(form.draft, .failed)
+        XCTAssertEqual(form.goal, "Export")
+
+        let late = Phone()
+        late.model.receive(record: Phone.record())
+        late.model.openHandOver(targetText: "Export")
+        await late.model.sending?.value
+        let draft = late.last
+        let lateForm = try XCTUnwrap(late.model.form)
+        lateForm.criteria = [.init(text: "Mine")]
+        await late.submit()
+        await late.model.withdrawing?.value
+        XCTAssertEqual(late.withdrawn, [draft.id])
+        late.model.receiveApplied(late.action(draft, result: [
+            "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A")])
+        ]))
+        XCTAssertEqual(lateForm.goal, "Export")
+        XCTAssertEqual(lateForm.criteria.map(\.text), ["Mine"])
+    }
+
+    func testDraftWithoutAnswerEnds() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        phone.model.openHandOver(targetText: "Export")
+        await phone.model.sending?.value
+        await phone.pass(120)
+        XCTAssertEqual(phone.model.form?.draft, .failed)
+        XCTAssertEqual(phone.withdrawn, [phone.last.id])
+    }
+
+    /// A draft nobody waits for is never listed as a failure.
+    func testDraftRowOfAnEarlierRunIsRemoved() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        phone.model.openHandOver(targetText: "Export")
+        await phone.model.sending?.value
+        let relaunched = phone.makeModel()
+        relaunched.receive(rows: [phone.row()])
+        await relaunched.withdrawing?.value
+        XCTAssertEqual(phone.withdrawn, [phone.last.id])
+        relaunched.receive(rows: [phone.row(nil, .failed, message: "x")])
+        XCTAssertEqual(phone.dismissed, [phone.last.id])
+        XCTAssertNil(relaunched.problem)
+        XCTAssertNil(relaunched.waitingText)
+    }
+
+    func testExistingGoalOpensWithoutDraft() {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(revision: 2))
+        phone.model.openHandOver(targetText: "Export")
+        XCTAssertEqual(phone.model.form?.goal, "Export settings")
+        XCTAssertEqual(phone.model.form?.draft, WatchmanGoalForm.Draft.none)
+        XCTAssertTrue(phone.sent.isEmpty)
+    }
+
+    // MARK: - Who merges
+
+    /// Nobody chose yet: no pick, no hand-over; the pick goes with it.
+    func testMergingNotSetNeedsAPick() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(merging: .notSet))
+        XCTAssertTrue(form.asksMerging)
+        XCTAssertNil(form.mergePick)
+        XCTAssertFalse(form.canSubmit)
+        phone.model.submit()
+        XCTAssertFalse(phone.sent.contains { $0.kind == .watchmanHandOver })
+        form.mergePick = .off
+        XCTAssertTrue(form.canSubmit)
+        await phone.submit()
+        XCTAssertEqual(phone.last.params["auto_merge"], .string("off"))
+    }
+
+    func testMergingUnknownOffersNoHandOver() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(merging: .unknown))
+        XCTAssertFalse(form.offersSubmit)
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertEqual(form.mergingLine, WatchmanText.mergingUnknown)
+        form.mergePick = .off
+        XCTAssertFalse(form.canSubmit)
+        phone.model.submit()
+        XCTAssertFalse(phone.sent.contains { $0.kind == .watchmanHandOver })
+    }
+
+    func testMergingStoredIsReadOnlyAndNotSent() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(merging: .stored(.all)))
+        XCTAssertFalse(form.asksMerging)
+        XCTAssertEqual(form.mergingLine, "Merging on this project: Watchman merges everything, main included.")
+        form.mergePick = .off
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertNil(phone.last.params["auto_merge"])
+        XCTAssertNil(phone.last.params["only_armed"])
+    }
+
+    /// Chosen on the Mac while the sheet asked: the pick is dropped and the stored choice shows. The other way round
+    /// the sheet asks again, and a state that stopped reading stops the hand-over.
+    func testMergingFollowsTheRecord() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(merging: .notSet))
+        form.mergePick = .all
+        phone.model.receive(record: Phone.record(merging: .stored(.off)))
+        XCTAssertNil(form.mergePick)
+        XCTAssertFalse(form.isStale)
+        XCTAssertTrue(form.canSubmit)
+        phone.model.receive(record: Phone.record(merging: .notSet))
+        XCTAssertFalse(form.canSubmit)
+        phone.model.receive(record: Phone.record(merging: .unknown))
+        XCTAssertFalse(form.offersSubmit)
+    }
+
+    func testLimitsLineNamesMainOnlyWhileItIsTheOwners() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(merging: .notSet))
+        XCTAssertTrue(form.limitsLine.contains("Merging to main, messages to people and releases stay yours."))
+        form.mergePick = .all
+        XCTAssertTrue(form.limitsLine.contains("until you take it back. Messages to people and releases stay yours."))
+    }
+
+    // MARK: - The form's limits
+
+    func testFormRefusesWhatTheTowerWould() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled()
+        form.goal = String(repeating: "a", count: 501)
+        XCTAssertEqual(form.goalProblem, "The goal has 501 characters, at most 500 are kept")
+        XCTAssertFalse(form.canSubmit)
+        form.goal = "  "
+        XCTAssertFalse(form.canSubmit)
+        form.goal = " Goal "
+        form.criteria = [.init(text: "A"), .init(text: " A "), .init(text: " ")]
+        XCTAssertEqual(form.criteriaProblem, "Criterion repeats: A")
+        form.criteria = [.init(text: String(repeating: "b", count: 301))]
+        XCTAssertEqual(form.criteriaProblem, "A criterion has 301 characters, at most 300 are kept")
+        form.criteria = (0..<13).map { .init(text: "c\($0)") }
+        XCTAssertEqual(form.criteriaProblem, "13 criteria, at most 12 are kept")
+        form.criteria = [.init(text: " A "), .init(text: "")]
+        await phone.submit()
+        XCTAssertEqual(phone.last.params["goal"], .string("Goal"))
+        XCTAssertEqual(phone.last.params["criteria"], .array([.string("A")]))
+    }
+
+    // MARK: - The instruction
+
+    func testInstructionKeepsTheGoalAndNeverArms() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, instruction: "Old", revision: 3, merging: .unknown))
+        phone.model.openInstruction()
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.instruction, "Old")
+        XCTAssertTrue(form.canSubmit)
+        form.instruction = "New"
+        // The goal moved: the instruction goes with the goal of now.
+        phone.model.receive(record: Phone.record(armed: true, instruction: "Old", revision: 4, goal: "Theirs", merging: .unknown))
+        XCTAssertFalse(form.isStale)
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertEqual(phone.last.params, [
+            "target_id": .integer(318), "goal": .string("Theirs"), "criteria": .array([.string("Tests pass")]),
+            "revision": .integer(4), "instruction": .string("New"), "only_armed": .bool(true)
+        ])
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "Taken back", code: "taken_back")])
+        XCTAssertEqual(form.instruction, "New")
+        XCTAssertFalse(form.canSubmit)
+    }
+
+    func testInstructionLimit() throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 3))
+        phone.model.openInstruction()
+        let form = try XCTUnwrap(phone.model.form)
+        form.instruction = String(repeating: "a", count: 2001)
+        XCTAssertFalse(form.canSubmit)
+    }
+
+    // MARK: - Goal reached
+
+    func testGoalReachedShowsUntilTheNextEdit() {
+        let phone = Phone()
+        let end = Date(timeIntervalSince1970: 1_764_999_000)
+        phone.model.receive(record: Phone.record(revision: 3, reachedAt: end))
+        XCTAssertEqual(phone.model.screen, .workchat)
+        XCTAssertNotNil(phone.model.reachedGoal)
+        phone.model.receive(record: Phone.record(armed: true, armedTargetID: 300, revision: 3, reachedAt: end))
+        XCTAssertEqual(phone.model.screen, .watchman, "still held through a target above")
+        XCTAssertNil(phone.model.reachedGoal)
+        phone.model.receive(record: Phone.record(revision: 4))
+        XCTAssertNil(phone.model.reachedGoal)
+    }
+
+    /// A row of another session is none of this one's business.
+    func testOtherSessionsRowsAreIgnored() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1))
+        phone.model.takeBack()
+        await phone.model.sending?.value
+        let other = WatchmanSessionViewModel(
+            sessionID: 9, link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }))
+        other.receive(rows: [phone.row()])
+        other.receiveApplied(phone.action())
+        XCTAssertNil(other.waitingText)
+        XCTAssertNil(other.toast)
+    }
+}
