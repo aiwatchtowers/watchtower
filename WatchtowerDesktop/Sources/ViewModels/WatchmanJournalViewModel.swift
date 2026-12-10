@@ -95,6 +95,9 @@ final class WatchmanJournalViewModel {
         let choice: String?
         /// Where the correction goes (`WatchmanJournalCopy.correctNote`).
         let note: String
+        /// The session whose Watchman view opened the sheet; nil = the
+        /// journal. Only that view presents it.
+        var origin: Int64?
         var text = ""
         /// The save failed; the sheet stays open with the text.
         var error: String?
@@ -177,6 +180,9 @@ final class WatchmanJournalViewModel {
     var selectedNight: Date?
     /// The workbench the journal is narrowed to; nil = all.
     var scope: Int64?
+    /// The session the journal is narrowed to (a session's Journal); nil =
+    /// every session. `filter(session:)` sets it.
+    private(set) var session: SessionFilter?
     /// `watchman status --json`'s `daemon_running`.
     var daemon: WatchmanDaemonState = .unknown
     /// `watchman status --json`'s learning percent of each workbench still
@@ -202,7 +208,11 @@ final class WatchmanJournalViewModel {
     private(set) var undoing: Set<Int64> = []
     @ObservationIgnored private let actions: Actions
 
-    @ObservationIgnored private let read: @Sendable () async throws -> Snapshot
+    /// Reads the nights of one session, or of all.
+    @ObservationIgnored private let read: @Sendable (_ session: Int64?) async throws -> Snapshot
+    /// Decisions a session's Watchman view shows, which the nights read here
+    /// may lack (older than `nightLimit`, or outside the filter).
+    @ObservationIgnored private var known: [Int64: WatchmanItem] = [:]
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let pool: DatabasePool?
@@ -213,8 +223,19 @@ final class WatchmanJournalViewModel {
     /// reread has it).
     @ObservationIgnored private var storedCorrections: [Int64: String] = [:]
 
-    init(
+    convenience init(
         read: @escaping @Sendable () async throws -> Snapshot,
+        now: @escaping () -> Date = Date.init,
+        calendar: Calendar = .current,
+        pool: DatabasePool? = nil,
+        actions: Actions = .none,
+        tick: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) {
+        self.init(readSession: { _ in try await read() }, now: now, calendar: calendar, pool: pool, actions: actions, tick: tick)
+    }
+
+    init(
+        readSession read: @escaping @Sendable (_ session: Int64?) async throws -> Snapshot,
         now: @escaping () -> Date = Date.init,
         calendar: Calendar = .current,
         pool: DatabasePool? = nil,
@@ -234,9 +255,9 @@ final class WatchmanJournalViewModel {
     convenience init(pool: DatabasePool, actions: Actions, calendar: Calendar = .current) {
         var actions = actions
         actions.write = Actions.write(pool)
-        self.init(read: {
+        self.init(readSession: { session in
             try await pool.read { db in
-                let nights = try WatchmanJournalQueries.nights(db, limit: Self.nightLimit, calendar: calendar)
+                let nights = try WatchmanJournalQueries.nights(db, limit: Self.nightLimit, session: session, calendar: calendar)
                 let ids = Set(nights.flatMap { $0.items.flatMap(\.precedentIDs) })
                 return Snapshot(nights: nights, deciding: try WatchmanJournalQueries.liveDeciding(db),
                                 precedents: try WatchmanJournalQueries.precedentTitles(db, ids: ids),
@@ -252,7 +273,7 @@ final class WatchmanJournalViewModel {
         let token = readToken
         let result: Result<Snapshot, Error>
         do {
-            result = .success(try await read())
+            result = .success(try await read(session?.id))
         } catch {
             result = .failure(error)
         }
@@ -328,9 +349,13 @@ final class WatchmanJournalViewModel {
     var loadingText: String { WatchmanJournalCopy.loading }
     var readFailedText: String { WatchmanJournalCopy.readFailed }
     var retryTitle: String { WatchmanJournalCopy.retry }
-    var emptyHint: String { WatchmanJournalCopy.emptyHint }
+    var emptyHint: String { session == nil ? WatchmanJournalCopy.emptyHint : WatchmanJournalCopy.emptySessionHint }
     var emptyCopy: EmptyStateCopy {
-        EmptyStateCopyTable.copy(for: WatchmanJournalCopy.emptyCopyKey, briefingHour: 0)
+        if session != nil {
+            return EmptyStateCopy(icon: WatchmanStyle.icon, title: WatchmanJournalCopy.emptySession, landsHere: "",
+                                  feature: nil, primaryAction: nil)
+        }
+        return EmptyStateCopyTable.copy(for: WatchmanJournalCopy.emptyCopyKey, briefingHour: 0)
             ?? EmptyStateCopy(icon: WatchmanStyle.icon, title: "", landsHere: "", feature: nil, primaryAction: nil)
     }
 
@@ -353,8 +378,37 @@ final class WatchmanJournalViewModel {
 
     // MARK: - Scope
 
+    /// One session's journal.
+    struct SessionFilter: Equatable {
+        let id: Int64
+        let title: String
+    }
+
+    /// Narrows the journal to one session, or opens it whole (nil). The
+    /// nights on screen are another list's: they go, and a read of the old
+    /// list that is still out is dropped (`readToken`).
+    func filter(session: SessionFilter?) {
+        guard session?.id != self.session?.id else { return }
+        self.session = session
+        scope = nil
+        selectedNight = nil
+        snapshot = Snapshot(nights: [], deciding: [])
+        phase = .loading
+        Task { await load() }
+    }
+
+    /// The scope menu: one workbench, or all; a session's filter ends.
+    func pick(scope id: Int64?) {
+        filter(session: nil)
+        scope = id
+    }
+
+    /// The scope menu is shown: there is something to pick, or to clear.
+    var showsScope: Bool { scopeOptions.count > 1 || scope != nil || session != nil }
+
     var scopeTitle: String {
-        scope.flatMap { id in scopeOptions.first { $0.id == id }?.name } ?? WatchmanJournalCopy.scopeAll
+        if let session { return session.title }
+        return scope.flatMap { id in scopeOptions.first { $0.id == id }?.name } ?? WatchmanJournalCopy.scopeAll
     }
 
     /// Every workbench with an item in the nights read, by name.
@@ -389,7 +443,9 @@ final class WatchmanJournalViewModel {
         // Watchman did, not a question it answered.
         let unsure = night.decided.filter { $0.unsure || $0.isAutofinish }
         let sure = night.decided.filter { !$0.unsure && !$0.isAutofinish }
-        let deciding = snapshot.deciding.filter { scope == nil || $0.workbenchID == scope }
+        let deciding = snapshot.deciding.filter {
+            (scope == nil || $0.workbenchID == scope) && (session == nil || $0.sessionID == session?.id)
+        }
         return Page(
             title: nightTitle(night),
             span: WatchmanJournalCopy.nightSpan(night, live: live, calendar: calendar),
@@ -445,12 +501,33 @@ final class WatchmanJournalViewModel {
         undoing = Set(undoReads.keys)
     }
 
-    /// Opens the Correct… sheet on a decision.
-    func beginCorrect(_ itemID: Int64) {
+    /// The decisions a session's Watchman view shows: OK and Correct… there
+    /// reach them through here, so a correction's delivery outlives the view.
+    func know(_ items: [WatchmanItem]) {
+        for item in items { known[item.id] = item }
+    }
+
+    /// OK from a session's Watchman view; nil once it is stored, else why
+    /// not, for that view to show.
+    func okFromSession(_ itemID: Int64) async -> String? {
+        do {
+            guard try await actions.write(.ok(itemID)) else { return WatchmanJournalCopy.judgedElsewhere }
+        } catch {
+            NSLog("WatchmanJournal: saving the OK of item %lld: %@", itemID, error.localizedDescription)
+            return WatchmanJournalCopy.saveFailed(Self.reason(error))
+        }
+        await load()
+        return nil
+    }
+
+    /// Opens the Correct… sheet on a decision; `origin` is the session whose
+    /// view opens it, nil for the journal.
+    func beginCorrect(_ itemID: Int64, origin: Int64? = nil) {
         guard let item = item(itemID) else { return }
         correcting = CorrectDraft(
             id: itemID, question: WatchmanJournalCopy.question(item), choice: item.choice.isEmpty ? nil : item.choice,
-            note: WatchmanJournalCopy.correctNote(item, sessionAlive: item.sessionID > 0 && actions.isLive(item.sessionID)))
+            note: WatchmanJournalCopy.correctNote(item, sessionAlive: item.sessionID > 0 && actions.isLive(item.sessionID)),
+            origin: origin)
     }
 
     /// Cancel: closes the sheet, never while its correction is being saved.
@@ -633,9 +710,9 @@ final class WatchmanJournalViewModel {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
-    /// An item of the nights read, or one being decided.
+    /// An item of the nights read, one being decided, or one a session's view shows.
     private func item(_ id: Int64) -> WatchmanItem? {
-        snapshot.nights.lazy.flatMap(\.items).first { $0.id == id } ?? snapshot.deciding.first { $0.id == id }
+        snapshot.nights.lazy.flatMap(\.items).first { $0.id == id } ?? snapshot.deciding.first { $0.id == id } ?? known[id]
     }
 
     // MARK: - Private
@@ -651,6 +728,8 @@ final class WatchmanJournalViewModel {
     /// the paused line while background AI is paused; nil while nothing
     /// waits.
     private var waitingForLearningLine: String? {
+        // Counted by workbench: it says nothing about one session.
+        guard session == nil else { return nil }
         let waiting = snapshot.waitingForLearning.filter { scope == nil || $0.key == scope }
         let count = waiting.values.reduce(0, +)
         guard count > 0 else { return nil }
@@ -709,7 +788,7 @@ final class WatchmanJournalViewModel {
              canOpen: item.sessionID > 0 && item.sessionExists, canMarkDone: true)
     }
 
-    private func decidedCard(_ item: WatchmanItem) -> Card {
+    func decidedCard(_ item: WatchmanItem) -> Card {
         Card(id: item.id, place: WatchmanJournalCopy.place(item, calendar: calendar),
              question: WatchmanJournalCopy.question(item), badge: item.unsure ? WatchmanJournalCopy.unsureBadge : nil, reason: nil,
              choice: item.choice.isEmpty || item.isAutofinish ? nil : item.choice,

@@ -102,7 +102,7 @@ extension WorkbenchesViewModel {
     private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
         guard let held = watchman?.heldSessions else { return layout }
         var layout = layout
-        layout.reconcile(watchmanSessions: held)
+        layout.reconcile(watchmanSessions: held, reached: watchman?.reachedSessions ?? [])
         return layout
     }
 

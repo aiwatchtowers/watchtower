@@ -66,6 +66,9 @@ final class WatchmanCenter {
     /// Every session Watchman has, from the database; nil until its first
     /// read. A failed reread keeps the last one.
     private(set) var armings: [Int64: WatchmanArmedState]?
+    /// Live sessions whose goal Watchman reached; their Watchman view stays
+    /// on screen with the report (spec D12).
+    private(set) var reachedSessions: Set<Int64> = []
     /// The time the strip's "6 h" counts to, moved on once a minute.
     private(set) var now: Date
     /// The bar after a Take back: one at a time, the newest. In memory only:
@@ -147,6 +150,14 @@ final class WatchmanCenter {
     @ObservationIgnored var readTrayStandings: (@Sendable () async throws -> [Int64: WatchmanTrayStanding])?
     /// The sheet's Project settings: the workbench's Watchman pane. nil: no link.
     @ObservationIgnored var openProjectSettings: ((_ workbench: Int64) -> Void)?
+    /// Reads what a session's Watchman view shows (`WatchmanSessionSnapshot`);
+    /// nil from it: the session has no goal (the phase-2 look). AppState
+    /// wires the database; nil: the view says it cannot read.
+    @ObservationIgnored var readPanel: (@Sendable (_ session: Int64) async throws -> WatchmanSessionSnapshot?)?
+    /// The app's journal, whose OK and Correct… the session view shares.
+    @ObservationIgnored var journal: (() -> WatchmanJournalViewModel?)?
+    /// The open goal chats, one per goal; nil: the view shows no chat.
+    @ObservationIgnored var chats: WatchmanChats?
     /// The goal's fields as the owner left a sheet for Project settings; the
     /// scope's next sheet takes them. In memory only.
     @ObservationIgnored private var leftGoals: [WatchmanArmScope: WatchmanArmSheetModel] = [:]
@@ -1222,9 +1233,10 @@ final class WatchmanCenter {
         let number = armingReads
         let takenBack = Set(takenBackUnder.keys)
         do {
-            let (read, targets) = try await armingPool.read { db in
+            let (read, targets, reached) = try await armingPool.read { db in
                 try (WatchmanArmingQueries.armedSessions(db),
-                     WatchmanArmingQueries.armedTargets(db, overFinished: takenBack))
+                     WatchmanArmingQueries.armedTargets(db, overFinished: takenBack),
+                     WatchmanGoalQueries.reachedSessions(db))
             }
             guard number > armingApplied else { return }
             armingApplied = number
@@ -1232,6 +1244,7 @@ final class WatchmanCenter {
             for id in takenBack where takenBackUnder[id] != nil && takenBackUnder[id] != targets[id] {
                 takenBackUnder[id] = targets[id]
             }
+            if reached != reachedSessions { reachedSessions = reached }
             guard read != armings else { return }
             let first = armings == nil
             armings = read
@@ -1327,6 +1340,24 @@ final class WatchmanCenter {
             do { try await sleep(Self.toastDuration) } catch { return }
             guard !Task.isCancelled else { return }
             self?.takeBackToast = nil
+        }
+    }
+
+    /// `watchman progress` of one session's goal: the tasks, their stages and
+    /// today's timeline. A failure is its line; the CLI's own `error` too.
+    func progress(workbench: Int64, session: Int64) async -> Result<WatchmanProgress, EditProblem> {
+        let args = ["watchman", "progress", "--workbench", String(workbench), "--session", String(session), "--json"]
+        let (failure, _, stdout) = await call(args, timeout: Self.editTimeout)
+        if let failure { return .failure(EditProblem(line: failure)) }
+        do {
+            let reply = try JSONDecoder().decode(WatchmanProgressReply.self, from: stdout)
+            guard let progress = reply.progress else {
+                return .failure(EditProblem(line: reply.error ?? WatchmanSessionCopy.progressUnreadable))
+            }
+            return .success(progress)
+        } catch {
+            // A reply cut off half-way reads as no reply.
+            return .failure(EditProblem(line: WatchmanSessionCopy.progressUnreadable))
         }
     }
 

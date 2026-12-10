@@ -29,6 +29,9 @@ package enum WatchmanJournalCopy {
     package static let emptyCopyKey = "inboxWatchman"
     package static let emptyHint = "Use Watchman on a session strip, or Hand all running sessions to Watchman "
         + "in the menu bar."
+    /// The journal narrowed to a session Watchman did nothing in.
+    package static let emptySession = "Watchman has decided nothing in this session yet."
+    package static let emptySessionHint = "Pick \(scopeAll) above to see every session."
     package static let loading = "Reading the journal…"
     package static let readFailed = "Couldn't read the journal. The decisions are stored; nothing was lost."
     package static let retry = "Retry"
@@ -270,6 +273,8 @@ package enum WatchmanJournalCopy {
     package static let appQuit = "the app quit before it went"
     /// Correct… lost to another judgement of the same decision.
     package static let alreadyJudged = "This decision was already judged; your text is kept here."
+    /// OK lost to another judgement of the same decision.
+    package static let judgedElsewhere = "This decision was already judged."
 
     /// A held correction's session stopped before it went.
     package static let sessionStopped = "the session stopped before it went"
@@ -313,6 +318,11 @@ package enum WatchmanJournalCopy {
         var context = "Watchman decided \"\(question(item))\""
         if !item.choice.isEmpty { context += " as \"\(oneLine(item.choice))\"" }
         return "\(context) while I was away. My correction: \(words)"
+    }
+
+    /// "14:10" in `calendar`'s zone.
+    package static func time(_ date: Date, calendar: Calendar) -> String {
+        format(date, "HH:mm", calendar)
     }
 
     // MARK: - Private

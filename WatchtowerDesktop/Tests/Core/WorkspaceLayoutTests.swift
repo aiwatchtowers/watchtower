@@ -694,6 +694,34 @@ final class WorkspaceLayoutTests: XCTestCase {
         }
     }
 
+    /// Goal reached (spec 2026-12-09-watchman-mode D12): the Watchman view
+    /// on screen stays with its report, though the session is the owner's
+    /// again; nowhere else does it open, and the mode switch leaves it for
+    /// the remembered mode. A restart that restores it keeps it too.
+    func testReachedGoalKeepsWatchmanPane() {
+        var l = WorkspaceLayout.default
+        l.setMode(true, sessionID: 1)
+        l.show(.session(1))
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)])
+        l.reconcile(watchmanSessions: [], reached: [1])
+        XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)], "the report stays on screen")
+        XCTAssertFalse(l.isWithWatchman(1))
+        XCTAssertEqual(l.pane(forSession: 1), .sessionChat(1), "opened anew, it is the owner's mode")
+        var restored = WorkspaceLayout.decode(try? JSONEncoder().encode(l))
+        restored.reconcile(watchmanSessions: [], reached: [1])
+        XCTAssertEqual(restored.visiblePanes, [.sessionWatchman(1)], "a restart keeps the view")
+        l.toggleMode(sessionID: 1)
+        XCTAssertEqual(l.visiblePanes, [.sessionChat(1)])
+        // Not reached any more (a new goal written): the view goes as before.
+        var gone = restored
+        gone.reconcile(watchmanSessions: [])
+        XCTAssertEqual(gone.visiblePanes, [.sessionChat(1)])
+        // Handed over again: the Watchman view as usual.
+        restored.reconcile(watchmanSessions: [1], reached: [1])
+        XCTAssertTrue(restored.isWithWatchman(1))
+    }
+
     /// The pane an entry of the split's picker opens for an armed session.
     func testSplitPickerOffersWatchmanForArmed() {
         var l = split()

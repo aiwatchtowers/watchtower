@@ -34,6 +34,14 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         package let verdict: Verdict
         package let why: String
         package let byOwner: Bool
+
+        package init(id: Int64, at: Date?, verdict: Verdict, why: String, byOwner: Bool = false) {
+            self.id = id
+            self.at = at
+            self.verdict = verdict
+            self.why = why
+            self.byOwner = byOwner
+        }
     }
 
     package struct Criterion: Identifiable, Equatable, Sendable {
@@ -46,6 +54,19 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         package let judgedAt: Date?
         /// Newest first.
         package let history: [Event]
+
+        package init(
+            id: Int64, text: String, verdict: Verdict = .open, why: String = "", evidence: [Evidence]? = [],
+            judgedAt: Date? = nil, history: [Event] = []
+        ) {
+            self.id = id
+            self.text = text
+            self.verdict = verdict
+            self.why = why
+            self.evidence = evidence
+            self.judgedAt = judgedAt
+            self.history = history
+        }
     }
 
     /// What keeps the verdicts from moving.
@@ -82,6 +103,32 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         package let id: Int64
         package let title: String
         package let targetID: Int64
+
+        package init(id: Int64, title: String, targetID: Int64) {
+            self.id = id
+            self.title = title
+            self.targetID = targetID
+        }
+    }
+
+    package init(
+        session: Int64, workbenchID: Int64?, targetID: Int64, goal: String, revision: Int = 1,
+        criteria: [Criterion], reachedAt: Date? = nil, judgeDue: Bool = false, judgeFailures: Int = 0,
+        judgeRunsDay: String = "", judgeRuns: Int = 0, sessions: [Session] = [], autoMerge: String? = nil
+    ) {
+        self.session = session
+        self.workbenchID = workbenchID
+        self.targetID = targetID
+        self.goal = goal
+        self.revision = revision
+        self.criteria = criteria
+        self.reachedAt = reachedAt
+        self.judgeDue = judgeDue
+        self.judgeFailures = judgeFailures
+        self.judgeRunsDay = judgeRunsDay
+        self.judgeRuns = judgeRuns
+        self.sessions = sessions
+        self.autoMerge = autoMerge
     }
 
     package var met: Int { criteria.count { $0.verdict == .met } }

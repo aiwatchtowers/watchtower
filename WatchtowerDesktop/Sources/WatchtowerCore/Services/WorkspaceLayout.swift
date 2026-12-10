@@ -90,6 +90,10 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// them: each opens only in its Watchman view. Never saved — the
     /// database says who has a session.
     package private(set) var watchmanSessions: Set<Int64> = []
+    /// Sessions whose goal Watchman reached, as the last `reconcile` gave
+    /// them: a Watchman view already on screen stays there (the report is
+    /// in its chat), though the session is the owner's again. Never saved.
+    package private(set) var reachedSessions: Set<Int64> = []
 
     private enum CodingKeys: String, CodingKey {
         case primary, secondary, expanded, dividerFraction, workchatSessions
@@ -339,6 +343,13 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// only the mode flips. While Watchman has the session nothing changes.
     package mutating func toggleMode(sessionID id: Int64) {
         guard !isWithWatchman(id) else { return }
+        // A reached goal's Watchman view kept on screen gives way to the
+        // session's remembered mode.
+        let kept = WorkspacePane.sessionWatchman(id)
+        if primary == kept || secondary == kept {
+            replace(kept, with: pane(forSession: id))
+            return
+        }
         let terminal = WorkspacePane.session(id)
         let chat = WorkspacePane.sessionChat(id)
         let toChat = !workchatSessions.contains(id)
@@ -365,7 +376,8 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// Whether session `id` shows only its Watchman view. A saved Watchman
     /// pane counts before the first `reconcile` says who has the session.
     package func isWithWatchman(_ id: Int64) -> Bool {
-        watchmanSessions.contains(id) || primary == .sessionWatchman(id) || secondary == .sessionWatchman(id)
+        if watchmanSessions.contains(id) { return true }
+        return !reachedSessions.contains(id) && (primary == .sessionWatchman(id) || secondary == .sessionWatchman(id))
     }
 
     /// What goes on screen for `pane`: the Watchman view in place of the
@@ -379,8 +391,10 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// them becomes its Watchman view, and a Watchman view of any other
     /// session goes back to the mode that session was last shown in. Slots
     /// and an expansion stay; a split whose two panes became one closes.
-    package mutating func reconcile(watchmanSessions sessions: Set<Int64>) {
+    /// A Watchman view of a session in `reached` stays as it is.
+    package mutating func reconcile(watchmanSessions sessions: Set<Int64>, reached: Set<Int64> = []) {
         watchmanSessions = sessions
+        reachedSessions = reached.subtracting(sessions)
         primary = settled(primary)
         secondary = secondary.map(settled)
         expanded = expanded.map(settled)
@@ -388,7 +402,9 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     }
 
     private func settled(_ pane: WorkspacePane) -> WorkspacePane {
-        if case let .sessionWatchman(id) = pane { return self.pane(forSession: id) }
+        if case let .sessionWatchman(id) = pane {
+            return reachedSessions.contains(id) ? pane : self.pane(forSession: id)
+        }
         return offered(pane)
     }
 
