@@ -28,7 +28,7 @@ Watchtower's fetch never asks you for a password or key passphrase, and never to
 <!-- learn
 id: branches-switch
 title: Switch branches without losing work
-text: Click the branch button to switch or check out a branch; your uncommitted edits go to a named stash first.
+text: Click the folder chip on a session's strip to switch branches; uncommitted edits go to a named stash first.
 area: development
 level: next
 kind: feature

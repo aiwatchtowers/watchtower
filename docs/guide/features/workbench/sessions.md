@@ -36,8 +36,8 @@ A caption under the session name says what the agent does. When several apply, t
 | **Error: …** | red | The turn stopped on an error. The caption names it, for example "Error: rate limit". |
 | **Working** | green | The agent works on your prompt. |
 | **Agents working** (or **N agents working**) | green, pulsing | Its turn is over but helpers it started (or their own helpers) still work; wins over a background task. |
+| **Sub-sessions working** | green | No open ask, turn over; [sub-sessions](folders.md#sub-sessions-in-other-folders) it started still work. |
 | **Background task running** (or **N …**) | green, pulsing | The turn is over but a background command runs, such as a CI wait; then the agent resumes. Up to 2 hours. |
-| **Sub-sessions working** | green | Its turn is over; [sub-sessions](folders.md#sub-sessions-in-other-folders) it started still work. |
 | **Ready to check · ask #N** | purple | Its open asks are only checks or reviews for you (**Ready for review** when all are reviews). |
 | **Finished** | blue | The agent said it is done. Orange while an ask is still open, such as the one that tells you what it left of its target and why. |
 | **Waiting for you · ask #N** | orange | A question of the agent waits for your answer. |

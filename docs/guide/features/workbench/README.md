@@ -45,7 +45,7 @@ The window's title row carries the workbench: its name (with the sessions panel 
 
 **Session** shows a session; with none open it opens the most recent one, or starts one. **Board** and **Files** each show their view. With the split on, a tab shows its view beside the other pane, and turning it off closes that pane.
 
-Each session pane has a strip on top with the session's state dot and name and a ▾ to pick another session or start a new one, the branch, **Terminal | Workchat**, **Report** and **Review**. **Review** shows only when the session has something to review; see [Branch review](diff-review.md). The ▾ lists sessions in the panel's order, finished ones last. The branch shows once: on the strip of the session whose folder the page follows, or in the title row when no such pane is on screen. In a split, a Board, Files or Analytics pane gets a strip of the same look with a picker, expand and close.
+Each session pane has a strip on top with the session's state dot and name and a ▾ to pick another session or start a new one, a [status chip](sessions.md#session-states), a folder chip, one button for the other mode (**Terminal** or **Workchat**), **Report** and **Review**. **Review** shows only when the session has something to review; see [Branch review](diff-review.md). The ▾ lists sessions in the panel's order, finished ones last. The [branch menu](branches.md) opens from the folder chip of the session whose folder the page follows, or from the title row. In a split, a Board, Files or Analytics pane gets a strip of the same look with a picker, expand and close.
 
 ### Run a workbench automation from the ⚡ menu
 <!-- learn

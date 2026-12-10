@@ -18,7 +18,7 @@ kind: feature
 since: 0.30.3
 -->
 
-The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the settings refresh, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the settings refresh, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. A goal is cut to 2000 characters when saved, and one over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Merging an approved pull request
 <!-- learn
@@ -65,7 +65,7 @@ since: 0.29.11
 -->
 For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 10). Only one session runs at a time under a handed target, but a sub-target you handed over on its own starts its session even while one runs elsewhere under its parent; a failed start is tried again after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
 
-Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails it waits for you.
+Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails it waits for you. An agent that asked its handover question but stopped before finishing is nudged too, and a restarted session takes that question over.
 
 ## Using it
 <!-- learn: none -->
