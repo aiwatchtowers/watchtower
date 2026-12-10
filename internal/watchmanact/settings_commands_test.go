@@ -35,11 +35,13 @@ func settingsTower(t *testing.T) (*tower.Tower, *db.DB, int64) {
 	return tower.New(d, tower.Options{Registry: r, Now: func() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) }}), d, wb
 }
 
-// queuedMerge queues a merge item of wb that does not wait for the owner yet.
+// queuedMerge queues a merge item of wb, its session handed to Watchman, that
+// does not wait for the owner yet.
 func queuedMerge(t *testing.T, d *db.DB, wb int64) (item int64) {
 	t.Helper()
+	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: 5, ArmedAt: time.Now(), ArmedBy: "cli"}))
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
-		item, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 7,
+		item, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: wb, SessionID: 5, RefKind: "round", RefID: 7,
 			Question: "feature/billing", CreatedAt: time.Now()})
 		return err
 	}))
@@ -185,6 +187,21 @@ func TestWatchmanMergedCommand_Refusals(t *testing.T) {
 	}
 	got, _ := mergeGesture(t, d, item)
 	assert.Empty(t, got, "a refusal writes nothing")
+}
+
+func TestWatchmanMergedCommand_TakenBackRefused(t *testing.T) {
+	tw, d, wb := settingsTower(t)
+	item := queuedMerge(t, d, wb)
+	waitForOwner(t, d, item, failedTaskCard)
+	_, err := d.Exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, err)
+	for id, anyway := range map[string]bool{"r1": false, "r2": true} {
+		resp := callSettings(t, tw, phoneAllowed, "watchman.merged", mergedParams(id, item, anyway))
+		requireRefused(t, resp, api.CodeChanged)
+		assert.Equal(t, "Couldn't tell Watchman about the merge: this work is no longer handed to Watchman.", resp.Refusal.Sentence)
+	}
+	got, _ := mergeGesture(t, d, item)
+	assert.Empty(t, got)
 }
 
 func TestWatchmanMergedCommand_StoresTheGesture(t *testing.T) {

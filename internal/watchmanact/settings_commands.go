@@ -179,5 +179,12 @@ func RequestOwnerMerge(ctx context.Context, q db.Querier, item int64, anyway boo
 	if ok {
 		return "", nil
 	}
+	back, err := db.WatchmanOwnerMergeTakenBackIn(ctx, q, item)
+	if err != nil {
+		return "", err
+	}
+	if back {
+		return "this work is no longer handed to Watchman", nil
+	}
 	return refusal, nil
 }
