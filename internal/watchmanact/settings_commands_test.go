@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -317,4 +318,27 @@ func TestSettingsSet_RefusesKeyTwice(t *testing.T) {
 	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
 	assert.JSONEq(t, `{"prev":{"auto_merge":"","review_design":"","review_spec":"","review_plan":""}}`, string(resp.Result))
 	assert.Equal(t, map[string]string{"auto_merge": "umbrella", "review_design": "me", "review_spec": "me", "review_plan": "watchman"}, storedSettings(t, d, wb))
+}
+
+// A null in the batch is a missing value, not "back to the default": it is
+// refused before anything of the batch is saved, and the refusal names the
+// key. An explicit "" still goes back to the default.
+func TestSettingsSet_RefusesNullInBatch(t *testing.T) {
+	tw, d, wb := settingsTower(t)
+	_, err := db.SetWatchmanProjectSetting(d, wb, "review_spec", "me", time.Now())
+	require.NoError(t, err)
+	for i, settings := range []string{
+		`{"review_spec":null}`,
+		`{"review_design":"watchman","review_spec":null}`,
+	} {
+		raw := json.RawMessage(fmt.Sprintf(`{"request_id":"r%d","workbench_id":%d,"settings":%s}`, i, wb, settings))
+		resp := callSettings(t, tw, phoneAllowed, "watchman.settings_set", raw)
+		requireRefused(t, resp, api.CodeUnsupported)
+		assert.Contains(t, resp.Refusal.Sentence, "review_spec")
+		assert.Equal(t, map[string]string{"review_spec": "me"}, storedSettings(t, d, wb), settings)
+	}
+	raw := json.RawMessage(fmt.Sprintf(`{"request_id":"r9","workbench_id":%d,"settings":{"review_spec":""}}`, wb))
+	resp := callSettings(t, tw, macDesktop, "watchman.settings_set", raw)
+	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
+	assert.Empty(t, storedSettings(t, d, wb), "an explicit empty value goes back to the default")
 }

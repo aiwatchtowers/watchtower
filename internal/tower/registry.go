@@ -32,6 +32,9 @@ type Spec struct {
 	// the request's params (one command whose verbs differ).
 	IdempotentFor func(params json.RawMessage) (bool, error)
 	GrantFor      func(params json.RawMessage) (string, error)
+	// Check, when set, refuses a request its decoded type cannot tell apart
+	// from a valid one (a JSON null in a map of strings), before any work.
+	Check func(params json.RawMessage) error
 }
 
 // HandlerFunc runs one command.
@@ -71,6 +74,11 @@ func Register[Req, Resp any](r *Registry, name string, h HandlerFunc[Req, Resp],
 			if len(params) > 0 {
 				if err := json.Unmarshal(params, &req); err != nil {
 					return nil, Refuse(api.CodeUnsupported, "Watchtower couldn't read this request.")
+				}
+			}
+			if spec.Check != nil {
+				if err := spec.Check(params); err != nil {
+					return nil, err
 				}
 			}
 			return func(ctx context.Context, c *Ctx) (any, error) { return h(ctx, c, req) }, nil

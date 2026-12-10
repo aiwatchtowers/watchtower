@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -26,7 +27,7 @@ const permissionsGrant = "permissions"
 // RegisterCommands registers watchman.settings_set and watchman.merged.
 func RegisterCommands(r *tower.Registry) {
 	tower.Register(r, "watchman.settings_set", settingsSet, tower.Spec{Idempotent: true, Grant: permissionsGrant,
-		ChangeTables: []string{"watchman_project_settings", "watchman_instructions"}})
+		ChangeTables: []string{"watchman_project_settings", "watchman_instructions"}, Check: noNullSetting})
 	// The pass that serves the gesture settles the target, hence its tables.
 	tower.Register(r, "watchman.merged", merged, tower.Spec{Idempotent: true, Grant: permissionsGrant,
 		ChangeTables: []string{"watchman_items", "targets", "inbox_items", "target_status_history"}})
@@ -46,6 +47,24 @@ func ownerAllowed(ctx context.Context, o tower.Origin, what string) error {
 		return nil
 	}
 	return tower.Refuse(api.CodeNotPermitted, "Couldn't "+what+": the owner decides in Watchtower Desktop.")
+}
+
+// noNullSetting refuses a null in settings: it decodes to "", which is back to
+// the default and would loosen the project on a value a client lost, as a
+// missing Value would.
+func noNullSetting(params json.RawMessage) error {
+	var raw struct {
+		Settings map[string]json.RawMessage `json:"settings"`
+	}
+	if len(params) == 0 || json.Unmarshal(params, &raw) != nil {
+		return nil // the request's own decoding refuses it
+	}
+	for _, key := range slices.Sorted(maps.Keys(raw.Settings)) {
+		if string(raw.Settings[key]) == "null" {
+			return tower.Refuse(api.CodeUnsupported, fmt.Sprintf("Couldn't save the Watchman settings: the setting %s has no value.", key))
+		}
+	}
+	return nil
 }
 
 func settingsSet(ctx context.Context, c *tower.Ctx, req api.WatchmanSettingsSetRequest) (api.WatchmanSettingsSetResult, error) {
