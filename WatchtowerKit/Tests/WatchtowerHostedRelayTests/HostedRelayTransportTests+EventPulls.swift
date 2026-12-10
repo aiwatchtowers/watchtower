@@ -89,7 +89,12 @@ extension HostedRelayTransportTests {
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
         await transport.start()
         await waitUntilLive(await transport.session)
-        await settle("the connect's first reads ended") { await transport.eventPullsIdle }
+        // The connect owes each zone one read, which may start after the socket is live: the baseline is taken after both.
+        await settle("the connect's first reads ended") {
+            let reads = (try? (self.changesSinces(self.dataZone(mac)), self.changesSinces(mailboxZone))) ?? ([], [])
+            guard !reads.0.isEmpty, !reads.1.isEmpty else { return false }
+            return await transport.eventPullsIdle
+        }
         let generation = await transport.attachGeneration
 
         let reads = try changesSinces(mailboxZone)
