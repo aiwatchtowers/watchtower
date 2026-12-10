@@ -308,6 +308,60 @@ final class WatchmanProjectSetupModelTests: XCTestCase {
         }
     }
 
+    /// A Save of a pick alone fails while another device stores `stored`.
+    private func failedPick(
+        _ pick: WatchmanMergeChoice, stored: String
+    ) async -> (model: WatchmanProjectSetupModel, runner: ScriptedSetupRunner, store: Store) {
+        let made = await make()
+        made.model.pick(pick)
+        made.runner.fail("set", stderr: "", code: -1)
+        made.store.set(Fixtures.rows(autoMerge: stored))
+        let saved = await made.model.save()
+        XCTAssertFalse(saved)
+        XCTAssertFalse(made.model.needsSetup)
+        return made
+    }
+
+    /// Another choice is in force than the one he picked: the card says his
+    /// was not saved, and the next Save sends it.
+    func testFailedPickKeepsTheCardOverAnotherChoice() async {
+        let (model, runner, store) = await failedPick(.off, stored: "all")
+        XCTAssertTrue(model.showsCard)
+        XCTAssertEqual(model.saveError, "Couldn't save: timed out")
+        XCTAssertEqual(model.choice, .off)
+
+        runner.succeed("set")
+        store.set(Fixtures.rows(autoMerge: "off"))
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        let setOff = Array(setUmbrella.dropLast()) + ["off"]
+        XCTAssertEqual(runner.calls("set"), [setOff, setOff])
+        XCTAssertFalse(model.showsCard)
+    }
+
+    func testLeavingDropsAFailedPick() async {
+        let (model, _, _) = await failedPick(.off, stored: "all")
+        model.leaveCard()
+        XCTAssertFalse(model.showsCard)
+        XCTAssertNil(model.saveError)
+        XCTAssertEqual(model.choice, .all)
+        await model.load()
+        XCTAssertFalse(model.showsCard)
+    }
+
+    func testFailedPickThatLandedHidesTheCard() async {
+        let (model, _, _) = await failedPick(.off, stored: "off")
+        XCTAssertFalse(model.showsCard)
+    }
+
+    /// The section's menu answers instead: nothing of the card's is left.
+    func testSetMergeReleasesAFailedPick() async {
+        let (model, runner, _) = await failedPick(.off, stored: "all")
+        runner.succeed("set")
+        _ = await model.setMerge(.all)
+        XCTAssertFalse(model.showsCard)
+    }
+
     /// Leaving drops a refusal that alone kept the card, and it stays away.
     func testLeavingDropsARefusedSave() async {
         let (model, _, _) = await refusedByThePhone(picking: .off)

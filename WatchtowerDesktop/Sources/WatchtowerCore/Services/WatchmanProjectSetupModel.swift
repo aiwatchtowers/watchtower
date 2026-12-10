@@ -45,7 +45,7 @@ package final class WatchmanProjectSetupModel {
     package private(set) var limitNote: LimitNote?
 
     /// The card's last Save failed, and what it was about would go unseen if
-    /// the card hid: a goal not stored, or a workbench that is gone.
+    /// the card hid: a goal or a pick not stored, or a workbench that is gone.
     private var holdsCard = false
     private var picked: WatchmanMergeChoice?
     /// The owner's goal text while it differs from the one he started from.
@@ -164,9 +164,10 @@ package final class WatchmanProjectSetupModel {
     // MARK: - Writes
 
     /// The card's Save: the choice and, only when the owner changed it, the
-    /// goal, in one call. Once the project has its own choice, only a pick of
-    /// the owner's replaces it. True once saved; otherwise the card keeps what
-    /// he typed under `saveError`.
+    /// goal, in one call. Once this model has read the project's own choice,
+    /// only a pick of the owner's replaces it; one stored since the last read
+    /// is replaced by the pre-fill the card showed. True once saved; otherwise
+    /// the card keeps what he picked and typed under `saveError`.
     @discardableResult
     package func save() async -> Bool {
         guard canSave else { return false }
@@ -184,7 +185,7 @@ package final class WatchmanProjectSetupModel {
         if failure == nil { (picked, typedGoal) = (nil, nil) }
         // After a failure too: a call that timed out may have saved.
         await load()
-        if !isGone, !hasUnsavedGoal { holdsCard = false }
+        releaseCard()
         return failure == nil
     }
 
@@ -200,11 +201,17 @@ package final class WatchmanProjectSetupModel {
         mergeError = failure
         if failure == nil { picked = nil }
         await load()
+        releaseCard()
         return failure == nil
     }
 
-    private var hasUnsavedGoal: Bool {
-        typedGoal.map { WatchmanInstructionQueries.storedText($0.text) != rows?.goal } ?? false
+    /// Nothing is held once the rows have the owner's pick and his goal: a
+    /// Save that reported a failure had landed.
+    private func releaseCard() {
+        if isGone { return }
+        let goalStored = typedGoal.map { WatchmanInstructionQueries.storedText($0.text) == rows?.goal } ?? true
+        let pickStored = picked.map { $0.rawValue == rows?.autoMerge } ?? true
+        if goalStored, pickStored { holdsCard = false }
     }
 
     /// Why a typed goal must not be written now: the stored one changed since
