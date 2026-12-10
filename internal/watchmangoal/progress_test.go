@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/sqlcipher"
+	"watchtower/internal/watchman"
 )
 
 // step is one status a task entered, at an RFC 3339 time.
@@ -300,9 +302,9 @@ func TestProgress_NowIsTheWorkingSessionsActivity(t *testing.T) {
 	working(t, d, lead)
 
 	var read []int64
-	p, err := LoadProgress(context.Background(), d, wb, lead, testNow, func(_ context.Context, session int64) string {
+	p, err := LoadProgress(context.Background(), d, wb, lead, testNow, func(_ context.Context, session int64) Activity {
 		read = append(read, session)
-		return map[int64]string{busy: " make test\nsecond line"}[session]
+		return Activity{Text: map[int64]string{busy: " make test\nsecond line"}[session], Tool: "Bash", Detail: "Run the tests"}
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []int64{busy, silent}, read, "once per task, working sessions only")
@@ -336,7 +338,7 @@ func TestProgress_TaskSessionIsTheLastActive(t *testing.T) {
 
 	var read []int64
 	p, err := LoadProgress(context.Background(), d, wb, newSession(t, d, wb, "claude", root), testNow,
-		func(_ context.Context, session int64) string { read = append(read, session); return "" })
+		func(_ context.Context, session int64) Activity { read = append(read, session); return Activity{} })
 	require.NoError(t, err)
 	require.Len(t, p.Items, 2)
 	assert.Equal(t, older, p.Items[0].SessionID)
@@ -500,12 +502,12 @@ func TestProgress_ReadOnlyAndFlatQueryCount(t *testing.T) {
 		n.Store(0)
 		var reads int64
 		one := &db.DB{DB: pool}
-		p, err := LoadProgress(context.Background(), one, wb, s, testNow, func(ctx context.Context, session int64) string {
+		p, err := LoadProgress(context.Background(), one, wb, s, testNow, func(ctx context.Context, session int64) Activity {
 			reads++
 			require.Zero(t, pool.Stats().InUse, "the snapshot is closed; a read here would hang")
 			var kind string
 			assert.NoError(t, one.QueryRowContext(ctx, `SELECT kind FROM terminal_sessions WHERE id = ?`, session).Scan(&kind))
-			return kind
+			return Activity{Text: kind}
 		})
 		require.NoError(t, err)
 		require.EqualValues(t, p.Tasks, reads)
@@ -522,4 +524,89 @@ func TestProgress_ReadOnlyAndFlatQueryCount(t *testing.T) {
 	assert.Equal(t, 41, p.Tasks)
 	assert.Equal(t, 42, p.Running)
 	assert.Equal(t, one, many)
+}
+
+// A guard denial's command goes neither into the timeline, which the phone
+// gets, nor into the chat's prompt; Redact does not know every secret.
+func TestProgress_GuardDenialHidesTheCommand(t *testing.T) {
+	const command = "deploy --target internal-host -p hunter2"
+	require.Equal(t, command, watchman.Redact(command), "a command Redact does not catch")
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	lead := newSession(t, d, wb, "claude", goal)
+	arm(t, d, lead, "cli")
+	for _, question := range []string{
+		"release — Bash: " + command,
+		"outward — mcp__chat__send: " + command,
+		"unreadable — (unknown tool): " + command,
+		"release — " + command, // none of these is what the hook writes
+		command + " — Bash: x",
+		command,
+		"",
+	} {
+		require.NoError(t, d.ParkWatchmanGuard(db.WatchmanItem{WorkbenchID: wb, SessionID: lead, TargetID: goal, Question: question, ParkReason: "release"}, testNow))
+	}
+	want := []string{"release — Bash", "outward — mcp__chat__send", "unreadable", "release", "guard", "guard", "guard"}
+
+	var timeline []string
+	for _, ev := range progress(t, d, wb, lead, testNow).Timeline {
+		if strings.HasPrefix(ev.Ref, "item:") {
+			assert.Equal(t, "watchman", ev.Kind)
+			timeline = append(timeline, strings.TrimSuffix(ev.Text, " (parked)"))
+		}
+	}
+	slices.Reverse(timeline) // it is newest first
+	assert.Equal(t, want, timeline)
+
+	_, prompt, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", true, testNow, nil, t.Logf)
+	require.NoError(t, err)
+	assert.NotContains(t, prompt, "hunter2")
+	var items []string
+	for _, it := range dataOf(t, prompt).Items {
+		items = append(items, it.Question)
+	}
+	assert.Equal(t, want, items)
+}
+
+// The phone reads by target, the CLI by session.
+func TestProgress_ByTargetIsTheSessionsProgress(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	moves(t, d, wb, goal, "code", step{"in_progress", "2026-12-10T08:30:00Z"})
+	lead, loose := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", 0)
+	newItem(t, d, wb, lead, "ask", "answered", "", "yes", "2026-12-10T08:00:00Z")
+	newItem(t, d, wb, loose, "ask", "answered", "corrected", "no", "2026-12-10T08:00:00Z")
+	for session, key := range map[int64]ProgressKey{lead: {Workbench: wb, Target: goal}, loose: {Workbench: wb, Session: loose}} {
+		got, err := LoadProgressOf(context.Background(), d, key, testNow, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 1, got.Decisions)
+		assert.Equal(t, progress(t, d, wb, session, testNow), got)
+	}
+}
+
+// A read costs what its subtree holds, not what the board or the history of
+// all targets does: the hub reads many targets in one publish cycle.
+func TestProgress_ReadsOnlyTheSubtree(t *testing.T) {
+	d, wb := board(t)
+	explain := func(query string) string {
+		rows, err := d.Query(`EXPLAIN QUERY PLAN `+query, newTarget(t, d, wb, 0), wb)
+		require.NoError(t, err)
+		defer rows.Close()
+		var plan strings.Builder
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+			plan.WriteString(detail + "\n")
+		}
+		require.NoError(t, rows.Err())
+		return plan.String()
+	}
+	for name, query := range map[string]string{"tasks": tasksSQL, "history": historySQL} {
+		plan := explain(query)
+		assert.Contains(t, plan, "SEARCH t USING INDEX idx_targets_parent", name)
+		assert.Contains(t, plan, "SEARCH c USING INDEX idx_targets_parent", name)
+		assert.NotContains(t, plan, "idx_targets_project", name)
+		assert.NotContains(t, plan, "SCAN h", name)
+	}
 }

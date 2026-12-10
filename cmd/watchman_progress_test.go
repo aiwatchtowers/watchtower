@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -151,8 +152,17 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("secret words\n"), 0o600))
 	assert.Empty(t, now(), "unreadable transcript")
 	assert.Empty(t, read(t.Context(), fx.session))
-	assert.Contains(t, stderr.String(), strconv.FormatInt(fx.session, 10))
-	assert.NotContains(t, stderr.String(), "secret")
+	classLine := fmt.Sprintf("watchtower: activity of session %d: other\n", fx.session)
+	assert.Equal(t, classLine, stderr.String())
+
+	// An error with a path in it, for every user: root can read any file.
+	set(`ALTER TABLE terminal_session_agent_sessions RENAME TO ledger_gone`)
+	set(`CREATE VIEW terminal_session_agent_sessions AS SELECT * FROM "` + path + `"`)
+	_, err := sessionCurrentAction(t.Context(), fx.database, fx.session)
+	require.ErrorContains(t, err, path)
+	stderr.Reset()
+	assert.Empty(t, read(t.Context(), fx.session))
+	assert.Equal(t, classLine, stderr.String(), "the class, never the error's text")
 }
 
 // The text output shows no activity, so it reads no transcript.
@@ -202,14 +212,14 @@ func TestWatchmanProgress_NowOfCodex(t *testing.T) {
 	assert.Empty(t, read(t.Context(), session), "no conversation yet")
 	_, err = fx.database.SetTerminalAgentSessionID(session, fx.wb, first, "")
 	require.NoError(t, err)
-	assert.Equal(t, "first_tool", read(t.Context(), session))
+	assert.Equal(t, "first_tool", read(t.Context(), session).Text)
 	for _, id := range []string{second, first} {
 		_, err = fx.database.SetTerminalClaudeSessionID(session, fx.wb, id)
 		require.NoError(t, err)
 	}
-	assert.Equal(t, "first_tool", read(t.Context(), session), "back to the first")
+	assert.Equal(t, "first_tool", read(t.Context(), session).Text, "back to the first")
 	_, err = fx.database.Exec(`UPDATE terminal_sessions SET claude_session_id = NULL WHERE id = ?`, session)
 	require.NoError(t, err)
-	assert.Equal(t, "second_tool", read(t.Context(), session), "no current id: the ledger's last")
+	assert.Equal(t, "second_tool", read(t.Context(), session).Text, "no current id: the ledger's last")
 	assert.Empty(t, stderr.String())
 }

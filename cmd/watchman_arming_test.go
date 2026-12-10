@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentlogdb"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -86,6 +88,10 @@ func resetWatchmanArmFlags() {
 	watchmanArmFlagAllRunning, watchmanArmFlagCheck, watchmanArmFlagJSON = false, false, false
 	watchmanArmFlagOnly = nil
 	watchmanArmFlagInstructionsFile, watchmanArmFlagHandOverFile, watchmanArmFlagUndoTakeBack = "", "", false
+	watchmanArmFlagTakenAt = ""
+	if arm, _, err := watchmanCmd.Find([]string{"arm"}); err == nil {
+		arm.Flags().Lookup("taken-at").Changed = false
+	}
 	watchmanGoalFlagTarget, watchmanGoalFlagRevision = 0, 0
 	watchmanGoalFlagFile, watchmanGoalFlagJSON = "", false
 	watchmanInstructFlagSession, watchmanInstructFlagTarget, watchmanInstructFlagBench = 0, 0, 0
@@ -127,6 +133,26 @@ func readTestSidecar(t *testing.T) watchmanact.Sidecar {
 	sc, err := watchmanact.ReadSidecar(testSidecarPath(t))
 	require.NoError(t, err)
 	return sc
+}
+
+// The analytics rows move after the commit: when agentlog.db cannot be
+// opened, the arm stands with a warning and the learner is still woken.
+func TestWatchmanArm_FailedAnalyticsMoveLeavesTheArm(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	s, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	wakes := countLearnerWakes(t)
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	path := agentlogdb.PathFor(cfg.DBPath())
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		require.NoError(t, os.RemoveAll(p))
+	}
+	require.NoError(t, os.Mkdir(path, 0o755))
+	_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s, 10))
+	require.NoError(t, err, out)
+	assert.Len(t, armingRows(t), 1)
+	assert.Equal(t, 1, *wakes)
+	assert.Contains(t, rootCmd.ErrOrStderr().(*bytes.Buffer).String(), "the daemon tries again at its next cycle")
 }
 
 func TestWatchmanArm_FirstArmTurnsAnalyticsAndLearningOn(t *testing.T) {
@@ -221,7 +247,7 @@ func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 
 	_, out, err = armCLI(t, "disarm", "--session", strconv.FormatInt(s1, 10), "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"armed", "error", "ok", "sidecar_error"}, jsonKeys(t, out))
+	assert.Equal(t, []string{"armed", "error", "ok", "sidecar_error", "taken_at"}, jsonKeys(t, out))
 
 	// A refused arm still prints its JSON.
 	_, out, err = armCLI(t, "arm", "--session", "999", "--json")

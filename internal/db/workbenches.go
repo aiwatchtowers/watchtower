@@ -421,7 +421,7 @@ func (db *DB) DeleteWorkbench(id int64) error {
 
 // DeleteWorkbenchChats is DeleteWorkbench returning the chats the delete
 // took with it (its code questions, spec review threads, "Not clear?"
-// chats and reviewer threads' chats): the caller removes their own chat-work folders after the commit.
+// chats, reviewer threads' and targets' Watchman chats): the caller removes their own chat-work folders after the commit.
 func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var err error
@@ -456,17 +456,21 @@ func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
 }
 
 // workbenchChatsTx are the ids of workbench id's code questions, spec
-// review threads, "Not clear?" chats and reviewer threads' chats (the
-// chats its delete takes).
+// review threads, "Not clear?" chats, reviewer threads' chats and its
+// targets' Watchman chats (the chats its delete takes).
 func workbenchChatsTx(tx *sql.Tx, id int64) ([]int64, error) {
 	prefix := strconv.FormatInt(id, 10) + ":"
-	// Its reviewer threads' chats go by cascade (review_reviewer_threads_ad).
+	// Its reviewer threads' chats and its targets' Watchman chats go by
+	// cascade (review_reviewer_threads_ad, targets_watchman_chat_ad).
 	rows, err := tx.Query(`SELECT id FROM chat_conversations
 		WHERE context_type IN ('code_question', ?, ?) AND substr(context_id, 1, length(?)) = ?
 		UNION SELECT c.id FROM review_reviewer_threads r
 		JOIN chat_conversations c ON c.id = r.conversation_id AND c.context_type = 'review_reviewer'
-		WHERE r.project_id = ?`,
-		SpecReviewThreadContextType, AskExplainContextType, prefix, prefix, id)
+		WHERE r.project_id = ?
+		UNION SELECT c.id FROM targets t
+		JOIN chat_conversations c ON c.context_type = ? AND c.context_id = CAST(t.id AS TEXT)
+		WHERE t.project_id = ?`,
+		SpecReviewThreadContextType, AskExplainContextType, prefix, prefix, id, WatchmanGoalContextType, id)
 	if err != nil {
 		return nil, fmt.Errorf("deleting workbench %d: reading its chats: %w", id, err)
 	}

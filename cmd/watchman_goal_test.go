@@ -188,6 +188,39 @@ func TestWatchmanArm_UndoTakeBack(t *testing.T) {
 	assert.Equal(t, 1, *nudges)
 }
 
+// disarm names its Take back and --taken-at passes the name on: a newer one
+// is not undone. Without the flag the last one is.
+func TestWatchmanArm_UndoNamesItsTakeBack(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	s1, _ := gitRepoSession(t, wb)
+	id := strconv.FormatInt(s1, 10)
+	takeBack := func() string {
+		t.Helper()
+		_, out, err := armCLI(t, "arm", "--session", id)
+		require.NoError(t, err, out)
+		_, out, err = armCLI(t, "disarm", "--session", id, "--json")
+		require.NoError(t, err, out)
+		var r struct {
+			TakenAt string `json:"taken_at"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &r))
+		require.NotEmpty(t, r.TakenAt)
+		return r.TakenAt
+	}
+	first, second := takeBack(), takeBack()
+	for _, args := range [][]string{{"--undo-take-back", "--taken-at", "yesterday"}, {"--undo-take-back", "--taken-at", ""},
+		{"--undo-take-back", "--taken-at", "0001-01-01T00:00:00Z"}, {"--taken-at", second}} {
+		_, _, err := armCLI(t, append([]string{"arm", "--session", id}, args...)...)
+		require.ErrorContains(t, err, "--taken-at", args)
+	}
+	_, _, err := armCLI(t, "arm", "--undo-take-back", "--session", id, "--taken-at", first)
+	require.ErrorIs(t, err, watchmangoal.ErrStale)
+	assert.Empty(t, armingRows(t))
+	_, out, err := armCLI(t, "arm", "--undo-take-back", "--session", id, "--taken-at", second)
+	require.NoError(t, err, out)
+	assert.Len(t, armingRows(t), 1)
+}
+
 func TestWatchmanDisarm_SessionStoresUndoCopy(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	target := goalTarget(t, wb)
@@ -340,8 +373,9 @@ func TestWatchmanArm_DropsUndoCopy(t *testing.T) {
 }
 
 // A session that loses its goal between the check and the write refuses the
-// whole batch. The trigger moves it at the first-time turn-on, which runs
-// between the two.
+// whole batch, the first-time turn-on included. The trigger moves it at the
+// turn-on, the transaction's first write: the check before it saw the goal,
+// and the rollback gave it back, so only the one inside can have refused.
 func TestWatchmanArm_GoalRecheckedInTransaction(t *testing.T) {
 	for _, to := range []string{"goalless target", "no target"} {
 		for _, all := range []bool{false, true} {
@@ -363,8 +397,11 @@ func TestWatchmanArm_GoalRecheckedInTransaction(t *testing.T) {
 				}
 				_, _, err = armCLI(t, args...)
 				require.ErrorIs(t, err, watchmangoal.ErrEmpty)
-				enabled, _, _ := watchmanState(t, wb)
-				require.True(t, enabled, "the early check passed")
+				enabled, _, analytics := watchmanState(t, wb)
+				assert.False(t, enabled, "a refused arm leaves Watchman off")
+				assert.False(t, analytics, "a refused arm leaves Agent analytics off")
+				assert.Equal(t, 1, countIn(t, `SELECT COUNT(*) FROM terminal_sessions WHERE id = `+id+`
+					AND target_id IN (SELECT target_id FROM watchman_goals)`), "the goal was there before the transaction")
 				assert.Empty(t, armingRows(t))
 				assert.Zero(t, countIn(t, `SELECT COUNT(*) FROM watchman_instructions`))
 			})

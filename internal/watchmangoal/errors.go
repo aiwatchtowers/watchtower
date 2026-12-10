@@ -13,10 +13,15 @@ var (
 	// ErrSessionNotAgent: a plain shell, or a terminal on no workbench.
 	ErrSessionNotAgent = errors.New("Not an agent session")    //nolint:staticcheck // ST1005: shown to the owner as is
 	ErrSessionFinished = errors.New("The session is finished") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrTakenBack: the owner took the session back after the hand-over began.
+	ErrTakenBack = errors.New("This session was taken back after this — hand it over again if you mean to") //nolint:staticcheck // ST1005: shown to the owner as is
 	// ErrTooLateToUndo: the Take back is older than db.WatchmanTakebackKeep,
 	// or its copy is gone.
 	ErrTooLateToUndo = errors.New("Too late to undo")      //nolint:staticcheck // ST1005: shown to the owner as is
 	ErrAlreadyArmed  = errors.New("Already with Watchman") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrNotArmed: a Take back of a session without an arming row of its own.
+	// It is wrapped with the session's id.
+	ErrNotArmed = errors.New("was not handed to Watchman")
 )
 
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing
