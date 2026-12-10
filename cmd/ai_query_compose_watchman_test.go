@@ -108,8 +108,9 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 	assert.NotContains(t, stderr, "conv-task")
 }
 
-// TestWatchmanGoalNow_NoSecretReachesThePrompt: a shell command never goes to
-// the model, and any other text of a tool call is redacted before it is cut.
+// TestWatchmanGoalNow_NoSecretReachesThePrompt: an agent's now never carries a
+// shell command, and any other text of its tool call is redacted before it is
+// cut.
 // The owner's own view keeps the command.
 func TestWatchmanGoalNow_NoSecretReachesThePrompt(t *testing.T) {
 	key := "sk-" + strings.Repeat("canary", 6)
