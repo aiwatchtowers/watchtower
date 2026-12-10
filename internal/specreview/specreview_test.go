@@ -56,6 +56,8 @@ func TestClassifyDoc(t *testing.T) {
 		{"", "docs/superpowers/specs/x-design.md", Spec},
 		{"", "docs/superpowers/plans/x.md", Plan},
 		{"", "x-design.md", Spec},
+		{"design", "x-design.md", Design},
+		{"", "docs/design/mockups/x.md", Other}, // a design is never read off the path
 		{"", "README.md", Other},
 		{"bogus", "docs/superpowers/plans/x.md", Plan},
 		{"bogus", "README.md", Other},

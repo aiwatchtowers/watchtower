@@ -39,7 +39,7 @@ type OwnerAsk struct {
 	WithdrawnAt     string // when it was withdrawn (created_at's format); '' while not, or withdrawn before 00107
 	// AutomationRunID is the automation run the ask belongs to (00122); NULL = not an automation's.
 	AutomationRunID sql.NullInt64
-	// DocType is a review ask's document kind (00158): spec | plan | other; '' for any other ask.
+	// DocType is a review ask's document kind (00158): design | spec | plan | other; '' for any other ask.
 	DocType string
 	// DocFolderID is the workbench folder DocPath is relative to (00209);
 	// NULL = the home folder.
@@ -202,22 +202,6 @@ func (db *DB) InsertOwnerAsk(tx *sql.Tx, a OwnerAsk) (id, superseded int64, err 
 		return 0, 0, err
 	}
 	return id, superseded, nil
-}
-
-// OpenSpecAskOfSession returns the id of an open spec review ask of the
-// session, hidden in its author loop or not; 0 when there is none.
-func (db *DB) OpenSpecAskOfSession(sessionID int64) (int64, error) {
-	var id int64
-	err := db.QueryRow(`SELECT id FROM owner_asks
-		WHERE session_id = ? AND status = 'open' AND kind = 'review' AND doc_type = 'spec'
-		ORDER BY id LIMIT 1`, sessionID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("finding the session's open spec ask: %w", err)
-	}
-	return id, nil
 }
 
 // FolderAskPayload is a folder ask's payload (00209, spec 2026-11-18 §4 item

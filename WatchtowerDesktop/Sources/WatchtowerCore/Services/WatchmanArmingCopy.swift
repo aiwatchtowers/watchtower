@@ -430,6 +430,13 @@ package enum WatchmanArmingCopy {
     package static func sessionFallback(_ id: Int64) -> String { "Session \(id)" }
 
     /// The tray's sheet after the running set changed while it was open.
+    /// The tray's confirm found Watchman merging into main on another set of
+    /// projects than the sheet said.
+    package static let mergingChanged = "Who merges changed on a project since this opened — check what stays yours, then hand over again."
+    /// An instruction typed before Project settings, the stored one unread
+    /// on return.
+    package static let instructionNotRead = "The stored instruction could not be read, so it may have changed elsewhere. "
+        + "Hand over replaces it with the one typed here."
     package static let sessionsChanged = "The sessions to hand over changed since this opened — this is the new set."
 
     private static func clock(_ date: Date, _ calendar: Calendar) -> String {
@@ -497,6 +504,8 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     package let sessions: [String]
     /// The tray's: the running sessions that stay out.
     package let leftOut: WatchmanLeftOut
+    /// The tray's: Watchman merges into main for one of its sessions.
+    package let mergesMain: Bool
     /// Branch protection first, then one line per repository the git guard
     /// cannot be installed in.
     package let warnings: [String]
@@ -589,6 +598,7 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         self.subject = subject
         self.sessions = sessions
         self.leftOut = leftOut
+        self.mergesMain = mergesMain
         // The tray's sheet shows what turns on and the warnings only when
         // its check asks for them, as a first time does.
         let full = mode == .firstTime || (mode == .tray && !sessions.isEmpty && reply.needsSheet)
