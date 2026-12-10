@@ -96,12 +96,20 @@ enum WatchmanShotFixtures {
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
-            case .setupCard, .setupCardNarrow: WatchmanSetupShot(settings: WatchmanSetupFixtures.settings()) {
-                WatchmanProjectSetupCardContent(model: $0)
-            }
-            case .setupCardArmed: WatchmanSetupShot(settings: WatchmanSetupFixtures.armed) {
-                WatchmanProjectSetupCardContent(model: $0)
-            }
+            case .setupCard, .setupCardNarrow:
+                WatchmanSetupShot(settings: WatchmanSetupFixtures.settings(reviews: [:]),
+                                  rows: WatchmanSetupFixtures.rows(reviews: [:])) {
+                    WatchmanProjectSetupCardContent(model: $0)
+                }
+            case .setupCardArmed:
+                WatchmanSetupShot(
+                    settings: WatchmanSetupFixtures.settings(
+                        armed: true, preFill: "all", hint: WatchmanSetupFixtures.armedHint, reviews: [:],
+                        reviewPreFill: WatchmanSetupFixtures.allWatchman, reviewHint: WatchmanSetupFixtures.reviewArmedHint),
+                    rows: WatchmanSetupFixtures.rows(reviews: [:])
+                ) {
+                    WatchmanProjectSetupCardContent(model: $0)
+                }
             case .setupSection: WatchmanSetupShot.section(WatchmanStatusFixtures.results)
             case .setupSectionNotLearning: WatchmanSetupShot.section(WatchmanStatusFixtures.notLearned)
             case .setupSectionEditing:
@@ -535,8 +543,9 @@ extension WatchmanSetupShot where Content == WatchmanProjectSettingsContent {
         let goal = WatchmanShotFixtures.goal
         return WatchmanSetupShot(
             settings: WatchmanSetupFixtures.settings(
-                autoMerge: "umbrella", source: "project", learningLine: "Agrees with you on 86% · backtest 6 Dec"),
-            rows: WatchmanSetupFixtures.rows(autoMerge: "umbrella", goal: goal)
+                autoMerge: "umbrella", source: "project", learningLine: "Agrees with you on 86% · backtest 6 Dec",
+                reviews: WatchmanSetupFixtures.mockupReviews),
+            rows: WatchmanSetupFixtures.rows(autoMerge: "umbrella", goal: goal, reviews: WatchmanSetupFixtures.mockupReviews)
         ) { model in
             WatchmanProjectSettingsContent(
                 model: model, row: status.workbenches.first,

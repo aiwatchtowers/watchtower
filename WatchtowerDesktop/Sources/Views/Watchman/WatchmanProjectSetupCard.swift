@@ -2,8 +2,8 @@ import DesignKit
 import SwiftUI
 import WatchtowerCore
 
-/// "Two things for acme-web": who merges and the goal, asked once per
-/// project. Draws nothing once the project has its own merge choice and no
+/// "Three things for acme-web": who approves, who merges and the goal,
+/// asked once per project. Draws nothing once the project has its own merge choice and no
 /// failed Save is left to show (`WatchmanProjectSetupModel.showsCard`).
 struct WatchmanProjectSetupCard: View {
     let workbenchID: Int64
@@ -63,6 +63,15 @@ struct WatchmanProjectSetupCardContent: View {
                 Text(Copy.cardTitle(name)).font(.title3.weight(.bold))
             }
             small(Copy.cardCaption)
+        }
+        if !model.cardReviewDocs.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.compact) {
+                question(Copy.reviewsQuestion, Copy.reviewsQuestionCaption)
+                WatchmanReviewRows(docs: model.cardReviewDocs, selection: { model.reviewChoice($0) },
+                                   onPick: { model.pickReview($0, $1) })
+                    .disabled(model.isSaving || model.isGone)
+                if let hint = model.reviewHint { small(hint) }
+            }
         }
         VStack(alignment: .leading, spacing: Spacing.compact) {
             question(Copy.mergeQuestion, Copy.mergeQuestionCaption)

@@ -21,6 +21,8 @@ struct WatchmanArmSheet: View {
     /// The goal's fields; nil on the tray's and Instruction….
     var goal: WatchmanArmSheetModel?
     var onReload: () -> Void = {}
+    /// Reads who approves again after it failed.
+    var onRetryReviews: () -> Void = {}
     /// Leaves for the project's Watchman pane with the instruction typed so
     /// far; nil: no link.
     var onProjectSettings: ((String) -> Void)?
@@ -37,6 +39,7 @@ struct WatchmanArmSheet: View {
         error: String? = nil,
         goal: WatchmanArmSheetModel? = nil,
         onReload: @escaping () -> Void = {},
+        onRetryReviews: @escaping () -> Void = {},
         onProjectSettings: ((String) -> Void)? = nil,
         onCancel: @escaping () -> Void,
         onConfirm: @escaping (String) -> Void
@@ -46,6 +49,7 @@ struct WatchmanArmSheet: View {
         self.error = error
         self.goal = goal
         self.onReload = onReload
+        self.onRetryReviews = onRetryReviews
         self.onProjectSettings = onProjectSettings
         self.onCancel = onCancel
         self.onConfirm = onConfirm
@@ -80,6 +84,9 @@ struct WatchmanArmSheet: View {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
                     ForEach(lines.dropLast(), id: \.self) { line(icon: $0.icon, tone: .secondary, text: $0.text) }
                     if let goal {
+                        WatchmanSheetReviews(model: goal, busy: busy,
+                                             onProjectSettings: onProjectSettings.map { open in { open(text) } },
+                                             onRetry: onRetryReviews)
                         WatchmanMergingRow(model: goal, busy: busy,
                                            onProjectSettings: onProjectSettings.map { open in { open(text) } })
                     }
@@ -135,7 +142,7 @@ struct WatchmanArmSheet: View {
         goal.map { content.lines(mergesMain: $0.mergesMain) } ?? content.lines
     }
 
-    private var showsMerging: Bool { goal.map { $0.merging != .none } ?? false }
+    private var showsMerging: Bool { goal.map { $0.merging != .none || $0.reviews != .none } ?? false }
 
     private var inCriterion: Bool {
         if case .criterion = focus { true } else { false }
@@ -244,6 +251,7 @@ struct WatchmanArmSheetHost: ViewModifier {
                 error: center?.sheetError,
                 goal: request.goal,
                 onReload: { [token = request.token] in Task { await center?.reloadSheet(token: token) } },
+                onRetryReviews: { [token = request.token] in Task { await center?.retryReviews(token: token) } },
                 onProjectSettings: center?.openProjectSettings == nil ? nil : { [token = request.token] text in
                     center?.leaveForProjectSettings(token: token, instruction: text)
                 },

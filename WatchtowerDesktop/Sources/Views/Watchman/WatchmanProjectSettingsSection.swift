@@ -83,6 +83,8 @@ struct WatchmanProjectSettingsContent: View {
                             .disabled(model.isLoading)
                     }
                 }
+                reviewsRow
+                Divider()
                 mergeRow
                 Divider()
                 goalRow
@@ -106,6 +108,23 @@ struct WatchmanProjectSettingsContent: View {
             Button(Shared.cancel, role: .cancel) {}
         } message: { _ in
             Text(Shared.removeConfirmMessage)
+        }
+    }
+
+    // MARK: - Who approves
+
+    /// One save per pick: a change counts from the next review.
+    private var reviewsRow: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            WatchmanSetupRow(title: Copy.whoApproves) {
+                small(Copy.whoApprovesCaption)
+                if let error = model.reviewError { WatchmanErrorLine(text: error) }
+            } control: {
+                if model.isSaving { ProgressView().controlSize(.small) }
+            }
+            WatchmanReviewRows(docs: WatchmanReviewDoc.allCases, selection: { model.reviewer($0) },
+                               onPick: { doc, reviewer in Task { await model.setReview(doc, reviewer) } })
+                .disabled(model.isSaving || model.rows == nil)
         }
     }
 

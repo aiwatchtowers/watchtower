@@ -1,6 +1,7 @@
 import DesignKit
 import SwiftUI
 import WatchtowerCore
+import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
 /// The hand-over sheet with its goal (spec 2026-12-09-watchman-mode §3,
@@ -13,7 +14,11 @@ enum WatchmanGoalSheetShotFixtures {
     static var shots: [DesignShot] {
         [
             shot("hand-over-sheet-goal", model(.fixed(.umbrella))),
-            shot("hand-over-sheet-goal-picker", model(.ask)),
+            shot("hand-over-sheet-goal-picker", model(.ask, reviews: ask)),
+            shot("hand-over-sheet-reviews-ask", model(.fixed(.umbrella), reviews: ask)),
+            shot("hand-over-sheet-reviews-fixed", model(.fixed(.umbrella), reviews: .fixed(WatchmanSetupFixtures.mockupReviews))),
+            shot("hand-over-sheet-reviews-unread", model(.fixed(.umbrella), reviews: .unread("database is locked"))),
+            shot("hand-over-sheet-reviews-set-elsewhere", reviewsStale(), error: WatchmanArmingCopy.reviewsSetElsewhere),
             shot("hand-over-sheet-goal-merges-main", model(.fixed(.all)), error: WatchmanArmingCopy.mergingSetElsewhere),
             shot("hand-over-sheet-goal-instruction-changed", model(.fixed(.umbrella)), content: changed),
             shot("hand-over-sheet-goal-taken-back", takenBack(), content: .goal(subject: "#412 Export settings"),
@@ -24,6 +29,9 @@ enum WatchmanGoalSheetShotFixtures {
                  error: WatchmanArmingCopy.changedElsewhere),
             shot("hand-over-sheet-target", model(.ask, scope: .target(9)), content: target),
             shot("hand-over-sheet-tray-left-out", nil, content: tray(["#412 Export settings", "#415 Fix the login redirect"])),
+            shot("hand-over-sheet-tray-reviews-left-out", nil, content: .handOver(
+                .allRunning, workbench: nil, reply: WatchmanArmReply(), subject: "", sessions: ["#412 Export settings"],
+                leftOut: WatchmanLeftOut(reviewsUnset: 2))),
             shot("hand-over-sheet-tray-no-goal", nil, content: tray([]))
         ]
     }
@@ -33,8 +41,12 @@ enum WatchmanGoalSheetShotFixtures {
                   leftOut: WatchmanLeftOut(noGoal: 2, mergingUnset: 1))
     }
 
+    private static let ask = WatchmanArmSheetModel.Reviews.ask(
+        missing: WatchmanReviewDoc.allCases, hint: WatchmanSetupFixtures.reviewLastHint)
+
     private static func model(
         _ merging: WatchmanArmSheetModel.Merging,
+        reviews: WatchmanArmSheetModel.Reviews = .none,
         scope: WatchmanArmScope = .session(412),
         stored: Bool = true,
         draft: WatchmanArmSheetModel.DraftState = .none
@@ -44,7 +56,14 @@ enum WatchmanGoalSheetShotFixtures {
                 scope: scope, workbenchID: 1, sessionTarget: 9, text: "Export settings",
                 goal: stored ? "Settings can be exported and imported" : nil, criteria: stored ? criteria : [],
                 revision: stored ? 1 : 0),
-            save: scope == .target(9) ? .goalThenArm : .handOver, merging: merging, draft: draft)
+            save: scope == .target(9) ? .goalThenArm : .handOver, merging: merging, reviews: reviews,
+            reviewPreFill: WatchmanSetupFixtures.mockupReviews, draft: draft)
+    }
+
+    private static func reviewsStale() -> WatchmanArmSheetModel {
+        let model = model(.fixed(.umbrella), reviews: .fixed(WatchmanSetupFixtures.mockupReviews))
+        model.markReviewsStale()
+        return model
     }
 
     private static func stale() -> WatchmanArmSheetModel {
