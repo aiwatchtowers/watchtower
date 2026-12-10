@@ -32,19 +32,23 @@ public struct KitPaneStrip<Leading: View, Trailing: View>: View {
 /// session strip's Terminal / Report / Review. It draws no capsule, so a
 /// row of them shares one: put `.segmentCapsule()` around the row, or
 /// around a single toggle that stands alone (the strip's). Without
-/// `systemImage` it is a title-only segment.
+/// `systemImage` it is a title-only segment. `width` is the button's whole
+/// width with the capsule of a toggle that stands alone (`StripButton.width`
+/// in the session strip); without it the button is as wide as its title.
 public struct KitStripToggle: View {
     let title: String
     let systemImage: String?
     @Binding var isOn: Bool
     let help: String
+    let width: CGFloat?
     @State private var isHovered = false
 
-    public init(_ title: String, systemImage: String? = nil, isOn: Binding<Bool>, help: String) {
+    public init(_ title: String, systemImage: String? = nil, isOn: Binding<Bool>, help: String, width: CGFloat? = nil) {
         self.title = title
         self.systemImage = systemImage
         _isOn = isOn
         self.help = help
+        self.width = width
     }
 
     public var body: some View {
@@ -55,7 +59,9 @@ public struct KitStripToggle: View {
                 Label { Text(title) } icon: { EmptyView() }
             }
         }
-        .toggleStyle(SegmentedToggleStyle(showsIcon: systemImage != nil, isHovered: isHovered) { isHovered = $0 })
+        .toggleStyle(SegmentedToggleStyle(
+            showsIcon: systemImage != nil, width: width.map { $0 - 2 * Spacing.tight }, isHovered: isHovered
+        ) { isHovered = $0 })
         .help(help)
     }
 }

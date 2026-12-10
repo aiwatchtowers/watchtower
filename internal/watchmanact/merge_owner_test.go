@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -795,6 +796,67 @@ func TestWatchmanMerge_OffStartsNoMergeSession(t *testing.T) {
 		e.run()
 		assert.Len(t, e.briefs, 2, "retried as before")
 	})
+}
+
+// The setting changes while the start reads the live sessions and makes its
+// place, after the pass's gate: no session is started to make the merge, on
+// the first try and on a retry, and no start is counted.
+func TestWatchmanMerge_OffDuringStartStartsNoMergeSession(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		start := func(t *testing.T, change func(*fixStartEnv)) *fixStartEnv {
+			e := newFixStartEnv(t)
+			e.task()
+			if retry {
+				e.startErr = errors.New("no terminal")
+				e.run()
+				require.Len(t, e.briefs, 1)
+				e.startErr, e.briefs = nil, nil
+				e.advance(StartRetryAfter)
+			}
+			live, once := e.twin.d.LiveForTarget, sync.OnceFunc(func() { change(e) })
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+				once()
+				return live(ctx, target, except)
+			}
+			before := e.starts()
+			e.run()
+			assert.Empty(t, e.briefs)
+			assert.Equal(t, before, e.starts())
+			return e
+		}
+		t.Run(fmt.Sprintf("off, retry %v", retry), func(t *testing.T) {
+			e := start(t, func(e *fixStartEnv) { e.autoMerge("off") })
+			e.advance(ReleaseBackoff)
+			e.run()
+			e.wantAtGate()
+			assert.Empty(t, e.briefs)
+		})
+		t.Run(fmt.Sprintf("settings unreadable, retry %v", retry), func(t *testing.T) {
+			e := start(t, func(e *fixStartEnv) { e.breakSettings() })
+			e.wantQueued(e.itemID, ownerMergeDefer)
+			e.mendSettings()
+			e.advance(ownerMergeDefer)
+			e.run()
+			assert.Len(t, e.briefs, 1, "asked once the setting reads again")
+		})
+	}
+	t.Run("a fix of the PR still starts", func(t *testing.T) {
+		e := newFixStartEnv(t)
+		live := e.twin.d.LiveForTarget
+		e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+			e.autoMerge("off")
+			return live(ctx, target, except)
+		}
+		e.run()
+		assert.Len(t, e.briefs, 1)
+	})
+}
+
+// starts counts the automatic starts claimed so far.
+func (e *fixStartEnv) starts() (n int) {
+	e.t.Helper()
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&n))
+	return n
 }
 
 // Under off a fix of the PR itself keeps its retries.

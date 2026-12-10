@@ -134,9 +134,10 @@ final class WorkspaceLayoutTests: XCTestCase {
     }
 
     func testTheHeaderViewsAreTerminalSessionBoardFilesAnalyticsChangesAndChat() {
-        XCTAssertEqual(WorkspaceView.allCases, [.terminal, .report, .board, .files, .analytics, .changes, .chat])
+        XCTAssertEqual(WorkspaceView.allCases, [.terminal, .report, .board, .files, .analytics, .changes, .chat, .watchman])
         XCTAssertEqual(WorkspaceView(.sessionReport(4)), .report)
         XCTAssertEqual(WorkspaceView(.sessionChat(4)), .chat)
+        XCTAssertEqual(WorkspaceView(.sessionWatchman(4)), .watchman)
     }
 
     func testTheChatPaneRoundTripsThroughPersistence() throws {
@@ -633,5 +634,106 @@ final class WorkspaceLayoutTests: XCTestCase {
             XCTAssertEqual(WorkspaceLayout.sessionID(ofAny: pane), 7)
         }
         XCTAssertNil(WorkspaceLayout.sessionID(ofAny: .board))
+    }
+
+    // MARK: - Watchman (spec 2026-12-09-watchman-mode §4)
+
+    /// A session Watchman has shows its Watchman view in its slot, whichever
+    /// mode it was in, and no way of showing it brings the terminal back.
+    func testArmedSessionPaneIsWatchman() {
+        var l = split()
+        l.toggleExpand(.session(1))
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(l.secondary, .sessionWatchman(1))
+        XCTAssertEqual(l.expanded, .sessionWatchman(1), "the expansion follows")
+        XCTAssertEqual(l.pane(forSession: 1), .sessionWatchman(1))
+        XCTAssertEqual(l.shownSessionIDs, [1])
+        XCTAssertTrue(l.showsSession(1))
+
+        for pane: WorkspacePane in [.session(1), .sessionChat(1)] {
+            var shown = WorkspaceLayout.default
+            shown.reconcile(watchmanSessions: [1])
+            shown.show(pane)
+            XCTAssertEqual(shown.visiblePanes, [.sessionWatchman(1)])
+            shown = .default
+            shown.reconcile(watchmanSessions: [1])
+            shown.split(with: pane)
+            XCTAssertEqual(shown.visiblePanes, [.board, .sessionWatchman(1)])
+            shown.replace(.board, with: .files)
+            shown.reveal(pane, keeping: .files)
+            shown.openBeside(pane, keeping: .files)
+            XCTAssertEqual(shown.visiblePanes, [.files, .sessionWatchman(1)])
+        }
+        // Another session is not touched.
+        l.show(.session(2))
+        XCTAssertEqual(l.secondary, .session(2))
+        // Both modes side by side become one pane.
+        var both = WorkspaceLayout.default
+        both.show(.session(1))
+        both.split(with: .sessionChat(1))
+        both.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(both.visiblePanes, [.sessionWatchman(1)])
+        XCTAssertFalse(both.isSplit)
+    }
+
+    /// Nothing done while Watchman has the session changes its remembered
+    /// mode, so Take back returns to it.
+    func testTakeBackRestoresMode() {
+        for workchat in [true, false] {
+            var l = WorkspaceLayout.default
+            l.setMode(workchat, sessionID: 1)
+            l.show(l.pane(forSession: 1))
+            let before = l
+            l.reconcile(watchmanSessions: [1])
+            XCTAssertFalse(l.togglesVisibly(sessionID: 1))
+            l.toggleMode(sessionID: 1)
+            l.setMode(!workchat, sessionID: 1)
+            XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)])
+            l.reconcile(watchmanSessions: [])
+            XCTAssertEqual(l, before)
+        }
+    }
+
+    /// The pane an entry of the split's picker opens for an armed session.
+    func testSplitPickerOffersWatchmanForArmed() {
+        var l = split()
+        XCTAssertFalse(l.isWithWatchman(1))
+        XCTAssertEqual(l.offered(.sessionChat(1)), .sessionChat(1))
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertTrue(l.isWithWatchman(1))
+        XCTAssertEqual(l.offered(.sessionChat(1)), .sessionWatchman(1))
+        XCTAssertEqual(l.offered(.session(1)), .sessionWatchman(1))
+        XCTAssertEqual(l.offered(.sessionReport(1)), .sessionReport(1))
+        XCTAssertEqual(l.offered(.session(2)), .session(2))
+    }
+
+    /// A session deleted while its Watchman view is open leaves the layout.
+    func testForgetSessionDropsItsWatchmanPane() {
+        var l = WorkspaceLayout.default
+        l.reconcile(watchmanSessions: [1])
+        l.show(.session(1))
+        XCTAssertEqual(l.referencedSessionIDs, [1])
+        l.forgetSession(1, fallback: .board)
+        XCTAssertEqual(l.visiblePanes, [.board])
+    }
+
+    /// The saved layout keeps the pane, never who has the session; what it
+    /// cannot restore falls back: a session taken back meanwhile to its
+    /// mode, a pane this build does not know to the default.
+    func testSavedWatchmanPaneIsRestoredOrFallsBack() throws {
+        var l = WorkspaceLayout.default
+        l.setMode(true, sessionID: 1)
+        l.reconcile(watchmanSessions: [1])
+        l.show(.session(1))
+        let data = try JSONEncoder().encode(l)
+        XCTAssertFalse(try XCTUnwrap(String(bytes: data, encoding: .utf8)).contains("watchmanSessions"))
+        var restored = WorkspaceLayout.decode(data)
+        XCTAssertEqual(restored.primary, .sessionWatchman(1))
+        XCTAssertFalse(restored.togglesVisibly(sessionID: 1), "not known yet: nothing is offered")
+        restored.reconcile(watchmanSessions: [])
+        XCTAssertEqual(restored.primary, .sessionChat(1))
+
+        let unknown = Data(#"{"primary":{"sessionFuture":{"_0":1}},"dividerFraction":0.5}"#.utf8)
+        XCTAssertEqual(WorkspaceLayout.decode(unknown), .default)
     }
 }

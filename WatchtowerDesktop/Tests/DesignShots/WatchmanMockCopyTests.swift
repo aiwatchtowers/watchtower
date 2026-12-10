@@ -56,7 +56,7 @@ final class WatchmanMockCopyTests: XCTestCase {
     }
 
     func testEmptyAndErrorStatesNameTheWayOut() {
-        XCTAssertTrue(Copy.emptyHint.contains("Hand to Watchman"))
+        XCTAssertTrue(Copy.emptyHint.contains("Use Watchman on a session strip"))
         XCTAssertTrue(Copy.readFailed.contains("nothing was lost"))
         XCTAssertEqual(Copy.retry, "Retry")
         XCTAssertEqual(Copy.correctQuestion, "What would you have decided?")
@@ -66,7 +66,7 @@ final class WatchmanMockCopyTests: XCTestCase {
     func testHomeAndArmingCopy() {
         XCTAssertEqual(Copy.homeRow, "Night: 14 decisions · 2 unsure")
         XCTAssertEqual(Copy.armedChip, "Watchman · since 01:40")
-        XCTAssertEqual([Copy.takeBack, Copy.handTo], ["Take back", "Hand to Watchman"])
+        XCTAssertEqual([Copy.takeBack, Copy.handTo], ["Take back", "Watchman"])
         XCTAssertEqual(Copy.armAnalytics, "Agent analytics turned on — Watchman learns from your sessions")
         XCTAssertEqual(Copy.armHistory, "Learning from your history: ~1 850 decisions, est. 1.6 M tokens")
         XCTAssertTrue(Copy.armNoProtection.contains("no branch protection"))
