@@ -664,24 +664,6 @@ final class HubSession {
         )
     }
 
-    /// The relay feed: echoes, controls, and a `hub_on_relay` noted in `sighting`.
-    private static func makeFeed(
-        _ secure: SecureTransport,
-        _ store: ReplicaStore,
-        _ outbox: ActionOutbox,
-        _ uploader: RecordingUploader,
-        _ chatUploads: ChatUploadLedger,
-        _ workbenchUploads: WorkbenchUploadLedger,
-        _ hydrate: @escaping @Sendable () async -> Void,
-        _ sighting: HubOnRelaySighting
-    ) -> RelayFeed {
-        RelayFeed(
-            transport: secure, store: store, outbox: outbox, uploads: uploader, chatUploads: chatUploads, workbenchUploads: workbenchUploads,
-            onActionApplied: hydrate,
-            onHubOnRelay: sighting.note
-        )
-    }
-
     private static func makeSharedAlerts(
         hubID: String,
         route: HubRoute?,

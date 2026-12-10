@@ -50,6 +50,7 @@ On the **Board**, tap **+** and add images under **Intent (optional)**, then tap
 - **"Up to 4 images"**: the field is full. Send these four, or remove one to add another.
 - **"An image has not reached your Mac yet. Send it again."**: your text and images are still in the field; send again.
 - **"An image is no longer on your Mac. Attach it again."**: it is over 7 days old. Remove it and add it again.
+- **"Some photos didn't load"**: the phone could not get them, for example from iCloud with no network. Add them again.
 - **The images are gone from the field**: you left the chat. A line you already sent still goes with its images. Add them again only if you had not sent it, or the tower refused it.
 
 ## Related

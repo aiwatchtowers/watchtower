@@ -5,10 +5,13 @@ import UniformTypeIdentifiers
 
 /// What the owner added to a field: photos from the library, a camera shot, files (the chat only) or pasted images.
 enum ImagePick {
-    case library([Data])
+    /// `failed`: picked photos that did not load (one only in iCloud, offline).
+    case library([Data], failed: Int = 0)
     case camera(Data)
     case files([URL])
     case pasted([Data])
+
+    static let photosNotLoaded = "Some photos didn't load. Add them again."
 }
 
 /// The round + left of a text field (phone images mockups 3): a system menu with Photo Library (up to `remaining`),
@@ -137,7 +140,7 @@ struct ImageAddMenu: View {
             }
             // The sheet is gone: `cancelLoad` already reset the state, and the photos have no draft to go to.
             guard !Task.isCancelled else { return }
-            if !images.isEmpty { onPick(.library(images)) }
+            onPick(.library(images, failed: items.count - images.count))
             endLoad()
         }
     }

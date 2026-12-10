@@ -132,6 +132,34 @@ final class WorkbenchImageStripTests: XCTestCase {
         XCTAssertEqual(uploads.sent.map(\.hubID), ["hub-1", "hub-1"])
     }
 
+    func testPhotosThatDidNotLoadAreNamed() async throws {
+        let images = staged()
+        images.add(.library([], failed: 1))
+        XCTAssertEqual(images.refusal, "Some photos didn't load. Add them again.")
+
+        images.add(.library([try png()], failed: 2))
+        await images.settled()
+        XCTAssertEqual(images.images.count, 1, "the loaded one is staged")
+        XCTAssertEqual(images.refusal, ImagePick.photosNotLoaded)
+
+        images.add(.camera(try png()))
+        XCTAssertNil(images.refusal)
+        await images.settled()
+    }
+
+    /// A kill between the staging and the hub's answer leaves files no draft owns.
+    func testALaunchRemovesTheImagesOfAKilledApp() throws {
+        let folders = [StagedImages.stagingDirectory(hubID: "killed"), WorkbenchUploadLedger.directory(hubID: "killed")]
+        for folder in folders {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png().write(to: folder.appendingPathComponent("left"))
+        }
+        StagedImages.clearLeftovers()
+        for folder in folders {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        }
+    }
+
     func testAttachDisabledAtFour() async throws {
         let images = staged()
         images.add(.library([try png(), try png(), try png(), try png()]))
