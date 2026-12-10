@@ -97,6 +97,55 @@ package enum WatchmanArmingCopy {
     }
 
     package static let menuGoal = "Goal and criteria…"
+    package static let goalTitle = "Goal and criteria"
+    package static let goalLabel = "Goal"
+    package static let criteriaLabel = "Done when"
+    package static let addCriterion = "Add"
+    package static let removeCriterion = "Remove"
+    package static let criterionPlaceholder = "What must be true"
+    package static let drafting = "Drafting…"
+    package static let draftFailed = "Couldn't draft — write them yourself"
+    /// Go's `watchmangoal.ErrEmpty` and `ErrStale`.
+    package static let needsGoal = "Hand over needs a goal and a criterion"
+    package static let changedElsewhere = "Changed elsewhere — reload"
+    package static let reload = "Reload"
+    package static let reloadHelp = "Shows the goal stored now in place of what is typed here"
+    package static let sessionGone = "the session is gone"
+    package static let mergingQuestion = "Who merges on this project"
+    package static let projectSettings = "Project settings"
+    /// An SF Symbol name: the merging line.
+    package static let mergingIcon = "arrow.triangle.merge"
+
+    package static func goalReadFailed(_ error: String) -> String { "Could not read the goal: \(error)" }
+    package static func mergingUnread(_ error: String) -> String { "Could not read who merges on this project: \(error)" }
+    package static func criterionRepeats(_ text: String) -> String { "Criterion repeats: \(text)" }
+    package static func goalTooLong(_ count: Int) -> String {
+        "The goal has \(count) characters, at most \(WatchmanArmSheetModel.maxGoal) are kept"
+    }
+    package static func criterionTooLong(_ count: Int) -> String {
+        "A criterion has \(count) characters, at most \(WatchmanArmSheetModel.maxCriterion) are kept"
+    }
+    package static func tooManyCriteria(_ count: Int) -> String {
+        "\(count) criteria, at most \(WatchmanArmSheetModel.maxCriteria) are kept"
+    }
+
+    package static func mergingChoice(_ choice: WatchmanMergeChoice) -> String {
+        switch choice {
+        case .off: "I merge — Watchman stops at a reviewed, green branch"
+        case .umbrella: "Watchman merges tasks into the umbrella; I merge into main"
+        case .all: "Watchman merges everything, main included"
+        }
+    }
+
+    package static func mergingLine(_ choice: WatchmanMergeChoice) -> String {
+        switch choice {
+        case .off: "Merging on this project: you merge; Watchman stops at a reviewed, green branch."
+        case .umbrella:
+            "Merging on this project: Watchman merges tasks into the umbrella; the umbrella into main stays yours."
+        case .all: "Merging on this project: Watchman merges everything, main included."
+        }
+    }
+
     package static let menuJournal = "Journal"
     package static let sessionIsYours = "Session is yours"
     package static let undo = "Undo"
@@ -317,8 +366,9 @@ package enum WatchmanArmingCopy {
     package static let sheetBody = "Watchman answers for you in the sessions you hand it, whether you are here or "
         + "not, until you take them back. Every decision lands in Inbox → Watchman with its reason."
 
-    package static func sheetTitle(workbench: String) -> String {
-        "Hand \(workbench) to Watchman?"
+    /// `name`: the session's number, or a target's workbench.
+    package static func sheetTitle(_ name: String) -> String {
+        "Hand \(name) to Watchman?"
     }
 
     /// The tray found no running agent session.
@@ -360,6 +410,9 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         case short
         /// Instruction… on an armed chip or panel: the field and Save.
         case edit
+        /// Goal and criteria… on an armed session: the goal's fields and
+        /// Save, no instruction.
+        case goal
         /// The tray's every running session: the list and the field; an
         /// empty field keeps each session's stored instruction.
         case tray
@@ -392,13 +445,13 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     package let placeholder = WatchmanArmingCopy.placeholder
 
     package var confirm: String {
-        mode == .edit ? WatchmanArmingCopy.save : WatchmanArmingCopy.handOver
+        mode == .edit || mode == .goal ? WatchmanArmingCopy.save : WatchmanArmingCopy.handOver
     }
 
     /// The first-time sheet of a workbench (the check's reply decides the
     /// lines); `title` defaults to the workbench's.
     package init(workbench: String, reply: WatchmanArmReply, sessions: [String] = [], notice: String? = nil) {
-        self.init(mode: .firstTime, title: WatchmanArmingCopy.sheetTitle(workbench: workbench), reply: reply,
+        self.init(mode: .firstTime, title: WatchmanArmingCopy.sheetTitle(workbench), reply: reply,
                   subject: nil, sessions: sessions, notice: notice)
     }
 
@@ -418,7 +471,9 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
                         sessions: sessions, notice: notice)
         }
         if reply.needsSheet {
-            return Self(mode: .firstTime, title: workbench.map(WatchmanArmingCopy.sheetTitle(workbench:))
+            var name = workbench
+            if case let .session(id) = scope { name = "#\(id)" }
+            return Self(mode: .firstTime, title: name.map(WatchmanArmingCopy.sheetTitle(_:))
                 ?? WatchmanArmingCopy.shortTitle, reply: reply, subject: nil, sessions: sessions, notice: notice)
         }
         return Self(mode: .short, title: WatchmanArmingCopy.shortTitle, reply: reply, subject: subject,
@@ -430,6 +485,12 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     package static func edit(subject: String, notice: String? = nil) -> Self {
         Self(mode: .edit, title: WatchmanArmingCopy.editTitle, reply: WatchmanArmReply(), subject: subject,
              sessions: [], notice: notice)
+    }
+
+    /// Goal and criteria… on an armed session.
+    package static func goal(subject: String) -> Self {
+        Self(mode: .goal, title: WatchmanArmingCopy.goalTitle, reply: WatchmanArmReply(), subject: subject,
+             sessions: [], notice: nil)
     }
 
     private init(

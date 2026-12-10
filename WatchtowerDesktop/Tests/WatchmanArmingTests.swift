@@ -104,8 +104,29 @@ final class WatchmanArmingTests: XCTestCase {
 
     private func center(_ runner: ArmingRunner) async -> WatchmanCenter {
         let center = WatchmanCenter(runner: runner)
+        // A session with its goal, in no project: the sheet drafts nothing
+        // and asks for no settings (`WatchmanArmSheetTests` has those).
+        center.readGoalSnapshot = { session, _ in
+            WatchmanGoalSnapshot(sessionID: session, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
+        }
         await center.load()
         return center
+    }
+
+    /// The confirmed hand-over of a session: its goal travels on stdin.
+    private static func handOver(_ id: Int64) -> [String] {
+        ["watchman", "arm", "--session", String(id), "--hand-over-file", "-", "--json"]
+    }
+
+    /// What that stdin holds; the instruction's key only when it is passed.
+    private static func handOverBody(instruction: String? = nil) -> NSDictionary {
+        var body: [String: Any] = ["target_id": 9, "goal": "Ship it", "criteria": ["Tests pass"], "revision": 3]
+        body["instruction"] = instruction
+        return body as NSDictionary
+    }
+
+    private static func json(_ text: String?) throws -> NSDictionary {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(text).utf8)) as? NSDictionary)
     }
 
     /// A workbench not learned: the sheet shows the estimate, the D21 line
@@ -125,7 +146,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(runner.verbs, [["watchman", "arm", "--session", "5", "--check", "--json"]])
         let sheet = try XCTUnwrap(center.sheet)
         XCTAssertEqual(sheet.scope, .session(5))
-        XCTAssertEqual(sheet.content.title, "Hand acme-api to Watchman?")
+        XCTAssertEqual(sheet.content.title, "Hand #5 to Watchman?")
         XCTAssertEqual(sheet.content.mode, .firstTime)
         let lines = sheet.content.lines.map(\.text)
         XCTAssertTrue(lines.contains(Copy.analyticsLine))
@@ -137,8 +158,9 @@ final class WatchmanArmingTests: XCTestCase {
         runner.setStatus(Self.sessionArmed)
         await center.confirmShown()
         XCTAssertNil(center.sheet)
-        // An untouched empty field: no instruction flag.
-        XCTAssertEqual(runner.verbs.filter { !$0.contains("--check") }, [["watchman", "arm", "--session", "5", "--json"]])
+        XCTAssertEqual(runner.verbs.filter { !$0.contains("--check") }, [Self.handOver(5)])
+        // An untouched empty field: no instruction.
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody())
         XCTAssertEqual(WatchmanArmControl.arming(.session(5), in: center.lastStatus), .armed)
         // The reply's D21 line stays visible under the control.
         XCTAssertEqual(center.armNotices[.session(5)], Copy.analyticsLine)
@@ -163,7 +185,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertNil(center.sheet)
         XCTAssertEqual(Array(runner.invocations.suffix(3)), [
             ["watchman", "arm", "--session", "5", "--check", "--json"],
-            ["watchman", "arm", "--session", "5", "--json"],
+            Self.handOver(5),
             ["watchman", "status", "--json"]
         ])
         XCTAssertEqual(WatchmanArmControl.arming(.session(5), in: center.lastStatus), .armed)
@@ -636,7 +658,7 @@ final class WatchmanArmingTests: XCTestCase {
         await center.handTo(.session(1), workbench: "acme")
         XCTAssertEqual(center.sheet?.sessions, [1])
         await center.confirmShown()
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "1", "--json"])
+        XCTAssertEqual(runner.verbs.last, Self.handOver(1))
 
         // Learned, no warning: the short sheet, still without --only.
         let learned = real.replacingOccurrences(of: #""first_time": true"#, with: #""first_time": false"#)
@@ -647,7 +669,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.content.mode, .short)
         await center.confirmShown()
         XCTAssertNil(center.sheet)
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "1", "--json"])
+        XCTAssertEqual(runner.verbs.last, Self.handOver(1))
         await center.handTo(.target(4), workbench: "acme")
         await center.confirmShown()
         XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--target", "4", "--json"])
@@ -697,8 +719,8 @@ final class WatchmanArmingTests: XCTestCase {
 
     private static let learnedCheck = #"{"ok":true,"first_time":false,"sessions":[5]}"#
 
-    /// Hand over with text: `arm --session N --instructions-file -`, the
-    /// text on stdin; the next sheet pre-fills it.
+    /// Hand over with text: `arm --session N --hand-over-file -`, the text
+    /// on stdin with the goal; the next sheet pre-fills it.
     func testHandOverWithTextGoesOnStdin() async throws {
         let runner = ArmingRunner(status: Self.unarmed)
         runner.reply("check", Self.learnedCheck)
@@ -708,8 +730,9 @@ final class WatchmanArmingTests: XCTestCase {
         runner.setStatus(Self.armedWith(5, instructions: "ship task 3 only"))
         await center.confirmShown("ship task 3 only")
         XCTAssertNil(center.sheet)
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--instructions-file", "-", "--json"])
-        XCTAssertEqual(runner.stdinCalls.map(\.text), ["ship task 3 only"])
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(runner.stdinCalls.count, 1)
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(instruction: "ship task 3 only"))
         XCTAssertEqual(center.instructions[.session(5)], "ship task 3 only")
 
         // Taken back, handed over again: the stored text pre-fills (D7).
@@ -719,7 +742,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "ship task 3 only")
     }
 
-    /// A single scope's empty field passes the flag only when the owner
+    /// A single scope's empty field passes the instruction only when the owner
     /// emptied a stored text; an untouched empty field passes none.
     func testEmptyFieldClearsOnlyAStoredText() async throws {
         let runner = ArmingRunner(status: Self.armedWith(5, instructions: "ship task 3 only"))
@@ -731,14 +754,14 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "ship task 3 only")
         XCTAssertEqual(center.sheet?.stored, "ship task 3 only")
         await center.confirmShown("  \n")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--instructions-file", "-", "--json"])
-        XCTAssertEqual(runner.stdinCalls.last?.text, "", "an empty file clears it")
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(instruction: ""), "an empty text clears it")
 
         await center.handTo(.session(6), workbench: "acme-api")
         XCTAssertEqual(center.sheet?.instruction, "")
         await center.confirmShown("")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "6", "--json"])
-        XCTAssertEqual(runner.stdinCalls.count, 1)
+        XCTAssertEqual(runner.verbs.last, Self.handOver(6))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody())
 
         typealias Center = WatchmanCenter
         XCTAssertEqual(Center.instructionFlag("x", stored: "", tray: false), "x")
@@ -788,7 +811,8 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "")
         XCTAssertNil(center.sheet?.stored)
         await center.confirmShown("")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--json"], "no flag: nothing cleared")
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(), "no instruction: nothing cleared")
 
         await center.editInstruction(.target(4))
         XCTAssertNil(center.sheet?.stored)
@@ -823,8 +847,8 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "old text")
         XCTAssertNil(center.sheet?.stored)
         await center.confirmShown("")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--json"], "no flag: nothing cleared")
-        XCTAssertEqual(runner.stdinCalls.count, 0)
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(), "no instruction: nothing cleared")
     }
 
     /// One sheet per open: a second press while the read runs does
@@ -1105,7 +1129,8 @@ final class WatchmanArmingTests: XCTestCase {
         await center.confirmShown("ship task 3 only")
         XCTAssertNil(center.sheet)
         XCTAssertNil(center.sheetError)
-        XCTAssertEqual(runner.stdinCalls.map(\.text), ["ship task 3 only", "ship task 3 only"])
+        let sent = Self.handOverBody(instruction: "ship task 3 only")
+        XCTAssertEqual(try runner.stdinCalls.map { try Self.json($0.text) }, [sent, sent])
     }
 
     /// While a confirm runs the sheet's buttons wait and the confirm shows
@@ -1583,7 +1608,7 @@ private actor ReadCounter {
     func count(_ scope: WatchmanArmScope) -> Int { counts[scope] ?? 0 }
 }
 
-private extension WatchmanCenter {
+extension WatchmanCenter {
     /// Hand over (or Save) on the sheet on screen now, with `instruction`
     /// in its field.
     func confirmShown(_ instruction: String = "") async {

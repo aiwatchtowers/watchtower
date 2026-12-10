@@ -7,7 +7,10 @@ import WatchtowerCore
 /// costs, what stays the owner's, what is not caught and the warnings to arm
 /// knowing; later ones only the session and the field; the tray's lists the
 /// sessions; Instruction… edits the text (Save). The field has focus,
-/// Return confirms, ⌥Return adds a line. A short blocking flow, so a sheet.
+/// Return confirms, ⌥Return adds a line. A session's sheet also has its goal,
+/// its criteria and who merges (`WatchmanGoalFields`; Goal and criteria… only
+/// those), and confirms once the goal and a criterion are there. A short
+/// blocking flow, so a sheet.
 struct WatchmanArmSheet: View {
     let content: WatchmanArmSheetContent
     /// The confirm runs (the check again, the arm, the save): the field and
@@ -15,23 +18,35 @@ struct WatchmanArmSheet: View {
     var busy = false
     /// The last confirm's failure: `Could not save: …` with Retry.
     var error: String?
+    /// The goal's fields; nil on a target's, the tray's and Instruction….
+    var goal: WatchmanArmSheetModel?
+    var onReload: () -> Void = {}
+    /// Leaves for the project's Watchman pane with the instruction typed so
+    /// far; nil: no link.
+    var onProjectSettings: ((String) -> Void)?
     let onCancel: () -> Void
     let onConfirm: (String) -> Void
 
     @State private var text: String
-    @FocusState private var fieldFocused: Bool
+    @FocusState private var focus: WatchmanSheetField?
 
     init(
         content: WatchmanArmSheetContent,
         instruction: String = "",
         busy: Bool = false,
         error: String? = nil,
+        goal: WatchmanArmSheetModel? = nil,
+        onReload: @escaping () -> Void = {},
+        onProjectSettings: ((String) -> Void)? = nil,
         onCancel: @escaping () -> Void,
         onConfirm: @escaping (String) -> Void
     ) {
         self.content = content
         self.busy = busy
         self.error = error
+        self.goal = goal
+        self.onReload = onReload
+        self.onProjectSettings = onProjectSettings
         self.onCancel = onCancel
         self.onConfirm = onConfirm
         _text = State(initialValue: WatchmanArmingCopy.clipped(instruction))
@@ -59,9 +74,16 @@ struct WatchmanArmSheet: View {
                 }
                 if !content.sessions.isEmpty { sessionList }
             }
-            if !content.lines.isEmpty {
+            if let goal { WatchmanGoalFields(model: goal, busy: busy, focus: $focus, onSubmit: confirm) }
+            if !content.lines.isEmpty || showsMerging {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    ForEach(content.lines, id: \.self) { line(icon: $0.icon, tone: .secondary, text: $0.text) }
+                    ForEach(content.lines.dropLast(), id: \.self) { line(icon: $0.icon, tone: .secondary, text: $0.text) }
+                    if let goal {
+                        WatchmanMergingRow(model: goal, busy: busy,
+                                           onProjectSettings: onProjectSettings.map { open in { open(text) } })
+                    }
+                    // What is not caught stays last.
+                    if let last = content.lines.last { line(icon: last.icon, tone: .secondary, text: last.text) }
                 }
                 .padding(Spacing.medium)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -73,7 +95,8 @@ struct WatchmanArmSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Tone.warning.opacity(ChipTint.fillOpacity), in: RoundedRectangle(cornerRadius: Radius.row))
             }
-            field
+            if content.mode != .goal { field }
+            if let error { errorLine(error) }
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button(content.cancel, action: onCancel)
@@ -87,17 +110,30 @@ struct WatchmanArmSheet: View {
                     }
                 }
                 .buttonStyle(.kitPrimary)
-                .keyboardShortcut(.defaultAction)
-                .disabled(busy)
+                // Return in a criterion goes to the next one.
+                .keyboardShortcut(inCriterion ? nil : .defaultAction)
+                .disabled(busy || goal?.canSave == false)
+                .help(goal?.isFilled == false ? WatchmanArmingCopy.needsGoal : "")
             }
         }
         .controlSize(.small)
         .padding(Spacing.page)
         .frame(width: PaneWidth.narrowPage + Spacing.hero, alignment: .topLeading)
         .interactiveDismissDisabled(busy)
-        .onAppear { fieldFocused = true }
+        .onAppear { focus = firstField }
         // A failed save gives the field back (it was disabled while busy).
-        .onChange(of: busy) { _, running in if !running, error != nil { fieldFocused = true } }
+        .onChange(of: busy) { _, running in if !running, error != nil { focus = firstField } }
+    }
+
+    private var showsMerging: Bool { goal.map { $0.merging != .none } ?? false }
+
+    private var inCriterion: Bool {
+        if case .criterion = focus { true } else { false }
+    }
+
+    /// The instruction, once there is nothing left to write above it.
+    private var firstField: WatchmanSheetField {
+        content.mode == .goal || goal?.isFilled == false ? .goal : .instruction
     }
 
     private var sessionList: some View {
@@ -126,7 +162,7 @@ struct WatchmanArmSheet: View {
                           axis: .vertical)
                     .textFieldStyle(.kit)
                     .lineLimit(3...8)
-                    .focused($fieldFocused)
+                    .focused($focus, equals: .instruction)
                     .onSubmit(confirm)
                     .disabled(busy)
                 if text.isEmpty {
@@ -144,24 +180,35 @@ struct WatchmanArmSheet: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            if let error {
-                HStack(spacing: Spacing.small) {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Tone.warning)
-                        .lineLimit(2)
-                        .help(error)
-                    Button(WatchmanArmingCopy.retry, action: confirm)
-                        .buttonStyle(.kitQuiet)
-                        .fixedSize()
-                        .disabled(busy)
-                }
+        }
+    }
+
+    /// The failure with Retry, or with Reload when the goal or the target
+    /// changed elsewhere.
+    private func errorLine(_ error: String) -> some View {
+        HStack(spacing: Spacing.small) {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Tone.warning)
+                .lineLimit(2)
+                .help(error)
+            if goal?.isStale == true {
+                Button(WatchmanArmingCopy.reload, action: onReload)
+                    .buttonStyle(.kitQuiet)
+                    .fixedSize()
+                    .help(WatchmanArmingCopy.reloadHelp)
+                    .disabled(busy)
+            } else {
+                Button(WatchmanArmingCopy.retry, action: confirm)
+                    .buttonStyle(.kitQuiet)
+                    .fixedSize()
+                    .disabled(busy || goal?.canSave == false)
             }
         }
     }
 
     private func confirm() {
-        guard !busy else { return }
+        guard !busy, goal?.canSave != false else { return }
         onConfirm(text)
     }
 
@@ -185,6 +232,11 @@ struct WatchmanArmSheetHost: ViewModifier {
                 instruction: request.instruction,
                 busy: center?.confirming ?? false,
                 error: center?.sheetError,
+                goal: request.goal,
+                onReload: { [token = request.token] in Task { await center?.reloadSheet(token: token) } },
+                onProjectSettings: center?.openProjectSettings == nil ? nil : { [token = request.token] text in
+                    center?.leaveForProjectSettings(token: token, instruction: text)
+                },
                 onCancel: { center?.sheet = nil },
                 onConfirm: { [token = request.token] text in
                     Task { await center?.confirmSheet(token: token, instruction: text) }

@@ -720,7 +720,14 @@ final class WorkbenchSessionStripTests: XCTestCase {
         XCTAssertNoThrow(try menu.labelView().find(text: "Watchman · 2/5 · 6 h"))
         let items = try menu.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
         XCTAssertEqual(items, ["Goal and criteria…", "Instruction…", "Journal", "Take back"])
-        XCTAssertTrue(try menu.find(button: "Goal and criteria…").isDisabled(), "nothing opens it yet")
+        center.readGoalSnapshot = { session, _ in
+            WatchmanGoalSnapshot(sessionID: session, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
+        }
+        try menu.find(button: "Goal and criteria…").tap()
+        await untilObserved { center.sheet != nil }
+        XCTAssertEqual(center.sheet?.scope, .session(id))
+        XCTAssertEqual(center.sheet?.content.mode, .goal)
+        XCTAssertEqual(center.sheet?.goal?.goal, "Ship it")
         withExtendedLifetime(center) {}
     }
 

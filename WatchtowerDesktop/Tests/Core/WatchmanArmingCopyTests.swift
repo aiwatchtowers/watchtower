@@ -149,7 +149,7 @@ final class WatchmanArmingCopyTests: XCTestCase {
         XCTAssertEqual(Copy.residualRisk, "Not caught: deleting files outside the worktree from a script, "
             + "or messaging people from a script with its own token; more in Hand a session to Watchman in the guide.")
         XCTAssertTrue(Copy.sheetBody.hasPrefix("Watchman answers for you in the sessions you hand it"))
-        XCTAssertEqual(Copy.sheetTitle(workbench: "acme-api"), "Hand acme-api to Watchman?")
+        XCTAssertEqual(Copy.sheetTitle("acme-api"), "Hand acme-api to Watchman?")
         XCTAssertEqual(Copy.targetUnarmedCaption(target: 1820),
                        "Watchman answers for you in every session under #1820 until you take it back.")
         XCTAssertEqual(Copy.targetArmedCaption(target: 1820),

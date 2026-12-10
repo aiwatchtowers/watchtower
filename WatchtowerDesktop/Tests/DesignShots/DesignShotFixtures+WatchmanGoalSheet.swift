@@ -1,0 +1,57 @@
+import DesignKit
+import SwiftUI
+import WatchtowerCore
+@testable import WatchtowerDesktop
+
+/// The hand-over sheet with its goal (spec 2026-12-09-watchman-mode §3,
+/// `docs/design/mockups/watchman-mode/` §3): the real `WatchmanArmSheet`.
+/// Sample data only.
+@MainActor
+enum WatchmanGoalSheetShotFixtures {
+    private static let criteria = ["Settings export to a JSON file", "Import restores every setting", "Tests and lint pass"]
+
+    static var shots: [DesignShot] {
+        [
+            shot("hand-over-sheet-goal", model(.fixed(.umbrella))),
+            shot("hand-over-sheet-goal-picker", model(.ask)),
+            shot("hand-over-sheet-goal-drafting", model(.fixed(.umbrella), stored: false, draft: .running)),
+            shot("hand-over-sheet-goal-draft-failed", model(.fixed(.umbrella), stored: false, draft: .failed)),
+            shot("hand-over-sheet-goal-stale", stale(), content: .goal(subject: "#412 Export settings"),
+                 error: WatchmanArmingCopy.changedElsewhere)
+        ]
+    }
+
+    private static func model(
+        _ merging: WatchmanArmSheetModel.Merging, stored: Bool = true, draft: WatchmanArmSheetModel.DraftState = .none
+    ) -> WatchmanArmSheetModel {
+        WatchmanArmSheetModel(
+            snapshot: WatchmanGoalSnapshot(
+                sessionID: 412, workbenchID: 1, sessionTarget: 9, text: "Export settings",
+                goal: stored ? "Settings can be exported and imported" : nil, criteria: stored ? criteria : [],
+                revision: stored ? 1 : 0),
+            save: .handOver, merging: merging, draft: draft)
+    }
+
+    private static func stale() -> WatchmanArmSheetModel {
+        let model = model(.fixed(.off))
+        model.markStale()
+        return model
+    }
+
+    private static let firstTime = WatchmanArmSheetContent.handOver(
+        .session(412), workbench: "acme-web",
+        reply: WatchmanArmReply(protectionWarning: WatchmanArmingCopy.protectionWarning),
+        subject: "#412 Export settings", sessions: ["#412 Export settings"])
+
+    private static func shot(
+        _ name: String, _ model: WatchmanArmSheetModel, content: WatchmanArmSheetContent = firstTime, error: String? = nil
+    ) -> DesignShot {
+        DesignShot(name: name, size: NSSize(width: 480, height: 0)) {
+            AnyView(
+                WatchmanArmSheet(content: content, error: error, goal: model, onProjectSettings: { _ in },
+                                 onCancel: {}, onConfirm: { _ in })
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .detailBackground())
+        }
+    }
+}

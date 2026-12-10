@@ -16,6 +16,12 @@ extension AppState {
         watchmanCenter?.readInstruction = { scope in
             try await dbPool.read { try WatchmanInstructionQueries.text($0, scope: scope) }
         }
+        watchmanCenter?.readGoalSnapshot = { session, shown in
+            try await dbPool.read { try WatchmanGoalQueries.snapshot($0, session: session, shown: shown) }
+        }
+        watchmanCenter?.openProjectSettings = { [weak self] workbench in
+            self?.navigateToWorkbench(WorkbenchRoute(projectID: workbench, pane: .watchman))
+        }
         watchmanCenter?.readGoal = { workbench in
             try await dbPool.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: workbench) }
         }
