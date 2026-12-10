@@ -47,8 +47,8 @@ type planState struct {
 }
 
 // readPlan reads whether the plan is finished. GitHub is asked only when the
-// tasks' statuses leave it open; a read of it that fails fails the run, so
-// the goal stays due.
+// tasks' statuses leave it open; when GitHub cannot be read the run
+// fails, so the goal stays due.
 func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 	p := planState{converged: map[int64]bool{}}
 	tg, err := r.DB.GetTargetByID(int(r.goal.TargetID))
@@ -170,7 +170,7 @@ func (r *judgeRun) convergedPR(ctx context.Context, p planState, t db.Target) (i
 	} else if sm := trailingNumberRe.FindStringSubmatch(strings.TrimSpace(t.PR)); sm != nil {
 		n, convErr := strconv.Atoi(sm[1])
 		if convErr != nil {
-			return 0, nil
+			return 0, nil //nolint:nilerr // a number too long for an int names no PR, so nothing converged
 		}
 		pr, err = ReadPRNumber(ctx, r.Run, dir, n)
 	}

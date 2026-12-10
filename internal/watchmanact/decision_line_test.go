@@ -106,7 +106,7 @@ func TestDecisionLine_OnlyDecisions(t *testing.T) {
 
 // --- triggers ---------------------------------------------------------------
 
-// settled clears the due mark Set left, as a judge run at at does.
+// settled clears the due mark Set left, as a judge run does at that time.
 func settled(t *testing.T, d *db.DB, at time.Time) {
 	t.Helper()
 	_, err := d.Exec(`UPDATE watchman_goals SET judge_due_at = NULL, judged_at = ?`, at.UTC().Format(time.RFC3339))

@@ -526,7 +526,7 @@ func TestWATCHMAN07_OnlyJudgeWritesVerdicts(t *testing.T) {
 			if err != nil || e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return err
 			}
-			src, err := os.ReadFile(path)
+			src, err := os.ReadFile(path) //nolint:gosec // test reads the repo's own sources
 			if err != nil {
 				return err
 			}

@@ -276,6 +276,7 @@ func (s *workAlertSource) read(ctx context.Context, tx *sql.Tx, live Liveness, h
 // WorkAlertLifetime, each with the last active of the shown sessions bound
 // to its target or below it.
 func reachedGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time) ([]alertGoal, error) {
+	//nolint:gosec // G202: db.NotDeletingSQL is a package constant; every value is a bound arg.
 	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE reached(goal, at) AS (
 			SELECT target_id, reached_at FROM watchman_goals WHERE reached_at IS NOT NULL AND datetime(reached_at) >= datetime(?)),
 		down(goal, id) AS (SELECT goal, goal FROM reached UNION SELECT d.goal, t.id FROM targets t JOIN down d ON t.parent_id = d.id)
