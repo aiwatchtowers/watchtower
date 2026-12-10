@@ -30,6 +30,12 @@ final class WatchmanArmingQueriesTests: XCTestCase {
         return id
     }
 
+    private func setDeleting(_ db: Database, _ sessions: [Int64], at time: String?) throws {
+        for id in sessions {
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [time, id])
+        }
+    }
+
     private func date(_ text: String) -> Date? { AutomationDates.parse(text) }
 
     func testDirectSessionHasItsTargetsProgress() throws {
@@ -148,6 +154,56 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             XCTAssertEqual(try armed(), [id: [parent]])
             try db.execute(sql: "DELETE FROM watchman_arming")
             XCTAssertEqual(try armed(), [:])
+        }
+    }
+
+    /// PROJ-17: a session being deleted is not held, by its own row or by an
+    /// armed target over it; its neighbour under that target still is, and
+    /// an undone delete gives both back.
+    func testDeletingSessionIsNotHeldUntilTheDeleteIsUndone() throws {
+        try pool.write { db in
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.armWatchman(db, "target", target, at: Self.early)
+            let direct = try session(db)
+            try TestDatabase.armWatchman(db, "session", direct, at: Self.late)
+            let covered = try session(db, target: target)
+            let neighbour = try session(db, target: target)
+            let held = try WatchmanArmingQueries.armedSessions(db)
+            XCTAssertEqual(Set(held.keys), [direct, covered, neighbour])
+
+            try setDeleting(db, [direct], at: Self.late)
+            XCTAssertEqual(Set(try WatchmanArmingQueries.armedSessions(db).keys), [covered, neighbour], "held by its own row")
+            try setDeleting(db, [covered], at: Self.late)
+            XCTAssertEqual(Set(try WatchmanArmingQueries.armedSessions(db).keys), [neighbour], "held by the armed target")
+
+            try setDeleting(db, [direct, covered], at: nil)
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), held)
+        }
+    }
+
+    /// PROJ-17: a finished session being deleted names no armed target, so a
+    /// target only it names is gone; one that another finished session names
+    /// stays. An undone delete gives it back.
+    func testDeletingFinishedSessionNamesNoTargetUntilTheDeleteIsUndone() throws {
+        try pool.write { db in
+            let shared = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let onlyItsOwn = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: shared)
+            try TestDatabase.armWatchman(db, "target", shared, at: Self.early)
+            try TestDatabase.armWatchman(db, "target", onlyItsOwn, at: Self.late)
+            let deleting = try session(db, target: onlyItsOwn)
+            let other = try session(db, target: shared)
+            for id in [deleting, other] {
+                try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, id])
+            }
+            func armed() throws -> [Int64: [Int64]] {
+                try WatchmanArmingQueries.armedTargets(db, overFinished: [deleting, other])
+            }
+            let named = [deleting: [shared, onlyItsOwn], other: [shared]]
+            XCTAssertEqual(try armed(), named)
+            try setDeleting(db, [deleting], at: Self.late)
+            XCTAssertEqual(try armed(), [other: [shared]])
+            try setDeleting(db, [deleting], at: nil)
+            XCTAssertEqual(try armed(), named)
         }
     }
 

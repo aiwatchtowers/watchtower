@@ -41,6 +41,7 @@ final class DesignGalleryCatalogTests: XCTestCase {
             "KitQuietButtonStyle": "shown as kitQuiet",
             "KitDestructiveButtonStyle": "shown as kitDestructive",
             "KitIconButtonStyle": "shown as kitIcon",
+            "KitStripButtonStyle": "shown as kitStrip",
             "KitFieldStyle": "shown as kit",
             "PanelTab": "the modifier behind panelTab(isSelected:)",
             "followSelection": "a ScrollViewProxy helper: scrolling, nothing drawn",

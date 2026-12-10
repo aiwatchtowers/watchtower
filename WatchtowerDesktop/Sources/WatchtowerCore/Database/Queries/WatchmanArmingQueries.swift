@@ -15,7 +15,6 @@ import GRDB
 /// work (Go's `WatchmanItemArmed`), so it is named too; a finished session
 /// without its own row is not listed.
 package enum WatchmanArmingQueries {
-    private static let agent = "ts.delete_requested_at IS NULL AND ts.kind <> 'shell'"
     /// Every armed target (`root`) with each target under it, itself included.
     private static let armedSubtrees = """
         WITH RECURSIVE sub(root, id) AS (
@@ -30,14 +29,15 @@ package enum WatchmanArmingQueries {
         let direct = try Row.fetchAll(db, sql: """
             SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, a.armed_at FROM watchman_arming a
             JOIN terminal_sessions ts ON ts.id = a.ref_id
-            WHERE a.scope = 'session' AND \(agent)
+            WHERE a.scope = 'session' AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
             """)
         let covered = try Row.fetchAll(db, sql: """
             \(armedSubtrees)
             SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, sub.root, a.armed_at FROM terminal_sessions ts
             JOIN sub ON ts.target_id = sub.id
             JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
-            WHERE \(agent) AND (ts.finished_at IS NULL OR EXISTS (
+            WHERE ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
+              AND (ts.finished_at IS NULL OR EXISTS (
               SELECT 1 FROM watchman_arming own WHERE own.scope = 'session' AND own.ref_id = ts.id))
             ORDER BY ts.id, a.armed_at, sub.root
             """)
@@ -77,7 +77,8 @@ package enum WatchmanArmingQueries {
             SELECT ts.id, sub.root FROM terminal_sessions ts
             JOIN sub ON ts.target_id = sub.id
             JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
-            WHERE \(agent) AND ts.finished_at IS NOT NULL AND ts.id IN (\(databaseQuestionMarks(count: sessions.count)))
+            WHERE ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
+              AND ts.finished_at IS NOT NULL AND ts.id IN (\(databaseQuestionMarks(count: sessions.count)))
             ORDER BY ts.id, a.armed_at, sub.root
             """, arguments: StatementArguments(sessions))
         return Dictionary(grouping: rows) { row -> Int64 in row["id"] }.mapValues { rows in
