@@ -696,3 +696,33 @@ func TestHandOver_ArmedSessionWithoutReviews(t *testing.T) {
 		}
 	}
 }
+
+// A session covered through an ancestor target when the hand-over began, whose
+// target left that subtree while it prepared, is a new hand-over by the write:
+// without the owner's choices it is refused and nothing is written.
+func TestHandOver_CoverageLostWhilePreparingAsksForReviews(t *testing.T) {
+	d, wb := board(t)
+	parent := newTarget(t, d, wb, 0)
+	child := newTarget(t, d, wb, parent)
+	session := newSession(t, d, wb, "claude", child)
+	_, err := d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: parent, ArmedAt: testNow, ArmedBy: "cli"})
+	require.NoError(t, err)
+	deps, syncs := fakeDeps(d)
+	deps.BeforeWrite = func() error { // after the read of what Watchman has
+		_, err := d.Exec(`UPDATE targets SET parent_id = NULL WHERE id = ?`, child)
+		return err
+	}
+	r := request(session)
+	r.TargetID, r.Reviews = child, nil
+	_, err = HandOver(context.Background(), deps, r)
+	require.ErrorIs(t, err, ErrReviewsUnset)
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_arming WHERE scope = 'session'`))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_project_settings`))
+	assert.Zero(t, *syncs)
+
+	deps.BeforeWrite = nil // still covered at the write: no choice is asked for
+	_, err = d.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	require.NoError(t, err)
+	_, err = HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+}

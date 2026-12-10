@@ -261,7 +261,17 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
-		if !wasArmed && !r.OnlyArmed { // a new hand-over, whoever asks for it
+		// A new hand-over, whoever asks for it, needs the owner's review
+		// choices. Covered when it began is not enough: the session's target
+		// may have left the armed subtree since, so the coverage is read
+		// again here.
+		covered := false
+		if wasArmed {
+			if covered, err = stillCovered(ctx, tx, r.SessionID); err != nil {
+				return err
+			}
+		}
+		if !covered && !r.OnlyArmed {
 			if err := db.StoreWatchmanReviews(tx, s.workbench, reviews, now); err != nil {
 				return err
 			}
@@ -287,6 +297,16 @@ func ownArming(tx *sql.Tx, sessionID int64) error {
 		return ErrTakenBack
 	}
 	return nil
+}
+
+// stillCovered reports whether an arming covers sessionID now, read in tx.
+func stillCovered(ctx context.Context, tx *sql.Tx, sessionID int64) (bool, error) {
+	armings, err := db.WatchmanSessionArmings(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := armings[sessionID]
+	return ok, nil
 }
 
 // stillArmed is ErrTakenBack when the arming row a covered sessionID is gone,
