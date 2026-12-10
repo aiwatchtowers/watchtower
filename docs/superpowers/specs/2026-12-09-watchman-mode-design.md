@@ -237,9 +237,9 @@ no chat, no decision lines, no judge — exactly phase 2. No new screen.
 transaction, reinserts it with a new armed_at and deletes the copy — only if the
 session has no arming row now; the instruction was kept. It is a restore, not a hand-over, so
 the goal rule does not apply to it (a legacy goal-less session gets its arming
-back as it was). It is refused, with the reason in the toast, when the project's
-Watchman was turned off meanwhile, the session finished, or more than 8 s plus
-a 30 s grace passed since `taken_at` (or the copy is gone).
+back as it was). It is refused, with the reason in the toast, when the
+session finished, or more than 8 s plus a 30 s grace passed since `taken_at`
+(or the copy is gone).
 
 ## 5. Judging and goal reached
 
