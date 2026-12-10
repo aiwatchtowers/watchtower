@@ -31,7 +31,7 @@ owner wants a setting per project: for the design, the spec and the plan, "me" o
 
 ## Out of scope
 
-- The project chat, the Project setup page on the phone and the publisher of its record are built in #2731, not here. §5 lists what they must do and which tests prove it; the umbrella does not go into main without them.
+- The project chat, the Project setup page on the phone and the publisher of its record are built in #2731, not here; the three rows on that page and on its setup card are ours (Task 14). §5 lists what #2731's parts must do and which tests prove it; the umbrella does not go into main without them.
 - Detecting an approval hidden in another kind of ask (a `question` "is this spec fine?"). Only review asks are checkpoints.
 - Guessing `design` from a path. A file named `…-design.md` stays a spec, as today.
 - Reviews of code and merges.
@@ -142,9 +142,9 @@ Writes from the phone need the `permissions` grant, as hand-over and `settings_s
 | Part | Rule | Test in #2731 |
 |---|---|---|
 | Chat tool `set_watchman_setting` | takes the three keys from `watchman.ProjectSettingKeys`; toward Me applies at once with undo; toward Watchman, or the first Watchman on a project without a choice, waits for Confirm | `TestOrchestratorTools_ReviewKeys` |
-| Chat `hand_over`, `start_project_session` | refused while one of the three is not stored, before anything starts; the chat tells the owner to choose | `TestOrchestratorHandOver_AsksWhoApprovesFirst` |
-| Project setup on the phone | the three rows can be changed there, as who merges can | Kit test of the setup page |
-| The phone's project setup record | carries the three settings with their sources, `ReviewPreFill` and the hint | `TestProjectSetupSlice_Reviews` |
+| Chat `hand_over`, `start_project_session` | refused while one of the three is not stored, before anything starts; the chat tells the owner to choose: on the setup card while who merges is not chosen either, else in Project setup. The check in §2 stays behind it for a race | `TestOrchestratorHandOver_AsksWhoApprovesFirst` |
+| Project setup page on the phone | holds #2730's `WatchmanSettingsView`, where who merges can be changed. The three rows in that view and on the setup card, their writes and their tests are Task 14 here, not #2731 | Kit test of the page |
+| The phone's project setup record | `orchestrator_setup-<workbench id>`, block `watchman`: `settings.review_design`, `settings.review_spec`, `settings.review_plan`, each `{value, source}` beside `auto_merge`, and `review_pre_fill {design, spec, plan, hint}`, as in `settings get --json` | `TestProjectSetupSlice_Reviews` |
 
 ## 6. Writers, races and failures
 
@@ -222,6 +222,7 @@ chose. No existing contract is changed.
 | Target panel retry does only what is missing; tray leaves out and says why | `WatchmanArmSheetTests.testTargetRetryAfterReviews`, `testTrayLeavesOutUnchosenProjects` | 13 |
 | Setup card saves all in one call; Project setup saves one key | `WatchmanProjectSetupModelTests.testCardSavesReviews`, `testRowSavesOneKey` | 13 |
 | The read-only sentence for all eight combinations | `WatchmanSetupCopyTests.testApprovalsLine` | 13 |
+| Phone: the setup record with the three settings decodes; one without them (a hub that does not send them yet) decodes too, and then the rows are not shown and nothing is saved for them | Kit `WatchmanSetupTests` | 14 |
 | Phone: the same rows, line and refusals | Kit `WatchmanSettingsModelTests`, `WatchmanSessionViewModelTests` | 14 |
 | The look | `make desktop-shots` and the phone's shots against the mockups | 13, 14 |
 
@@ -229,7 +230,7 @@ chose. No existing contract is changed.
 
 12. Go: the settings, the save, the hand-over check, the twin, `doc_type: design` with the skills, the phone record and codes, WATCHMAN-09. Depends on Tasks 3, 5, 7 and 9 of the Watchman mode plan (all touch the same files).
 13. Mac: the sheet, the setup card, Project setup, the target panel, the tray; the guide page. Depends on 7 and 12.
-14. iPhone: the hand-over sheet, the setup card and the rows in Project setup. Depends on 10 and 12; the card and the rows also on #2731's Project setup page and its record, without which they have nothing to show.
+14. iPhone: the hand-over sheet, the setup card and the rows in Project setup. Depends on 10 and 12; the card and the rows also on #2731's Project setup page and its record, without which they have nothing to show. `WatchmanSetup.decode` gets the new fields as optional ones.
 
 The feature note (`docs/features/watchman.md`) is updated in Task 11, which stays last. Task 12 updates the plan-order
 paragraph of `docs/features/spec-review.md` with the gate. The umbrella goes into main only with
