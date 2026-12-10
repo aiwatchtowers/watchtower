@@ -228,7 +228,7 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 | `orchestrator_now` | the sweep, Refresh | one upsert; the later build wins |
 | chat turns | Mac and phone at once | compose turn lock: the second is refused `turn_running` |
 
-**Contract amendments (D9).**
+**Contract amendments (D9, D24).**
 
 - **WATCHMAN-04** — arming writers become: the owner verbs (`watchman arm|disarm`, refused under an AI agent's markers) **and** the orchestrator surface's `hand_over`/`take_back`/`start_session` with `watchman`, which run only in a compose turn of an `orchestrator` conversation whose last user message is the owner's, with `armed_by = 'orchestrator'`. Nothing else arms. Guards:
   - `TestWATCHMAN04_NothingActsOnUnarmedSession` — unchanged.
