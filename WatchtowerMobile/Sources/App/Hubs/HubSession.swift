@@ -203,6 +203,8 @@ final class HubSession {
     let inbox: InboxCenter
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
+    /// The workbench images uploading for a workchat line, a session start or a new target (`stagedImages`).
+    @ObservationIgnored let workbenchUploads: WorkbenchUploadLedger
     /// Takes settled work alerts out of Notification Center after each successful fetch or engine apply.
     private let alertCleaner: DeliveredAlertCleaner
     /// The sweep's own decode cache: its reads never race the screens' observation over one cache.
@@ -580,6 +582,7 @@ final class HubSession {
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
+        workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
@@ -605,7 +608,7 @@ final class HubSession {
         if !startsActive {
             recorder.setForeground(false)
         }
-        feed = Self.makeFeed(secure, store, outbox, uploader, chatUploads, hydrateAfterEcho, hubOnRelay)
+        feed = Self.makeFeed(secure, store, outbox, uploader, chatUploads, workbenchUploads, hydrateAfterEcho, hubOnRelay)
         // Sealed like every other write: the hub drops a plaintext `device` record.
         (deviceSettings, alertRegistrar) = Self.makeDeviceSettings(
             secure: secure, defaults: defaults, kind: backend, hubID: hubID, device: device,
@@ -658,22 +661,6 @@ final class HubSession {
                 Task { @MainActor in keyboxSignal.handler?() }
             },
             onTransportMarker: { marker in await signals.marker(marker) }
-        )
-    }
-
-    /// The relay feed: echoes, controls, and a `hub_on_relay` noted in `sighting`.
-    private static func makeFeed(
-        _ secure: SecureTransport,
-        _ store: ReplicaStore,
-        _ outbox: ActionOutbox,
-        _ uploader: RecordingUploader,
-        _ chatUploads: ChatUploadLedger,
-        _ hydrate: @escaping @Sendable () async -> Void,
-        _ sighting: HubOnRelaySighting
-    ) -> RelayFeed {
-        RelayFeed(
-            transport: secure, store: store, outbox: outbox, uploads: uploader, chatUploads: chatUploads, onActionApplied: hydrate,
-            onHubOnRelay: sighting.note
         )
     }
 
@@ -1966,6 +1953,7 @@ final class HubSession {
     /// Stops the loop for good (tests' teardown; the app never stops).
     func stop() {
         stopped = true
+        chats.closeFiles()
         inbox.stop()
         unlockObserver = nil
         transportStartTask?.cancel()
