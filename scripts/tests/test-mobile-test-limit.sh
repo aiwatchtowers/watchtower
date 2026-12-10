@@ -9,7 +9,7 @@ recipe="$(env -u MAKEFLAGS -u MFLAGS -u MOBILE_DD -u MOBILE_XCB_EXTRA make -n mo
 for flag in '-test-timeouts-enabled YES' \
   '-default-test-execution-time-allowance 120' \
   '-maximum-test-execution-time-allowance 120'; do
-  if ! grep -q -- "$flag" <<<"$recipe"; then
+  if ! grep -qw -- "$flag" <<<"$recipe"; then
     echo "FAIL: mobile-test lacks $flag"
     exit 1
   fi
