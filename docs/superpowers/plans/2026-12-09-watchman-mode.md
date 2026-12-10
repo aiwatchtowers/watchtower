@@ -206,7 +206,7 @@ func LoadProgress(ctx context.Context, d *db.DB, workbenchID, sessionID int64, n
 ### Task 11: Docs and inventory
 
 **Depends on:** Tasks 1–10.
-**Files:** Modify `docs/inventory/watchman.md` (WATCHMAN-07, WATCHMAN-08 with their guard tests), `docs/features/watchman.md` (Watchman mode section), `docs/features/README.md` (summary line: migration 00224, CLI verbs, `watchman_session` slice), the guide page for workbench sessions under `docs/guide/` (per `WRITING.md`).
+**Files:** Modify `docs/inventory/watchman.md` (WATCHMAN-07, WATCHMAN-08 with their guard tests), `docs/features/watchman.md` (Watchman mode section; a section "Who approves the design, the spec and the plan" from `docs/superpowers/specs/2026-12-10-watchman-checkpoints-design.md`: the three keys and their defaults, the check on every new hand-over and its exceptions, what the twin does with an owner's review, the order of documents, every writer of the keys and who wins a race), `docs/features/README.md` (summary line: migration 00224, CLI verbs, `watchman_session` slice, the three review keys, WATCHMAN-09), the guide page for workbench sessions under `docs/guide/` (per `WRITING.md`).
 - [ ] **Step 1:** Write the entries; `go test ./docs/guide` (8 KB cap) and the inventory consistency test if any (`go test ./internal/... -run Inventory`). PASS.
 - [ ] **Step 2: Commit.**
 
