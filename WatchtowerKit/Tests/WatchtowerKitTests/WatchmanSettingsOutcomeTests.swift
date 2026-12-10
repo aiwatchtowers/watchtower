@@ -109,6 +109,20 @@ final class WatchmanSettingsOutcomeTests: XCTestCase {
         XCTAssertEqual(phone.model.autoMerge, .off)
     }
 
+    /// Both saves applied, and the first record after them is neither's: somebody changed the field on the Mac.
+    func testRecordOfNeitherSaveOverridesBoth() async {
+        let phone = Phone(value: "off", source: "project", goal: "Old goal")
+        for goal in ["First goal", "Second goal"] {
+            phone.model.editGoal(goal)
+            phone.model.saveGoal()
+            await phone.model.sending?.value
+            phone.model.receiveApplied(phone.row().action)
+        }
+        XCTAssertEqual(phone.model.goal, "Second goal")
+        phone.source.publish(Phone.payload(value: "off", source: "project", goal: "Goal from the Mac"))
+        XCTAssertEqual(phone.model.goal, "Goal from the Mac")
+    }
+
     func testFailedSecondSaveOfTheSameFieldShowsTheFirst() async {
         let phone = Phone(value: "off", source: "project")
         phone.model.setAutoMerge(.umbrella)
