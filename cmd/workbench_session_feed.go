@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -547,5 +548,34 @@ func watchmanSessionFeed(database *db.DB) func(ctx context.Context, sessionID in
 			lines = lines[len(lines)-n:]
 		}
 		return lines, nil
+	}
+}
+
+// watchmanTestOutputMax bounds the test output one judge run searches.
+const watchmanTestOutputMax = 256 << 10
+
+// watchmanTestOutput reads what the test runs of the sessions printed, from
+// their transcripts (the goal judge checks a test it is told passed). A
+// session whose transcript cannot be read is logged and left out: its tests
+// are then no evidence.
+func watchmanTestOutput(database *db.DB) func(ctx context.Context, sessions []int64) (string, error) {
+	return func(ctx context.Context, sessions []int64) (string, error) {
+		var convs []sessionfeed.Conversation
+		for _, id := range sessions {
+			sess, err := sessionagent.LoadSession(database, id)
+			if err == nil {
+				var cs []sessionfeed.Conversation
+				if cs, err = sessionFeedConversations(ctx, database, sess); err == nil {
+					convs = append(convs, cs...)
+				}
+			}
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if err != nil {
+				log.Printf("watchman judge: the test output of session %d: %v", id, err)
+			}
+		}
+		return sessionfeed.TestOutput(convs, watchmanTestOutputMax)
 	}
 }

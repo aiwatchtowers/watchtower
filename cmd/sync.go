@@ -72,6 +72,7 @@ import (
 	"watchtower/internal/tracks"
 	"watchtower/internal/ui"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -1370,7 +1371,22 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	})
 	start, stop, startIn := watchmanStarts(port)
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
+	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	return func() { _ = port.Close() }
+}
+
+// watchmanJudgeDeps is the goal judge's half the daemon cannot build itself:
+// the sessions' transcripts and the workspace's arming effects.
+func watchmanJudgeDeps(cfg *config.Config, database *db.DB) watchmanact.JudgeDeps {
+	return watchmanact.JudgeDeps{
+		Fetch:      watchmanact.UnattendedFetch,
+		TestOutput: watchmanTestOutput(database),
+		Feed:       watchmanSessionFeed(database),
+		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
+		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
+			return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, nil)
+		},
+	}
 }
 
 // watchmanPort is the session port's two calls the twin's starts use.
