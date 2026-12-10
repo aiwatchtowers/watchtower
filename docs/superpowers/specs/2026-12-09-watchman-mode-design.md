@@ -117,7 +117,7 @@ Mirrored into `schema.sql`,
 **Failures.** Every write is one transaction: a crash mid-write leaves the old
 goal, criteria and arming intact. A target deleted → the goal, criteria and
 events go with it (cascade; events by a prune in `watchman_upkeep` since they
-carry no FK). A migration Down drops the three tables (tested).
+carry no FK). A migration Down drops the four tables (tested).
 
 ## 2. Go: `internal/watchmangoal`
 
@@ -126,7 +126,7 @@ imports). Functions, each one transaction:
 
 - `Get(ctx, d, targetID) (Goal, error)` — goal, revision, criteria with verdicts.
 - `Set(ctx, d, SetRequest{TargetID, Goal, Criteria []string, By, Revision int}) (Goal, error)` — refuses `ErrStale` when the revision moved since the caller read it ("Changed elsewhere — reload"); refuses an empty goal or an empty criteria list (D15).
-- `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it (D2a); `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `db.SetWatchmanProjectSetting(tx, …)` (read with `db.WatchmanEffectiveSettings(tx, …)`, `Values["auto_merge"].Source`) only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the session is not an agent session or is finished.
+- `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin, Revision}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it (D2a); `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `db.SetWatchmanProjectSetting(tx, …)` (read with `db.WatchmanEffectiveSettings(tx, …)`, `Values["auto_merge"].Source`) only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the session is not an agent session or is finished.
 - `TakeBack(ctx, d, sessionID, origin) (TakeBackResult, error)` — `DeleteWatchmanArming` and, in the same transaction, a copy of the deleted row with `taken_at` into `watchman_takebacks`. Keeps the goal, criteria and instruction.
 - `UndoTakeBack(ctx, d, sessionID) error` — reads the session's `watchman_takebacks` row and reinserts it as an arming row (§4); no goal check.
 - `GoalBoard(ctx, d, workbenchID) ([]GoalRow, error)` — one query for the workbench: per target with a goal its goal, met/total, state (working / stuck / goal reached / learning), the armed sessions. For #2731.
@@ -139,7 +139,7 @@ imports). Functions, each one transaction:
 
 CLI (owner verbs, `refuseUnderAgent` like `arm`, AGENT-07):
 
-- `watchman arm --session N --hand-over-file - --json` — the sheet's one call: JSON `{goal, criteria[], instruction, auto_merge?}` → `HandOver`. The old flags stay.
+- `watchman arm --session N --hand-over-file - --json` — the sheet's one call: JSON `{target_id, goal, criteria[], instruction, auto_merge?, revision}` → `HandOver`. `target_id` is required: the target the sheet was opened on, 0 = the session had none. Revisions count per target, so a session that is on another target now (bound, rebound or unbound since) is refused with `ErrStale` and nothing is written. The old flags stay.
 - `watchman goal get --target N --json`, `watchman goal set --target N --file - [--revision R] --json`.
 - `watchman goal draft --target N|--session N --json` — read-only, allowed under agents.
 - `watchman progress --workbench W --session S --json`.
