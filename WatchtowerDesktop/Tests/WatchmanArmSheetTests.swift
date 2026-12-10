@@ -456,6 +456,12 @@ final class WatchmanArmSheetTests: XCTestCase {
             XCTAssertEqual(model.goal, "Typed", "the owner's text is never dropped in silence")
             XCTAssertTrue(model.isStale)
             XCTAssertEqual(center.sheetError, Copy.changedElsewhere)
+            // A second trip to Project settings before Reload keeps it stale.
+            try leave(center)
+            model = try await opened(center)
+            XCTAssertEqual(model.goal, "Typed")
+            XCTAssertTrue(model.isStale, "a second trip never saves over the other goal")
+            XCTAssertEqual(center.sheetError, Copy.changedElsewhere)
             await center.reloadSheet(token: try XCTUnwrap(center.sheet?.token))
             XCTAssertEqual(model.goal, "Elsewhere")
             XCTAssertNil(center.sheetError)
@@ -503,6 +509,27 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertTrue(Copy.instructionChanged("theirs again").contains("theirs again"))
         await center.confirmShown("mine")
         XCTAssertEqual(try runner.sent("arm")["instruction"] as? String, "mine")
+    }
+
+    /// The stored instruction cannot be read on return: the typed one comes
+    /// back with a line saying Hand over replaces what may be there.
+    func testProjectSettingsInstructionUnreadOnReturn() async throws {
+        let runner = Runner()
+        let center = center(runner, Store(Self.goal("Ship it", ["Tests pass"], revision: 3, ownRow: true)))
+        let text = Text()
+        struct Locked: Error {}
+        let fails = Text()
+        center.readInstruction = { _ in
+            if fails.value == "yes" { throw Locked() }
+            return text.value
+        }
+        center.openProjectSettings = { _ in }
+        _ = try await opened(center)
+        try leave(center, "mine")
+        fails.value = "yes"
+        _ = try await opened(center)
+        XCTAssertEqual(center.sheet?.instruction, "mine")
+        XCTAssertEqual(center.sheet?.content.notice, Copy.instructionNotRead)
     }
 
     private final class Text: @unchecked Sendable {
@@ -1232,6 +1259,24 @@ final class WatchmanArmSheetTests: XCTestCase {
             _ = await center.handAllRunning()
             XCTAssertNoThrow(try trayView(center).inspect().find(text: line))
         }
+    }
+
+    /// Watchman came to merge into main on a listed project after the sheet
+    /// opened: the sheet says so with the new line, and nothing is armed.
+    func testTrayConfirmSeesMergingIntoMain() async throws {
+        let runner = Runner()
+        runner.reply("check", #"{"ok":true,"first_time":true,"sessions":[5,6]}"#)
+        let goals = Goals([5, 6])
+        let center = tray(runner, goals)
+        _ = await center.handAllRunning()
+        XCTAssertNoThrow(try trayView(center).inspect().find(text: Copy.limitsLine))
+        goals.set([5, 6], [6: .ready(mergesMain: true)])
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("arm"), [])
+        XCTAssertEqual(center.sheet?.content.notice, Copy.mergingChanged)
+        XCTAssertNoThrow(try trayView(center).inspect().find(text: Copy.limitsLineMergesMain))
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("arm").count, 1)
     }
 
     // MARK: - The database

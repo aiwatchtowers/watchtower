@@ -304,6 +304,6 @@ package final class WatchmanArmSheetModel {
         criteria = earlier.criteria
         filledGoal = earlier.filledGoal
         filledCriteria = earlier.filledCriteria
-        isStale = moved
+        isStale = moved || earlier.isStale
     }
 }

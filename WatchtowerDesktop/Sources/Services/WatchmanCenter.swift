@@ -573,10 +573,12 @@ final class WatchmanCenter {
             if let refusal = Self.allRunningRefusal(.allRunning, reply, tray) {
                 // Nothing runs any more: the sheet and the typed text stay.
                 sheetError = refusal
-            } else if Set(reply.sessions ?? []) != Set(request.sessions) {
+            } else if Set(reply.sessions ?? []) != Set(request.sessions) || tray.mergesMain != request.content.mergesMain {
+                let changed = Set(reply.sessions ?? []) != Set(request.sessions)
                 sheet = makeSheet(.allRunning, workbench: nil, title: nil, reply: reply, instruction: instruction,
                                   stored: "",
-                                  notice: reply.sessions?.isEmpty == false ? WatchmanArmingCopy.sessionsChanged : nil,
+                                  notice: reply.sessions?.isEmpty == false
+                                      ? (changed ? WatchmanArmingCopy.sessionsChanged : WatchmanArmingCopy.mergingChanged) : nil,
                                   tray: tray)
             } else {
                 await armAllRunning(request, instruction: Self.instructionFlag(instruction, stored: "", tray: true))
@@ -1101,9 +1103,11 @@ final class WatchmanCenter {
 
     /// The instruction a hand-over sheet opens with: the one left, else the
     /// stored one; with a notice when both the owner and another writer
-    /// changed it, so a confirm never replaces a text he did not see.
+    /// changed it, or the stored one could not be read, so a confirm never
+    /// replaces a text he did not see without saying so.
     private func takeLeftInstruction(_ scope: WatchmanArmScope, _ stored: StoredInstruction) -> (String, notice: String?) {
         guard let left = leftInstructions.removeValue(forKey: scope) else { return (stored.field, nil) }
+        if stored.known == nil { return (left.text, WatchmanArmingCopy.instructionNotRead) }
         guard let now = stored.known, now != left.over, now != Self.stored(left.text) else { return (left.text, nil) }
         return (left.text, WatchmanArmingCopy.instructionChanged(now))
     }
