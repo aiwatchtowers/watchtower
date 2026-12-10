@@ -740,6 +740,11 @@ func watchmanOwnerMergeRationale(rationale string) bool {
 	return false
 }
 
+// WatchmanOwnerMergeClause is watchmanOwnerMergeRationale as the WHERE clause
+// of a finished item (alias-free columns).
+const WatchmanOwnerMergeClause = `outcome = 'merged' AND rationale IN ('` +
+	WatchmanMergedBySomeoneElse + `', '` + WatchmanMergedByOwner + `', '` + WatchmanSettledByOwner + `')`
+
 // WatchmanMergeCallPrefix leads the error of a merge item once its gh pr
 // merge was called: "<prefix>#<n> at <RFC3339>" (the PR and the call time).
 // The mark stays on the item in every state after.

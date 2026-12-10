@@ -384,6 +384,25 @@ func TestProgress_ItemsFollowTheirTarget(t *testing.T) {
 	assert.ElementsMatch(t, []string{"old goal", "new goal", "untargeted", "dismissed"}, choices(), "no target: the session's own items")
 }
 
+// A merge the owner made is on the timeline but is no decision of Watchman's;
+// one that still waits for him, with its card up, is neither.
+func TestProgress_OwnerMergeIsNoDecision(t *testing.T) {
+	const at = "2026-12-10T08:00:00Z"
+	d, wb := board(t)
+	s := newSession(t, d, wb, "claude", newTarget(t, d, wb, 0))
+	for _, rationale := range []string{"merge commit abc", db.WatchmanMergedByOwner, db.WatchmanSettledByOwner, db.WatchmanMergedBySomeoneElse} {
+		newItem(t, d, wb, s, "merge", "merged", "", rationale, at)
+		exec(t, d, `UPDATE watchman_items SET rationale = choice WHERE id = (SELECT MAX(id) FROM watchman_items)`)
+	}
+	newItem(t, d, wb, s, "merge", "", "", "waits", at)
+	exec(t, d, `UPDATE watchman_items SET state = 'queued', decided_at = NULL, owner_merge_since = ?, owner_merge_card = '{"pr":7}'
+		WHERE id = (SELECT MAX(id) FROM watchman_items)`, at)
+
+	p := progress(t, d, wb, s, testNow)
+	assert.Equal(t, 1, p.Decisions, "only Watchman's own merge")
+	assert.Len(t, p.Timeline, 4, "every merge that landed")
+}
+
 // A session being deleted reads as already deleted: it has no progress, and
 // its items without a target leave the others' progress. A finished one counts.
 func TestProgress_DeletingSessionIsGone(t *testing.T) {

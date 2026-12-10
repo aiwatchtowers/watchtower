@@ -67,7 +67,7 @@ type Progress struct {
 	Tasks       int             `json:"tasks"`
 	Running     int             `json:"running"`      // live agent sessions: this one and the subtree's
 	RoundsToday int             `json:"rounds_today"` // review rounds that started today
-	Decisions   int             `json:"decisions"`    // counted as the journal does, every day
+	Decisions   int             `json:"decisions"`    // as the journal counts them, without the owner's merges; every day
 	Corrections int             `json:"corrections"`
 	Items       []TaskProgress  `json:"items"`
 	Timeline    []TimelineEvent `json:"timeline"`
@@ -308,9 +308,11 @@ const ofProgress = `workbench_id = ?2 AND CASE
 	ELSE session_id = ?3 OR session_id IN (SELECT id FROM terminal_sessions
 		WHERE project_id = ?2 AND target_id IN (SELECT id FROM sub) AND ` + db.NotDeletingSQL + `) END`
 
-// items adds the decision counters and today's finished Watchman items.
+// items adds the decision counters and today's finished Watchman items. A
+// merge the owner made is an event but no decision.
 func (s snapshot) items(ctx context.Context, p *Progress) error {
-	if err := s.tx.QueryRowContext(ctx, subtree+`SELECT COALESCE(SUM(`+db.WatchmanDecidedClause+`), 0), COALESCE(SUM(feedback = 'corrected'), 0)
+	if err := s.tx.QueryRowContext(ctx, subtree+`SELECT COALESCE(SUM(`+db.WatchmanDecidedClause+` AND NOT (`+db.WatchmanOwnerMergeClause+`)), 0),
+		COALESCE(SUM(feedback = 'corrected'), 0)
 		FROM watchman_items WHERE `+ofProgress, s.root, s.workbench, s.session).Scan(&p.Decisions, &p.Corrections); err != nil {
 		return err
 	}
