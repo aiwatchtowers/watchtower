@@ -391,8 +391,7 @@ final class ChatUploadLedgerTests: XCTestCase {
         let file = dir.appendingPathComponent("photo.png")
         try Data("png".utf8).write(to: file)
 
-        let ledger = ChatUploadLedger(transport: try TestPhone.transport(over: inner), directory: dir)
-        await ledger.setDeviceSource { "phone-1" }
+        let ledger = ChatUploadLedger(transport: try TestPhone.transport(over: inner), directory: dir, deviceID: "phone-1")
         try await ledger.upload(
             ChatAttachmentUploadPayload(uploadID: "U1", conversationID: 7, name: "photo.png", mime: "image/png", size: 3),
             file: file)

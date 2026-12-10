@@ -581,7 +581,7 @@ final class HubSession {
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
-        (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
+        (chats, chatUploads) = Self.makeChats(outbox, secure, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         // An `applied` echo clears the queued row; hydrating right behind it
@@ -881,7 +881,6 @@ final class HubSession {
         await chatUploads.setEchoHandler { [weak chats] upload in
             await MainActor.run { chats?.sending.receiveUpload(upload) }
         }
-        await chatUploads.setDeviceSource { [weak self] in self?.linkedDevice?.deviceID }
         // A raise this phone has not acknowledged yet (no session was up, or the Keychain was locked).
         acknowledgeNewestEpoch()
         switch backend {
@@ -1503,7 +1502,7 @@ final class HubSession {
     }
 
     /// The one place the phone's link changes (the link flow and unlink):
-    /// Settings, the action outbox and the recording uploader all take the
+    /// Settings, the action outbox, the recording uploader and the chat uploads all take the
     /// new device id, then waiting recordings go out at once. With
     /// `writesAllowed: false` the link stands (Settings still shows it) but
     /// the outbox, the uploader and the Settings toggles get no device, so
@@ -1517,6 +1516,7 @@ final class HubSession {
         let sendingID = writesAllowed ? device?.deviceID : nil
         await outbox.setDeviceID(sendingID)
         await uploader.setDeviceID(sendingID)
+        await chatUploads.setDeviceID(sendingID)
         // The grant the link flow just read may already carry `ordered_actions`.
         await adoptOrderedActions()
         await recorder.uploadPending()

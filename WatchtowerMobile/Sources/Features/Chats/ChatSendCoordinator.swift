@@ -160,6 +160,8 @@ struct ChatUploads {
 }
 
 struct ChatUploadUnavailable: Error {}
+/// No linked phone, or a frozen hub: the ledger sends nothing, as the outbox does.
+struct ChatUploadNotLinked: Error {}
 
 /// The phone's uploads in flight (iPhone chat spec §4.5): the Kit's uploader keeps no ledger, so this keeps each
 /// upload's `Sealed` result until its echo arrives, and a retry of a lost send sends the same record again. The
@@ -170,7 +172,10 @@ actor ChatUploadLedger: ChatAttachmentAcking {
     private var sealed: [String: ChatAttachmentUploader.Sealed] = [:]
     private var onEcho: (@Sendable (ChatAttachmentUploadPayload) async -> Void)?
     /// The linked phone's id, stamped on every upload: the hub fails an upload without it as `device_not_linked`.
-    private var deviceID: @Sendable @MainActor () -> String? = { nil }
+    /// It moves with the outbox's (`HubSession.setLinkedDevice`): nil (unlinked, or a frozen hub) sends nothing.
+    private var deviceID: String?
+    /// Our relay's transport only queues a save; this pushes the queue (nil over iCloud, which sends a save itself).
+    private let sendNow: (@Sendable () async -> Void)?
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "ChatUploadLedger")
 
     /// Where a hub's sealed uploads wait for their echo.
@@ -179,36 +184,40 @@ actor ChatUploadLedger: ChatAttachmentAcking {
             .appendingPathComponent(hubID, isDirectory: true)
     }
 
-    init(transport: SecureTransport, directory: URL) {
+    init(transport: SecureTransport, directory: URL, deviceID: String?, sendNow: (@Sendable () async -> Void)? = nil) {
         self.transport = transport
         self.directory = directory
+        self.deviceID = deviceID
+        self.sendNow = sendNow
     }
 
     func setEchoHandler(_ handler: @escaping @Sendable (ChatAttachmentUploadPayload) async -> Void) {
         onEcho = handler
     }
 
-    func setDeviceSource(_ source: @escaping @Sendable @MainActor () -> String?) {
-        deviceID = source
+    func setDeviceID(_ id: String?) {
+        deviceID = id
     }
 
     /// Seals `file` the first time an upload id is seen, then sends the sealed record.
     func upload(_ payload: ChatAttachmentUploadPayload, file: URL) async throws {
+        guard let deviceID else { throw ChatUploadNotLinked() }
         let record: ChatAttachmentUploader.Sealed
         if let held = sealed[payload.uploadID] {
             record = held
         } else {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let target = directory.appendingPathComponent(payload.uploadID + ".sealed")
-            let device = await deviceID()
             let stamped = ChatAttachmentUploadPayload(
                 uploadID: payload.uploadID, conversationID: payload.conversationID, name: payload.name, mime: payload.mime,
-                size: payload.size, deviceID: payload.deviceID ?? device, hubID: payload.hubID
+                size: payload.size, deviceID: deviceID, hubID: payload.hubID
             )
             record = try await ChatAttachmentUploader.seal(stamped, file: file, sealedFile: target, transport: transport)
             sealed[payload.uploadID] = record
         }
         try await ChatAttachmentUploader.send(record, transport: transport)
+        // Not awaited, as the workbench ledger's: the send waits for the echo, not for the push.
+        if let sendNow { Task { await sendNow() } }
     }
 
     /// Whether an upload still waits for its echo (tests).
