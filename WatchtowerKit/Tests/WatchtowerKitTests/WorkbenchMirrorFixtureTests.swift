@@ -403,9 +403,9 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(request.summaryClipped)
         XCTAssertEqual(request.createdAt, t0)
         XCTAssertEqual(
-            ActionReason.allCases.suffix(7).map(\.rawValue),
+            ActionReason.allCases.suffix(8).map(\.rawValue),
             ["not_pending", "not_working", "answer_on_mac", "not_supported",
-             "conversation_busy", "attachment_missing", "changed"]
+             "conversation_busy", "attachment_missing", "changed", "upload_pending"]
         )
     }
 

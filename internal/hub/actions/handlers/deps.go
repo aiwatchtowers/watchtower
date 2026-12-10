@@ -44,6 +44,9 @@ const (
 	// session kind whose capability row lacks it); the message says what
 	// to do.
 	reasonNotSupported = "not_supported"
+	// reasonUploadPending: an image the action names has not reached the
+	// tower yet (ErrUploadPending); the phone sends the action again.
+	reasonUploadPending = "upload_pending"
 )
 
 // sessionCaps is the capability row of a session's agent; the handlers
@@ -166,8 +169,11 @@ type Deps struct {
 	DesktopHost   func() bool
 	Clipboard     func(string) error
 	RecordingsDir string
-	Clock         func() time.Time
-	Policy        func() string
+	// UploadsDir holds the phone's workbench images (IntakeWorkbenchUpload,
+	// ResolveUploads); "" = workbench uploads are refused.
+	UploadsDir string
+	Clock      func() time.Time
+	Policy     func() string
 	// ServerHost is a hub with no Mac app around it (the heartbeat's
 	// hub_kind server): a device_not_allowed message then names
 	// `watchtower hub allow` with the phone's id instead of the Mac app's
@@ -310,6 +316,7 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	// chat_attachment, like recording_upload, is no action kind: the
 	// processor calls the intake for the upload records.
 	d.SetChatAttachments(h.IntakeChatAttachment, []string{"chat_feed"})
+	d.SetWorkbenchUploads(h.IntakeWorkbenchUpload, nil)
 	// recording_upload is no action kind: the processor calls the intake for
 	// the upload records, and a received one refreshes the recording_job slice.
 	d.SetRecordings(h.IntakeRecording, []string{"recording_job"})

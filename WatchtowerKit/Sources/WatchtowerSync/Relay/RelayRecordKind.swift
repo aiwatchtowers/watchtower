@@ -10,6 +10,8 @@ public enum RelayRecordKind: String, CaseIterable {
     case recordingUpload = "recording_upload"
     /// A chat attachment the phone uploads to the hub (`chatupload-<upload_id>`, iPhone chat spec §4.5).
     case chatAttachment = "chat_attachment"
+    /// An image the phone attaches to a workbench action (`wbupload-<upload_id>`, phone image paste spec §3).
+    case workbenchUpload = "workbench_upload"
     /// The phone's link record (`device-<device_id>`, spec §5.1). Only the
     /// phone writes it; the Mac answers through the `device_grant` slice.
     case device
