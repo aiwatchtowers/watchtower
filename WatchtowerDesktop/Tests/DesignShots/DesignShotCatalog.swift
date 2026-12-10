@@ -793,6 +793,7 @@ enum DesignShotCatalog {
             + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
+            + WatchmanGoalSheetShotFixtures.shots // Hand over with a goal (#2732, mockup §3).
             + WatchmanTuningShotFixtures.shots // Watchman tuning spec (#2134), design only.
             + WorkchatAgentsMockShotFixtures.shots // Workchat agents list and live steps spec (#2065), design only.
             + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.

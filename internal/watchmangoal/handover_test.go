@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -488,5 +489,60 @@ func TestHandOver_TakenBackWhilePreparing(t *testing.T) {
 				assert.Zero(t, *syncs)
 			}
 		})
+	}
+}
+
+// A goal for a session Watchman already has (OnlyArmed) never arms one.
+func TestHandOver_OnlyArmed(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		prepare func(t *testing.T, deps Deps, session, target int64)
+		want    error
+	}{
+		"taken back before": {want: ErrTakenBack, prepare: func(t *testing.T, deps Deps, session, _ int64) {
+			arm(t, deps.DB, session, "phone")
+			_, err := TakeBack(ctx, deps, session, "owner_phone")
+			require.NoError(t, err)
+		}},
+		"armed only through its target": {want: ErrTakenBack, prepare: func(t *testing.T, deps Deps, _, target int64) {
+			_, err := deps.DB.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: testNow, ArmedBy: "cli"})
+			require.NoError(t, err)
+		}},
+		"still armed": {prepare: func(t *testing.T, deps Deps, session, _ int64) { arm(t, deps.DB, session, "phone") }},
+	} {
+		for _, bound := range []bool{true, false} {
+			if !bound && name == "armed only through its target" {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/target=%t", name, bound), func(t *testing.T) {
+				d, wb := board(t)
+				target, on := newTarget(t, d, wb, 0), int64(0)
+				if bound {
+					on = target
+				}
+				session := newSession(t, d, wb, "claude", on)
+				other, _ := fakeDeps(d)
+				c.prepare(t, other, session, target)
+				before := written(t, d)
+				deps, syncs := fakeDeps(d)
+				r := request(session)
+				text, merge := "be careful", "off"
+				r.TargetID, r.Instruction, r.AutoMerge, r.OnlyArmed = on, &text, &merge, true
+				_, err := HandOver(ctx, deps, r)
+				require.ErrorIs(t, err, c.want)
+				if c.want != nil {
+					assert.Equal(t, before, written(t, d), "nothing is written")
+					assert.Empty(t, armedBy(t, d, session))
+					assert.Zero(t, *syncs)
+					return
+				}
+				assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_goals WHERE goal = 'ship it'`))
+				assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_arming`))
+				a, err := d.ListWatchmanArming()
+				require.NoError(t, err)
+				assert.Equal(t, "phone", a[0].ArmedBy)
+				assert.True(t, a[0].ArmedAt.Equal(testNow), "the arming row is as it was")
+			})
+		}
 	}
 }

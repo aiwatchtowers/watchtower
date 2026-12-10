@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -23,6 +24,7 @@ var (
 	watchmanSettingsSetFlagKey     string
 	watchmanSettingsSetFlagValue   string
 	watchmanSettingsSetFlagInherit bool
+	watchmanSettingsSetFlagIfUnset bool
 	watchmanSettingsSetFlagGoal    string
 	watchmanMergedFlagItem         int64
 	watchmanMergedFlagAnyway       bool
@@ -48,7 +50,8 @@ func init() {
 		Long: "--key auto_merge --value off|umbrella|all says what Watchman merges by itself: nothing, tasks into their\n" +
 			"umbrella branch, or everything; --key auto_merge --inherit goes back to the default (all). --goal TEXT saves\n" +
 			"the project goal (an empty one clears it, over 2000 characters it is clipped); without --goal it stays.\n" +
-			"Both are saved together or not at all. Prints what each was before.",
+			"Both are saved together or not at all. Prints what each was before. --if-unset saves the --value only while the\n" +
+			"workbench has none of its own; else it writes nothing and says what stays.",
 		Args: cobra.NoArgs,
 		RunE: runWatchmanSettingsSet,
 	}
@@ -56,6 +59,7 @@ func init() {
 	set.Flags().StringVar(&watchmanSettingsSetFlagKey, "key", "", "the setting (auto_merge)")
 	set.Flags().StringVar(&watchmanSettingsSetFlagValue, "value", "", "its value (off, umbrella or all)")
 	set.Flags().BoolVar(&watchmanSettingsSetFlagInherit, "inherit", false, "go back to the default")
+	set.Flags().BoolVar(&watchmanSettingsSetFlagIfUnset, "if-unset", false, "save --value only while the workbench has none of its own")
 	set.Flags().StringVar(&watchmanSettingsSetFlagGoal, "goal", "", "the project goal (empty = clear)")
 	_ = set.MarkFlagRequired("workbench")
 	settings.AddCommand(get, set)
@@ -140,11 +144,27 @@ func runWatchmanSettingsSet(cmd *cobra.Command, _ []string) error {
 	if key == "" && goal == nil {
 		return errors.New("name what to save: --key with --value or --inherit, --goal, or both")
 	}
+	if watchmanSettingsSetFlagIfUnset && (!valueGiven || goal != nil) {
+		return errors.New("--if-unset goes with --key and --value only")
+	}
 	_, database, err := openWatchmanLimitsDB()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
+	if watchmanSettingsSetFlagIfUnset {
+		kept, err := setWatchmanSettingIfUnset(database, watchmanSettingsSetFlagBench, key, value)
+		if err != nil {
+			return noWorkbench(err, watchmanSettingsSetFlagBench)
+		}
+		if kept != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "Nothing saved: %s of workbench %d is already set and stays %q.\n",
+				key, watchmanSettingsSetFlagBench, kept)
+			return nil
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Watchman settings of workbench %d saved.\n%s was not set\n", watchmanSettingsSetFlagBench, key)
+		return nil
+	}
 	prev, err := watchmanact.SaveProjectSetup(database, watchmanSettingsSetFlagBench, key, value, goal, time.Now())
 	if err != nil {
 		return noWorkbench(err, watchmanSettingsSetFlagBench)
@@ -161,6 +181,29 @@ func runWatchmanSettingsSet(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	return nil
+}
+
+// setWatchmanSettingIfUnset stores value only while the workbench has no value
+// of its own for key, the read and the write in one write transaction: of two
+// first choices the earlier one wins. kept is the value that stays ("" = value
+// was stored).
+func setWatchmanSettingIfUnset(d *db.DB, workbench int64, key, value string) (kept string, err error) {
+	if err := db.ValidWatchmanProjectSetting(key, value); err != nil {
+		return "", err
+	}
+	err = d.WithTx(func(tx *sql.Tx) error {
+		s, err := db.WatchmanEffectiveSettings(tx, workbench)
+		if err != nil {
+			return err
+		}
+		if now := s.Values[key]; now.Source == "project" {
+			kept = now.Value
+			return nil
+		}
+		_, err = db.SetWatchmanProjectSetting(tx, workbench, key, value, time.Now())
+		return err
+	})
+	return kept, err
 }
 
 // noWorkbench words db.ErrWorkbenchNotFound for the owner; any other error

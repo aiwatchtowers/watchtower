@@ -112,11 +112,17 @@ func TestWatchmanSettingsSet_RefusesBadInput(t *testing.T) {
 		{"--workbench", wb, "--inherit", "--goal", "Ship billing"},
 		{"--workbench", wb, "--key", "auto_merge", "--value", "sometimes", "--goal", "Ship billing"},
 		{"--workbench", wb, "--key", "nope", "--inherit", "--goal", "Ship billing"},
+		{"--workbench", wb, "--if-unset"},
+		{"--workbench", wb, "--if-unset", "--goal", "Ship billing"},
+		{"--workbench", wb, "--if-unset", "--key", "auto_merge", "--inherit"},
+		{"--workbench", wb, "--if-unset", "--key", "auto_merge", "--value", "off", "--goal", "Ship billing"},
+		{"--workbench", wb, "--if-unset", "--key", "auto_merge", "--value", "sometimes"},
+		{"--workbench", wb, "--if-unset", "--key", "nope", "--value", "off"},
 	} {
 		_, err := settingsCLI(t, append([]string{"settings", "set"}, args...)...)
 		require.Error(t, err, args)
 	}
-	for _, args := range [][]string{{"--key", "auto_merge", "--value", "off"}, {"--key", "auto_merge", "--inherit"}, {"--goal", "x"}} {
+	for _, args := range [][]string{{"--key", "auto_merge", "--value", "off"}, {"--key", "auto_merge", "--value", "off", "--if-unset"}, {"--key", "auto_merge", "--inherit"}, {"--goal", "x"}} {
 		_, err := settingsCLI(t, append([]string{"settings", "set", "--workbench", "999"}, args...)...)
 		assert.EqualError(t, err, "there is no workbench 999", args)
 	}
@@ -140,6 +146,47 @@ func TestWatchmanSettingsSet_EmptyValueNeverInherits(t *testing.T) {
 	var path string
 	merge, _ := storedSetup(t, openAgentsTestMain(t, &path), id)
 	assert.Equal(t, "off", merge)
+}
+
+// The hand-over sheet's first choice of who merges: one made meanwhile wins.
+func TestWatchmanSettingsSet_IfUnset(t *testing.T) {
+	id := agentsFixture(t)
+	wb := strconv.FormatInt(id, 10)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	ifUnset := []string{"settings", "set", "--workbench", wb, "--key", "auto_merge", "--if-unset", "--value"}
+
+	out, err := settingsCLI(t, append(ifUnset, "off")...)
+	require.NoError(t, err)
+	assert.Equal(t, "Watchman settings of workbench "+wb+" saved.\nauto_merge was not set\n", out)
+	merge, _ := storedSetup(t, d, id)
+	assert.Equal(t, "off", merge)
+
+	out, err = settingsCLI(t, append(ifUnset, "all")...)
+	require.NoError(t, err)
+	assert.Equal(t, "Nothing saved: auto_merge of workbench "+wb+" is already set and stays \"off\".\n", out)
+	merge, _ = storedSetup(t, d, id)
+	assert.Equal(t, "off", merge)
+
+	// Back to the default: unset again.
+	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "auto_merge", "--inherit")
+	require.NoError(t, err)
+	_, err = settingsCLI(t, append(ifUnset, "umbrella")...)
+	require.NoError(t, err)
+	merge, _ = storedSetup(t, d, id)
+	assert.Equal(t, "umbrella", merge)
+
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			_, err := d.Exec(`DELETE FROM watchman_project_settings`)
+			require.NoError(t, err)
+			t.Setenv(marker, "1")
+			_, err = settingsCLI(t, append(ifUnset, "all")...)
+			require.ErrorContains(t, err, marker)
+			merge, _ := storedSetup(t, d, id)
+			assert.Empty(t, merge)
+		})
+	}
 }
 
 func TestWatchmanSettingsSet_RefusedUnderAgent(t *testing.T) {
