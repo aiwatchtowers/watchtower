@@ -907,3 +907,69 @@ func TestMergeAppendsAGoalOfExactlyTheLimit(t *testing.T) {
 	assert.Equal(t, GoalAppended, rep.GoalMerged)
 	assert.Equal(t, map[int64]string{a: goalA + label + goalB}, goalRows(t, d))
 }
+
+// mergeSetting merges bench b into a, whose rows of key are from and into
+// ("-" = none), and returns the survivor's row as stored ("-" = none).
+func mergeSetting(t *testing.T, key, from, into string) (value, at string) {
+	t.Helper()
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	for _, r := range []struct {
+		wb    int64
+		v, at string
+	}{{b, from, "from"}, {a, into, "into"}} {
+		if r.v == "-" {
+			continue
+		}
+		_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)`, r.wb, key, r.v, r.at)
+		require.NoError(t, err)
+	}
+	_, err := Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, b))
+	err = d.QueryRow(`SELECT value, updated_at FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`, a, key).Scan(&value, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "-", ""
+	}
+	require.NoError(t, err)
+	return value, at
+}
+
+// A review the owner kept on either bench stays his after the merge.
+func TestMerge_StricterReviews(t *testing.T) {
+	for _, key := range db.WatchmanReviewKeys {
+		for _, tc := range []struct{ from, into, want, wantAt string }{
+			{"me", "watchman", "me", "from"},
+			{"watchman", "me", "me", "into"},
+			{"me", "me", "me", "into"},
+			{"watchman", "watchman", "watchman", "into"},
+			{"bogus", "watchman", "me", "from"}, // an unlisted value reads me
+		} {
+			t.Run(key+" "+tc.from+" into "+tc.into, func(t *testing.T) {
+				value, at := mergeSetting(t, key, tc.from, tc.into)
+				assert.Equal(t, tc.want, value)
+				assert.Equal(t, tc.wantAt, at)
+			})
+		}
+	}
+}
+
+// The surviving project's owner never chose: the merged-in bench's
+// "watchman" does not choose for him, its "me" does.
+func TestMerge_LoneWatchmanReviewIsDropped(t *testing.T) {
+	for _, key := range db.WatchmanReviewKeys {
+		for from, want := range map[string]string{"watchman": "-", "me": "me", "bogus": "bogus"} {
+			t.Run(key+" "+from, func(t *testing.T) {
+				value, _ := mergeSetting(t, key, from, "-")
+				assert.Equal(t, want, value)
+			})
+		}
+		t.Run(key+" only into", func(t *testing.T) {
+			value, _ := mergeSetting(t, key, "-", "watchman")
+			assert.Equal(t, "watchman", value, "the survivor's own choice stands")
+		})
+	}
+	value, _ := mergeSetting(t, "auto_merge", "all", "-")
+	assert.Equal(t, "all", value, "a lone merge choice moves")
+}
