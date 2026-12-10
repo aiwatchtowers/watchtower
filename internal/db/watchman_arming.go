@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -15,7 +16,7 @@ type WatchmanArming struct {
 	Scope   string // session | target
 	RefID   int64
 	ArmedAt time.Time
-	ArmedBy string // desktop | cli
+	ArmedBy string // desktop | cli | phone | orchestrator | watchman
 }
 
 // ArmedSession is a live session the twin may decide for.
@@ -71,6 +72,25 @@ func (db *DB) DeleteWatchmanArming(scope string, refID int64) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// DeleteWatchmanArmingTx removes one row inside tx and returns it; nil when
+// there was none.
+func DeleteWatchmanArmingTx(tx *sql.Tx, scope string, refID int64) (*WatchmanArming, error) {
+	a := WatchmanArming{Scope: scope, RefID: refID}
+	var at string
+	err := tx.QueryRow(`DELETE FROM watchman_arming WHERE scope = ? AND ref_id = ? RETURNING armed_at, armed_by`,
+		scope, refID).Scan(&at, &a.ArmedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err == nil {
+		a.ArmedAt, err = time.Parse(time.RFC3339Nano, at)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("disarming watchman %s %d: %w", scope, refID, err)
+	}
+	return &a, nil
 }
 
 // ClearWatchmanArming removes every row; n is how many there were.
@@ -139,7 +159,7 @@ const armedSessionsFrom = `
 		UNION
 		SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
 	)
-	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0), ts.kind
+	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
 	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'
 	  AND (EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)

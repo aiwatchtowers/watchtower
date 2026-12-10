@@ -181,44 +181,50 @@ func (db *DB) PruneWatchmanInstructions() (n int64, err error) {
 // Take back and a re-arm before the daemon's prune starts its stall count
 // afresh. inserted reports whether any row was new.
 func (db *DB) ArmWatchmanSet(rows []WatchmanArming, text *string) (inserted bool, err error) {
-	err = db.WithTx(func(tx *sql.Tx) error {
-		before, err := armedSessionIDs(tx)
-		if err != nil {
-			return err
-		}
-		for _, a := range rows {
-			ins, err := armWatchman(tx, a)
-			if err != nil {
-				return err
-			}
-			inserted = inserted || ins
-			if text != nil {
-				if err := SetWatchmanInstructionTx(tx, a.Scope, a.RefID, *text); err != nil {
-					return err
-				}
-			}
-		}
-		if !inserted {
-			return nil
-		}
-		after, err := armedSessionIDs(tx)
-		if err != nil {
-			return err
-		}
-		for id := range after {
-			if before[id] {
-				continue
-			}
-			if _, err := tx.Exec(`DELETE FROM watchman_stalls WHERE session_id = ?`, id); err != nil {
-				return fmt.Errorf("clearing the watchman stall of session %d: %w", id, err)
-			}
-		}
-		return nil
+	err = db.WithTx(func(tx *sql.Tx) (err error) {
+		inserted, err = ArmWatchmanSetTx(tx, rows, text)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
 	return inserted, nil
+}
+
+// ArmWatchmanSetTx is ArmWatchmanSet inside tx.
+func ArmWatchmanSetTx(tx *sql.Tx, rows []WatchmanArming, text *string) (inserted bool, err error) {
+	before, err := armedSessionIDs(tx)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range rows {
+		ins, err := armWatchman(tx, a)
+		if err != nil {
+			return false, err
+		}
+		inserted = inserted || ins
+		if text != nil {
+			if err := SetWatchmanInstructionTx(tx, a.Scope, a.RefID, *text); err != nil {
+				return false, err
+			}
+		}
+	}
+	if !inserted {
+		return false, nil
+	}
+	after, err := armedSessionIDs(tx)
+	if err != nil {
+		return false, err
+	}
+	for id := range after {
+		if before[id] {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM watchman_stalls WHERE session_id = ?`, id); err != nil {
+			return false, fmt.Errorf("clearing the watchman stall of session %d: %w", id, err)
+		}
+	}
+	return true, nil
 }
 
 // armedSessionIDs is the set of sessions the twin acts for now (the arming

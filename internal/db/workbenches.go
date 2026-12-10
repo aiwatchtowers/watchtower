@@ -594,6 +594,12 @@ func checkTargetInWorkbench(q targetsQuerier, workbenchID, id int64) error {
 	return checkOwnedBy(q, targetWorkbenchQuery, "target", workbenchID, id)
 }
 
+// CheckTargetInWorkbenchTx is ErrNotInWorkbench (wrapped) when target id is
+// not on workbench workbenchID.
+func CheckTargetInWorkbenchTx(tx *sql.Tx, workbenchID, id int64) error {
+	return checkTargetInWorkbench(tx, workbenchID, id)
+}
+
 func checkOwnedBy(q targetsQuerier, query, noun string, workbenchID, id int64) error {
 	var owner sql.NullInt64
 	err := q.QueryRow(query, id).Scan(&owner)

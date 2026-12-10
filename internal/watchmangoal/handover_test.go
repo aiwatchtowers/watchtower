@@ -1,0 +1,352 @@
+package watchmangoal
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+)
+
+func newSession(t *testing.T, d *db.DB, wb int64, kind string, target int64) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, ?, 'New session', '/tmp/acme', CASE WHEN ?2 = 'claude' THEN 'uuid' END, NULLIF(?, 0))`, wb, kind, target)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// fakeDeps counts the calls of the arming effects.
+func fakeDeps(d *db.DB) (Deps, *int) {
+	syncs := new(int)
+	return Deps{DB: d,
+		ArmedRoots: func(context.Context) (map[string]bool, error) { return map[string]bool{"/tmp/before": true}, nil },
+		Sync: func(_ context.Context, before map[string]bool) SyncResult {
+			if before["/tmp/before"] {
+				*syncs++
+			}
+			return SyncResult{HooksWarning: "from sync"}
+		}}, syncs
+}
+
+func request(session int64) HandOverRequest {
+	return HandOverRequest{SessionID: session, Goal: " ship it ", Criteria: []string{"a"}, Origin: "owner_ui"}
+}
+
+// written counts every row a hand-over or a take back can write.
+func written(t *testing.T, d *db.DB) int {
+	t.Helper()
+	return count(t, d, `SELECT (SELECT COUNT(*) FROM watchman_goals) + (SELECT COUNT(*) FROM watchman_criteria)
+		+ (SELECT COUNT(*) FROM watchman_criterion_events) + (SELECT COUNT(*) FROM watchman_arming)
+		+ (SELECT COUNT(*) FROM watchman_takebacks) + (SELECT COUNT(*) FROM watchman_instructions)
+		+ (SELECT COUNT(*) FROM watchman_project_settings) + (SELECT COUNT(*) FROM targets)
+		+ (SELECT COUNT(*) FROM terminal_sessions WHERE target_id IS NOT NULL)`)
+}
+
+func armedBy(t *testing.T, d *db.DB, session int64) string {
+	t.Helper()
+	var by string
+	require.NoError(t, d.QueryRow(`SELECT COALESCE((SELECT armed_by FROM watchman_arming WHERE scope = 'session' AND ref_id = ?), '')`, session).Scan(&by))
+	return by
+}
+
+func arm(t *testing.T, d *db.DB, session int64, by string) {
+	t.Helper()
+	_, err := d.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: testNow, ArmedBy: by})
+	require.NoError(t, err)
+}
+
+// keepCopy plants session's Undo copy, taken age ago.
+func keepCopy(t *testing.T, d *db.DB, session int64, age time.Duration) {
+	t.Helper()
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return db.SaveWatchmanTakebackTx(tx, session, db.WatchmanTakeback{Scope: "session", RefID: session, ArmedBy: "phone", TakenAt: time.Now().Add(-age)})
+	}))
+}
+
+// refuse makes every op on table fail inside the transaction.
+func refuse(t *testing.T, d *db.DB, op, table string) {
+	t.Helper()
+	exec(t, d, `CREATE TRIGGER refuse BEFORE `+op+` ON `+table+` BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+}
+
+func TestHandOver_AtomicOnFailure(t *testing.T) {
+	for _, table := range []string{"targets", "watchman_goals", "watchman_criteria", "watchman_criterion_events",
+		"watchman_instructions", "watchman_project_settings", "watchman_arming"} {
+		t.Run(table, func(t *testing.T) {
+			d, wb := board(t)
+			session := newSession(t, d, wb, "claude", 0)
+			refuse(t, d, "INSERT", table)
+			deps, syncs := fakeDeps(d)
+			r := request(session)
+			text, merge := "be careful", "off"
+			r.Instruction, r.AutoMerge = &text, &merge
+			_, err := HandOver(context.Background(), deps, r)
+			require.ErrorContains(t, err, "refused")
+			assert.Zero(t, written(t, d))
+			assert.Zero(t, *syncs)
+		})
+	}
+}
+
+func TestHandOver_CreatesTargetForLooseSession(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "codex", 0)
+	keepCopy(t, d, session, 0)
+	deps, syncs := fakeDeps(d)
+	r := request(session)
+	text := "be careful"
+	r.Instruction, r.Origin = &text, "owner_phone"
+	res, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	assert.True(t, res.TargetCreated)
+	assert.Equal(t, "from sync", res.Sync.HooksWarning)
+	assert.Equal(t, 1, *syncs)
+	assert.Equal(t, get(t, d, res.TargetID), res.Goal)
+	assert.Equal(t, "owner_phone", res.Goal.UpdatedBy)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM targets WHERE id = ? AND text = 'ship it' AND project_id = ?`, res.TargetID, wb))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM terminal_sessions WHERE id = ? AND target_id = ? AND target_bound_at IS NOT NULL`, session, res.TargetID))
+	assert.Equal(t, "phone", armedBy(t, d, session))
+	stored, err := d.WatchmanInstruction("session", session)
+	require.NoError(t, err)
+	assert.Equal(t, "be careful", stored)
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks`), "a hand-over deletes the Undo copy")
+}
+
+func TestHandOver_Origins(t *testing.T) {
+	for origin, want := range map[string][2]string{
+		"owner_ui": {"desktop", "owner_ui"}, "owner_phone": {"phone", "owner_phone"},
+		"orchestrator": {"orchestrator", "orchestrator"}, "cli": {"cli", "owner_ui"},
+	} {
+		d, wb := board(t)
+		session := newSession(t, d, wb, "claude", newTarget(t, d, wb, 0))
+		deps, _ := fakeDeps(d)
+		r := request(session)
+		r.Origin = origin
+		res, err := HandOver(context.Background(), deps, r)
+		require.NoError(t, err, origin)
+		assert.Equal(t, want, [2]string{armedBy(t, d, session), res.Goal.UpdatedBy}, origin)
+	}
+	d, wb := board(t)
+	deps, _ := fakeDeps(d)
+	r := request(newSession(t, d, wb, "claude", 0))
+	r.Origin = "elsewhere"
+	_, err := HandOver(context.Background(), deps, r)
+	require.Error(t, err)
+	assert.Zero(t, written(t, d))
+}
+
+// The request's target: a session without one is bound to it; a session on
+// another one moved since the caller read it.
+func TestHandOver_NamedTarget(t *testing.T) {
+	d, wb := board(t)
+	one, two := newTarget(t, d, wb, 0), newTarget(t, d, wb, 0)
+	other, err := d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	deps, _ := fakeDeps(d)
+
+	loose := request(newSession(t, d, wb, "claude", 0))
+	loose.TargetID = newTarget(t, d, other, 0)
+	_, err = HandOver(context.Background(), deps, loose)
+	require.ErrorIs(t, err, db.ErrNotInWorkbench)
+	loose.TargetID = one
+	res, err := HandOver(context.Background(), deps, loose)
+	require.NoError(t, err)
+	assert.Equal(t, one, res.TargetID)
+	assert.False(t, res.TargetCreated)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM terminal_sessions WHERE target_id = ?`, one))
+
+	moved := request(newSession(t, d, wb, "claude", two))
+	moved.TargetID, moved.Revision = one, 1
+	_, err = HandOver(context.Background(), deps, moved)
+	require.ErrorIs(t, err, ErrStale)
+	assert.Empty(t, armedBy(t, d, moved.SessionID))
+}
+
+func refusedHandOver(t *testing.T, kind, change string, want error) {
+	t.Helper()
+	d, wb := board(t)
+	session := newSession(t, d, wb, kind, 0)
+	if change != "" {
+		exec(t, d, `UPDATE terminal_sessions SET `+change)
+	}
+	deps, syncs := fakeDeps(d)
+	_, err := HandOver(context.Background(), deps, request(session))
+	require.ErrorIs(t, err, want)
+	assert.Zero(t, written(t, d))
+	assert.Zero(t, *syncs)
+}
+
+func TestHandOver_RefusedForNonAgentSession(t *testing.T) {
+	refusedHandOver(t, "shell", "", ErrSessionNotAgent)
+	refusedHandOver(t, "claude", "project_id = NULL", ErrSessionNotAgent)
+}
+
+func TestHandOver_RefusedForFinishedSession(t *testing.T) {
+	refusedHandOver(t, "claude", "finished_at = '2026-12-10T08:00:00Z'", ErrSessionFinished)
+	refusedHandOver(t, "claude", "delete_requested_at = '2026-12-10T08:00:00Z'", sql.ErrNoRows)
+}
+
+func TestSyncArming_TxFailedNoEffects(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", newTarget(t, d, wb, 0))
+	deps, syncs := fakeDeps(d)
+	arm(t, d, session, "cli")
+	refuse(t, d, "INSERT", "watchman_takebacks")
+	_, err := TakeBack(context.Background(), deps, session, "owner_ui")
+	require.ErrorContains(t, err, "refused")
+	assert.Equal(t, "cli", armedBy(t, d, session), "the arming is still there")
+	stale := request(session)
+	stale.Revision = 4
+	_, err = HandOver(context.Background(), deps, stale)
+	require.ErrorIs(t, err, ErrStale)
+	_, err = UndoTakeBack(context.Background(), deps, session)
+	require.ErrorIs(t, err, ErrTooLateToUndo)
+	assert.Zero(t, *syncs)
+}
+
+func TestHandOver_NilSyncRefused(t *testing.T) {
+	d, wb := board(t)
+	session, armed := newSession(t, d, wb, "claude", 0), newSession(t, d, wb, "claude", 0)
+	arm(t, d, armed, "cli")
+	keepCopy(t, d, session, 0)
+	before := written(t, d)
+	full, _ := fakeDeps(d)
+	for name, deps := range map[string]Deps{
+		"no sync":  {DB: d, ArmedRoots: full.ArmedRoots},
+		"no roots": {DB: d, Sync: full.Sync},
+	} {
+		_, err := HandOver(context.Background(), deps, request(session))
+		require.ErrorIs(t, err, ErrNoArmingSync, name)
+		_, err = TakeBack(context.Background(), deps, armed, "owner_ui")
+		require.ErrorIs(t, err, ErrNoArmingSync, name)
+		_, err = UndoTakeBack(context.Background(), deps, session)
+		require.ErrorIs(t, err, ErrNoArmingSync, name)
+		assert.Equal(t, before, written(t, d), name)
+	}
+	assert.Equal(t, "cli", armedBy(t, d, armed))
+}
+
+func TestHandOver_AutoMergeOnlyWhenNotSet(t *testing.T) {
+	d, wb := board(t)
+	deps, _ := fakeDeps(d)
+	setting := func() db.WatchmanSetting {
+		t.Helper()
+		s, err := db.WatchmanEffectiveSettings(d, wb)
+		require.NoError(t, err)
+		return s.Values["auto_merge"]
+	}
+	handOver := func(value *string) {
+		t.Helper()
+		r := request(newSession(t, d, wb, "claude", 0))
+		r.AutoMerge = value
+		_, err := HandOver(context.Background(), deps, r)
+		require.NoError(t, err)
+	}
+	off, all := "off", "all"
+	handOver(nil)
+	assert.Equal(t, "default", setting().Source)
+	handOver(&off)
+	assert.Equal(t, db.WatchmanSetting{Value: "off", Source: "project"}, setting())
+	handOver(&all)
+	assert.Equal(t, db.WatchmanSetting{Value: "off", Source: "project"}, setting(), "a project's own setting is left alone")
+}
+
+func TestHandOver_GoalForArmedGoallessSession(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	arm(t, d, session, "cli")
+	deps, _ := fakeDeps(d)
+	res, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Goal.Revision)
+	rows, err := d.ListWatchmanArming()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: testNow, ArmedBy: "cli"}, rows[0])
+}
+
+func TestTakeBack_StoresCopyInSameTx(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	deps, syncs := fakeDeps(d)
+	_, err := TakeBack(context.Background(), deps, session, "owner_ui")
+	require.ErrorContains(t, err, "was not handed to Watchman")
+	require.Zero(t, written(t, d))
+
+	r := request(session)
+	text := "be careful"
+	r.Instruction, r.Origin = &text, "owner_phone"
+	_, err = HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	res, err := TakeBack(context.Background(), deps, session, "owner_ui")
+	require.NoError(t, err)
+	assert.Equal(t, 2, *syncs)
+	assert.Equal(t, TakeBackResult{Scope: "session", RefID: session, ArmedBy: "phone", TakenAt: res.TakenAt, Sync: res.Sync}, res)
+	assert.Empty(t, armedBy(t, d, session))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks
+		WHERE session_id = ?1 AND scope = 'session' AND ref_id = ?1 AND armed_by = 'phone'`, session))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_goals`), "the goal stays")
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_instructions`), "the instruction stays")
+	// The other half of "same tx" (a failed copy keeps the arming) is
+	// TestSyncArming_TxFailedNoEffects.
+}
+
+func TestUndoTakeBack_RestoresGoallessLegacy(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	arm(t, d, session, "desktop")
+	deps, syncs := fakeDeps(d)
+	_, err := TakeBack(context.Background(), deps, session, "owner_phone")
+	require.NoError(t, err)
+	exec(t, d, `INSERT INTO watchman_stalls (session_id, stopped_at) VALUES (?, 'x')`, session)
+	got, err := UndoTakeBack(context.Background(), deps, session)
+	require.NoError(t, err)
+	assert.Equal(t, "from sync", got.HooksWarning)
+	assert.Equal(t, 2, *syncs)
+	rows, err := d.ListWatchmanArming()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "desktop", rows[0].ArmedBy)
+	assert.NotEqual(t, testNow, rows[0].ArmedAt, "a new armed_at")
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_goals`), "no goal is made")
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks`))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_stalls`), "the stall count starts afresh, as on arm")
+}
+
+func TestUndoTakeBack_Refusals(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup func(t *testing.T, d *db.DB, session int64)
+		want  error
+	}{
+		"finished": {func(t *testing.T, d *db.DB, session int64) {
+			keepCopy(t, d, session, 0)
+			exec(t, d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T08:00:00Z'`)
+		}, ErrSessionFinished},
+		"39 s ago":    {func(t *testing.T, d *db.DB, session int64) { keepCopy(t, d, session, 39*time.Second) }, ErrTooLateToUndo},
+		"copy absent": {func(*testing.T, *db.DB, int64) {}, ErrTooLateToUndo},
+		"already armed": {func(t *testing.T, d *db.DB, session int64) {
+			keepCopy(t, d, session, 0)
+			arm(t, d, session, "cli")
+		}, ErrAlreadyArmed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb := board(t)
+			session := newSession(t, d, wb, "claude", 0)
+			c.setup(t, d, session)
+			before, by := written(t, d), armedBy(t, d, session)
+			deps, syncs := fakeDeps(d)
+			_, err := UndoTakeBack(context.Background(), deps, session)
+			require.ErrorIs(t, err, c.want)
+			assert.Equal(t, before, written(t, d))
+			assert.Equal(t, by, armedBy(t, d, session))
+			assert.Zero(t, *syncs)
+		})
+	}
+}
