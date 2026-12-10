@@ -50,7 +50,7 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 
 ## 1. Data (migration 00224)
 
-Migration number agreed with #2730 (00222) and #2731 (00223). Four new tables,
+Migration number agreed with #2730 (00222) and #2731 (00225; 00223 stays unused). Four new tables,
 no change to existing ones (no rebuild).
 
 ```sql

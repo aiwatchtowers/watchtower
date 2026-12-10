@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- Migration number **00224** (00222 = #2730 settings, 00223 = #2731 orchestrator). No rebuild of existing tables.
+- Migration number **00224** (00222 = #2730 settings, 00225 = #2731 orchestrator, 00223 stays unused). No rebuild of existing tables.
 - Limits: goal 1..500 runes trimmed; criterion 1..300 runes trimmed; at most 12 criteria; at least 1 criterion (D15).
 - `updated_by` ∈ `owner_ui | owner_chat | owner_phone | orchestrator`; `armed_by` gains `phone`, `orchestrator`, `watchman` (no CHECK today — do not add one).
 - Judge: `judge_due_at` = now + 2 min, a later trigger never moves it later; at most 12 runs per goal per local day; failure backoff 2 min × `judge_failures`; banner after the 3rd consecutive failure; ledger tag `watchman_judge`.
