@@ -997,6 +997,15 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             )
         )
         try assertParams(
+            SessionStartParams(workbenchID: 7, mode: .new, planFirst: false, bringForward: true, uploadIDs: ["u-1", "u-2"]),
+            entityID: "415",
+            wire(
+                "session_start",
+                entity: "415",
+                params: #"{"bring_forward":true,"mode":"new","plan_first":false,"upload_ids":["u-1","u-2"],"workbench_id":7}"#
+            )
+        )
+        try assertParams(
             SessionInputParams(text: "Use the second option"),
             entityID: "31",
             wire("session_input", entity: "31", params: #"{"text":"Use the second option"}"#)
