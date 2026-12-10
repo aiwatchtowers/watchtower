@@ -23,7 +23,7 @@ No migration, no new kind, no new table.
 - Create target #1260 — conversation (ask #1163).
 - Work it now — ask #1174.
 - Approach 2: teach agents to file `review` + `doc_path` + `questions` for a decision with long context, and make the verdict optional on a review that has questions — answering the questions is the answer — on the Mac and the phone; no migration, no new kind — ask #1177. Rejected there: (1) docs only, the verdict still required; (3) `kind: question` with a `doc_path`, which needs a table rebuild of `owner_asks`' CHECK.
-- Everything below marked **Proposal** is this spec's, and each behaviour change is listed in "For the owner's ask".
+- Every Proposal below and all 11 items of "For the owner's ask" — approved with the spec, ask #1182 (round 2 of ask #1181), no comments.
 
 ## 1. The rule (Proposal)
 
@@ -195,7 +195,7 @@ No call can hang in a new way: the answer is one guarded `UPDATE` as today; no n
 
 ## For the owner's ask
 
-One ask approves all of this: the review ask this spec is filed with (its approval approves every item below; a "Request changes" comment on an item is a no for that item). Each item says what happens on a no.
+One ask approved all of this: ask #1182, the spec's review (approved, no comments). Each item says what happens on a no.
 
 1. **Rule includes `doc_type`** (§1): verdict optional only on reviews with questions whose `doc_type` is not spec/plan. *If no* (optional on any review with questions): `ValidateAnswer` keeps its signature, but the spec review screen must also get a Send answer path and the skill must tell agents an answered spec is not approved — more UI, weaker spec loop.
 2. **Comments allowed without a verdict** (§1). *If no:* a new error `comments: only with a verdict` in both twins and a fixture; the drawer hides margin comments on such asks.
