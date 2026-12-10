@@ -157,6 +157,40 @@ func TestWATCHMAN03_SourcesAreOwnerOnly(t *testing.T) {
 	got = keys(rr)
 	require.Contains(t, got, "round:"+strconv.FormatInt(parkedRound, 10), "the owner's round after the twin parked")
 	require.Contains(t, got, "round:"+strconv.FormatInt(ownerFirstRound, 10))
+
+	// The twin's decision as a line in the goal's chat is no source. The
+	// owner's OK on the line lands on the journal row the line names, and
+	// only then the decision is a precedent, read from the journal.
+	lineAsk := seedAsk(t, d, askSeed{answeredAt: srcT0})
+	lineItem, _, err := queueItem(d, db.WatchmanItem{WorkbenchID: 1, Kind: "ask", RefKind: "ask", RefID: lineAsk})
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered', category = 'other', question = 'Which store?', choice = 'SQLite' WHERE id = ?`, lineItem)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (900, '', 'watchman_goal', '1', 1, 1)`)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key) VALUES (900, 'assistant', 'Answered', 2, '', ?)`,
+		db.WatchmanItemChatKey(lineItem))
+	require.NoError(t, err)
+	fromEverySource := func() (out []string) {
+		for _, src := range DBSources() {
+			ps, _, _, err := src.Next(context.Background(), d, 1, "", 200)
+			require.NoError(t, err)
+			for _, p := range ps {
+				if p.Source == SourceJournal || p.SourceKey == strconv.FormatInt(lineAsk, 10) && p.Source == (&asksSource{}).Name() {
+					out = append(out, p.Source+":"+p.SourceKey)
+				}
+			}
+		}
+		return out
+	}
+	require.Empty(t, fromEverySource(), "a decision line alone teaches nothing")
+	var key string
+	require.NoError(t, d.QueryRow(`SELECT client_key FROM chat_messages WHERE conversation_id = 900`).Scan(&key))
+	named, ok := strings.CutPrefix(key, db.WatchmanChatKeyPrefix+"item:")
+	require.True(t, ok)
+	_, err = d.Exec(`UPDATE watchman_items SET feedback = 'ok', feedback_at = '2026-11-18T02:00:00.000Z' WHERE id = ?`, named) // the owner's OK from the chat
+	require.NoError(t, err)
+	require.Equal(t, []string{SourceJournal + ":" + strconv.FormatInt(lineItem, 10)}, fromEverySource())
 }
 
 // TestWATCHMAN06_NoActingImports pins WATCHMAN-06 ("learning and the backtest

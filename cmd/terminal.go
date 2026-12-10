@@ -198,7 +198,7 @@ func generateTerminalTitle(ctx context.Context, stderr io.Writer, database *db.D
 }
 
 // daemonTerminalTitleGenerator is the daemon's generator for the phone's
-// session titles: the consent check runs per call (the daemon process is
+// session titles and Watchman goal drafts: the consent check runs per call (the daemon process is
 // background), so the caller marks the call aiconsent.WithOwnerStarted.
 var daemonTerminalTitleGenerator = func(cfg *config.Config) digest.Generator {
 	return routedGenerator(cfg, checkedGenerator(cfg), nil, 0)

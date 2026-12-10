@@ -264,3 +264,23 @@ func TestNewestTuneReply_BothOrders(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found, "another surface's chat is not a Tune chat")
 }
+
+// A decision line or a goal's report written after the newest reply leaves a
+// Retry of that reply valid.
+func TestNewestReply_SkipsWatchmanNotes(t *testing.T) {
+	d, _, _ := newStore(t)
+	var conv, reply int64
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'inbox_tuning', '3', 1, 1) RETURNING id`).Scan(&conv))
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id, client_key)
+		VALUES (?, 'assistant', 'reply', 'complete', 10, 'a', 'phone-1') RETURNING id`, conv).Scan(&reply))
+	for i, key := range []string{db.WatchmanItemChatKey(7), db.WatchmanChatKeyPrefix + "reached:1:2"} {
+		_, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+			VALUES (?, 'assistant', 'note', ?, '', ?)`, conv, 20+i, key)
+		require.NoError(t, err)
+	}
+	got, found, err := NewestTuneReply(context.Background(), d, conv)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, TuneNewestReply{ByOrder: reply, MaxID: reply}, got)
+}

@@ -137,7 +137,7 @@ var (
 		"slack_account", "google_account", "jira_account", heartbeatName, "recording_job", "workbench",
 		"workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 		"session_timeline", "permission_request", "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
-		"inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed", "transport",
+		"inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed", "watchman_session", "transport",
 	}
 	relayKinds = []string{"action", "recording_upload", "chat_attachment", "device", "control"}
 )
@@ -345,7 +345,8 @@ type Push struct {
 // Envelope is a copy of the sealed envelope bytes.
 func (p Push) Envelope() []byte { return bytes.Clone(p.envelope) }
 
-// Key is the alert's key (ask-<id>, perm-<id>, stop-<session>-<ms>): ids only.
+// Key is the alert's key (ask-<id>, perm-<id>, stop-<session>-<ms>,
+// goal-<target>-<ms>): ids only.
 func (p Push) Key() string { return p.key }
 
 // Sealed is true only for a Push the Sealer produced.

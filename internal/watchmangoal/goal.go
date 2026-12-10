@@ -56,6 +56,30 @@ type Goal struct {
 	ReachedAt     *time.Time  `json:"reached_at"`
 	JudgeFailures int         `json:"judge_failures"`
 	JudgeRuns     int         `json:"judge_runs"`
+	// JudgePaused: a run is due and today's runs are used up ("Judging paused
+	// until tomorrow").
+	JudgePaused bool `json:"judge_paused"`
+
+	judgeRunsDay string // the local date JudgeRuns counts
+}
+
+// MaxJudgeRuns is how many judge runs a goal gets on one local day.
+const MaxJudgeRuns = 12
+
+// JudgeDay is now's local date, as judge_runs_day keeps it.
+func JudgeDay(now time.Time) string { return now.Local().Format(time.DateOnly) }
+
+// JudgeRunsOn is how many judge runs the goal had on now's local day.
+func (g Goal) JudgeRunsOn(now time.Time) int {
+	if g.judgeRunsDay != JudgeDay(now) {
+		return 0
+	}
+	return g.JudgeRuns
+}
+
+// JudgePausedAt is JudgePaused at now.
+func (g Goal) JudgePausedAt(now time.Time) bool {
+	return g.JudgeDueAt != nil && g.ReachedAt == nil && g.JudgeRunsOn(now) >= MaxJudgeRuns
 }
 
 // SetRequest replaces a target's goal and its whole criteria list. Revision
@@ -78,10 +102,11 @@ func Get(ctx context.Context, d *db.DB, targetID int64) (Goal, error) {
 		return Goal{}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return getTx(ctx, tx, targetID)
+	return GetTx(ctx, tx, targetID)
 }
 
-func getTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
+// GetTx is Get inside the caller's transaction.
+func GetTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 	g, err := readGoal(ctx, tx, targetID)
 	if err != nil {
 		return Goal{}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
@@ -92,10 +117,10 @@ func getTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 	g := Goal{TargetID: targetID, Criteria: []Criterion{}}
 	var updated string
-	var due, judged, reached sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT goal, revision, updated_at, updated_by, judge_due_at, judged_at, reached_at, judge_failures, judge_runs
+	var due, judged, reached, day sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT goal, revision, updated_at, updated_by, judge_due_at, judged_at, reached_at, judge_failures, judge_runs, judge_runs_day
 		FROM watchman_goals WHERE target_id = ?`, targetID).
-		Scan(&g.Goal, &g.Revision, &updated, &g.UpdatedBy, &due, &judged, &reached, &g.JudgeFailures, &g.JudgeRuns)
+		Scan(&g.Goal, &g.Revision, &updated, &g.UpdatedBy, &due, &judged, &reached, &g.JudgeFailures, &g.JudgeRuns, &day)
 	if err != nil {
 		return Goal{}, err
 	}
@@ -110,6 +135,8 @@ func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 			return Goal{}, err
 		}
 	}
+	g.judgeRunsDay = day.String
+	g.JudgePaused = g.JudgePausedAt(time.Now())
 	rows, err := tx.QueryContext(ctx, `SELECT id, pos, text, verdict, why, evidence, judged_at
 		FROM watchman_criteria WHERE target_id = ? ORDER BY pos`, targetID)
 	if err != nil {
@@ -203,7 +230,8 @@ func Set(ctx context.Context, d *db.DB, r SetRequest) (Goal, error) {
 // when the stored revision is not r.Revision, else the refusals of
 // normalize. A criterion whose text is unchanged keeps its row and verdict;
 // any other starts open with an owner_edit event. Every write bumps the
-// revision, clears reached_at and makes the judge due.
+// revision, clears reached_at and makes the judge due; the owner's own write
+// gets its run even when the day's runs are used up.
 func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	goal, criteria, err := normalize(r.Goal, r.Criteria)
 	if err != nil {
@@ -218,7 +246,7 @@ func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	if err := MarkJudgeDue(tx, r.TargetID, now); err != nil {
 		return Goal{}, err
 	}
-	return getTx(context.Background(), tx, r.TargetID)
+	return GetTx(context.Background(), tx, r.TargetID)
 }
 
 // setGoal is the compare-and-set of the goal row on r.Revision.
@@ -233,10 +261,11 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 		return ErrStale
 	}
 	if err == nil {
-		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, ?, ?, ?)
+		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4)
 			ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
-				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL`,
-			r.TargetID, goal, stamp(now), r.By)
+				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL,
+				judge_runs = CASE WHEN ?5 THEN MIN(judge_runs, ?6) ELSE judge_runs END`,
+			r.TargetID, goal, stamp(now), r.By, strings.HasPrefix(r.By, "owner_"), MaxJudgeRuns-1)
 	}
 	if err != nil {
 		return fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)

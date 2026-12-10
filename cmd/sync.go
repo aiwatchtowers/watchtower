@@ -1377,6 +1377,7 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (an
 	})
 	start, stop, startIn := watchmanStarts(port)
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
+	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	return answerer, func() { _ = port.Close() }
 }
 
@@ -1395,6 +1396,21 @@ func chatLineDelivery(ctx context.Context, answerer *askanswer.Answerer, running
 			return answerer.DeliverLineSettled(ctx, session, line, still)
 		},
 	}, stop
+}
+
+// watchmanJudgeDeps is the goal judge's half the daemon cannot build itself:
+// the sessions' transcripts and the workspace's arming effects.
+func watchmanJudgeDeps(cfg *config.Config, database *db.DB) watchmanact.JudgeDeps {
+	return watchmanact.JudgeDeps{
+		LockPath:   filepath.Join(cfg.WorkspaceDir(), "watchman-judge.lock"),
+		Fetch:      watchmanact.UnattendedFetch,
+		TestOutput: watchmanTestOutput(database),
+		Feed:       watchmanSessionFeed(database),
+		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
+		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
+			return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, nil)
+		},
+	}
 }
 
 // watchmanPort is the session port's two calls the twin's starts use.
@@ -1550,6 +1566,34 @@ func daemonProvider(start *config.Config, logger *log.Logger) func() string {
 	}
 }
 
+// phoneWatchmanDeps is what a hand-over to Watchman from the phone runs on:
+// the CLI's effects (`watchman arm`), with a failed wake in the daemon's log.
+func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) *handlers.WatchmanDeps {
+	return &handlers.WatchmanDeps{
+		Workspace: cfg.WorkspaceDir(),
+		Nudge: func() {
+			if _, err := signalSyncNow(cfg); err != nil {
+				logger.Printf("hub: the arming change waits for the next cycle: %v", err)
+			}
+		},
+		// The owner tapped Draft: not a background call.
+		Draft: func(ctx context.Context, targetID, sessionID int64) (string, []string, error) {
+			ctx, cancel := context.WithTimeout(aiconsent.WithOwnerStarted(ctx), watchmanDraftTimeout)
+			defer cancel()
+			src, err := watchmangoal.DraftSourceFor(ctx, database, targetID, sessionID)
+			if err != nil {
+				return "", nil, err
+			}
+			return watchmangoal.Draft(ctx, daemonTerminalTitleGenerator(cfg), prompts.New(database, nil), src)
+		},
+		WakeLearner: func() {
+			if err := wakeWatchman(cfg); err != nil {
+				logger.Printf("hub: Watchman's learning waits for the next cycle: %v", err)
+			}
+		},
+	}
+}
+
 // startGoHub starts the Go hub beside the daemon when hub.Resolve says so
 // and logs whether it did; the returned func stops it and waits. Its cycle
 // tick is the daemon's poll interval; tw is the daemon's tower (the phone
@@ -1584,6 +1628,8 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	} else {
 		logger.Printf("hub: no Inbox Tune on the phone (%s)", hub.Refusal(err))
 	}
+	o.Watchman = phoneWatchmanDeps(cfg, database, logger)
+	o.Activity = sessionActivity(database, logger.Writer())
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
 	if interval < time.Minute {

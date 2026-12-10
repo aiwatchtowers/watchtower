@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/inboxtune"
@@ -29,9 +30,10 @@ import (
 	"watchtower/internal/tools"
 )
 
-// The Inbox Tune chat's turns from the phone (inbox redesign spec, "Phone
-// Tune over the hub", ask #1997): each is one composed `watchtower ai query
-// --persist --compose inbox_tuning` child — the path the Mac's Tune panel
+// The composed chats' turns from the phone — Inbox Tune (inbox redesign spec,
+// "Phone Tune over the hub", ask #1997) and Watchman (Watchman mode spec §7):
+// each is one composed `watchtower ai query
+// --persist --compose <context type>` child — the path the Mac's panel
 // runs —, which takes the conversation's turn lock, writes every row of its
 // turn and ends its reply itself. The hub only spawns it, reads its start
 // from its events and can stop it; it is no engine session (CHAT-03 does
@@ -134,21 +136,38 @@ func newTuneRunner(c tuneRunnerConfig) *tuneRunner {
 	return &tuneRunner{c: c, children: map[tuneKey]*tuneChild{}, notices: map[int64]string{}}
 }
 
+// composedChat is how the hub runs the turns of one composed chat: its usage
+// ledger purpose ("" = the plain chat's) and the tool surface it mounts ("" =
+// none).
+type composedChat struct{ purpose, surface string }
+
+// composedChats are the hub's side of cmd's composeKinds, by context type. A
+// Watchman turn from the phone mounts no tools, so it proposes nothing: the
+// surface's three (watchmangoal.ChatTools) are the Mac's.
+var composedChats = map[string]composedChat{
+	chatstore.TuneContextType:  {purpose: inboxtune.ChatPurpose, surface: tools.SurfaceInboxTuning},
+	db.WatchmanGoalContextType: {},
+}
+
 // TuneArgv is a Tune turn's `watchtower` arguments: the composed turn of
 // conversation t.ConversationID with turn id t.TurnID on the hub's
-// workspace, database and config, with the Tune tools bound to the conversation's folder when
-// withTools is true. The text is never on it: it goes on stdin (CHAT-04).
+// workspace, database and config, with its chat's tools (composedChats) bound
+// to the conversation's context when withTools is true. The text is never on it: it goes on stdin (CHAT-04).
 func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools bool) []string {
+	kind := composedChats[t.ContextType]
 	args := []string{"ai", "query", "--prompt-stdin", "--events", "v2", "--persist",
 		"--conversation", strconv.FormatInt(t.ConversationID, 10), "--turn", t.TurnID,
-		"--compose", chatstore.TuneContextType, "--owner-instructions"}
+		"--compose", t.ContextType, "--owner-instructions"}
 	if workspace != "" {
 		args = append(args, "--workspace", workspace)
 	}
-	args = append(args, "--config", config, "--db-path", dbPath, "--purpose", inboxtune.ChatPurpose)
-	if withTools {
-		args = append(args, "--tools", "chat", "--surface", tools.SurfaceInboxTuning,
-			"--context-type", chatstore.TuneContextType, "--context-id", t.Folder)
+	args = append(args, "--config", config, "--db-path", dbPath)
+	if kind.purpose != "" {
+		args = append(args, "--purpose", kind.purpose)
+	}
+	if withTools && kind.surface != "" {
+		args = append(args, "--tools", "chat", "--surface", kind.surface,
+			"--context-type", t.ContextType, "--context-id", t.ContextID)
 	}
 	return args
 }

@@ -91,7 +91,7 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// No entity; params `command` (a Watchman tower command the hub lists) and `params` (its generated request).
     /// `watchman.settings_set` and `watchman.merged` need the permissions grant; the applied echo has no result.
     case watchmanAct = "watchman_act"
-    // The Inbox Tune chat over the relay (inbox redesign spec, "Phone Tune over the hub"): each turn runs on the Mac
+    // The Inbox Tune chat and, but for `tune_start`, the Watchman chat over the relay: each turn runs on the Mac
     // as the Mac's own Tune panel runs it. Every kind needs the `chat` grant; the typed params live in the phone app.
     /// No entity; params `folder_id`, `new`, `client_key`. The newest Tune chat, or a new one in that folder; a
     /// repeated `client_key` answers the first id.
@@ -103,6 +103,25 @@ public enum ActionKind: String, Codable, CaseIterable {
     case tuneCancel = "tune_cancel"
     /// No entity; params `conversation_id`, `purpose` (`open` | `prefetch`). Idempotent: publishes the `tune_feed`.
     case tuneFeedRequest = "tune_feed_request"
+    // Watchman mode: a session handed to Watchman from the phone. `revision` and `target_id` are the ones the sheet was
+    // filled from (`watchman_session`); a conflict names its cause in `result.code`.
+    /// Entity: the session; params `target_id` (0 = none), `goal`, `criteria`, `revision`, optional `instruction` and
+    /// `auto_merge`. Not idempotent. Needs the `permissions` grant.
+    case watchmanHandOver = "watchman_hand_over"
+    /// Entity: the session; no params. Idempotent, needs no grant. `result.taken_at` names this Take back in its undo;
+    /// without it there is nothing to undo.
+    case watchmanTakeBack = "watchman_take_back"
+    /// Entity: the session; params `taken_at`, the Take back's own as it came. Puts back what that Take back removed a
+    /// moment ago; a newer one is `stale`. Needs the `permissions` grant.
+    case watchmanUndoTakeBack = "watchman_undo_take_back"
+    /// Entity: the target; params `goal`, `criteria`, `revision`. Not idempotent. Needs the `typing` grant.
+    case watchmanGoalSet = "watchman_goal_set"
+    /// Entity: the session; no params. Writes nothing, needs no grant. The echo's result is the draft: `target_id` (what
+    /// it was drafted for, 0 = the session alone), `goal`, `criteria`. May come late (`held` first).
+    case watchmanGoalDraft = "watchman_goal_draft"
+    /// Entity: the session; params `target_id` (as the slice gave it). The target's Watchman chat in
+    /// `result.conversation_id`; its turns, Stop and feed are the `tune_*` kinds. Needs the `chat` grant.
+    case watchmanChatStart = "watchman_chat_start"
 }
 
 /// Wire status of one action record (spec §5.2). Only the Mac moves a record

@@ -193,9 +193,13 @@ func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, now time
 	return data, rows, nil
 }
 
+// chatHistory is the chat's earlier turns, without Watchman's own notes: they
+// quote agents' text, which belongs in the data block only.
 func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string) ([]chat.EmbeddedReplayRow, error) {
-	q, err := tx.QueryContext(ctx, `SELECT role, status, text FROM chat_messages
-		WHERE conversation_id = ? AND turn_id != ? ORDER BY created_at ASC, id ASC`, conv, turnID)
+	//nolint:gosec // G202: NotWatchmanNoteSQL is a constant clause; the values are bound
+	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text FROM chat_messages m
+		WHERE m.conversation_id = ? AND m.turn_id != ? AND `+db.NotWatchmanNoteSQL+`
+		ORDER BY m.created_at ASC, m.id ASC`, conv, turnID)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +229,7 @@ func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goa
 	if err != nil {
 		return goalData{}, fmt.Errorf("reading target %d: %w", target, err)
 	}
-	g, err := getTx(ctx, tx, target)
+	g, err := GetTx(ctx, tx, target)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return goalData{}, err
 	}
@@ -279,6 +283,9 @@ func latestItems(ctx context.Context, tx *sql.Tx, sessions []int64) ([]itemData,
 		var it itemData
 		if err := rows.Scan(&it.SessionID, &it.Kind, &it.State, &it.Outcome, &it.Question, &it.Choice, &it.Rationale, &it.ParkReason, &it.CreatedAt); err != nil {
 			return nil, err
+		}
+		if it.Kind == "guard" {
+			it.Question = guardText(it.Question)
 		}
 		out = append(out, it)
 	}

@@ -190,6 +190,7 @@ type publishedSession struct {
 	folder                  *string // the folder's name on a bench of several live folders
 	createdAt, lastActiveAt string
 	finishSummary           string
+	finished                bool
 	state                   sessionState
 	stateAt                 *wire.Time
 }
@@ -376,6 +377,7 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		p.targetID = nullInt(target)
 		p.parentID = nullInt(parent)
 		p.folder = folders.label(p.workbenchID, folderID)
+		p.finished = row.FinishedAt != nil
 		row.ID, row.Kind = p.id, kind
 		if so, ok := over[p.id]; ok {
 			row.DisplayOver = so.holds(start, isLive, row.AgentBackgroundAt)
