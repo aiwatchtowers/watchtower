@@ -3,5 +3,9 @@
   "workbench_id": 5,
   "key": "auto_merge",
   "value": "umbrella",
+  "settings": {
+    "review_design": "me",
+    "review_plan": "watchman"
+  },
   "goal": "Ship billing"
 }

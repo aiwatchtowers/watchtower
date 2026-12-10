@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -58,15 +59,21 @@ func settingsSet(ctx context.Context, c *tower.Ctx, req api.WatchmanSettingsSetR
 	if (req.Key == "") != (req.Value == nil) {
 		return res, tower.Refuse(api.CodeUnsupported, "Couldn't "+what+": a setting needs both its name and its value.")
 	}
-	var value string
-	if req.Value != nil {
-		value = *req.Value
+	settings := maps.Clone(req.Settings)
+	if req.Key != "" {
+		if _, twice := settings[req.Key]; twice {
+			return res, tower.Refuse(api.CodeUnsupported, fmt.Sprintf("Couldn't %s: the setting %s is given twice.", what, req.Key))
+		}
+		if settings == nil {
+			settings = map[string]string{}
+		}
+		settings[req.Key] = *req.Value
 	}
-	if err := validProjectSetup(req.Key, value, req.Goal); err != nil {
+	if err := validProjectSetup(settings, req.Goal); err != nil {
 		return res, tower.Refuse(api.CodeUnsupported, fmt.Sprintf("Couldn't %s: %v.", what, err))
 	}
 	_, err := c.Write(ctx, func(tx *sql.Tx) (any, error) {
-		prev, err := saveProjectSetupTx(tx, req.WorkbenchID, req.Key, value, req.Goal, c.Now())
+		prev, err := saveProjectSetupTx(tx, req.WorkbenchID, settings, req.Goal, c.Now())
 		res.Prev = prev
 		return res, err
 	})
@@ -76,17 +83,16 @@ func settingsSet(ctx context.Context, c *tower.Ctx, req api.WatchmanSettingsSetR
 	return res, err
 }
 
-// SaveProjectSetup saves a project's setup in one transaction: the setting key
-// (value "" deletes its row, the default returns; key "" leaves the settings
-// alone) and the goal (nil leaves it, "" deletes it) both land or neither
-// does. prev is what each written one was, by key or "goal" ("" = not set). A
+// SaveProjectSetup saves a project's setup in one transaction: settings by key
+// ("" deletes a key's row, the default returns; a key not named is left alone)
+// and the goal (nil leaves it, "" deletes it) all land or none does. prev is what each written one was, by key or "goal" ("" = not set). A
 // workbench that is not there is db.ErrWorkbenchNotFound.
-func SaveProjectSetup(d *db.DB, workbenchID int64, key, value string, goal *string, now time.Time) (prev map[string]string, err error) {
-	if err := validProjectSetup(key, value, goal); err != nil {
+func SaveProjectSetup(d *db.DB, workbenchID int64, settings map[string]string, goal *string, now time.Time) (prev map[string]string, err error) {
+	if err := validProjectSetup(settings, goal); err != nil {
 		return nil, err
 	}
 	err = d.WithTx(func(tx *sql.Tx) (err error) {
-		prev, err = saveProjectSetupTx(tx, workbenchID, key, value, goal, now)
+		prev, err = saveProjectSetupTx(tx, workbenchID, settings, goal, now)
 		return err
 	})
 	if err != nil {
@@ -97,13 +103,15 @@ func SaveProjectSetup(d *db.DB, workbenchID int64, key, value string, goal *stri
 
 // validProjectSetup refuses a save that names nothing, an unlisted setting or
 // value, or a goal `watchman instruct` would refuse.
-func validProjectSetup(key, value string, goal *string) error {
-	if key == "" && goal == nil {
+func validProjectSetup(settings map[string]string, goal *string) error {
+	if len(settings) == 0 && goal == nil {
 		return errors.New("there is nothing to save")
 	}
-	if _, listed := db.WatchmanProjectSettingKeys[key]; key != "" && (value != "" || !listed) {
-		if err := db.ValidWatchmanProjectSetting(key, value); err != nil {
-			return err
+	for key, value := range settings {
+		if _, listed := db.WatchmanProjectSettingKeys[key]; value != "" || !listed {
+			if err := db.ValidWatchmanProjectSetting(key, value); err != nil {
+				return err
+			}
 		}
 	}
 	if goal != nil {
@@ -112,7 +120,7 @@ func validProjectSetup(key, value string, goal *string) error {
 	return nil
 }
 
-func saveProjectSetupTx(tx *sql.Tx, workbenchID int64, key, value string, goal *string, now time.Time) (map[string]string, error) {
+func saveProjectSetupTx(tx *sql.Tx, workbenchID int64, settings map[string]string, goal *string, now time.Time) (map[string]string, error) {
 	var exists bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)`, workbenchID).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("reading workbench %d: %w", workbenchID, err)
@@ -121,7 +129,7 @@ func saveProjectSetupTx(tx *sql.Tx, workbenchID int64, key, value string, goal *
 		return nil, fmt.Errorf("workbench %d: %w", workbenchID, db.ErrWorkbenchNotFound)
 	}
 	prev := map[string]string{}
-	if key != "" {
+	for key, value := range settings {
 		was, err := db.SetWatchmanProjectSetting(tx, workbenchID, key, value, now)
 		if err != nil {
 			return nil, err

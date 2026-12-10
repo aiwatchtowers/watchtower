@@ -247,7 +247,7 @@ func TestWatchmanAct_RedeliveryWritesOnce(t *testing.T) {
 	}
 	wantOutcome(t, e.watchmanAct(save), wire.StatusApplied, "")
 	later := "Ship reports"
-	if _, err := watchmanact.SaveProjectSetup(e.db, wb, "auto_merge", "off", &later, inboxNow); err != nil {
+	if _, err := watchmanact.SaveProjectSetup(e.db, wb, map[string]string{"auto_merge": "off"}, &later, inboxNow); err != nil {
 		t.Fatal(err)
 	}
 	wantOutcome(t, e.watchmanAct(save), wire.StatusApplied, "")
@@ -299,7 +299,7 @@ func TestWatchmanAct_RevokedReplayGetsNoResult(t *testing.T) {
 		t.Fatalf("echo %s, want applied", echo.Status)
 	}
 	later := "Ship reports"
-	if _, err := watchmanact.SaveProjectSetup(e.db, wb, "auto_merge", "off", &later, inboxNow); err != nil {
+	if _, err := watchmanact.SaveProjectSetup(e.db, wb, map[string]string{"auto_merge": "off"}, &later, inboxNow); err != nil {
 		t.Fatal(err)
 	}
 	setPermissions(t, e.store, false)
@@ -365,7 +365,7 @@ func TestWatchmanAct_LateSaveExpires(t *testing.T) {
 		return echo
 	}
 	newer := "Ship reports"
-	if _, err := watchmanact.SaveProjectSetup(e.db, wb, "auto_merge", "off", &newer, inboxNow); err != nil {
+	if _, err := watchmanact.SaveProjectSetup(e.db, wb, map[string]string{"auto_merge": "off"}, &newer, inboxNow); err != nil {
 		t.Fatal(err)
 	}
 
