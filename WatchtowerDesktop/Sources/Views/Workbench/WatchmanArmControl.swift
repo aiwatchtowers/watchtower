@@ -88,23 +88,23 @@ struct WatchmanArmControl: View {
     private var arming: Arming { Arming(state) }
     private var busy: Bool { center.armingHere.contains(scope) }
 
-    /// The covering target of a session that also has its own arming row.
-    static func directUnderTarget(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> Int64? {
-        directUnderTarget(state(scope, in: status))
+    /// The covering targets of a session that also has its own arming row.
+    static func directUnderTargets(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> [Int64] {
+        directUnderTargets(state(scope, in: status))
     }
 
-    private static func directUnderTarget(_ state: WatchmanArmedState) -> Int64? {
-        state.ownRow ? state.target : nil
+    private static func directUnderTargets(_ state: WatchmanArmedState) -> [Int64] {
+        state.ownRow ? state.targets : []
     }
 
-    /// The via-target tooltip: the covering target, and whether the session
+    /// The via-target tooltip: the covering targets, and whether the session
     /// also has its own row.
     static func viaTargetHelp(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> String {
         viaTargetHelp(state(scope, in: status))
     }
 
     private static func viaTargetHelp(_ state: WatchmanArmedState) -> String {
-        state.target.map { Copy.viaTargetHelp(target: $0, direct: state.ownRow) } ?? ""
+        state.targets.isEmpty ? "" : Copy.viaTargetHelp(targets: state.targets, direct: state.ownRow)
     }
 
     /// The strip's armed text: `Watchman · learning <p>%` while the workbench
@@ -140,7 +140,7 @@ struct WatchmanArmControl: View {
     }
 
     private var lines: [String] {
-        Self.noticeLines(arming: arming, daemon: center.daemon, notice: center.armNotices[scope])
+        Self.noticeLines(arming: arming, daemon: center.daemon, notice: center.armNotice(scope))
     }
 
     var body: some View {
@@ -245,12 +245,13 @@ struct WatchmanArmControl: View {
             // Without a row of its own the session is taken back on its target.
             if state.ownRow {
                 Divider()
-                if let target = Self.directUnderTarget(state) { Text(Copy.alsoThroughTarget(target)) }
+                let targets = Self.directUnderTargets(state)
+                if !targets.isEmpty { Text(Copy.alsoThroughTargets(targets)) }
                 Button(Copy.takeBack) {
                     // A failure is the control's notice.
                     Task { try? await center.takeBack(sessionID: id) }
                 }
-                .help(Self.directUnderTarget(state).map(Copy.takeBackDirectHelp) ?? Copy.takeBackHelp)
+                .help(targets.isEmpty ? Copy.takeBackHelp : Copy.takeBackDirectHelp(targets: targets))
             }
         }
     }

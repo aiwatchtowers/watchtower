@@ -532,8 +532,8 @@ final class WatchmanArmingTests: XCTestCase {
              "armed":[{"scope":"target","id":4},{"scope":"session","id":9}],
              "armed_sessions":[{"id":9,"target":4},{"id":8,"target":4}]}
             """#)
-        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(9), in: status), Copy.viaTargetHelp(target: 4, direct: true))
-        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(8), in: status), Copy.viaTargetHelp(target: 4, direct: false))
+        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(9), in: status), Copy.viaTargetHelp(targets: [4], direct: true))
+        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(8), in: status), Copy.viaTargetHelp(targets: [4], direct: false))
     }
 
     /// Every running session is armed only as an explicit set: an empty
@@ -604,11 +604,11 @@ final class WatchmanArmingTests: XCTestCase {
              "armed":[{"scope":"target","id":4},{"scope":"session","id":9}],
              "armed_sessions":[{"id":9,"target":4},{"id":8,"target":4}]}
             """#)
-        XCTAssertEqual(WatchmanArmControl.directUnderTarget(.session(9), in: status), 4)
-        XCTAssertNil(WatchmanArmControl.directUnderTarget(.session(8), in: status))
-        XCTAssertFalse(Copy.viaTargetHelp(target: 4, direct: true).contains("this session here"))
-        XCTAssertTrue(Copy.viaTargetHelp(target: 4, direct: true).contains("Take back here removes the direct hand-over"))
-        XCTAssertEqual(Copy.takeBackDirectHelp(target: 4),
+        XCTAssertEqual(WatchmanArmControl.directUnderTargets(.session(9), in: status), [4])
+        XCTAssertEqual(WatchmanArmControl.directUnderTargets(.session(8), in: status), [])
+        XCTAssertFalse(Copy.viaTargetHelp(targets: [4], direct: true).contains("this session here"))
+        XCTAssertTrue(Copy.viaTargetHelp(targets: [4], direct: true).contains("Take back here removes the direct hand-over"))
+        XCTAssertEqual(Copy.takeBackDirectHelp(targets: [4]),
                        "Takes back only this session's own hand-over; #4 still hands it to Watchman")
     }
 
@@ -1237,6 +1237,10 @@ final class WatchmanArmingTests: XCTestCase {
         try db.execute(sql: "DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?", arguments: [session])
     }
 
+    nonisolated private static func disarmTarget(_ db: Database, _ target: Int64) throws {
+        try db.execute(sql: "DELETE FROM watchman_arming WHERE scope = 'target' AND ref_id = ?", arguments: [target])
+    }
+
     private func control(_ held: Held) -> WatchmanArmControl {
         WatchmanArmControl(center: held.center, scope: .session(held.session), workbench: "acme", style: .strip)
     }
@@ -1357,7 +1361,7 @@ final class WatchmanArmingTests: XCTestCase {
         }
         await untilObserved {
             let state = h.center.armedState(sessionID: h.session)
-            return state.isFinished && state.target == h.target
+            return state.isFinished && state.targets == [h.target]
         }
         return h
     }
@@ -1374,7 +1378,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
         XCTAssertNil(h.center.takeBackToast, "no Undo for a finished session")
         let notice = "#\(h.target) is still handed over: take it back on its panel too, or Watchman keeps merging"
-        XCTAssertEqual(h.center.armNotices[.session(h.session)], notice)
+        XCTAssertEqual(h.center.armNotice(.session(h.session)), notice)
         XCTAssertNoThrow(try control(h).inspect().find(text: notice))
     }
 
@@ -1386,9 +1390,73 @@ final class WatchmanArmingTests: XCTestCase {
             let h = try await finishedUnderArmedTarget()
             h.runner.reply("disarm", reply, exitCode: 1)
             try await h.center.takeBack(sessionID: h.session)
-            XCTAssertEqual(h.center.armNotices[.session(h.session)], Copy.targetStillArmed(h.target), reply)
+            XCTAssertEqual(h.center.armNotice(.session(h.session)), Copy.targetsStillArmed([h.target]), reply)
             XCTAssertNil(h.center.takeBackToast, reply)
         }
+    }
+
+    /// A parent and its child are both armed: each lets Watchman merge by
+    /// itself. The menu and the notice name both; the notice follows the
+    /// arming until neither is left, and the command's own line stays.
+    func testTheNoticeAfterTakeBackFollowsTheTargetsStillArmed() async throws {
+        let h = try await finishedUnderArmedTarget()
+        let scope = WatchmanArmScope.session(h.session)
+        let parent = try await h.pool.write { db -> Int64 in
+            let project = try XCTUnwrap(try Int64.fetchOne(db, sql: "SELECT project_id FROM targets WHERE id = ?",
+                                                           arguments: [h.target]))
+            let parent = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try db.execute(sql: "UPDATE targets SET parent_id = ? WHERE id = ?", arguments: [parent, h.target])
+            try TestDatabase.armWatchman(db, "target", parent, at: "2026-12-09T04:00:00Z")
+            return parent
+        }
+        await untilObserved { h.center.armedState(sessionID: h.session).targets == [h.target, parent] }
+        XCTAssertNoThrow(try control(h).inspect().find(text: Copy.alsoThroughTargets([h.target, parent])))
+
+        h.runner.reply("disarm", #"{"ok":true,"sidecar_error":"disk full"}"#)
+        try await h.center.takeBack(sessionID: h.session)
+        let both = "\(Copy.targetsStillArmed([h.target, parent]))\n\(Copy.takeBackSidecarNote)"
+        XCTAssertEqual(h.center.armNotice(scope), both)
+        XCTAssertNoThrow(try control(h).inspect().find(text: both))
+
+        try await h.pool.write { try Self.disarmTarget($0, h.target) }
+        let one = "\(Copy.targetsStillArmed([parent]))\n\(Copy.takeBackSidecarNote)"
+        await untilObserved { h.center.armNotice(scope) == one }
+        try await h.pool.write { try Self.disarmTarget($0, parent) }
+        await untilObserved { h.center.armNotice(scope) == Copy.takeBackSidecarNote }
+    }
+
+    /// The target was taken back while the session's Take back ran: the
+    /// notice does not name it.
+    func testATargetTakenBackMeanwhileIsNotNamed() async throws {
+        let h = try await finishedUnderArmedTarget()
+        let (pool, session, target) = (h.pool, h.session, h.target)
+        h.runner.onVerb { _ in
+            try? pool.write { db in
+                try Self.disarm(db, session)
+                try Self.disarmTarget(db, target)
+            }
+        }
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertNil(h.center.armNotice(.session(h.session)))
+    }
+
+    /// The session finished while its Take back ran: its armed target keeps
+    /// the merge, so the notice names it and nothing says it is the owner's.
+    func testASessionFinishedDuringTakeBackNamesItsTarget() async throws {
+        let h = try await held()
+        try await h.pool.write { try TestDatabase.armWatchman($0, "target", h.target) }
+        await untilObserved { h.center.armedState(sessionID: h.session).targets == [h.target] }
+        let (pool, session) = (h.pool, h.session)
+        h.runner.onVerb { _ in
+            try? pool.write { db in
+                try Self.disarm(db, session)
+                try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                               arguments: [session])
+            }
+        }
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.armNotice(.session(h.session)), Copy.targetsStillArmed([h.target]))
+        XCTAssertNil(h.center.takeBackToast)
     }
 
     /// Take back failed with the row still there: only the failure shows.
@@ -1400,9 +1468,9 @@ final class WatchmanArmingTests: XCTestCase {
             try await h.center.takeBack(sessionID: h.session)
             XCTFail("a failed Take back throws")
         } catch {
-            XCTAssertEqual(h.center.armNotices[.session(h.session)], error.localizedDescription)
+            XCTAssertEqual(h.center.armNotice(.session(h.session)), error.localizedDescription)
         }
-        XCTAssertEqual(h.center.armedState(sessionID: h.session).target, h.target)
+        XCTAssertEqual(h.center.armedState(sessionID: h.session).targets, [h.target])
     }
 
     /// The longest text of each state fits its button, measured with the

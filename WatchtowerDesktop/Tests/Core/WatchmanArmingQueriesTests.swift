@@ -46,7 +46,8 @@ final class WatchmanArmingQueriesTests: XCTestCase {
     }
 
     /// A session on a task of an armed group: the nearest goal counts, the
-    /// oldest arming covers it, and its own row is still known.
+    /// oldest arming gives the time, every armed target over it is named, and
+    /// its own row is still known.
     func testSessionUnderAnArmedTargetTakesTheNearestGoal() throws {
         try pool.write { db in
             let top = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
@@ -61,7 +62,8 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             try TestDatabase.armWatchman(db, "session", own, at: Self.late)
             let states = try WatchmanArmingQueries.armedSessions(db)
             func covered(ownRow: Bool) -> WatchmanArmedState {
-                .init(arming: .viaTarget(since: date(Self.early)), ownRow: ownRow, target: top, goal: .init(met: 1, total: 2))
+                .init(arming: .viaTarget(since: date(Self.early)), ownRow: ownRow, targets: [top, group],
+                      goal: .init(met: 1, total: 2))
             }
             XCTAssertEqual(states, [id: covered(ownRow: false), own: covered(ownRow: true)])
         }
@@ -109,10 +111,43 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             for id in [direct, nested, coveredOnly] {
                 try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, id])
             }
-            let expected = WatchmanArmedState(arming: .viaTarget(since: date(Self.early)), ownRow: true, target: group,
+            let expected = WatchmanArmedState(arming: .viaTarget(since: date(Self.early)), ownRow: true, targets: [group],
                                               isFinished: true)
             let states = try WatchmanArmingQueries.armedSessions(db)
             XCTAssertEqual(states, [direct: expected, nested: expected])
+        }
+    }
+
+    /// A finished session with its own row names every armed target over it;
+    /// without the row it is not listed, and `armedTargets` still names them.
+    func testFinishedSessionNamesAParentAndItsChildBothArmed() throws {
+        try pool.write { db in
+            let parent = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let child = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: parent)
+            try TestDatabase.armWatchman(db, "target", child, at: Self.early)
+            try TestDatabase.armWatchman(db, "target", parent, at: Self.late)
+            let id = try session(db, target: child)
+            let live = try session(db, target: child)
+            let elsewhere = try session(db)
+            try TestDatabase.armWatchman(db, "session", id, at: Self.late)
+            for finished in [id, elsewhere] {
+                try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, finished])
+            }
+            let state = try XCTUnwrap(try WatchmanArmingQueries.armedSessions(db)[id])
+            XCTAssertEqual(state, WatchmanArmedState(arming: .viaTarget(since: date(Self.early)), ownRow: true,
+                                                     targets: [child, parent], isFinished: true))
+
+            func armed() throws -> [Int64: [Int64]] {
+                try WatchmanArmingQueries.armedTargets(db, overFinished: [id, live, elsewhere])
+            }
+            XCTAssertEqual(try armed(), [id: [child, parent]], "not the live one, nor the one under no armed target")
+            try db.execute(sql: "DELETE FROM watchman_arming WHERE scope = 'session'")
+            XCTAssertNil(try WatchmanArmingQueries.armedSessions(db)[id])
+            XCTAssertEqual(try armed(), [id: [child, parent]])
+            try db.execute(sql: "DELETE FROM watchman_arming WHERE ref_id = ?", arguments: [child])
+            XCTAssertEqual(try armed(), [id: [parent]])
+            try db.execute(sql: "DELETE FROM watchman_arming")
+            XCTAssertEqual(try armed(), [:])
         }
     }
 

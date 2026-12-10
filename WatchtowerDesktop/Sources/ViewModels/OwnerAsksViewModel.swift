@@ -1422,6 +1422,8 @@ final class OwnerAsksViewModel {
             answerNotices[askID] = .delivered(.held)
             showHint(.held, sessionID: sessionID)
         case let .tried(delivery):
+            // Dismissing the held notice forgot where the answer went.
+            answeredSessions[askID] = sessionID
             answerNotices[askID] = .delivered(delivery)
             // Sent: its Quick notice, if any, has nothing left to say.
             if delivery == .submitted { quickAnswered[askID] = nil }

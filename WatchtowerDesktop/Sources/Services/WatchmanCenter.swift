@@ -57,8 +57,13 @@ final class WatchmanCenter {
     private(set) var lastStatus: WatchmanStatus?
     /// Arming scopes whose `arm`/`disarm` (or its check) this app runs now.
     private(set) var armingHere: Set<WatchmanArmScope> = []
-    /// One line per scope under its control: a failed arm or take back.
+    /// What the last command of a scope said: a failed arm or take back, a
+    /// warning. The control shows `armNotice`.
     private(set) var armNotices: [WatchmanArmScope: String] = [:]
+    /// Sessions taken back here while finished, with the armed targets still
+    /// over each, from the database; empty until the first read after the
+    /// Take back. A session leaves once no target is left. In memory only.
+    private var takenBackUnder: [Int64: [Int64]] = [:]
     /// Every session Watchman has, from the database; nil until its first
     /// read. A failed reread keeps the last one.
     private(set) var armings: [Int64: WatchmanArmedState]?
@@ -690,6 +695,19 @@ final class WatchmanCenter {
         return state
     }
 
+    /// The line under a control: the targets that still let Watchman merge for
+    /// a finished session taken back here, as armed now, then what the last
+    /// command said.
+    func armNotice(_ scope: WatchmanArmScope) -> String? {
+        var lines: [String] = []
+        if case let .session(id) = scope, let targets = takenBackUnder[id], !targets.isEmpty,
+           !armedState(sessionID: id).isArmed {
+            lines.append(WatchmanArmingCopy.targetsStillArmed(targets))
+        }
+        if let notice = armNotices[scope] { lines.append(notice) }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     /// Follows the arming in `pool` for the app's life; a second call
     /// replaces the first.
     func observeArming(pool: DatabasePool) {
@@ -732,11 +750,18 @@ final class WatchmanCenter {
         guard let armingPool else { return }
         armingReads += 1
         let number = armingReads
+        let takenBack = Set(takenBackUnder.keys)
         do {
-            let read = try await armingPool.read(WatchmanArmingQueries.armedSessions)
+            let (read, targets) = try await armingPool.read { db in
+                try (WatchmanArmingQueries.armedSessions(db),
+                     WatchmanArmingQueries.armedTargets(db, overFinished: takenBack))
+            }
             guard number > armingApplied else { return }
             armingApplied = number
             armingReadFailed = false
+            for id in takenBack where takenBackUnder[id] != nil && takenBackUnder[id] != targets[id] {
+                takenBackUnder[id] = targets[id]
+            }
             guard read != armings else { return }
             let first = armings == nil
             armings = read
@@ -758,7 +783,7 @@ final class WatchmanCenter {
     /// daemon did, this one's refusal is no error, and no Undo is offered. A
     /// lost reply with the row gone counts as done. Any other failure leaves
     /// the pane, shows its line and throws. A finished session is not listed
-    /// without its row, so the target that still covers it is named here.
+    /// without its row, so `takenBackUnder` follows the targets still over it.
     func takeBack(sessionID id: Int64) async throws {
         let scope = WatchmanArmScope.session(id)
         guard armingHere.insert(scope).inserted else { return }
@@ -766,27 +791,25 @@ final class WatchmanCenter {
         // Go never hands a finished session over again: no Undo for it.
         let before = armedState(sessionID: id)
         let outcome = await call(["watchman", "disarm"] + scope.flags(disarm: true) + ["--json"], timeout: Self.armTimeout)
+        takenBackUnder[id] = []
         await settleArming()
         armingHere.remove(scope)
         if let failure = outcome.failure {
             guard let armings, armings[id]?.ownRow != true else {
+                takenBackUnder[id] = nil
                 let line = WatchmanArmingCopy.takeBackFailed(failure)
                 armNotices[scope] = line
                 throw WatchmanCallError(line: line)
             }
         }
-        var notes: [String] = []
-        if before.isFinished, let target = before.target, !armedState(sessionID: id).isArmed {
-            notes.append(WatchmanArmingCopy.targetStillArmed(target))
-        }
         if outcome.failure == nil, let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout),
            !reply.sidecarError.isEmpty {
-            notes.append(WatchmanArmingCopy.takeBackSidecarNote)
+            armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote
         }
-        armNotices[scope] = notes.isEmpty ? nil : notes.joined(separator: "\n")
         if outcome.refused { return }
-        // Its target still hands it over: it is not the owner's yet.
-        guard !before.isFinished, !armedState(sessionID: id).isArmed else { return }
+        // Its target still has it, or its merge when it finished meanwhile:
+        // it is not the owner's yet.
+        guard !before.isFinished, !armedState(sessionID: id).isArmed, takenBackUnder[id]?.isEmpty != false else { return }
         show(WatchmanTakeBackToast(sessionID: id, phase: .offered))
     }
 

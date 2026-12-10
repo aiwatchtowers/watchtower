@@ -3,18 +3,27 @@ import GRDB
 
 /// Which sessions Watchman has, with the progress of their goals (spec
 /// 2026-12-09-watchman-mode §4). Read only: `watchman_arming` is written by
-/// Go alone — the CLI (this app's buttons), the daemon (the phone's
-/// commands, the prune of finished sessions) — and the first transaction to
-/// delete a row wins. The session rules are those of Go's
+/// Go alone — the CLI (this app's buttons), the daemon (the phone's commands,
+/// the prune of finished sessions) — and the first transaction to delete a
+/// row wins. The session rules are those of Go's
 /// `internal/db/watchman_arming.go`: an agent session with its own row, or a
-/// live one under an armed target at any depth (the oldest arming covers
-/// it). A finished session's own row stays while Watchman has its handover
-/// or its merge (`PruneWatchmanArming`): it can be taken back, but has no
-/// Watchman view, so it comes without a goal. An armed target above it still
-/// authorizes that work (Go's `WatchmanItemArmed`), so it is named too; a
-/// finished session without its own row is not listed.
+/// live one under an armed target at any depth (the oldest arming gives the
+/// time; every one is named, as each authorizes by itself). A finished
+/// session's own row stays while Watchman has its handover or its merge
+/// (`PruneWatchmanArming`): it can be taken back, but has no Watchman view,
+/// so it comes without a goal. An armed target above it still authorizes that
+/// work (Go's `WatchmanItemArmed`), so it is named too; a finished session
+/// without its own row is not listed.
 package enum WatchmanArmingQueries {
     private static let agent = "ts.delete_requested_at IS NULL AND ts.kind <> 'shell'"
+    /// Every armed target (`root`) with each target under it, itself included.
+    private static let armedSubtrees = """
+        WITH RECURSIVE sub(root, id) AS (
+          SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
+          UNION
+          SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+        )
+        """
 
     /// Every session Watchman has, by id.
     package static func armedSessions(_ db: Database) throws -> [Int64: WatchmanArmedState] {
@@ -24,11 +33,7 @@ package enum WatchmanArmingQueries {
             WHERE a.scope = 'session' AND \(agent)
             """)
         let covered = try Row.fetchAll(db, sql: """
-            WITH RECURSIVE sub(root, id) AS (
-              SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
-              UNION
-              SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-            )
+            \(armedSubtrees)
             SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, sub.root, a.armed_at FROM terminal_sessions ts
             JOIN sub ON ts.target_id = sub.id
             JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
@@ -48,18 +53,36 @@ package enum WatchmanArmingQueries {
                 goal: finished ? nil : target.flatMap { goals[$0] }, isFinished: finished
             )
         }
-        var seen: Set<Int64> = []
-        for row in covered {
-            let id: Int64 = row["id"]
-            guard seen.insert(id).inserted else { continue }
+        // One row per covering target, the session's oldest first.
+        let roots = Dictionary(grouping: covered) { row -> Int64 in row["id"] }
+        for (id, rows) in roots {
+            guard let row = rows.first else { continue }
             let finished: Bool = row["finished"]
             let goal = try finished ? nil : nearestGoal(db, from: row["target_id"], goals: goals)
             states[id] = WatchmanArmedState(
                 arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id] != nil,
-                target: row["root"], goal: goal, isFinished: finished
+                targets: rows.map { row -> Int64 in row["root"] }, goal: goal, isFinished: finished
             )
         }
         return states
+    }
+
+    /// The armed targets over each finished session of `sessions`, the
+    /// oldest arming first, whether or not the session has its own row; one
+    /// with none, or not finished, is left out.
+    package static func armedTargets(_ db: Database, overFinished sessions: Set<Int64>) throws -> [Int64: [Int64]] {
+        guard !sessions.isEmpty else { return [:] }
+        let rows = try Row.fetchAll(db, sql: """
+            \(armedSubtrees)
+            SELECT ts.id, sub.root FROM terminal_sessions ts
+            JOIN sub ON ts.target_id = sub.id
+            JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
+            WHERE \(agent) AND ts.finished_at IS NOT NULL AND ts.id IN (\(databaseQuestionMarks(count: sessions.count)))
+            ORDER BY ts.id, a.armed_at, sub.root
+            """, arguments: StatementArguments(sessions))
+        return Dictionary(grouping: rows) { row -> Int64 in row["id"] }.mapValues { rows in
+            rows.map { row -> Int64 in row["root"] }
+        }
     }
 
     private static func goals(_ db: Database) throws -> [Int64: WatchmanArmedState.Progress] {

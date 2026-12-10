@@ -14,32 +14,47 @@ package enum WatchmanArmingCopy {
     package static let handHelp = "Watchman answers for this session until you take it back; "
         + "every decision lands in Inbox → Watchman"
     package static let takeBackHelp = "Take this session back from Watchman"
-    /// A session under an armed target, maybe also handed over itself: every
-    /// source that keeps it Watchman's, and where each is taken back.
-    package static func viaTargetHelp(target: Int64, direct: Bool) -> String {
-        direct
-            ? "Handed over through #\(target) and directly — Take back here removes the direct hand-over; "
-                + "take #\(target) back on its panel"
-            : "Handed over through #\(target) — take #\(target) back on its panel"
+    /// "#4", "#4 and #7", "#4, #7 and #9".
+    private static func names(_ targets: [Int64]) -> String {
+        let names = targets.map { "#\($0)" }
+        guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+        return "\(names.dropLast().joined(separator: ", ")) and \(last)"
     }
 
-    /// Take back on a session also covered by its target.
-    package static func takeBackDirectHelp(target: Int64) -> String {
-        "Takes back only this session's own hand-over; #\(target) still hands it to Watchman"
+    /// "back on its panel", or "their panels" for several targets.
+    private static func panels(_ targets: [Int64]) -> String {
+        targets.count > 1 ? "their panels" : "its panel"
+    }
+
+    /// A session under armed targets, maybe also handed over itself: every
+    /// source that keeps it Watchman's, and where each is taken back.
+    package static func viaTargetHelp(targets: [Int64], direct: Bool) -> String {
+        let takeBack = "take \(names(targets)) back on \(panels(targets))"
+        guard direct else { return "Handed over through \(names(targets)) — \(takeBack)" }
+        let listed = targets.map { "#\($0)" }.joined(separator: ", ")
+        return "Handed over through \(listed) and directly — Take back here removes the direct hand-over; \(takeBack)"
+    }
+
+    /// Take back on a session also covered by armed targets.
+    package static func takeBackDirectHelp(targets: [Int64]) -> String {
+        "Takes back only this session's own hand-over; "
+            + "\(names(targets)) still \(targets.count > 1 ? "hand" : "hands") it to Watchman"
     }
 
     /// The menu's line over Take back, for the same session.
-    package static func alsoThroughTarget(_ target: Int64) -> String {
-        "Also handed over through #\(target): take it back on its panel too"
+    package static func alsoThroughTargets(_ targets: [Int64]) -> String {
+        "Also handed over through \(names(targets)): take \(targets.count > 1 ? "them" : "it") back on \(panels(targets)) too"
     }
 
-    /// After Take back of a finished session under an armed target: nothing
+    /// After Take back of a finished session under armed targets: nothing
     /// else on the session shows that Watchman still has its merge.
-    package static func targetStillArmed(_ target: Int64) -> String {
-        "#\(target) is still handed over: take it back on its panel too, or Watchman keeps merging"
+    package static func targetsStillArmed(_ targets: [Int64]) -> String {
+        let (are, them) = targets.count > 1 ? ("are", "them") : ("is", "it")
+        return "\(names(targets)) \(are) still handed over: take \(them) back on \(panels(targets)) too, "
+            + "or Watchman keeps merging"
     }
 
-    /// The Watchman view's link to the covering target.
+    /// The Watchman view's link to a covering target.
     package static func openTarget(_ target: Int64) -> String { "Open #\(target) on the board" }
 
     /// "since 01:40"; just "on" without a time. No mode word (tuning D8:
@@ -86,15 +101,20 @@ package enum WatchmanArmingCopy {
     package static let undo = "Undo"
     package static let toggleHeldHelp = "Watchman has this session — Take back to switch"
     /// What gives the terminal of a session Watchman has back to the owner:
-    /// the session's own Take back, its target's, or both. With `note`, the
+    /// the session's own Take back, its targets', or all of them. With `note`, the
     /// line left for the owner in that terminal; without, why ⌃` is off.
     package static func takeBackFirst(_ state: WatchmanArmedState, note: String? = nil) -> String {
-        guard let target = state.target else {
+        let targets = state.targets
+        guard !targets.isEmpty else {
             return note.map { "Take back first. \($0)" } ?? toggleHeldHelp
         }
-        let way = state.ownRow
-            ? "Take back both this session and #\(target) (on its panel) first."
-            : "Take #\(target) back on its panel first."
+        let way = if !state.ownRow {
+            "Take \(names(targets)) back on \(panels(targets)) first."
+        } else if targets.count > 1 {
+            "Take back this session, \(names(targets)) (on their panels) first."
+        } else {
+            "Take back both this session and \(names(targets)) (on its panel) first."
+        }
         return note.map { "\(way) \($0)" } ?? way
     }
 

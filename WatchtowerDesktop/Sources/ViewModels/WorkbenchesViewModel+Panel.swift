@@ -450,17 +450,20 @@ extension WorkbenchesViewModel {
     /// decides (spec 2026-11-27 rule 6): a focused shell toggles nothing, a
     /// focused agent toggles itself; any other split keeps #711's pick.
     func workchatToggleSession(projectID: Int64) -> Int64? {
+        guard let id = workchatToggleCandidate(projectID: projectID),
+              layout(projectID: projectID).togglesVisibly(sessionID: id) else { return nil }
+        return id
+    }
+
+    /// The session ⌃` picks, whether or not the toggle would change anything.
+    private func workchatToggleCandidate(projectID: Int64) -> Int64? {
         let layout = layout(projectID: projectID)
         let shown = (layout.expanded.map { [$0] } ?? [layout.primary] + (layout.secondary.map { [$0] } ?? []))
             .compactMap(WorkspaceLayout.sessionID(of:))
         let focused = terminalCenter?.focusOrder.last(where: shown.contains)
         if let focused, !offersSessionViews(focused, projectID: projectID) { return nil }
-        guard var id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
-        if !offersSessionViews(id, projectID: projectID) {
-            guard let focused else { return nil }
-            id = focused
-        }
-        return layout.togglesVisibly(sessionID: id) ? id : nil
+        guard let id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
+        return offersSessionViews(id, projectID: projectID) ? id : focused
     }
 
     /// The pane ⌃` swaps out — the toggle session's terminal or Workchat
@@ -472,17 +475,12 @@ extension WorkbenchesViewModel {
         return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
     }
 
-    /// Why ⌃` is off, when Watchman's having the session on screen is the
-    /// reason, and what to take back; empty while ⌃` works or a focused
-    /// shell turns it off. Of two held sessions, the one focused last.
+    /// Why ⌃` is off, when Watchman's having the session it picks is the
+    /// reason, and what to take back; empty while ⌃` works or is off for
+    /// another reason (a focused shell).
     func workchatToggleHelp(projectID: Int64) -> String {
-        let panes = layout(projectID: projectID).visiblePanes
-        let held = panes.filter { WorkspaceView($0) == .watchman }.compactMap(WorkspaceLayout.sessionID(of:))
-        guard workchatTogglePane(projectID: projectID) == nil, let first = held.first else { return "" }
-        let shown = panes.compactMap(WorkspaceLayout.sessionID(of:))
-        if let focused = terminalCenter?.focusOrder.last(where: shown.contains),
-           !offersSessionViews(focused, projectID: projectID) { return "" }
-        let id = terminalCenter?.focusOrder.last(where: held.contains) ?? first
+        guard let id = workchatToggleCandidate(projectID: projectID),
+              layout(projectID: projectID).isWithWatchman(id) else { return "" }
         return WatchmanArmingCopy.takeBackFirst(watchman?.armedState(sessionID: id) ?? .unarmed)
     }
 

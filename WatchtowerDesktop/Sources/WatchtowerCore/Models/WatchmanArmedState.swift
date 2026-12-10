@@ -29,8 +29,10 @@ package struct WatchmanArmedState: Equatable, Sendable {
     package let arming: Arming
     /// The session has an arming row of its own: Take back is offered.
     package let ownRow: Bool
-    /// The armed target that covers it.
-    package let target: Int64?
+    /// Every armed target that covers it, the oldest arming first (its time
+    /// is `since`): each one keeps the session Watchman's by itself. A status
+    /// names only the oldest.
+    package let targets: [Int64]
     /// nil without a goal: the session keeps the look it had before goals.
     package let goal: Progress?
 
@@ -39,11 +41,11 @@ package struct WatchmanArmedState: Equatable, Sendable {
     package let isFinished: Bool
 
     package init(
-        arming: Arming, ownRow: Bool = false, target: Int64? = nil, goal: Progress? = nil, isFinished: Bool = false
+        arming: Arming, ownRow: Bool = false, targets: [Int64] = [], goal: Progress? = nil, isFinished: Bool = false
     ) {
         self.arming = arming
         self.ownRow = ownRow
-        self.target = target
+        self.targets = targets
         self.goal = goal
         self.isFinished = isFinished
     }
@@ -58,7 +60,7 @@ package struct WatchmanArmedState: Equatable, Sendable {
         if let entry, entry.target != 0 {
             self.init(arming: .viaTarget(since: since),
                       ownRow: status.armed.contains { $0.scope == .session && $0.id == id },
-                      target: entry.target)
+                      targets: [entry.target])
         } else {
             self.init(arming: .direct(since: since), ownRow: true)
         }

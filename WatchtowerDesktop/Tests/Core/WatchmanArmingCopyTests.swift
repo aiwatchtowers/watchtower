@@ -34,14 +34,33 @@ final class WatchmanArmingCopyTests: XCTestCase {
         XCTAssertEqual(Copy.takeBackFirst(own, note: "Press Return"), "Take back first. Press Return")
         XCTAssertEqual(Copy.takeBackFirst(own), "Watchman has this session — Take back to switch")
 
-        let target = WatchmanArmedState(arming: .viaTarget(since: nil), target: 7)
+        let target = WatchmanArmedState(arming: .viaTarget(since: nil), targets: [7])
         XCTAssertEqual(Copy.takeBackFirst(target, note: "Press Return"), "Take #7 back on its panel first. Press Return")
         XCTAssertEqual(Copy.takeBackFirst(target), "Take #7 back on its panel first.")
 
-        let both = WatchmanArmedState(arming: .viaTarget(since: nil), ownRow: true, target: 7)
+        let both = WatchmanArmedState(arming: .viaTarget(since: nil), ownRow: true, targets: [7])
         XCTAssertEqual(Copy.takeBackFirst(both, note: "Press Return"),
                        "Take back both this session and #7 (on its panel) first. Press Return")
         XCTAssertEqual(Copy.takeBackFirst(both), "Take back both this session and #7 (on its panel) first.")
+    }
+
+    /// Each armed target over a session keeps it Watchman's by itself, so
+    /// every text names all of them.
+    func testEveryCoveringTargetIsNamed() {
+        let covered = WatchmanArmedState(arming: .viaTarget(since: nil), targets: [7, 4])
+        XCTAssertEqual(Copy.takeBackFirst(covered, note: "Press Return"), "Take #7 and #4 back on their panels first. Press Return")
+        let own = WatchmanArmedState(arming: .viaTarget(since: nil), ownRow: true, targets: [7, 4])
+        XCTAssertEqual(Copy.takeBackFirst(own), "Take back this session, #7 and #4 (on their panels) first.")
+        XCTAssertEqual(Copy.viaTargetHelp(targets: [7, 4, 9], direct: false),
+                       "Handed over through #7, #4 and #9 — take #7, #4 and #9 back on their panels")
+        XCTAssertEqual(Copy.viaTargetHelp(targets: [7, 4], direct: true),
+                       "Handed over through #7, #4 and directly — Take back here removes the direct hand-over; "
+                           + "take #7 and #4 back on their panels")
+        XCTAssertEqual(Copy.takeBackDirectHelp(targets: [7, 4]),
+                       "Takes back only this session's own hand-over; #7 and #4 still hand it to Watchman")
+        XCTAssertEqual(Copy.alsoThroughTargets([7, 4]), "Also handed over through #7 and #4: take them back on their panels too")
+        XCTAssertEqual(Copy.targetsStillArmed([7, 4]),
+                       "#7 and #4 are still handed over: take them back on their panels too, or Watchman keeps merging")
     }
 
     /// The tuning spec's instruction copy (§2, §3), verbatim.
@@ -137,8 +156,8 @@ final class WatchmanArmingCopyTests: XCTestCase {
         XCTAssertEqual(Copy.armFailed("no row"), "Couldn't hand it to Watchman: no row")
         XCTAssertEqual(Copy.takeBackFailed("busy"), "Couldn't take it back: busy")
         XCTAssertTrue(Copy.handHelp.contains("Inbox → Watchman"))
-        XCTAssertEqual(Copy.viaTargetHelp(target: 4, direct: false), "Handed over through #4 — take #4 back on its panel")
-        XCTAssertEqual(Copy.viaTargetHelp(target: 4, direct: true),
+        XCTAssertEqual(Copy.viaTargetHelp(targets: [4], direct: false), "Handed over through #4 — take #4 back on its panel")
+        XCTAssertEqual(Copy.viaTargetHelp(targets: [4], direct: true),
                        "Handed over through #4 and directly — Take back here removes the direct hand-over; "
                            + "take #4 back on its panel")
         XCTAssertEqual(Copy.nothingToHandOver, "Nothing to hand over: no agent session is running")

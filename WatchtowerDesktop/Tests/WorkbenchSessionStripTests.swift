@@ -690,10 +690,10 @@ final class WorkbenchSessionStripTests: XCTestCase {
     /// A center that has `id`, six hours in; with a goal, 2/5 of it met.
     /// The view model holds it weakly: keep it.
     private func watchman(
-        _ vm: WorkbenchesViewModel, has id: Int64?, goal: Bool = true, ownRow: Bool = true, target: Int64? = nil
+        _ vm: WorkbenchesViewModel, has id: Int64?, goal: Bool = true, ownRow: Bool = true, targets: [Int64] = []
     ) -> WatchmanCenter {
-        let arming: WatchmanArmedState.Arming = target == nil ? .direct(since: Self.since) : .viaTarget(since: Self.since)
-        let state = WatchmanArmedState(arming: arming, ownRow: ownRow, target: target,
+        let arming: WatchmanArmedState.Arming = targets.isEmpty ? .direct(since: Self.since) : .viaTarget(since: Self.since)
+        let state = WatchmanArmedState(arming: arming, ownRow: ownRow, targets: targets,
                                        goal: goal ? .init(met: 2, total: 5) : nil)
         let center = WatchmanCenter(runner: FakeCLIRunner(), clock: { Self.since.addingTimeInterval(6 * 3600) },
                                     armings: id.map { [$0: state] } ?? [:])
@@ -800,9 +800,9 @@ final class WorkbenchSessionStripTests: XCTestCase {
         withExtendedLifetime(center) {}
     }
 
-    /// A session held through its target has no Take back of its own: its
-    /// Watchman view names the target and opens it on the Board.
-    func testWatchmanViewLinksToTheTargetThatCoversTheSession() async throws {
+    /// A session held through its targets has no Take back of its own: its
+    /// Watchman view names each target and opens it on the Board.
+    func testWatchmanViewLinksToEveryTargetThatCoversTheSession() async throws {
         let (vm, s) = try await loaded()
         let (p, id) = (s.project.id, s.first.id)
         let view = SessionWatchmanView(vm: vm, projectID: p, sessionID: id)
@@ -810,11 +810,13 @@ final class WorkbenchSessionStripTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(text: "Watchman has this session"))
         XCTAssertThrowsError(try view.inspect().find(ViewType.Button.self))
 
-        let covered = watchman(vm, has: id, ownRow: false, target: 7)
+        let covered = watchman(vm, has: id, ownRow: false, targets: [7, 4])
         vm.setLayout(Self.split(.session(id), .files), projectID: p)
-        XCTAssertNoThrow(try view.inspect().find(text: "Handed over through #7 — take #7 back on its panel"))
-        try view.inspect().find(button: "Open #7 on the board").tap()
-        XCTAssertEqual(vm.boardFocus[p], 7)
+        XCTAssertNoThrow(try view.inspect().find(text: "Handed over through #7 and #4 — take #7 and #4 back on their panels"))
+        for target: Int64 in [7, 4] {
+            try view.inspect().find(button: "Open #\(target) on the board").tap()
+            XCTAssertEqual(vm.boardFocus[p], target)
+        }
         XCTAssertTrue(vm.layout(projectID: p).visiblePanes.contains(.board))
         withExtendedLifetime((direct, covered)) {}
     }
@@ -830,12 +832,32 @@ final class WorkbenchSessionStripTests: XCTestCase {
         let ways = [(false, "Take #7 back on its panel first."),
                     (true, "Take back both this session and #7 (on its panel) first.")]
         for (ownRow, way) in ways {
-            let watchman = watchman(vm, has: id, ownRow: ownRow, target: 7)
+            let watchman = watchman(vm, has: id, ownRow: ownRow, targets: [7])
             vm.setLayout(Self.split(.session(id), .files), projectID: p)
             XCTAssertEqual(vm.workchatToggleHelp(projectID: p), way)
             XCTAssertNoThrow(try view.inspect().find(text: "\(way) \(OwnerAsksViewModel.answerCopiedNote)"))
             withExtendedLifetime(watchman) {}
         }
+    }
+
+    /// Two held sessions side by side: the help speaks of the one ⌃` picks,
+    /// not of the one focused last.
+    func testToggleHelpSpeaksOfTheSessionTheShortcutPicks() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let goal = WatchmanArmedState.Progress(met: 0, total: 1)
+        let watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [
+            one: WatchmanArmedState(arming: .viaTarget(since: nil), targets: [7], goal: goal),
+            two: WatchmanArmedState(arming: .direct(since: nil), ownRow: true, goal: goal)
+        ])
+        vm.watchman = watchman
+        vm.setLayout(Self.split(.session(one), .session(two)), projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(one), .sessionWatchman(two)])
+        center.focus(one)
+        XCTAssertEqual(vm.visibleSession(projectID: p), .session(two))
+        XCTAssertNil(vm.workchatTogglePane(projectID: p))
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), WatchmanArmingCopy.toggleHeldHelp)
+        withExtendedLifetime(watchman) {}
     }
 
     /// ⌃`'s help names Watchman only while the item is off because of it.

@@ -4,8 +4,8 @@ import WatchtowerCore
 
 /// The body of a session's Watchman view (`.sessionWatchman`): for now only
 /// who has the session, under the line left for the owner in its terminal,
-/// if any, and the armed target it came through, if any; its tabs come with the next task of
-/// spec 2026-12-09-watchman-mode.
+/// if any, and every armed target over it with a link to each; its tabs come
+/// with the next task of spec 2026-12-09-watchman-mode.
 struct SessionWatchmanView: View {
     let vm: WorkbenchesViewModel
     let projectID: Int64
@@ -20,16 +20,18 @@ struct SessionWatchmanView: View {
             VStack(spacing: Spacing.regular) {
                 Label(WatchmanArmingCopy.paneTitle, systemImage: WatchmanStyle.icon)
                     .foregroundStyle(.secondary)
-                if let target = state.target {
-                    Text(WatchmanArmingCopy.viaTargetHelp(target: target, direct: state.ownRow))
+                if !state.targets.isEmpty {
+                    Text(WatchmanArmingCopy.viaTargetHelp(targets: state.targets, direct: state.ownRow))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button(WatchmanArmingCopy.openTarget(target)) {
-                        vm.showTargetOnBoard(target, projectID: projectID)
+                    ForEach(state.targets, id: \.self) { target in
+                        Button(WatchmanArmingCopy.openTarget(target)) {
+                            vm.showTargetOnBoard(target, projectID: projectID)
+                        }
+                        .buttonStyle(.link)
                     }
-                    .buttonStyle(.link)
                 }
             }
             .padding(Spacing.regular)
