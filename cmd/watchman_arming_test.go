@@ -63,10 +63,12 @@ func plainTarget(t *testing.T, wb int64) int64 {
 	return id
 }
 
-// goalTarget makes a target of workbench wb with a goal: what a hand-over
-// without a goal of its own needs.
+// goalTarget makes a target of workbench wb with a goal and stores the
+// workbench's review choices: what a hand-over without a goal of its own
+// needs.
 func goalTarget(t *testing.T, wb int64) int64 {
 	t.Helper()
+	chooseReviews(t, wb)
 	id := plainTarget(t, wb)
 	var path string
 	_, err := watchmangoal.Set(context.Background(), openAgentsTestMain(t, &path),

@@ -104,6 +104,8 @@ func TestWatchmanArm_HandOverFile(t *testing.T) {
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "auto_merge": "acme"}`:                      "auto_merge",
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "instruction": "cut\u0000", "revision": 0}`: "NUL",
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "only_armed": true}`:                        "This session was taken back",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "reviews": {"code": "me"}}`:                 `unknown document type "code"`,
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "reviews": {"spec": "acme"}}`:               "review_spec",
 		`{"target_id": 0, "goal": "ship it", "done_when": ["a"]}`:                                           "done_when",
 		`{"goal": "ship it", "criteria": ["a"], "revision": 0}`:                                             "target_id",
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"]}{"goal": "or not"}`:                          "hand-over file",

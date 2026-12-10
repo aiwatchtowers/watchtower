@@ -38,7 +38,17 @@ func fakeDeps(d *db.DB) (Deps, *int) {
 }
 
 func request(session int64) HandOverRequest {
-	return HandOverRequest{SessionID: session, Goal: " ship it ", Criteria: []string{"a"}, Origin: "owner_ui"}
+	return HandOverRequest{SessionID: session, Goal: " ship it ", Criteria: []string{"a"}, Origin: "owner_ui",
+		Reviews: map[string]string{"design": "me", "spec": "me", "plan": "watchman"}}
+}
+
+// storeReviews plants workbench wb's review choices by key, saved at testNow.
+func storeReviews(t *testing.T, d *db.DB, wb int64, values map[string]string) {
+	t.Helper()
+	for key, value := range values {
+		_, err := db.SetWatchmanProjectSetting(d, wb, key, value, testNow)
+		require.NoError(t, err)
+	}
 }
 
 // written counts every row a hand-over or a take back can write.
@@ -384,6 +394,10 @@ func TestHandOverRequest_Validate(t *testing.T) {
 		"origin":      func(r *HandOverRequest) { r.Origin = "acme" },
 		"instruction": func(r *HandOverRequest) { r.Instruction = &nul },
 		"auto_merge":  func(r *HandOverRequest) { r.AutoMerge = &never },
+		"reviews":     func(r *HandOverRequest) { r.Reviews = map[string]string{"code": "me"} },
+		"a key":       func(r *HandOverRequest) { r.Reviews = map[string]string{"review_spec": "me"} },
+		"approver":    func(r *HandOverRequest) { r.Reviews = map[string]string{"spec": "acme"} },
+		"no approver": func(r *HandOverRequest) { r.Reviews = map[string]string{"spec": ""} },
 		"goal":        func(r *HandOverRequest) { r.Goal = " " },
 		"goal NUL":    func(r *HandOverRequest) { r.Goal = nul },
 		"criterion":   func(r *HandOverRequest) { r.Criteria = []string{"a", nul} },
@@ -542,6 +556,142 @@ func TestHandOver_OnlyArmed(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "phone", a[0].ArmedBy)
 				assert.True(t, a[0].ArmedAt.Equal(testNow), "the arming row is as it was")
+			})
+		}
+	}
+}
+
+func TestHandOver_StoresOnlyMissingReviews(t *testing.T) {
+	d, wb := board(t)
+	storeReviews(t, d, wb, map[string]string{"review_design": "me"})
+	stamp := `SELECT COUNT(*) FROM watchman_project_settings WHERE key = 'review_design' AND updated_at = ?`
+	var at string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_project_settings`).Scan(&at))
+	session := newSession(t, d, wb, "claude", 0)
+	deps, _ := fakeDeps(d)
+	_, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	s, err := db.WatchmanEffectiveSettings(d, wb)
+	require.NoError(t, err)
+	for key, value := range map[string]string{"review_design": "me", "review_spec": "me", "review_plan": "watchman"} {
+		assert.Equal(t, db.WatchmanSetting{Value: value, Source: "project"}, s.Values[key], key)
+	}
+	assert.Equal(t, 1, count(t, d, stamp, at), "a stored choice is not written again")
+	assert.Equal(t, "desktop", armedBy(t, d, session))
+}
+
+// A new hand-over needs all three choices, whoever asks for it.
+func TestHandOver_WithoutReviews(t *testing.T) {
+	for origin := range origins {
+		t.Run(origin, func(t *testing.T) {
+			d, wb := board(t)
+			storeReviews(t, d, wb, map[string]string{"review_design": "me", "review_plan": "me"})
+			session := newSession(t, d, wb, "claude", 0)
+			deps, syncs := fakeDeps(d)
+			before := written(t, d)
+			r := request(session)
+			text, merge := "be careful", "off"
+			r.Origin, r.Instruction, r.AutoMerge, r.Reviews = origin, &text, &merge, nil
+			_, err := HandOver(context.Background(), deps, r)
+			require.ErrorIs(t, err, ErrReviewsUnset)
+			assert.Equal(t, before, written(t, d), "nothing is written")
+			assert.Zero(t, *syncs)
+
+			storeReviews(t, d, wb, map[string]string{"review_spec": "watchman"})
+			_, err = HandOver(context.Background(), deps, r)
+			require.NoError(t, err)
+			assert.Equal(t, origins[origin].armedBy, armedBy(t, d, session))
+		})
+	}
+}
+
+func TestHandOver_ReviewsChanged(t *testing.T) {
+	d, wb := board(t)
+	storeReviews(t, d, wb, map[string]string{"review_plan": "me"})
+	deps, syncs := fakeDeps(d)
+	before := written(t, d)
+	r := request(newSession(t, d, wb, "claude", 0)) // the plan is Watchman's
+	text, merge := "be careful", "off"
+	r.Instruction, r.AutoMerge = &text, &merge
+	_, err := HandOver(context.Background(), deps, r)
+	require.ErrorIs(t, err, ErrReviewsChanged)
+	assert.Equal(t, before, written(t, d), "nothing is written")
+	assert.Zero(t, *syncs)
+}
+
+// The choices are stored right before the arming row: one that fails takes
+// them with it.
+func TestHandOver_ReviewsAtomicOnFailure(t *testing.T) {
+	d, wb := board(t)
+	refuse(t, d, "INSERT", "watchman_arming")
+	deps, _ := fakeDeps(d)
+	_, err := HandOver(context.Background(), deps, request(newSession(t, d, wb, "claude", 0)))
+	require.ErrorContains(t, err, "refused")
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_project_settings`))
+	assert.Zero(t, written(t, d))
+}
+
+// The first hand-over turns Watchman and Agent analytics on in its own
+// transaction; a refusal leaves both off.
+func TestHandOver_RefusedReviewsLeaveWatchmanOff(t *testing.T) {
+	for want, reviews := range map[error]map[string]string{
+		ErrReviewsUnset:   nil,
+		ErrReviewsChanged: {"design": "watchman", "spec": "me", "plan": "me"},
+	} {
+		t.Run(want.Error(), func(t *testing.T) {
+			d, wb := board(t)
+			storeReviews(t, d, wb, map[string]string{"review_design": "me"})
+			deps, _ := fakeDeps(d)
+			r := request(newSession(t, d, wb, "claude", 0))
+			r.Reviews = reviews
+			_, err := HandOver(context.Background(), deps, r)
+			require.ErrorIs(t, err, want)
+			on := `SELECT (SELECT COUNT(*) FROM watchman_workbenches) + (SELECT COUNT(*) FROM projects WHERE agent_analytics = 1)`
+			assert.Zero(t, count(t, d, on))
+			r.Reviews = request(0).Reviews
+			res, err := HandOver(context.Background(), deps, r)
+			require.NoError(t, err)
+			assert.True(t, res.TurnedOn.Watchman, "this is the first hand-over")
+			assert.Equal(t, 2, count(t, d, on))
+		})
+	}
+}
+
+// Undo puts back what was handed over before: it asks for no choice.
+func TestUndoTakeBack_WithoutReviews(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	arm(t, d, session, "desktop")
+	deps, _ := fakeDeps(d)
+	_, err := TakeBack(context.Background(), deps, session, "owner_ui")
+	require.NoError(t, err)
+	_, err = UndoTakeBack(context.Background(), deps, session, time.Time{})
+	require.NoError(t, err)
+	assert.Equal(t, "desktop", armedBy(t, d, session))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_project_settings`))
+}
+
+// A goal for work Watchman already has is no new hand-over.
+func TestHandOver_ArmedSessionWithoutReviews(t *testing.T) {
+	for _, onlyArmed := range []bool{false, true} {
+		for _, scope := range []string{"session", "target"} {
+			if onlyArmed && scope == "target" {
+				continue // needs an arming row of its own
+			}
+			t.Run(fmt.Sprintf("%s/only_armed=%t", scope, onlyArmed), func(t *testing.T) {
+				d, wb := board(t)
+				target := newTarget(t, d, wb, 0)
+				session := newSession(t, d, wb, "claude", target)
+				ref := map[string]int64{"session": session, "target": target}[scope]
+				_, err := d.ArmWatchman(db.WatchmanArming{Scope: scope, RefID: ref, ArmedAt: testNow, ArmedBy: "cli"})
+				require.NoError(t, err)
+				deps, _ := fakeDeps(d)
+				r := request(session)
+				r.TargetID, r.OnlyArmed, r.Reviews = target, onlyArmed, nil
+				res, err := HandOver(context.Background(), deps, r)
+				require.NoError(t, err)
+				assert.Equal(t, "ship it", res.Goal.Goal)
+				assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_project_settings`))
 			})
 		}
 	}
