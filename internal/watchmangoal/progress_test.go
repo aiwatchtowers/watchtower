@@ -300,9 +300,9 @@ func TestProgress_NowIsTheWorkingSessionsActivity(t *testing.T) {
 	working(t, d, lead)
 
 	var read []int64
-	p, err := LoadProgress(context.Background(), d, wb, lead, testNow, func(_ context.Context, session int64) string {
+	p, err := LoadProgress(context.Background(), d, wb, lead, testNow, func(_ context.Context, session int64) Activity {
 		read = append(read, session)
-		return map[int64]string{busy: " make test\nsecond line"}[session]
+		return Activity{Text: map[int64]string{busy: " make test\nsecond line"}[session], Tool: "Bash", Detail: "Run the tests"}
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []int64{busy, silent}, read, "once per task, working sessions only")
@@ -336,7 +336,7 @@ func TestProgress_TaskSessionIsTheLastActive(t *testing.T) {
 
 	var read []int64
 	p, err := LoadProgress(context.Background(), d, wb, newSession(t, d, wb, "claude", root), testNow,
-		func(_ context.Context, session int64) string { read = append(read, session); return "" })
+		func(_ context.Context, session int64) Activity { read = append(read, session); return Activity{} })
 	require.NoError(t, err)
 	require.Len(t, p.Items, 2)
 	assert.Equal(t, older, p.Items[0].SessionID)
@@ -500,12 +500,12 @@ func TestProgress_ReadOnlyAndFlatQueryCount(t *testing.T) {
 		n.Store(0)
 		var reads int64
 		one := &db.DB{DB: pool}
-		p, err := LoadProgress(context.Background(), one, wb, s, testNow, func(ctx context.Context, session int64) string {
+		p, err := LoadProgress(context.Background(), one, wb, s, testNow, func(ctx context.Context, session int64) Activity {
 			reads++
 			require.Zero(t, pool.Stats().InUse, "the snapshot is closed; a read here would hang")
 			var kind string
 			assert.NoError(t, one.QueryRowContext(ctx, `SELECT kind FROM terminal_sessions WHERE id = ?`, session).Scan(&kind))
-			return kind
+			return Activity{Text: kind}
 		})
 		require.NoError(t, err)
 		require.EqualValues(t, p.Tasks, reads)

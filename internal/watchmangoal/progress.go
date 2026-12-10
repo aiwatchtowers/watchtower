@@ -79,9 +79,18 @@ var stages = map[string]string{"todo": "plan", "snoozed": "plan", "in_progress":
 var statusLabels = map[string]string{"todo": "Plan", "snoozed": "Snoozed", "in_progress": "Code", "in_review": "Review",
 	"done": "Merged", "blocked": "Blocked", "dismissed": "Dismissed"}
 
-// ActivityFunc is what the agent of a session does at the moment, "" when
+// Activity is an agent's open tool call.
+type Activity struct {
+	// Text is what the owner sees; it can be a raw shell command.
+	Text string
+	// Tool is the tool's name. Detail is what the call is about, uncut and
+	// never a shell command, or "". A prompt gets only these (forPrompt).
+	Tool, Detail string
+}
+
+// ActivityFunc is what the agent of a session does at the moment, zero when
 // that is nothing or cannot be read.
-type ActivityFunc func(ctx context.Context, sessionID int64) string
+type ActivityFunc func(ctx context.Context, sessionID int64) Activity
 
 // LoadProgress reads the progress of session sessionID of workbench
 // workbenchID; "today" is now's day in now's location. activity fills Now of
@@ -90,6 +99,7 @@ type ActivityFunc func(ctx context.Context, sessionID int64) string
 // db.ErrTerminalSessionNotFound.
 func LoadProgress(ctx context.Context, d *db.DB, workbenchID, sessionID int64, now time.Time, activity ActivityFunc) (Progress, error) {
 	p, working, err := loadSnapshot(ctx, d, workbenchID, sessionID, now)
+	p.Timeline = p.Timeline[:min(len(p.Timeline), maxTimeline)]
 	if err != nil || activity == nil {
 		return p, err
 	}
@@ -97,7 +107,7 @@ func LoadProgress(ctx context.Context, d *db.DB, workbenchID, sessionID int64, n
 	// where a handle with one connection would wait for its own transaction.
 	for i := range p.Items {
 		if it := &p.Items[i]; working[it.SessionID] {
-			it.Now = line(activity(ctx, it.SessionID))
+			it.Now = line(activity(ctx, it.SessionID).Text)
 		}
 	}
 	return p, nil
@@ -119,18 +129,30 @@ func loadSnapshot(ctx context.Context, d *db.DB, workbenchID, sessionID int64, n
 		return Progress{}, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	y, m, day := now.Date()
-	s := snapshot{tx: tx, workbench: workbenchID, session: sessionID, working: map[int64]bool{}, now: now,
-		dayStart: time.Date(y, m, day, 0, 0, 0, 0, now.Location()), dayEnd: time.Date(y, m, day+1, 0, 0, 0, 0, now.Location())}
+	var root int64
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL,
-		sessionID, workbenchID).Scan(&s.root)
+		sessionID, workbenchID).Scan(&root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Progress{}, nil, db.ErrTerminalSessionNotFound
 	}
 	if err != nil {
 		return Progress{}, nil, fmt.Errorf("reading session %d: %w", sessionID, err)
 	}
-	p = Progress{TargetID: s.root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}
+	p, working, err = readProgress(ctx, tx, workbenchID, root, sessionID, now)
+	if err != nil {
+		return Progress{}, nil, fmt.Errorf("reading the progress of session %d: %w", sessionID, err)
+	}
+	return p, working, nil
+}
+
+// readProgress reads the progress of target root on workbench, with every
+// session on it or under it. session (0 = none) counts too when it has no
+// target, where root is 0. The timeline is the whole day's, newest first.
+func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int64, now time.Time) (p Progress, working map[int64]bool, err error) {
+	y, m, day := now.Date()
+	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, now: now,
+		dayStart: time.Date(y, m, day, 0, 0, 0, 0, now.Location()), dayEnd: time.Date(y, m, day+1, 0, 0, 0, 0, now.Location())}
+	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}
 	for _, read := range []struct {
 		what string
 		run  func(context.Context, *Progress) error
@@ -142,15 +164,14 @@ func loadSnapshot(ctx context.Context, d *db.DB, workbenchID, sessionID int64, n
 		{"Watchman items", s.items},
 	} {
 		if err := read.run(ctx, &p); err != nil {
-			return Progress{}, nil, fmt.Errorf("reading the %s of session %d's progress: %w", read.what, sessionID, err)
+			return Progress{}, nil, fmt.Errorf("%s: %w", read.what, err)
 		}
 	}
 	slices.SortStableFunc(p.Timeline, func(a, b TimelineEvent) int { return b.At.Compare(a.At) })
-	p.Timeline = p.Timeline[:min(len(p.Timeline), maxTimeline)]
 	return p, s.working, nil
 }
 
-// subtree is the session's target (?1) and the targets under it on its
+// subtree is the progress's target (?1) and the targets under it on its
 // workbench (?2), without the dismissed ones and what is under those.
 const subtree = `WITH RECURSIVE sub(id) AS (
 	SELECT id FROM targets WHERE id = ?1 AND project_id = ?2
@@ -291,7 +312,7 @@ func (s snapshot) criteria(ctx context.Context, p *Progress) error {
 	// The events outlive a criterion the owner removed.
 	return s.events(ctx, p, `SELECT e.criterion_id, e.at AS happened, 'criterion', COALESCE(c.text, 'Removed criterion'), e.verdict, ''
 		FROM watchman_criterion_events e LEFT JOIN watchman_criteria c ON c.id = e.criterion_id
-		WHERE e.target_id = ?1 AND `+isToday+` ORDER BY happened DESC, e.id DESC LIMIT ?6`,
+		WHERE e.target_id = ?1 AND `+isToday+` ORDER BY happened DESC, e.id DESC`,
 		func(ev *TimelineEvent, id int64, text, verdict, _ string) {
 			ev.Text, ev.Ref = line(text)+": "+strings.ReplaceAll(verdict, "_", " "), fmt.Sprintf("criterion:%d", id)
 		})
@@ -318,7 +339,7 @@ func (s snapshot) items(ctx context.Context, p *Progress) error {
 	}
 	return s.events(ctx, p, subtree+`SELECT id, COALESCE(decided_at, created_at) AS happened,
 		CASE outcome WHEN 'merged' THEN 'merge' ELSE 'watchman' END, COALESCE(NULLIF(question, ''), kind), choice, outcome
-		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC LIMIT ?6`,
+		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC`,
 		func(ev *TimelineEvent, id int64, question, choice, outcome string) {
 			ev.Ref = fmt.Sprintf("item:%d", id)
 			switch {
@@ -338,11 +359,11 @@ const isToday = `substr(happened, 1, 19) >= ?4 AND substr(happened, 1, 19) < ?5`
 
 // events appends the rows of query (id, happened, kind and three texts) to
 // the timeline; fill sets an event's Text and Ref. query reads the same
-// parameters as ofProgress and isToday, and ?6, the limit.
+// parameters as ofProgress and isToday.
 func (s snapshot) events(ctx context.Context, p *Progress, query string, fill func(ev *TimelineEvent, id int64, a, b, c string)) error {
 	const seconds = "2006-01-02T15:04:05"
 	rows, err := s.tx.QueryContext(ctx, query, s.root, s.workbench, s.session,
-		s.dayStart.UTC().Format(seconds), s.dayEnd.UTC().Format(seconds), maxTimeline)
+		s.dayStart.UTC().Format(seconds), s.dayEnd.UTC().Format(seconds))
 	if err != nil {
 		return err
 	}

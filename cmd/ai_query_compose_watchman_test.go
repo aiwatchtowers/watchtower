@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,16 +95,87 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 		return e.captured(t, "prompt.txt"), p.stderr.String()
 	}
 
-	prompt, stderr := turn("k1", feedUser("u1", "go")+feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index"}))
-	assert.Contains(t, prompt, `"now":"make docs-index"`)
+	prompt, stderr := turn("k1", feedUser("u1", "go")+feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index", "description": "Index the pages"}))
+	assert.Contains(t, prompt, `"now":"Index the pages"`)
 	assert.NotContains(t, stderr, "activity of session")
 
 	prompt, stderr = turn("k2", "secret words\n")
 	assert.Contains(t, prompt, "Index the docs")
 	assert.NotContains(t, prompt, `"now":`)
-	assert.Contains(t, stderr, fmt.Sprintf("activity of session %d: ", agent))
+	assert.Contains(t, prompt, `"working":true`)
+	assert.Contains(t, "\n"+stderr, fmt.Sprintf("\nwatchtower: activity of session %d: other\n", agent))
 	assert.NotContains(t, stderr, "secret")
 	assert.NotContains(t, stderr, "conv-task")
+}
+
+// TestWatchmanGoalNow_NoSecretReachesThePrompt: a shell command never goes to
+// the model, and any other text of a tool call is redacted before it is cut.
+// The owner's own view keeps the command.
+func TestWatchmanGoalNow_NoSecretReachesThePrompt(t *testing.T) {
+	key := "sk-" + strings.Repeat("canary", 6)
+	fx := newSessionFeedFx(t, "conv-1")
+	home := t.TempDir()
+	prev := terminalCodexHome
+	terminalCodexHome = func() string { return home }
+	t.Cleanup(func() { terminalCodexHome = prev })
+	day := filepath.Join(home, "sessions", "2026", "10", "12")
+	require.NoError(t, os.MkdirAll(day, 0o755))
+	const rollout = "01a10000-0000-7000-8000-000000000101"
+
+	goal := plainTarget(t, fx.wb)
+	claude := fx.session
+	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'codex', 'cx', '/tmp/acme')`, fx.wb)
+	require.NoError(t, err)
+	codex, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = fx.database.SetTerminalAgentSessionID(codex, fx.wb, rollout, "")
+	require.NoError(t, err)
+	for _, s := range []int64{claude, codex} {
+		armSessionForGuard(t, fx.database, s)
+	}
+	var conv int64
+	require.NoError(t, fx.database.WithTx(func(tx *sql.Tx) (err error) {
+		conv, err = watchmangoal.ConversationFor(tx, goal)
+		return err
+	}))
+
+	bash := func(in map[string]any) string { return feedToolUse("a2", "toolu_b", "Bash", in) }
+	call := func(payload map[string]any) string {
+		payload["call_id"] = "c1"
+		return jsonRec(map[string]any{"timestamp": "2026-10-12T12:00:01Z", "type": "response_item", "payload": payload})
+	}
+	short, long := strings.Repeat("a", 110)+" ", strings.Repeat("a", 190)+" " // the feed cuts at 120 characters, the prompt at 200
+	for name, tc := range map[string]struct {
+		session          int64
+		call, want, sees string
+	}{
+		"command without a description": {claude, bash(map[string]any{"command": "deploy --pin canary"}), "Bash", "deploy --pin canary"},
+		"description":                   {claude, bash(map[string]any{"command": "deploy canary", "description": "Deploy with " + key}), "Deploy with [secret]", "Deploy with " + key},
+		"search query": {claude, feedToolUse("a2", "toolu_b", "WebSearch", map[string]any{"query": "who owns " + key}),
+			"who owns [secret]", "who owns " + key},
+		"over the feed's cut":   {claude, bash(map[string]any{"description": short + key}), short + "[secret]", short + "sk-canar…"},
+		"over the prompt's cut": {claude, bash(map[string]any{"description": long + key}), long + "[secret]", strings.Repeat("a", 119) + "…"},
+		"codex shell": {codex, call(map[string]any{"type": "function_call", "name": "shell", "arguments": `{"command":["deploy","canary"]}`}),
+			"shell", "deploy canary"},
+		"codex custom tool": {codex, call(map[string]any{"type": "custom_tool_call", "name": "functions.exec",
+			"input": `await tools.exec_command({cmd:"deploy canary"})`}), "functions.exec", "deploy canary"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_state = 'working', target_id = CASE id WHEN ? THEN ? END`, tc.session, goal)
+			require.NoError(t, err)
+			if tc.session == claude {
+				fx.transcript(t, "conv-1", feedUser("u1", "go"), tc.call)
+			} else {
+				started := jsonRec(map[string]any{"timestamp": "2026-10-12T12:00:00Z", "type": "event_msg", "payload": map[string]any{"type": "task_started"}})
+				require.NoError(t, os.WriteFile(filepath.Join(day, "rollout-2026-10-12T12-00-00-"+rollout+".jsonl"), []byte(started+tc.call), 0o600))
+			}
+			assert.Equal(t, tc.sees, sessionActivity(fx.database, t.Output())(t.Context(), tc.session).Text)
+			system, prompt, err := composeWatchmanGoal(t.Context(), fx.database, conv, "t1", "Hi", true, true, t.Logf)
+			require.NoError(t, err)
+			assert.NotContains(t, system+prompt, "canar")
+			assert.Contains(t, prompt, fmt.Sprintf(`"now":%q`, tc.want))
+		})
+	}
 }
 
 // TestQueryCompose_WatchmanGoalRetry: --expect-reply works on this kind:

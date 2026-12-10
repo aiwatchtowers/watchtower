@@ -1,41 +1,34 @@
 package watchmangoal
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/watchman"
 )
 
-// What one turn of the chat reads and shows of the progress, all its sessions
-// together; a title and an activity are cut by line.
+// What one turn of the chat shows of the progress; a title and an activity
+// are cut by line.
 const (
-	maxChatProgress = 10 // sessions whose progress is read
-	maxChatActivity = 10 // agents whose transcript is read for Now
 	maxChatTasks    = 30
 	maxChatToday    = 20
+	maxChatActivity = 10              // agents whose transcript is read for Now
+	chatActivityFor = 3 * time.Second // all those reads together
 )
 
-// progressLists are the tasks and events of all the sessions, each once: the
-// subtrees of sessions under one goal overlap.
-type progressLists struct {
-	Tasks         []taskData      `json:"tasks"` // what moves first, merged last
-	TasksNotShown int             `json:"tasks_not_shown,omitempty"`
-	Today         []TimelineEvent `json:"today"` // newest first
-}
-
-// progressData is a session's counters; its tasks are in progressLists.
+// progressData is the goal's counters, all its tasks and sessions together.
 type progressData struct {
-	TargetID      int64 `json:"target_id"`
-	CriteriaMet   int   `json:"criteria_met"`
-	CriteriaTotal int   `json:"criteria_total"`
-	TasksMerged   int   `json:"tasks_merged"`
-	TasksTotal    int   `json:"tasks_total"`
-	Running       int   `json:"running_sessions"`
-	RoundsToday   int   `json:"review_rounds_today"`
-	Decisions     int   `json:"decisions"`
-	Corrections   int   `json:"corrections"`
+	CriteriaMet   int `json:"criteria_met"`
+	CriteriaTotal int `json:"criteria_total"`
+	TasksMerged   int `json:"tasks_merged"`
+	TasksTotal    int `json:"tasks_total"`
+	Running       int `json:"running_sessions"`
+	RoundsToday   int `json:"review_rounds_today"`
+	Decisions     int `json:"decisions"`
+	Corrections   int `json:"corrections"`
 }
 
 type taskData struct {
@@ -44,6 +37,7 @@ type taskData struct {
 	Stage              string     `json:"stage"`
 	Blocked            bool       `json:"blocked,omitempty"`
 	SnoozedUntil       *time.Time `json:"snoozed_until,omitempty"`
+	Working            bool       `json:"working,omitempty"`
 	Now                string     `json:"now,omitempty"`
 	MinutesSinceChange int        `json:"minutes_since_change,omitempty"`
 	SessionID          int64      `json:"session_id,omitempty"`
@@ -51,70 +45,79 @@ type taskData struct {
 	SentBack           int        `json:"sent_back,omitempty"`
 }
 
-// addProgress reads the progress of the first maxChatProgress sessions.
-// notRead gets a session whose read failed; only a done ctx is an error.
-func (data *goalData) addProgress(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, notRead func(session int64)) error {
-	type eventKey struct {
-		at        int64
-		kind, ref string
-		text      string
-	}
-	tasks, events := map[int64]bool{}, map[eventKey]bool{}
-	activity = oncePerTurn(activity)
-	for i := range data.Sessions[:min(len(data.Sessions), maxChatProgress)] {
-		s := &data.Sessions[i]
-		p, err := LoadProgress(ctx, d, s.workbench, s.ID, now, activity)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			notRead(s.ID)
-			continue
-		}
-		s.Progress = &progressData{TargetID: p.TargetID, CriteriaMet: p.Met, CriteriaTotal: p.Total, TasksMerged: p.Merged, TasksTotal: p.Tasks,
-			Running: p.Running, RoundsToday: p.RoundsToday, Decisions: p.Decisions, Corrections: p.Corrections}
-		for _, it := range p.Items {
-			if !tasks[it.TargetID] {
-				tasks[it.TargetID] = true
-				data.Tasks = append(data.Tasks, chatTask(it))
-			}
-		}
-		for _, ev := range p.Timeline {
-			if k := (eventKey{ev.At.UnixNano(), ev.Kind, ev.Ref, ev.Text}); !events[k] {
-				events[k] = true
-				data.Today = append(data.Today, ev)
-			}
-		}
+// addProgress puts the goal's progress into the block, cut to the caps, with
+// today's times in loc.
+func (data *goalData) addProgress(p Progress, working map[int64]bool, loc *time.Location) {
+	data.Progress = &progressData{CriteriaMet: p.Met, CriteriaTotal: p.Total, TasksMerged: p.Merged, TasksTotal: p.Tasks,
+		Running: p.Running, RoundsToday: p.RoundsToday, Decisions: p.Decisions, Corrections: p.Corrections}
+	for _, it := range p.Items {
+		data.Tasks = append(data.Tasks, chatTask(it, working[it.SessionID]))
 	}
 	slices.SortStableFunc(data.Tasks, func(a, b taskData) int { return a.rank() - b.rank() })
 	data.TasksNotShown = max(0, len(data.Tasks)-maxChatTasks)
 	data.Tasks = data.Tasks[:len(data.Tasks)-data.TasksNotShown]
-	slices.SortStableFunc(data.Today, func(a, b TimelineEvent) int { return b.At.Compare(a.At) })
-	data.Today = data.Today[:min(len(data.Today), maxChatToday)]
-	return nil
+	data.TodayNotShown = max(0, len(p.Timeline)-maxChatToday)
+	for _, ev := range p.Timeline[:len(p.Timeline)-data.TodayNotShown] {
+		ev.At = ev.At.In(loc)
+		data.Today = append(data.Today, ev)
+	}
 }
 
-// oncePerTurn reads each session's activity once, at most maxChatActivity of
-// them and none after ctx is done: a read is a git call and a transcript's
-// tail.
-func oncePerTurn(activity ActivityFunc) ActivityFunc {
+// addNow fills Now of the working sessions, then of the shown tasks with a
+// working agent. One read is a git call and a transcript's tail, so each agent
+// is read once, at most maxChatActivity of them and none after
+// chatActivityFor. An agent that left its target since the snapshot (onTarget
+// is false) works on something else and gets no Now. Only a done ctx is an
+// error.
+func (data *goalData) addNow(ctx context.Context, activity ActivityFunc, onTarget func(session, target int64) bool) error {
 	if activity == nil {
-		return nil
+		return ctx.Err()
 	}
+	reads, cancel := context.WithTimeout(ctx, chatActivityFor)
+	defer cancel()
 	seen := map[int64]string{}
-	return func(ctx context.Context, session int64) string {
-		now, ok := seen[session]
-		if !ok && len(seen) < maxChatActivity && ctx.Err() == nil {
-			now = activity(ctx, session)
-			seen[session] = now
+	now := func(session, target int64) string {
+		text, ok := seen[session]
+		if !ok && len(seen) < maxChatActivity && reads.Err() == nil {
+			// The check follows the read: what was read before a move is ours.
+			if text = activity(reads, session).forPrompt(); text != "" && !onTarget(session, target) {
+				text = ""
+			}
+			seen[session] = text
 		}
-		return now
+		return text
 	}
+	for i := range data.Sessions {
+		if s := &data.Sessions[i]; s.Working {
+			s.Now = now(s.ID, s.target)
+		}
+	}
+	for i := range data.Tasks {
+		if t := &data.Tasks[i]; t.Working {
+			t.Now = now(t.SessionID, t.TargetID)
+		}
+	}
+	return ctx.Err()
 }
 
-func chatTask(it TaskProgress) taskData {
+// forPrompt is the activity for a model, which can be another provider's than
+// the agent's: never Text, and redacted before it is cut, because half a
+// secret may not match.
+func (a Activity) forPrompt() string {
+	return cmp.Or(line(watchman.Redact(a.Detail)), line(watchman.Redact(a.Tool)))
+}
+
+// isOnTarget says that the session is still there and on target.
+func isOnTarget(ctx context.Context, d *db.DB, session, target int64) bool {
+	var on bool
+	err := d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND target_id = ? AND `+db.NotDeletingSQL+`)`,
+		session, target).Scan(&on)
+	return err == nil && on
+}
+
+func chatTask(it TaskProgress, working bool) taskData {
 	t := taskData{TargetID: it.TargetID, Title: line(it.Title), Stage: it.Stage, Blocked: it.Blocked, SnoozedUntil: it.SnoozedUntil,
-		Now: it.Now, MinutesSinceChange: int(it.SinceChange.Minutes()), SessionID: it.SessionID, ReviewRounds: len(it.Rounds)}
+		Working: working, MinutesSinceChange: int(it.SinceChange.Minutes()), SessionID: it.SessionID, ReviewRounds: len(it.Rounds)}
 	for _, r := range it.Rounds {
 		if r.SentBack {
 			t.SentBack++
@@ -127,7 +130,7 @@ func chatTask(it TaskProgress) taskData {
 // blocked, then the plan, then merged.
 func (t taskData) rank() int {
 	switch {
-	case t.Now != "":
+	case t.Working:
 		return 0
 	case t.Blocked || t.Stage == "code" || t.Stage == "review":
 		return 1

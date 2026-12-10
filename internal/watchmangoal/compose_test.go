@@ -91,7 +91,7 @@ func TestWatchmanCompose_IncludesGoalCriteriaProgressLast20(t *testing.T) {
 	assert.Equal(t, "for the target", data.TargetInstruction)
 	require.Len(t, data.Sessions, 2)
 	assert.Equal(t, "for the session", data.Sessions[0].Instruction)
-	assert.Equal(t, &progressData{TargetID: target, CriteriaMet: 1, CriteriaTotal: 2, Running: 3, Decisions: 22}, data.Sessions[1].Progress)
+	assert.Equal(t, &progressData{CriteriaMet: 1, CriteriaTotal: 2, Running: 3, Decisions: 22}, data.Progress)
 	require.Len(t, data.Items, 20, "the newest 20")
 	for i, it := range data.Items {
 		assert.Equal(t, fmt.Sprintf("question %d", i+1), it.Question, "oldest first")

@@ -83,19 +83,19 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 }
 
 // sessionActivity reads what a session's agent does at the moment: the open
-// tool call of its current conversation. It is a hint, never a failure: "" when
-// there is none, and the class of an error other than "not found" goes to
+// tool call of its current conversation. It is a hint, never a failure: empty
+// when there is none, and the class of an error other than "not found" goes to
 // errOut, never its text (FILES-01).
 func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {
-	return func(ctx context.Context, sessionID int64) string {
+	return func(ctx context.Context, sessionID int64) watchmangoal.Activity {
 		action, err := sessionCurrentAction(ctx, database, sessionID)
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, db.ErrTerminalSessionNotFound) {
 			fmt.Fprintf(errOut, "watchtower: activity of session %d: %s\n", sessionID, diagnostics.ErrorClass(err.Error()))
 		}
 		if action == nil {
-			return ""
+			return watchmangoal.Activity{}
 		}
-		return cmp.Or(strings.TrimSpace(action.Summary), action.Tool)
+		return watchmangoal.Activity{Text: cmp.Or(strings.TrimSpace(action.Summary), action.Tool), Tool: action.Tool, Detail: action.Detail}
 	}
 }
 
