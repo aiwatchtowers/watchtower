@@ -9,29 +9,31 @@ Handing a target over used to stop at the approved review: you still merged ever
 <!-- learn: none -->
 ### The goal you give it
 <!-- learn
-id: watchman-project-goal
+id: watchman-setup-goal
 title: Give Watchman a goal per workbench
-text: Write a workbench's **Goal** in its **Watchman** tab; every session you hand it works toward it.
+text: Write the **Goal** in **Project setup**, the gear in a workbench's **Watchman** tab; sessions you hand it follow it.
 area: development
 level: power
 kind: feature
-since: 0.30.3
+since: next
+replaces: [watchman-project-goal]
+changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
 
-The **Goal** in the workbench's **Watchman** tab says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the tab refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in **Project setup** (the gear in the workbench's **Watchman** tab) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the page refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Who merges
 <!-- learn
 id: watchman-who-merges
 title: Choose who merges finished work
-text: In a workbench's **Watchman** tab, set **Who merges**: you, Watchman for tasks only, or Watchman for everything.
+text: In a workbench's **Project setup**, set **Who merges**: you, Watchman for tasks only, or Watchman for everything.
 area: development
 level: power
 kind: feature
 since: next
 -->
 
-Each workbench has its own choice. A card asks for it the first time you open the **Watchman** tab; later, change **Who merges** there.
+Each workbench has its own choice. A card asks for it the first time you open the **Watchman** tab; later, change **Who merges** in **Project setup**, the gear in that tab.
 
 - **I merge everything**: Watchman does not merge and asks the agent not to.
 - **Watchman merges tasks, I merge into main**: tasks go into their umbrella branch without you; the pull request into main is yours.
@@ -54,11 +56,11 @@ since: 0.29.11
 
 When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. A commit pushed after the approval cancels that merge; the new head needs a fresh review, which Watchman does not start by itself. If the agent has not opened a pull request 30 minutes after the approval, Watchman opens it. The agent never merges the pull request itself.
 
-A task branch under an umbrella branch is still merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 minutes asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
+Unless you merge everything yourself, a task branch under an umbrella branch is merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 minutes asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
 
 ### When it asks the agent to fix
 <!-- learn: none -->
-A conflict, red checks or a branch missing from its umbrella is sent to the session as a fix request. Watchman waits up to 6 hours for the fix, then parks it for you; it asks at most 3 times per branch, and with no live session it starts a fix session when the target is handed over. If only the session was handed over and it has ended, the request waits for you. After the third request it keeps waiting for the agent; a further fix needed after that parks for you.
+A conflict, red checks or (unless you merge everything yourself) a branch missing from its umbrella is sent to the session as a fix request. Watchman waits up to 6 hours for the fix, then parks it for you; it asks at most 3 times per branch, and with no live session it starts a fix session when the target is handed over. If only the session was handed over and it has ended, the request waits for you. After the third request it keeps waiting for the agent; a further fix needed after that parks for you.
 
 ### Tasks main already covers
 <!-- learn
@@ -97,7 +99,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 ## When it's empty or wrong
 <!-- learn: none -->
 - A pull request was not merged: the card under **WAITING FOR YOU** says why (closed pull request, red checks, a wrong base branch, no checks reported after 30 minutes, a pending check or a draft for 24 hours, "GitHub refused the merge", "GitHub could not be reached").
-- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restore the branch, or merge the work yourself.
+- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restoring the branch does not restart the merge: merge the work into the umbrella and push it yourself, then press **Mark done** on the card. That only clears the card, so also move the task to done on the board if it is still open.
 - A **Target** card that says "the target keeps restarting" (`cap`): 10 starts in 24 hours were used; a `start_failed` card names the failure. Start the session yourself or wait.
 - A pull request you merge by hand in the workbench's home repository is learned as yours; a local merge with no PR and one Watchman made are not.
 - A finished target you hand over again does not go to main a second time.

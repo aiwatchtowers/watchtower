@@ -4,17 +4,19 @@ Watchman learns how you decide in a workbench and tests, on your own past decisi
 
 ## Why use it
 
-A session stops whenever it needs you: an ask, a permission prompt, a review. Before anything answers for you, Watchman checks the idea against your own record: a number, not a hope.
+A session stops whenever it needs you: an ask, a permission prompt, a review. Before anything answers for you, Watchman checks the idea against your own record.
 
 ## How it works
 <!-- learn
-id: watchman-learning
+id: watchman-setup-learning
 title: See how well a stand-in would decide
-text: Press **Start learning** in a workbench's **Watchman** tab to test how often it would choose what you chose.
+text: Press **Start learning** in **Project setup**, the gear in a workbench's **Watchman** tab, to test it on your choices.
 area: development
 level: power
 kind: feature
-since: 0.29.0
+since: next
+replaces: [watchman-learning]
+changed: Learning moved from Settings to the workbench's own **Project setup**.
 -->
 
 Watchman reads your own decisions in one workbench: asks you answered, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your own lines to agents (needs **Agent analytics** on, and Start learning turns it on), and your own commits (made with the folder's git email) and merged pull requests in the workbench folder. Automations, dismissed asks and others' commits are left out. Secrets are blanked.
@@ -23,7 +25,7 @@ Each decision is filed under one of eight categories: design, scope, UX text, te
 
 Once a week the daemon turns each category's recent decisions into a short list of rules and works out your sleep window, the usual quiet stretch between 20:00 and 12:00 from your activity in the last 28 days (it needs seven active days).
 
-Only real decisions are tested: a line that answers nothing, and anything Watchman never does alone (merging, releasing, messaging people), stay examples. Earlier decisions are sorted once first; while that runs the tab shows "Sorting earlier decisions: N left" and the backtest waits.
+Only real decisions are tested: a line that answers nothing, and anything Watchman never does alone (merging, releasing, messaging people), stay examples. Earlier decisions are sorted once first; meanwhile **Project setup** shows "Sorting earlier decisions: N left" and the backtest waits.
 
 The backtest hides your 30 newest such decisions of a category, lets the stand-in decide each from older decisions only, and has a strong AI model grade each answer next to yours: the same, acceptable (a different path you could live with) or bad (you would have had to undo it), per question for an ask with several. Code review is measured on your review comments only. The stand-in may hand an item back only when it needs your hands (a token, a sign-in); a justified handoff counts as handed, an unjustified one counts as bad. Each category ends as one of three:
 
@@ -35,27 +37,29 @@ The verdict is **go** when at least three categories are strong and one is permi
 
 ## Using it
 
-1. Open the workbench's **Watchman** tab. The first time, a card asks [who merges and what the goal is](watchman-finish.md#who-merges). **Learning** shows an estimate: the number of decisions and labelling's token cost.
-2. Press **Start learning**. The daemon learns the workbench in one go; the line reads "Learning… N of M".
-3. When learning is done, press **Run backtest** (the daemon also reruns it weekly). The tab shows the result in one line; in a terminal, `watchman backtest` prints each category, the verdict and the cost.
+1. Open the workbench's **Watchman** tab. The first time, a card asks [who merges and what the goal is](watchman-finish.md#who-merges). Then open **Project setup** (the gear): **Learning** estimates the decisions and labelling's token cost.
+2. Press **Start learning**. It runs in one go; the line reads "Learning… N of M".
+3. When learning is done, press **Run backtest** (the daemon also reruns it weekly). The result is one line; in a terminal, `watchman backtest` prints each category, the verdict and the cost.
 4. A run that fails shows its error with **Retry**.
 
 ### Edit what it learned and its limits
 <!-- learn
-id: watchman-settings-editing
+id: watchman-setup-editing
 title: Edit Watchman's rules and limits
-text: In a workbench's **Watchman** tab, press **Edit** on a category under Learned rules, or **Remove** on a limit of yours.
+text: In a workbench's **Project setup**, press **Edit** on a category under Learned rules, or **Remove** on your limit.
 area: development
 level: power
 kind: feature
-since: 0.29.0
+since: next
+replaces: [watchman-settings-editing]
+changed: Rules and limits moved from Settings to the workbench's own **Project setup**.
 -->
 
-Under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them, so the weekly rebuild leaves them alone until you press **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; the built-in ones stay.
+In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them, so the weekly rebuild leaves them alone until you press **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; the built-in ones stay.
 
 Add a limit in a terminal, by a command's first words or a tool's name: `watchtower watchman limits add --kind command --pattern "terraform apply"` (or `--kind tool`). Watchman parks it for you. `watchman profile set` sets the sleep window.
 
-From a terminal, `watchtower watchman learn --workbench N` prints the estimate (add `--start` to begin), `watchman profile --workbench N` shows what it learned, `watchman limits list|add|remove` manages your limits, and `watchman backtest --workbench N` runs a backtest once learning is done (`--force` runs it earlier). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `merged`, `arm` (not `arm --check`) and `disarm` are refused.
+From a terminal, `watchtower watchman learn --workbench N` prints the estimate (add `--start` to begin), `watchman profile --workbench N` shows what it learned, `watchman limits list|add|remove` manages your limits, and `watchman backtest --workbench N` runs a backtest once learning is done (`--force` runs it earlier). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `arm` (not `arm --check`) and `disarm` are refused.
 
 ### Hand a session to Watchman
 <!-- learn
