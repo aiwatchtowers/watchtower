@@ -3,7 +3,7 @@
 **Spec:** `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md` (approved in ask #1168)
 **Board:** #1251 under group #1250. **Branch:** `feature/no-link-fetch` (from main; one PR into main).
 
-No Desktop, Kit or phone code changes: the Swift bundle parser (`CompanyBundle.swift`) and the purpose label (`LLMPurposeNames.swift`) stay as they are.
+Desktop changes are limited to the company setup wizard (Task 6). The Swift bundle parser (`CompanyBundle.swift`) and the purpose label (`LLMPurposeNames.swift`) stay as they are. No Kit or phone changes.
 
 Inner loop per task: `go test` of the touched packages only, `make lint-diff`. The full gate runs once before the PR.
 
@@ -51,21 +51,22 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 
 **Depends on:** Task 1, Task 2
 
-**Files:** delete `internal/media/webfetch/`; `internal/media/pipeline.go`, `describe.go`, `errclass.go`, `policy.go`, `internal/media/linkrule/linkrule.go`; `internal/prompts/defaults.go`, `store.go`; `internal/digest/models.go`; `internal/chat/connectorpolicy/builtin.go` (inline `IsWebScheme` as a local `http`/`https` check); `cmd/confluence.go`, `cmd/company_bridge.go`; `internal/daemon` media wiring; their tests.
+**Files:** delete `internal/media/webfetch/`; `internal/media/pipeline.go`, `describe.go`, `errclass.go`, `policy.go`, `internal/media/linkrule/linkrule.go`; `internal/prompts/defaults.go`, `store.go`; `internal/digest/models.go`; `internal/chat/connectorpolicy/builtin.go` (inline `IsWebScheme` as a local `http`/`https` check); `cmd/confluence.go`, `cmd/company_publish.go`; `internal/daemon/media.go` (`phaseMediaDescribe`) and the media wiring; their tests.
 
 **Interfaces:**
-- `Pipeline.Run` calls `SweepLinkMedia` first. A non-zero count is logged. An error is logged and stored as the `media-describe` `pipeline_runs` row's error (so a persistent failure is visible in the pipeline history, not only the log), and the run continues: the rows stay inert either way, because `ListPendingMedia` never returns them and nothing renders a link section. No link opener, no `summarize_link` call, no URL fetch anywhere in `internal/media`.
+- `phaseMediaDescribe` sweeps (`SweepLinkMedia`, exposed as `Pipeline.Sweep`) right after the `knowledge.enabled` gate and **before** `HasPending`, so an idle cycle sweeps too. A non-zero count is logged. A sweep error is logged and the cycle writes a `media-describe` `pipeline_runs` row carrying it even when `HasPending` is false (a failed sweep is not an idle cycle); when there is pending work the same run row carries the error and the describe work goes on. The rows stay inert either way: `ListPendingMedia` never returns them and nothing renders a link section. No link opener, no `summarize_link` call, no URL fetch anywhere in `internal/media`.
 - `linkrule` keeps `NormalizeHostSet` and whatever non-media code still imports; `Fetchable`, `SyncedHosts`, the secret/capability tables and their tests go. `media.DenyHosts`, `DenySource`, `RefusedHosts`, `OrgDomains` go.
 - `media.summarize_link` leaves the prompt defaults and the digest purpose list; an existing `prompts` row with that id is ignored.
-- `cmd/company_bridge.go` stops emitting `LinkDenyHosts` into new bundles; `companybundle` parsing is unchanged.
+- `cmd/company_publish.go` stops copying `company.Draft.DenyHosts` into the bundle's `LinkDenyHosts`; `company.Draft.DenyHosts` and `companybundle` parsing are unchanged (saved drafts and old bundles keep loading).
 - `config.LinkFetchDenyHosts` stays (parsed, unused), with a comment saying so.
 
 **Tests:**
-- `Pipeline.Run` with a link row and a `url:` image row inserted directly: both deleted, no opener called, file images still described.
-- `Pipeline.Run` with a sweep that fails (a closed or read-only handle seam): the run's `pipeline_runs` row carries the error, file images are still described, the link row is never handed to an opener.
+- Daemon media phase with **no pending image** and a link row plus a `url:` image row inserted directly: both deleted, no opener called, no `pipeline_runs` row (a clean idle cycle).
+- Daemon media phase with pending file images and stray link rows: link rows deleted, file images described, the link row never handed to an opener.
+- Daemon media phase on an idle cycle with a sweep that fails (a seam returning an error): one `media-describe` `pipeline_runs` row carrying the error; with pending work, the run row carries it and the images are still described.
 - New KB-04 guard `TestKB04_NoMediaPackageOpensArbitraryURLs`: a package-import scan that no package under `internal/media` (outside the source openers' own clients) imports `net/http`, and `internal/media/webfetch` does not exist.
-- Company bridge test: a built bundle carries no `link_deny_hosts`; an old bundle carrying it still parses (Go side).
-- `go test ./internal/media/... ./internal/sync ./internal/confluence ./internal/companybundle ./internal/chat/connectorpolicy ./internal/prompts ./internal/digest ./internal/daemon`, and `go test ./cmd -run 'CompanyBridge|Confluence'`.
+- Company publish test: a draft with `deny_hosts` publishes a bundle with no `link_deny_hosts`; an old bundle carrying it still parses (Go side).
+- `go test ./internal/media/... ./internal/sync ./internal/confluence ./internal/companybundle ./internal/chat/connectorpolicy ./internal/prompts ./internal/digest ./internal/daemon`, and `go test ./cmd -run 'Company|Confluence'` (covers the publish tests; run `go test ./cmd -list 'Company'` first to confirm the publish tests match).
 
 ---
 
@@ -85,8 +86,30 @@ Inner loop per task: `go test` of the touched packages only, `make lint-diff`. T
 
 ## Task 5 — Docs and inventory
 
-**Depends on:** Task 1, Task 2, Task 3, Task 4
+**Depends on:** Task 1, Task 2, Task 3, Task 4, Task 6
 
-**Files:** `docs/features/media-knowledge.md` and its line in `docs/features/README.md`; `docs/guide/features/search-and-knowledge.md` (per `docs/guide/WRITING.md`); `docs/features/company-setup.md` (`link_deny_hosts`: accepted, no effect); the config reference for `link_fetch_deny_hosts`; `docs/security/surfaces.md` (link-fetch surface removed); `docs/inventory/knowledge-search.md` (KB-04 replaced, guards listed, changelog line citing ask #1168); the "and link summaries" wording in `account-purge.md`, `source-deletions.md`, `chat.md` notes (changelog line each, no contract change).
+**Files:** `docs/features/media-knowledge.md` and its line in `docs/features/README.md`; `docs/guide/features/search-and-knowledge.md` and `docs/guide/connect/company-slack.md` (the agent's deny-list step and the "That is not a host name." line go; per `docs/guide/WRITING.md`); `docs/features/company-setup.md` (`link_deny_hosts`: accepted, no effect); the config reference for `link_fetch_deny_hosts`; `docs/security/surfaces.md` (link-fetch surface removed); `docs/inventory/knowledge-search.md` (KB-04 replaced, guards listed, changelog line citing ask #1168); the "and link summaries" wording in `account-purge.md`, `source-deletions.md`, `chat.md` notes (changelog line each, no contract change).
 
 **Tests:** `make lint-diff`; `scripts/leak-check.sh` over the branch.
+
+---
+
+## Task 6 — Company setup wizard: remove the "Link deny list" step
+
+**Depends on:** none
+
+**Files:** `WatchtowerDesktop/Sources/WatchtowerCore/Services/Company/CompanySetupWizardModel.swift`, `CompanySetupWizardModel+Copy.swift`, `CompaniesZoneModel.swift`, `Services/Connect/CompanyConnectDriver.swift`, `Views/Company/CompanySetupSteps.swift`, `Views/Company/CompanySetupPage.swift`, their tests under `WatchtowerDesktop/Tests`.
+
+**Interfaces:**
+- `Wizard.Step` loses `.denyList`; the step list is services → ticked vendors → publish in both `CompanySetupWizardModel.steps` and `CompaniesZoneModel`. The persisted id `"deny_list"` still decodes, to `.publish`.
+- `CompanySetupDenyListStep`, `denyBody`, `addHostLabel`, `denyInvalid`, the "Link deny list" title, `addHost`, `removeHost`, `hostField`, `hostInvalid` and `isHostName` (if nothing else uses it) are removed.
+- `publishSummary` has no "Link deny list" line.
+- `CompanyConnectDriver`: `deny_hosts` stays in `commonKeys` (accepted) but is neither validated nor applied; `applyDenyHosts` goes.
+- `CompanyCLI.denyHosts` (the draft's Codable field) stays, so saved drafts decode.
+
+**Tests:**
+- Steps for a draft with two ticked vendors: services, the two vendors, publish.
+- Saved progress with step id `deny_list` opens on Publish.
+- `publishSummary` has one line per vendor and none for a deny list.
+- A connect payload with `deny_hosts` and other fields applies the other fields; `draft.denyHosts` is unchanged; a malformed host in it is not an error.
+- `make test-swift FILTER='CompanySetupWizard|CompaniesZone|CompanyConnectDriver'` (adjust to the existing test class names: `grep -rln 'CompanySetupWizardModel\|CompanyConnectDriver' WatchtowerDesktop/Tests`), `make lint-diff`, and `make desktop-shots` of the wizard before review.
