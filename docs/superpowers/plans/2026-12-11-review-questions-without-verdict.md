@@ -44,7 +44,9 @@
 | **S-phone** (Kit + mobile) | 10 (after 4) → 11 |
 | **Docs** | 12 (after all) |
 
-Swift lanes run **one at a time** (Desktop Tasks 7–9, then Kit/phone Tasks 10–11): the disk is nearly full, and two diverging `.build` trees in separate worktrees can fill it mid-run. Before each Swift lane the controller checks `df -h` (at least 20 GB free) and removes a finished lane's worktree before starting the next. Go lanes may run in parallel. Each lane still needs its own worktree; warm `.build` with `cp -c`. One file belongs to one lane: `workbench_asks.go` is owned only by G-core (Tasks 1, 2), `owner_ask.go` only by G-hub, and the Kit fixture folder only by G-hub (Task 4) and S-phone (Task 10, sequential).
+Swift lanes run **one at a time** (Desktop Tasks 7–9, then Kit/phone Tasks 10–11), **in this feature worktree** (`feature/question-ask-doc`), which already holds a warm `WatchtowerDesktop/.build`: no Swift lane clones another `.build`, so no second tree grows. Go lanes may run in parallel in their own worktrees (Go needs no `.build`).
+
+Disk rule. Before each Swift task the controller runs `df -h /`. At **10 GB free or more** it goes on. Below 10 GB it may remove, in this order and nothing else: (1) the Go lane worktrees of this plan already merged into the feature branch (through `watchtower workbench cleanup --apply` for this session); (2) the phone's simulator build products for this worktree (`xcodebuild … clean` through `make mobile-*`'s DerivedData path, never `~/Library/Developer/Xcode/DerivedData` as a whole). It never deletes any `.build` (CLAUDE.md cache hygiene), another session's worktree, or anything outside this plan. If still below 10 GB, it stops the Swift lanes, keeps the Go lanes going, and files one `ask_owner` (`kind: check`) asking the owner to free space, naming the free space measured; Swift work resumes after the answer. Each lane still needs its own worktree; warm `.build` with `cp -c`. One file belongs to one lane: `workbench_asks.go` is owned only by G-core (Tasks 1, 2), `owner_ask.go` only by G-hub, and the Kit fixture folder only by G-hub (Task 4) and S-phone (Task 10, sequential).
 
 ---
 
