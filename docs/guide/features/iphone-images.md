@@ -47,10 +47,10 @@ On the **Board**, tap **+** and add images under **Intent (optional)**, then tap
 
 - **A red "!" on a thumbnail**: the image did not arrive. Tap it for **Retry** or **Remove**. If it fails again after about two minutes, wake the tower or update Watchtower there.
 - **Paste puts in text, not the image**: the copied item holds both, and text wins. Save the image and add it from **Photo Library**.
-- **"Up to 4 images"**: remove one, or send the rest in another line.
+- **"Up to 4 images"**: the field is full. Send these four, or remove one to add another.
 - **"An image has not reached your Mac yet. Send it again."**: your text and images are still in the field; send again.
 - **"An image is no longer on your Mac. Attach it again."**: it is over 7 days old. Remove it and add it again.
-- **The images are gone from the field**: you left the chat before the tower answered. Add them again.
+- **The images are gone from the field**: you left the chat. A line you already sent still goes with its images. Add them again only if you had not sent it, or the tower refused it.
 
 ## Related
 
