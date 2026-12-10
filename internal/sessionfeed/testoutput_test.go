@@ -191,20 +191,15 @@ func TestTestOutput_NotCode(t *testing.T) {
 
 // How a run ended, as each agent writes it down.
 func TestTestOutput_Failed(t *testing.T) {
-	const note = `{"type":%q,"timestamp":"2026-12-10T11:00:00Z",%s:"<task-notification>\n<task-id>b</task-id>\n<tool-use-id>1</tool-use-id>\n<output-file>/o</output-file>\n<status>%s</status>\n</task-notification>"}}`
 	run := claudeRun("1", "10:00", "go test", "x")
 	for name, tc := range map[string]struct {
 		lines string
 		want  bool
 	}{
-		"clean":                {run, false},
-		"error":                {strings.Replace(run, `"tool_use_id"`, `"is_error":true,"tool_use_id"`, 1), true},
-		"interrupted":          {strings.Replace(run, `{"type":"user"`, `{"type":"user","toolUseResult":{"interrupted":true}`, 1), true},
-		"not interrupted":      {strings.Replace(run, `{"type":"user"`, `{"type":"user","toolUseResult":{"interrupted":false}`, 1), false},
-		"background, failed":   {run + fmt.Sprintf(note, "user", `"message":{"content"`, "failed"), true},
-		"background, queued":   {run + fmt.Sprintf(note, "attachment", `"attachment":{"prompt"`, "killed"), true},
-		"background, complete": {run + fmt.Sprintf(note, "user", `"message":{"content"`, "completed"), false},
-		"only quoted":          {run + fmt.Sprintf(note, "assistant", `"message":{"content"`, "failed"), false},
+		"clean":           {run, false},
+		"error":           {strings.Replace(run, `"tool_use_id"`, `"is_error":true,"tool_use_id"`, 1), true},
+		"interrupted":     {strings.Replace(run, `{"type":"user"`, `{"type":"user","toolUseResult":{"interrupted":true}`, 1), true},
+		"not interrupted": {strings.Replace(run, `{"type":"user"`, `{"type":"user","toolUseResult":{"interrupted":false}`, 1), false},
 	} {
 		out := readTests(t, oneTranscript(t, false, tc.lines), 1<<20)
 		require.Len(t, out.Runs, 1, name)
@@ -216,23 +211,25 @@ func TestTestOutput_Failed(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		output any
-		later  string
 		want   bool
 	}{
-		"object, 0":          {output: text(`{"exit_code":0,"output":"Exit code: 1"}`)},
-		"object, 1":          {output: text(`{"exit_code":1,"output":"x"}`), want: true},
-		"metadata":           {output: `{"output":"x","metadata":{"exit_code":2}}`, want: true},
-		"head, 0":            {output: "Exit code: 0\nWall time: 1 seconds\nOutput:\nx"},
-		"head, 1":            {output: "Exit code: 1\nWall time: 1 seconds\nOutput:\nx", want: true},
-		"process, 0":         {output: "Chunk ID: a\nProcess exited with code 0\nOutput:\nx"},
-		"process, killed":    {output: "Chunk ID: a\nProcess exited with code -1\nOutput:\nx", want: true},
-		"timed out":          {output: "command timed out after 10000 milliseconds\nx", want: true},
-		"aborted":            {output: "aborted by user after 3.1s", want: true},
-		"script failed":      {output: "Script failed\nWall time 1 seconds", want: true},
-		"only text":          {output: text("x")},
-		"goes on, then ends": {output: text(`{"session_id":7,"output":"x"}`), later: `{"exit_code":0,"output":""}`},
-		"goes on and fails":  {output: text(`{"session_id":7,"output":"x"}`), later: `{"exit_code":1,"output":""}`, want: true},
-		"another one fails":  {output: text(`{"session_id":8,"output":"x"}`), later: `{"exit_code":1,"output":""}`},
+		"object, 0":       {output: text(`{"exit_code":0,"output":"Exit code: 1"}`)},
+		"object, 1":       {output: text(`{"exit_code":1,"output":"x"}`), want: true},
+		"metadata":        {output: `{"output":"x","metadata":{"exit_code":2}}`, want: true},
+		"head, 0":         {output: "Exit code: 0\nWall time: 1 seconds\nOutput:\nx"},
+		"head, 1":         {output: "Exit code: 1\nWall time: 1 seconds\nOutput:\nx", want: true},
+		"process, 0":      {output: "Chunk ID: a\nProcess exited with code 0\nOutput:\nx"},
+		"process, killed": {output: "Chunk ID: a\nProcess exited with code -1\nOutput:\nx", want: true},
+		"timed out":       {output: "command timed out after 10000 milliseconds\nx", want: true},
+		"aborted":         {output: "aborted by user after 3.1s", want: true},
+		"script failed":   {output: "Script failed\nWall time 1 seconds", want: true},
+		"only text":       {output: text("x")},
+		"printed, text":   {output: "Exit code: 0\nWall time: 1 seconds\nOutput:\nExit code: 1\nOutput:\n{\"exit_code\":1}\naborted by user"},
+		"printed, script": {output: text("Exit code: 1\nProcess exited with code 1\n{\"exit_code\":1}")},
+		"list":            {output: text(`["a",{"exit_code":0,"output":"x"},{"exit_code":1,"output":"y"}]`), want: true},
+		"settled":         {output: text(`[{"status":"fulfilled","value":{"exit_code":1,"output":"y"}}]`), want: true},
+		"cut object, 1":   {output: text("Warning: truncated output (original token count: 9)\nTotal output lines: 1\n\n" + `{"chunk_id":"a","wall_time_seconds":1.5,"exit_code":1,"output":"x…9 tokens truncated…`), want: true},
+		"cut object, 0":   {output: text(`{"chunk_id":"a","wall_time_seconds":1.5,"exit_code":0,"output":"{\"exit_code\":1…9 tokens truncated…`)},
 	} {
 		var lines strings.Builder
 		add := func(payload map[string]any) {
@@ -240,13 +237,132 @@ func TestTestOutput_Failed(t *testing.T) {
 		}
 		add(map[string]any{"type": "custom_tool_call", "call_id": "1", "input": `tools.exec_command({cmd:"go test"})`})
 		add(map[string]any{"type": "custom_tool_call_output", "call_id": "1", "output": tc.output})
-		if tc.later != "" {
-			add(map[string]any{"type": "custom_tool_call", "call_id": "2", "input": `tools.write_stdin({session_id:7, chars:""})`})
-			add(map[string]any{"type": "custom_tool_call_output", "call_id": "2", "output": text(tc.later)})
+		out := readTests(t, oneTranscript(t, true, lines.String()), 1<<20)
+		require.Len(t, out.Runs, 1, name)
+		assert.Equal(t, tc.want, out.Runs[0].Failed, name)
+	}
+}
+
+// A run whose first result says it still runs counts as a bad one until the
+// transcript shows its clean end.
+func TestTestOutput_LateEndClaude(t *testing.T) {
+	run := strings.Replace(claudeRun("1", "10:00", "go test", "Command running in background with ID: b."),
+		`{"type":"user"`, `{"type":"user","toolUseResult":{"backgroundTaskId":"b"}`, 1)
+	notice := func(id, status, summary string) string {
+		return "<task-notification>\n<task-id>b</task-id>\n<tool-use-id>" + id + "</tool-use-id>\n<output-file>/o</output-file>\n<status>" + status +
+			"</status>\n<summary>Background command " + summary + "</summary>\n</task-notification>"
+	}
+	user := func(content any) string {
+		return jsonLine(map[string]any{"type": "user", "message": map[string]any{"content": content}})
+	}
+	clean := notice("1", "completed", `"a" completed (exit code 0)`)
+	for name, tc := range map[string]struct {
+		later string
+		want  bool
+	}{
+		"no notice":               {"", true},
+		"clean":                   {user(clean), false},
+		"clean, a block":          {user([]map[string]any{{"type": "text", "text": clean}}), false},
+		"clean, with a lead":      {user("[SYSTEM NOTIFICATION - NOT USER INPUT]\nAn event.\n\n" + clean), false},
+		"clean, queued":           {jsonLine(map[string]any{"type": "attachment", "attachment": map[string]any{"type": "queued_command", "prompt": clean}}), false},
+		"clean, a code named":     {user(notice("1", "completed", `"echo (exit code 9) <b" completed (exit code 0)`)), false},
+		"completed with a code":   {user(notice("1", "completed", `"echo (exit code 0)" completed (exit code 3)`)), true},
+		"completed with a reason": {user(notice("1", "completed", `"a" completed (exit code 1: No matches found)`)), true},
+		"failed":                  {user(notice("1", "failed", `"a" failed with exit code 1`)), true},
+		"killed":                  {user(notice("1", "killed", `"a" was stopped`)), true},
+		"another one's":           {user(notice("2", "completed", `"a" completed (exit code 0)`)), true},
+		"quoted by the agent":     {strings.Replace(user(clean), `"user"`, `"assistant"`, 1), true},
+		"quoted in a text":        {user("It said:\n" + clean), true},
+		"quoted in a result":      {user([]map[string]any{{"type": "tool_result", "tool_use_id": "9", "content": clean}}), true},
+	} {
+		out := readTests(t, oneTranscript(t, false, run+tc.later), 1<<20)
+		require.Len(t, out.Runs, 1, name)
+		assert.Equal(t, tc.want, out.Runs[0].Failed, name)
+	}
+}
+
+func TestTestOutput_LateEndCodex(t *testing.T) {
+	type payload = map[string]any
+	script := func(s ...string) any { // what a finished script printed
+		blocks := []payload{{"type": "input_text", "text": "Script completed\nWall time 1 seconds\nOutput:\n"}}
+		for _, s := range s {
+			blocks = append(blocks, payload{"type": "input_text", "text": s})
+		}
+		return blocks
+	}
+	tool := func(name, args string, output any) []payload {
+		return []payload{{"type": "function_call", "name": name, "arguments": args}, {"type": "function_call_output", "output": output}}
+	}
+	exec := func(src string, output any) []payload {
+		return []payload{{"type": "custom_tool_call", "name": "exec", "input": src}, {"type": "custom_tool_call_output", "output": output}}
+	}
+	const (
+		textGoes = "Chunk ID: a\nWall time: 1 seconds\nProcess running with session ID 7\nOutput:\nfirst"
+		jsonGoes = `{"session_id":7,"output":"first"}`
+		cellGoes = "Script running with cell ID 5\nWall time 1 seconds\nOutput:\n"
+		goTest   = `tools.exec_command({cmd:"go test -v"})`
+		pollSrc  = `tools.write_stdin({session_id:7, chars:""})`
+	)
+	ended := func(code int, out string) string {
+		return fmt.Sprintf("Chunk ID: b\nWall time: 1 seconds\nProcess exited with code %d\nOutput:\n%s", code, out)
+	}
+	textRun := tool("exec_command", `{"cmd":"go test -v"}`, textGoes)
+	jsonRun := exec(goTest, script(jsonGoes))
+	cellRun := exec(goTest, cellGoes)
+	poll := func(output any) []payload { return tool("write_stdin", `{"session_id":7,"chars":""}`, output) }
+	wait := func(output any) []payload { return tool("wait", `{"cell_id":"5","yield_time_ms":1}`, output) }
+	for name, tc := range map[string]struct {
+		calls [][]payload
+		want  bool
+		late  string // what the output must end with
+	}{
+		"text, no end":                  {calls: [][]payload{textRun}, want: true, late: "first"},
+		"text, clean":                   {calls: [][]payload{textRun, poll(ended(0, "--- PASS: TestExport"))}, late: "--- PASS: TestExport"},
+		"text, bad":                     {calls: [][]payload{textRun, poll(ended(1, "--- FAIL: TestExport"))}, want: true, late: "--- FAIL: TestExport"},
+		"text, still running":           {calls: [][]payload{textRun, poll(textGoes)}, want: true},
+		"text, still running, clean":    {calls: [][]payload{textRun, poll(textGoes), poll(ended(0, "x"))}, late: "x"},
+		"text, a code only printed":     {calls: [][]payload{textRun, poll(textGoes + "\nProcess exited with code 0")}, want: true},
+		"text, the poll fails":          {calls: [][]payload{textRun, poll("aborted by user after 1s"), poll(ended(0, "x"))}, late: "x"},
+		"text, bad, then a stray clean": {calls: [][]payload{textRun, poll(ended(1, "x")), poll(ended(0, "y"))}, want: true, late: "x"},
+		"json, no end":                  {calls: [][]payload{jsonRun}, want: true, late: "first"},
+		"json, clean":                   {calls: [][]payload{jsonRun, exec(pollSrc, script(`{"exit_code":0,"output":"--- PASS: TestExport"}`))}, late: "--- PASS: TestExport"},
+		"json, bad":                     {calls: [][]payload{jsonRun, exec(pollSrc, script(`{"exit_code":1,"output":"x"}`))}, want: true, late: "x"},
+		"json, still running":           {calls: [][]payload{jsonRun, exec(pollSrc, script(jsonGoes))}, want: true},
+		"json, only text":               {calls: [][]payload{jsonRun, exec(pollSrc, script("--- PASS: TestExport"))}, want: true, late: "--- PASS: TestExport"},
+		"json, the poll goes on":        {calls: [][]payload{jsonRun, exec(pollSrc, cellGoes), wait(script(`{"exit_code":0,"output":"x"}`))}, late: "x"},
+		"json, the poll goes on, alone": {calls: [][]payload{jsonRun, exec(pollSrc, cellGoes), wait(script("x"))}, want: true, late: "x"},
+		"json, another session's":       {calls: [][]payload{jsonRun, exec(`tools.write_stdin({session_id:8})`, script(`{"exit_code":0,"output":"x"}`))}, want: true, late: "first"},
+		"json, the id in a command":     {calls: [][]payload{jsonRun, tool("exec_command", `{"cmd":"echo session_id: 7"}`, ended(0, "x"))}, want: true, late: "first"},
+		"json, two, one ends":           {calls: [][]payload{exec(goTest, script(jsonGoes, `{"session_id":8,"output":""}`)), poll(ended(0, "x"))}, want: true, late: "x"},
+		"json, named twice, clean":      {calls: [][]payload{exec(goTest, script(jsonGoes, jsonGoes)), poll(ended(0, "x"))}, late: "x"},
+		"json, one bad, one goes on":    {calls: [][]payload{exec(goTest, script(`{"exit_code":1,"output":""}`, jsonGoes)), poll(ended(0, "x"))}, want: true, late: "x"},
+		"json, the id used again":       {calls: [][]payload{jsonRun, exec(`tools.exec_command({cmd:"ls"})`, script(jsonGoes)), poll(ended(0, "x"))}, want: true, late: "first"},
+		"cell, no end":                  {calls: [][]payload{cellRun}, want: true},
+		"cell, clean":                   {calls: [][]payload{cellRun, wait(script("--- PASS: TestExport"))}, late: "--- PASS: TestExport"},
+		"cell, clean code":              {calls: [][]payload{cellRun, wait(`{"exit_code":0,"output":"x"}`)}, late: "x"},
+		"cell, bad code":                {calls: [][]payload{cellRun, wait(`{"exit_code":1,"output":"--- FAIL: TestExport"}`)}, want: true, late: "--- FAIL: TestExport"},
+		"cell, the script fails":        {calls: [][]payload{cellRun, wait("Script failed\nWall time 1 seconds\nOutput:\nx")}, want: true, late: "x"},
+		"cell, still running":           {calls: [][]payload{cellRun, wait(cellGoes)}, want: true},
+		"cell, still running, clean":    {calls: [][]payload{cellRun, wait(cellGoes), wait(script("x"))}, late: "x"},
+		"cell, gone":                    {calls: [][]payload{cellRun, wait("exec cell 5 not found")}, want: true},
+		"cell, then a session":          {calls: [][]payload{cellRun, wait(script(jsonGoes))}, want: true, late: "first"},
+		"cell, then a session, clean":   {calls: [][]payload{cellRun, wait(script(jsonGoes)), poll(ended(0, "x"))}, late: "x"},
+	} {
+		var lines strings.Builder
+		for i, call := range tc.calls {
+			for _, p := range call {
+				p["call_id"] = fmt.Sprint(i)
+				require.NoError(t, json.NewEncoder(&lines).Encode(payload{"type": "response_item", "timestamp": fmt.Sprintf("2026-12-10T10:%02d:00Z", i), "payload": p}))
+			}
 		}
 		out := readTests(t, oneTranscript(t, true, lines.String()), 1<<20)
 		require.Len(t, out.Runs, 1, name)
 		assert.Equal(t, tc.want, out.Runs[0].Failed, name)
+		assert.True(t, strings.HasSuffix(out.Runs[0].Output, tc.late), "%s: %q", name, out.Runs[0].Output)
+		assert.Equal(t, "10:00", out.Runs[0].At.Format("15:04"), name)
+		if strings.HasPrefix(name, "text") {
+			assert.Contains(t, out.Runs[0].Output, "first", name)
+		}
 	}
 }
 
@@ -286,6 +402,23 @@ func TestTestOutput_RedactsBeforeItCuts(t *testing.T) {
 	assert.Equal(t, "line\n[gone]"+tail, out.Runs[0].Output)
 }
 
+func TestTestOutput_LateOutputIsRedactedAndCut(t *testing.T) {
+	secret := "SECRET" + strings.Repeat("k", 200)
+	redact := func(s string) string { return strings.ReplaceAll(s, secret, "[gone]") }
+	tail := strings.Repeat("t", testResultMax-100)
+	line := func(p map[string]any) string {
+		return jsonLine(map[string]any{"type": "response_item", "timestamp": "2026-12-10T10:00:00Z", "payload": p})
+	}
+	out, err := TestOutput(context.Background(), oneTranscript(t, true,
+		line(map[string]any{"type": "function_call", "call_id": "1", "arguments": `{"cmd":"go test"}`})+
+			line(map[string]any{"type": "function_call_output", "call_id": "1", "output": `{"session_id":7,"output":"` + strings.Repeat("a", 200) + `"}`})+
+			line(map[string]any{"type": "function_call", "name": "write_stdin", "call_id": "2", "arguments": `{"session_id":7}`})+
+			line(map[string]any{"type": "function_call_output", "call_id": "2", "output": `{"exit_code":0,"output":"` + secret + tail + `"}`})), redact, 1<<20)
+	require.NoError(t, err)
+	require.Len(t, out.Runs, 1)
+	assert.Equal(t, "[gone]"+tail, out.Runs[0].Output)
+}
+
 func TestReadShell(t *testing.T) {
 	type facts = shellFacts
 	runs := func(dir string) facts { return facts{runs: true, dir: dir} }
@@ -323,6 +456,7 @@ func TestReadShell(t *testing.T) {
 		"git switch main; git restore a.go":  wrote("/w", "/w"),
 		"git restore -S a.go; git clean -n; git clean -nd; git clean -d --dry-run":           {},
 		"git restore --staged -W a.go; git restore -SW a.go; git restore -S --worktree a.go": wrote("/w", "/w", "/w"),
+		"git restore -WS a.go; git restore -S -qW a.go; git restore -S -Wq a.go":             wrote("/w", "/w", "/w"),
 		"perl -0777pi -e s/a/b/ a.go":                                                     wrote("/w"),
 		"git restore --staged a.go":                                                       {},
 		"git am p; git clean -fd":                                                         wrote("/w", "/w"),

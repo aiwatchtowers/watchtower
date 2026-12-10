@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -113,10 +114,46 @@ func TestJudge_TestRunMustBeCurrentAndOurs(t *testing.T) {
 	}
 }
 
+// A run that went on after its first result and ended badly, read from the
+// transcript: its output names no test, and the pass before it is over.
+func TestJudge_LateBadEndEndsAnOlderPass(t *testing.T) {
+	for code, want := range map[string]string{"0": "met", "1": "open"} {
+		e := newJudgeEnv(t)
+		var text strings.Builder
+		at := e.clock.Add(-time.Hour)
+		add := func(kind string, payload map[string]any) {
+			at = at.Add(time.Minute)
+			require.NoError(t, json.NewEncoder(&text).Encode(map[string]any{"type": kind, "timestamp": at, "payload": payload}))
+		}
+		call := func(id, name, args, output string) {
+			add("response_item", map[string]any{"type": "function_call", "name": name, "call_id": id, "arguments": args})
+			add("response_item", map[string]any{"type": "function_call_output", "call_id": id, "output": output})
+		}
+		add("session_meta", map[string]any{"cwd": e.dir})
+		call("1", "exec_command", `{"cmd":"go test -v ."}`, "Process exited with code 0\nOutput:\n--- PASS: TestExport (0.01s)")
+		call("2", "exec_command", `{"cmd":"go test ."}`, "Process running with session ID 7\nOutput:\n")
+		call("3", "write_stdin", `{"session_id":7}`, "Process exited with code "+code+"\nOutput:\nx")
+		path := filepath.Join(t.TempDir(), "rollout.jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(text.String()), 0o600))
+		var err error
+		e.tests, err = sessionfeed.TestOutput(context.Background(), []sessionfeed.Conversation{{Path: path, Codex: true}}, func(s string) string { return s }, 1<<20)
+		require.NoError(t, err)
+		e.says(e.mark(0, "met", "seen", ev{Kind: "test", Ref: "TestExport"}), e.mark(1, "open", ""))
+		require.NoError(t, e.pass())
+		assert.Equal(t, want, e.goal().Criteria[0].Verdict, "exit code %s", code)
+	}
+}
+
 // Jest's short report has no mark on the line that names the failed test.
 func TestTestEvidence_NamedWithoutAStatusEndsThePass(t *testing.T) {
 	runs := []currentRun{{TestRun: sessionfeed.TestRun{Output: "  ✓ returns 404 (3 ms)"}}, {TestRun: sessionfeed.TestRun{Output: "  ● api › returns 404\n\n    expected 404"}}}
 	assert.False(t, testEvidence(runs, "returns 404", true))
+}
+
+// pytest's progress line names a file, not the test called like it.
+func TestTestEvidence_ProgressLineIsNeutral(t *testing.T) {
+	runs := []currentRun{{TestRun: sessionfeed.TestRun{Output: "tests/test_export.py::test_export PASSED"}}, {TestRun: sessionfeed.TestRun{Output: "tests/test_export.py ...... [ 50%]"}}}
+	assert.True(t, testEvidence(runs, "test_export", true))
 }
 
 // A run that matches no test of a package does not undo the package's pass.
@@ -187,6 +224,11 @@ func TestTestEvidence(t *testing.T) {
 		{"test_export", "pytest -n 2", "[gw0] [100%] PASSED tests/test_export.py::test_other", false, false},
 		{"test_export", "pytest -v", "tests/test_export.py::test_other PASSED [100%]", false, false},
 		{"test_export", "pytest -v", "tests/test_export.py::test_export PASSED [100%]", true, true},
+		{"test_export", "pytest", "tests/test_export.py ...... [ 50%]", false, false},
+		{"test_export", "pytest", "test_export.py ...... [ 50%]", false, false},
+		{"test_export", "pytest", "tests/test_export.py: test_export left a file", false, true},
+		{"tests/test_export.py", "pytest", "tests/test_export.py ...... [ 50%]", false, true},
+		{"StoreTests", "xcodebuild test", "Test case 'StoreTests.testExport()' passed", false, true},
 		{"test_a", "pytest -n 2", "[gw0] [100%] PASSED tests/x.py::test_b[test_a]", false, false},
 		{"test_a", "pytest -n 2", "[gw0] [100%] PASSED tests/x.py::test_b[a test_a b]", false, false},
 		{"test_a", "pytest -n 2", "[gw0] [100%] PASSED tests/x.py::TestX::test_a[b]", true, true},

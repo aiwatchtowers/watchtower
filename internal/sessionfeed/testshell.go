@@ -197,7 +197,7 @@ func flagDir(at string, words []string) string {
 var (
 	dryRunRe   = regexp.MustCompile(`^(?:--dry-run|-[dfiqxX]*n[a-zA-Z]*)$`)
 	stagedRe   = regexp.MustCompile(`^(?:--staged|-W?S)$`)
-	worktreeRe = regexp.MustCompile(`^(?:--worktree|-S?W)$`)
+	worktreeRe = regexp.MustCompile(`^(?:--worktree|-[a-zA-Z]*W[a-zA-Z]*)$`)
 )
 
 // gitWrites reports whether a git command changes the files of the tree.

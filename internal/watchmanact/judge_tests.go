@@ -266,16 +266,22 @@ func testStatus(line, name string, behind []string) string {
 	return ""
 }
 
-// nodeRe matches a pytest node id: the file, the names, a parameter id.
-var nodeRe = regexp.MustCompile(`([^\s:]+\.\w+::)[\w:]+(\[.*?\](?:\s|$))?`)
+var (
+	// nodeRe matches a pytest node id: the file, the names, a parameter id.
+	nodeRe = regexp.MustCompile(`([^\s:]+\.\w+::)[\w:]+(\[.*?\](?:\s|$))?`)
+	// extRe matches what makes the name before it a source file's.
+	extRe = regexp.MustCompile(`^(?:\.\w+)*\.(?:py|[cm]?[jt]sx?|go|swift|rs|rb|php|java|kt|cs)\b`)
+)
 
 // behindName is what follows name in line, for each place it stands as a
 // whole. "TestA/b" and "TestA-b" are other names than "TestA". In a pytest
-// node id a plain name is none of the file's and none of the parameters'.
+// node id a plain name is none of the file's and none of the parameters', and
+// nowhere is it a source file's name without the extension.
 func behindName(line, name string) []string {
 	word := func(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
 	var nodes [][]int
-	if !strings.Contains(name, "::") && !strings.Contains(name, "/") {
+	plain := !strings.Contains(name, "::") && !strings.Contains(name, "/")
+	if plain {
 		nodes = nodeRe.FindAllStringSubmatchIndex(line, -1)
 	}
 	beside := func(at int) bool {
@@ -290,7 +296,7 @@ func behindName(line, name string) []string {
 		start, end := from+i, from+i+len(name)
 		before, _ := utf8.DecodeLastRuneInString(line[:start])
 		after, _ := utf8.DecodeRuneInString(line[end:])
-		if !word(before) && !word(after) && after != '/' && after != '-' && !beside(start) {
+		if !word(before) && !word(after) && after != '/' && after != '-' && !beside(start) && !(plain && extRe.MatchString(line[end:])) {
 			out = append(out, line[end:])
 		}
 		from = end

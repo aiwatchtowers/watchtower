@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,8 +38,9 @@ type TestRun struct {
 	Dir     string
 	Command string // whole, redacted
 	Output  string // redacted, its end
-	// Failed: the transcript says the command ended badly (an error, an exit
-	// code, stopped), at once or later.
+	// Failed: the command did not end cleanly. It ended badly (an error, an
+	// exit code, stopped), or its result said it still runs and the transcript
+	// shows no clean end since.
 	Failed bool
 }
 
@@ -95,7 +97,7 @@ func TestOutput(ctx context.Context, convs []Conversation, redact func(string) s
 		if cut {
 			unread(firstStamp(buf, f.mod))
 		}
-		c.open, c.ran = map[string]testCall{}, map[string]int{}
+		c.open, c.live, c.cells, c.runs = map[string]testCall{}, map[string]*openRun{}, map[string]string{}, nil
 		if f.codex {
 			c.codex(buf)
 		} else {
@@ -104,6 +106,9 @@ func TestOutput(ctx context.Context, convs []Conversation, redact func(string) s
 		for _, call := range c.open { // no result: cut short, or still running
 			c.edit(call.at, call.before...)
 			c.edit(call.at, call.after...)
+		}
+		for _, run := range c.runs {
+			c.ev.Runs = append(c.ev.Runs, c.closed(run))
 		}
 	}
 	slices.SortStableFunc(c.ev.Runs, func(a, b TestRun) int { return a.At.Compare(b.At) })
@@ -173,22 +178,55 @@ type testCall struct {
 	at       time.Time
 	command  string
 	fileTool bool
-	session  string // the running Codex command it goes on with
+	polls    string // the key in live it asks for news
 	shellFacts
+}
+
+// openRun is a run of the transcript being read: more may come to it.
+type openRun struct {
+	TestRun
+	output []string // raw, a piece of each result
+	going  int      // its keys in live: what has not ended
 }
 
 type testReader struct {
 	redact func(string) string
 	ev     TestEvidence
 	open   map[string]testCall
-	ran    map[string]int // index in ev.Runs, by call id or Codex session
+	runs   []*openRun
+	// live are the parts of runs that still run: a Claude call in the
+	// background by its id, a Codex session or script cell.
+	live  map[string]*openRun
+	cells map[string]string // a cell that goes on with a poll: what it polls
 }
 
-// failedLater marks a run whose bad end came after its call's result.
-func (c *testReader) failedLater(key string) {
-	if i, ok := c.ran[key]; ok {
-		c.ev.Runs[i].Failed = true
+// goesOn notes that the part key of run still runs.
+func (c *testReader) goesOn(run *openRun, key string) {
+	if c.live[key] != run {
+		c.live[key] = run
+		run.going++
 	}
+}
+
+// ended closes the part key of a run; only its first end counts.
+func (c *testReader) ended(key string, failed bool) {
+	if run := c.live[key]; run != nil {
+		delete(c.live, key)
+		run.going--
+		run.Failed = run.Failed || failed
+	}
+}
+
+// closed is run as the transcript leaves it. What it printed is put together
+// before redact sees it, and cut last.
+func (c *testReader) closed(run *openRun) TestRun {
+	run.Failed = run.Failed || run.going > 0
+	out := strings.ToValidUTF8(strings.TrimSpace(c.redact(strings.Join(run.output, "\n"))), "")
+	if len(out) > testResultMax {
+		out = string(dropPartialHead([]byte(out[len(out)-testResultMax:]), true))
+	}
+	run.Output = out
+	return run.TestRun
 }
 
 // notCodeRe matches the files whose change ages no test run.
@@ -204,34 +242,46 @@ func (c *testReader) edit(at time.Time, paths ...string) {
 
 // result closes a call. An edit counts from the moment it was surely there;
 // one in front of the runner, in the runner's own command, from the run's
-// start.
-func (c *testReader) result(id, stamp, output string, failed bool) {
+// start. The run it was comes back, nil when it was none.
+func (c *testReader) result(id, stamp, output string, failed bool) *openRun {
 	call, ok := c.open[id]
 	if !ok {
-		return
+		return nil
 	}
 	delete(c.open, id)
 	if call.fileTool && failed {
-		return // nothing was written
+		return nil // nothing was written
 	}
 	end, _ := time.Parse(time.RFC3339Nano, stamp)
 	c.edit(end, call.after...)
 	if !call.runs {
 		c.edit(end, call.before...)
-		return
+		return nil
 	}
 	c.edit(call.at, call.before...)
-	output = strings.ToValidUTF8(strings.TrimSpace(c.redact(output)), "")
-	if len(output) > testResultMax {
-		output = string(dropPartialHead([]byte(output[len(output)-testResultMax:]), true))
-	}
-	c.ran[id] = len(c.ev.Runs)
-	c.ev.Runs = append(c.ev.Runs, TestRun{At: call.at, Dir: call.dir, Command: c.redact(call.command), Output: output, Failed: failed})
+	run := &openRun{TestRun: TestRun{At: call.at, Dir: call.dir, Command: c.redact(call.command), Failed: failed}, output: []string{output}}
+	c.runs = append(c.runs, run)
+	return run
 }
 
-// taskFailedRe finds the notice of a background command that ended badly, in
-// a line as it stands in the file.
-var taskFailedRe = regexp.MustCompile(`<tool-use-id>([^<]+)</tool-use-id>(?:[^<]|</?output-file>)*<status>(?:failed|killed|stopped)</status>`)
+// noticeLead starts the text Claude Code may put in front of a notice.
+const noticeLead = "[SYSTEM NOTIFICATION"
+
+// notices closes the background commands a user record's content says ended:
+// cleanly only with the exit code 0.
+func (c *testReader) notices(content json.RawMessage) {
+	msg, _, _ := decodeUserContent(content)
+	for _, text := range msg.texts {
+		i := strings.Index(text, taskOpen)
+		if i < 0 || strings.TrimSpace(text[:i]) != "" && !strings.HasPrefix(text, noticeLead) {
+			continue
+		}
+		kids, _ := parseTaskChildren(text[i:])
+		if t := taskRef(taskFields(kids)); t != nil && t.Status != "" {
+			c.ended(t.ToolUseID, t.Status != "completed" || t.ExitCode == nil || *t.ExitCode != 0)
+		}
+	}
+}
 
 func (c *testReader) claude(buf []byte) {
 	for line := range bytes.Lines(buf) {
@@ -243,23 +293,33 @@ func (c *testReader) claude(buf []byte) {
 		if json.Unmarshal(line, &r) != nil {
 			continue
 		}
-		if r.Type == "user" || r.Type == "attachment" {
-			for _, m := range taskFailedRe.FindAllSubmatch(line, -1) {
-				c.failedLater(string(m[1]))
+		switch r.Type {
+		case "user":
+			c.notices(r.Message.Content)
+		case "attachment":
+			var att struct {
+				Prompt json.RawMessage `json:"prompt"`
+			}
+			if json.Unmarshal(r.Attachment, &att) == nil {
+				c.notices(att.Prompt)
 			}
 		}
 		if json.Unmarshal(r.Message.Content, &blocks) != nil {
 			continue
 		}
 		var res struct {
-			Interrupted bool `json:"interrupted"`
+			Interrupted bool   `json:"interrupted"`
+			Background  string `json:"backgroundTaskId"`
 		}
 		_ = json.Unmarshal(r.Result, &res) // a text when the tool failed
 		at, _ := time.Parse(time.RFC3339Nano, r.Timestamp)
 		for _, b := range blocks {
 			switch {
 			case r.Type == "user" && b.Type == "tool_result":
-				c.result(b.ToolUseID, r.Timestamp, resultText(b.Content), b.IsError || res.Interrupted)
+				run := c.result(b.ToolUseID, r.Timestamp, resultText(b.Content), b.IsError || res.Interrupted)
+				if run != nil && res.Background != "" {
+					c.goesOn(run, b.ToolUseID)
+				}
 			case r.Type == "assistant" && b.Type == "tool_use":
 				var in struct {
 					Command  string `json:"command"`
@@ -309,10 +369,18 @@ func (c *testReader) codex(buf []byte) {
 		switch p.Type {
 		case "function_call":
 			var args struct {
-				Workdir string `json:"workdir"`
+				Workdir string      `json:"workdir"`
+				Session json.Number `json:"session_id"`
+				Cell    string      `json:"cell_id"`
 			}
 			_ = json.Unmarshal([]byte(p.Arguments), &args)
 			call.command = codexCommand(p.Arguments)
+			switch p.Name {
+			case "write_stdin":
+				call.polls = sessionKey + args.Session.String()
+			case "wait":
+				call.polls = cmp.Or(c.cells[cellKey+args.Cell], cellKey+args.Cell)
+			}
 			dir := under(cwd, args.Workdir)
 			call.shellFacts = readShell(call.command, dir)
 			if !call.patched {
@@ -323,24 +391,50 @@ func (c *testReader) codex(buf []byte) {
 				call.after = patchFiles(p.Input, cwd)
 			} else {
 				call.command, call.shellFacts = readScript(p.Input, cwd)
+				if m := sessionRe.FindStringSubmatch(p.Input); m != nil && strings.Contains(p.Input, "write_stdin") {
+					call.polls = sessionKey + m[1]
+				}
 			}
 		case "function_call_output", "custom_tool_call_output":
-			output, session, failed := codexRunOutput(p.Output)
-			if failed {
-				c.failedLater(c.open[p.CallID].session)
-			}
-			c.result(p.CallID, l.Timestamp, output, failed)
-			if i, ok := c.ran[p.CallID]; ok && session != "" {
-				c.ran["session "+session] = i
-			}
+			c.codexResult(p.CallID, l.Timestamp, readCodexResult(p.Output))
 			continue
 		default:
 			continue
 		}
-		if m := sessionRe.FindStringSubmatch(p.Arguments + p.Input); m != nil {
-			call.session = "session " + m[1]
-		}
 		c.open[p.CallID] = call
+	}
+}
+
+// codexResult closes a call: a run of its own, news of one that still runs,
+// or both.
+func (c *testReader) codexResult(id, stamp string, res codexResult) {
+	polls := c.open[id].polls
+	polled := c.live[polls]
+	run := c.result(id, stamp, res.output, res.failed)
+	cell := strings.HasPrefix(polls, cellKey)
+	if polled != nil {
+		if run == nil { // else the output is the new run's
+			polled.output = append(polled.output, res.output)
+		}
+		// What a script polled has ended only if an exit code says so: the
+		// script's own end is none of it.
+		if !slices.Contains(res.going, polls) && (res.exited || cell && res.scriptEnded) {
+			c.ended(polls, res.failed)
+		}
+	}
+	for _, key := range res.going {
+		delete(c.cells, key)
+		switch {
+		case key == polls:
+		case run != nil:
+			c.goesOn(run, key)
+		case polls == "":
+			delete(c.live, key) // another command has the id now
+		case polled != nil && cell && c.live[key] == nil:
+			c.goesOn(polled, key)
+		case polled != nil && strings.HasPrefix(key, cellKey):
+			c.cells[key] = polls
+		}
 	}
 }
 
@@ -431,41 +525,122 @@ func (f *shellFacts) then(g shellFacts) {
 
 var templateEscapes = strings.NewReplacer("\\\\", "\\", "\\`", "`", "\\$", "$", "\\n", "\n")
 
-var (
-	sessionRe = regexp.MustCompile(`\bsession_id["']?\s*:\s*(\d+)`)
-	// badEndRe finds a bad end where the result is text.
-	badEndRe = regexp.MustCompile(`(?m)^(?:Exit code:|Process exited with code) -?[1-9]|^(?:Script failed|command timed out|aborted by user)|"exit_code":\s*-?[1-9]`)
+// The keys of what still runs, in front of its id.
+const (
+	sessionKey = "session "
+	cellKey    = "cell "
 )
 
-// codexRunOutput is the text a shell call printed: a string, or text blocks,
-// one of which may be the call's result object. session is set when the
-// command still runs, failed when it ended badly.
-func codexRunOutput(raw json.RawMessage) (output, session string, failed bool) {
-	type text struct {
+var (
+	sessionRe = regexp.MustCompile(`\bsession_id["']?\s*:\s*(\d+)`)
+	// codexHeadRe matches the lines a tool puts in front of what was printed.
+	codexHeadRe = regexp.MustCompile(`\A(?:(?:Chunk ID|Wall time|Exit code|Process (?:exited|running)|Script (?:completed|failed|terminated|running)|Original token count|Total output lines|Warning: truncated output|command timed out|aborted by user)[^\n]*(?:\n|\z))*`)
+	codexExitRe = regexp.MustCompile(`(?m)^(?:Exit code:|Process exited with code) (-?\d+)`)
+	codexGoesRe = regexp.MustCompile(`(?m)^(?:Process running with (session) ID|Script running with (cell) ID) (\S+)`)
+	scriptEndRe = regexp.MustCompile(`(?m)^Script (?:completed|failed|terminated)`)
+	codexStopRe = regexp.MustCompile(`(?m)^(?:Script (?:failed|terminated)|command timed out|aborted by user)`)
+	// cutObjectRe matches a result object that was cut inside its output.
+	cutObjectRe = regexp.MustCompile(`\A(?:Warning: truncated output[^\n]*\n(?:Total output lines[^\n]*\n)?\s*)?(\{"chunk_id":"\w*"(?:,"\w+":-?[\d.]+)+),"output":"`)
+)
+
+// codexResult is what a call's result says.
+type codexResult struct {
+	output      string
+	going       []string // the keys of what still runs
+	exited      bool     // an exit code stands in it
+	scriptEnded bool
+	failed      bool
+}
+
+func (r *codexResult) exit(code int) {
+	r.exited = true
+	r.failed = r.failed || code != 0
+}
+
+// readCodexResult reads a string, or text blocks: the tool's header, then what
+// its script printed, a command's result object among it. A status is read
+// from the header and the objects, never from what a command printed.
+func readCodexResult(raw json.RawMessage) codexResult {
+	type textBlock struct {
 		Text string `json:"text"`
 	}
-	var blocks []text
+	var blocks []textBlock
+	var r codexResult
 	if json.Unmarshal(raw, &blocks) != nil {
-		s, isErr := codexOutputText(raw)
-		blocks, failed = []text{{s}}, isErr
+		text, failed := codexOutputText(raw)
+		blocks, r.failed = []textBlock{{text}}, failed
 	}
 	var out []string
-	for _, b := range blocks {
-		var res struct {
-			Output   string      `json:"output"`
-			Session  json.Number `json:"session_id"`
-			ExitCode int         `json:"exit_code"`
-			Metadata struct {
-				ExitCode int `json:"exit_code"`
-			} `json:"metadata"`
-		}
-		if json.Unmarshal([]byte(b.Text), &res) == nil {
-			b.Text, session = res.Output, cmp.Or(res.Session.String(), session)
-			failed = failed || res.ExitCode != 0 || res.Metadata.ExitCode != 0
-		} else {
-			failed = failed || badEndRe.MatchString(b.Text)
+	for i, b := range blocks {
+		if texts, ok := r.object([]byte(b.Text)); ok {
+			out = append(out, texts...)
+			continue
 		}
 		out = append(out, b.Text)
+		if m := cutObjectRe.FindStringSubmatch(b.Text); m != nil {
+			r.object([]byte(m[1] + "}"))
+		} else if i == 0 {
+			r.head(codexHeadRe.FindString(b.Text))
+		}
 	}
-	return strings.Join(out, "\n"), session, failed
+	r.output = strings.Join(out, "\n")
+	return r
+}
+
+func (r *codexResult) head(head string) {
+	if m := codexExitRe.FindStringSubmatch(head); m != nil {
+		code, err := strconv.Atoi(m[1])
+		if err != nil {
+			code = -1
+		}
+		r.exit(code)
+	}
+	if m := codexGoesRe.FindStringSubmatch(head); m != nil {
+		r.going = append(r.going, m[1]+m[2]+" "+m[3])
+	}
+	r.scriptEnded = scriptEndRe.MatchString(head)
+	r.failed = r.failed || codexStopRe.MatchString(head)
+}
+
+// object reads a command's result object, or a list with some in it, and
+// returns what the commands printed; false when raw is neither.
+func (r *codexResult) object(raw json.RawMessage) ([]string, bool) {
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) == nil {
+		var out []string
+		found := false
+		for _, e := range list {
+			texts, ok := r.object(e)
+			out, found = append(out, texts...), found || ok
+		}
+		return out, found
+	}
+	var o struct {
+		Output   *string     `json:"output"`
+		Session  json.Number `json:"session_id"`
+		ExitCode *int        `json:"exit_code"`
+		Metadata struct {
+			ExitCode *int `json:"exit_code"`
+		} `json:"metadata"`
+		Value json.RawMessage `json:"value"` // of a settled promise
+	}
+	if json.Unmarshal(raw, &o) != nil {
+		return nil, false
+	}
+	if o.Value != nil {
+		return r.object(o.Value)
+	}
+	code := cmp.Or(o.ExitCode, o.Metadata.ExitCode)
+	switch {
+	case code != nil:
+		r.exit(*code)
+	case o.Session != "":
+		r.going = append(r.going, sessionKey+o.Session.String())
+	case o.Output == nil:
+		return nil, false
+	}
+	if o.Output == nil {
+		return nil, true
+	}
+	return []string{*o.Output}, true
 }
