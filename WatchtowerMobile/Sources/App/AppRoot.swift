@@ -561,6 +561,10 @@ final class AppRoot {
         let heartbeat: HeartbeatPayload?
         let reading: Result<Keybox?, Error>?
         do {
+            // The DataZone heartbeat only, never the merged one (`ReplicaStore.heartbeat(from:store:)`, #2771, spec
+            // 2026-12-09-relay-heartbeat-first-design "Phone — app"): the removal check takes a heartbeat newer than the
+            // link as proof the data after linking arrived, and the mailbox's copy of the Mac's stamp proves nothing
+            // about the data zone.
             (heartbeat, reading) = try store.reader.read { db in
                 (
                     try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db),

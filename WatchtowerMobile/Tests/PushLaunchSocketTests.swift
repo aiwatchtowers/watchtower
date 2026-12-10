@@ -105,6 +105,43 @@ final class PushLaunchSocketTests: XCTestCase {
         XCTAssertTrue(has(bed, session, "second"), "the rest lands at the pull's end")
     }
 
+    /// #2771: the Mac's mailbox copy of its heartbeat stamp, read while the data pull still waits on its second page:
+    /// the Mac shows online and the freshness line says the load instead of "not sending updates".
+    func testTheMailboxCopyShowsTheMacAliveWhileTheDataStillLoads() async throws {
+        let gate = DataPageGate()
+        let bed = try await Bed.make(self, on: .relay, relayHTTP: gate.wrap) { _ in NoSocketDialer() }
+        addTeardownBlock { gate.release() }
+        let session = try bed.session()
+        await session.waitForBoot()
+        let dataAt = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 3 * 3_600).rounded(.down))
+        try await bed.publishRelayHeartbeat(updatedAt: dataAt)
+        _ = await session.refresh(.pull)
+        XCTAssertEqual(session.heartbeat?.updatedAt, dataAt, "the night's last heartbeat")
+
+        var limits = bed.fake.limits
+        limits.changesPageBytes = 1
+        bed.fake.limits = limits
+        try await bed.publishBriefings(["first", "second"], on: .relay)
+        let copyAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        try await bed.writeHeartbeatCopy(updatedAt: copyAt)
+
+        gate.holdSecondPage()
+        let fetch = Task { await session.refresh(.pull) }
+        try await poll({ gate.isHolding }, "the pull asked for its second data page")
+        try await poll({ session.heartbeat?.updatedAt == copyAt }, "the mailbox copy is read while the data pull waits")
+
+        let now = Date()
+        let beat = try XCTUnwrap(session.heartbeat)
+        XCTAssertEqual(beat.dataUpdatedAt, dataAt, "the data's own stamp untouched")
+        XCTAssertEqual(MacReachability.of(heartbeat: beat.updatedAt, linked: true, now: now), .online)
+        let line = ReplicaFreshness(
+            heartbeat: beat, linked: true, relayUnansweredSince: nil, loadProgressAt: session.loadProgressAt, now: now)
+        XCTAssertEqual(line?.state, .catchingUp)
+
+        gate.release()
+        _ = await fetch.value
+    }
+
     func testAForegroundLaunchConnectsAsToday() async throws {
         let bed = try await Bed.make(self, on: .relay)
         let session = try bed.session()

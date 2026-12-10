@@ -878,6 +878,33 @@ final class Bed {
         }
     }
 
+    /// The Mac's heartbeat stamped `updatedAt` in its relay data zone.
+    func publishRelayHeartbeat(updatedAt: Date) async throws {
+        let beat = HeartbeatPayload(
+            updatedAt: updatedAt, appVersion: "1", hubID: hubID, macName: "Acme Mac", flavor: .default,
+            lastPublishAt: updatedAt, lastRelayAt: updatedAt, relayBacklog: 0, accounts: [], enabledAt: updatedAt,
+            ownerUser: "", sharing: .none)
+        try await macSave(try CloudRecordFactory.record(for: beat, modifiedAt: updatedAt), zone: "data/\(mac.deviceID)")
+    }
+
+    /// The Mac's copy of its heartbeat stamp in this phone's relay mailbox (#2771), sealed as the Go hub does.
+    func writeHeartbeatCopy(updatedAt: Date) async throws {
+        let keys = TestE2E.hub(epoch: 1, firstSeq: TestPhone.nextSeqBlock())
+        let phoneSide = try TestPhone.transport()
+        let named = try await phoneSide.heartbeatCopyWireName()
+        let wire = try XCTUnwrap(named)
+        let frame = InnerFrame(
+            kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat",
+            payload: Data("{\"updated_at\":\(Int(updatedAt.timeIntervalSince1970))}".utf8))
+        let envelope = try EnvelopeSealer.sealSymmetric(
+            frame, envelopeClass: .relayToPhone, key: try keys.relayKey(.hubToPhone, deviceID: TestE2E.deviceID, epoch: 1),
+            hubID: TestE2E.hubID, senderID: TestE2E.hubID, epoch: 1, seq: try keys.nextSeq(),
+            context: EnvelopeContext(zone: .relay, wireName: wire), signer: nil)
+        try await macSaveSealed(
+            CloudRecord(recordName: wire, zone: .relay, kind: WireKind.envelope, modifiedAt: updatedAt, payload: envelope),
+            zone: "relay/\(mac.deviceID)/\(phone.deviceID)")
+    }
+
     /// The sealed keybox of `epoch` for this phone, as `transport_switched` carries it (base64url).
     private func sealedKeybox(epoch: UInt32) async throws -> String {
         let grant = DeviceGrant(
