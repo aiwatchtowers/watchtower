@@ -174,4 +174,102 @@ extension HostedRelayTransportTests {
         intercepting.releaseGet()
         await settle("the data pull ends") { (try? self.names(store, .data)) == ["d1", "d2"] }
     }
+
+    // MARK: - A lane fails while another still runs
+
+    /// The pull whose mailbox read failed (the first `failing` ones do) while its data page is still held.
+    private func failTheMailboxBesideHeldData(
+        _ rig: LaneRig, failing: Int
+    ) async throws -> (pull: Task<Void, any Error>, mailboxReads: OSAllocatedUnfairLock<Int>) {
+        let data = dataZone(rig.mac)
+        try await macSave(rig.mac, data, "d2")
+        rig.intercepting.holdNext { request in
+            if case .changes(let changes) = request.op { return changes.zone == data }
+            return false
+        }
+        let reads = failReads(rig.intercepting, mailbox(rig.mac, rig.phone), times: failing)
+        let transport = rig.transport
+        let pull = Task { try await transport.pull() }
+        await settle("the mailbox read failed while the data page is held") {
+            reads.withLock { $0 } == 1 && rig.intercepting.holding
+        }
+        // Give the pull every chance to take the failure in.
+        for _ in 0..<1_000 { await Task.yield() }
+        return (pull, reads)
+    }
+
+    private func assertFails(_ pull: Task<Void, any Error>, _ what: String, line: UInt = #line) async {
+        do {
+            try await pull.value
+            XCTFail("\(what) did not fail", line: line)
+        } catch {
+            XCTAssertFalse(error is CancellationError, "\(what) failed with the mailbox read's failure", line: line)
+        }
+    }
+
+    /// The mailbox read fails at the start of a long data pull; the Mac's next heartbeat copy lands in the mailbox
+    /// during it. Its event is read at once, not after the data zone; the pull still reports its first failure.
+    func testMailboxEventAfterItsLaneFailedIsReadWhileTheDataPageIsHeld() async throws {
+        let rig = try await readBothZones()
+        let (transport, store, intercepting) = (rig.transport, rig.store, rig.intercepting)
+        let mailboxZone = mailbox(rig.mac, rig.phone)
+        defer { intercepting.release() }
+        let (pull, reads) = try await failTheMailboxBesideHeldData(rig, failing: 1)
+        let pages = await recordPageZones(transport)
+
+        let seq = try await macSave(rig.mac, mailboxZone, "m2")
+        await transport.handle(.zoneChanged(zone: mailboxZone, seq: seq))
+        await settle("the mailbox is read before the data page comes") { pages.withLock { $0 } == [.relay] }
+        XCTAssertTrue(intercepting.holding, "the data page is still held")
+        XCTAssertEqual(try names(store, .relay), ["m1", "m2"])
+
+        intercepting.release()
+        await assertFails(pull, "the pull")
+        await settle("nothing runs after the pull") { await transport.eventPullsIdle }
+        XCTAssertEqual(try names(store, .data), ["d1", "d2"], "the data lane ran to its end")
+        XCTAssertEqual(reads.withLock { $0 }, 2, "the failed read, then the event's, once")
+    }
+
+    /// With no new event the failed mailbox is not read again beside the held data page, not even for a fetch that
+    /// joins the pull.
+    func testAFailedLaneIsNotReadAgainBesideTheHeldDataPageWithoutANewEvent() async throws {
+        let rig = try await readBothZones()
+        let (transport, intercepting) = (rig.transport, rig.intercepting)
+        defer { intercepting.release() }
+        let (pull, reads) = try await failTheMailboxBesideHeldData(rig, failing: 1)
+        XCTAssertEqual(reads.withLock { $0 }, 1, "no event: not read again")
+
+        let fetch = Task { try await transport.pull(only: [.relay]) }
+        await settle("the fetch joined the pull") { await transport.zonesToPull.contains(.relay) }
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertEqual(reads.withLock { $0 }, 1, "a fetch's zone starts no lane after a failure")
+        XCTAssertTrue(intercepting.holding, "the data page is still held")
+
+        intercepting.release()
+        await assertFails(pull, "the pull")
+        await assertFails(fetch, "the fetch that joined it")
+        await settle("nothing runs after the pull") { await transport.eventPullsIdle }
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+    }
+
+    /// The event's read after the failure fails too: one read per event, beside the held data page and after it.
+    func testAnEventsReadThatFailsAfterAFailedLaneIsNotRetried() async throws {
+        let rig = try await readBothZones()
+        let (transport, intercepting) = (rig.transport, rig.intercepting)
+        let mailboxZone = mailbox(rig.mac, rig.phone)
+        defer { intercepting.release() }
+        let (pull, reads) = try await failTheMailboxBesideHeldData(rig, failing: 2)
+
+        let seq = try await macSave(rig.mac, mailboxZone, "m2")
+        await transport.handle(.zoneChanged(zone: mailboxZone, seq: seq))
+        await settle("the event's read went out") { reads.withLock { $0 } == 2 }
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertEqual(reads.withLock { $0 }, 2, "not retried beside the held data page")
+        XCTAssertTrue(intercepting.holding)
+
+        intercepting.release()
+        await assertFails(pull, "the pull")
+        await settle("nothing runs after the pull") { await transport.eventPullsIdle }
+        XCTAssertEqual(reads.withLock { $0 }, 2, "not retried after it")
+    }
 }

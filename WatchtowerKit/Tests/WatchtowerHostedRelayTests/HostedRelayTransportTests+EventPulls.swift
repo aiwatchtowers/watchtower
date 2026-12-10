@@ -16,10 +16,11 @@ extension HostedRelayTransport {
 /// #2771: a socket event's pull runs beside the event reader, which no longer waits for it. The event keeps its read
 /// when the pull it joined fails, and a stale attach (an earlier one, a stopped one) starts none.
 extension HostedRelayTransportTests {
-    private func failDataReads(_ intercepting: InterceptingRelayHTTP, _ data: String, times: Int?) -> OSAllocatedUnfairLock<Int> {
+    /// Fails the next `times` reads of `zone` over HTTPS (nil: every one); counts them all.
+    func failReads(_ intercepting: InterceptingRelayHTTP, _ zone: String, times: Int?) -> OSAllocatedUnfairLock<Int> {
         let reads = OSAllocatedUnfairLock(initialState: 0)
         intercepting.answer { request in
-            guard case .changes(let changes) = request.op, changes.zone == data else { return nil }
+            guard case .changes(let changes) = request.op, changes.zone == zone else { return nil }
             let read = reads.withLock { count -> Int in
                 count += 1
                 return count
@@ -41,7 +42,7 @@ extension HostedRelayTransportTests {
             if case .changes(let changes) = request.op { return changes.zone == data }
             return false
         }
-        let reads = failDataReads(intercepting, data, times: 1)
+        let reads = failReads(intercepting, data, times: 1)
         let pull = Task { try await transport.pull(only: [.data]) }
         await settle("the data read is held") { intercepting.holding }
 
@@ -64,7 +65,7 @@ extension HostedRelayTransportTests {
         let rig = try await readBothZones()
         let (transport, intercepting, mac) = (rig.transport, rig.intercepting, rig.mac)
         let data = dataZone(mac)
-        let reads = failDataReads(intercepting, data, times: nil)
+        let reads = failReads(intercepting, data, times: nil)
         let seq = try await macSave(mac, data, "d2")
 
         await transport.handle(.zoneChanged(zone: data, seq: seq))
@@ -91,14 +92,20 @@ extension HostedRelayTransportTests {
         await settle("the connect's first reads ended") { await transport.eventPullsIdle }
         let generation = await transport.attachGeneration
 
+        let reads = try changesSinces(mailboxZone)
+
         await transport.handle(.zoneChanged(zone: mailboxZone, seq: 99), generation: generation - 1)
         var running = await transport.pullTask
         XCTAssertNil(running, "an earlier attach's event")
+        await settle("nothing runs after an earlier attach's event") { await transport.eventPullsIdle }
+        XCTAssertEqual(try changesSinces(mailboxZone), reads, "an earlier attach's event reads nothing")
 
         await transport.stop()
         await transport.handle(.zoneChanged(zone: mailboxZone, seq: 99), generation: generation)
         running = await transport.pullTask
         XCTAssertNil(running, "an event dequeued before the stop")
+        await settle("nothing runs after an event dequeued before the stop") { await transport.eventPullsIdle }
+        XCTAssertEqual(try changesSinces(mailboxZone), reads, "an event dequeued before the stop reads nothing")
     }
 
     /// A cancelled pull still ends behind a held download while the socket detaches and attaches again: the event of
@@ -148,5 +155,114 @@ extension HostedRelayTransportTests {
         intercepting.releaseGet()
         _ = try? await leaving.value
         await settle("the new attach's event is read") { (try? self.names(store, .relay)) == ["m1", "m2", "m3"] }
+    }
+
+    // MARK: - The server stops the socket
+
+    /// An attached transport whose data event's pull is held on its attachment's download.
+    private struct HeldEventPull {
+        let transport: HostedRelayTransport
+        let store: TransportStore
+        let intercepting: InterceptingRelayHTTP
+        let mac: HostedRelayClient
+        let data: String
+        let mailboxZone: String
+        let generation: Int
+    }
+
+    private func holdAnEventPull() async throws -> HeldEventPull {
+        var http: InterceptingRelayHTTP?
+        let (mac, phone) = try await hub { base in
+            let intercepting = InterceptingRelayHTTP(base)
+            http = intercepting
+            return intercepting
+        }
+        let intercepting = try XCTUnwrap(http)
+        let data = dataZone(mac)
+        let mailboxZone = mailbox(mac, phone)
+        try await macSave(mac, data, "d1")
+        try await macSave(mac, mailboxZone, "m1")
+        let store = try TransportStore.inMemory()
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
+        await transport.start()
+        await waitUntilLive(await transport.session)
+        await settle("the connect's first reads ended") {
+            await transport.eventPullsIdle
+                && (try? self.names(store, .data)) == ["d1"] && (try? self.names(store, .relay)) == ["m1"]
+        }
+        intercepting.holdNextGet { _ in true }
+        let attachment = try await macUpload(mac, data, Data("blob".utf8))
+        try await macSave(mac, data, "d2", attachmentID: attachment)
+        await settle("the data event's pull is held on the download") { intercepting.holdingGet }
+        return HeldEventPull(
+            transport: transport, store: store, intercepting: intercepting, mac: mac, data: data,
+            mailboxZone: mailboxZone, generation: await transport.attachGeneration
+        )
+    }
+
+    /// The server stops the socket while an event's pull runs, with the data zone owed again by another event; the
+    /// pull then fails. The attach those events came from is gone: nothing more is read.
+    func testAServerStopWhileAnEventPullRunsStartsNoReadAfterItsFailure() async throws {
+        let held = try await holdAnEventPull()
+        let (transport, intercepting) = (held.transport, held.intercepting)
+        defer { intercepting.releaseGet() }
+        try await macSave(held.mac, held.data, "d3")
+        await settle("the second event owes the data zone again") { await transport.zonesToPull.contains(.data) }
+        let reads = try changesSinces(held.data)
+
+        await transport.handle(.stopped(.unsupportedVersion), generation: held.generation)
+        intercepting.download { _ in 500 }
+        intercepting.releaseGet()
+
+        await settle("the failed pull ended") { await transport.eventPullsIdle }
+        XCTAssertEqual(try changesSinces(held.data), reads, "a stopped attach's event is not read again")
+    }
+
+    /// The same stop, and the transport attaches again before the old pull has ended: the new attach inherits no read
+    /// the old one's events owed, and its own event is read.
+    func testANewAttachAfterAServerStopInheritsNoReadOfTheOldOne() async throws {
+        let held = try await holdAnEventPull()
+        let (transport, intercepting, store) = (held.transport, held.intercepting, held.store)
+        defer { intercepting.releaseGet() }
+        try await macSave(held.mac, held.data, "d3")
+        await settle("the second event owes the data zone again") { await transport.zonesToPull.contains(.data) }
+        let reads = try changesSinces(held.data)
+
+        await transport.handle(.stopped(.unreachable), generation: held.generation)
+        await transport.connectIfWanted()
+        await waitUntilLive(await transport.session)
+        let generation = await transport.attachGeneration
+        XCTAssertEqual(generation, held.generation + 1, "attached again")
+        XCTAssertTrue(intercepting.holdingGet, "the old attach's pull still runs")
+        intercepting.download { _ in 500 }
+        intercepting.releaseGet()
+
+        await settle("the old attach's pull ended") { await transport.eventPullsIdle }
+        XCTAssertEqual(try changesSinces(held.data), reads, "the old attach's event is not read for the new one")
+
+        try await macSave(held.mac, held.mailboxZone, "m2")
+        await settle("the new attach's own event is read") { (try? self.names(store, .relay)) == ["m1", "m2"] }
+    }
+
+    /// An event that waits for a cancelled pull to end is dropped when the server stops the socket meanwhile.
+    func testAServerStopDropsTheEventWaitingForACancelledPull() async throws {
+        let held = try await holdAnEventPull()
+        let (transport, intercepting) = (held.transport, held.intercepting)
+        defer { intercepting.releaseGet() }
+        let leaving = Task { try await transport.pull() }
+        leaving.cancel()
+        await settle("the pull is cancelled, still ending") { await transport.pullTask?.isCancelled == true }
+        try await macSave(held.mac, held.mailboxZone, "m2")
+        await settle("the event waits for the cancelled pull") { await transport.afterCancelledPullWatcher != nil }
+        let reads = try changesSinces(held.mailboxZone)
+
+        await transport.handle(.stopped(.unsupportedVersion), generation: held.generation)
+        intercepting.releaseGet()
+        _ = try? await leaving.value
+
+        await settle("the cancelled pull ended") { await transport.eventPullsIdle }
+        // Give a late watcher every chance to start a read.
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertEqual(try changesSinces(held.mailboxZone), reads, "a stopped attach's waiting event is not read")
     }
 }

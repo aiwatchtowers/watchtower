@@ -35,9 +35,9 @@ extension HostedRelayTransport {
 
     /// A socket event's pull of `lanes`, started or joined without waiting for it (#2771): the zones are owed and the
     /// lanes woken (or a pull started) in this step on the actor, so the next event is delivered at once. A watcher
-    /// per pull logs its failure and is cancelled with the socket (`detachFromSession`), which cancels the pull, as it
-    /// did while the event reader awaited it. A cancelled pull still ending is not waited on here either: the zones
-    /// wait aside, and its watcher pulls them once it has ended (unless the socket went meanwhile).
+    /// per pull logs its failure; the end of the attach cancels the pull (`endAttach`), as it did while the event
+    /// reader awaited it. A cancelled pull still ending is not waited on here either: the zones wait aside, and its
+    /// watcher pulls them once it has ended (unless the socket went meanwhile).
     func pullForEvent(_ lanes: [CloudZoneID]) {
         if let ending = pullTask, ending.isCancelled {
             zonesAfterCancelledPull.formUnion(lanes)
@@ -63,11 +63,7 @@ extension HostedRelayTransport {
         let kind = Self.kind(lanes[0])
         eventPullWatchers[task] = Task { [weak self] in
             do {
-                try await withTaskCancellationHandler {
-                    try await task.value
-                } onCancel: {
-                    task.cancel()
-                }
+                try await task.value
             } catch {
                 Self.logger.error("relay pull after a zone event failed, \(kind, privacy: .public)")
             }
@@ -76,7 +72,7 @@ extension HostedRelayTransport {
     }
 
     private func pullAfterCancelledPull(token: Int) {
-        // A watcher a detach left behind: the state belongs to the next attach's watcher.
+        // A watcher an ended attach left behind: the state belongs to the next attach's watcher.
         guard token == afterCancelledPullToken else { return }
         afterCancelledPullWatcher = nil
         let zones = zonesAfterCancelledPull
@@ -125,10 +121,11 @@ extension HostedRelayTransport {
     /// (the Mac's heartbeat copy) never waits for an overnight data-zone tail. One zone never has two lanes at once
     /// (each lane pages from the cursor the other would move). The last check and the end of the pull are one step on
     /// the actor, so a caller that joins is always served. A zone that fails does not stop the lanes already running;
-    /// no new lane starts after it, and the pull then throws the first failure, clearing what is still owed. A zone
-    /// an event owes whose lane has not started since (it joined a lane already running, or came after the failure)
-    /// gets one fresh pull, as the event's own read: the failed lane is not retried, so a zone that keeps failing is
-    /// read again only on its next event. A cancelled pull (the socket went, the app left) starts none.
+    /// after it only a zone a new event owes starts a lane, and only beside one still running (`runLanes`). The pull
+    /// then throws the first failure, clearing what is still owed. A zone an event owes that got no lane (it
+    /// joined the last lane running, or came as that lane ended) gets one fresh pull, as the event's own read: the
+    /// failed lane is not retried, so a zone that keeps failing is read again only on its next event. A cancelled pull (the socket went, the app left)
+    /// starts none, and the events of an ended attach owe nothing (`endAttach`).
     private func drainPulls() async throws {
         var buffered = false
         var failure: (any Error)?
@@ -153,8 +150,10 @@ extension HostedRelayTransport {
     /// Runs a lane for every owed zone without one until none is owed and none runs; whether any buffered, and the
     /// first failure. Only the starts are in order (the data zone first): each lane's first request is handed over for
     /// sending before the next lane starts. While a lane runs, a waker child waits for `pullZones` to owe a zone, so a
-    /// zone owed after its own lane ended starts again without waiting for the others. A cancelled pull starts no new
-    /// lane: what it still owes is its failure.
+    /// zone owed after its own lane ended starts again without waiting for the others. After a failure the same holds
+    /// only for a zone a socket event owes (the Mac's next heartbeat copy, its first read failed, does not wait for a
+    /// long data zone): a zone only a fetch owes stays owed until the pull ends, and so does any zone once no lane
+    /// runs. A cancelled pull starts no new lane: what it still owes is its failure.
     private func runLanes() async -> (buffered: Bool, failure: (any Error)?) {
         laneWakeOwed = false
         return await withTaskGroup(of: (CloudZoneID, Result<Bool, any Error>)?.self) { group in
@@ -164,8 +163,12 @@ extension HostedRelayTransport {
             var failure: (any Error)?
             while true {
                 for zone in CloudZoneID.allCases where zonesToPull.contains(zone) && !running.contains(zone) {
-                    if failure == nil, Task.isCancelled { failure = CancellationError() }
-                    guard failure == nil else { break }
+                    if Task.isCancelled {
+                        failure = failure ?? CancellationError()
+                        break
+                    }
+                    // Past a refused zone, not out of the pass: the next one may be an event's.
+                    guard failure == nil || (!running.isEmpty && eventOwedZones.contains(zone)) else { continue }
                     zonesToPull.remove(zone)
                     eventOwedZones.remove(zone)
                     running.insert(zone)
@@ -191,7 +194,7 @@ extension HostedRelayTransport {
                         waking = false
                         continue
                     }
-                    // The start pass found nothing owed without suspending: the pull ends in this step.
+                    // The start pass started nothing, without suspending: the pull ends in this step.
                     break
                 }
                 if !waking {
