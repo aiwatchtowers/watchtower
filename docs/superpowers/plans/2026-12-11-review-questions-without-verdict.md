@@ -44,7 +44,7 @@
 | **S-phone** (Kit + mobile) | 10 (after 4) → 11 |
 | **Docs** | 12 (after all) |
 
-Parallel Swift builds are fine (the machine has headroom). Each lane still needs its own worktree; warm `.build` with `cp -c`. One file belongs to one lane: `workbench_asks.go` is owned only by G-core (Tasks 1, 2), `owner_ask.go` only by G-hub, and the Kit fixture folder only by G-hub (Task 4) and S-phone (Task 10, sequential).
+Swift lanes run **one at a time** (Desktop Tasks 7–9, then Kit/phone Tasks 10–11): the disk is nearly full, and two diverging `.build` trees in separate worktrees can fill it mid-run. Before each Swift lane the controller checks `df -h` (at least 20 GB free) and removes a finished lane's worktree before starting the next. Go lanes may run in parallel. Each lane still needs its own worktree; warm `.build` with `cp -c`. One file belongs to one lane: `workbench_asks.go` is owned only by G-core (Tasks 1, 2), `owner_ask.go` only by G-hub, and the Kit fixture folder only by G-hub (Task 4) and S-phone (Task 10, sequential).
 
 ---
 
@@ -177,11 +177,11 @@ Parallel Swift builds are fine (the machine has headroom). Each lane still needs
   - `reasonDocContextUnread = "the decision's context is in a document the twin does not read"`
   - `reasonReviewQuestionsOwners = "the review's questions are the owner's"`
 
-  In `decideReviewDoc` (:172), right after the `reviewBusy(row)` deferral and before `reviewFindings` and `decide`:
+  In `decideReviewDoc` (:172), as its **first** step — before `readSpecReview`, the `reviewBusy(row)` deferral, `reviewFindings` and `decide` (a review with `doc_type other` has no spec review, and a failing spec-review read must not turn a rule park into a fail-and-retry):
   - verdict-optional ask (`asks.VerdictOptional(asks.KindReview, j.ask.DocType, p)`) → `j.park(ctx, reasonDocContextUnread)`; return.
   - else if `len(p.Questions) > 0` (a spec/plan review with questions) → `j.park(ctx, reasonReviewQuestionsOwners)`; return.
 
-  `j.park` on a `review_doc` item already goes through `loopReopened` and `finishParked`, which write nothing to the ask.
+  `j.park` on a `review_doc` item already goes through `loopReopened` and `finishParked`, which write nothing to the ask. Test case `TestTwinParksBeforeReadingTheSpecReview`: with a spec-review reader stub that returns an error (not NotFound), a verdict-optional review still parks with `reasonDocContextUnread` and the item is not failed.
 - Test: `internal/watchmanact/twin_review_test.go`
 
 - [ ] **Step 1: Failing tests** (`newTwinEnv`; `e.fileAsk(asks.KindReview, …, "review_doc")`, then set `doc_type` with an UPDATE)
@@ -203,7 +203,7 @@ Parallel Swift builds are fine (the machine has headroom). Each lane still needs
   - `Situation = joinNonEmpty("\n", doc, AskSituation(r.Title, r.Summary, r.Changes, payload.Questions))`, where `doc` is today's `"Review of <doc_path> (<doc_type>)"`
   - `Choice, OwnerWords = questionChoice(payload.Questions, answer.Answers)`, then `OwnerWords = joinNonEmpty("\n", OwnerWords, commentsText(answer.Comments), answer.Note)`
   - `Category` is left `""` (the labeller decides, as for questions)
-  - `IsDecision = &true, Parked = &true`, so `db.WatchmanBacktestCandidates` (`COALESCE(parked,0)=0`) never hides it, while retrieval still sees it. This is how "the backtest leaves them out" is done (see Spec deviations).
+  - `IsDecision = &true, Parked = &true`, so `db.WatchmanBacktestCandidates` (`COALESCE(parked,0)=0`) never hides it, while retrieval still sees it. This is how "the backtest leaves them out" is done (see Spec deviations): there is no skipped counter; these rows are simply not candidates and do not appear in the backtest report. `parked` thereby also means "not a backtest candidate" for these rows; `flags_at` is set on insert, so the flag re-check never revisits them. `docs/features/watchman.md` (Task 12) states both.
 
   A review with a verdict is unchanged.
 - Modify: `internal/watchman/backtest.go` `askOptions` (:455): for a review whose precedent `Choice` is not `approved`/`changes`, return nil. This is a defensive branch; `backtestOptions` already drops a non-matching choice.
@@ -256,10 +256,10 @@ Parallel Swift builds are fine (the machine has headroom). Each lane still needs
   - `OwnerAskPresentationTests.testAnswerActionsOnAVerdictOptionalReview`: labels `["Request changes", "Send answer"]`, verdicts `[.changes, nil]`, primary last. A `spec` review with questions and an `other` review without questions → `["Request changes", "Approve"]`.
   - `testKeyActionOnAVerdictOptionalReview`: ⌘↩ (`shift: false`) → "Send answer"; ⌘⇧↩ → "Request changes"; on a plain review ⌘↩ → "Approve"; on a check → "Send"; on a question → "Answer".
   - `testBlockerOnAVerdictOptionalReviewNamesUnansweredQuestions`: one question open → "Answer every question", for both actions. Every question answered → nil.
-  - `OwnerAsksViewModelTests.testSendAnswerWritesNoVerdict`: press "Send answer" with every question answered. The stored row decodes to `verdict == nil`, and its JSON holds `"verdict":""`. `problem(kind:docType:payload:)` returns nil. The answer goes down the delivery path as today.
+  - `OwnerAsksViewModelTests.testSendAnswerWritesNoVerdict`: press "Send answer" with every question answered. The stored answer's JSON holds `"verdict":""` (both encoders always write the key; an absent key is never expected), and it decodes to no verdict. `problem(kind:docType:payload:)` returns nil. The answer goes down the delivery path as today.
   - `testSendAnswerOffUntilEveryQuestionAnswered`: `press` returns nil and writes nothing while a question is open.
   - `testSendAnswerClearsAStaleVerdict`: the draft holds `.changes` from an earlier press. "Send answer" stores `verdict == nil`.
-- [ ] **Step 2: Implement.** **Step 3: Verify.** `make test-swift FILTER='OwnerAskPresentationTests|OwnerAsksViewModelTests|OwnerAskViewsTests|OwnerAskKeysTests|OwnerAsksStructuredAnswerTests' > /tmp/t8.log 2>&1; echo "exit=$?"`, then `make lint-diff`. Optional: look at the drawer with `make desktop-shots DESKTOP_SHOTS=<scratch dir>` against mockups M1/M2 (`docs/design/mockups/review-questions-without-verdict/index.html`).
+- [ ] **Step 2: Implement.** **Step 3: Verify.** `make test-swift FILTER='OwnerAskPresentationTests|OwnerAsksViewModelTests|OwnerAskViewsTests|OwnerAskKeysTests|OwnerAsksStructuredAnswerTests' > /tmp/t8.log 2>&1; echo "exit=$?"`, then `make lint-diff`. **Required:** render the drawer of a verdict-optional review (open with nothing picked, and all picked) in light and dark with `make desktop-shots DESKTOP_SHOTS=<scratch dir>` (add the fixture to `DesignShotsTests` and keep it), compare against mockups M1/M2 (`docs/design/mockups/review-questions-without-verdict/index.html`) and the style guide, and attach the shots to the task's done comment.
 - [ ] **Step 4: Commit** with `feat(desktop): Send answer on a review with questions (#1260)`.
 
 ---
@@ -314,7 +314,7 @@ Parallel Swift builds are fine (the machine has headroom). Each lane still needs
   - `testVerdictOptionalReviewBarOffersSendAnswer`: `reviewPrimaryTitle == "Send answer"`; `canSendReviewPrimary` follows `canSend`; Request changes still needs a note or a comment (`requestChangesHint` == `AskText.requestChangesNeedsWords`).
   - `testSendAnswerAfterRequestChangesSendsNoVerdict`: the draft verdict is `.changes`; `review(nil, ask)` sends an answer whose `verdict == nil`.
   - The existing `testRequestChangesNeedsANoteOrAComment` and `testAReviewCommentAnchorsOnTheShownTextAndApproveSends` stay green.
-- [ ] **Step 2: Implement.** **Step 3: Verify.** `make mobile-test MOBILE_FILTER=AskFormTests > /tmp/t11.log 2>&1; echo "exit=$?"`, then `make lint-diff`.
+- [ ] **Step 2: Implement.** **Step 3: Verify.** `make mobile-test MOBILE_FILTER=AskFormTests > /tmp/t11.log 2>&1; echo "exit=$?"`, then `make lint-diff`. **Required visual check:** add a review-with-questions ask (verdict-optional, open; and the same answered) to the phone screenshot tour's demo data (`make mobile-shots`), render both frames, compare them against mockups P1/P2 and attach them to the task's done comment.
 - [ ] **Step 4: Commit** with `feat(mobile): Send answer on a review with questions (#1260)`.
 
 ---
