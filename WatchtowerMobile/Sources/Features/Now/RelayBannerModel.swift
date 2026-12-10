@@ -90,13 +90,14 @@ struct RelayBannerModel: Equatable {
         unansweredSince: Date?,
         request: TransportRequestRecord?,
         pressRefusal: TransportRequestRefusal?,
-        lastUpdate: Date?,
+        heartbeat: HeartbeatPayload?,
         macName: String,
         now: Date,
         link: LinkRecord? = nil,
         termHold: RelayTermHold = .none
     ) -> Self? {
-        let onRelayLine = lastUpdate.map { lastUpdateLine($0, macName: macName, now: now) }
+        // The data's own stamp: the mailbox's copy (#2771) says the Mac is alive, not that an update came.
+        let onRelayLine = (heartbeat?.dataUpdatedAt).map { lastUpdateLine($0, macName: macName, now: now) }
         guard case .available = availability else {
             guard hubOnRelayAt != nil else { return nil }
             return Self(text: macOnRelay(macName, canSubscribe: false), secondLine: onRelayLine, macName: macName)

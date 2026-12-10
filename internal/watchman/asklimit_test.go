@@ -110,6 +110,12 @@ func TestMentionsContract(t *testing.T) {
 		"Which way?\nOptions: keep it; change the behaviour contracts": true,
 		"Which way?\nOptions: keep it; edit the behavior contract":     true,
 		"Which way?\nOptions: keep it; edit the API contract":          false,
+		// A phrase never spans the newline between two ask fields (spec
+		// 2026-12-08-watchman-held-handover §5c); one field still counts.
+		"Keep the old behavior\ncontract tests stay": false,
+		"Relax the guard\ntests later?":              false,
+		"Change the behavior contract of the export": true,
+		"Change the behavior \t contract":            true,
 	} {
 		if got := MentionsContract(text); got != want {
 			t.Errorf("MentionsContract(%q) = %v, want %v", text, got, want)

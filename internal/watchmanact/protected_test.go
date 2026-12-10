@@ -199,3 +199,15 @@ func TestWithOwner_AgentOwnerOptionAnyCase(t *testing.T) {
 		}
 	}
 }
+
+// An ask's fields are joined by "\n": a contract phrase split across two
+// fields names none, the same phrase in one field does (spec
+// 2026-12-08-watchman-held-handover §5c).
+func TestAskFact_PhraseNeverSpansTwoFields(t *testing.T) {
+	if got := askFact("", false, "Keep the old behavior\ncontract tests stay green"); got != "" {
+		t.Fatalf("across two fields: fact %q, want none", got)
+	}
+	if got := askFact("", false, "Edit the behavior contract of the export"); !strings.HasPrefix(got, contractFactHead) {
+		t.Fatalf("in one field: fact %q, want the fact line", got)
+	}
+}

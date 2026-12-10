@@ -11,8 +11,10 @@ import (
 // Watchman instructions (00211, tuning spec §2): the owner's own words for a
 // handed session or target, and since 00221 the project goal of a
 // workbench (scope 'workbench', ref_id = projects.id). Kept apart from
-// watchman_arming so Take back keeps them (D7). Written only by `watchman
-// arm --instructions-file` and `watchman instruct`; the last write wins. The twin reads them only for an
+// watchman_arming so Take back keeps them (D7). Written by `watchman
+// arm --instructions-file` and `watchman instruct` (the last write wins),
+// a workbench goal also by a workbench merge (workbenchfolders) and the
+// Desktop's Goal Save (a compare-and-set on the text it loaded). The twin reads them only for an
 // armed scope (WATCHMAN-04), and they never lift a hard limit (WATCHMAN-01).
 
 // WatchmanInstructionMaxRunes caps a stored instruction (after the trim).
@@ -43,10 +45,22 @@ func (db *DB) SetWatchmanInstruction(scope string, refID int64, text string) err
 }
 
 // SetWatchmanInstructionTx is SetWatchmanInstruction inside tx (`watchman
-// arm` writes it with the arming row).
+// arm` writes it with the arming row). A workbench goal of a bench that is
+// not there (merged or deleted) is refused with ErrWorkbenchNotFound and
+// nothing written: the check runs in tx, so a merge that committed before
+// it is seen (spec #2727 §2). The last write wins.
 func SetWatchmanInstructionTx(tx *sql.Tx, scope string, refID int64, text string) error {
 	text = ClipWatchmanInstruction(text)
 	var err error
+	if scope == "workbench" {
+		var exists bool
+		if err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)`, refID).Scan(&exists); err != nil {
+			return fmt.Errorf("reading workbench %d: %w", refID, err)
+		}
+		if !exists {
+			return fmt.Errorf("workbench %d: %w", refID, ErrWorkbenchNotFound)
+		}
+	}
 	if text == "" {
 		_, err = tx.Exec(`DELETE FROM watchman_instructions WHERE scope = ? AND ref_id = ?`, scope, refID)
 	} else {

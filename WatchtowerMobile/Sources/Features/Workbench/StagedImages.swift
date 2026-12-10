@@ -94,7 +94,10 @@ final class StagedImages {
         let datas: [Data]
         switch pick {
         case let .camera(data): datas = [data]
-        case let .library(items), let .pasted(items): datas = items
+        case let .library(items, failed):
+            datas = items
+            if failed > 0 { refusal = ImagePick.photosNotLoaded }
+        case let .pasted(items): datas = items
         case let .files(urls):
             datas = urls.compactMap(Self.read)
             if datas.count < urls.count { refusal = Self.couldNotUpload }
@@ -200,6 +203,13 @@ extension StagedImages {
     nonisolated static func stagingDirectory(hubID: String) -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("workbench-images", isDirectory: true)
             .appendingPathComponent(hubID, isDirectory: true)
+    }
+
+    /// The images of drafts a kill cut short, plain and sealed: no draft outlives the app, so a launch removes them all.
+    nonisolated static func clearLeftovers() {
+        for directory in [stagingDirectory(hubID: "any"), WorkbenchUploadLedger.directory(hubID: "any")] {
+            try? FileManager.default.removeItem(at: directory.deletingLastPathComponent())
+        }
     }
 }
 

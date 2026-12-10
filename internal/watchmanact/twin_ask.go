@@ -328,11 +328,12 @@ func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
 
 // decide runs the checks around the model: the Go table and the label call
 // on the question (either parks), the model, the same two on question +
-// choice, then a hand-back. fact, the contract fact line ("" when none),
-// leads the model's situation (never the label call's text); with it the
-// owner choice parks the item before any mapping. It returns true with
-// j.dec set when the caller answers with the choice; false when the item
-// was parked, handed, queued again or lost.
+// choice, then a hand-back. fact, the contract fact line ("" when none), is
+// the item's Fact: it leads the model's situation, never the label call's
+// text or the precedent search; with it the owner choice — the whole reply,
+// or one question's answer of several — parks the item before any mapping.
+// It returns true with j.dec set when the caller answers with the choice;
+// false when the item was parked, handed, queued again or lost.
 func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact string) bool {
 	text, situation := j.checkText(p), j.situation(p)
 	if l, ok := watchman.AskParkedBy(text); ok {
@@ -343,9 +344,7 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 		return false
 	}
 	it.WorkbenchID, it.Situation, it.DecidedBefore = j.it.WorkbenchID, situation, j.now()
-	if fact != "" {
-		it.Situation, it.Contract = fact+"\n\n"+situation, true
-	}
+	it.Fact, it.Contract = fact, fact != ""
 	it.ItemID, it.SessionID = j.it.ID, j.it.SessionID
 	dec, err := j.t.d.Decide(ctx, it)
 	if err != nil {
@@ -353,7 +352,7 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 		return false
 	}
 	j.dec = &dec
-	if fact != "" && isOwner(dec.Choice) {
+	if fact != "" && (isOwner(dec.Choice) || answersOwner(p, dec.Choice)) {
 		j.park(ctx, reasonGoalLeavesToOwner)
 		return false
 	}
@@ -431,8 +430,14 @@ func providerRefused(f *providers.Failure) bool {
 // prompt: denies it, decided by watchman) and finishes the item parked; a
 // review — of a document (its ask takes no text answer) or of a diff (no
 // ask) — keeps waiting for the owner, the item finished parked all the same
-// and the session told (finishParked).
+// and the session told (finishParked). A document review whose author loop
+// reopened meanwhile is released instead (loopReopened), decided again once
+// the loop ends.
 func (j *job) park(ctx context.Context, reason string) {
+	if j.it.Kind == "review_doc" && j.loopReopened() {
+		j.release()
+		return
+	}
 	o := j.outcome(OutcomeParked)
 	o.ParkReason = reason
 	j.parked = &o

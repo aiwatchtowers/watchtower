@@ -321,11 +321,12 @@ struct ChatConversationView: View {
         switch pick {
         case let .camera(data):
             attach(data: data, fileName: Self.photoName)
-        case let .library(images):
+        case let .library(images, failed):
             for (index, data) in images.enumerated() {
                 let ext = (PastedImageName.for(data) as NSString).pathExtension
                 attach(data: data, fileName: "Photo \(index + 1).\(ext)")
             }
+            if failed > 0 { attachNotice = ImagePick.photosNotLoaded }
         case let .pasted(images):
             for data in images { attach(data: data, fileName: PastedImageName.for(data)) }
         case let .files(urls):
