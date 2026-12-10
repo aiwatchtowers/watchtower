@@ -436,6 +436,19 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			t.Fatalf("acted for a taken-back session: %d calls, %d owed, fetches %d → %d", m.calls, owed, fetches, m.gh.called("git fetch"))
 		}
 	})
+	// Armed, but the owner merges on this project (auto_merge off, or umbrella
+	// for a merge into main): no merge is called, however often the item runs.
+	for _, mode := range []string{"off", "umbrella"} {
+		t.Run("armed but "+mode+"/no merge call", func(t *testing.T) {
+			m := newMergeEnv(t)
+			m.autoMerge(mode)
+			for range 3 {
+				m.run()
+				m.wantAtGate()
+				m.advance(ownerMergeDefer)
+			}
+		})
+	}
 	// The control for the relevance rows: the same target, armed, is checked.
 	r := newRelEnv(t)
 	r.leaf("Add the export", "")

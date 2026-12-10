@@ -338,7 +338,7 @@ const watchmanSettleableSQL = `kind = 'merge' AND outcome != 'merged' AND (state
 // false when it already reads merged or a live pass holds it.
 func SettleWatchmanMergedTx(ctx context.Context, tx *sql.Tx, id int64, choice, rationale string, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'merged', choice = ?, rationale = ?,
-			lease_until = NULL, not_before = NULL, decided_at = ?
+			lease_until = NULL, not_before = NULL, decided_at = ?, `+dropOwnerMerge+`
 		WHERE id = ? AND `+watchmanSettleableSQL, choice, rationale, wmTime(now), id, wmTime(now))
 	if err != nil {
 		return false, fmt.Errorf("settling merge item %d merged: %w", id, err)
@@ -354,7 +354,7 @@ func SettleWatchmanMergedTx(ctx context.Context, tx *sql.Tx, id int64, choice, r
 // a live pass holds it.
 func SettleWatchmanMergeClosedTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?,
-			lease_until = NULL, not_before = NULL, decided_at = ?
+			lease_until = NULL, not_before = NULL, decided_at = ?, `+dropOwnerMerge+`
 		WHERE id = ? AND `+watchmanSettleableSQL, WatchmanParkPRClosed, wmTime(now), id, wmTime(now))
 	if err != nil {
 		return false, fmt.Errorf("settling merge item %d closed: %w", id, err)
