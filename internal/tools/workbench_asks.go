@@ -257,20 +257,35 @@ func nullID(id int64) sql.NullInt64 {
 // ---- ask_owner ---------------------------------------------------------
 
 type askOwnerArgs struct {
-	Kind          string               `json:"kind" jsonschema:"review (the owner reads a document of this folder and approves or requests changes), check (the owner runs a checklist) or question (the owner picks answers)"`
+	Kind          string               `json:"kind" jsonschema:"review (the owner reads a document of this folder and approves or requests changes; a review with questions and doc_type other is answered by its questions, no verdict), check (the owner runs a checklist) or question (the owner picks answers)"`
 	Title         string               `json:"title" jsonschema:"what you ask, at most 120 characters"`
-	Summary       string               `json:"summary,omitempty" jsonschema:"the context the owner needs, at most 2000 characters"`
+	Summary       string               `json:"summary,omitempty" jsonschema:"the context the owner needs, at most 2000 characters; longer context goes in a .md file of this folder filed as kind review with doc_type other and questions"`
 	Changes       string               `json:"changes,omitempty" jsonschema:"with previous_ask_id only: what changed since that ask, at most 1000 characters"`
 	Focus         []asks.Focus         `json:"focus,omitempty" jsonschema:"up to 5 points to look at; heading and quote (review only) anchor one in the document"`
-	Questions     []asks.Question      `json:"questions,omitempty" jsonschema:"up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several labels"`
+	Questions     []asks.Question      `json:"questions,omitempty" jsonschema:"up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several labels. On a review with doc_type other they are the decision: answering them is the answer"`
 	Checklist     []asks.ChecklistItem `json:"checklist,omitempty" jsonschema:"check only: 1-30 steps for the owner to run"`
 	DocPath       string               `json:"doc_path,omitempty" jsonschema:"review only, required: the .md/.markdown/.txt file of this folder to review (relative or absolute); its text at this moment is what the owner sees"`
-	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: spec | plan | other; a spec or plan gets an independent reviewer agent before the owner opens it (default: from the path)"`
+	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: spec | plan | other; a spec or plan gets an independent reviewer agent before the owner opens it and always needs a verdict (default: from the path — a file under specs/ or named *-design.md is a spec, so pass other for a decision document)"`
 	PreviousAskID int64                `json:"previous_ask_id,omitempty" jsonschema:"an earlier ask of this workbench of the same kind this one follows up; if still open it is withdrawn as superseded"`
 	TargetID      int64                `json:"target_id,omitempty" jsonschema:"the workbench target the ask is about"`
 	Level         string               `json:"level,omitempty" jsonschema:"quick (one question, 2-3 short options, answered with one tap) or full (the owner opens the ask); default: from its shape. quick on a shape that is not one is stored full with level_note saying why"`
 	ReviewReplies []reviewReply        `json:"review_replies,omitempty" jsonschema:"with previous_ask_id on a spec review the reviewer is looping with you: one reply per finding of get_spec_review — fixed (optional note) or disagree (reason required)"`
 	Reason        string               `json:"reason" jsonschema:"one sentence: why you need the owner now"`
+}
+
+// summaryTooLong is asks.Validate's refusal of a long summary; the ask_owner
+// tool alone adds the review route to it (automations and chat escalation
+// share asks.Validate and have no folder to write a document into).
+const summaryTooLong = "summary: at most 2000 characters"
+
+// withReviewRouteHint points a refused long summary at the review route: a
+// .md file of the folder filed as a review with questions. Any other error
+// comes back unchanged.
+func withReviewRouteHint(err error) error {
+	if err == nil || err.Error() != summaryTooLong {
+		return err
+	}
+	return fmt.Errorf("%w — put the long context in a .md file of this folder and file kind review with doc_path, doc_type other and questions", err)
 }
 
 func (a askOwnerArgs) input() asks.Input {
@@ -299,7 +314,9 @@ func NewAskOwner(sessionEnv func() string, launch SpecReviewLauncher, wake func(
 	return &Tool{
 		Name: "ask_owner",
 		Description: "Ask the owner for a document review (kind review, doc_path), a check they run (kind check, " +
-			"checklist) or a decision (kind question, questions). Returns at once with the ask id — do not wait: " +
+			"checklist) or a decision (kind question, questions). A decision that needs more context than summary " +
+			"holds is a review of a .md file of this folder with doc_type other and questions: the owner reads it and " +
+			"answers the questions, without a verdict. Returns at once with the ask id — do not wait: " +
 			"the answer reaches this session as a typed line; read it with get_ask. A follow-up round names the " +
 			"earlier ask in previous_ask_id (and what changed in changes). Applied immediately.",
 		InputSchema: mustSchema[askOwnerArgs]("ask_owner"),
@@ -320,7 +337,7 @@ func NewAskOwner(sessionEnv func() string, launch SpecReviewLauncher, wake func(
 				return &ValidationError{Msg: "level: must be quick or full"}
 			}
 			if _, err := asks.Validate(a.input(), asks.OriginAgent); err != nil {
-				return &ValidationError{Msg: err.Error()}
+				return &ValidationError{Msg: withReviewRouteHint(err).Error()}
 			}
 			return validateReviewReplies(a)
 		},
@@ -431,7 +448,7 @@ func fileAsk(ctx context.Context, d *db.DB, b Binding, a askOwnerArgs, sessionEn
 	}
 	payload, err := asks.Validate(a.input(), asks.OriginAgent)
 	if err != nil {
-		return nil, &ValidationError{Msg: err.Error()}
+		return nil, &ValidationError{Msg: withReviewRouteHint(err).Error()}
 	}
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
