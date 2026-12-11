@@ -165,7 +165,7 @@ func (s extSource) fillAttachment(ctx context.Context, doc *Doc, r *extRow, name
 	return err
 }
 
-// withMedia appends the document row's described images and links (an
+// withMedia appends the document row's described images (an
 // attachment's after its extracted text); a heading anchor deep-links into
 // the page like a stored section's, anything else points at the document id.
 func (s extSource) withMedia(ctx context.Context, q Queryer, sections []Section, r *extRow) ([]Section, error) {

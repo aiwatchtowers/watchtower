@@ -584,6 +584,10 @@ func insertLinkMediaRows(t *testing.T, d *DB) {
 		`INSERT INTO media_items (`+slack+`'link', 'url:example.com/a', 'pending', '', '')`,
 		`INSERT INTO media_items (`+slack+`'link', 'url:example.com/b', 'ok', 'slack', 'slack:thread:1:C1:1.0')`,
 		`INSERT INTO media_items (`+ext+`'image', 'url:example.com/pic.png', 'pending', '', '')`,
+		// each arm of the predicate alone: a link with no "url:" prefix, and
+		// a mixed-case "URL:" image (LIKE is ASCII case-insensitive)
+		`INSERT INTO media_items (`+slack+`'link', 'https://example.com/x', 'pending', '', '')`,
+		`INSERT INTO media_items (`+ext+`'image', 'URL:example.com/Pic.png', 'pending', '', '')`,
 		`INSERT INTO media_items (`+slack+`'image', 'F1', 'pending', '', '')`,
 		`INSERT INTO media_items (`+ext+`'image', 'att:diagram.png', 'pending', '', '')`,
 	)
@@ -611,12 +615,13 @@ func mediaLocators(t *testing.T, d *DB) []string {
 	return out
 }
 
-// A dropped link or "url:" image leaves a debug line with the parent and
-// the count, so a discovery that still finds links is visible in a debug log.
-func TestRecordMedia_LogsDroppedLinksAtDebug(t *testing.T) {
+// A dropped link or "url:" image leaves a warning with the parent and the
+// count (never the URL), so a discovery that still finds links shows in the
+// daemon log, whose default level hides debug lines.
+func TestRecordMedia_LogsDroppedLinksAtWarn(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	ctx := context.Background()
 	d := openTestDB(t)
@@ -638,9 +643,9 @@ func TestRecordMedia_LogsDroppedLinksAtDebug(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if out := buf.String(); !strings.Contains(out, "level=DEBUG") || !strings.Contains(out, "dropped=2") ||
+	if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "dropped=2") ||
 		!strings.Contains(out, p.Key()) || strings.Contains(out, "example.com") {
-		t.Fatalf("debug line = %q, want the parent and dropped=2, no URL", out)
+		t.Fatalf("log line = %q, want a warning with the parent and dropped=2, no URL", out)
 	}
 }
 
@@ -661,6 +666,9 @@ func TestRecordMedia_RefusesLinksAndURLImages(t *testing.T) {
 		{Kind: "image", Locator: "url:example.com/pic.png", FetchURL: "https://example.com/pic.png"},
 		{Kind: "image", Locator: "F1", Name: "x.png", MediaType: "image/png"},
 		{Kind: "link", Locator: "url:example.com/b", Status: "skipped_type"},
+		// each arm alone: a link with no "url:" prefix, a mixed-case "URL:" image
+		{Kind: "link", Locator: "https://example.com/x"},
+		{Kind: "image", Locator: "URL:example.com/Pic.png", MediaType: "image/png"},
 	})
 	if err != nil || n != 1 {
 		t.Fatalf("mixed batch: n=%d err=%v, want 1, nil", n, err)
@@ -692,8 +700,8 @@ func TestSweepLinkMedia(t *testing.T) {
 	mediaFixtures(t, d)
 	insertLinkMediaRows(t, d)
 	n, err := d.SweepLinkMedia(ctx)
-	if err != nil || n != 3 {
-		t.Fatalf("sweep: n=%d err=%v, want 3, nil", n, err)
+	if err != nil || n != 5 {
+		t.Fatalf("sweep: n=%d err=%v, want 5, nil", n, err)
 	}
 	if got := mediaLocators(t, d); !equalStrings(got, []string{"F1", "att:diagram.png"}) {
 		t.Fatalf("left after sweep: %v", got)

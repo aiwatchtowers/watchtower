@@ -119,7 +119,7 @@ import scan's forbidden list adds `internal/media` (with its subpackages) and
 `internal/prompts`. A description is section text, never a title, link or
 section boundary: line breaks fold into spaces and every chunk of it starts
 with its label (`kb.MediaImageLabel`, `(continued)` on later pieces; the
-link label went with KB-04's replacement, 2026-12-11). Guards added: `TestKB_DescriptionRenderedAsPlainSectionText`,
+link label went with KB-04's replacement, 2026-12-10). Guards added: `TestKB_DescriptionRenderedAsPlainSectionText`,
 `TestKB_DescriptionCannotForgeLabel`, `TestKB_LongMediaEveryChunkLabelled`.
 
 ## KB-03 — every hit is resolvable
@@ -164,7 +164,7 @@ message ts, the Confluence heading) or the parent's. Guard added:
 
 **Why locked:** Opening a link from synced content turns any message someone posts into outbound traffic from the owner's Mac (an EDR incident when a colleague named a domain on an IOC list), a zero-click path into a native image parser for whatever a link answers with, and a signal to the link's owner that it was read, for little search value. The owner turned link opening off entirely (target #1251, ask #1168).
 
-**Locked since:** 2026-10-25 (as link-fetch rules); replaced 2026-12-11 (ask #1168)
+**Locked since:** 2026-10-25 (as link-fetch rules); replaced 2026-12-10 (ask #1168)
 
 ## Read-only-ness
 
@@ -178,7 +178,7 @@ DEV-01.
 
 ## Changelog
 
-- 2026-12-11 (no-link-fetch, board #1250/#1251, spec `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md`, **KB-04 replaced, owner approved in ask #1168**): "link fetching reaches only public, non-secret, non-company pages" becomes the stricter "Watchtower never opens a link from synced content" — `internal/media/webfetch`, `linkrule.Fetchable`, `media.OrgDomains`/`RefusedHosts`/`DenyHosts`/`DenySource` and the `media.summarize_link` prompt are deleted, and with them the old KB-04 guards `TestFetchable_*`, `TestGet_*` and `TestOrgDomains_*` (their code is gone; deletion approved in ask #1168). New guards as listed under KB-04. KB-01..03: the media extensions stay for images; their link-summary wording and `kb.MediaLinkLabel` are dropped, no guard relaxed. Feature note: `docs/features/media-knowledge.md`.
+- 2026-12-10 (no-link-fetch, board #1250/#1251, spec `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md`, **KB-04 replaced, owner approved in ask #1168**): "link fetching reaches only public, non-secret, non-company pages" becomes the stricter "Watchtower never opens a link from synced content" — `internal/media/webfetch`, `linkrule.Fetchable`, `media.OrgDomains`/`RefusedHosts`/`DenyHosts`/`DenySource` and the `media.summarize_link` prompt are deleted, and with them the old KB-04 guards `TestFetchable_*`, `TestGet_*` and `TestOrgDomains_*` (their code is gone; deletion approved in ask #1168). New guards as listed under KB-04. KB-01..03: the media extensions stay for images; their link-summary wording and `kb.MediaLinkLabel` are dropped, no guard relaxed. Feature note: `docs/features/media-knowledge.md`.
 - 2026-10-25 (v0.25.0 release audit, **KB-04 added, owner approved in ask #607**): the link-fetch safety rules of #471/#474 are a contract; guards as listed under KB-04. No existing guard changed.
 - 2026-10-25 (images and links become knowledge, board #907, spec `docs/superpowers/specs/2026-10-25-media-knowledge-design.md`, **KB-01..03 extended, owner approved in asks #576, #590 and #594**): image descriptions and link summaries render as labelled sections of their parent document (KB-01, re-rendered through `kb_dirty` triggers of migration 00156); the describer stays outside the index and the KB-02 import scan forbids `internal/media` and `internal/prompts` too; a media-only hit resolves and anchors (KB-03). The model-facing reader line (`kb.MediaReaderLine`) is in the main system prompt, the `search_knowledge` description and the workbench skill. Guards added as listed under each contract, plus `TestPromptBlocks_MediaSectionsAreData` (`internal/chat`), `TestSearchKnowledgeDescription_MediaSectionsAreData` (`internal/tools`), `TestWorkbenchSkill_MediaSectionsAreData` (`internal/devpack`). No guard relaxed. Feature note: `docs/features/media-knowledge.md`.
 

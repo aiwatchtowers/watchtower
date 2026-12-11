@@ -33,6 +33,10 @@ func TestMigration00222_DropsLinkMedia(t *testing.T) {
 		{slackCols, slackVals, "link", "url:example.com/failed", "failed", "slack", "slack:thread:1:C1:1.0"},
 		{extCols, extVals, "image", "url:example.com/pic.png", "ok", "confluence", "ext:5:p1"},
 		{extCols, extVals, "link", "url:example.com/doc", "unreachable", "", ""},
+		// each arm of the predicate alone: a link with no "url:" prefix, a
+		// mixed-case "URL:" image (LIKE is ASCII case-insensitive)
+		{slackCols, slackVals, "link", "https://example.com/x", "pending", "", ""},
+		{extCols, extVals, "image", "URL:example.com/Pic.png", "pending", "", ""},
 		// kept: files of a synced source
 		{slackCols, slackVals, "image", "F1", "ok", "slack", "slack:day:1:C1:2099-01-01"},
 		{extCols, extVals, "image", "att:diagram.png", "ok", "confluence", "ext:5:p2"},
