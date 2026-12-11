@@ -1364,6 +1364,12 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	}
 	result, execErr := t.Execute(ctx, r.db, call)
 	if execErr != nil {
+		var re ResultError
+		if errors.As(execErr, &re) {
+			if raw, err := json.Marshal(re.FailureResult()); err == nil {
+				return r.recordFailureResult(id, from, execErr, string(raw))
+			}
+		}
 		return r.recordFailure(id, from, execErr)
 	}
 	resultJSON, err := json.Marshal(result)
@@ -1373,9 +1379,22 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	return r.finishTransition(id, from, "applied", string(resultJSON), "")
 }
 
+// ResultError is an Execute error that carries a result too: a typed
+// refusal the caller acts on (which screen to open). The failed row keeps
+// it in result_json and its receipt in Result.
+type ResultError interface {
+	error
+	FailureResult() any
+}
+
 // recordFailure lands a claimed row in `failed` with cause as its error.
 func (r *Registry) recordFailure(id int64, from []string, cause error) (*db.AgentAction, error) {
-	row, dbErr := r.finishTransition(id, from, "failed", "", cause.Error())
+	return r.recordFailureResult(id, from, cause, "")
+}
+
+// recordFailureResult is recordFailure with the failure's result.
+func (r *Registry) recordFailureResult(id int64, from []string, cause error, resultJSON string) (*db.AgentAction, error) {
+	row, dbErr := r.finishTransition(id, from, "failed", resultJSON, cause.Error())
 	if dbErr != nil {
 		// finishTransition's own CAS can lose a race too (something else
 		// moved the row out of `executing` while Execute was still running) —
@@ -1428,6 +1447,12 @@ func receiptFor(row *db.AgentAction) Receipt {
 	default:
 		rc.Error = row.Error
 		rc.Message = fmt.Sprintf("Action #%d failed (%s): %s", row.ID, row.Tool, row.Error)
+		if row.Status == "failed" && row.ResultJSON != "" {
+			var result any
+			if json.Unmarshal([]byte(row.ResultJSON), &result) == nil {
+				rc.Result = result
+			}
+		}
 	}
 	return rc
 }

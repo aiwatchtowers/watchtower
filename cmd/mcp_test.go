@@ -731,6 +731,7 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 		"../internal/db/watchman_project_settings.go":  true,
 		"../internal/hub/actions/handlers/watchman.go": true, // the owner's iPhone hands over, behind the permissions grant (ask #2337)
 		"../internal/hub/slices/sources/registry.go":   true, // reads only: the change map (ask #2343)
+		"../internal/orchestrator/tools_handover.go":   true, // the chat's hand_over, after D22 found the choices saved; only in an owner's turn
 		"../internal/watchmanact/owner_limits.go":      true,
 		"../internal/watchmanact/settings_commands.go": true, // tower, behind the permissions grant
 		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge and review choices, only those the project lacks

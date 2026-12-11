@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/config"
@@ -12,6 +15,7 @@ import (
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // orchestratorToolDeps wires the Watchman chat's write tools to this
@@ -26,8 +30,21 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		once.Do(func() { port = sessionstart.NewPort(sessionStartDeps(cfg, database), nil) })
 		return port
 	}
+	// The tools run inside the MCP server, whose stdout is the protocol: the
+	// arming nudge and the learner's wake write their warnings to stderr.
+	quiet := &cobra.Command{}
+	quiet.SetErr(os.Stderr)
 	return orchestrator.ToolDeps{
 		Workspace: cfg.WorkspaceDir(),
+		HandOver: watchmangoal.Deps{
+			DB:         database,
+			Git:        watchmanGit,
+			ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
+			Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
+				return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, func() { watchmanArmingNudge(quiet, cfg) })
+			},
+		},
+		WakeLearner: func() { watchmanLearnerWake(quiet, cfg) },
 		Run: func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error) {
 			// The dial-only list first: a read never starts a session host.
 			live, err := liveRows(portOf().Runs(ctx))

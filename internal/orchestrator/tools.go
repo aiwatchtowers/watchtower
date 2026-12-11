@@ -98,6 +98,9 @@ func WriteTools(deps ToolDeps) []*tools.Tool {
 		restartSessionTool(deps),
 		messageSessionTool(deps),
 		answerAskTool(deps),
+		handOverTool(deps),
+		takeBackTool(deps),
+		setGoalTool(deps),
 	}
 }
 

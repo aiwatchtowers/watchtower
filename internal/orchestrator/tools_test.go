@@ -19,7 +19,9 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // toolFx is one project with its orchestrator chat on a file database (the
@@ -49,6 +51,25 @@ type fakeSessions struct {
 	wakes    int
 	probe    func(where string) // called inside every effect
 	seq      int
+
+	// The hand-over's effects: handOvers counts HandOver calls (its
+	// ArmedRoots), learnerWakes WakeLearner; beforeWrite and inWrite are
+	// HandOver's hooks (set_goal runs beforeWrite before its write too).
+	syncRes      watchmangoal.SyncResult
+	handOvers    int
+	learnerWakes int
+	beforeWrite  func() error
+	inWrite      func() error
+	git          watchman.GitRunner // nil = a repository with 7 commits
+}
+
+func (f *fakeSessions) gitRunner() watchman.GitRunner {
+	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if f.git != nil {
+			return f.git(ctx, dir, args...)
+		}
+		return []byte("7\n"), nil
+	}
 }
 
 func (f *fakeSessions) hit(where string) {
@@ -122,6 +143,27 @@ func (f *fakeSessions) deps() ToolDeps {
 			return res, err
 		},
 		WakeMessages: func() { f.wakes++ },
+		HandOver: watchmangoal.Deps{
+			ArmedRoots: func(context.Context) (map[string]bool, error) {
+				f.handOvers++
+				return map[string]bool{}, nil
+			},
+			Sync: func(context.Context, map[string]bool) watchmangoal.SyncResult { return f.syncRes },
+			BeforeWrite: func() error {
+				if f.beforeWrite != nil {
+					return f.beforeWrite()
+				}
+				return nil
+			},
+			InWrite: func() error {
+				if f.inWrite != nil {
+					return f.inWrite()
+				}
+				return nil
+			},
+			Git: f.gitRunner(),
+		},
+		WakeLearner: func() { f.learnerWakes++ },
 	}
 }
 
@@ -220,8 +262,12 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 		{"restart_session", map[string]any{"session_id": s}},
 		{"message_session", map[string]any{"session_id": s, "text": "run the billing tests"}},
 		{"answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "ship it"}}},
+		{"hand_over", map[string]any{"session_id": s, "goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}},
+		{"take_back", map[string]any{"session_id": s}},
+		{"set_goal", map[string]any{"target_id": target, "goal": "The billing page ships", "criteria": []string{"the invoices render"}}},
 	}
-	require.Len(t, cases, len(WriteTools(ToolDeps{})), "every tool of this task is exercised")
+	require.Len(t, cases, len(WriteTools(ToolDeps{})), "every tool is exercised")
+	fx.ready("off")
 	for _, c := range cases {
 		rc, err := fx.call(c.tool, c.args)
 		require.NoError(t, err, c.tool)
@@ -484,6 +530,9 @@ func TestOrchestratorTools_NotFoundAcrossProjects(t *testing.T) {
 		"restart_session":       {"session_id": s},
 		"message_session":       {"session_id": s, "text": "hi"},
 		"answer_ask":            {"ask_id": ask, "answer": map[string]any{"note": "yes"}},
+		"hand_over":             {"session_id": s, "goal": "g", "criteria": []string{"c"}},
+		"take_back":             {"session_id": s},
+		"set_goal":              {"target_id": target, "goal": "g", "criteria": []string{"c"}},
 	} {
 		_, err := fx.call(tool, args)
 		var verr *tools.ValidationError
@@ -685,16 +734,15 @@ func TestOrchestratorTools_PhoneGrantPerTool(t *testing.T) {
 }
 
 // TestOrchestratorStart_Refusals: the arguments a start refuses before any
-// row: no target and no prompt, the Watchman hand-over (Task 6), an unknown
-// agent or folder.
+// row: no target and no prompt, an unknown agent or folder. A start with
+// `watchman` is a hand-over now (tools_handover_test.go).
 func TestOrchestratorStart_Refusals(t *testing.T) {
 	fx := newToolFx(t)
 	for name, args := range map[string]map[string]any{
-		"nothing":  {},
-		"watchman": {"prompt": "x", "watchman": map[string]any{"goal": "g"}},
-		"agent":    {"prompt": "x", "agent": "gpt-9"},
-		"folder":   {"prompt": "x", "folder": "nope"},
-		"unknown":  {"prompt": "x", "colour": "red"},
+		"nothing": {},
+		"agent":   {"prompt": "x", "agent": "gpt-9"},
+		"folder":  {"prompt": "x", "folder": "nope"},
+		"unknown": {"prompt": "x", "colour": "red"},
 	} {
 		_, err := fx.call("start_project_session", args)
 		var verr *tools.ValidationError

@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -29,7 +30,8 @@ type sessionResult struct {
 	Delivery  string `json:"delivery,omitempty"`
 }
 
-// watchmanArgs is start_project_session's hand-over (Task 6).
+// watchmanArgs is start_project_session's hand-over: empty goal or criteria
+// are the target's stored ones.
 type watchmanArgs struct {
 	Goal     string   `json:"goal"`
 	Criteria []string `json:"criteria,omitempty"`
@@ -54,7 +56,7 @@ func startProjectSessionTool(deps ToolDeps) *tools.Tool {
 				return err
 			}
 			if a.Watchman != nil {
-				return errors.New("handing a new session over to the Watchman is not available yet; start it, then hand it over")
+				a.Watchman.Goal, a.Watchman.Criteria = strings.TrimSpace(a.Watchman.Goal), trimCriteria(a.Watchman.Criteria)
 			}
 			if a.TargetID <= 0 && a.Prompt == "" {
 				return errors.New("give target_id or prompt")
@@ -90,6 +92,21 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 	if err != nil {
 		return nil, err
 	}
+	// A hand-over that cannot happen starts nothing: the D22 check and the
+	// turn-on's plan (its estimate) run before the start.
+	var merge string
+	if a.Watchman != nil {
+		if merge, err = handOverReady(d, wb); err != nil {
+			return nil, err
+		}
+		first, err := watchmangoal.FirstTime(d, []int64{wb})
+		if err != nil {
+			return nil, fmt.Errorf("the Watchman could not be turned on; nothing started: %w", err)
+		}
+		if _, err := watchmangoal.PlanTurnOn(ctx, d, deps.HandOver.Git, first); err != nil {
+			return nil, fmt.Errorf("the Watchman could not be turned on; nothing started: %w", err)
+		}
+	}
 	res, err := deps.Start(ctx, StartRequest{WorkbenchID: wb, TargetID: a.TargetID, Brief: a.Prompt, Agent: a.Agent, FolderID: folder})
 	if err != nil {
 		if res.SessionID > 0 {
@@ -97,7 +114,19 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 		}
 		return nil, fmt.Errorf("the session did not start: %w", err)
 	}
-	return sessionResult{Line: fmt.Sprintf("Started session #%d", res.SessionID), SessionID: res.SessionID, State: res.State}, nil
+	out := sessionResult{Line: fmt.Sprintf("Started session #%d", res.SessionID), SessionID: res.SessionID, State: res.State}
+	if a.Watchman == nil {
+		return out, nil
+	}
+	// The session runs whatever the hand-over says: a failure keeps it and
+	// says why.
+	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, merge)
+	if err != nil {
+		out.Line = fmt.Sprintf("#%d started, not handed over: %v", res.SessionID, err)
+		return out, nil
+	}
+	out.Line = fmt.Sprintf("Started session #%d and handed it over to the Watchman", res.SessionID) + line
+	return out, nil
 }
 
 // targetIn refuses a target that is not the project's.
