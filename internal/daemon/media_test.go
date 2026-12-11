@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"log"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -372,4 +373,25 @@ func TestPhaseMediaDescribe_HasPendingErrorReachesRunRow(t *testing.T) {
 	runs := pipelineRunErrors(t, database, "media-describe")
 	require.Len(t, runs, 1)
 	assert.Contains(t, runs[0], "media_state")
+}
+
+// A shutdown that cancels the cycle during the sweep ends the phase: no
+// HasPending on the cancelled context, no "context canceled" log line and
+// no run row.
+func TestPhaseMediaDescribe_CancelDuringSweepEndsQuietly(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	var logBuf bytes.Buffer
+	d.SetLogger(log.New(&logBuf, "", 0))
+	seedPendingMedia(t, database)
+	op := &mediaTestOpener{}
+	newMediaTestPipeline(d, database, &mediaTestGen{}, op)
+	ctx, cancel := context.WithCancel(context.Background())
+	d.sweepLinkMedia = func(context.Context) (int64, error) { cancel(); return 0, context.Canceled }
+
+	d.phaseMediaDescribe(ctx)
+
+	assert.Empty(t, logBuf.String())
+	assert.Zero(t, countPipelineRuns(t, database, "media-describe"))
+	assert.Zero(t, op.opens.Load())
 }

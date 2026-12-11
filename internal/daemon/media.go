@@ -25,6 +25,9 @@ func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 		return
 	}
 	sweepErr := d.sweepMedia(ctx)
+	if ctx.Err() != nil {
+		return // shutdown during the sweep: nothing to check or record
+	}
 	pending, err := d.mediaPipe.HasPending(ctx)
 	if err != nil {
 		d.logger.Printf("media: %v", err)
