@@ -124,6 +124,9 @@ public struct SessionChat: SliceMirror, Equatable {
     public let live: Bool
     /// Older entries cut by the 300-entry and byte caps.
     public let entriesMore: Int
+    /// A cold open's 40-entry tail: the full chat of the same read follows (`partial` in the payload; absent, so
+    /// false, on the full chat and in an older Mac's payloads).
+    public let partial: Bool
     /// Oldest first.
     public let entries: [Entry]
 
@@ -132,12 +135,14 @@ public struct SessionChat: SliceMirror, Equatable {
         agentID: String? = nil,
         live: Bool,
         entriesMore: Int = 0,
+        partial: Bool = false,
         entries: [Entry]
     ) {
         self.sessionID = sessionID
         self.agentID = agentID
         self.live = live
         self.entriesMore = entriesMore
+        self.partial = partial
         self.entries = entries
     }
 
@@ -147,6 +152,7 @@ public struct SessionChat: SliceMirror, Equatable {
         agentID = try c.decodeIfPresent(String.self, forKey: .agentID)
         live = try c.decodeIfPresent(Bool.self, forKey: .live) ?? false
         entriesMore = try c.decodeIfPresent(Int.self, forKey: .entriesMore) ?? 0
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
         entries = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
     }
 
@@ -154,7 +160,7 @@ public struct SessionChat: SliceMirror, Equatable {
     enum CodingKeys: String, CodingKey {
         case sessionID = "sessionId"
         case agentID = "agentId"
-        case live, entriesMore, entries
+        case live, entriesMore, partial, entries
     }
 
     /// `session_chat-<session id>` or `session_chat-<session id>-<agent id>`.

@@ -1,9 +1,11 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -104,7 +106,16 @@ func (r *chatRig) source(fetch ChatFetch, timing ChatTiming) *SessionChatSource 
 }
 
 func (r *chatRig) watch(session int64, agent, toolUseID string) {
-	r.watches.Watch(handlers.ChatWatch{SessionID: session, AgentID: agent, ToolUseID: toolUseID, Expires: r.clock.Now().Add(handlers.ChatWatchLength)})
+	r.watchAged(session, agent, toolUseID, 0)
+}
+
+// watchAged is a request the phone made age ago.
+func (r *chatRig) watchAged(session int64, agent, toolUseID string, age time.Duration) {
+	now := r.clock.Now()
+	r.watches.Watch(handlers.ChatWatch{
+		SessionID: session, AgentID: agent, ToolUseID: toolUseID, Expires: now.Add(handlers.ChatWatchLength),
+		RequestedAt: now.Add(-age), ReceivedAt: now,
+	})
 }
 
 func (r *chatRig) callCount() int {
@@ -223,9 +234,31 @@ func TestFeed05_UnlinkedPhoneDropsPayloadsForGood(t *testing.T) {
 func TestFeed05_MatchesKitFixtureKeys(t *testing.T) {
 	fixture := kitFixture(t, "workbench/session_chat.json")
 	_, main := encodeChatJSON(t, []sessionfeed.Entry{feedEntry(0, "hi")}, "")
-	assertWireShape(t, main, fixture, "agent_id")
+	assertWireShape(t, main, fixture, "agent_id", "partial")
 	if _, ok := main["agent_id"]; ok {
 		t.Fatal("the main feed carries agent_id")
+	}
+	// partial marks a cold open's tail only: absent on a short chat and on
+	// the full payload of a long one.
+	if _, ok := main["partial"]; ok {
+		t.Fatal("a short chat is marked partial")
+	}
+	longChat := longFeed(ChatTailEntries + 10)
+	tailBytes, err := encodeChatCut(longChat, 8, "", false, ChatTailEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := decode(t, tailBytes)
+	assertWireShape(t, tail, fixture, "agent_id")
+	if tail["partial"] != true || len(chatEntries(t, tail)) != ChatTailEntries {
+		t.Fatalf("tail partial %v, %d entries", tail["partial"], len(chatEntries(t, tail)))
+	}
+	fullBytes, err := encodeChat(longChat, 8, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decode(t, fullBytes)["partial"]; ok {
+		t.Fatal("the full payload is marked partial")
 	}
 	sub := kitFixture(t, "workbench/session_chat_subagent.json")
 	_, subPayload := encodeChatJSON(t, []sessionfeed.Entry{feedEntry(0, "hi")}, "a1b2")
@@ -369,6 +402,34 @@ func TestSessionChatCadence(t *testing.T) {
 	s.RunDue(ctx)
 	if r.callCount() != 3 {
 		t.Fatalf("a finished session ran %d times, want 3", r.callCount())
+	}
+
+	// A cold open of a long feed: the tail read, the full payload a Wake
+	// later without a read (the tail's save never came), and the read
+	// cadence still counts from the tail's read.
+	lr := newChatRig(t)
+	lr.live[7] = time.Now()
+	ls := lr.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return longFeed(100), nil
+	}, ChatTiming{})
+	lr.watch(7, "", "")
+	ls.RunDue(ctx)
+	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != ChatTailEntries || lr.callCount() != 1 {
+		t.Fatalf("cold open stored %d entries after %d reads, want the tail after one", n, lr.callCount())
+	}
+	ls.RunDue(ctx) // another wake at once: the tail stays
+	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != ChatTailEntries {
+		t.Fatalf("a pass before the tail's save or a Wake stored %d entries", n)
+	}
+	lr.clock.advance(StandardChatTiming.Wake)
+	ls.RunDue(ctx)
+	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != 100 || lr.callCount() != 1 {
+		t.Fatalf("a Wake later: %d entries after %d reads, want the full one, no read", n, lr.callCount())
+	}
+	lr.clock.advance(time.Second)
+	ls.RunDue(ctx)
+	if lr.callCount() != 2 || lr.nudgeCount() != 2 {
+		t.Fatalf("at 3 s: %d reads, %d nudges; want 2 reads, tail and full nudged only", lr.callCount(), lr.nudgeCount())
 	}
 }
 
@@ -591,6 +652,31 @@ func TestSessionChatAChangedFeedNudges(t *testing.T) {
 	if r.nudges != 2 {
 		t.Fatalf("a changed feed: %d nudges, want 2", r.nudges)
 	}
+
+	// A cold open of a long feed nudges for the tail, then for the full
+	// payload, then for a change.
+	lr := newChatRig(t)
+	lr.live[7] = time.Now()
+	n := 100
+	ls := lr.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return longFeed(n), nil
+	}, ChatTiming{})
+	lr.watch(7, "", "")
+	ls.RunDue(ctx)
+	if lr.nudgeCount() != 1 {
+		t.Fatalf("the tail nudged %d times, want 1", lr.nudgeCount())
+	}
+	lr.clock.advance(StandardChatTiming.Wake)
+	ls.RunDue(ctx)
+	if lr.nudgeCount() != 2 {
+		t.Fatalf("the full payload: %d nudges, want 2", lr.nudgeCount())
+	}
+	n = 101
+	lr.clock.advance(time.Second)
+	ls.RunDue(ctx)
+	if lr.nudgeCount() != 3 {
+		t.Fatalf("a changed long feed: %d nudges, want 3", lr.nudgeCount())
+	}
 }
 
 // twin of SessionChatRunnerTests.testRepeatRequestExtendsWatch: a repeated
@@ -676,4 +762,335 @@ func TestSessionChatARequestWakesTheLoopAtOnce(t *testing.T) {
 			t.Fatalf("%d reads after a burst inside Every, want 1", n)
 		}
 	})
+}
+
+// openLog collects the standard logger's lines until the test ends.
+func openLog(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&lockedWriter{mu: &mu, w: &buf})
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, l := range strings.Split(buf.String(), "\n") {
+			if strings.HasPrefix(l, "hub slices: session chat open:") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  *bytes.Buffer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// openRig is a chat rig whose fetch takes 25 ms on the rig's clock and
+// returns two entries carrying marker.
+func openRig(t *testing.T, marker string) (*chatRig, *SessionChatSource) {
+	r := newChatRig(t)
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		r.clock.advance(25 * time.Millisecond)
+		return []sessionfeed.Entry{feedEntry(1, marker), feedEntry(2, marker)}, nil
+	}, ChatTiming{})
+	return r, s
+}
+
+// offer is a publisher cycle that read the source's items.
+func offer(t *testing.T, s *SessionChatSource) int {
+	t.Helper()
+	n := 0
+	for _, it := range chatItems(t, s) {
+		n += len(chatEntries(t, it))
+	}
+	return n
+}
+
+func TestSessionChatOpenLogsOneLinePerWatch(t *testing.T) {
+	lines := openLog(t)
+	const marker = "UNIQUE-MARKER-4f2a"
+	r, s := openRig(t, marker)
+	ctx := context.Background()
+
+	r.watchAged(7, "", "", 1500*time.Millisecond)
+	s.RunDue(ctx)
+	items, _ := s.Items(ctx)
+	if len(items) != 1 {
+		t.Fatalf("items %d", len(items))
+	}
+	if got := lines(); len(got) != 0 {
+		t.Fatalf("a line before the publisher saved the record: %v", got)
+	}
+	r.clock.advance(40 * time.Millisecond)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	got := lines()
+	want := "hub slices: session chat open: request_age_ms=1500 read_ms=25 entries=2 payload_bytes=" +
+		itoa(len(items[0].Payload)) + " saved=ok stored_to_saved_ms=40"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("lines %v, want [%s]", got, want)
+	}
+
+	// A repeat inside the live watch and a resave log nothing more.
+	r.clock.advance(time.Minute)
+	r.watch(7, "", "")
+	r.clock.advance(handlers.ChatWatchLength / 2)
+	s.RunDue(ctx)
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	s.Saved(hubslices.KindChatList, "7", r.clock.Now(), false)
+	if got := lines(); len(got) != 1 {
+		t.Fatalf("a repeat or a resave logged again: %v", got)
+	}
+
+	// The watch expired; a request after it opens a new one.
+	r.clock.advance(handlers.ChatWatchLength + time.Second)
+	if n := offer(t, s); n != 0 {
+		t.Fatalf("expired watch still publishes: %d", n)
+	}
+	r.watchAged(7, "", "", 0)
+	s.RunDue(ctx)
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	got = lines()
+	if len(got) != 2 || !strings.HasPrefix(got[1], "hub slices: session chat open: request_age_ms=0 read_ms=25 ") {
+		t.Fatalf("lines after the new watch %v, want 2", got)
+	}
+	for _, l := range got {
+		if strings.Contains(l, marker) {
+			t.Fatalf("the line holds entry text: %q", l)
+		}
+	}
+}
+
+func TestSessionChatOpenClampsANegativeRequestAge(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	s := r.source(nil, ChatTiming{})
+	r.watchAged(7, "", "", -time.Hour) // the phone's clock is ahead
+	s.RunDue(context.Background())
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	if got := lines(); len(got) != 1 || !strings.Contains(got[0], "request_age_ms=0 ") {
+		t.Fatalf("lines %v", got)
+	}
+}
+
+func TestSessionChatOpenLogsAFailedReadOnce(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	calls := 0
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		calls++
+		if calls <= 2 {
+			return nil, errors.New("secret detail of the failure")
+		}
+		return []sessionfeed.Entry{feedEntry(1, "hi")}, nil
+	}, ChatTiming{})
+	r.watch(7, "", "")
+	s.RunDue(context.Background())
+	r.clock.advance(time.Minute)
+	s.RunDue(context.Background())
+	r.clock.advance(time.Minute)
+	s.RunDue(context.Background())
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	got := lines()
+	if len(got) != 1 || !strings.Contains(got[0], "read_failed=") || strings.Contains(got[0], "secret") {
+		t.Fatalf("lines %v, want one read_failed line without the error text", got)
+	}
+}
+
+// A watch that expired and was asked for again before any pass pruned the
+// first one is a new watch: its own opening read and its own line.
+func TestSessionChatOpenQuickReRequestIsANewWatch(t *testing.T) {
+	lines := openLog(t)
+	r, s := openRig(t, "x")
+	ctx := context.Background()
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	reads := r.callCount()
+
+	r.clock.advance(handlers.ChatWatchLength + time.Second)
+	r.watch(7, "", "") // no Items or RunDue in between
+	s.RunDue(ctx)
+	if r.callCount() != reads+1 {
+		t.Fatalf("the new watch did not read: %d calls after %d", r.callCount(), reads)
+	}
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	if got := lines(); len(got) != 2 || !strings.Contains(got[1], "saved=ok") {
+		t.Fatalf("lines %v, want one per watch", got)
+	}
+}
+
+// A save in flight when its watch expired is not the new watch's save.
+func TestSessionChatOpenIgnoresTheSaveOfAnEndedWatch(t *testing.T) {
+	lines := openLog(t)
+	r, s := openRig(t, "x")
+	ctx := context.Background()
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	offer(t, s) // the publisher holds watch A's payload
+
+	r.clock.advance(handlers.ChatWatchLength + time.Second)
+	r.watch(7, "", "")
+	s.RunDue(ctx) // watch B read and stored; A ended unsaved
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	got := lines()
+	if len(got) != 1 || !strings.HasSuffix(got[0], " saved=none") {
+		t.Fatalf("lines %v, want only A's saved=none", got)
+	}
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	if got = lines(); len(got) != 2 || !strings.Contains(got[1], "saved=ok") {
+		t.Fatalf("lines %v, want B's own line", got)
+	}
+}
+
+// An unchanged, already published payload closes the line without a write.
+func TestSessionChatOpenLogsAnUnchangedPayload(t *testing.T) {
+	lines := openLog(t)
+	r, s := openRig(t, "x")
+	r.watch(7, "", "")
+	s.RunDue(context.Background())
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), true)
+	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], " saved=unchanged") {
+		t.Fatalf("lines %v", got)
+	}
+}
+
+// A watch that ends before its payload was saved, or before it was read,
+// still says so.
+func TestSessionChatOpenLogsAWatchThatEndedUnsaved(t *testing.T) {
+	lines := openLog(t)
+	r, s := openRig(t, "x")
+	ctx := context.Background()
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	offer(t, s)
+	r.watch(8, "", "")
+	cut, cancel := context.WithCancel(ctx)
+	cancel()
+	s.RunDue(cut) // watch 8 is due but nothing was read
+	r.clock.advance(handlers.ChatWatchLength + time.Second)
+	offer(t, s)
+	got := lines()
+	if len(got) != 2 {
+		t.Fatalf("lines %v, want 2", got)
+	}
+	slices.Sort(got)
+	if !strings.Contains(got[0], "read=none saved=none") || !strings.Contains(got[1], "read_ms=25 entries=2 ") || !strings.HasSuffix(got[1], " saved=none") {
+		t.Fatalf("lines %v", got)
+	}
+}
+
+// lockProbe is a registry that notes whether the source's lock was held
+// whenever it was asked for the open watches.
+type lockProbe struct {
+	handlers.ChatWatches
+	s    *SessionChatSource
+	free atomic.Int32 // Active calls that found s.mu free
+	held atomic.Int32
+}
+
+func (p *lockProbe) Active(now time.Time) []handlers.ChatWatch {
+	if p.s.mu.TryLock() {
+		p.s.mu.Unlock()
+		p.free.Add(1)
+	} else {
+		p.held.Add(1)
+	}
+	return p.ChatWatches.Active(now)
+}
+
+// The registry snapshot is taken under the source's lock, so a pass cannot
+// prune with a snapshot another pass has outdated.
+func TestSessionChatSnapshotsTheRegistryUnderItsLock(t *testing.T) {
+	r := newChatRig(t)
+	probe := &lockProbe{ChatWatches: r.watches}
+	s := SessionChat(probe, nil, SessionChatOptions{
+		Fetch: func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+			return []sessionfeed.Entry{feedEntry(1, "x")}, nil
+		},
+		Now: r.clock.Now,
+	})
+	probe.s = s
+	ctx := context.Background()
+	s.RequestWatches().Watch(handlers.ChatWatch{SessionID: 7, Expires: r.clock.Now().Add(time.Minute)})
+	s.RunDue(ctx)
+	if _, err := s.Items(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if probe.free.Load() != 0 || probe.held.Load() < 4 {
+		t.Fatalf("registry read with the lock free %d times, held %d", probe.free.Load(), probe.held.Load())
+	}
+}
+
+// A read begun for watch A that ends after watch B took the key over stores
+// nothing and stamps nothing on B.
+func TestSessionChatReadOfAnEndedWatchIsNotTheNewWatchs(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	var s *SessionChatSource
+	calls := 0
+	s = r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		calls++
+		if calls == 1 {
+			r.clock.advance(handlers.ChatWatchLength + time.Second)
+			r.watch(7, "", "") // B opens while A's read is in flight
+			s.takeDue()        // and the pass that installs B's run
+			return []sessionfeed.Entry{feedEntry(1, "from A")}, nil
+		}
+		r.clock.advance(25 * time.Millisecond)
+		return []sessionfeed.Entry{feedEntry(1, "from B")}, nil
+	}, ChatTiming{})
+	ctx := context.Background()
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	if n := offer(t, s); n != 0 {
+		t.Fatalf("A's read was stored for B: %d entries", n)
+	}
+	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], " read=none saved=none") {
+		t.Fatalf("lines %v, want only A's read=none", got)
+	}
+	r.clock.advance(handlers.ChatWatchLength / 10) // past Every, inside B's watch
+	s.RunDue(ctx)
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	got := lines()
+	if len(got) != 2 || !strings.Contains(got[1], " read_ms=25 entries=1 ") || !strings.Contains(got[1], "saved=ok") {
+		t.Fatalf("lines %v, want B's own read", got)
+	}
+}
+
+// A watch that ends before the runner's first pass still logs its line.
+func TestSessionChatOpenLogsAWatchThatEndedBeforeAnyPass(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	s := r.source(nil, ChatTiming{})
+	now := r.clock.Now()
+	s.RequestWatches().Watch(handlers.ChatWatch{
+		SessionID: 7, Expires: now.Add(time.Minute), RequestedAt: now.Add(-time.Second), ReceivedAt: now,
+	})
+	r.clock.advance(2 * time.Minute)
+	offer(t, s)
+	got := lines()
+	if len(got) != 1 || got[0] != "hub slices: session chat open: request_age_ms=1000 read=none saved=none" {
+		t.Fatalf("lines %v", got)
+	}
 }

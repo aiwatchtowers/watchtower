@@ -102,7 +102,8 @@ struct WorkchatModel: Equatable {
         mac: MacReachability,
         now: Date,
         sentRequestID: Int64? = nil,
-        finishDelivery: SessionInputDelivery? = nil
+        finishDelivery: SessionInputDelivery? = nil,
+        chatIsKept: Bool = false
     ) {
         id = session.id
         title = session.title
@@ -112,7 +113,7 @@ struct WorkchatModel: Equatable {
         banner = MacAwayBanner(mac, name: snapshot.heartbeat?.macName ?? "", now: now)
         finishNotice = finishDelivery.map { "Finish · \($0.resolved(for: session).text)" }
         entries = WorkchatAgents.dialog(chat?.entries ?? [])
-        agents = WorkchatAgents(entries: chat?.entries ?? [], sessionID: session.id)
+        agents = WorkchatAgents(entries: chat?.entries ?? [], sessionID: session.id, isKept: chatIsKept)
         let asks = snapshot.asks
             .filter { $0.status == .open && $0.sessionID == session.id }
             .sorted(by: WorkbenchReplicaSnapshot.newestFirst)
@@ -140,7 +141,7 @@ struct WorkchatModel: Equatable {
 
     /// The Mac's glyph, tone and caption; a timer while working, an age
     /// while waiting for the owner, the last activity once stopped, and
-    /// "as of" the last contact while the Mac is away.
+    /// "as of" the data's time while the Mac is away.
     static func stateLine(_ session: TerminalSessionState, asOf: Date?, now: Date) -> StateLineModel {
         let waiting = [.waitingOnAsk, .needsApproval].contains(session.stateKind)
         let counts = session.live && (waiting || session.stateKind == .working)

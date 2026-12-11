@@ -77,6 +77,13 @@ public final class ReplicaStore: Sendable {
     /// store, never per tick.
     private let undecodableHeartbeatLogs = OSAllocatedUnfairLock(initialState: 0)
 
+    /// The clock of the kept chats' stamps and prune (`ReplicaStore+KeptChats.swift`).
+    let keptChatsClock: @Sendable () -> Date
+    /// The wait before each deferred WAL truncation after `dropAllKeptChats` found it busy (a test seam).
+    let keptCheckpointSleep: @Sendable (Duration) async -> Void
+    /// The deferred WAL truncation in flight, if any (`dropAllKeptChats`).
+    let deferredWALTruncation = OSAllocatedUnfairLock<Task<Bool, Never>?>(initialState: nil)
+
     private static let dataTokenKey = "data_change_token"
     /// RelayFeed's cursor (Plan 4 decision 3: the phone's SINGLE relay
     /// consumer). Lives beside the data token in `replica_meta`.
@@ -97,7 +104,18 @@ public final class ReplicaStore: Sendable {
     /// across a suspension (0xdead10cc), and `Database.resumeNotification`
     /// when it has work again. While suspended, a statement that needs a
     /// lock fails with `SQLITE_INTERRUPT` instead of taking it.
-    public init(path: String, opener: any ReplicaOpening, observesSuspension: Bool = false) throws {
+    ///
+    /// `keptChatsClock` stamps and prunes the kept chats (`ReplicaStore+KeptChats.swift`); `keptCheckpointSleep` spaces
+    /// the deferred WAL truncation after a busy one. Tests inject both.
+    public init(
+        path: String,
+        opener: any ReplicaOpening,
+        observesSuspension: Bool = false,
+        keptChatsClock: @escaping @Sendable () -> Date = Date.init,
+        keptCheckpointSleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) throws {
+        self.keptChatsClock = keptChatsClock
+        self.keptCheckpointSleep = keptCheckpointSleep
         var configuration = Configuration()
         configuration.observesSuspensionNotifications = observesSuspension
         writer = try DatabasePool(path: path, configuration: configuration)
@@ -110,14 +128,18 @@ public final class ReplicaStore: Sendable {
         }
     }
 
-    private init(writer: any DatabaseWriter, opener: any ReplicaOpening) throws {
+    private init(writer: any DatabaseWriter, opener: any ReplicaOpening, keptChatsClock: @escaping @Sendable () -> Date) throws {
+        self.keptChatsClock = keptChatsClock
+        keptCheckpointSleep = { try? await Task.sleep(for: $0) }
         self.writer = writer
         self.opener = opener
         try createSchema()
     }
 
-    public static func inMemory(opener: any ReplicaOpening) throws -> ReplicaStore {
-        try ReplicaStore(writer: DatabaseQueue(), opener: opener)
+    public static func inMemory(
+        opener: any ReplicaOpening, keptChatsClock: @escaping @Sendable () -> Date = Date.init
+    ) throws -> ReplicaStore {
+        try ReplicaStore(writer: DatabaseQueue(), opener: opener, keptChatsClock: keptChatsClock)
     }
 
     /// Entry point for the UI's ValueObservation.
@@ -132,8 +154,12 @@ public final class ReplicaStore: Sendable {
             // `pending_actions` (whose pre-E2E rows the `wire_name` upgrade
             // below drops), `phone_recordings` (with marks), the alert
             // watermark, `envelope_seq_ceiling` (F29), the ordered-actions flag and counter, and the control
-            // tables (`outbound_controls`, `handled_controls`) stay.
-            try db.execute(sql: "DROP TABLE IF EXISTS slice_records; DROP TABLE IF EXISTS slice_assets; DROP TABLE IF EXISTS data_seen")
+            // tables (`outbound_controls`, `handled_controls`) stay. The kept chats (FEED-06) are copies of slice
+            // records, so they go with them.
+            try db.execute(sql: """
+                DROP TABLE IF EXISTS slice_records; DROP TABLE IF EXISTS slice_assets; DROP TABLE IF EXISTS data_seen;
+                DROP TABLE IF EXISTS kept_chats; DROP TABLE IF EXISTS kept_candidates
+                """)
             try db.execute(
                 sql: "DELETE FROM replica_meta WHERE key IN (?, ?)", arguments: [Self.dataTokenKey, Self.relayTokenKey])
             try Self.upsertMeta(db, key: Self.formatKey, value: Self.format)
@@ -171,6 +197,8 @@ public final class ReplicaStore: Sendable {
                 \(Self.relaySeenTableSQL);
                 \(Self.latencyTablesSQL);
                 \(Self.dataSeenTableSQL);
+                \(Self.keptChatsTableSQL);
+                \(Self.keptCandidatesTableSQL);
                 """)
             return try upgradeSidecarColumns(db)
         }
@@ -443,13 +471,16 @@ public final class ReplicaStore: Sendable {
             }
             for name in batch.deletedRecordNames {
                 if let kind = try Self.storedKind(of: name, in: db) { touchedKinds.insert(kind) }
+                try Self.stashIfUnindexed(wireName: name, now: keptChatsClock().timeIntervalSince1970, in: db)
                 try db.execute(sql: "DELETE FROM slice_records WHERE record_name = ?", arguments: [name])
                 try db.execute(sql: "DELETE FROM slice_assets WHERE record_name = ?", arguments: [name])
             }
             if sweeping {
-                touchedKinds.formUnion(try Self.sweep(keeping: Set(batch.changed.map(\.recordName)), in: db))
+                let sweepNow = keptChatsClock().timeIntervalSince1970
+                touchedKinds.formUnion(try Self.sweep(keeping: Set(batch.changed.map(\.recordName)), now: sweepNow, in: db))
             }
             try Self.bumpKindVersions(touchedKinds, in: db)
+            try pruneKeptChats(in: db)
             if let tokenJSON, !holdToken {
                 try Self.upsertMeta(db, key: Self.dataTokenKey, value: tokenJSON)
             }
@@ -589,8 +620,16 @@ public final class ReplicaStore: Sendable {
     /// counted corrupt (or newer-format) and retried on the next pass.
     /// Opening happens outside the write transaction; a row replaced in
     /// between keeps its new version unindexed for the next pass.
+    ///
+    /// After `dropAllKeptChats` (a frozen hub) it keeps no chat: the store's latch is checked inside the write.
     @discardableResult
     public func indexPending() throws -> [AppliedSliceRecord] {
+        try indexPending {}
+    }
+
+    /// `indexPending` with a seam for tests: `hook` runs after the rows are read and opened, before the write.
+    @discardableResult
+    func indexPending(betweenReadAndWrite hook: () throws -> Void) throws -> [AppliedSliceRecord] {
         let rows = try writer.read { db in
             try Row.fetchAll(
                 db,
@@ -606,10 +645,27 @@ public final class ReplicaStore: Sendable {
                 opened.append((row, frame))
             }
         }
-        guard !opened.isEmpty else { return [] }
+        let candidates = try readCandidates()
+        var openedCandidates: [(row: Row, frame: InnerFrame)] = []
+        for row in candidates {
+            if let frame = openRow(wireName: row["wire_name"], payload: row["envelope"]) {
+                openedCandidates.append((row, frame))
+            }
+        }
+        guard !opened.isEmpty || !openedCandidates.isEmpty else {
+            // Nothing to index (an offline phone): expired kept copies still go on time.
+            if try keptChatsNeedPrune() {
+                try writer.write { db in try pruneKeptChats(in: db) }
+            }
+            return []
+        }
+        try hook()
         return try writer.write { db -> [AppliedSliceRecord] in
             var indexed: [AppliedSliceRecord] = []
             var touchedKinds = Set<String>()
+            // Chats deleted before they were indexed go first, so a newer copy of the same chat kept below wins.
+            let keepsChats = try !Self.keptChatsStopped(in: db)
+            if keepsChats { try promoteCandidates(openedCandidates, in: db) }
             for (row, frame) in opened {
                 try db.execute(
                     sql: """
@@ -620,6 +676,11 @@ public final class ReplicaStore: Sendable {
                 )
                 guard db.changesCount > 0 else { continue }
                 touchedKinds.insert(frame.kind)
+                if keepsChats {
+                    try keepIfChat(
+                        kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
+                        envelope: row["payload"], modifiedAt: row["modified_at"], in: db)
+                }
                 guard let kind = SliceKind(rawValue: frame.kind) else { continue }
                 indexed.append(AppliedSliceRecord(
                     recordName: frame.id, kind: kind, notifyLevel: frame.notifyLevel,
@@ -627,6 +688,7 @@ public final class ReplicaStore: Sendable {
                 ))
             }
             try Self.bumpKindVersions(touchedKinds, in: db)
+            try pruneKeptChats(in: db)
             return indexed
         }
     }
@@ -679,7 +741,7 @@ public final class ReplicaStore: Sendable {
     /// The opened payload of one row for a single-record read: a locked
     /// keychain throws (locked is its own state, never "absent"); an
     /// envelope that does not open is counted and throws its error.
-    private func openedPayload(wireName: String, payload: Data) throws -> Data {
+    func openedPayload(wireName: String, payload: Data) throws -> Data {
         do {
             return try opener.open(wireName: wireName, envelope: payload).payload
         } catch let error as EnvelopeError {
@@ -848,7 +910,7 @@ public final class ReplicaStore: Sendable {
     /// Deletes every slice row (and its asset) whose wire name is not in `returned`, except this phone's keybox,
     /// which the hub carries in the switch control rather than republishing; clears the sweep mark. Returns the kinds
     /// it touched.
-    private static func sweep(keeping returned: Set<String>, in db: Database) throws -> Set<String> {
+    private static func sweep(keeping returned: Set<String>, now: Double, in db: Database) throws -> Set<String> {
         let rows = try Row.fetchAll(db, sql: "SELECT record_name, kind FROM slice_records")
         var touched = Set<String>()
         var swept = 0
@@ -856,6 +918,9 @@ public final class ReplicaStore: Sendable {
             let name: String = row["record_name"]
             guard !returned.contains(name), !name.hasPrefix(keyboxPrefix) else { continue }
             if let kind: String = row["kind"] { touched.insert(kind) }
+            // The same hub and keys, a different transport: a not-yet-indexed chat is stashed like a deleted one
+            // (the kept copy is the phone's own, FEED-06).
+            try stashIfUnindexed(wireName: name, now: now, in: db)
             try db.execute(sql: "DELETE FROM slice_records WHERE record_name = ?", arguments: [name])
             try db.execute(sql: "DELETE FROM slice_assets WHERE record_name = ?", arguments: [name])
             swept += 1
@@ -903,7 +968,9 @@ public final class ReplicaStore: Sendable {
 
     /// Age of the desktop heartbeat relative to `now`, read from the
     /// DataZone `heartbeat` record (mobile POC spec §4.1) that hydration
-    /// stores in `slice_records`; nil = never seen. Negative when the desktop
+    /// stores in `slice_records`, its stamp moved forward by a newer copy from
+    /// the mailbox (`mailbox_heartbeat_at`, #2771); nil = never seen, and a
+    /// mailbox stamp alone is never seen either. Negative when the desktop
     /// clock runs ahead of the phone's.
     ///
     /// Only `updated_at` is decoded, so no other field a newer Mac adds or
@@ -911,12 +978,12 @@ public final class ReplicaStore: Sendable {
     /// `updated_at`, or an envelope that does not open, reads as never seen
     /// (conservative) and is logged once. A locked keychain throws.
     public func heartbeatAge(now: Date = Date()) throws -> Duration? {
-        let row = try writer.read { db in
-            try Row.fetchOne(
+        let (row, mailboxStamp) = try writer.read { db in
+            (try Row.fetchOne(
                 db,
                 sql: "SELECT record_name, payload FROM slice_records WHERE plain_name = ?",
                 arguments: [HeartbeatPayload.recordName]
-            )
+            ), try Self.mailboxHeartbeatAt(db))
         }
         guard let row else { return nil }
         let payload: Data
@@ -930,7 +997,60 @@ public final class ReplicaStore: Sendable {
             noteUndecodableHeartbeat()
             return nil
         }
-        return .seconds(now.timeIntervalSince(stamp.updatedAt))
+        return .seconds(now.timeIntervalSince(max(stamp.updatedAt, mailboxStamp ?? stamp.updatedAt)))
+    }
+
+    /// The phone's one heartbeat read (#2771), from an ALREADY-OPEN database so it runs inside a ValueObservation
+    /// tracking closure: the DataZone heartbeat with `updatedAt` = the newer of its own stamp and the hub's mailbox
+    /// copy, its own kept in `dataUpdatedAt`; every other field is the DataZone record's. nil while the DataZone has no
+    /// heartbeat (a mailbox stamp alone invents none) and for a payload that does not decode (logged). A locked
+    /// keychain throws `KeyStoreError.locked`; an envelope that does not open throws its `EnvelopeError`.
+    public static func heartbeat(from db: Database, store: ReplicaStore) throws -> HeartbeatPayload? {
+        guard let payload = try store.payload(forRecordName: HeartbeatPayload.recordName, from: db) else { return nil }
+        var heartbeat: HeartbeatPayload
+        do {
+            heartbeat = try RelayCoder.makeDecoder().decode(HeartbeatPayload.self, from: payload)
+        } catch {
+            store.logger.warning("undecodable heartbeat skipped: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        if let mailboxStamp = try mailboxHeartbeatAt(db), mailboxStamp > heartbeat.updatedAt {
+            heartbeat.updatedAt = mailboxStamp
+        }
+        return heartbeat
+    }
+
+    /// Stores the stamp of the hub's heartbeat copy read from this phone's mailbox (#2771), only when newer than the
+    /// stored one, and in the same transaction bumps the `heartbeat` kind version so every screen observing that kind
+    /// re-reads. Writers: `RelayFeed.route` (the fetch end) and `RelayFeed.peekHeartbeat` (mid-pull), both on the
+    /// feed's actor; an older stamp, from either, is a no-op (newer wins, so neither interleave regresses the stamp).
+    /// Failure mode, a Mac clock ahead of the phone: a stamp more than `mailboxStampFutureLimit` past `now` (the
+    /// phone's clock) is refused, no write and no kind bump. Stored, it would outshine every stamp the Mac sends once
+    /// its clock is corrected, and the phone would read a stopped Mac online for as long as the skew; refused, a skew
+    /// within the limit keeps a stopped Mac online at most that much past `RelayFeed.heartbeatStaleAfter`.
+    func noteMailboxHeartbeat(updatedAt: Date, now: Date) throws {
+        guard updatedAt.timeIntervalSince(now) <= Self.mailboxStampFutureLimit else {
+            logger.warning("mailbox heartbeat stamp ahead of this phone's clock refused")
+            return
+        }
+        try writer.write { db in
+            if let stored = try Self.mailboxHeartbeatAt(db), updatedAt <= stored { return }
+            try Self.upsertMeta(db, key: Self.mailboxHeartbeatKey, value: String(updatedAt.timeIntervalSince1970))
+            try Self.bumpKindVersions([SliceKind.heartbeat.rawValue], in: db)
+        }
+    }
+
+    /// How far past the phone's clock a mailbox heartbeat stamp may be and still be stored (#2771): a Mac clock ahead
+    /// by more is refused (`noteMailboxHeartbeat`).
+    static let mailboxStampFutureLimit: TimeInterval = 2 * 60
+
+    /// `replica_meta` key: the newest stamp of the hub's heartbeat copy in this phone's mailbox (#2771), Unix seconds.
+    /// Never cleared: unlinking deletes the whole replica, and a stamp left behind only ages.
+    private static let mailboxHeartbeatKey = "mailbox_heartbeat_at"
+
+    private static func mailboxHeartbeatAt(_ db: Database) throws -> Date? {
+        let raw = try String.fetchOne(db, sql: "SELECT value FROM replica_meta WHERE key = ?", arguments: [mailboxHeartbeatKey])
+        return raw.flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
     }
 
     private func noteUndecodableHeartbeat() {
@@ -1031,8 +1151,8 @@ public final class ReplicaStore: Sendable {
         undecodableHeartbeatLogs.withLock { $0 }
     }
 
-    /// The one heartbeat field liveness needs.
-    private struct HeartbeatStamp: Decodable {
+    /// The one heartbeat field liveness needs; also the whole payload of the hub's mailbox copy (#2771).
+    struct HeartbeatStamp: Decodable {
         let updatedAt: Date
     }
 

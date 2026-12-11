@@ -238,6 +238,7 @@ final class ChatsCenter {
     var listQuery = ""
     @ObservationIgnored let decodeCache = ReplicaDecodeCache()
     @ObservationIgnored let recordCache = ChatRecordCache()
+    @ObservationIgnored private var filesClosed = false
     @ObservationIgnored private var cancellable: ResilientObservation?
     /// The replica the observation reads (`start`); the client reads a record from it before the first snapshot.
     @ObservationIgnored private var replica: ReplicaStore?
@@ -445,10 +446,15 @@ final class ChatsCenter {
 
     // MARK: - Files waiting to go with the next send (the composer's pills)
 
+    /// The session stopped: a library photo still loading then is refused, so none is written back in plaintext after
+    /// an unlink deleted the hub's files.
+    func closeFiles() { filesClosed = true }
+
     /// A picked file, prepared and staged into the conversation's draft (0 is a new chat); it uploads with the next
     /// send. Refused with the Mac's reason when it breaks a limit or the message's 30 MB: the reason comes back.
     @discardableResult
     func attach(data: Data, fileName: String, conversation: Int64) -> String? {
+        guard !filesClosed else { return ChatSendCoordinator.couldNotSend }
         switch ChatAttachmentPrep.prepare(data: data, fileName: fileName) {
         case let .failure(rejection):
             return rejection.message

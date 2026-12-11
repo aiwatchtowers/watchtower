@@ -107,7 +107,7 @@ public enum ActionKind: String, Codable, CaseIterable {
 public enum ActionStatus: String, Codable, CaseIterable {
     case pending
     /// The hub dequeued the record and started work (written before any work
-    /// for the kinds whose sheets show a "Mac picked it up" stage).
+    /// for the kinds whose rows show a "Tower picked it up" or "Starting" stage).
     case received
     /// The hub holds the request (for example, waiting for the owner).
     case held

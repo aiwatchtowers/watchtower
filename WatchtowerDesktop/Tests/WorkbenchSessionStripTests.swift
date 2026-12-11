@@ -376,12 +376,14 @@ final class WorkbenchSessionStripTests: XCTestCase {
 
     // MARK: - Crumbs
 
+    /// Whether the pane's folder chip opens the branch popover (spec
+    /// 2026-12-09 workbench-header-compact §2): every strip has the chip and
+    /// none has the old crumbs.
     private func hasCrumbs(_ vm: WorkbenchesViewModel, _ project: Workbench, _ pane: WorkspacePane) throws -> Bool {
         let sut = try strip(vm, project, pane).inspect()
-        let branch = (try? sut.find(WorkbenchBranchCrumb.self)) != nil
-        let place = (try? sut.find(WorkbenchPlaceCrumb.self)) != nil
-        XCTAssertEqual(branch, place, "the place and branch crumbs go together")
-        return branch
+        XCTAssertThrowsError(try sut.find(WorkbenchBranchCrumb.self), "the branch crumb left the strip")
+        XCTAssertThrowsError(try sut.find(WorkbenchPlaceCrumb.self), "the worktree crumb left the strip")
+        return try sut.find(WorkbenchFolderChip.self).actualView().ownsCodeRoot
     }
 
     /// Two sessions side by side: the crumbs sit on the strip of the
@@ -419,6 +421,52 @@ final class WorkbenchSessionStripTests: XCTestCase {
         }
     }
 
+    /// The popover header names a worktree only over the checkout its menu
+    /// acts on: a FILES root elsewhere, or a lookup that fell back to the
+    /// main checkout, gets no worktree block; a removed worktree still says so.
+    func testFolderPopoverHeaderNamesOnlyTheMenusWorktree() {
+        let main = CodeRoot(workbenchID: 1, worktree: URL(fileURLWithPath: "/tmp/acme"))
+        let worktree = CodeRoot(workbenchID: 1, worktree: URL(fileURLWithPath: "/tmp/acme-wt"))
+        let label = SessionPlacePresentation.placeLabel(.main, mainStatus: nil)
+        let place = (label: label, folder: Optional(URL(fileURLWithPath: "/tmp/acme-wt")))
+        XCTAssertEqual(WorkbenchFolderChip.headerPlace(place, root: worktree, sessionRoot: worktree)?.label, label)
+        XCTAssertNil(WorkbenchFolderChip.headerPlace(place, root: main, sessionRoot: main), "fell back to main")
+        XCTAssertNil(WorkbenchFolderChip.headerPlace(place, root: main, sessionRoot: worktree), "FILES root elsewhere")
+        let removed = (label: label, folder: URL?.none)
+        XCTAssertEqual(WorkbenchFolderChip.headerPlace(removed, root: main, sessionRoot: main)?.label, label)
+    }
+
+    /// Show in Workchat is disabled while the session's Workchat is a pane:
+    /// a click would only swap the split's panes.
+    func testShowInWorkchatIsOffWhileItsWorkchatIsOnScreen() {
+        XCTAssertTrue(SessionStatusPopover.workchatOnScreen(sessionID: 7, layout: Self.split(.session(7), .sessionChat(7))))
+        XCTAssertFalse(SessionStatusPopover.workchatOnScreen(sessionID: 7, layout: Self.split(.session(7), .board)))
+        XCTAssertFalse(SessionStatusPopover.workchatOnScreen(sessionID: 7, layout: Self.split(.session(7), .sessionChat(8))))
+    }
+
+    /// With a repository status read, only the root owner's chip is a
+    /// button (it opens the branch popover); the other strip's chip is the
+    /// folder's name alone. Without git the owner's chip is a label too, its
+    /// tooltip saying why (spec §2 failure rows "Two panes", "No git").
+    func testOnlyTheOwnersFolderChipOpensTheBranchPopover() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .session(s.second.id)), projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.gitStatus[root] = WorkbenchGitStatus(branch: "main")
+        let owner = try strip(vm, s.project, .session(s.first.id)).inspect().find(WorkbenchFolderChip.self)
+        let other = try strip(vm, s.project, .session(s.second.id)).inspect().find(WorkbenchFolderChip.self)
+        XCTAssertNoThrow(try owner.find(ViewType.Button.self), "the owner's chip opens the popover")
+        XCTAssertThrowsError(try other.find(ViewType.Button.self), "the other strip's chip opens nothing")
+
+        vm.gitStatus[root] = WorkbenchGitStatus(gitAvailable: false, git: false, note: "git is not available")
+        vm.gitStatusErrors[root] = "boom"
+        let noGit = try strip(vm, s.project, .session(s.first.id)).inspect().find(WorkbenchFolderChip.self)
+        XCTAssertThrowsError(try noGit.find(ViewType.Button.self), "no git: a label")
+        XCTAssertTrue(WorkbenchFolderChip.noButtonHelp(trail: "t", error: "boom", note: nil)
+            .contains("Git status unavailable — boom"))
+    }
+
     /// The focused session owns the root even when it is the second pane:
     /// the crumbs move to its strip.
     func testCrumbsFollowTheFocusedSession() async throws {
@@ -437,14 +485,114 @@ final class WorkbenchSessionStripTests: XCTestCase {
 
     // MARK: - Session state
 
-    /// The sessions menu's label carries the session's live dot and state,
-    /// as the title row's switcher did before the strip.
+    /// The sessions menu's label carries the session's live dot; its state
+    /// is the strip's status chip, not words inside the menu (spec
+    /// 2026-12-09 workbench-header-compact §3).
     func testSessionsMenuLabelCarriesTheLiveDot() async throws {
         let (vm, s) = try await loaded()
-        let sessions = try strip(vm, s.project, .session(s.first.id)).inspect().find(WorkbenchSessionsMenu.self)
+        let sut = try strip(vm, s.project, .session(s.first.id)).inspect()
+        let sessions = try sut.find(WorkbenchSessionsMenu.self)
         let dot = try sessions.find(SessionLiveDot.self).actualView()
         XCTAssertEqual(dot.state, vm.sessionState(s.first))
-        XCTAssertEqual(try sessions.find(SessionStateLabel.self).actualView().state, vm.sessionState(s.first))
+        XCTAssertThrowsError(try sessions.find(SessionStateLabel.self), "the state left the menu's label")
+        XCTAssertEqual(try sut.find(SessionStatusChip.self).actualView().session.id, s.first.id)
+    }
+
+    /// The status popover lists this session's open asks and its own
+    /// sub-sessions, never another session's, never one being deleted.
+    func testStatusPopoverListsOwnAsksAndChildren() async throws {
+        let s = try await seed()
+        let (parent, other) = (s.first.id, s.second.id)
+        let (askID, kids) = try await pool.write { d -> (Int64, [Int64]) in
+            let mine = try TestDatabase.insertOwnerAsk(d, projectID: s.project.id, sessionID: parent, title: "Mine")
+            try TestDatabase.insertOwnerAsk(d, projectID: s.project.id, sessionID: other, title: "Theirs")
+            let kids = try ["kid", "gone"].map { title in
+                try TerminalSessionQueries.create(d, .init(projectID: s.project.id, kind: .claude, title: title,
+                                                           folderPath: s.project.folderPath,
+                                                           claudeSessionID: UUID().uuidString.lowercased())).id
+            }
+            for kid in kids {
+                try d.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, kid])
+            }
+            return (mine, kids)
+        }
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        await vm.asks.load(projectID: s.project.id)
+        vm.pendingDeletes.enqueueSessionDelete(.init(sessionID: kids[1], workbenchID: s.project.id, title: "gone"), now: Date())
+
+        let content = vm.statusPopoverContent(session: try XCTUnwrap(vm.session(parent, projectID: s.project.id)),
+                                              projectID: s.project.id)
+        XCTAssertEqual(content.asks.map(\.id), [askID])
+        XCTAssertEqual(content.children.map(\.id), [kids[0]])
+        XCTAssertFalse(content.isEmpty)
+    }
+
+    /// An open popover follows live data (spec §3 "Stale rows"): an ask
+    /// answered elsewhere and a child deleted while it is open leave its
+    /// rows at the next read, and a Go to that raced the delete reports the
+    /// session gone instead of opening anything.
+    func testStatusPopoverDropsRowsThatWentAwayMeanwhile() async throws {
+        let s = try await seed()
+        let parent = s.first.id
+        let (askID, kid) = try await pool.write { d -> (Int64, Int64) in
+            let ask = try TestDatabase.insertOwnerAsk(d, projectID: s.project.id, sessionID: parent, title: "Mine")
+            let kid = try TerminalSessionQueries.create(d, .init(projectID: s.project.id, kind: .claude, title: "kid",
+                                                                 folderPath: s.project.folderPath,
+                                                                 claudeSessionID: UUID().uuidString.lowercased())).id
+            try d.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, kid])
+            return (ask, kid)
+        }
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        await vm.asks.load(projectID: s.project.id)
+        let session = try XCTUnwrap(vm.session(parent, projectID: s.project.id))
+        let before = vm.statusPopoverContent(session: session, projectID: s.project.id)
+        XCTAssertEqual(before.asks.map(\.id), [askID])
+        XCTAssertEqual(before.children.map(\.id), [kid])
+
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET status = 'answered', answer = '{}' WHERE id = ?",
+                          arguments: [askID])
+            try d.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [kid])
+        }
+        // The click that raced the delete: the row was still on screen.
+        await vm.goToChildSession(id: kid, projectID: s.project.id)
+        XCTAssertEqual(vm.sessionActionErrors[s.project.id], "That session no longer exists.")
+
+        await vm.asks.load(projectID: s.project.id)
+        let after = vm.statusPopoverContent(session: try XCTUnwrap(vm.session(parent, projectID: s.project.id)),
+                                            projectID: s.project.id)
+        XCTAssertTrue(after.asks.isEmpty)
+        XCTAssertTrue(after.children.isEmpty)
+    }
+
+    /// A Go to whose re-read fails opens nothing; the read's error is on the
+    /// sessions' error line (spec §3 "Stale rows").
+    func testGoToChildWhoseListReadFailsOpensNothing() async throws {
+        struct ReadFailed: Error {}
+        let (vm, s) = try await loaded()
+        var layout = WorkspaceLayout.default
+        layout.show(.session(s.first.id))
+        vm.setLayout(layout, projectID: s.project.id)
+        vm.readWorkbenchSessions = { _ in throw ReadFailed() }
+        await vm.goToChildSession(id: s.second.id, projectID: s.project.id)
+        XCTAssertFalse(vm.layout(projectID: s.project.id).showsSession(s.second.id))
+        XCTAssertNotNil(vm.sessionErrors[s.project.id])
+    }
+
+    /// Every strip of a split names its folder; only the owner's opens.
+    func testEveryStripOfASplitNamesItsFolder() async throws {
+        let (vm, s) = try await loaded()
+        vm.setLayout(Self.split(.session(s.first.id), .session(s.second.id)), projectID: s.project.id)
+        for pane in [WorkspacePane.session(s.first.id), .session(s.second.id)] {
+            let chip = try strip(vm, s.project, pane).inspect().find(WorkbenchFolderChip.self).actualView()
+            XCTAssertEqual(chip.sessionID, WorkspaceLayout.sessionID(ofAny: pane))
+            XCTAssertEqual(vm.stripFolderName(sessionID: chip.sessionID, project: s.project),
+                           URL(fileURLWithPath: s.project.folderPath).lastPathComponent)
+        }
     }
 
     // MARK: - Expand and close

@@ -249,12 +249,17 @@ mobile-build: mobile-dd-check
 # a stale replica would fail ReplicaWiringTests' exact counts.
 # Signed to run locally with test-only simulated entitlements, not unsigned: storekitd refuses SKTestSession
 # otherwise (StoreKitRelayStoreTests; see WatchtowerMobile/StoreKitTesting.entitlements).
+# A test that runs longer than MOBILE_TEST_LIMIT fails and the run goes on: without a limit one hung test
+# holds the whole run for ever. XCTest rounds the limit up to whole minutes.
+MOBILE_TEST_LIMIT := 120
 mobile-test: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
 	xcodebuild test -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
 		-destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
-		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements" $(MOBILE_XCB) $(MOBILE_ONLY)
+		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements" \
+		-test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
+		-maximum-test-execution-time-allowance $(MOBILE_TEST_LIMIT) $(MOBILE_XCB) $(MOBILE_ONLY)
 
 # Build, boot the simulator, install and launch: the mobile app-dev.
 mobile-run: mobile-dd-check mobile-build

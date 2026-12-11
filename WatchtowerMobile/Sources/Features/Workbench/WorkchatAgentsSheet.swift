@@ -15,6 +15,8 @@ struct WorkchatAgentsButton: View {
                     CountBadge(count: count, tone: .accent)
                 case let .done(count):
                     Text(WorkchatAgentsText.doneBadge(count)).font(TypeScale.badge).monospacedDigit()
+                case .listed:
+                    EmptyView()
                 }
             }
             .foregroundStyle(isDone ? Color.secondary : Color.accentColor)

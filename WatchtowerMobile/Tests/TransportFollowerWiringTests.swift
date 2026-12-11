@@ -526,6 +526,7 @@ final class Bed {
         relayOff: Bool = false,
         alertWake: (any PushWake)? = nil,
         startsActive: Bool = true,
+        sessionClock: MutableClock? = nil,
         relayHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil,
         relaySockets: ((any RelaySocketDialer) -> any RelaySocketDialer)? = nil,
         farewellLive: Bool = false,
@@ -596,7 +597,9 @@ final class Bed {
         // An empty origin: the root's relay is off, its parts never built (dark ship); the stand still has its relay.
         let rootRelay = relayOff ? SharedRelaySession(config: RelayConfig.parse("")) { parts } : shared
         var factory = alertWake.map { Self.liveFactory(paths: paths, cloud: cloud, shared: rootRelay, keys: keys, wake: $0, refusing: refusing) }
-            ?? Self.factory(paths: paths, cloud: cloud, shared: rootRelay, keys: keys, defaults: defaults, startsActive: startsActive)
+            ?? Self.factory(
+                paths: paths, cloud: cloud, shared: rootRelay, keys: keys, defaults: defaults, startsActive: startsActive,
+                sessionClock: sessionClock)
         factory.makeSide = Self.sideFactory(paths: paths, cloud: cloud, shared: rootRelay, sides: sides)
         let clock = SideClock()
         let relayOps = FakeRelayOps(
@@ -700,7 +703,8 @@ final class Bed {
         shared: SharedRelaySession,
         keys: InMemoryPhoneKeyStore,
         defaults: UserDefaults,
-        startsActive: Bool
+        startsActive: Bool,
+        sessionClock: MutableClock?
     ) -> HubSessionFactory {
         HubSessionFactory { row, hubID, route, device in
             try paths.prepare(hubID)
@@ -726,6 +730,7 @@ final class Bed {
                     PhoneRecorderController(
                         uploader: uploader, engine: FakeAudioEngine(), notificationCenter: NotificationCenter(), tickInterval: nil)
                 },
+                now: { sessionClock?.now ?? Date() },
                 sleep: { try await sleeper.sleep($0) }
             )
         }
@@ -878,6 +883,52 @@ final class Bed {
         }
     }
 
+    /// Briefings in the Mac's relay data zone, each with an attachment the phone's pull downloads.
+    func publishRelayBriefingsWithAttachments(_ ids: [String]) async throws {
+        let zone = "data/\(mac.deviceID)"
+        for id in ids {
+            let bytes = Data(id.utf8)
+            var create = Relay_V1_CreateUpload()
+            create.zone = zone
+            create.size = UInt64(bytes.count)
+            let upload = try await mac.createUpload(create)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(UUID().uuidString)")
+            try bytes.write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let status = try await fake.http.put(try XCTUnwrap(URL(string: upload.url)), file: file, headers: upload.headers)
+            XCTAssertEqual(status, 200)
+            let record = CloudRecordFactory.record(for: SliceRecord(kind: .briefing, id: id, modifiedAt: Date(), payload: Data("{}".utf8)))
+            try await macSave(record, zone: zone, attachmentID: upload.attachmentID)
+        }
+    }
+
+    /// The Mac's heartbeat stamped `updatedAt` in its relay data zone.
+    func publishRelayHeartbeat(updatedAt: Date) async throws {
+        let beat = HeartbeatPayload(
+            updatedAt: updatedAt, appVersion: "1", hubID: hubID, macName: "Acme Mac", flavor: .default,
+            lastPublishAt: updatedAt, lastRelayAt: updatedAt, relayBacklog: 0, accounts: [], enabledAt: updatedAt,
+            ownerUser: "", sharing: .none)
+        try await macSave(try CloudRecordFactory.record(for: beat, modifiedAt: updatedAt), zone: "data/\(mac.deviceID)")
+    }
+
+    /// The Mac's copy of its heartbeat stamp in this phone's relay mailbox (#2771), sealed as the Go hub does.
+    func writeHeartbeatCopy(updatedAt: Date) async throws {
+        let keys = TestE2E.hub(epoch: 1, firstSeq: TestPhone.nextSeqBlock())
+        let phoneSide = try TestPhone.transport()
+        let named = try await phoneSide.heartbeatCopyWireName()
+        let wire = try XCTUnwrap(named)
+        let frame = InnerFrame(
+            kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat",
+            payload: Data("{\"updated_at\":\(Int(updatedAt.timeIntervalSince1970))}".utf8))
+        let envelope = try EnvelopeSealer.sealSymmetric(
+            frame, envelopeClass: .relayToPhone, key: try keys.relayKey(.hubToPhone, deviceID: TestE2E.deviceID, epoch: 1),
+            hubID: TestE2E.hubID, senderID: TestE2E.hubID, epoch: 1, seq: try keys.nextSeq(),
+            context: EnvelopeContext(zone: .relay, wireName: wire), signer: nil)
+        try await macSaveSealed(
+            CloudRecord(recordName: wire, zone: .relay, kind: WireKind.envelope, modifiedAt: updatedAt, payload: envelope),
+            zone: "relay/\(mac.deviceID)/\(phone.deviceID)")
+    }
+
     /// The sealed keybox of `epoch` for this phone, as `transport_switched` carries it (base64url).
     private func sealedKeybox(epoch: UInt32) async throws -> String {
         let grant = DeviceGrant(
@@ -966,19 +1017,20 @@ final class Bed {
     }
 
     /// `plain` sealed by the test hub into the relay zone `zone`.
-    private func macSave(_ plain: CloudRecord, zone: String) async throws {
+    private func macSave(_ plain: CloudRecord, zone: String, attachmentID: String = "") async throws {
         let capture = InMemoryCloudTransport()
         try await TestPhone.hub(over: capture).save([plain])
         let batch = try await capture.changes(in: plain.zone, since: nil)
         let sealed = try XCTUnwrap(batch.changed.first)
-        try await macSaveSealed(sealed, zone: zone)
+        try await macSaveSealed(sealed, zone: zone, attachmentID: attachmentID)
     }
 
-    func macSaveSealed(_ sealed: CloudRecord, zone: String) async throws {
+    func macSaveSealed(_ sealed: CloudRecord, zone: String, attachmentID: String = "") async throws {
         var item = Relay_V1_SaveItem()
         item.record.zone = zone
         item.record.name = sealed.recordName
         item.record.envelope = sealed.payload
+        item.record.attachmentID = attachmentID
         item.record.clientModifiedAtMs = Int64(sealed.modifiedAt.timeIntervalSince1970 * 1000)
         var save = Relay_V1_Save()
         save.items = [item]

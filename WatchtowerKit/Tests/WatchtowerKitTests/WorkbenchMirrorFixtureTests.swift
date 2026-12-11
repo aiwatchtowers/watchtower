@@ -403,9 +403,9 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(request.summaryClipped)
         XCTAssertEqual(request.createdAt, t0)
         XCTAssertEqual(
-            ActionReason.allCases.suffix(7).map(\.rawValue),
+            ActionReason.allCases.suffix(8).map(\.rawValue),
             ["not_pending", "not_working", "answer_on_mac", "not_supported",
-             "conversation_busy", "attachment_missing", "changed"]
+             "conversation_busy", "attachment_missing", "changed", "upload_pending"]
         )
     }
 
@@ -445,6 +445,34 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             entityID: "31",
             wire("session_interrupt", entity: "31", params: "{}")
         )
+    }
+
+    /// The wire `last_open` the Mac reads (the Go test decodes this same file).
+    func testSessionChatRequestLastOpenFixture() throws {
+        let timing = SessionChatOpenTiming(
+            tapToRecordMs: 640, decodeMs: 14, firstFrameMs: 930, abandonedMs: 2100, source: .replica
+        )
+        let params = SessionChatRequestParams(sessionID: 7, subagentID: "a1b2", toolUseID: "toolu_01a", lastOpen: timing)
+        let data = try fixture("session_chat_request_last_open")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let encoded = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(params.wireParams())) as? [String: Any]
+        XCTAssertEqual(NSDictionary(dictionary: try XCTUnwrap(encoded)), NSDictionary(dictionary: wire))
+        XCTAssertEqual(try RelayCoder.makeDecoder().decode(SessionChatRequestParams.self, from: data), params)
+
+        // Without `lastOpen` the key is absent, and a request without it decodes.
+        let withOpen = try params.wireParams()
+        XCTAssertNotNil(withOpen["last_open"])
+        let plain = try SessionChatRequestParams(sessionID: 7).wireParams()
+        XCTAssertNil(plain["last_open"])
+        XCTAssertEqual(try SessionChatRequestParams(wireParams: plain), SessionChatRequestParams(sessionID: 7))
+
+        // A partial timing keeps only the numbers that happened.
+        let partial = SessionChatRequestParams(sessionID: 7, lastOpen: SessionChatOpenTiming(abandonedMs: 50, source: .kept))
+        XCTAssertEqual(
+            try partial.wireParams()["last_open"],
+            .object(["abandoned_ms": .integer(50), "source": .string("kept")])
+        )
+        XCTAssertEqual(try SessionChatRequestParams(wireParams: partial.wireParams()), partial)
     }
 
     func testOpenQuestionAskFixture() throws {
@@ -626,6 +654,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(chat.agentID)
         XCTAssertTrue(chat.live)
         XCTAssertEqual(chat.entriesMore, 12)
+        XCTAssertTrue(chat.partial, "the fixture is a cold open's tail")
         XCTAssertEqual(Set(chat.entries.map(\.kind)), Set(SessionChat.Entry.Kind.knownValues))
         XCTAssertTrue(chat.entries.allSatisfy(\.kind.isKnown))
         XCTAssertEqual(chat.entries.filter(\.textClipped).map(\.id), ["e3"])
@@ -641,6 +670,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         let sub = try SessionChat.decode(payload: try fixture("session_chat_subagent"))
         XCTAssertEqual(sub.agentID, "a1b2")
         XCTAssertFalse(sub.live)
+        XCTAssertFalse(sub.partial, "absent: the full chat")
         XCTAssertEqual(sub.entries.count, 2)
     }
 
@@ -945,6 +975,21 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
                 params: #"{"intent":"CSV first","priority":"high","text":"Export","workbench_id":7}"#
             )
         )
+        try assertParams(
+            BoardTargetCreateParams(workbenchID: 7, text: "Export", intent: "", priority: .high, uploadIDs: ["u1", "u2"]),
+            entityID: nil,
+            wire(
+                "board_target_create",
+                entity: nil,
+                params: #"{"intent":"","priority":"high","text":"Export","upload_ids":["u1","u2"],"workbench_id":7}"#
+            )
+        )
+    }
+
+    /// A line without images is the same bytes as before images existed (#2764).
+    func testSessionInputParamsOmitUploadIdsWhenNone() throws {
+        XCTAssertEqual(try SessionInputParams(text: "Go on").wireParams(), ["text": .string("Go on")])
+        XCTAssertNil(try SessionInputParams(wireParams: ["text": .string("Go on")]).uploadIDs)
     }
 
     func testSessionParamsRoundTrip() throws {
@@ -967,9 +1012,23 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             )
         )
         try assertParams(
+            SessionStartParams(workbenchID: 7, mode: .new, planFirst: false, bringForward: true, uploadIDs: ["u-1", "u-2"]),
+            entityID: "415",
+            wire(
+                "session_start",
+                entity: "415",
+                params: #"{"bring_forward":true,"mode":"new","plan_first":false,"upload_ids":["u-1","u-2"],"workbench_id":7}"#
+            )
+        )
+        try assertParams(
             SessionInputParams(text: "Use the second option"),
             entityID: "31",
             wire("session_input", entity: "31", params: #"{"text":"Use the second option"}"#)
+        )
+        try assertParams(
+            SessionInputParams(text: "", uploadIDs: ["u1", "u2"]),
+            entityID: "31",
+            wire("session_input", entity: "31", params: #"{"text":"","upload_ids":["u1","u2"]}"#)
         )
         try assertParams(
             SessionInputCancelParams(),

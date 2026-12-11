@@ -56,6 +56,10 @@ type Item struct {
 	// so LiveDecide never decides it without that instruction. Never sent
 	// to the model.
 	Contract bool
+	// Fact is the contract fact line ("" = none), set with Contract. Only
+	// the model reads it, ahead of Situation (ModelSituation); the label
+	// call and the precedent search read Situation alone.
+	Fact string
 	// ItemID and SessionID place a live item (its watchman_items row and
 	// session; 0 = none) for LiveDecide's read and log. Never sent to the
 	// model.
@@ -138,6 +142,15 @@ func renderInstructions(t instructions.Texts) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// ModelSituation is the situation the model reads: Fact, a blank line, then
+// Situation; Situation alone without a fact.
+func (it Item) ModelSituation() string {
+	if it.Fact == "" {
+		return it.Situation
+	}
+	return it.Fact + "\n\n" + it.Situation
+}
+
 type decidePrecedent struct {
 	ID         int64  `json:"id"`
 	Situation  string `json:"situation"`
@@ -175,7 +188,9 @@ type decideReply struct {
 // the returned Decision still carries the call's Usage, so callers can count
 // the cost.
 func Decide(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, it Item) (Decision, error) {
-	ps, err := d.SearchWatchmanPrecedents(it.WorkbenchID, it.Category, it.Situation, it.DecidedBefore, it.Exclude, decidePrecedents)
+	// The plain situation: the fact line would match every contract item's
+	// precedents alike.
+	ps, err := searchPrecedents(d, it.WorkbenchID, it.Category, it.Situation, it.DecidedBefore, it.Exclude, decidePrecedents)
 	if err != nil {
 		return Decision{}, fmt.Errorf("watchman decide: retrieving precedents: %w", err)
 	}
@@ -198,12 +213,15 @@ func Decide(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.
 	return dec, nil
 }
 
+// searchPrecedents is the precedent search (a seam: tests record its text).
+var searchPrecedents = (*db.DB).SearchWatchmanPrecedents
+
 // buildDecideUser fences the item and its context as data: one JSON object
 // between <data> and </data>. json.Marshal escapes '<' and '>', so no text in
 // it can close the fence.
 func buildDecideUser(it Item, ps []db.WatchmanPrecedent) (string, error) {
 	in := decideInput{
-		Category: it.Category, Situation: it.Situation, Options: it.Options,
+		Category: it.Category, Situation: it.ModelSituation(), Options: it.Options,
 		Precedents: make([]decidePrecedent, 0, len(ps)), Profile: it.Profile,
 		SessionInstructions: it.SessionInstructions, Instructions: it.Instructions,
 	}
@@ -255,14 +273,8 @@ func parseDecision(raw string, it Item, ps []db.WatchmanPrecedent) (Decision, er
 		return Decision{}, fmt.Errorf("watchman decide: unknown handoff %q", dec.Handoff)
 	}
 	if len(options) > 0 {
-		offered := ""
-		for _, o := range options {
-			if strings.TrimSpace(o) == dec.Choice {
-				offered = o
-				break
-			}
-		}
-		if offered == "" {
+		offered, ok := OfferedOption(options, dec.Choice)
+		if !ok {
 			return Decision{}, fmt.Errorf("%w: %q", ErrChoiceNotOffered, dec.Choice)
 		}
 		dec.Choice = offered
@@ -281,6 +293,24 @@ func parseDecision(raw string, it Item, ps []db.WatchmanPrecedent) (Decision, er
 		dec.Marks = keptMarks(r.Marks, it.Findings)
 	}
 	return dec, nil
+}
+
+// OfferedOption is the option choice names, in the option's own spelling:
+// the one equal to it (spaces around either ignored), else the single one
+// equal to it in another case. None, or several fold-equal ones, is false.
+func OfferedOption(options []string, choice string) (string, bool) {
+	choice = strings.TrimSpace(choice)
+	folded, n := "", 0
+	for _, o := range options {
+		t := strings.TrimSpace(o)
+		if t == choice {
+			return o, true
+		}
+		if strings.EqualFold(t, choice) {
+			folded, n = o, n+1
+		}
+	}
+	return folded, n == 1
 }
 
 // keptMarks keeps the marks on known finding keys with a known state, the

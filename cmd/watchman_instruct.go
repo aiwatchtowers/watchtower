@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -84,6 +85,12 @@ func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
 	if len(b) > watchmanInstructionMaxBytes {
 		return "", fmt.Errorf("the instruction is over %d KiB; Watchman keeps at most %d characters", watchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
 	}
+	// Refused too: the Desktop reads text up to its first NUL, so a stored
+	// NUL would show (and re-save) a cut text. The Desktop Goal Save refuses
+	// the same input (`WatchmanInstructionQueries.saveWorkbenchText`, #2727).
+	if bytes.IndexByte(b, 0) >= 0 {
+		return "", errors.New("the instruction contains a NUL character")
+	}
 	return db.ClipWatchmanInstruction(string(b)), nil
 }
 
@@ -146,14 +153,19 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 		return err
 	}
 	if err := database.SetWatchmanInstruction(out.Scope, out.RefID, text); err != nil {
+		// A workbench is checked inside the write's transaction: one merged
+		// or deleted since is refused, never written (spec #2727 §2).
+		if errors.Is(err, db.ErrWorkbenchNotFound) {
+			return fmt.Errorf("there is no workbench %d", out.RefID)
+		}
 		return err
 	}
 	out.Instructions = text
 	return nil
 }
 
-// watchmanInstructRefExists refuses an instruction for a session, target or
-// workbench that is not there.
+// watchmanInstructRefExists refuses an instruction for a session or target
+// that is not there (a workbench: SetWatchmanInstruction).
 func watchmanInstructRefExists(database *db.DB, scope string, id int64) error {
 	var err error
 	switch scope {
@@ -165,10 +177,7 @@ func watchmanInstructRefExists(database *db.DB, scope string, id int64) error {
 		if _, err = database.WatchmanTargetWorkbench(id); errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("there is no target %d", id)
 		}
-	default:
-		if _, err = database.GetWorkbench(id); errors.Is(err, db.ErrWorkbenchNotFound) {
-			return fmt.Errorf("there is no workbench %d", id)
-		}
 	}
+	// A workbench is checked by the write itself, inside its transaction.
 	return err
 }

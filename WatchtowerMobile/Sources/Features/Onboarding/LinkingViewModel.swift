@@ -1360,8 +1360,8 @@ final class LinkingViewModel {
     /// `TransportEvent.unlinked` for `hubID`: its zones are gone (the phone
     /// was removed, maybe while offline); or that Mac deleted this phone's
     /// grant (`evaluate(hubID:grant:heartbeat:)`), or revoked its keybox
-    /// (D9, `keyboxChanged`). The hub freezes, its data readable (its keys
-    /// stay) until Forget; nothing is wiped and other hubs are untouched.
+    /// (D9, `keyboxChanged`). The hub freezes, its data readable (its keys stay)
+    /// until Forget; only its kept chats go (FEED-06); other hubs are untouched.
     func removedByMac(_ hubID: String) async {
         guard let row = row(hubID), row.state == .linked, !ending.contains(hubID), let host else { return }
         ending.insert(hubID)
@@ -1485,7 +1485,7 @@ final class LinkingViewModel {
     ///   grant's `linked_at` (an older link never reads a removal);
     /// - no scan, unlink or pending link running;
     /// - that hub's heartbeat, newer than the link's `linked_at` (the
-    ///   replica holds that hub's zone as the Mac wrote it after the link);
+    ///   replica holds that hub's zone as the Mac wrote it after the link; its `dataUpdatedAt`, never the mailbox's, #2771);
     /// - no linked grant for that device id (absent, or `linked: false`)
     ///   on two looks at least `removalConfirmAfter` apart, with none in
     ///   between: the first look is kept on the hub's row (across a
@@ -1507,7 +1507,7 @@ final class LinkingViewModel {
         }
         // Only the missing or unlinked grant needs the rest.
         guard !isBusy, store.pending == nil,
-              let heartbeat, heartbeat.hubID == hubID, heartbeat.updatedAt > linkedAt else { return }
+              let heartbeat, heartbeat.hubID == hubID, heartbeat.dataUpdatedAt > linkedAt else { return }
         let now = clock.now()
         guard let since = row.grantMissingSince else {
             host?.setGrantMissingSince(now, hubID: hubID)

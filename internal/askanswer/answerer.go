@@ -214,8 +214,9 @@ const answeredAtLayout = "2006-01-02T15:04:05Z"
 // Answer is OwnerAskQueries.answer plus delivery: one transaction with the
 // guarded write (status open, not hidden in the spec review's author loop),
 // then the marks and Also when it changed the row; the line is delivered
-// after the commit. A loser (answered meanwhile on the Mac, withdrawn,
-// superseded) writes nothing and types nothing.
+// after the commit, to the session the row names at the write (re-read in
+// the transaction, not the caller's copy). A loser (answered meanwhile on
+// the Mac, withdrawn, superseded) writes nothing and types nothing.
 func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) {
 	encoded, err := EncodeAnswer(r.Answer)
 	if err != nil {
@@ -223,6 +224,10 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 	}
 	at := a.d.Clock().UTC().Format(answeredAtLayout)
 	stored := false
+	// The session the row names at the write: a stall restart may have
+	// carried the ask to its replacement after the caller read it (spec
+	// 2026-12-08-watchman-held-handover §1).
+	var session sql.NullInt64
 	err = a.d.DB.WithTx(func(tx *sql.Tx) error {
 		// Not cancelled by ctx: an answer cut by the caller's timeout may
 		// still land (the hub's outcome_unknown), as before the move.
@@ -236,6 +241,9 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 		}
 		n, err := res.RowsAffected()
 		if err != nil || n != 1 {
+			return err
+		}
+		if err := tx.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, r.Ask.ID).Scan(&session); err != nil {
 			return err
 		}
 		if err := writeMarks(tx, r.Ask.ID, r.Marks, at); err != nil {
@@ -255,7 +263,9 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 	if !stored {
 		return Result{}, nil
 	}
-	return Result{Stored: true, Delivery: a.deliverAnswer(ctx, r.Ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
+	ask := *r.Ask
+	ask.SessionID = session
+	return Result{Stored: true, Delivery: a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
 }
 
 // writeMarks upserts the answer's spec review marks (an empty UpdatedAt is
@@ -405,7 +415,12 @@ func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Con
 // line stays in the prompt and DeliveryTyped is returned (whatever the
 // reason), so the caller counts it as typed and its stuck park can surface
 // it. DeliverySubmitted is the only outcome that reached the agent.
-func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSince time.Time, line string) string {
+//
+// adjust, when not nil, is applied to every row read before it is resolved,
+// under the read's own context (the caller's view of the session, as its own
+// tick resolved it: the stall watch takes the open asks of held handovers
+// out); an adjust that fails makes the read count as failed.
+func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSince time.Time, line string, adjust func(context.Context, *sessionstate.Row) error) string {
 	live, ok, err := a.d.Sessions.Live(ctx, sessionID)
 	if err != nil {
 		return DeliveryHeld
@@ -420,13 +435,24 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		at, ok := sessionstate.StoppedSince(r)
 		return ok && at.Equal(stoppedSince)
 	}
-	if s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock()); !fresh || !sameStop(s, r) {
+	read := func(ctx context.Context) (sessionstate.State, sessionstate.Row, bool) {
+		now := a.d.Clock()
+		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, now)
+		if !fresh || adjust == nil {
+			return s, r, fresh
+		}
+		if adjust(ctx, &r) != nil {
+			return "", r, false
+		}
+		return sessionstate.Resolve(r, now), r, true
+	}
+	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) {
 		return DeliveryHeld
 	}
 	// lineCheck's gates and the same stop on one read: a Return only when
 	// that read succeeded and confirms both.
 	check := func(ctx context.Context) CheckAnswer {
-		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock())
+		s, r, fresh := read(ctx)
 		return CheckAnswer{
 			Fresh:         fresh,
 			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.NeedsApproval(s) && sameStop(s, r),

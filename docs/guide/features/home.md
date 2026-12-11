@@ -25,7 +25,7 @@ text: **Waiting for you** on Home lists what is new in the Inbox, a button on ea
 area: communication
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 replaces: [home-waiting]
 changed: Waiting for you splits into New and Older, at 7 days.
@@ -37,7 +37,7 @@ text: Dismiss old assistant drafts from Home in one step: **Older**, then **Dism
 area: communication
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 -->
 
@@ -67,7 +67,7 @@ text: **Day** on Home draws today's meetings on an hour timeline, with what is u
 area: planning
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 replaces: [home-daily-brief]
 changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
@@ -80,6 +80,16 @@ Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the o
 **Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days. A failed read says "Couldn't read today's plan." with **Retry**.
 
 ### Workbench
+<!-- learn
+id: home-workbench-summary
+title: See your agents on Home
+text: **Workbench** on Home lists sessions ready to check, each with **Check**, then one line per workbench.
+area: development
+level: basics
+kind: feature
+since: 0.30.3
+action: nav:home
+-->
 
 The **Workbench** block sums up your agents: up to three sessions ready to check, each with **Check** for Branch review, then one line per workbench ("2 running · 1 failed · 4 asks · 3 questions, 1 review", the oldest ask's age amber after 7 days), which opens its **Waiting for you**.
 
@@ -93,7 +103,7 @@ text: **Learn Watchtower** on Home shows three cards about what you haven't trie
 area: setup
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 replaces: [home-learn]
 changed: Learn Watchtower is a block on Home again, not a link.
@@ -107,6 +117,16 @@ The block shows three cards you haven't seen ("3 of 12 new to you"). A card's bu
 The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and **Journal ›**, which opens it in the Inbox ([Watchman](watchman.md)). A quiet night says "Quiet night, nothing to decide.", a failed read "Couldn't read last night." with **Retry**. With Watchman off it offers **Turn On**.
 
 ### Numbers
+<!-- learn
+id: home-numbers-week
+title: See this week in numbers
+text: Switch **Numbers** on Home to **Week** for messages, meetings, AI spend and targets, Monday to Sunday.
+area: planning
+level: next
+kind: tip
+since: 0.30.3
+action: nav:home
+-->
 
 **Numbers** counts today, or this week, Monday to Sunday, on **Week**:
 
