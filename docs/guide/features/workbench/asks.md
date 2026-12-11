@@ -12,7 +12,7 @@ The agent files an ask through a Watchtower tool. There are three kinds, and two
 
 | Kind | What you do |
 |---|---|
-| **Review** | Read a spec, plan or design the agent wrote. Comment in the margin, then **Request changes** or **Approve**. A spec or plan also gets an independent reviewer, and the agent may settle its findings before the ask reaches you, so the ask can appear later than it was filed: see [Reviewing a spec or plan](spec-review.md). |
+| **Review** | Read a spec, plan or design the agent wrote. Comment in the margin, then **Request changes** or **Approve**; a review with questions (a decision with a longer write-up) has **Send answer** instead. A spec or plan also gets an independent reviewer, and the agent may settle its findings first, so the ask can appear later than it was filed: see [Reviewing a spec or plan](spec-review.md). |
 | **Check** | Try something by hand. Mark each step **✓ Works**, **✕ Doesn't work** (say what happened) or **– Didn't check**. |
 | **Question** | Pick an option per question, or write your own. |
 
@@ -74,7 +74,7 @@ Open asks wait, oldest first, in **Waiting for you (N)** at the top of the sessi
 1. Open the ask. A new Full ask opens by itself next to its session's terminal once that session is on screen, without taking your keyboard. **k of N** in the header moves to the next one.
 2. Read the summary and the points the agent wants you to look at. On a later round, **Show diff** compares the versions.
 3. Fill in the answer. Every ask has an optional **Note for the agent**.
-4. Press the main button at the bottom: **Answer**, **Send** or **Approve**. The line above it says what is still missing, for example "Answer every question".
+4. Press the main button at the bottom: **Answer**, **Send**, **Send answer** or **Approve**. The line above it says what is still missing, for example "Answer every question".
 
 **Later** (or ×) closes the drawer and keeps everything you entered. It stays closed until the agent files another Full ask, and a banner over the terminal says **Agent asks: #N …** with **Open**.
 
