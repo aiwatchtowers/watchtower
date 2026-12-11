@@ -655,3 +655,20 @@ func TestOrchestratorNow_FailedResumeIsEvent(t *testing.T) {
 	assert.True(t, due)
 	assert.Equal(t, fmt.Sprintf("#%d failed", s), trigger)
 }
+
+// A session whose last state is a failure reads as failed in the brief, and
+// the paragraph's prompt carries it.
+func TestOrchestratorBrief_FailedSession(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	failedAt := nowT0.Add(-30 * time.Second).Format(msStamp)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?, agent_failed_at = ?, agent_error = 'overloaded' WHERE id = ?`,
+		failedAt, failedAt, s)
+	gen := &fakeGen{reply: "Billing failed."}
+	deps := nowDeps(d, &nowClock{at: nowT0}, gen.Generate)
+	deps.Live = liveOf(s)
+	sweep(t, deps)
+	require.Equal(t, 1, gen.count())
+	assert.Contains(t, gen.prompt, fmt.Sprintf(`- #%d "billing" · failed`+"\n", s))
+}

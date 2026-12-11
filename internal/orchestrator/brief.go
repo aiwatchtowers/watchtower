@@ -272,6 +272,8 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 			switch {
 			case finished:
 				parts = append(parts, "finished")
+			case failed: // the last state is a failure: a launch that never ran, or a turn that ended on an error
+				parts = append(parts, "failed")
 			case isLive && agentState != "":
 				parts = append(parts, agentState)
 			case isLive:
