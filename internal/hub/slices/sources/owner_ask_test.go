@@ -135,7 +135,7 @@ func TestOwnerAskReviewAndClosedCheckMatchTheKitFixtures(t *testing.T) {
 
 func TestOwnerAskSliceCarriesVerdictOptional(t *testing.T) {
 	questions := questionPayload([][2]any{{"A", true}, {"B", false}}, false, 2)
-	answered := `{"verdict":"","answers":[{"question_id":"q1","selected":["A"]},{"question_id":"q2","selected":["B"]}],"checklist":[],"comments":[],"note":""}`
+	answered := `{"verdict":"","answers":[{"id":"q1","labels":["A"],"other":""},{"id":"q2","labels":["B"],"other":""}],"checklist":[],"comments":[],"note":""}`
 	cases := []struct {
 		name string
 		ask  askSpec
