@@ -114,25 +114,31 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 	return n, nil
 }
 
-// PruneWatchmanArming removes arming rows nothing can be decided for any
-// more: a session row whose session is gone, finished or being deleted —
-// unless the session finished normally (still there, not being deleted) and
-// its handover is still the twin's (queued, deciding, or answered
-// "Continue" with its next session still owed) or its merge item is still
-// open (queued, deciding or waiting_fix: the merge step runs after the
-// session ended) — and a target row whose
-// target is gone. A target with no live session stays armed (a new
-// session under it is handed to the twin). n is how many went.
-func (db *DB) PruneWatchmanArming() (n int64, err error) {
-	res, err := db.Exec(`DELETE FROM watchman_arming WHERE
-		(scope = 'session' AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts
-			WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+`)
+// WatchmanSessionArmingPrunedSQL is true for a session-scope watchman_arming
+// row (unaliased) nothing can be decided for any more: its session is gone,
+// finished or being deleted — unless the session finished normally (still
+// there, not being deleted) and its handover is still the twin's (queued,
+// deciding, or answered "Continue" with its next session still owed) or its
+// merge item is still open (queued, deciding or waiting_fix: the merge step
+// runs after the session ended). It binds two positional ?:
+// WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
+// these rows; a reader that must ignore what upkeep would prune uses it too.
+const WatchmanSessionArmingPrunedSQL = `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
+			WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NULL AND ts.` + NotDeletingSQL + `)
 		 AND NOT (EXISTS (SELECT 1 FROM terminal_sessions ts
-				WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NOT NULL AND ts.`+NotDeletingSQL+`)
+				WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NOT NULL AND ts.` + NotDeletingSQL + `)
 			AND EXISTS (SELECT 1 FROM watchman_items wi
 				WHERE wi.session_id = watchman_arming.ref_id
 				  AND ((wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
-				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))))))
+				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix')))))`
+
+// PruneWatchmanArming removes arming rows nothing can be decided for any
+// more: a session row upkeep may drop (WatchmanSessionArmingPrunedSQL) and
+// a target row whose target is gone. A target with no live session stays
+// armed (a new session under it is handed to the twin). n is how many went.
+func (db *DB) PruneWatchmanArming() (n int64, err error) {
+	res, err := db.Exec(`DELETE FROM watchman_arming WHERE
+		(scope = 'session' AND `+WatchmanSessionArmingPrunedSQL+`)
 		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_arming.ref_id))`,
 		WatchmanStartPending, WatchmanStartClaimed)
 	if err != nil {

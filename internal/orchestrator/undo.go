@@ -448,8 +448,10 @@ func (e goalArmedError) Error() string { return "handed to the Watchman" }
 
 // clearGoalTx takes a first goal away (watchmangoal.ClearTx). The revision
 // is compared first, so a hand-over that rewrote the goal reads as changed;
-// then the Watchman must not have the target or a live session on it (the
-// rule PruneWatchmanArming keeps): arming does not bump the revision.
+// then the Watchman must not have the target, or a session on it whose
+// arming upkeep keeps (db.WatchmanSessionArmingPrunedSQL, the rule
+// PruneWatchmanArming deletes by: a live session, or a finished one whose
+// hand-over or merge is still the twin's): arming does not bump the revision.
 func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) error {
 	var stored int
 	err := tx.QueryRowContext(ctx, `SELECT revision FROM watchman_goals WHERE target_id = ?`, target).Scan(&stored)
@@ -462,10 +464,11 @@ func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) er
 	var armedTarget bool
 	var session int64
 	if err := tx.QueryRowContext(ctx, `SELECT
-		EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?1),
-		COALESCE((SELECT MIN(a.ref_id) FROM watchman_arming a JOIN terminal_sessions ts ON ts.id = a.ref_id
-			WHERE a.scope = 'session' AND ts.target_id = ?1 AND ts.finished_at IS NULL AND ts.`+db.NotDeletingSQL+`), 0)`,
-		target).Scan(&armedTarget, &session); err != nil {
+		EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?),
+		COALESCE((SELECT MIN(watchman_arming.ref_id) FROM watchman_arming JOIN terminal_sessions s ON s.id = watchman_arming.ref_id
+			WHERE watchman_arming.scope = 'session' AND s.target_id = ? AND s.`+db.NotDeletingSQL+`
+				AND NOT (`+db.WatchmanSessionArmingPrunedSQL+`)), 0)`,
+		target, target, db.WatchmanStartPending, db.WatchmanStartClaimed).Scan(&armedTarget, &session); err != nil {
 		return fmt.Errorf("reading whether #%d is with the Watchman: %w", target, err)
 	}
 	if armedTarget {

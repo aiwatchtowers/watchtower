@@ -644,8 +644,8 @@ func TestOrchestratorUndo_BoardColumnIDTakenRefused(t *testing.T) {
 }
 
 // TestOrchestratorUndo_FirstGoalFinishedArmingIgnored: an arming row left
-// by a finished session (upkeep has not pruned it yet) does not hold the
-// goal: the twin decides for live sessions only.
+// by a finished session with nothing left for the twin (one upkeep prunes,
+// PruneWatchmanArming) does not hold the goal.
 func TestOrchestratorUndo_FirstGoalFinishedArmingIgnored(t *testing.T) {
 	fx := newToolFx(t)
 	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
@@ -658,6 +658,36 @@ func TestOrchestratorUndo_FirstGoalFinishedArmingIgnored(t *testing.T) {
 	res, err := fx.undo(id)
 	require.NoError(t, err)
 	assert.True(t, res.Applied, res.Text)
+}
+
+// TestOrchestratorUndo_FirstGoalFinishedWithWorkRefused: a finished session
+// armed directly whose hand-over is still queued, or whose merge is still
+// open, keeps its arming row (PruneWatchmanArming keeps it: the twin still
+// decides there, and records the outcome in the goal's chat), so the goal
+// stays.
+func TestOrchestratorUndo_FirstGoalFinishedWithWorkRefused(t *testing.T) {
+	for _, kind := range []string{"handover", "merge"} {
+		t.Run(kind, func(t *testing.T) {
+			fx := newToolFx(t)
+			target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+			s := newSession(t, fx.d, fx.wb, "billing", target)
+			id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+			_, err := fx.d.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: s, ArmedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), ArmedBy: "desktop"})
+			require.NoError(t, err)
+			openItem(t, fx, s, target, kind)
+			_, err = fx.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-10T09:05:00Z' WHERE id = ?`, s)
+			require.NoError(t, err)
+			res, err := fx.undo(id)
+			require.NoError(t, err)
+			assert.False(t, res.Applied)
+			assert.Contains(t, res.Text, fmt.Sprintf("session #%d is with", s))
+			assert.Equal(t, "Ship billing", fx.goal(target).Goal)
+			assert.Empty(t, fx.undoneAt(id))
+			n, err := fx.d.PruneWatchmanArming()
+			require.NoError(t, err)
+			assert.Zero(t, n, "the scenario: upkeep keeps the row too")
+		})
+	}
 }
 
 // TestOrchestratorUndo_FirstGoalHandOverRaceIsChanged: a hand-over that
