@@ -23,6 +23,8 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
     package let revision: Int
     /// The scope has an arming row of its own.
     package let ownRow: Bool
+    /// The workbench's name, for the sheet's title; nil outside one.
+    package let workbenchName: String?
 
     package init(
         scope: WatchmanArmScope,
@@ -33,7 +35,8 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
         goal: String? = nil,
         criteria: [String] = [],
         revision: Int = 0,
-        ownRow: Bool = false
+        ownRow: Bool = false,
+        workbenchName: String? = nil
     ) {
         self.scope = scope
         self.workbenchID = workbenchID
@@ -44,12 +47,14 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
         self.criteria = criteria
         self.revision = revision
         self.ownRow = ownRow
+        self.workbenchName = workbenchName
     }
 
     /// This snapshot once `goal set` stored `text` on it.
     package func saved(_ text: WatchmanGoalText) -> Self {
         Self(scope: scope, workbenchID: workbenchID, sessionTarget: sessionTarget, goalTarget: goalTarget, text: self.text,
-             goal: text.goal, criteria: text.criteria, revision: revision + 1, ownRow: ownRow)
+             goal: text.goal, criteria: text.criteria, revision: revision + 1, ownRow: ownRow,
+             workbenchName: workbenchName)
     }
 }
 

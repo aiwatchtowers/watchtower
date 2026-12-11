@@ -45,14 +45,15 @@ package enum WatchmanGoalQueries {
 
     private static func snapshot(_ db: Database, target: Int64) throws -> WatchmanGoalSnapshot? {
         guard let row = try Row.fetchOne(db, sql: """
-            SELECT t.project_id, t.text,
+            SELECT t.project_id, t.text, p.name AS workbench_name,
               EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = t.id) AS own_row
-            FROM targets t WHERE t.id = ?
+            FROM targets t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?
             """, arguments: [target]) else { return nil }
         let stored = try Self.stored(db, target: target)
         return WatchmanGoalSnapshot(
             scope: .target(target), workbenchID: row["project_id"], sessionTarget: target, text: row["text"],
-            goal: stored.goal, criteria: stored.criteria, revision: stored.revision, ownRow: row["own_row"])
+            goal: stored.goal, criteria: stored.criteria, revision: stored.revision, ownRow: row["own_row"],
+            workbenchName: row["workbench_name"])
     }
 
     private static func stored(
@@ -70,9 +71,10 @@ package enum WatchmanGoalQueries {
     /// target's, where a hand-over writes. nil: no such agent session.
     package static func snapshot(_ db: Database, session: Int64, shown: Bool) throws -> WatchmanGoalSnapshot? {
         guard let row = try Row.fetchOne(db, sql: """
-            SELECT ts.project_id, ts.target_id, COALESCE(t.text, ts.title) AS text,
+            SELECT ts.project_id, ts.target_id, COALESCE(t.text, ts.title) AS text, p.name AS workbench_name,
               EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id) AS own_row
             FROM terminal_sessions ts LEFT JOIN targets t ON t.id = ts.target_id
+              LEFT JOIN projects p ON p.id = ts.project_id
             WHERE ts.id = ? AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
             """, arguments: [session]) else { return nil }
         let target: Int64 = row["target_id"] ?? 0
@@ -81,7 +83,7 @@ package enum WatchmanGoalQueries {
         return WatchmanGoalSnapshot(
             scope: .session(session), workbenchID: row["project_id"], sessionTarget: target, goalTarget: goalTarget,
             text: row["text"], goal: stored.goal, criteria: stored.criteria, revision: stored.revision,
-            ownRow: row["own_row"])
+            ownRow: row["own_row"], workbenchName: row["workbench_name"])
     }
 
     /// The nearest target with a goal from `target` up when an armed target

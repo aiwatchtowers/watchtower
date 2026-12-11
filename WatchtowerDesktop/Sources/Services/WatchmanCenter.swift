@@ -144,6 +144,9 @@ final class WatchmanCenter {
     /// How each session stands with the tray (`WatchmanGoalQueries`), which
     /// hands over the ready ones only. AppState wires the database; nil: the
     /// tray's sheet does not open and says why.
+    /// Sheets whose check after a workbench merge failed: their next Reload
+    /// checks again.
+    @ObservationIgnored private var recheckPending: Set<UUID> = []
     @ObservationIgnored var readTrayStandings: (@Sendable () async throws -> [Int64: WatchmanTrayStanding])?
     /// The sheet's Project settings: the workbench's Watchman pane. nil: no link.
     @ObservationIgnored var openProjectSettings: ((_ workbench: Int64) -> Void)?
@@ -1160,25 +1163,56 @@ final class WatchmanCenter {
         case let .failure(problem):
             sheetError = problem.line
         case let .success(now):
+            // Only who approves was refused, but the goal changed too: as on
+            // any goal conflict, the typed text stays with the line, and the
+            // next Reload goes on from the stored goal.
+            let moved = now.workbenchID != goal.snapshot.workbenchID || recheckPending.remove(token) != nil
+            if !goal.isStale, !goal.rebase(now) {
+                goal.markStale()
+                sheetError = WatchmanArmingCopy.changedElsewhere
+                return
+            }
             let save = WatchmanArmSheetModel.save(now, editing: goal.editing)
             let read = if let save { await readProject(now, save, editing: goal.editing) } else { nil as ProjectRead? }
             guard sheet?.token == token else { return }
+            goal.forgetPicks(movingTo: now)
             if let read {
                 goal.setMerging(read.merging, pick: read.pick)
                 goal.setReviews(read.reviews, preFill: read.reviewPreFill)
             }
-            // Only who approves was refused: the typed goal and criteria stay,
-            // and later writes go to the project the scope is on now.
+            // The typed goal and criteria stay; on another project the sheet
+            // shows that project's name and warnings first.
             if !goal.isStale {
-                if goal.rebase(now) {
-                    sheetError = nil
-                    return
-                }
-                goal.markStale()
+                sheetError = moved ? await recheck(token, goal, now) : nil
+                return
             }
             let drafts = goal.reload(now)
             sheetError = goal.isTakenBack ? Self.takenBackLine(goal) : nil
             if drafts { startDraft(goal) }
+            if moved, !goal.isTakenBack, let line = await recheck(token, goal, now) { sheetError = line }
+        }
+    }
+
+    /// The arm check again for a scope a workbench merge moved: the sheet
+    /// gets the new project's name and warnings. The line to show; a failed
+    /// check keeps Hand over off until the next Reload.
+    private func recheck(_ token: UUID, _ goal: WatchmanArmSheetModel, _ now: WatchmanGoalSnapshot) async -> String? {
+        guard let request = sheet else { return nil }
+        let checked = await check(request.scope)
+        guard sheet?.token == token else { return nil }
+        switch checked {
+        case let .failed(message):
+            goal.markReviewsStale()
+            recheckPending.insert(token)
+            return WatchmanArmingCopy.armFailed(message)
+        case let .reply(reply):
+            let names = (reply.sessions ?? []).map { id in
+                sessionTitle(id).map { "#\(id) \($0)" } ?? WatchmanArmingCopy.sessionFallback(id)
+            }
+            sheet?.content = .handOver(
+                request.scope, workbench: now.workbenchName, reply: reply,
+                subject: request.content.subject ?? subject(request.scope, nil), sessions: names)
+            return nil
         }
     }
 
@@ -1740,7 +1774,8 @@ struct WatchmanArmSheetRequest: Identifiable, Equatable {
     /// when it could not be read and the app saw none: an empty field then
     /// never clears it.
     let stored: String?
-    let content: WatchmanArmSheetContent
+    /// A Reload after a workbench merge shows the new project's.
+    var content: WatchmanArmSheetContent
     /// The goal's fields: a session's hand-over and Goal and criteria….
     var goal: WatchmanArmSheetModel?
     /// The stored instruction a hand-over opened on, or the last one seen:

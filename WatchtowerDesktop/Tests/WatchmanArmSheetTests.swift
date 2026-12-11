@@ -1348,7 +1348,7 @@ final class WatchmanArmSheetTests: XCTestCase {
             let read = try XCTUnwrap(WatchmanGoalQueries.snapshot(db, scope: .target(with), shown: false))
             XCTAssertEqual(read, WatchmanGoalSnapshot(
                 scope: .target(with), workbenchID: project, sessionTarget: with, text: "With", goal: "Ship it",
-                criteria: ["Criterion 0"], revision: read.revision, ownRow: true))
+                criteria: ["Criterion 0"], revision: read.revision, ownRow: true, workbenchName: "acme"))
             XCTAssertGreaterThan(read.revision, 0)
             let bare = try WatchmanGoalQueries.snapshot(db, scope: .target(without), shown: false)
             XCTAssertNil(bare?.goal)
@@ -1374,7 +1374,8 @@ final class WatchmanArmSheetTests: XCTestCase {
             try await pool.read { try WatchmanGoalQueries.snapshot($0, scope: .session(ids.session), shown: shown) }
         }
         var now = try await read(shown: false)
-        XCTAssertEqual(now, WatchmanGoalSnapshot(scope: .session(ids.session), workbenchID: ids.project, text: "one"))
+        XCTAssertEqual(now, WatchmanGoalSnapshot(scope: .session(ids.session), workbenchID: ids.project, text: "one",
+                                                 workbenchName: "acme"))
 
         try await pool.write { try TestDatabase.setSessionTarget($0, session: ids.session, target: ids.child) }
         now = try await read(shown: true)
@@ -1654,6 +1655,7 @@ final class WatchmanArmSheetTests: XCTestCase {
     /// approvers picked then are stored there, not on the project gone.
     func testTargetReloadAfterWorkbenchMerge() async throws {
         let runner = Runner()
+        runner.reply("check", #"{"ok":true,"first_time":true,"protection_warning":"acme-web: main is not protected"}"#)
         runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "off", source: "default", reviews: [:]))
         runner.reply("merge", #"{"stored":["auto_merge","review_design","review_spec","review_plan"]}"#)
         runner.on("merge") {
@@ -1666,25 +1668,78 @@ final class WatchmanArmSheetTests: XCTestCase {
         let center = center(runner, store)
         let model = try await openedTarget(center)
         let token = try XCTUnwrap(center.sheet?.token)
+        XCTAssertEqual(center.sheet?.content.title, Copy.sheetTitle("acme-web"))
         model.mergePick = .all
+        model.pickReview(.plan, .watchman)
+        model.goal = "Ship it today"
+        runner.reply("set", #"{"ok":true}"#)
+        store.set(Self.target("Ship it today", ["Tests pass"], revision: 4))
         await center.confirmShown()
         XCTAssertEqual(center.sheetError, Copy.reviewsToChoose)
 
+        // Merged into acme-api, which has no approvers and other warnings.
         store.set(WatchmanGoalSnapshot(scope: .target(9), workbenchID: 2, sessionTarget: 9, text: "Export settings",
-                                       goal: "Ship it", criteria: ["Tests pass"], revision: 3))
-        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "all", source: "project", reviews: [:]))
+                                       goal: "Ship it today", criteria: ["Tests pass"], revision: 4,
+                                       workbenchName: "acme-api"))
+        runner.reply("settings", WatchmanSetupFixtures.settings(
+            workbench: 2, autoMerge: "all", source: "project", reviews: [:],
+            reviewPreFill: [.design: .me, .spec: .me, .plan: .me]))
+        runner.reply("check", #"{"ok":true,"first_time":true,"protection_warning":"acme-api: main is not protected"}"#)
         await center.reloadSheet(token: token)
         XCTAssertNil(center.sheetError)
         XCTAssertEqual(model.snapshot.workbenchID, 2)
+        XCTAssertEqual(model.goal, "Ship it today")
         XCTAssertEqual(model.merging, .fixed(.all))
+        XCTAssertEqual(model.reviewPick(.plan), .me, "a pick made for the project gone does not carry over")
+        XCTAssertEqual(runner.args("check").count, 2)
+        XCTAssertEqual(center.sheet?.token, token)
+        XCTAssertEqual(center.sheet?.content.title, Copy.sheetTitle("acme-api"))
+        XCTAssertEqual(center.sheet?.content.warnings, ["acme-api: main is not protected"])
+
         runner.reply("merge", #"{"stored":["review_design","review_spec","review_plan"]}"#)
+        runner.on("merge") {
+            runner.reply("settings", WatchmanSetupFixtures.settings(
+                workbench: 2, autoMerge: "all", source: "project", reviews: [.design: .me, .spec: .me, .plan: .me]))
+        }
         runner.reply("arm", #"{"ok":true}"#)
         await center.confirmShown()
+        XCTAssertNil(center.sheetError)
         XCTAssertNil(center.sheet)
         XCTAssertEqual(runner.args("merge").last, [
             "watchman", "settings", "set", "--workbench", "2", "--set", "review_design=me", "--set", "review_spec=me",
-            "--set", "review_plan=watchman", "--if-unset", "--json"
+            "--set", "review_plan=me", "--if-unset", "--json"
         ])
+    }
+
+    /// Reload after only who approves was refused finds the goal saved
+    /// elsewhere too: as on any goal conflict, the typed text stays with the
+    /// changed-elsewhere line, and only the next Reload replaces it.
+    func testReviewsReloadFindsTheGoalChanged() async throws {
+        let runner = Runner()
+        runner.reply("settings", Self.approvers([:]))
+        runner.reply("arm", #"{"ok":false,"error":"Who approves was set elsewhere. Check it, then hand over again"}"#,
+                     exitCode: 1)
+        let store = Store(Self.stored)
+        let center = center(runner, store)
+        let model = try await opened(center)
+        let token = try XCTUnwrap(center.sheet?.token)
+        model.goal = "Typed"
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.reviewsSetElsewhere)
+
+        store.set(Self.goal("Theirs", ["Their check"], revision: 4))
+        runner.reply("settings", Self.approvers(SetupFixtures.allWatchman))
+        await center.reloadSheet(token: token)
+        XCTAssertEqual(center.sheetError, Copy.changedElsewhere)
+        XCTAssertEqual(model.goal, "Typed")
+        XCTAssertFalse(model.canSave)
+        XCTAssertTrue(model.canReload)
+
+        await center.reloadSheet(token: token)
+        XCTAssertNil(center.sheetError)
+        XCTAssertEqual(model.goal, "Theirs")
+        XCTAssertEqual(texts(model), ["Their check"])
+        XCTAssertEqual(model.reviews, .fixed(SetupFixtures.allWatchman))
     }
 
     /// The read-back finds a stored approver removed meanwhile: the row is
