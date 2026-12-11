@@ -1,6 +1,6 @@
 # iPhone: images in chat, workchat, session start and new target
 
-**Target:** #2761 (tasks #2762–#2767) · **Status:** draft for owner review
+**Target:** #2761 (tasks #2762–#2767) · **Status:** approved (ask #2288), shipped in PR #1215
 
 ## Goal
 
@@ -108,4 +108,4 @@ Task 1 is independent; 3–5 depend on 2 and are parallel to each other.
 
 - The workchat feed shows paths, not previews, for images sent from the phone.
 - Start-session images live 7 days.
-- No long-press paste into the text fields.
+- No PasteButton row in the add menu: paste is the system long-press Paste in the text fields (ask #2295).
