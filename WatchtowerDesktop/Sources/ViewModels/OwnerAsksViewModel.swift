@@ -1010,13 +1010,17 @@ final class OwnerAsksViewModel {
     /// One of the drawer's answer buttons pressed — clicked, or by its key
     /// (`pressKey`): `answer` with its verdict, only while the button is
     /// enabled (`OwnerAskPresentation.canAnswer`), so a disabled one
-    /// changes nothing, not even the draft's verdict. Unstructured: a
-    /// view-bound task cancelled by navigation would surface as a failed
-    /// answer. Returns the answer's task, nil when the button is off.
+    /// changes nothing, not even the draft's verdict. On a review the
+    /// button's verdict is written into the draft first, none included:
+    /// Send answer (board #1260) clears one an earlier Request changes press
+    /// left. Unstructured: a view-bound task cancelled by navigation would
+    /// surface as a failed answer. Returns the answer's task, nil when the
+    /// button is off.
     @discardableResult
     func press(_ action: OwnerAskPresentation.AnswerAction, on ask: OwnerAsk) -> Task<Void, Never>? {
         let draft = drafts.askDraft(for: ask.id)
         guard OwnerAskPresentation.canAnswer(ask, draft: draft, with: action, answering: isAnswering(ask.id)) else { return nil }
+        if ask.kind == .review { editDraft(ask.id) { $0 = OwnerAskPresentation.draft($0, for: ask, with: action) } }
         return Task { await answer(ask, verdict: action.verdict) }
     }
 

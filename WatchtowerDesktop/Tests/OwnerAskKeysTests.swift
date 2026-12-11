@@ -127,11 +127,15 @@ final class OwnerAskKeysTests: XCTestCase {
         XCTAssertEqual(stored?.answer?.verdict, .changes, "never inferred from the draft: the key names the verdict")
     }
 
-    /// A review whose question is unanswered: Approve is off, so ⌘↩
-    /// changes nothing — not even the draft's verdict.
+    /// A review whose question is unanswered: its primary button (Send
+    /// answer, as its doc is no spec or plan — board #1260) and Request
+    /// changes are off, so ⌘↩ and ⌘⇧↩ change nothing — not even the
+    /// draft's verdict.
     func testADisabledApproveTakesNoKey() async throws {
         let (vm, ask) = try await makeVM("review", payload: Self.questions)
-        XCTAssertTrue(try button(vm, ask, "Approve").isDisabled())
+        XCTAssertTrue(ask.isVerdictOptional)
+        XCTAssertTrue(try button(vm, ask, "Send answer").isDisabled())
+        XCTAssertTrue(try button(vm, ask, "Request changes").isDisabled())
         let note = try XCTUnwrap(try editors(vm, ask).last)
         note.onSubmit?()
         note.onShiftSubmit?()
