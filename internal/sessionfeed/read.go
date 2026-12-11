@@ -28,7 +28,7 @@ func AskLookupFor(d *db.DB, workbenchID int64) AskLookup {
 		if a.Status != "answered" && a.Status != "delivered" {
 			return a.Title, "", true
 		}
-		text, _, err := asks.RenderStored(a.Kind, a.Payload, a.Answer)
+		text, _, err := asks.RenderStored(a.Kind, a.DocType, a.Payload, a.Answer)
 		if err != nil {
 			return a.Title, "", true
 		}

@@ -1,0 +1,25 @@
+{
+  "kind": "review",
+  "doc_type": "other",
+  "payload": {
+    "focus": [],
+    "questions": [
+      {"id": "1", "question": "Which storage do we take?",
+       "options": [{"label": "Option A", "recommended": true}, {"label": "Option B"}]},
+      {"id": "2", "question": "Which platforms ship first?", "multi": true,
+       "options": [{"label": "Mac"}, {"label": "Phone"}]}
+    ],
+    "checklist": []
+  },
+  "answer": {
+    "answers": [
+      {"id": "1", "labels": [], "other": "none of these"},
+      {"id": "2", "labels": ["Mac"], "other": ""}
+    ],
+    "checklist": [],
+    "comments": [],
+    "note": "Rewrite the options section first.",
+    "verdict": "changes"
+  },
+  "canonical": "{\"answers\":[{\"id\":\"1\",\"labels\":[],\"other\":\"none of these\"},{\"id\":\"2\",\"labels\":[\"Mac\"],\"other\":\"\"}],\"checklist\":[],\"comments\":[],\"note\":\"Rewrite the options section first.\",\"verdict\":\"changes\"}"
+}

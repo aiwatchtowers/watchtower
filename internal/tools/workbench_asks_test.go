@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -134,6 +135,65 @@ func TestAskOwner_RefusesBadInputWithoutWriting(t *testing.T) {
 	var n int
 	require.NoError(t, fx.d.QueryRow(`SELECT (SELECT COUNT(*) FROM owner_asks) + (SELECT COUNT(*) FROM agent_actions)`).Scan(&n))
 	assert.Zero(t, n, "a refused ask writes neither an ask nor an audit row")
+}
+
+// Board #1260: a summary over the bound names the route that holds long
+// context — a review of a .md file with questions — on both of the tool's
+// checks (its Validate hook and its handler), and nothing is written.
+func TestAskOwnerLongSummaryNamesTheReviewRoute(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	const want = "summary: at most 2000 characters — put the long context in a .md file of this folder " +
+		"and file kind review with doc_path, doc_type other and questions"
+	args := fmt.Sprintf(`{"kind":"question","title":"Which store?","summary":%q,`+
+		`"questions":[{"question":"Where?","options":[{"label":"SQLite"},{"label":"Files"}]}],"reason":"r"}`,
+		strings.Repeat("a", 2001))
+
+	tool := NewAskOwner(func() string { return "" }, nil, nil)
+	err := tool.Validate(context.Background(), fx.d, json.RawMessage(args))
+	assert.Equal(t, want, refusal(t, err), "the Validate hook")
+	_, err = tool.Execute(context.Background(), fx.d, Call{Args: json.RawMessage(args), Binding: directBinding(fx.a)})
+	assert.Equal(t, want, refusal(t, err), "the handler")
+
+	_, err = proposeIn(t, askRegistry(t, fx.d, ""), fx.a, "ask_owner", args)
+	assert.Equal(t, want, refusal(t, err), "through the registry")
+
+	var n int
+	require.NoError(t, fx.d.QueryRow(`SELECT (SELECT COUNT(*) FROM owner_asks) + (SELECT COUNT(*) FROM agent_actions)`).Scan(&n))
+	assert.Zero(t, n, "a refused ask writes neither an ask nor an audit row")
+}
+
+func TestWithReviewRouteHintLeavesOtherErrorsAlone(t *testing.T) {
+	other := errors.New("summary: something else")
+	assert.Same(t, other, withReviewRouteHint(other))
+	assert.NoError(t, withReviewRouteHint(nil))
+}
+
+// Board #1260, spec section 7: the texts that teach an agent the review
+// with questions route, byte for byte.
+func TestAskOwnerSchemaTeachesTheReviewRoute(t *testing.T) {
+	tool := NewAskOwner(func() string { return "" }, nil, nil)
+	for prop, want := range map[string]string{
+		"kind": "review (the owner reads a document of this folder and approves or requests changes; a review with " +
+			"questions and doc_type other is answered by its questions, no verdict), check (the owner runs a " +
+			"checklist) or question (the owner picks answers)",
+		"summary": "the context the owner needs, at most 2000 characters; longer context goes in a .md file of " +
+			"this folder filed as kind review with doc_type other and questions",
+		"questions": "up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several " +
+			"labels. On a review with doc_type other they are the decision: answering them is the answer",
+		"doc_type": "review only: spec | plan | other; a spec or plan gets an independent reviewer agent before " +
+			"the owner opens it and always needs a verdict (default: from the path — a file under specs/ or named " +
+			"*-design.md is a spec, so pass other for a decision document)",
+	} {
+		p := tool.InputSchema.Properties[prop]
+		require.NotNil(t, p, prop)
+		assert.Equal(t, want, p.Description, prop)
+	}
+	assert.Equal(t, "Ask the owner for a document review (kind review, doc_path), a check they run (kind check, "+
+		"checklist) or a decision (kind question, questions). A decision that needs more context than summary holds "+
+		"is a review of a .md file of this folder with doc_type other and questions: the owner reads it and answers "+
+		"the questions, without a verdict. Returns at once with the ask id — do not wait: the answer reaches this "+
+		"session as a typed line; read it with get_ask. A follow-up round names the earlier ask in previous_ask_id "+
+		"(and what changed in changes). Applied immediately.", tool.Description)
 }
 
 func TestAskOwner_TheOpenCapIsTheAgentFacingText(t *testing.T) {
@@ -397,6 +457,31 @@ func TestGetAsk_AnInvalidStoredAnswerIsAnErrorAndStaysAnswered(t *testing.T) {
 	_, err := reg.CallRead(context.Background(), "get_ask", json.RawMessage(fmt.Sprintf(`{"ask_id":%d}`, id)), directBinding(fx.a))
 	require.Error(t, err)
 	assert.Equal(t, "answered", storedAsk(t, fx.d, fx.a, id).Status)
+}
+
+// A review with questions and doc_type other answered without a verdict
+// reads as its picks and comments, with no Verdict line.
+func TestGetAskReadsAVerdictlessReviewAnswer(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	writeWorkbenchFile(t, fx.d, fx.a, "docs/decision.md", "# Pick a store\n")
+	reg := askRegistry(t, fx.d, "")
+	id := askID(t, mustApply(t, reg, fx.a, "ask_owner", `{"kind":"review","title":"Pick a store","doc_path":"docs/decision.md",`+
+		`"doc_type":"other","questions":[{"question":"Where?","options":[{"label":"SQLite"},{"label":"Files"}]},`+
+		`{"question":"When?","options":[{"label":"Now"},{"label":"Later"}]}],"reason":"r"}`))
+	answerAsk(t, fx.d, id, `{"answers":[{"id":"1","labels":["SQLite"]},{"id":"2","labels":["Later"]}],`+
+		`"comments":[{"quote":"q","body":"the cost is wrong"}],"verdict":""}`)
+
+	got := callReadIn(t, reg, fx.a, "get_ask", fmt.Sprintf(`{"ask_id":%d}`, id))
+	var view map[string]any
+	require.NoError(t, json.Unmarshal([]byte(got), &view))
+	answer, ok := view["answer"].(map[string]any)
+	require.True(t, ok, "answer is structured JSON: %s", got)
+	assert.Equal(t, "", answer["verdict"])
+	text, _ := view["answer_text"].(string)
+	assert.Contains(t, text, "Where? → SQLite")
+	assert.Contains(t, text, "When? → Later")
+	assert.Contains(t, text, "the cost is wrong")
+	assert.NotContains(t, text, "Verdict:")
 }
 
 func TestListAsks_DefaultOrderAndFilters(t *testing.T) {

@@ -351,7 +351,7 @@ func (in *inputs) asks(d *db.DB, ask *db.OwnerAsk) error {
 	}
 	var b strings.Builder
 	for _, a := range picked {
-		text, answer, err := asks.RenderStored(a.Kind, a.Payload, a.Answer)
+		text, answer, err := asks.RenderStored(a.Kind, a.DocType, a.Payload, a.Answer)
 		if err != nil {
 			in.note("ask #%d left out: %v", a.ID, err)
 			continue
@@ -403,7 +403,7 @@ func askOwnerWords(answered map[int64]db.OwnerAsk, askID int64) []string {
 	if !ok {
 		return nil
 	}
-	_, answer, err := asks.RenderStored(a.Kind, a.Payload, a.Answer)
+	_, answer, err := asks.RenderStored(a.Kind, a.DocType, a.Payload, a.Answer)
 	if err != nil {
 		return nil
 	}
@@ -581,7 +581,7 @@ func (in *inputs) previous(d *db.DB, ask *db.OwnerAsk) error {
 	if prev.Status != "answered" && prev.Status != "delivered" {
 		return nil
 	}
-	_, answer, err := asks.RenderStored(prev.Kind, prev.Payload, prev.Answer)
+	_, answer, err := asks.RenderStored(prev.Kind, prev.DocType, prev.Payload, prev.Answer)
 	if err != nil {
 		in.note("the previous round's answer left out: %v", err)
 		return nil

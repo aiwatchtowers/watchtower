@@ -1,0 +1,20 @@
+{
+  "kind": "review",
+  "doc_type": "spec",
+  "payload": {
+    "focus": [],
+    "questions": [
+      {"id": "1", "question": "Ship behind a flag?",
+       "options": [{"label": "Yes", "recommended": true}, {"label": "No"}]}
+    ],
+    "checklist": []
+  },
+  "answer": {
+    "answers": [{"id": "1", "labels": ["Yes"], "other": ""}],
+    "checklist": [],
+    "comments": [],
+    "note": "",
+    "verdict": ""
+  },
+  "error": "verdict: required for a review"
+}
