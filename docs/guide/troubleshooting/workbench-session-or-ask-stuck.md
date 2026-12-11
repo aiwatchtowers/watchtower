@@ -20,6 +20,8 @@ An agent says it can't read your answer (`verdict: required for a review`) → t
 
 Watchtower saves your answer first, then types one line into that session's terminal. It will not type into a permission prompt or over text you have half-typed, and it cannot type into a session that is not running. The state captions come from the agent's own hooks, which exist only for sessions started in Watchtower's terminal and only when the folder install is complete.
 
+A session that was running when Watchtower updated keeps the old ask tools, which read only answers with a verdict; a review answered with **Send answer** has none.
+
 ## Fix
 
 1. **Waiting for the permission prompt:** answer the prompt in the terminal; the line follows. Or press **Dismiss** on the line, and the agent reads the answer from the session's next brief.
@@ -30,6 +32,7 @@ Watchtower saves your answer first, then types one line into that session's term
 6. **Working that never changes:** you may have interrupted the agent with Esc or Ctrl+C. That reports nothing, so send a prompt.
 7. **"Claude Code was not found …" or "Codex was not found …":** see [The Claude or Codex tool is not found or not signed in](ai-tool-not-found-or-not-signed-in.md).
 8. A Codex session with no state: **Repair install**, then start a new session.
+9. **"verdict: required for a review":** press **Restart** on the session, or in Claude Code type `/mcp` to reconnect. Your answer is kept, and the agent reads it then.
 
 ## How to check
 
