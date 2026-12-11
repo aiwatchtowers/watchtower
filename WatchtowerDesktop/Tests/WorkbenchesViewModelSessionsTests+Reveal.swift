@@ -139,28 +139,35 @@ extension WorkbenchesViewModelSessionsTests {
         let p = try await workbenchWithFolder()
         let vm = makeVM()
         let reads = try await seedMergeItems(p, vm: vm)
-        XCTAssertNil(vm.pullRequestURL(mergeItemID: 501, number: 12), "not read yet")
-        await vm.loadMergeRepositories(try await mergeFeed(p))
-        XCTAssertEqual(vm.pullRequestURL(mergeItemID: 501, number: 12)?.absoluteString,
-                       "https://github.com/acme/side/pull/12", "the attached folder's PR")
-        XCTAssertEqual(vm.pullRequestURL(mergeItemID: 502, number: 12)?.absoluteString,
-                       "https://github.com/acme/web/pull/12", "a final merge: the home folder's PR")
-        XCTAssertNil(vm.pullRequestURL(mergeItemID: 999, number: 12), "no such item: no Open PR")
+        let feed = try await mergeFeed(p)
+        XCTAssertNil(openPR(vm, feed, 501), "not read yet")
+        await vm.loadMergeRepositories(feed)
+        XCTAssertEqual(openPR(vm, feed, 501), "https://github.com/acme/side/pull/12", "the attached folder's PR")
+        XCTAssertEqual(openPR(vm, feed, 502), "https://github.com/acme/web/pull/12", "a final merge: the home folder's PR")
         await vm.loadMergeRepositories(try await mergeFeed(p))
         XCTAssertEqual(reads.count, 2, "every remote is read once")
     }
 
-    /// A requeued item pinned to another folder opens that folder's PR: the
-    /// folder comes with each feed read, never from an earlier one.
+    /// A requeued item pinned to another folder: the card of the new read
+    /// carries its new folder, so Open PR waits for that folder's remote
+    /// (never the old repository with the new number), then opens it.
     func testRequeuedMergeOpensItsNewFolder() async throws {
         let p = try await workbenchWithFolder()
         let vm = makeVM()
         _ = try await seedMergeItems(p, vm: vm)
         await vm.loadMergeRepositories(try await mergeFeed(p))
-        try await pool.write { try $0.execute(sql: "UPDATE watchman_items SET workbench_folder_id = NULL WHERE id = 501") }
-        await vm.loadMergeRepositories(try await mergeFeed(p))
-        XCTAssertEqual(vm.pullRequestURL(mergeItemID: 501, number: 12)?.absoluteString,
-                       "https://github.com/acme/web/pull/12", "requeued for the home folder")
+        let other = folder.appendingPathComponent("other").path
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO workbench_folders (id, workbench_id, folder_path, position, added_by, name)
+                VALUES (78, ?, ?, 2, 'owner', 'other')
+                """, arguments: [p, other])
+            try db.execute(sql: "UPDATE watchman_items SET workbench_folder_id = 78 WHERE id = 501")
+        }
+        let requeued = try await mergeFeed(p)
+        XCTAssertNil(openPR(vm, requeued, 501), "the new folder's remote is unread: no Open PR")
+        await vm.loadMergeRepositories(requeued)
+        XCTAssertEqual(openPR(vm, requeued, 501), "https://github.com/acme/other/pull/12", "the new folder's PR")
     }
 
     /// A pinned folder whose row is gone has no Open PR (Go's `itemFolder`
@@ -170,31 +177,28 @@ extension WorkbenchesViewModelSessionsTests {
         let vm = makeVM()
         _ = try await seedMergeItems(p, vm: vm)
         try await pool.write { try $0.execute(sql: "UPDATE watchman_items SET workbench_folder_id = 88 WHERE id = 501") }
-        await vm.loadMergeRepositories(try await mergeFeed(p))
-        XCTAssertNil(vm.pullRequestURL(mergeItemID: 501, number: 12), "the pinned folder is gone")
-        XCTAssertNotNil(vm.pullRequestURL(mergeItemID: 502, number: 12))
+        let feed = try await mergeFeed(p)
+        await vm.loadMergeRepositories(feed)
+        XCTAssertNil(openPR(vm, feed, 501), "the pinned folder is gone")
+        XCTAssertNotNil(openPR(vm, feed, 502))
     }
 
-    /// The remote already read, the folder landing is what shows Open PR:
-    /// the view watching `pullRequestURL` is told.
-    func testMergeFolderLandingRedrawsOpenPR() async throws {
+    /// Two consoles open at once (two windows): each one's reads leave the
+    /// other's Open PR in place.
+    func testTwoConsolesKeepEachOthersPullRequests() async throws {
         let p = try await workbenchWithFolder()
         let vm = makeVM()
         _ = try await seedMergeItems(p, vm: vm)
-        let entries = try await mergeFeed(p)
-        let home = try XCTUnwrap(entries.first { $0.merge?.itemID == 502 }?.mergeFolder)
-        vm.folderGitHubRepositories[home] = .some(URL(string: "https://github.com/acme/web"))
-        await vm.loadMergeRepositories(entries.filter { $0.merge?.itemID != 502 })
-        XCTAssertNil(vm.pullRequestURL(mergeItemID: 502, number: 12))
-        let changed = ChangeFlag()
-        withObservationTracking {
-            _ = vm.pullRequestURL(mergeItemID: 502, number: 12)
-        } onChange: {
-            changed.fired = true
-        }
-        await vm.loadMergeRepositories(entries)
-        XCTAssertTrue(changed.fired, "Open PR is redrawn")
-        XCTAssertNotNil(vm.pullRequestURL(mergeItemID: 502, number: 12))
+        let feed = try await mergeFeed(p)
+        await vm.loadMergeRepositories(feed)
+        await vm.loadMergeRepositories([])   // the other console: no merge cards
+        XCTAssertEqual(openPR(vm, feed, 501), "https://github.com/acme/side/pull/12")
+        XCTAssertEqual(openPR(vm, feed, 502), "https://github.com/acme/web/pull/12")
+    }
+
+    private func openPR(_ vm: WorkbenchesViewModel, _ feed: [OrchestratorFeedEntry], _ item: Int64) -> String? {
+        let entry = feed.first { $0.merge?.itemID == item }
+        return vm.pullRequestURL(folder: entry?.mergeFolder, number: 12)?.absoluteString
     }
 
     /// Items 501 (folder 77, `side`) and 502 (a final merge, the home
@@ -221,7 +225,8 @@ extension WorkbenchesViewModelSessionsTests {
         let reads = RemoteReads()
         vm.readOriginRemote = { url in
             reads.count += 1
-            return url.path.hasSuffix("/side") ? "git@github.com:acme/side.git" : "git@github.com:acme/web.git" // leak-check:allow
+            let name = url.lastPathComponent
+            return "git@github.com:acme/\(["side", "other"].contains(name) ? name : "web").git" // leak-check:allow
         }
         return reads
     }
@@ -233,10 +238,6 @@ extension WorkbenchesViewModelSessionsTests {
 
 private final class RemoteReads {
     var count = 0
-}
-
-private final class ChangeFlag: @unchecked Sendable {
-    var fired = false
 }
 
 @MainActor

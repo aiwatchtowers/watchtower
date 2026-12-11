@@ -11,7 +11,7 @@ import WatchtowerInterface
 struct ProjectConsoleFeedView<SetupCard: View>: View {
     let model: OrchestratorFeedViewModel
     /// A PR number's GitHub page; nil when the remote is not known.
-    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
+    var pullRequestURL: (_ folder: String?, _ number: Int) -> URL? = { _, _ in nil }
     @ViewBuilder let setupCard: () -> SetupCard
 
     static var setupAnchor: String { "orchestrator.setup" }
@@ -107,7 +107,7 @@ struct OrchestratorNowView: View {
 struct OrchestratorDayView: View {
     let model: OrchestratorFeedViewModel
     let day: OrchestratorFeedDay
-    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
+    var pullRequestURL: (_ folder: String?, _ number: Int) -> URL? = { _, _ in nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
@@ -159,7 +159,7 @@ struct OrchestratorClearedFold: View {
 struct OrchestratorEntryView: View {
     let model: OrchestratorFeedViewModel
     let entry: OrchestratorFeedEntry
-    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
+    var pullRequestURL: (_ folder: String?, _ number: Int) -> URL? = { _, _ in nil }
 
     var body: some View {
         if let message = entry.message {
@@ -169,7 +169,7 @@ struct OrchestratorEntryView: View {
         } else if let group = model.group(entry) {
             OrchestratorSessionGroupView(model: model, entry: entry, group: group)
         } else if let merge = entry.merge {
-            OrchestratorMergeView(model: model, merge: merge, pullRequestURL: pullRequestURL)
+            OrchestratorMergeView(model: model, merge: merge, folder: entry.mergeFolder, pullRequestURL: pullRequestURL)
         } else if let coach = entry.coach {
             OrchestratorCoachView(model: model, coach: coach)
         }
@@ -415,7 +415,10 @@ struct OrchestratorSessionGroupView: View {
 struct OrchestratorMergeView: View {
     let model: OrchestratorFeedViewModel
     let merge: OrchestratorMergeEntry
-    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
+    /// The repository folder read with this card (one feed read: its PR
+    /// number and its repository never come from different reads).
+    let folder: String?
+    var pullRequestURL: (_ folder: String?, _ number: Int) -> URL? = { _, _ in nil }
 
     var body: some View {
         let text = model.mergeText(merge)
@@ -448,7 +451,7 @@ struct OrchestratorMergeView: View {
     @ViewBuilder private func button(_ button: OrchestratorMergeCardText.Button, command: String?) -> some View {
         switch button {
         case .openPR(let number):
-            if let url = pullRequestURL(merge, number) {
+            if let url = pullRequestURL(folder, number) {
                 Link(OrchestratorFeedView.openPRTitle, destination: url).buttonStyle(.kitSecondary)
             }
         case .iMergedIt:

@@ -72,8 +72,8 @@ struct ProjectConsoleView: View {
         await vm.loadMergeRepositories(model.snapshot.entries)
     }
 
-    private func pullRequestURL(_ merge: OrchestratorMergeEntry, _ number: Int) -> URL? {
-        vm.pullRequestURL(mergeItemID: merge.itemID, number: number)
+    private func pullRequestURL(_ folder: String?, _ number: Int) -> URL? {
+        vm.pullRequestURL(folder: folder, number: number)
     }
 
     static let maxWidth: CGFloat = 760

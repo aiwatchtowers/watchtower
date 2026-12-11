@@ -207,12 +207,17 @@ final class OrchestratorFeedViewModel {
     private(set) var undoNotes: [Int64: String] = [:]
     /// An OK / Undo failure (or Undo's "nothing reopened"), by twin item:
     /// each press's own result, so overlapping presses never swap lines.
-    /// The next feed read that starts after it clears it (the item changed
-    /// or not, the line has been read).
+    /// It stays until the owner presses on the item again or the item
+    /// itself changes; a reread for anything else keeps it.
     private(set) var itemErrors: [Int64: String] = [:]
-    /// The read count when each line was set: a read that began earlier
-    /// keeps it.
-    @ObservationIgnored private var itemErrorsSince: [Int64: Int] = [:]
+    /// The item as it was when its line was set: its feed row and its
+    /// journal state. A reread that finds it otherwise drops the line.
+    @ObservationIgnored private var itemErrorBasis: [Int64: ItemBasis] = [:]
+
+    private struct ItemBasis: Equatable {
+        let item: OrchestratorWatchmanItem?
+        let state: WatchmanJournalViewModel.FeedState?
+    }
     private(set) var mergeErrors: [Int64: String] = [:]
     private(set) var coachErrors: [Int64: String] = [:]
     /// Coach cards a decision settled, hidden before the reread drops them.
@@ -318,8 +323,8 @@ final class OrchestratorFeedViewModel {
             loadError = nil
             let merges = Set(read.entries.compactMap { $0.merge?.itemID })
             mergeErrors = mergeErrors.filter { merges.contains($0.key) }
-            itemErrors = itemErrors.filter { (itemErrorsSince[$0.key] ?? 0) >= token }
-            itemErrorsSince = itemErrorsSince.filter { itemErrors[$0.key] != nil }
+            itemErrors = itemErrors.filter { itemErrorBasis[$0.key] == itemBasis($0.key) }
+            itemErrorBasis = itemErrorBasis.filter { itemErrors[$0.key] != nil }
             hiddenCoach.formIntersection(Set(read.entries.compactMap { $0.coach?.proposalID }))
         } catch is CancellationError {
             return
@@ -455,7 +460,7 @@ final class OrchestratorFeedViewModel {
                 : "Summary from \(time) — could not refresh (\(error)). The feed below is live."
         } else if deps.backgroundPaused() {
             banner = Self.pausedLine
-        } else if let built = row?.builtAt, let newest = row?.newestEvent, newest > built {
+        } else if let built = row?.builtAt, let newest = row?.newestEvent, newest >= built {
             // Stale by age (§4.2): an event that rebuilds Now (§6.4) came
             // after the paragraph — a chat's move_target included, never a
             // chat turn or a coach card as such.
@@ -601,13 +606,20 @@ final class OrchestratorFeedViewModel {
     /// OK: WATCHMAN-03's feedback write, through the journal.
     func ok(_ itemID: Int64) async {
         itemErrors[itemID] = nil
-        setItemError(itemID, await journal.ok(itemID))
+        let error = await journal.ok(itemID)
         await journal.load()
+        setItemError(itemID, error)
     }
 
     private func setItemError(_ itemID: Int64, _ error: String?) {
         itemErrors[itemID] = error
-        itemErrorsSince[itemID] = readToken
+        itemErrorBasis[itemID] = error == nil ? nil : itemBasis(itemID)
+    }
+
+    private func itemBasis(_ itemID: Int64) -> ItemBasis {
+        let items = snapshot.entries.compactMap(\.watchman).flatMap(\.items)
+        let item = items.first { $0.source == "item" && $0.id == itemID }
+        return ItemBasis(item: item, state: journal.feedState(itemID))
     }
 
     /// Correct…: the journal's sheet; the journal reads first when it does not hold the item yet.

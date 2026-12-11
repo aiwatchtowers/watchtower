@@ -432,6 +432,18 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertNil(vm.nowCard.banner, "built after the newest event: current")
     }
 
+    /// An event in the build's own second is newer (Go's NowDue compares
+    /// `julianday(at) >= julianday(since)`): Now may not have seen it.
+    func testNowEventInTheBuildSecondIsStale() async throws {
+        let world = world([watchman(items: 1, at: "2026-12-10T11:40:00Z")])
+        world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
+                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil,
+                                                newestEvent: Self.date("2026-12-10T11:40:00Z"))
+        let vm = try model(world)
+        await vm.reload()
+        XCTAssertEqual(vm.nowCard.banner, "Summary from 11:40 — the feed below has newer events. Refresh to update.")
+    }
+
     /// §6.4: Now is stale by the events that rebuild it, not by the feed's
     /// newest line. A chat turn or a coach card after the build leaves it
     /// current; a chat's move_target (a target moved) makes it stale.
@@ -732,23 +744,37 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertNil(vm.itemError(31), "only under the item it was pressed on")
     }
 
-    /// A press's line goes with the next feed read: Undo's "nothing
-    /// reopened" or a failed OK does not stay under its item for the life
-    /// of the console.
-    func testItemLineClearsOnTheNextRead() async throws {
+    /// A press's line stays through rereads for anything else (the daemon
+    /// commits every few seconds) and goes when the item itself changes.
+    func testItemLineStaysUntilTheItemChanges() async throws {
         let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "ask", question: "Use EUR?",
                                 choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
         let journal = WatchmanJournalViewModel(
             read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
             now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: .none)
-        let world = world([])
+        func row(outcome: String) -> OrchestratorFeedEntry {
+            entry("watchman-62-2026-12-10", .watchman, at: "2026-12-10T09:30:00Z") {
+                $0.watchman = OrchestratorWatchmanEntry(
+                    sessionID: 62, targetID: 0, sessionTitle: "Build billing", day: "2026-12-10",
+                    items: [OrchestratorWatchmanItem(id: 30, source: "item", at: "2026-12-10T09:30:00Z", kind: "ask",
+                                                     state: "done", outcome: outcome, question: "Use EUR?",
+                                                     choice: "yes", rationale: "", parkReason: "", decision: "",
+                                                     why: "")])
+            }
+        }
+        let world = world([row(outcome: "answered")])
         let vm = try model(world, journal: journal)
         await vm.reload()
         await vm.undoItem(30)
         XCTAssertNotNil(vm.itemError(30), "said under the item")
         world.snapshot.entries.append(message(5, at: "2026-12-10T11:50:00Z"))
         await vm.reload()
-        XCTAssertNil(vm.itemError(30), "the next read clears it")
+        await vm.reload()
+        XCTAssertNotNil(vm.itemError(30), "a reread for something else keeps it")
+
+        world.snapshot.entries[0] = row(outcome: "overridden")
+        await vm.reload()
+        XCTAssertNil(vm.itemError(30), "the item changed: the line goes")
     }
 
     /// Overlapping OKs: A's write fails after B's went through — A's line
