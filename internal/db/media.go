@@ -195,9 +195,11 @@ func isLinkMedia(kind, locator string) bool {
 
 // RecordMedia records the media found on parent p. Content older than
 // media_state.start_at records nothing. A link, or an image whose locator
-// is an external "url:", is skipped: nothing is written for it, the count
-// goes to a debug log line, and the rest of the batch is recorded (KB-04). New (parent_key, kind, locator)
-// rows are inserted; an existing row keeps its status and description.
+// is an external "url:", is skipped: nothing is written for it, the parent
+// and the count (never the URL) go to a warning line on the default logger
+// (the daemon routes it to its log; no collector emits links any more, so
+// one means a collector regression), and the rest of the batch is recorded
+// (KB-04). New (parent_key, kind, locator) rows are inserted; an existing row keeps its status and description.
 // For each kind in replaceKinds, the parent's rows of that kind not in
 // found are deleted (the parent was edited). It returns the rows inserted.
 func RecordMedia(ctx context.Context, q ContextQueryer, p MediaParent, found []MediaFound, replaceKinds ...string) (int, error) {
@@ -221,7 +223,7 @@ func RecordMedia(ctx context.Context, q ContextQueryer, p MediaParent, found []M
 	}
 	kept := slices.DeleteFunc(slices.Clone(found), func(f MediaFound) bool { return isLinkMedia(f.Kind, f.Locator) })
 	if dropped := len(found) - len(kept); dropped > 0 {
-		slog.Debug("media: links are never recorded (KB-04)", "parent", key, "dropped", dropped)
+		slog.Warn("media: links are never recorded (KB-04)", "parent", key, "dropped", dropped)
 	}
 	found = kept
 	start, err := readMediaStartAt(ctx, q)

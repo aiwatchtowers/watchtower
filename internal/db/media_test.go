@@ -615,12 +615,13 @@ func mediaLocators(t *testing.T, d *DB) []string {
 	return out
 }
 
-// A dropped link or "url:" image leaves a debug line with the parent and
-// the count, so a discovery that still finds links is visible in a debug log.
-func TestRecordMedia_LogsDroppedLinksAtDebug(t *testing.T) {
+// A dropped link or "url:" image leaves a warning with the parent and the
+// count (never the URL), so a discovery that still finds links shows in the
+// daemon log, whose default level hides debug lines.
+func TestRecordMedia_LogsDroppedLinksAtWarn(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	ctx := context.Background()
 	d := openTestDB(t)
@@ -642,9 +643,9 @@ func TestRecordMedia_LogsDroppedLinksAtDebug(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if out := buf.String(); !strings.Contains(out, "level=DEBUG") || !strings.Contains(out, "dropped=2") ||
+	if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "dropped=2") ||
 		!strings.Contains(out, p.Key()) || strings.Contains(out, "example.com") {
-		t.Fatalf("debug line = %q, want the parent and dropped=2, no URL", out)
+		t.Fatalf("log line = %q, want a warning with the parent and dropped=2, no URL", out)
 	}
 }
 
