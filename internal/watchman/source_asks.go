@@ -3,7 +3,6 @@ package watchman
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strconv"
 	"strings"
 
@@ -83,14 +82,15 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 	head := joinNonEmpty("\n", r.Title, r.Summary, r.Changes)
 	switch r.Kind {
 	case asks.KindReview:
-		if answer.Verdict == "" {
-			return db.WatchmanPrecedent{}, false, errors.New("review answer has no verdict")
-		}
-		p.Category = CategoryReviewDoc
 		doc := "Review of " + r.DocPath
 		if r.DocType != "" {
 			doc += " (" + r.DocType + ")"
 		}
+		if answer.Verdict == "" {
+			reviewQuestionPrecedent(&p, r, doc, payload, answer)
+			break
+		}
+		p.Category = CategoryReviewDoc
 		p.Situation = joinNonEmpty("\n", doc, head, focusText(payload.Focus), r.DocSnapshot)
 		p.Choice = answer.Verdict
 		p.OwnerWords = joinNonEmpty("\n", answer.Note, commentsText(answer.Comments))
@@ -105,6 +105,20 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 	}
 	p.Situation, p.Choice, p.OwnerWords = clean(p.Situation), clean(p.Choice), clean(p.OwnerWords)
 	return p, true, nil
+}
+
+// reviewQuestionPrecedent maps a review answered without a verdict (a
+// verdict-optional one, asks.VerdictOptional) as a question precedent: the
+// document line and the questions, the owner's picks, then the comments and
+// the note; the labeller sets its category. The twin parks such a review, so
+// it is flagged a parked decision: retrieval still sees it, the backtest
+// (db.WatchmanBacktestCandidates) never scores it.
+func reviewQuestionPrecedent(p *db.WatchmanPrecedent, r db.WatchmanAskRow, doc string, payload asks.Payload, answer asks.Answer) {
+	p.Situation = joinNonEmpty("\n", doc, AskSituation(r.Title, r.Summary, r.Changes, payload.Questions))
+	p.Choice, p.OwnerWords = questionChoice(payload.Questions, answer.Answers)
+	p.OwnerWords = joinNonEmpty("\n", p.OwnerWords, commentsText(answer.Comments), answer.Note)
+	yes := true
+	p.IsDecision, p.Parked = &yes, &yes
 }
 
 // AskSituation is a question ask's text as a precedent's situation holds it
