@@ -166,11 +166,12 @@ func (j *job) putBack(moved bool) {
 
 // --- review_doc --------------------------------------------------------
 
-// decideReviewDoc is a spec or plan review ask: it waits while the review
-// runs or its author loop is open, then decides approve or changes (or
-// owner, when the document may change a contract: its fact line is the
-// item's Fact) over the review's findings, and answers the verdict with
-// the twin's marks (AnswerMarks) in one transaction.
+// decideReviewDoc is a design, spec or plan review ask: it waits while the
+// review runs or its author loop is open, parks one the project leaves to the
+// owner with no model call (reviewIsTwins, WATCHMAN-09), then decides
+// approve or changes (or owner, when the document may change a contract: its
+// fact line is the item's Fact) over the review's findings, and answers the
+// verdict with the twin's marks (AnswerMarks) in one transaction.
 func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 	row, err := readSpecReview(j.t.d.DB, j.ask.ID)
 	switch {
@@ -182,6 +183,9 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 	}
 	if reviewBusy(row) {
 		j.deferItem()
+		return
+	}
+	if !j.reviewIsTwins(ctx) {
 		return
 	}
 	result, loop, err := reviewFindings(row)

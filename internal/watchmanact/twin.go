@@ -207,9 +207,11 @@ var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask
 // leases nothing, and the lease re-checks the arming, WATCHMAN-04) and, on a
 // workbench Watchman is still learning, only permission prompts and items
 // whose ask the owner closed himself (the rest wait queued, spec 2026-11-21
-// D5) — and decides each in its own goroutine. A merge item makes no model
-// call: it takes no MaxDeciding slot and is leased even while the slots are
-// full. It returns how many it started; Wait waits for them.
+// D5), and document reviews the project leaves to the owner (parked with no
+// model call, WATCHMAN-09) — and decides each in its own goroutine. A merge
+// item makes no model call: it takes no MaxDeciding slot and is leased even
+// while the slots are full. It returns how many it started; Wait waits for
+// them.
 func (t *Twin) RunOnce(ctx context.Context) int {
 	if ctx.Err() != nil {
 		return 0
@@ -271,8 +273,17 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		}
 		// A permission prompt is leased while learning and parks (the agent
 		// blocks on it); every other kind waits queued for the learning to
-		// end (D5) unless the owner already closed its ask himself.
-		return it.Kind == "permission" || !learning(it.WorkbenchID) || t.ownerClosed(it)
+		// end (D5) unless the owner already closed its ask himself, or it is a
+		// document review the project leaves to the owner (read only here,
+		// while learning: it needs no learning to be parked).
+		if it.Kind == "permission" || !learning(it.WorkbenchID) {
+			return true
+		}
+		if it.RefKind != "ask" {
+			return false
+		}
+		ask, err := readLeaseAsk(t.d.DB, it.RefID) // ownerClosed logs a failed read
+		return t.ownerClosed(it, ask, err) || t.ownersReview(it, ask, err)
 	}
 	// A merge makes no model call: it takes no slot of the MaxDeciding pool
 	// and is leased even while the pool is full.
@@ -404,17 +415,28 @@ func outcomeOf(d *watchman.Decision, outcome string, at time.Time) db.WatchmanOu
 // answer stores ans on the ask and finishes the item with o in the same
 // transaction (WATCHMAN-02), then records the line's delivery. A lost
 // compare-and-set writes nothing and is journalled (owner first); a lost
-// lease writes nothing at all. stored reports a stored answer.
+// lease writes nothing at all. A document review the project left to the
+// owner meanwhile (re-read in the transaction) writes no answer and is
+// parked (WATCHMAN-09). stored reports a stored answer.
 func (j *job) answer(ctx context.Context, ans *askanswer.AnswerRequest, o db.WatchmanOutcome) (stored bool) {
 	ans.Ask = j.ask
-	ans.Also = func(tx *sql.Tx) error { return j.finishTx(tx, o) }
+	ans.Also = func(tx *sql.Tx) error {
+		if err := j.reviewStillTwinsTx(tx); err != nil {
+			return err
+		}
+		return j.finishTx(tx, o)
+	}
 	res, err := j.t.d.Answerer.Answer(ctx, *ans)
+	var owners *reviewIsOwnersError
 	switch {
 	case errors.Is(err, errLeaseLost):
 		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
 		return false
 	case errors.Is(err, errKindChanged):
 		j.release()
+		return false
+	case errors.As(err, &owners):
+		j.park(ctx, ownersReason(owners.kind))
 		return false
 	case err != nil:
 		j.fail(ctx, err)
