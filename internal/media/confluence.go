@@ -14,13 +14,12 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/extsync"
-	"watchtower/internal/media/linkrule"
 )
 
 // Confluence media: a page's inline images (attachments of the page by file
-// name, or external image URLs) and links, and an image attachment's own
-// image, all recorded by the extsync engine through ConfluenceRecorder in
-// the item's write transaction.
+// name) and an image attachment's own image, all recorded by the extsync
+// engine through ConfluenceRecorder in the item's write transaction. Links
+// and external image URLs are never recorded (KB-04).
 
 // confluenceAttachmentWait is how long an inline image waits for its
 // attachment's document to be synced (the attachments stream runs after
@@ -28,61 +27,27 @@ import (
 // unreachable.
 var confluenceAttachmentWait = 24 * time.Hour
 
-// confluenceDenyRefresh is how long a Confluence recorder reuses its read of
-// the deny list (company files and the forced bundle) before reading again.
-const confluenceDenyRefresh = time.Minute
-
 // ConfluenceRecorder is the extsync engine's media seam (Options.Media) for
-// Confluence: refs replace the document's image and link rows. External
-// image URLs and links are checked again with Fetchable against the synced
-// sources, the connected sites and denyHosts() (DenySource; nil for none),
-// and a link's content key is its normalized URL; anything Fetchable
-// refuses is not recorded. The recorder runs inside the item's write
-// transaction, so denyHosts() is read at most once per
-// confluenceDenyRefresh, not per document. Content older than
-// media_state.start_at records nothing. When an attachment's image row is
-// replaced (a new version, or no longer an image), the page's inline image
-// of it ("att:<title>") is reset to pending in the same transaction, so it
-// copies the new description.
-func ConfluenceRecorder(denyHosts func() []string) extsync.MediaRecorder {
-	var denyMu sync.Mutex
-	var deny []string
-	var denyAt time.Time
-	currentDeny := func() []string {
-		denyMu.Lock()
-		defer denyMu.Unlock()
-		if now := time.Now(); denyAt.IsZero() || now.Sub(denyAt) >= confluenceDenyRefresh || now.Before(denyAt) {
-			deny, denyAt = readDeny(denyHosts), now
-		}
-		return deny
-	}
+// Confluence: refs replace the document's image rows, and a link row an
+// older binary left on it goes too. A link or an external "url:" image in
+// refs is never recorded (db.RecordMedia skips it as well). Content older
+// than media_state.start_at records nothing. When an attachment's image row
+// is replaced (a new version, or no longer an image), the page's inline
+// image of it ("att:<title>") is reset to pending in the same transaction,
+// so it copies the new description.
+func ConfluenceRecorder() extsync.MediaRecorder {
 	return func(ctx context.Context, q extsync.Queryer, sourceID int64, extID string, refs []extsync.MediaRef, contentAt time.Time) error {
 		p := db.MediaParent{Kind: "confluence", ExtSourceID: sourceID, ExtID: extID, ContentAt: contentAt}
 		before, err := attachmentImageLocators(ctx, q, p.Key())
 		if err != nil {
 			return err
 		}
-		var refused map[string]bool
 		found := make([]db.MediaFound, 0, len(refs))
 		for _, r := range refs {
-			f := db.MediaFound{Kind: r.Kind, Locator: r.Locator, Name: r.Name, Anchor: r.Anchor}
-			if r.Kind == "link" || strings.HasPrefix(r.Locator, "url:") {
-				if refused == nil {
-					var err error
-					if refused, err = RefusedHosts(ctx, q, currentDeny()); err != nil {
-						return err
-					}
-				}
-				norm, ok := linkrule.Fetchable(r.URL, refused)
-				if !ok {
-					continue
-				}
-				f.Locator, f.FetchURL = "url:"+norm, r.URL
-				if r.Kind == "link" {
-					f.ContentKey = f.Locator
-				}
+			if r.Kind != "image" || strings.HasPrefix(strings.ToLower(r.Locator), "url:") {
+				continue
 			}
-			found = append(found, f)
+			found = append(found, db.MediaFound{Kind: r.Kind, Locator: r.Locator, Name: r.Name, Anchor: r.Anchor})
 		}
 		if _, err := db.RecordMedia(ctx, q, p, found, "image", "link"); err != nil {
 			return err
