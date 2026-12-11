@@ -28,7 +28,7 @@
 - Jira: `internal/jira/sync_comments_test.go::TestSyncComments_IncompleteListingDeletesNothing`, `TestSyncComments_FetchErrorDeletesNothing`
 - Jira issues: `internal/jira/deletions_test.go::TestCheckDeletedIssues_EmptyListingDeletesNothing`, `TestCheckDeletedIssues_OverHalfDeletesNothing`, `TestCheckDeletedIssues_IncompleteListingDeletesNothing`, `TestCheckDeletedIssues_StillPresentIsKept`
 
-*Note (2026-10-25, images and links become knowledge, asks #576/#590/#594):* the image and link rows (`media_items`, migration 00156) of a parent removed by these diffs go with it in the same write (`ON DELETE CASCADE` from `gmail_messages`, `imap_messages`, `ext_documents`), so the bad-listing guard protects them too; no new deletion path. Supporting: `internal/kb/media_delete_test.go::TestSrcdel03_GmailDiffDeleteTakesMedia`, `TestSrcdel03_IMAPDiffDeleteTakesMedia`, `TestExtDeleteTakesMedia`.
+*Note (2026-10-25, images and links become knowledge, asks #576/#590/#594):* the image rows (`media_items`, migration 00156) of a parent removed by these diffs go with it in the same write (`ON DELETE CASCADE` from `gmail_messages`, `imap_messages`, `ext_documents`), so the bad-listing guard protects them too; no new deletion path. Supporting: `internal/kb/media_delete_test.go::TestSrcdel03_GmailDiffDeleteTakesMedia`, `TestSrcdel03_IMAPDiffDeleteTakesMedia`, `TestExtDeleteTakesMedia`.
 
 **Why locked:** A diff trusting a truncated, empty or failed listing would delete real mail, messages and comments that still exist at the source, and the loss is silent and unrecoverable for everything but Slack.
 
@@ -38,7 +38,7 @@
 
 **Status:** Enforced
 
-**Observable:** A Slack message gone from search stays as a row with `ts`, `user_id` and `thread_ts` kept, `is_deleted = 1`, empty text, `raw_json = '{}'`, and no reactions, files or image and link descriptions (`media_items` rows, deleted in the tombstone's write since 2026-10-25). The next fetch that returns the message restores it, and its images and links are recorded again (described anew, or copied from an equal one in the account).
+**Observable:** A Slack message gone from search stays as a row with `ts`, `user_id` and `thread_ts` kept, `is_deleted = 1`, empty text, `raw_json = '{}'`, and no reactions, files or image descriptions (`media_items` rows, deleted in the tombstone's write since 2026-10-25). The next fetch that returns the message restores it, and its images are recorded again (described anew, or copied from an equal one in the account).
 
 **Test guards:**
 - Guard: `internal/sync/deletions_test.go::TestSRCDEL02_ReturningMessageHeals`
@@ -55,7 +55,7 @@
 
 **Status:** Enforced
 
-**Observable:** A Slack text change or tombstone, a deleted Gmail message and a deleted Jira comment mark the affected KB documents in `kb_dirty` in the same write (source-table triggers). The indexer drains the marks, deleting a mark only if its `gen` is unchanged since it rendered. Since 2026-10-25 the same holds for image descriptions and link summaries: deleting an `ok` `media_items` row (by cascade or by the tombstone) marks its stored document, and so does a change to or from `ok` (migration 00156 triggers); a tombstone also marks the document the message renders into now, so a stale stored key after a thread promotion leaves nothing behind.
+**Observable:** A Slack text change or tombstone, a deleted Gmail message and a deleted Jira comment mark the affected KB documents in `kb_dirty` in the same write (source-table triggers). The indexer drains the marks, deleting a mark only if its `gen` is unchanged since it rendered. Since 2026-10-25 the same holds for image descriptions: deleting an `ok` `media_items` row (by cascade or by the tombstone) marks its stored document, and so does a change to or from `ok` (migration 00156 triggers); a tombstone also marks the document the message renders into now, so a stale stored key after a thread promotion leaves nothing behind.
 
 **Test guards:**
 - Guard: `internal/kb/dirty_test.go::TestSRCDEL03_TriggerKeysMatchSourceKeys`
@@ -73,3 +73,4 @@
 - 2026-10-17: guards renamed into the `TestSRCDEL0N_` convention (rename only).
 - 2026-10-21: SRCDEL-01 amended to cover deleted and moved Jira issues (board #674, owner approval in ask #476): complete key listing, per-key confirm before delete, new supporting tests; the guard is unchanged.
 - 2026-10-25 (images and links become knowledge, board #907, **SRCDEL-01..03 extended, owner approved in asks #576, #590 and #594**): a parent's image and link rows (`media_items`) follow its deletion — SRCDEL-01 note (cascade under the same bad-listing guard), SRCDEL-02 (the tombstone deletes them; the next fetch records them again), SRCDEL-03 (their delete or status change marks the document in the same write). Supporting tests added as listed; no guard changed or relaxed.
+- 2026-12-11 (no-link-fetch, board #1251, spec `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md`, **owner approved in ask #1168**): no contract change. Watchtower never opens a link from synced content (KB-04 in `knowledge-search.md`), so `media_items` holds no link rows any more (migration 00222 deleted them); SRCDEL-01..03 keep their image wording and drop "and link summaries". The SRCDEL-02 guard `TestSrcdel02_TombstoneDeletesMediaAndMarksParent` lost its two link assertions (no `kb.MediaLinkLabel`, no link-summary chunk) with the link renderer, since such rows can no longer exist; its image assertions are unchanged.
