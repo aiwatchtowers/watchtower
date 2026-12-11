@@ -326,6 +326,7 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         if let compose = persist.compose, !compose.isEmpty {
             args += ["--compose", compose]
             if let expectReply = persist.expectReply { args += ["--expect-reply", String(expectReply)] }
+            args += persist.composeArgs
         }
         return args
     }

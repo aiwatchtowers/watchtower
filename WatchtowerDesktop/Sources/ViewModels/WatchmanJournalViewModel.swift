@@ -373,6 +373,13 @@ final class WatchmanJournalViewModel {
         snapshot.nights.map { $0.scoped(to: scope) }.filter { !$0.items.isEmpty }
     }
 
+    /// Every Waiting for you card of the nights in scope, newest night
+    /// first: the Inbox's Watchman entry after the journal moved to the
+    /// project console (spec 2026-12-09 §4.4).
+    var allWaiting: [Card] {
+        nights.flatMap { $0.waiting.map(waitingCard) }
+    }
+
     var nightRows: [NightRow] {
         let shown = shownNight?.date
         return nights.map { night in
@@ -634,6 +641,16 @@ final class WatchmanJournalViewModel {
     }
 
     /// An item of the nights read, or one being decided.
+    /// The project console's OK / Correct… on a twin item (spec 2026-12-09
+    /// §4.2): whether the owner can still judge it — the rule of a decided
+    /// card's `canJudge` — and what he said about it. Nil when the item is not
+    /// in the journal's nights.
+    func judgement(_ itemID: Int64) -> (canJudge: Bool, line: String?)? {
+        guard let item = item(itemID) else { return nil }
+        let judgeable = item.unsure && item.feedback.isEmpty && !item.isAutofinish
+        return (judgeable, feedbackLine(item))
+    }
+
     private func item(_ id: Int64) -> WatchmanItem? {
         snapshot.nights.lazy.flatMap(\.items).first { $0.id == id } ?? snapshot.deciding.first { $0.id == id }
     }

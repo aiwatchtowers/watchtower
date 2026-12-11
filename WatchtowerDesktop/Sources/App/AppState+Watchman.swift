@@ -4,6 +4,38 @@ import WatchtowerCore
 import WatchtowerInterface
 
 extension AppState {
+    /// The one way to the Watchman's journal (spec 2026-12-09 §4.4, D17):
+    /// the project console — the Watchman pane of a workbench, whose feed
+    /// holds the twin's items with OK / Correct…. `workbenchID` opens that
+    /// workbench; else `session`'s workbench; else the workbench of the
+    /// newest twin item; with none, the plain Workbench tab. Home's
+    /// "Journal ›", the strip menu's Journal and any later caller come here.
+    /// An owner who left for another tab during the read stays there.
+    func openWatchmanConsole(workbenchID: Int64? = nil, session: Int64? = nil) async {
+        let origin = selectedDestination
+        let pool = workbenchesViewModel?.dbPool ?? databaseManager?.dbPool
+        var target = workbenchID
+        if target == nil, let session {
+            target = workbenchesViewModel?.terminalSessions.values.lazy.flatMap { $0 }
+                .first { $0.id == session }?.projectID
+            if target == nil, let pool {
+                target = try? await pool.read { db in
+                    try Int64.fetchOne(db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ?",
+                                       arguments: [session])
+                }
+            }
+        }
+        if target == nil, let pool {
+            target = try? await pool.read(OrchestratorFeedQueries.newestTwinWorkbench)
+        }
+        guard selectedDestination == origin else { return }
+        if let target {
+            navigateToWorkbench(WorkbenchRoute(projectID: target, pane: .watchman))
+        } else {
+            selectedDestination = .workbench
+        }
+    }
+
     /// The arm sheet's session titles and its instruction pre-fill, read
     /// from `watchman_instructions` before each sheet (tuning spec D7), and
     /// the goal's (#2707) with its compare-and-set Save (#2727 §6); the rows
@@ -11,7 +43,9 @@ extension AppState {
     /// followed in the database from here on (spec 2026-12-09-watchman-mode §4).
     func wireWatchmanSheets(dbPool: DatabasePool) {
         watchmanCenter?.observeArming(pool: dbPool)
-        watchmanCenter?.openJournal = { [weak self] _ in self?.openInbox(InboxRoute(entry: .watchman)) }
+        watchmanCenter?.openJournal = { [weak self] session in
+            Task { await self?.openWatchmanConsole(session: session) }
+        }
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
         watchmanCenter?.readInstruction = { scope in
             try await dbPool.read { try WatchmanInstructionQueries.text($0, scope: scope) }

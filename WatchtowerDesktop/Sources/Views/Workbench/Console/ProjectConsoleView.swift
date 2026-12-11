@@ -3,30 +3,102 @@ import SwiftUI
 import WatchtowerCore
 
 /// The project's Watchman tab (#2731 §4.2): its strip, the setup card
-/// until who merges is saved, then the feed — a placeholder until the feed
-/// lands (Task 12). The sessions panel and the asks panel stay beside it.
+/// until who merges is saved, the feed — Now, the days, Confirm cards, the
+/// twin's items with OK / Correct… — and the project chat's composer. The
+/// sessions panel and the asks panel stay beside it.
 struct ProjectConsoleView: View {
     @Bindable var vm: WorkbenchesViewModel
     let project: Workbench
     let isSplit: Bool
     let isExpanded: Bool
+    @Environment(AppState.self) private var appState
+    @State private var feed: OrchestratorFeedViewModel?
+    @State private var engine: EmbeddedChatEngine?
+    @State private var engineError: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            ProjectConsoleStrip(vm: vm, project: project, isSplit: isSplit, isExpanded: isExpanded)
+            ProjectConsoleStrip(vm: vm, project: project, isSplit: isSplit, isExpanded: isExpanded,
+                                onClearChat: feed.map { feed in { Task { await feed.clearChat() } } })
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.large) {
+            if let feed {
+                ProjectConsoleFeedView(model: feed, pullRequestURL: pullRequestURL) {
                     WatchmanProjectSetupCard(workbenchID: project.id)
                 }
-                .frame(maxWidth: Self.maxWidth, alignment: .leading)
-                .padding(Spacing.large)
-                .frame(maxWidth: .infinity)
+                ProjectConsoleComposer(feed: feed, engine: engine, engineError: engineError)
+            } else {
+                ScrollView {
+                    WatchmanProjectSetupCard(workbenchID: project.id)
+                        .frame(maxWidth: Self.maxWidth, alignment: .leading)
+                        .padding(Spacing.large)
+                        .frame(maxWidth: .infinity)
+                }
             }
         }
+        .task(id: project.id) { await follow() }
+        .onChange(of: engine?.isBusy) { Task { await feed?.reload() } }
+    }
+
+    /// Builds the feed and the chat for this project, then rereads them while
+    /// the tab is on screen: Go and the phone write the same rows.
+    private func follow() async {
+        feed?.stop()
+        engine = nil
+        engineError = nil
+        guard let model = appState.makeOrchestratorFeed(workbenchID: project.id) else { return }
+        feed = model
+        await model.reload()
+        do {
+            engine = try await appState.orchestratorEngine(workbenchID: project.id)
+        } catch {
+            engineError = "The project chat could not start: \(error.localizedDescription)"
+        }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: Self.rereadEvery)
+            guard !Task.isCancelled else { break }
+            await model.reload()
+        }
+        model.stop()
+    }
+
+    private func pullRequestURL(_ number: Int) -> URL? {
+        guard case let repository?? = vm.gitHubRepositories[project.id] else { return nil }
+        return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
     }
 
     static let maxWidth: CGFloat = 760
+    /// Go, the daemon and the phone write the feed's rows from other
+    /// processes, which GRDB's observation does not see.
+    static let rereadEvery: Duration = .seconds(3)
+}
+
+/// The project chat's composer: off while a turn of this chat runs, the
+/// phone's too (`composerDisabled`), or another process holds the turn.
+struct ProjectConsoleComposer: View {
+    let feed: OrchestratorFeedViewModel
+    let engine: EmbeddedChatEngine?
+    var engineError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            if let engineError {
+                Text(engineError).font(.caption).foregroundStyle(.secondary)
+            }
+            if let engine {
+                EmbeddedChatComposer(engine: engine, placeholder: OrchestratorFeedViewModel.composerPlaceholder)
+                    .disabled(Self.isDisabled(feed: feed, engine: engine))
+            }
+        }
+        .frame(maxWidth: ProjectConsoleView.maxWidth)
+        .padding(.horizontal, Spacing.large)
+        .padding(.bottom, Spacing.medium)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// The owner's own running turn keeps the field (Stop lives there).
+    static func isDisabled(feed: OrchestratorFeedViewModel, engine: EmbeddedChatEngine) -> Bool {
+        !engine.isBusy && (feed.composerDisabled || engine.turnHeldElsewhere)
+    }
 }
 
 /// The tab's strip: how many of the project's sessions are handed to the
@@ -36,6 +108,10 @@ struct ProjectConsoleStrip: View {
     let project: Workbench
     var isSplit = false
     var isExpanded = false
+    /// ⋯ → Clear chat; nil before the feed is built.
+    var onClearChat: (() -> Void)?
+
+    static let clearChatTitle = "Clear chat"
 
     var body: some View {
         KitPaneStrip {
@@ -49,6 +125,11 @@ struct ProjectConsoleStrip: View {
                     vm.openProjectSetup(projectID: project.id)
                 } label: {
                     Label("Project Setup…", systemImage: "gearshape")
+                }
+                if let onClearChat {
+                    Button(action: onClearChat) {
+                        Label(Self.clearChatTitle, systemImage: "eraser")
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")

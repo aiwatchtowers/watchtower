@@ -72,6 +72,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxListShotFixtures.shots)
     }
 
+    /// The project console's feed alone (#2731 Task 12).
+    func testOrchestratorConsoleShotsRender() throws {
+        try renderShots(OrchestratorConsoleShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)

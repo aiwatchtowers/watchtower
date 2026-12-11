@@ -1700,6 +1700,27 @@ extension EmbeddedChatEngineTests {
                                compose: "inbox_tuning", emptyHint: "")
     }
 
+    /// The project console's turn (#2731 §6.1): Go composes it, and the
+    /// surface's flags ride after `--compose` (`--turn-origin mac`).
+    func testComposeArgsFollowTheCompose() async throws {
+        let base = spec()
+        let console = ChatSurfaceSpec(key: base.key, persistence: base.persistence,
+                                      toolAccess: .actions(surface: "orchestrator"), ownerInstructions: true,
+                                      systemPrompt: { "" }, historyInPrompt: false, compose: "orchestrator",
+                                      composeArgs: ["--turn-origin", "mac"], emptyHint: "")
+        let engine = makeEngine(spec: console)
+        engine.send("stop the docs session")
+        await engine.finished()
+        let persist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertEqual(persist.composeArgs, ["--turn-origin", "mac"])
+        let argv = WatchtowerAIService.persistArgs(persist)
+        let compose = try XCTUnwrap(argv.firstIndex(of: "--compose"))
+        XCTAssertEqual(Array(argv[compose...]), ["--compose", "orchestrator", "--turn-origin", "mac"])
+        XCTAssertFalse(argv.contains("stop the docs session"), "the owner's text travels on stdin")
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+    }
+
     /// Every other surface keeps its Swift replay and sends no compose flag;
     /// a surface whose history the CLI builds (`historyInPrompt: false`)
     /// sends the text alone.
