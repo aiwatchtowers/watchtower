@@ -33,11 +33,58 @@ got="$(cd "$ROOT" && unset GOFLAGS && mk 'GOFLAGS=-mod=readonly -trimpath')"
 
 for t in lint lint-diff; do
     # A known GOFLAGS: -mod=readonly must survive, -trimpath must go.
-    got="$(cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS GOFLAGS='-mod=readonly -trimpath' make -n "$t" 2>&1 | grep 'golangci-lint run' || true)"
-    case "$got" in *"golangci-lint run"*) ;; *) note_fail "make -n $t shows no golangci-lint run"; continue ;; esac
+    got="$(cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS GOFLAGS='-mod=readonly -trimpath' make -n "$t" 2>&1 | grep 'bash scripts/lint-go.sh' || true)"
+    case "$got" in *"bash scripts/lint-go.sh"*) ;; *) note_fail "make -n $t bypasses the lint cache wrapper"; continue ;; esac
     case "$got" in *"GOFLAGS='-mod=readonly'"*) ;; *) note_fail "make $t: golangci-lint GOFLAGS is not '-mod=readonly' (trimpath stripped, rest kept): $got" ;; esac
 done
-awk '/^  go-lint:/{f=1;next} f&&/^  [a-z]/{f=0} f' "$ROOT/.github/workflows/ci.yml" | grep -Eq '^      GOFLAGS: ""$' || note_fail "ci.yml go-lint job does not set GOFLAGS to empty"
+awk '/^  go-lint:/{f=1;next} f&&/^  [a-z]/{f=0} f' "$ROOT/.github/workflows/ci.yml" | grep -Eq '^      GOFLAGS: -trimpath=false$' || note_fail "ci.yml go-lint job does not disable trimpath"
+
+# Two checkout paths share the normal cache. Each lint invocation gets its own
+# temporary cache and removes it even when the linter exits with an error.
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/watchtower-lint-test.XXXXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+mkdir "$fixture/bin" "$fixture/shared" "$fixture/checkout-a" "$fixture/checkout-b"
+touch "$fixture/shared/keep"
+cat > "$fixture/bin/golangci-lint" <<'STUB'
+#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$GOCACHE" > "$PWD/cache"
+printf '%s\n' "$@" > "$PWD/args"
+test "$GOFLAGS" = "-mod=readonly -trimpath=false"
+touch "$GOCACHE/archive"
+if [ "${LINT_TEST_SIGNAL:-}" = TERM ]; then
+    kill -TERM "$PPID"
+    test -f "$GOCACHE/archive"
+fi
+exit "$LINT_TEST_EXIT"
+STUB
+chmod +x "$fixture/bin/golangci-lint"
+run_lint() (
+    cd "$fixture/$1"
+    PATH="$fixture/bin:$PATH" TMPDIR="$fixture" GOCACHE="$fixture/shared" \
+        GOFLAGS=-mod=readonly LINT_TEST_EXIT="$2" \
+        LINT_TEST_SIGNAL="${LINT_TEST_SIGNAL:-}" bash "$ROOT/scripts/lint-go.sh" --new-from-rev origin/main ./...
+)
+
+run_lint checkout-a 0 || note_fail "lint success did not return zero"
+status=0
+run_lint checkout-b 7 || status=$?
+[ "$status" -eq 7 ] || note_fail "lint failure lost exit status $status"
+for checkout in checkout-a checkout-b; do
+    cache=$(cat "$fixture/$checkout/cache")
+    case "$cache" in
+        "$fixture"/watchtower-go-lint.*) [ ! -e "$cache" ] || note_fail "lint left $cache behind" ;;
+        *) note_fail "lint used a cache outside its temporary directory" ;;
+    esac
+    expected_args=$(printf '%s\n' run --new-from-rev origin/main ./...)
+    [ "$(cat "$fixture/$checkout/args")" = "$expected_args" ] || note_fail "lint changed the linter arguments"
+done
+[ "$(cat "$fixture/checkout-a/cache")" != "$(cat "$fixture/checkout-b/cache")" ] || note_fail "two lint runs shared a cache"
+status=0
+LINT_TEST_SIGNAL=TERM run_lint checkout-b 0 || status=$?
+[ "$status" -eq 143 ] || note_fail "lint interruption returned $status"
+[ ! -e "$(cat "$fixture/checkout-b/cache")" ] || note_fail "interrupted lint left a cache behind"
+[ -f "$fixture/shared/keep" ] && [ ! -e "$fixture/shared/archive" ] || note_fail "lint touched the shared cache"
 
 for w in "$ROOT"/.github/workflows/*.yml; do
     grep -Eq '^  GOFLAGS: -trimpath$' "$w" || note_fail "$(basename "$w"): no top-level GOFLAGS: -trimpath"

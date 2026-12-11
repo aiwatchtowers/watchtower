@@ -180,8 +180,10 @@ covers them; Mobile App stays in the cloud.
   root while no job runs; the next run rebuilds. An earlier setup's Swift Test
   `.build` (~11 GB) under `actions-runner-swift` and phone DerivedData
   (`~ci/Library/Developer/Xcode/DerivedData`) can go the same way.
-- **Cache trim:** all runners share `ci`'s Go build cache and golangci-lint
-  cache, and Go itself only drops entries unused for 5 days, which let the
+- **Cache trim:** runners share `ci`'s Go build cache for builds and tests.
+  Go Lint puts its checkout-specific build archives in `RUNNER_TEMP` for the
+  job. The runners also share golangci-lint's analysis cache. Go itself only
+  drops entries unused for 5 days, which let the
   Go cache grow to 170 GB. A LaunchDaemon
   (`/Library/LaunchDaemons/dev.watchtower.ci-cache-trim.plist`, runs as `ci`)
   starts `~ci/bin/trim-ci-caches.sh` every hour; the script trims at most once

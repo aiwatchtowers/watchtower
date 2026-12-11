@@ -235,6 +235,98 @@ final class WorkbenchImageStripTests: XCTestCase {
     }
 }
 
+extension WorkbenchImageStripTests {
+    private var phone: LinkedDevice {
+        LinkedDevice(deviceID: TestPhone.deviceID(), name: "Acme iPhone", model: "iPhone", appVersion: "1.0", scope: .private,
+                     userRecordName: "_owner-acme")
+    }
+
+    private func chatPhoto() throws -> URL {
+        let file = staging.appendingPathComponent("chat.png")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try png().write(to: file)
+        return file
+    }
+
+    private func chatPayload() -> ChatAttachmentUploadPayload {
+        ChatAttachmentUploadPayload(uploadID: UUID().uuidString, conversationID: 7, name: "chat.png", mime: "image/png", size: 1)
+    }
+
+    /// The hub fails a chat upload naming no linked phone (`device_not_linked`): the session's link reaches the chat
+    /// uploads as it reaches the outbox, and a frozen hub (the Mac removed this phone) sends none, as its outbox.
+    func testAChatUploadNamesTheLinkedPhoneAndAFrozenHubSendsNone() async throws {
+        let inner = InMemoryCloudTransport()
+        let session = try HubSession(
+            transport: inner, replicaPath: try makeReplicaPath(), hubID: TestHub.acme, keys: try TestHub.keys(TestHub.acme),
+            defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory(), remoteFetch: { _ in },
+            sleep: { _ in try await sleepUntilCancelled() }
+        )
+        defer { session.stop() }
+        let file = try chatPhoto()
+        await session.setLinkedDevice(phone)
+        let payload = chatPayload()
+        try await session.chatUploads.upload(payload, file: file)
+
+        let batch = try await TestHub.hub(over: inner, TestHub.acme).changes(in: .relay, since: nil)
+        let opened = try XCTUnwrap(batch.changed.first { $0.recordName == "chatupload-" + payload.uploadID })
+        let sent = try RelayCoder.makeDecoder().decode(ChatAttachmentUploadPayload.self, from: opened.payload)
+        XCTAssertEqual(sent.deviceID, phone.deviceID)
+
+        await session.setLinkedDevice(phone, writesAllowed: false)
+        let frozen = chatPayload()
+        do {
+            try await session.chatUploads.upload(frozen, file: file)
+            XCTFail("a frozen hub sent a chat upload")
+        } catch is ChatUploadNotLinked {}
+        let after = try await TestHub.hub(over: inner, TestHub.acme).changes(in: .relay, since: nil)
+        XCTAssertFalse(after.changed.contains { $0.recordName == "chatupload-" + frozen.uploadID })
+    }
+
+    /// A relaunch hands the stored link to the session's init, with no `setLinkedDevice` after it: the chat uploads
+    /// still name the phone.
+    func testAChatUploadAfterARelaunchNamesTheStoredPhone() async throws {
+        let inner = InMemoryCloudTransport()
+        let session = try HubSession(
+            transport: inner, replicaPath: try makeReplicaPath(), backend: .live, hubID: TestHub.acme, linkedDevice: phone,
+            keys: try TestHub.keys(TestHub.acme), defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory(),
+            remoteFetch: { _ in }, sleep: { _ in try await sleepUntilCancelled() }
+        )
+        defer { session.stop() }
+        let payload = chatPayload()
+        try await session.chatUploads.upload(payload, file: try chatPhoto())
+
+        let batch = try await TestHub.hub(over: inner, TestHub.acme).changes(in: .relay, since: nil)
+        let opened = try XCTUnwrap(batch.changed.first { $0.recordName == "chatupload-" + payload.uploadID })
+        let sent = try RelayCoder.makeDecoder().decode(ChatAttachmentUploadPayload.self, from: opened.payload)
+        XCTAssertEqual(sent.deviceID, phone.deviceID)
+    }
+
+    /// Over our relay a chat upload pushes the send queue after its record is in it, as a workbench upload does.
+    func testAChatUploadOverTheRelayPushesTheSendQueue() async throws {
+        let file = try chatPhoto()
+        let cases: [(HubRoute, QueueOnlyTransport.Step, [Int])] = [(.hostedRelay(macDeviceID: "mac-1"), .push, [1]), (.cloudKit(.private), .save, [])]
+        for (route, step, pushes) in cases {
+            let live = QueueOnlyTransport()
+            let session = try HubSession(
+                transport: live, replicaPath: try makeReplicaPath(), backend: .live, hubID: TestHub.acme,
+                keys: try TestHub.keys(TestHub.acme), defaults: try makeDefaults(),
+                recordingsDirectory: try makeRecordingsDirectory(), route: route,
+                remoteFetch: { _ in }, sleep: { _ in try await sleepUntilCancelled() }
+            )
+            await session.setLinkedDevice(phone)
+            await session.shutDown()
+            await live.forget()
+            let reached = expectation(description: "the record went out")
+            await live.onReach(step) { reached.fulfill() }
+
+            try await session.chatUploads.upload(chatPayload(), file: file)
+            await fulfillment(of: [reached], timeout: 5)
+            let queued = await live.queuedAtPush
+            XCTAssertEqual(queued, pushes, "\(route)")
+        }
+    }
+}
+
 /// A transport that keeps what is saved until `sendNow`, as our relay's does; notes the queue's length at each push.
 private actor QueueOnlyTransport: LiveTransport {
     enum Step { case save, push }
