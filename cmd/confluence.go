@@ -611,8 +611,9 @@ func extSyncOptions(cfg *config.Config, logger *log.Logger, budget time.Duration
 		// Jira keys in stored Confluence text → doc_links (spec §10). Wired
 		// here so the engine stays free of link/Atlassian packages.
 		Relink: confluenceRelink,
-		// Inline images, image attachments and links → media_items, in the
-		// item's write transaction (the media pass describes them).
+		// Inline attachment images and image attachments → media_items, in
+		// the item's write transaction (the media pass describes them);
+		// links are never recorded (KB-04).
 		Media: media.ConfluenceRecorder(),
 	}
 }
