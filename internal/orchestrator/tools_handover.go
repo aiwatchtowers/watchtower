@@ -205,7 +205,8 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 }
 
 // readHandOver is the session's target (0 = none) and that target's stored
-// goal (zero = none), in one read.
+// goal (zero = none), in one read; a session gone or being deleted is not
+// found.
 func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchmangoal.Goal, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -213,7 +214,9 @@ func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchman
 	}
 	defer func() { _ = tx.Rollback() }()
 	var target sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, session).Scan(&target); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, session).Scan(&target); errors.Is(err, sql.ErrNoRows) {
+		return 0, watchmangoal.Goal{}, notFound("session", session) // gone or being deleted since the check
+	} else if err != nil {
 		return 0, watchmangoal.Goal{}, fmt.Errorf("reading #%d: %w", session, err)
 	}
 	if !target.Valid {

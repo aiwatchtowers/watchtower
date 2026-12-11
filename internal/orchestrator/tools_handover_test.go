@@ -829,3 +829,31 @@ func TestOrchestratorTakeBack_OwnerAnsweredHandoverNotCovered(t *testing.T) {
 		VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', '2026-12-10T08:00:00Z')`, fx.wb, s, ask)
 	assert.Equal(t, coveredLine(s, dest), takeBackLine(t, fx, s))
 }
+
+// TestOrchestratorTakeBack_HeldHandoverOfFinishedSessionNotCovered: a held
+// hand-over (promoted while deciding, left unselected by the finish) of a
+// finished session can no longer be released, so the twin never leases it
+// and no armed target is named.
+func TestOrchestratorTakeBack_HeldHandoverOfFinishedSessionNotCovered(t *testing.T) {
+	for _, state := range []string{"queued", "deciding"} {
+		t.Run(state, func(t *testing.T) {
+			fx := newToolFx(t)
+			s, _, dest, _ := finishedWithHandover(t, fx, "open", state, db.WatchmanHandoverHeld)
+			arm(t, fx.d, "target", dest)
+			assert.Equal(t, fmt.Sprintf("Took #%d back from the Watchman", s), takeBackLine(t, fx, s))
+		})
+	}
+}
+
+// TestOrchestratorHandOver_DeletingSessionNotFound: a session whose delete
+// began after the tool's check is refused as not found, not with a raw
+// no-rows error.
+func TestOrchestratorHandOver_DeletingSessionNotFound(t *testing.T) {
+	fx := newToolFx(t)
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
+	_, _, err := readHandOver(context.Background(), fx.d, s)
+	var ve *tools.ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, fmt.Sprintf("there is no session #%d in this project", s), ve.Msg)
+}

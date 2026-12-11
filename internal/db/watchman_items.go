@@ -275,6 +275,13 @@ func (db *DB) SettleWatchmanHandoversTx(tx *sql.Tx, sessionID, askID int64, now 
 	return n > 0, err
 }
 
+// watchmanHeldCanFinishSQL is true for a watchman_items row (unaliased)
+// whose session can still pass a finish — live and not being deleted — so a
+// held handover of it may still be released; one whose session cannot is
+// closed by CloseStaleWatchmanHandovers and never leased.
+const watchmanHeldCanFinishSQL = `EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = watchman_items.session_id
+		AND ts.finished_at IS NULL AND ts.` + NotDeletingSQL + `)`
+
 // CloseStaleWatchmanHandovers closes superseded every held handover whose
 // session will not pass a finish any more: it ended without one, is being
 // deleted or is gone, or is no longer armed (daemon upkeep, every cycle).
@@ -285,9 +292,7 @@ func (db *DB) CloseStaleWatchmanHandovers(now time.Time) (int64, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded', error = '', decided_at = ?1, lease_until = NULL
 		WHERE kind = 'handover' AND error = ?2
 		  AND (state = 'queued' OR (state = 'deciding' AND lease_until < ?1))
-		  AND (NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = watchman_items.session_id
-		                   AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+`)
-		       OR NOT `+watchmanHandoverArmed+`)`, nowS, WatchmanHandoverHeld)
+		  AND (NOT `+watchmanHeldCanFinishSQL+` OR NOT `+watchmanHandoverArmed+`)`, nowS, WatchmanHandoverHeld)
 	if err != nil {
 		return 0, fmt.Errorf("closing stale watchman handovers: %w", err)
 	}
@@ -922,44 +927,57 @@ func (db *DB) WatchmanStartArmed(sessionID, targetID int64) (bool, error) {
 }
 
 // watchmanItemOpenSQL is a watchman_items row (unaliased) the twin still
-// acts on as the lease scans it: queued, waiting_fix or deciding (a held
-// handover only waits for the finish). An ask-bound item counts only while
+// acts on as the lease scans it: queued, waiting_fix or deciding. A held
+// handover counts only while its session can still pass the finish that
+// releases it (watchmanHeldCanFinishSQL); the lease skips it while its ask
+// waits (watchmanNotHeld) and upkeep closes it once the session cannot
+// finish (CloseStaleWatchmanHandovers). An ask-bound item counts only while
 // its ask is the twin's to answer (twin handle): open, or — for a handover —
 // answered by the twin as a question (watchmanAskWaitsSQL); one the owner
 // answered or withdrew, or that is gone, closes with no decision.
-const watchmanItemOpenSQL = `watchman_items.state IN ('queued', 'waiting_fix', 'deciding')
+var watchmanItemOpenSQL = `watchman_items.state IN ('queued', 'waiting_fix', 'deciding')
+	AND NOT (watchman_items.kind = 'handover' AND watchman_items.error = ` + watchmanHeldSQL + ` AND NOT ` + watchmanHeldCanFinishSQL + `)
 	AND (watchman_items.ref_kind <> 'ask' OR EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id
 		AND (a.status = 'open' OR (watchman_items.kind = 'handover' AND ` + watchmanAskWaitsSQL + `))))`
+
+// watchmanStartOwedSQL is a watchman_items row (unaliased) that owes its
+// handover's next session's start (?2, ?3: WatchmanStartPending,
+// WatchmanStartClaimed).
+const watchmanStartOwedSQL = `watchman_items.kind = 'handover' AND watchman_items.state = 'done' AND watchman_items.error IN (?2, ?3)`
 
 // watchmanSessionActsOn is true when the arming in relation arming lets the
 // twin act for session ?1, by the rules it acts under: a live session it
 // decides for (armedSessionsFrom), an open item it leases
 // (watchmanItemArmedSQL) or a handover's owed start it claims
-// (watchmanStartArmed).
+// (watchmanStartArmed). The items are only the candidates in JSON array ?4
+// (watchmanCoverCandidatesTx), read by id.
 func watchmanSessionActsOn(arming string) string {
 	return `EXISTS (SELECT 1 FROM (` + armedSessionsOn(arming) + ` AND ts.id = ?1))
-	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.session_id = ?1
-		AND ` + watchmanItemOpenSQL + ` AND ` + watchmanItemArmedOn(arming) + `)
-	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.session_id = ?1
-		AND watchman_items.kind = 'handover' AND watchman_items.state = 'done' AND watchman_items.error IN (?2, ?3)
-		AND ` + watchmanStartArmedOn(arming) + `)`
+	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.id IN (SELECT value FROM json_each(?4))
+		AND watchman_items.session_id = ?1 AND ` + watchmanItemOpenSQL + ` AND ` + watchmanItemArmedOn(arming) + `)
+	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.id IN (SELECT value FROM json_each(?4))
+		AND watchman_items.session_id = ?1 AND ` + watchmanStartOwedSQL + ` AND ` + watchmanStartArmedOn(arming) + `)`
 }
 
 // WatchmanCoveringTargetTx is the oldest-armed target whose arming alone
-// still lets the twin act for sessionID (0 = none), read in tx: each armed
-// target is run through the twin's own rules (watchmanSessionActsOn) as the
-// only arming row, so the answer cannot drift from what the twin does.
-// Call it after the session's own row is gone. It parses no timestamp, so a
-// bad row elsewhere does not stop a Take back.
+// still lets the twin act for sessionID (0 = none), read in tx: each
+// candidate target is run through the twin's own rules
+// (watchmanSessionActsOn) as the only arming row, so the answer cannot drift
+// from what the twin does. Call it after the session's own row is gone. The
+// work is bounded by the session: its open items and owed starts are read
+// once, and only the armed targets at or above their targets or the
+// session's are tried (every rule covers a target's subtree, so no other
+// can count). It parses no timestamp, so a bad row elsewhere does not stop a
+// Take back.
 func WatchmanCoveringTargetTx(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, error) {
-	targets, err := watchmanArmedTargetIDsTx(ctx, tx)
+	items, targets, err := watchmanCoverCandidatesTx(ctx, tx, sessionID)
 	if err != nil {
 		return 0, err
 	}
-	q := `WITH one_arming(scope, ref_id) AS (SELECT 'target', ?4) SELECT ` + watchmanSessionActsOn("one_arming")
+	q := `WITH one_arming(scope, ref_id) AS (SELECT 'target', ?5) SELECT ` + watchmanSessionActsOn("one_arming")
 	for _, id := range targets {
 		var acts bool
-		if err := tx.QueryRowContext(ctx, q, sessionID, WatchmanStartPending, WatchmanStartClaimed, id).Scan(&acts); err != nil {
+		if err := tx.QueryRowContext(ctx, q, sessionID, WatchmanStartPending, WatchmanStartClaimed, items, id).Scan(&acts); err != nil {
 			return 0, fmt.Errorf("reading whether target %d covers session %d: %w", id, sessionID, err)
 		}
 		if acts {
@@ -969,25 +987,43 @@ func WatchmanCoveringTargetTx(ctx context.Context, tx *sql.Tx, sessionID int64) 
 	return 0, nil
 }
 
-// watchmanArmedTargetIDsTx lists the armed targets, oldest-armed first.
-func watchmanArmedTargetIDsTx(ctx context.Context, tx *sql.Tx) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT ref_id FROM watchman_arming WHERE scope = 'target' ORDER BY armed_at, ref_id`)
+// watchmanCoverCandidatesTx reads what WatchmanCoveringTargetTx tries, in
+// two reads: items, the JSON array of sessionID's open items and owed
+// starts; targets, the armed targets at or above those items' targets or
+// the session's own (not being deleted), oldest-armed first.
+func watchmanCoverCandidatesTx(ctx context.Context, tx *sql.Tx, sessionID int64) (items string, targets []int64, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(json_group_array(watchman_items.id), '[]') FROM watchman_items
+		WHERE watchman_items.session_id = ?1 AND ((`+watchmanItemOpenSQL+`) OR (`+watchmanStartOwedSQL+`))`,
+		sessionID, WatchmanStartPending, WatchmanStartClaimed).Scan(&items)
 	if err != nil {
-		return nil, fmt.Errorf("listing armed targets: %w", err)
+		return "", nil, fmt.Errorf("reading the open work of session %d: %w", sessionID, err)
+	}
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE seed(id) AS (
+			SELECT target_id FROM terminal_sessions WHERE id = ?1 AND target_id IS NOT NULL AND `+NotDeletingSQL+`
+			UNION
+			SELECT target_id FROM watchman_items WHERE id IN (SELECT value FROM json_each(?2)) AND target_id IS NOT NULL
+		), up(id) AS (
+			SELECT id FROM seed
+			UNION
+			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
+		)
+		SELECT ref_id FROM watchman_arming WHERE scope = 'target' AND ref_id IN (SELECT id FROM up)
+		ORDER BY armed_at, ref_id`, sessionID, items)
+	if err != nil {
+		return "", nil, fmt.Errorf("listing the armed targets above session %d: %w", sessionID, err)
 	}
 	defer rows.Close()
-	var out []int64
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("listing armed targets: %w", err)
+			return "", nil, fmt.Errorf("listing the armed targets above session %d: %w", sessionID, err)
 		}
-		out = append(out, id)
+		targets = append(targets, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing armed targets: %w", err)
+		return "", nil, fmt.Errorf("listing the armed targets above session %d: %w", sessionID, err)
 	}
-	return out, nil
+	return items, targets, nil
 }
 
 // WatchmanItemArmed reports whether the twin may still act for an item of
