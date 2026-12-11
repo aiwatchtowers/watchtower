@@ -275,8 +275,9 @@ extension WorkbenchesViewModel {
     // MARK: - Main area (single / split / expand)
 
     /// The page's Split toggle. A split's second pane is Board when the
-    /// first is a session, else the active live session, else whichever of
-    /// Board and Files is not already shown. Nothing starts.
+    /// first is a session, else the active live session, else the Watchman
+    /// tab beside the Board and the Board beside anything else. Nothing
+    /// starts.
     func toggleSplit(projectID: Int64) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
@@ -287,16 +288,12 @@ extension WorkbenchesViewModel {
         } else if let id = activeSessionID(projectID: projectID) {
             updated.split(with: .session(id))
         } else {
-            updated.split(with: updated.primary == .board ? .files : .board)
+            // Never an empty Files pane (#2731): Files is there while a file is open.
+            updated.split(with: updated.primary == .board ? .console : .board)
         }
         setLayout(updated, projectID: projectID)
     }
 
-    /// The page header's Terminal / Session / Board / Files buttons. Session,
-    /// Board and Files never hide a terminal (`WorkspaceLayout.showWorkbenchView`).
-    /// Terminal keeps the view on screen beside it in a split: a session
-    /// already in a slot (or the live one) comes back as is; otherwise the
-    /// most recent open session is resumed, or a new one starts.
     /// The pane of a view with no session of its own.
     private static func workbenchPane(_ view: WorkspaceView) -> WorkspacePane {
         switch view {
@@ -307,6 +304,11 @@ extension WorkbenchesViewModel {
         }
     }
 
+    /// The page header's Terminal / Session / Board / Files buttons. Session,
+    /// Board and Files never hide a terminal (`WorkspaceLayout.showWorkbenchView`).
+    /// Terminal keeps the view on screen beside it in a split: a session
+    /// already in a slot (or the live one) comes back as is; otherwise the
+    /// most recent open session is resumed, or a new one starts.
     func showView(_ view: WorkspaceView, project: Workbench) async {
         var updated = layout(projectID: project.id)
         guard !updated.isShowing(view) else { return }
@@ -890,11 +892,13 @@ extension WorkbenchesViewModel {
 
 extension WorkbenchesViewModel {
     /// The file tab's ✕ (#2731 §4.1): every open file closes, each saved
-    /// first; one whose save is refused stays open and on screen. The last
+    /// first; one whose save is refused stays open and on screen, its
+    /// reasons in `fileCloseRefusals` for the Files pane's dialog. The last
     /// one closed, Files gives its place back (`settleFilesPane`).
     func closeOpenFiles(project: Workbench) async {
         let root = activeCodeRoot(project: project)
         let refused = await codeFiles.close(codeFiles.tabs(for: root).paths, root: root)
+        fileCloseRefusals[project.id] = refused.isEmpty ? nil : refused
         if refused.isEmpty {
             settleFilesPane(project: project)
         } else {
@@ -903,14 +907,23 @@ extension WorkbenchesViewModel {
     }
 
     /// Files leaves the page with its last open file (#2731 §4.1): a split
-    /// keeps the other pane, a lone Files pane gives its place to the
-    /// session the Session tab would show, the Board without one.
+    /// keeps the other pane, a lone Files pane gives its place back to the
+    /// pane it replaced (`filesReplacedPanes`; a session's only while the
+    /// session is there), else to the session the Session tab would show,
+    /// the Board without one.
     func settleFilesPane(project: Workbench) {
         guard codeFiles.tabs(for: activeCodeRoot(project: project)).paths.isEmpty else { return }
         var updated = layout(projectID: project.id)
         guard updated.primary == .files || updated.secondary == .files else { return }
-        let fallback = sessionViewTarget(projectID: project.id).map { updated.pane(forSession: $0) } ?? .board
+        let fallback = replacedPane(projectID: project.id)
+            ?? sessionViewTarget(projectID: project.id).map { updated.pane(forSession: $0) } ?? .board
         updated.closeFiles(fallback: fallback)
         setLayout(updated, projectID: project.id)
+    }
+
+    private func replacedPane(projectID: Int64) -> WorkspacePane? {
+        guard let pane = filesReplacedPanes[projectID] else { return nil }
+        guard let sessionID = WorkspaceLayout.sessionID(ofAny: pane) else { return pane }
+        return orderedSessions(projectID: projectID).contains { $0.id == sessionID } ? pane : nil
     }
 }

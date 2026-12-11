@@ -58,7 +58,7 @@ struct WorkspacePaneView: View {
                 header
                 Divider()
             }
-            if isHidden, [.terminal, .report, .changes, .analytics, .chat, .watchman].contains(WorkspaceView(pane)) {
+            if isHidden, [.terminal, .report, .changes, .analytics, .chat, .watchman, .console].contains(WorkspaceView(pane)) {
                 // A hidden Session view leaves the screen too: its report
                 // stops refreshing until it is back; so do a Changes pane
                 // and the Analytics pane.
@@ -84,7 +84,10 @@ struct WorkspacePaneView: View {
     private var picker: some View {
         Menu {
             Button("Board") { show(.board) }.disabled(pane == .board)
-            Button("Files") { show(.files) }.disabled(pane == .files)
+            // Files only while a file is open (#2731): never an empty pane.
+            if pane == .files || !vm.codeFiles.tabs(for: vm.activeCodeRoot(project: project)).paths.isEmpty {
+                Button("Files") { show(.files) }.disabled(pane == .files)
+            }
             Button("Analytics") { show(.analytics) }.disabled(pane == .analytics)
             if let id = currentSessionID {
                 Button("Branch review") { show(.changes(id)) }.disabled(pane == .changes(id))

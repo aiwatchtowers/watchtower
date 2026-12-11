@@ -30,4 +30,17 @@ final class WorkbenchesViewModelRouteTests: XCTestCase {
         XCTAssertEqual(vm.selectedWorkbenchID, 4)
         XCTAssertEqual(vm.layout.visiblePanes, [.console])
     }
+
+    /// A page screen over the workspace (Project setup, Clean Up,
+    /// Decisions) closes first, so the console is on screen.
+    func testWatchmanRouteClosesThePageScreen() {
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        vm.openProjectSetup(projectID: 4)
+        vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
+        XCTAssertNil(vm.pageScreen(projectID: 4))
+        XCTAssertEqual(vm.layout(projectID: 4).visiblePanes, [.console])
+        vm.openDecisionsScreen(projectID: 4)
+        vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
+        XCTAssertNil(vm.pageScreen(projectID: 4))
+    }
 }

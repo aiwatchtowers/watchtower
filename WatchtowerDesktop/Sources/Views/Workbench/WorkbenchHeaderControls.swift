@@ -91,8 +91,10 @@ struct WorkbenchHeaderControls: View {
         .segmentCapsule()
     }
 
-    private func viewTab(_ view: WorkspaceView, title: String? = nil, systemImage: String? = nil, isOn: Bool) -> some View {
-        tab(title ?? view.title, systemImage: systemImage ?? view.icon, isOn: isOn, help: view.help) { on in
+    private func viewTab(
+        _ view: WorkspaceView, title: String? = nil, systemImage: String? = nil, isOn: Bool, help: String? = nil
+    ) -> some View {
+        tab(title ?? view.title, systemImage: systemImage ?? view.icon, isOn: isOn, help: help ?? view.help) { on in
             if vm.pageCovered(projectID: project.id) { vm.closePageScreen(projectID: project.id) }
             if on {
                 Task { await vm.showView(view, project: project) }
@@ -103,13 +105,16 @@ struct WorkbenchHeaderControls: View {
     }
 
     /// The open file's tab (#2731 §4.1): there only while a file is open,
-    /// titled with the active one; it shows Files, its ✕ closes every open
-    /// file (a file whose save is refused stays open, on screen).
+    /// titled with the active one (shortened in the middle, the path in its
+    /// help, so a narrow window keeps the header's controls); it shows
+    /// Files, its ✕ closes every open file. A file whose save is refused
+    /// stays open, on screen, with the Files pane's refusal dialog.
     @ViewBuilder private func fileTab(isOn: Bool) -> some View {
-        let tabs = vm.codeFiles.tabs(for: vm.activeCodeRoot(project: project))
+        let root = vm.activeCodeRoot(project: project)
+        let tabs = vm.codeFiles.tabs(for: root)
         if let path = tabs.active ?? tabs.paths.last {
             HStack(spacing: 0) {
-                viewTab(.files, title: CodeFilesPaneView.name(path), systemImage: "doc.text", isOn: isOn)
+                viewTab(.files, title: Self.fileTabTitle(path), systemImage: "doc.text", isOn: isOn, help: path)
                 Button {
                     Task { await vm.closeOpenFiles(project: project) }
                 } label: {
@@ -120,7 +125,25 @@ struct WorkbenchHeaderControls: View {
                 .help("Close the open files")
                 .accessibilityLabel("Close the open files")
             }
+            .codeCloseRefusals(fileCloseRefusals, files: vm.codeFiles, root: root)
         }
+    }
+
+    private var fileCloseRefusals: Binding<[CodeFilesCenter.Refusal]> {
+        let id = project.id
+        return Binding(get: { vm.fileCloseRefusals[id] ?? [] },
+                       set: { vm.fileCloseRefusals[id] = $0.isEmpty ? nil : $0 })
+    }
+
+    static let fileTabMaxLength = 24
+
+    /// The file tab's title: the file's name, its middle cut past
+    /// `fileTabMaxLength` characters (the tabs never truncate themselves).
+    static func fileTabTitle(_ path: String) -> String {
+        let name = CodeFilesPaneView.name(path)
+        guard name.count > fileTabMaxLength else { return name }
+        let tail = (fileTabMaxLength - 1) / 2
+        return "\(name.prefix(fileTabMaxLength - 1 - tail))…\(name.suffix(tail))"
     }
 
     private func tab(

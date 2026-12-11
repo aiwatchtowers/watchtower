@@ -1439,7 +1439,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         vm.drill(into: p)
 
         vm.toggleSplit(projectID: p)
-        XCTAssertEqual(vm.layout.visiblePanes, [.board, .files], "no live session: the other project view")
+        XCTAssertEqual(vm.layout.visiblePanes, [.board, .console], "no live session: the Watchman tab, never an empty Files (#2731)")
         vm.toggleSplit(projectID: p)
         XCTAssertEqual(vm.layout.visiblePanes, [.board])
 
@@ -1755,16 +1755,16 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         vm.drill(into: p)
         vm.toggleSplit(projectID: p)
 
-        vm.toggleExpand(.files, projectID: p)
+        vm.toggleExpand(.console, projectID: p)
         vm.setDividerFraction(0.95, projectID: p)
         let relaunched = makeVM()
         relaunched.selectedWorkbenchID = p
-        XCTAssertEqual(relaunched.layout.visiblePanes, [.files])
+        XCTAssertEqual(relaunched.layout.visiblePanes, [.console])
         XCTAssertEqual(relaunched.layout.dividerFraction, 0.8)
 
-        vm.toggleExpand(.files, projectID: p)
+        vm.toggleExpand(.console, projectID: p)
         vm.closePane(.board, projectID: p)
-        XCTAssertEqual(vm.layout.visiblePanes, [.files])
+        XCTAssertEqual(vm.layout.visiblePanes, [.console])
     }
 
     /// A layout saved in an earlier run can name a session that is gone:

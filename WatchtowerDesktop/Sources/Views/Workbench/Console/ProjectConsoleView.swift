@@ -18,8 +18,6 @@ struct ProjectConsoleView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.large) {
                     WatchmanProjectSetupCard(workbenchID: project.id)
-                    Text("No session is with the Watchman yet.")
-                        .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: Self.maxWidth, alignment: .leading)
                 .padding(Spacing.large)
@@ -106,6 +104,11 @@ struct ProjectConsoleSummary: View {
     let text: String
 
     var body: some View {
-        Text(text).font(.caption).lineLimit(1)
+        let parts = text.split(separator: " · ", maxSplits: 1).map(String.init)
+        let count = Text(verbatim: parts.first ?? "").fontWeight(.semibold)
+        let rest = parts.count > 1 ? " · \(parts[1])" : ""
+        Text("\(count)\(rest)")
+            .font(.caption)
+            .lineLimit(1)
     }
 }

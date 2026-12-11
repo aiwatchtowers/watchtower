@@ -293,6 +293,12 @@ final class WorkbenchesViewModel {
     /// The section an open Project setup should scroll to, once
     /// (`takeProjectSetupSection`).
     var projectSetupSections: [Int64: ProjectSetupSection] = [:]
+    /// The pane Files took the place of (#2731 §4.1), kept while Files is
+    /// on screen: closing the last file brings it back (`settleFilesPane`).
+    var filesReplacedPanes: [Int64: WorkspacePane] = [:]
+    /// The file tab's ✕ met edits whose save was refused (#2731 §4.1): the
+    /// header shows the Files pane's refusal dialog for them.
+    var fileCloseRefusals: [Int64: [CodeFilesCenter.Refusal]] = [:]
     /// The workbenches whose Decisions screen is open (board #2640): in
     /// memory only, like `projectSetupScreens`.
     var decisionsScreens: Set<Int64> = []
@@ -1082,7 +1088,11 @@ final class WorkbenchesViewModel {
     private func showPane(of route: WorkbenchRoute) {
         switch route.pane {
         case .board: layout.show(.board)
-        case .watchman: layout.show(.console)
+        case .watchman:
+            // A page screen (Project setup, Clean Up, Decisions) would
+            // cover the console it opens.
+            closePageScreen(projectID: route.projectID)
+            layout.show(.console)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
@@ -1564,7 +1574,7 @@ final class WorkbenchesViewModel {
         }
     }
 
-    /// The Kanban header row's column write (board #267, #713 AI-14 §1;
+    /// Project setup's column write (#2731 §4.3; board #267, #713 AI-14 §1;
     /// `WorkbenchBoardViewModel.editColumns`): Go replaces the whole
     /// definition or refuses it (nothing written).
     func saveBoardColumns(_ def: WorkbenchBoardColumns, projectID: Int64) async throws -> WorkbenchBoardColumns {

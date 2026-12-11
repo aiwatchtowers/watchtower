@@ -329,8 +329,8 @@ struct ProjectSetupBoardColumns: View {
             title: "Columns",
             footer: "Each column belongs to a status; cards move between columns on the Board."
         ) {
-            ForEach(board.kanban.columns) { column in
-                WorkbenchBoardColumnHeader(column: column, count: nil, vm: board)
+            ForEach(board.editorColumns) { column in
+                row(column)
             }
             HStack(spacing: Spacing.small) {
                 WorkbenchBoardAddColumnMenu(vm: board)
@@ -339,6 +339,43 @@ struct ProjectSetupBoardColumns: View {
             if let message = board.columnsError {
                 WorkbenchBoardColumnsRefusal(message: message) { board.columnsError = nil }
             }
+        }
+    }
+
+    /// A defined column drags by its ⋮⋮ handle onto another of its status
+    /// (#2731 §4.3 drag order); Move Left / Right in its menu stay as the
+    /// keyboard and VoiceOver path. A status's implicit column has no order
+    /// to change.
+    @ViewBuilder private func row(_ column: WorkbenchBoardKanban.Column) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+            Image(systemName: "line.3.horizontal")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .opacity(column.columnID == nil ? 0 : 1)
+                .accessibilityHidden(true)
+            WorkbenchBoardColumnHeader(column: column, count: nil, vm: board)
+        }
+        .modifier(ColumnDrag(board: board, columnID: column.columnID))
+    }
+}
+
+/// Drag and drop of one defined column row: its id as the payload, a drop
+/// takes the target's place (`WorkbenchBoardViewModel.dropColumn`).
+private struct ColumnDrag: ViewModifier {
+    let board: WorkbenchBoardViewModel
+    let columnID: Int64?
+
+    func body(content: Content) -> some View {
+        if let columnID {
+            content
+                .draggable(String(columnID))
+                .dropDestination(for: String.self) { items, _ in
+                    guard let dragged = items.first.flatMap(Int64.init), dragged != columnID else { return false }
+                    Task { await board.dropColumn(dragged, onto: columnID) }
+                    return true
+                }
+        } else {
+            content
         }
     }
 }

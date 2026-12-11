@@ -52,6 +52,23 @@ final class ProjectSetupScreenTests: XCTestCase {
         XCTAssertNoThrow(try sut.find(text: "Board"))
         XCTAssertNoThrow(try sut.find(ProjectSetupBoardSection.self))
         XCTAssertNoThrow(try sut.find(WatchmanProjectSettingsSection.self), "#2730's section, as is")
+        for section in ProjectSetupSection.allCases {
+            XCTAssertNoThrow(try sut.find(viewWithId: section), "\(section)'s scroll anchor")
+        }
+    }
+
+    /// A Board row's line (#2731 §4.3): the status of a defined column,
+    /// "hidden", the description.
+    func testABoardRowNamesItsStatusAndDescription() throws {
+        let columns = WorkbenchBoardKanban.editorColumns(WorkbenchBoardColumns(columns: [
+            WorkbenchBoardColumnDef(id: 3, status: "in_progress", title: "Code", description: "Writing it", position: 0)
+        ], hidden: ["blocked"]))
+        let code = try XCTUnwrap(columns.first { $0.columnID == 3 })
+        let blocked = try XCTUnwrap(columns.first { $0.status == "blocked" })
+        let todo = try XCTUnwrap(columns.first { $0.status == "todo" })
+        XCTAssertEqual(WorkbenchBoardColumnHeader.setupCaption(code, hidden: false), "In Progress · Writing it")
+        XCTAssertEqual(WorkbenchBoardColumnHeader.setupCaption(blocked, hidden: true), "hidden")
+        XCTAssertEqual(WorkbenchBoardColumnHeader.setupCaption(todo, hidden: false), "")
     }
 
     /// Workflow is the whole of Agent Settings: the methodology, the

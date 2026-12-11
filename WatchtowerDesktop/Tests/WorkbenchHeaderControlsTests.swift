@@ -680,6 +680,62 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertThrowsError(try toggle("README.md", controls(vm, s.project)))
     }
 
+    /// A file whose save is refused stays open: the ✕ shows Files with the
+    /// Files pane's own refusal dialog (its reasons, Close and Discard).
+    func testTheFileTabsCloseShowsARefusedSave() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: p)
+        try "all:\n".write(to: folder.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.codeFiles.open("Makefile", root: root, preview: false)
+        let buffer = vm.codeFiles.buffer(for: root, relPath: "Makefile")
+        buffer.loadIfNeeded()
+        try "all: agent\n".write(to: folder.appendingPathComponent("Makefile"), atomically: false, encoding: .utf8)
+        buffer.edited("all: mine\n", base: 0)
+
+        await vm.closeOpenFiles(project: s.project)
+
+        XCTAssertEqual(vm.fileCloseRefusals[p]?.map(\.path), ["Makefile"])
+        XCTAssertEqual(vm.fileCloseRefusals[p]?.first?.reason, CodeFileBuffer.Problem.conflict.message)
+        XCTAssertTrue(vm.layout(projectID: p).isShowing(.files))
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile"])
+    }
+
+    /// Files gives its place back to the pane it replaced — the Watchman
+    /// tab here — when its last file closes.
+    func testClosingTheLastFileReturnsToThePaneFilesReplaced() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        var layout = WorkspaceLayout.default
+        layout.show(.console)
+        vm.setLayout(layout, projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.codeFiles.open("docs/README.md", root: root, preview: false)
+        await vm.showView(.files, project: s.project)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.files])
+
+        await vm.closeOpenFiles(project: s.project)
+
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.console])
+        XCTAssertNil(vm.fileCloseRefusals[p])
+    }
+
+    /// A long file name does not push the header's controls off: the tab
+    /// shortens it in the middle and its help names the whole path.
+    func testALongFileNameIsShortenedInTheTab() {
+        XCTAssertEqual(WorkbenchHeaderControls.fileTabTitle("docs/README.md"), "README.md")
+        let long = WorkbenchHeaderControls.fileTabTitle("Sources/WorkbenchesViewModel+PanelCursorRestoration.swift")
+        XCTAssertEqual(long, "WorkbenchesV…ation.swift")
+        XCTAssertLessThanOrEqual(long.count, WorkbenchHeaderControls.fileTabMaxLength)
+    }
+
     /// #2732's session Watchman view is still the Session tab's: a session
     /// Watchman has shows under Session, not under the project's Watchman tab.
     func testTheSessionWatchmanViewStaysUnderSession() async throws {

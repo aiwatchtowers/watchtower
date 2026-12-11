@@ -157,7 +157,15 @@ struct WorkbenchBoardColumnHeader: View {
                         .accessibilityLabel("Edit column \(column.title)")
                 }
             }
-            if let category = column.categoryLabel {
+            if count == nil {
+                let caption = Self.setupCaption(column, hidden: vm.boardColumns.isHidden(column.status))
+                if !caption.isEmpty {
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            } else if let category = column.categoryLabel {
                 Text(category)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -180,6 +188,16 @@ struct WorkbenchBoardColumnHeader: View {
         } message: { pending in
             Text(pending.notice)
         }
+    }
+
+    /// The line under a Project setup row (#2731 §4.3): a defined column's
+    /// status, "hidden" for a hidden status, then the description.
+    static func setupCaption(_ column: WorkbenchBoardKanban.Column, hidden: Bool) -> String {
+        var parts: [String] = []
+        if column.columnID != nil { parts.append(WorkbenchBoardCard.statusLabel(column.status)) }
+        if hidden { parts.append("hidden") }
+        if !column.description.isEmpty { parts.append(column.description) }
+        return parts.joined(separator: " · ")
     }
 
     private var menu: some View {
