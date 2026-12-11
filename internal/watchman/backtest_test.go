@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
@@ -872,6 +874,27 @@ func TestBacktestSkipsAVerdictOptionalReview(t *testing.T) {
 	}
 	_, rows := btRows(t, d, wb)
 	require.Equal(t, 30, rows[CategoryReviewDoc].Total)
+}
+
+// TestAskOptionsReviewWithoutAVerdictChoice pins askOptions' own review
+// guard, apart from the parked filter that drops such rows first: a review
+// precedent whose choice is not a verdict (a question precedent's picks) is
+// scored as a free answer, never offered approve/changes; one whose choice
+// is a verdict is.
+func TestAskOptionsReviewWithoutAVerdictChoice(t *testing.T) {
+	d, wb := btDB(t)
+	id := seedAsk(t, d, askSeed{wb: wb, kind: "review", title: "Review the importer notes", docPath: "docs/importer.md",
+		payload: twoQuestionPayload, answer: twoQuestionAnswer(0), answeredAt: btT0})
+	p := db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceAsk, SourceKey: strconv.FormatInt(id, 10),
+		Choice: clean("Which cache should the importer use?: sqlite\nShip it today?: no")}
+	opts, err := askOptions(d, p)
+	require.NoError(t, err)
+	require.Nil(t, opts, "a review whose choice is not a verdict has no options")
+
+	p.Choice = asks.VerdictChanges
+	opts, err = askOptions(d, p)
+	require.NoError(t, err)
+	require.Equal(t, []string{asks.VerdictApproved, asks.VerdictChanges}, opts)
 }
 
 // TestBacktest_RoundSituationNeverHidden: with only round outcomes and
