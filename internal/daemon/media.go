@@ -19,7 +19,8 @@ const mediaCycleBudget = 2 * time.Minute
 // work and a clean check writes no pipeline_runs row; a failed sweep or
 // HasPending writes one carrying the error, and with pending work the
 // describe run goes on and its row carries the sweep's and the run's
-// errors.
+// errors. A shutdown during the sweep, the check or the run is not a
+// failure: it logs nothing and leaves no error on a run row.
 func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 	if !d.config.Knowledge.Enabled || d.mediaPipe == nil || d.db == nil || ctx.Err() != nil {
 		return
@@ -29,6 +30,9 @@ func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 		return // shutdown during the sweep: nothing to check or record
 	}
 	pending, err := d.mediaPipe.HasPending(ctx)
+	if isBenignShutdownErr(ctx, err) {
+		return // shutdown during the check: not a failure, no run row
+	}
 	if err != nil {
 		d.logger.Printf("media: %v", err)
 	}

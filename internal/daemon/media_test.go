@@ -395,3 +395,33 @@ func TestPhaseMediaDescribe_CancelDuringSweepEndsQuietly(t *testing.T) {
 	assert.Zero(t, countPipelineRuns(t, database, "media-describe"))
 	assert.Zero(t, op.opens.Load())
 }
+
+// cancelOnCheckGen cancels the cycle when HasPending asks for its image
+// capability, so the pending check runs on a cancelled context.
+type cancelOnCheckGen struct {
+	mediaTestGen
+	cancel context.CancelFunc
+}
+
+func (g *cancelOnCheckGen) ImageCapability() bool { g.cancel(); return true }
+
+// A shutdown that cancels the cycle during HasPending is not a failure: no
+// log line and no media-describe run row.
+func TestPhaseMediaDescribe_CancelDuringHasPendingEndsQuietly(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	var logBuf bytes.Buffer
+	d.SetLogger(log.New(&logBuf, "", 0))
+	seedPendingMedia(t, database)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &mediaTestOpener{}
+	newMediaTestPipeline(d, database, &cancelOnCheckGen{cancel: cancel}, op)
+	d.sweepLinkMedia = func(context.Context) (int64, error) { return 0, nil }
+
+	d.phaseMediaDescribe(ctx)
+
+	assert.Empty(t, logBuf.String())
+	assert.Zero(t, countPipelineRuns(t, database, "media-describe"))
+	assert.Zero(t, op.opens.Load())
+}
