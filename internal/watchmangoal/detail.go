@@ -121,6 +121,7 @@ type Decision struct {
 // chat, newest first. A line whose item is gone is left out.
 func DecisionsTx(ctx context.Context, tx *sql.Tx, target int64, limit int) ([]Decision, error) {
 	prefix := db.WatchmanChatKeyPrefix + "item:"
+	// #nosec G202 -- db.WatchmanTwinDecisionSQL is a constant predicate; every value is a bound parameter.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, i.id, COALESCE(i.session_id, 0), i.kind, i.outcome, i.question, i.choice,
 			COALESCE(i.decided_at, i.created_at), i.feedback, i.feedback_text, `+db.WatchmanTwinDecisionSQL+`
 		FROM chat_conversations c

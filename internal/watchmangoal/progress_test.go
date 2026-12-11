@@ -702,6 +702,16 @@ func TestProgress_ChangesFromThePRCacheAndRounds(t *testing.T) {
 	assert.Equal(t, TaskChanges{PR: 9, PRState: "open", Branch: "wt/feature", Additions: n(120), Deletions: n(30)}, got[withBranch])
 	assert.Equal(t, TaskChanges{PR: 7}, got[unchecked], "a PR the cache never checked")
 	assert.Equal(t, TaskChanges{}, got[bare])
+
+	// A session being deleted (PROJ-17) leaves the task's changes and what it serves.
+	gone := newSession(t, d, wb, "codex", bare)
+	review(t, d, wb, gone, "dead1")
+	exec(t, d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T10:00:00Z' WHERE id = ?`, gone)
+	for _, it := range progress(t, d, wb, s, testNow).Items {
+		if it.TargetID == bare {
+			assert.Empty(t, it.Changes.Commits, "a deleting session's rounds are not the task's")
+		}
+	}
 }
 
 func itoa(v int64) string { return strconv.FormatInt(v, 10) }

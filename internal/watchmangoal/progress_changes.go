@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"watchtower/internal/db"
 )
 
 // A task's Serves and Changes (spec §7 task detail) come from what is stored
@@ -166,7 +168,7 @@ type taskRound struct {
 func (s snapshot) rounds(ctx context.Context, p *Progress, at map[int64]int) ([]taskRound, error) {
 	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT r.id, s.target_id, r.head_sha FROM review_rounds r
 		JOIN terminal_sessions s ON s.id = r.session_id
-		WHERE r.project_id = ?2 AND s.target_id IN (SELECT id FROM sub) ORDER BY r.id DESC`, s.root, s.workbench)
+		WHERE r.project_id = ?2 AND s.target_id IN (SELECT id FROM sub) AND s.`+db.NotDeletingSQL+` ORDER BY r.id DESC`, s.root, s.workbench)
 	if err != nil {
 		return nil, err
 	}
