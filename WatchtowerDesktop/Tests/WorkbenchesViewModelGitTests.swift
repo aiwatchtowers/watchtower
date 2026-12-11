@@ -1061,6 +1061,8 @@ private final class EditorPage: CodeEditorBridge {
     var fails = false
     /// How often the center asked for the unsent edits.
     private(set) var asked = 0
+    /// Runs while the center waits for the answer (the owner acts meanwhile).
+    var whileAsked: (() -> Void)?
 
     init(edits: [CodeEditorPendingEdit]) {
         self.edits = edits
@@ -1068,6 +1070,7 @@ private final class EditorPage: CodeEditorBridge {
 
     func takePending() async -> [CodeEditorPendingEdit]? {
         asked += 1
+        whileAsked?()
         guard !fails else { return nil }
         defer { edits = [] }
         return edits
@@ -1478,6 +1481,69 @@ extension WorkbenchesViewModelGitTests {
         XCTAssertEqual(vm.codeRoot(sessionID: shown.id, project: project), worktreeRoot)
         XCTAssertEqual(vm.activeCodeRoot(project: project), main, "the refused root stays on screen")
         XCTAssertEqual(vm.pendingFileCloseRefusals(project: project)?.refusals.map(\.path), ["Makefile"])
+    }
+
+    /// The refused close pinned the main folder over the session's worktree
+    /// only for its dialog: once the dialog is dismissed the pin goes, and
+    /// the session's page is back in its worktree.
+    func testADismissedRefusalReleasesTheRootItPinned() async throws {
+        let worktree = try makeWorktree("mobile-a")
+        let shown = try await agentRow(cwd: worktree.path)
+        let center = terminalCenter()
+        center.start(shown, fresh: true)
+        let vm = worktreeVM(WorktreeRunner(workbenchID: project.id, mainFolder: folder.path), terminals: center)
+        let worktreeRoot = await showWorktreeSession(shown.id, in: vm)
+        defer { vm.stopGitWatching(projectID: project.id) }
+        var board = WorkspaceLayout.default
+        board.show(.board)
+        vm.setLayout(board, projectID: project.id)
+        let main = vm.activeCodeRoot(project: project)
+        try openConflicted("Makefile", root: main, in: vm)
+        await vm.closeOpenFiles(project: project)
+        let pending = try XCTUnwrap(vm.pendingFileCloseRefusals(project: project))
+        XCTAssertEqual(vm.activeCodeRoot(project: project), main)
+
+        vm.dismissFileCloseRefusals(pending, project: project)
+
+        XCTAssertNil(vm.selectedFilesRoot[project.id], "the pin went with its refusal")
+        pageShowing(shown.id, in: vm)
+        XCTAssertEqual(vm.activeCodeRoot(project: project), worktreeRoot, "the session's page is in its worktree")
+    }
+
+    /// The owner moved the page to another session (another root) while the
+    /// close waited on the editor: the refusal waits in its root, and the
+    /// new session is neither pinned to it nor shown Files.
+    func testASessionSwitchDuringTheCloseIsNotPinnedToTheRefusedRoot() async throws {
+        let worktree = try makeWorktree("mobile-a")
+        let inWorktree = try await agentRow(cwd: worktree.path)
+        let inMain = try await agentRow(cwd: folder.path)
+        let vm = worktreeVM(WorktreeRunner(workbenchID: project.id, mainFolder: folder.path))
+        let worktreeRoot = await showWorktreeSession(inWorktree.id, in: vm)
+        defer { vm.stopGitWatching(projectID: project.id) }
+        pageShowing(inMain.id, in: vm)
+        let main = vm.activeCodeRoot(project: project)
+        XCTAssertTrue(main.isMain)
+        try openConflicted("Makefile", root: main, in: vm)
+        let page = EditorPage(edits: [])
+        page.whileAsked = { self.pageShowing(inWorktree.id, in: vm) }
+        vm.codeFiles.register(page, for: main)
+
+        await vm.closeOpenFiles(project: project)
+
+        XCTAssertEqual(page.asked, 1)
+        XCTAssertNil(vm.selectedFilesRoot[project.id], "the new session is not pinned to the refused root")
+        XCTAssertEqual(vm.activeCodeRoot(project: project), worktreeRoot)
+        XCTAssertFalse(vm.layout(projectID: project.id).isShowing(.files))
+        XCTAssertEqual(vm.fileCloseRefusals[project.id]?[main]?.refusals.map(\.path), ["Makefile"], "it waits in its root")
+    }
+
+    private func openConflicted(_ path: String, root: CodeRoot, in vm: WorkbenchesViewModel) throws {
+        try writeFile(path, "a\n")
+        vm.codeFiles.open(path, root: root, preview: false)
+        let buffer = vm.codeFiles.buffer(for: root, relPath: path)
+        buffer.loadIfNeeded()
+        try writeFile(path, "b\n")
+        buffer.edited("mine\n", base: 0)
     }
 
     /// End to end: the session shown in worktree A runs in the

@@ -812,6 +812,28 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(vm.fileCloseRefusals[p].map { Array($0.keys) }, [otherRoot])
     }
 
+    /// A refusal belongs to the tab it was refused for: the tab closed and
+    /// the same path opened again (a new tab, a new buffer) does not bring
+    /// the old dialog back, and its Discard never closes the new tab.
+    func testARefusalDoesNotComeBackForTheSamePathOpenedAgain() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: s.project.id)
+        let root = vm.activeCodeRoot(project: s.project)
+        try openConflicted("Makefile", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        let stale = try XCTUnwrap(vm.pendingFileCloseRefusals(project: s.project))
+
+        vm.codeFiles.discardAndClose(["Makefile"], root: root)
+        vm.codeFiles.open("Makefile", root: root, preview: false)
+
+        XCTAssertNil(vm.pendingFileCloseRefusals(project: s.project), "the reopened tab has no refusal")
+        vm.discardFileCloseRefusals(stale, project: s.project)
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile"], "the new tab stays open")
+    }
+
     /// Expanding and collapsing a pane is not a replacement: Files still
     /// gives its place back to the pane it took.
     func testExpandingDoesNotForgetThePaneFilesReplaced() async throws {
