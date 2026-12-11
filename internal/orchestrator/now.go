@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -114,14 +115,20 @@ func NowDue(ctx context.Context, d *db.DB, wb int64, now time.Time) (trigger str
 const agentSessionsOf = `FROM terminal_sessions s WHERE s.project_id = ? AND s.kind IN ('claude', 'codex') AND s.` + db.NotDeletingSQL
 
 // nowResumed is the resume event, which has no time of its own: a session
-// finished when the last good build read (orchestrator_now.finished_ids) and
-// not finished now. A resume's first 'working' write clears finished_at, so
-// it is read the same before and after the agent works; touching
-// last_active_at (focusing a terminal) is no resume. With no good build there
-// is no set, and no resume.
+// in the set saved by the last good build (orchestrator_now.finished_ids),
+// not finished now, and with agent_failed_at NULL. A resume's first
+// 'working' write clears finished_at and agent_failed_at, so it is read the
+// same before and after the agent works; touching last_active_at (focusing
+// a terminal) is no resume. agent_failed_at set means the last state is a
+// failure with no 'working' write since: a launch that never ran
+// (SetTerminalSessionLaunchError clears finished_at) or a run that ended on
+// an error; neither is read as a resume, and nowSet keeps the session in the
+// set until it works. A relaunch that keeps finished_at until its first
+// prompt is read at that prompt. With no good build there is no set, and no
+// resume.
 func nowResumed(ctx context.Context, d *db.DB, wb int64) (string, bool, error) {
 	var id int64
-	err := d.QueryRowContext(ctx, `SELECT s.id `+agentSessionsOf+` AND s.finished_at IS NULL
+	err := d.QueryRowContext(ctx, `SELECT s.id `+agentSessionsOf+` AND s.finished_at IS NULL AND s.agent_failed_at IS NULL
 			AND s.id IN (SELECT j.value FROM orchestrator_now n, json_each(n.finished_ids) j WHERE n.workbench_id = ?)
 		ORDER BY s.id DESC LIMIT 1`, wb, wb).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -133,22 +140,40 @@ func nowResumed(ctx context.Context, d *db.DB, wb int64) (string, bool, error) {
 	return nowTrigger("resumed", id, ""), true, nil
 }
 
-// finishedSessions is wb's agent sessions finished now, saved with a build.
-func finishedSessions(ctx context.Context, d *db.DB, wb int64) ([]int64, error) {
-	rows, err := d.QueryContext(ctx, `SELECT s.id `+agentSessionsOf+` AND s.finished_at IS NOT NULL ORDER BY s.id`, wb)
+// nowSet is the finished set a build saves, from the rows its brief rendered:
+// the sessions finished, plus those of the previous set whose last state is
+// a failure (a failed relaunch has not resumed yet). It is read apart from
+// the brief, safely: SaveOrchestratorNow is finished_ids' one writer, and
+// NowRefresher runs one build per workbench at a time.
+func nowSet(ctx context.Context, d *db.DB, wb int64, marks sessionMarks) ([]int64, error) {
+	set := append([]int64(nil), marks.finished...)
+	if len(marks.failed) == 0 {
+		return set, nil
+	}
+	rows, err := d.QueryContext(ctx, `SELECT j.value FROM orchestrator_now n, json_each(n.finished_ids) j
+		WHERE n.workbench_id = ?`, wb)
 	if err != nil {
-		return nil, fmt.Errorf("listing workbench %d's finished sessions: %w", wb, err)
+		return nil, fmt.Errorf("reading workbench %d's finished set: %w", wb, err)
 	}
 	defer rows.Close()
-	var ids []int64
+	prev := map[int64]bool{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("reading a finished session of workbench %d: %w", wb, err)
+			return nil, fmt.Errorf("reading workbench %d's finished set: %w", wb, err)
 		}
-		ids = append(ids, id)
+		prev[id] = true
 	}
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading workbench %d's finished set: %w", wb, err)
+	}
+	for _, id := range marks.failed {
+		if prev[id] && !slices.Contains(marks.finished, id) {
+			set = append(set, id)
+		}
+	}
+	slices.Sort(set)
+	return set, nil
 }
 
 // nowTrigger names an event the way the card reads it after "after ".
@@ -178,7 +203,8 @@ func parseNowTime(s string) time.Time {
 
 // BuildNow rebuilds workbench wb's Now: it reads the brief, asks the light
 // tier for the paragraph and saves it with built_at = when the brief was
-// read. A failed, empty or timed-out (NowBuildTimeout) answer keeps the
+// read and the finished set (nowSet) taken from the brief's own session
+// rows, so the set and the paragraph never disagree on what finished. A failed, empty or timed-out (NowBuildTimeout) answer keeps the
 // body and its trigger and records the error; a cancelled ctx (the host
 // closing) writes nothing, so the event is still
 // newer than built_at and the next start rebuilds. No transaction is held
@@ -186,11 +212,7 @@ func parseNowTime(s string) time.Time {
 // a workbench deleted meanwhile.
 func BuildNow(ctx context.Context, deps NowDeps, wb int64, trigger string) error {
 	readAt := deps.Now()
-	finished, err := finishedSessions(ctx, deps.DB, wb)
-	var body string
-	if err == nil {
-		body, err = nowBody(ctx, deps, wb)
-	}
+	body, finished, err := nowBody(ctx, deps, wb)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -203,10 +225,15 @@ func BuildNow(ctx context.Context, deps NowDeps, wb int64, trigger string) error
 	return deps.DB.SaveOrchestratorNow(ctx, wb, body, trigger, readAt, finished)
 }
 
-func nowBody(ctx context.Context, deps NowDeps, wb int64) (string, error) {
-	brief, err := Brief(ctx, deps.DB, deps.Live, wb)
+// nowBody is the paragraph and the finished set read with its brief.
+func nowBody(ctx context.Context, deps NowDeps, wb int64) (string, []int64, error) {
+	brief, marks, err := buildBrief(ctx, deps.DB, deps.Live, wb)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	finished, err := nowSet(ctx, deps.DB, wb, marks)
+	if err != nil {
+		return "", nil, err
 	}
 	tmpl, _, perr := prompts.Resolve(prompts.New(deps.DB, nil), prompts.OrchestratorNow, "")
 	if perr != nil && deps.Logf != nil {
@@ -216,13 +243,13 @@ func nowBody(ctx context.Context, deps NowDeps, wb int64) (string, error) {
 	defer cancel()
 	out, err := deps.Generate(digest.WithSource(gctx, prompts.OrchestratorNow), tmpl, "=== DATA ===\n"+brief)
 	if err != nil {
-		return "", fmt.Errorf("writing the Now paragraph: %w", err)
+		return "", nil, fmt.Errorf("writing the Now paragraph: %w", err)
 	}
 	body := clipWords(strings.TrimSpace(out), NowMaxChars)
 	if body == "" {
-		return "", errors.New("writing the Now paragraph: the model returned nothing")
+		return "", nil, errors.New("writing the Now paragraph: the model returned nothing")
 	}
-	return body, nil
+	return body, finished, nil
 }
 
 // clipWords cuts s to maxRunes at a word end, an ellipsis marking the cut.

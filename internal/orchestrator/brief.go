@@ -101,29 +101,40 @@ func (s *briefSection) prepare() {
 // how many; the settings are never clipped. A failed live read shows as
 // "session states unknown", not an error.
 func Brief(ctx context.Context, d *db.DB, live Live, wb int64) (string, error) {
+	brief, _, err := buildBrief(ctx, d, live, wb)
+	return brief, err
+}
+
+// sessionMarks is what the brief's own session rows say of the sessions:
+// the ids it renders as finished, and the ids whose last state is a failure
+// (agent_failed_at set; a 'working' write clears it).
+type sessionMarks struct{ finished, failed []int64 }
+
+// buildBrief is Brief plus the session marks read from the same rows.
+func buildBrief(ctx context.Context, d *db.DB, live Live, wb int64) (string, sessionMarks, error) {
 	settings, err := db.WatchmanEffectiveSettings(d, wb)
 	if err != nil {
-		return "", err
+		return "", sessionMarks{}, err
 	}
 	goal, err := db.WatchmanInstructionText(d, "workbench", wb)
 	if err != nil {
-		return "", err
+		return "", sessionMarks{}, err
 	}
-	sessions, err := briefSessions(ctx, d, live, wb)
+	sessions, marks, err := briefSessions(ctx, d, live, wb)
 	if err != nil {
-		return "", err
+		return "", sessionMarks{}, err
 	}
 	asks, err := briefAsks(ctx, d, wb)
 	if err != nil {
-		return "", err
+		return "", sessionMarks{}, err
 	}
 	items, err := briefTwinItems(ctx, d, wb)
 	if err != nil {
-		return "", err
+		return "", sessionMarks{}, err
 	}
 	columns, err := briefColumns(d, wb)
 	if err != nil {
-		return "", err
+		return "", sessionMarks{}, err
 	}
 
 	var settingLines []string
@@ -146,7 +157,7 @@ func Brief(ctx context.Context, d *db.DB, live Live, wb int64) (string, error) {
 	for _, s := range sections {
 		s.prepare()
 	}
-	return clipBrief(sections), nil
+	return clipBrief(sections), marks, nil
 }
 
 // clipBrief renders prepared sections, dropping the last line of the section
@@ -198,8 +209,9 @@ func flat(s string, maxRunes int) string {
 }
 
 // briefSessions lists the workbench's agent sessions not being deleted, live
-// ones first, then the most recently active.
-func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSection, error) {
+// ones first, then the most recently active, and their marks.
+func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSection, sessionMarks, error) {
+	var marks sessionMarks
 	sec := &briefSection{title: "Sessions", label: "sessions"}
 	var running map[int64]bool
 	var liveErr error
@@ -213,7 +225,7 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 	}
 	goals, err := watchmangoal.GoalBoard(ctx, d, wb)
 	if err != nil {
-		return nil, err
+		return nil, marks, err
 	}
 	rows, err := d.QueryContext(ctx, `WITH RECURSIVE armed_t(id) AS (
 			SELECT ref_id FROM watchman_arming WHERE scope = 'target'
@@ -221,7 +233,7 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 			SELECT t.id FROM targets t JOIN armed_t a ON t.parent_id = a.id
 		)
 		SELECT s.id, s.title, COALESCE(s.target_id, 0), COALESCE(t.text, ''), COALESCE(s.agent_state, ''),
-			s.finished_at IS NOT NULL,
+			s.finished_at IS NOT NULL, s.agent_failed_at IS NOT NULL,
 			EXISTS (SELECT 1 FROM watchman_arming w WHERE w.scope = 'session' AND w.ref_id = s.id)
 				OR COALESCE(s.target_id IN (SELECT id FROM armed_t), 0),
 			COALESCE((SELECT a.id FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open'
@@ -230,16 +242,22 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 		WHERE s.project_id = ? AND s.kind IN ('claude', 'codex') AND s.`+db.NotDeletingSQL+`
 		ORDER BY s.last_active_at DESC, s.id DESC`, wb)
 	if err != nil {
-		return nil, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)
+		return nil, marks, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)
 	}
 	defer rows.Close()
 	var liveLines, otherLines []string
 	for rows.Next() {
 		var id, target, ask int64
 		var title, targetText, agentState string
-		var finished, armed bool
-		if err := rows.Scan(&id, &title, &target, &targetText, &agentState, &finished, &armed, &ask); err != nil {
-			return nil, fmt.Errorf("reading a session of workbench %d: %w", wb, err)
+		var finished, failed, armed bool
+		if err := rows.Scan(&id, &title, &target, &targetText, &agentState, &finished, &failed, &armed, &ask); err != nil {
+			return nil, marks, fmt.Errorf("reading a session of workbench %d: %w", wb, err)
+		}
+		if finished {
+			marks.finished = append(marks.finished, id)
+		}
+		if failed {
+			marks.failed = append(marks.failed, id)
 		}
 		parts := []string{fmt.Sprintf("- #%d %q", id, flat(title, titleRunes))}
 		if target > 0 {
@@ -279,10 +297,10 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)
+		return nil, marks, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)
 	}
 	sec.lines = append(liveLines, otherLines...)
-	return sec, nil
+	return sec, marks, nil
 }
 
 // sessionGoal is the goal a session works under: its own target's, else one

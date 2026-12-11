@@ -567,3 +567,71 @@ func TestOrchestratorNow_Resume(t *testing.T) {
 		assert.Zero(t, gen.count(), "a failure-only row has no set either")
 	})
 }
+
+// savedSet is workbench wb's orchestrator_now.finished_ids.
+func savedSet(t *testing.T, d *db.DB, wb int64) string {
+	t.Helper()
+	var ids string
+	require.NoError(t, d.QueryRow(`SELECT finished_ids FROM orchestrator_now WHERE workbench_id = ?`, wb).Scan(&ids))
+	return ids
+}
+
+// A relaunch whose launch failed (SetTerminalSessionLaunchError clears
+// finished_at) is no resume; the session stays in the saved set, so the
+// resume is read once the agent works.
+func TestOrchestratorNow_FailedRelaunchIsNoResume(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := sessionAt(t, d, wb, nowT0.Add(-2*time.Hour))
+	exec(t, d, `UPDATE terminal_sessions SET finished_at = ?, agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+		nowT0.Add(-time.Minute).Format(msStamp), nowT0.Add(-time.Minute).Format(msStamp), s)
+	gen := &fakeGen{reply: "Billing moves on."}
+	clock := &nowClock{at: nowT0}
+	deps := nowDeps(d, clock, gen.Generate)
+	sweep(t, deps)
+	require.Equal(t, 1, gen.count())
+
+	require.NoError(t, d.SetTerminalSessionLaunchError(context.Background(), s, "claude not found", nowT0.Add(time.Minute)))
+	clock.Set(nowT0.Add(6 * time.Minute))
+	sweep(t, deps)
+	assert.Equal(t, 1, gen.count(), "a launch that never ran is no resume")
+
+	// Another event rebuilds; the failed session stays in the set.
+	askAt(t, d, wb, nowT0.Add(7*time.Minute))
+	clock.Set(nowT0.Add(8 * time.Minute))
+	sweep(t, deps)
+	require.Equal(t, 2, gen.count())
+	assert.Equal(t, fmt.Sprintf("[%d]", s), savedSet(t, d, wb), "a failed relaunch keeps its place in the set")
+
+	// The next relaunch runs: its 'working' write clears the error (as
+	// SetTerminalAgentState's does).
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = ?, agent_failed_at = NULL, agent_error = '' WHERE id = ?`,
+		nowT0.Add(9*time.Minute).Format(msStamp), s)
+	clock.Set(nowT0.Add(14 * time.Minute))
+	sweep(t, deps)
+	assert.Equal(t, 3, gen.count())
+	assert.Equal(t, fmt.Sprintf("#%d resumed", s), nowRow(t, d, wb).Trigger)
+}
+
+// The saved set comes from the rows the brief renders: a session that
+// finishes while the build reads is both described and saved as finished.
+func TestOrchestratorNow_SetMatchesBrief(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	gen := &fakeGen{reply: "Billing moves on."}
+	clock := &nowClock{at: nowT0}
+	deps := nowDeps(d, clock, gen.Generate)
+	var once sync.Once
+	deps.Live = func(ctx context.Context) (map[int64]bool, error) {
+		// The brief's own session read comes after the live read.
+		once.Do(func() {
+			exec(t, d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, nowT0.Format(msStamp), s)
+		})
+		return map[int64]bool{s: true}, nil
+	}
+	sweep(t, deps)
+	require.Equal(t, 1, gen.count())
+	assert.Contains(t, gen.prompt, fmt.Sprintf(`#%d "billing" · finished`, s))
+	assert.Equal(t, fmt.Sprintf("[%d]", s), savedSet(t, d, wb), "the set holds what the brief says")
+}
