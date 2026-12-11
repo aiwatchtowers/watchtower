@@ -99,6 +99,21 @@ extension WorkbenchesViewModel {
         )
     }
 
+    /// Files took another pane's slot: that pane is kept for when its last
+    /// file closes (#2731 §4.1); Files out of both slots, it is dropped.
+    /// Slots, not what is visible: expanding or collapsing a pane replaces
+    /// nothing.
+    private func noteFilesReplacing(old: WorkspaceLayout, new: WorkspaceLayout, projectID: Int64) {
+        let before = old.slots, after = new.slots
+        guard after.contains(.files) else {
+            filesReplacedPanes[projectID] = nil
+            return
+        }
+        guard !before.contains(.files),
+              let replaced = before.first(where: { !after.contains($0) }) else { return }
+        filesReplacedPanes[projectID] = replaced
+    }
+
     private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
         guard let held = watchman?.heldSessions else { return layout }
         var layout = layout
@@ -108,6 +123,7 @@ extension WorkbenchesViewModel {
 
     func setLayout(_ layout: WorkspaceLayout, projectID: Int64) {
         let layout = withWatchman(layout)
+        noteFilesReplacing(old: self.layout(projectID: projectID), new: layout, projectID: projectID)
         layouts[projectID] = layout
         // The ask drawer sits beside its session's terminal: once that
         // session leaves the screen, the drawer (and the stack's highlight)

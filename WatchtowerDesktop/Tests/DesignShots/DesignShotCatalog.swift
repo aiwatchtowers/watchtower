@@ -58,7 +58,7 @@ enum DesignShotCatalog {
             DesignShot(name: "workbench-board-cards", size: NSSize(width: 480, height: 280)) {
                 AnyView(DesignShotFixtures.boardCards().padding(12).shotFrame().detailBackground())
             },
-            DesignShot(name: "workbench-kanban-columns", size: NSSize(width: 1380, height: 220)) {
+            DesignShot(name: "project-setup-board-columns", size: NSSize(width: 720, height: 360)) {
                 AnyView(BoardColumnsShotFixtures.kanbanColumns().shotFrame().detailBackground())
             },
             DesignShot(name: "workbench-new-task", size: NSSize(width: 620, height: 240)) {
@@ -627,9 +627,13 @@ enum DesignShotCatalog {
             DesignShot(name: "branch-review-chapter-risks", size: NSSize(width: 1180, height: 760)) {
                 ReviewShotFixtures.chapterRisks()
             },
-            // Agent Settings as a page screen (#1150).
-            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 1500)) {
+            // Project setup as a page screen (#2731, Agent Settings before it, #1150).
+            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2200)) {
                 AgentSettingsShotFixtures.screen()
+            },
+            // The project's Watchman tab (#2731 §4.2), its strip and the setup card.
+            DesignShot(name: "workbench-watchman-tab", size: NSSize(width: 1040, height: 520)) {
+                ConsoleShotFixtures.tab()
             },
             // The coach on the Analytics pane (#1120, Plan 2).
             DesignShot(name: "analytics-coach", size: NSSize(width: 900, height: 1700)) {
@@ -852,6 +856,7 @@ enum DesignShotFixtures {
         CleanupShotFixtures.cleanUp()
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
+        ConsoleShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()

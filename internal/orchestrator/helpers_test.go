@@ -70,6 +70,16 @@ func newMessage(t *testing.T, d *db.DB, conv int64, role, text, turn string, at 
 		conv, role, text, float64(at.UnixNano())/1e9, turn)
 }
 
+// newOwnerTurn is an owner message with its turn key, as a composed turn
+// writes it.
+func newOwnerTurn(t *testing.T, d *db.DB, conv int64, text, turn string, at time.Time) int64 {
+	t.Helper()
+	id := newMessage(t, d, conv, "user", text, turn, at)
+	exec(t, d, `INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at) VALUES (?, ?, ?, ?)`,
+		turn, conv, id, stamp(at))
+	return id
+}
+
 func newAction(t *testing.T, d *db.DB, conv, wb int64, tool, turn string, at time.Time) int64 {
 	t.Helper()
 	return exec(t, d, `INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,

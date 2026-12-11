@@ -2838,7 +2838,13 @@ CREATE TABLE IF NOT EXISTS orchestrator_turns (
     turn_id           TEXT PRIMARY KEY,
     conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
     owner_message_id  INTEGER NOT NULL,
-    created_at        TEXT NOT NULL
+    created_at        TEXT NOT NULL,
+    -- The turn's access, read by its MCP child (never from env): origin
+    -- (mac, phone or '' = reads only), grants (JSON), sent_at (RFC 3339, the
+    -- phone's send time; a phone turn older than ten minutes reads only).
+    origin            TEXT NOT NULL DEFAULT '',
+    grants            TEXT NOT NULL DEFAULT '',
+    sent_at           TEXT NOT NULL DEFAULT ''
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,

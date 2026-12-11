@@ -68,7 +68,13 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
 	}
 	store := chatstore.New(database, db.ChatLeaseDesktop, "")
-	et, err := store.BeginEmbedded(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider)
+	var et *chatstore.EmbeddedTurn
+	if aiFlagCompose == db.OrchestratorContextType {
+		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
+			orchestratorTurnAccess(), aiFlagExpectReply)
+	} else {
+		et, err = store.BeginEmbedded(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider)
+	}
 	if err != nil {
 		_ = database.Close()
 		return nil, fmt.Errorf("--persist: your message wasn't sent because it couldn't be saved: %w", err)

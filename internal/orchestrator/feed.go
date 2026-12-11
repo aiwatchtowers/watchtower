@@ -293,7 +293,7 @@ func feedWatchman(ctx context.Context, d *db.DB, wb int64, since string) ([]Entr
 			UNION ALL
 			SELECT id, 'decision', COALESCE(session_id, 0), COALESCE(target_id, 0), created_at, '', '', '', '', '', '', '', decision, why
 			FROM session_decisions WHERE workbench_id = ? AND decided_by = 'watchman'
-		) x LEFT JOIN terminal_sessions s ON s.id = x.session_id
+		) x LEFT JOIN terminal_sessions s ON s.id = x.session_id AND s.`+db.NotDeletingSQL+`
 		WHERE x.at >= ?
 		ORDER BY x.at, x.source DESC, x.id`, wb, wb, since)
 	if err != nil {

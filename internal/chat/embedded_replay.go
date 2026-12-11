@@ -3,6 +3,7 @@ package chat
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 )
@@ -30,10 +31,39 @@ const embeddedOmittedHint = " — get_chat_history reads them, list_chat_artifac
 // counts characters. Pinned to the Swift
 // block by testdata/embedded_replay_cases.json, read on both sides.
 func BuildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHistory bool) string {
-	return buildEmbeddedReplay(rows, currentText, readsHistory, ReplayCapChars)
+	return buildEmbeddedReplay(rows, currentText, readsHistory, ReplayCapChars, graphemeCounting)
 }
 
-func buildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHistory bool, capChars int) string {
+// BuildEmbeddedReplayRunes is BuildEmbeddedReplay with ReplayCapChars
+// counted and cut in runes, for a chat composed in Go only (the project
+// console), which has no Swift twin to match.
+func BuildEmbeddedReplayRunes(rows []EmbeddedReplayRow, currentText string, readsHistory bool) string {
+	return buildEmbeddedReplay(rows, currentText, readsHistory, ReplayCapChars, runeCounting)
+}
+
+// replayCounting is how the replay's cap counts and cuts text.
+type replayCounting struct {
+	count  func(string) int
+	prefix func(string, int) string
+}
+
+var (
+	graphemeCounting = replayCounting{uniseg.GraphemeClusterCount, PrefixGraphemes}
+	runeCounting     = replayCounting{utf8.RuneCountInString, prefixRunes}
+)
+
+// prefixRunes is the first n runes of s.
+func prefixRunes(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
+	}
+	return s
+}
+
+func buildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHistory bool, capChars int, c replayCounting) string {
 	type entry struct{ role, text string }
 	var entries []entry
 	for _, r := range rows {
@@ -62,11 +92,11 @@ func buildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHist
 	}
 	start, used := len(rendered), 0
 	for i := len(rendered) - 1; i >= 0; i-- {
-		size := uniseg.GraphemeClusterCount(rendered[i])
+		size := c.count(rendered[i])
 		if used+size > capChars {
 			if start == len(rendered) {
 				// The newest alone is over the cap: cut, not dropped.
-				rendered[i] = PrefixGraphemes(rendered[i], capChars-1) + "\n"
+				rendered[i] = c.prefix(rendered[i], capChars-1) + "\n"
 				start = i
 			}
 			break

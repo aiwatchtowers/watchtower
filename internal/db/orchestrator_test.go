@@ -96,8 +96,8 @@ func seedRetention(t *testing.T, d *DB, now time.Time) retentionFixture {
 	f.mainOld = insertChatMessage(t, d, main, "user", "main old", float64(now.Add(-40*day).Unix()))
 	tx, err := d.Begin()
 	require.NoError(t, err)
-	require.NoError(t, InsertOrchestratorTurnTx(tx, "hub-old", conv, f.oldMsg, now.Add(-15*day)))
-	require.NoError(t, InsertOrchestratorTurnTx(tx, "hub-fresh", conv, f.freshMsg, now.Add(-13*day)))
+	require.NoError(t, InsertOrchestratorTurnTx(tx, "hub-old", conv, f.oldMsg, OrchestratorTurnAccess{}, now.Add(-15*day)))
+	require.NoError(t, InsertOrchestratorTurnTx(tx, "hub-fresh", conv, f.freshMsg, OrchestratorTurnAccess{}, now.Add(-13*day)))
 	require.NoError(t, tx.Commit())
 	_, err = d.Exec(`INSERT INTO agent_actions (tool, args_json, surface, context_type, context_id, created_at)
 		VALUES ('stop_session', '{}', 'orchestrator', 'orchestrator', '1', ?)`, now.Add(-30*day).Format(time.RFC3339))
@@ -290,14 +290,26 @@ func TestOrchestratorTurn_Roundtrip(t *testing.T) {
 	d := openTestDB(t)
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	conv := insertChatConversation(t, d, OrchestratorContextType, "1")
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return InsertOrchestratorTurnTx(tx, "hub-k1", conv, 42, at) }))
-	id, found, err := OrchestratorTurn(d, conv, "hub-k1")
+	access := OrchestratorTurnAccess{Origin: "phone", Grants: `{"stop_session":{}}`, SentAt: "2026-12-10T11:58:00Z"}
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return InsertOrchestratorTurnTx(tx, "hub-k1", conv, 42, access, at) }))
+	rec, found, err := OrchestratorTurn(d, conv, "hub-k1")
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.EqualValues(t, 42, id)
+	assert.Equal(t, OrchestratorTurnRecord{OwnerMessageID: 42, Access: access}, rec)
 	_, found, err = OrchestratorTurn(d, conv+1, "hub-k1")
 	require.NoError(t, err)
 	assert.False(t, found, "keyed by conversation too")
+
+	// A later key (a Retry's) is the newest.
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return InsertOrchestratorTurnTx(tx, "retry-1", conv, 42, OrchestratorTurnAccess{}, at.Add(time.Hour))
+	}))
+	newest, err := NewestOrchestratorTurn(d, conv)
+	require.NoError(t, err)
+	assert.Equal(t, "retry-1", newest)
+	none, err := NewestOrchestratorTurn(d, conv+1)
+	require.NoError(t, err)
+	assert.Empty(t, none)
 }
 
 func TestSwapWorkbenchInstructionTx_Stale(t *testing.T) {
@@ -410,7 +422,7 @@ func TestDeleteWorkbench_RemovesOrchestratorRows(t *testing.T) {
 		conv := insertChatConversation(t, d, OrchestratorContextType, strconv.FormatInt(id, 10))
 		msg := insertChatMessage(t, d, conv, "user", "hi", 1)
 		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-			return InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(id, 10), conv, msg, now)
+			return InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(id, 10), conv, msg, OrchestratorTurnAccess{}, now)
 		}))
 		require.NoError(t, d.SaveOrchestratorNow(ctx, id, "now", "t", now, nil))
 		return conv
@@ -488,7 +500,9 @@ func TestOrchestratorTurns_GoWithTheConversation(t *testing.T) {
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	conv := insertChatConversation(t, d, OrchestratorContextType, "1")
 	msg := insertChatMessage(t, d, conv, "user", "hi", 1)
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return InsertOrchestratorTurnTx(tx, "hub-k", conv, msg, at) }))
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return InsertOrchestratorTurnTx(tx, "hub-k", conv, msg, OrchestratorTurnAccess{}, at)
+	}))
 
 	// A Clear deletes messages: the key stays, so a resend still finds its turn.
 	_, err := d.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, conv)

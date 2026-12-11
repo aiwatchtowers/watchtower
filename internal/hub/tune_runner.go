@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/inboxtune"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -147,6 +148,9 @@ type composedChat struct{ purpose, surface string }
 var composedChats = map[string]composedChat{
 	chatstore.TuneContextType:  {purpose: inboxtune.ChatPurpose, surface: tools.SurfaceInboxTuning},
 	db.WatchmanGoalContextType: {},
+	// A console turn from the phone carries no --turn-origin until the phone
+	// sends one, so its gate reads it as unknown: it reads, it never writes.
+	db.OrchestratorContextType: {purpose: orchestrator.ChatPurpose, surface: tools.SurfaceOrchestrator},
 }
 
 // TuneArgv is a Tune turn's `watchtower` arguments: the composed turn of
