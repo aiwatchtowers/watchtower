@@ -212,7 +212,7 @@ func askPayload(r askRow, workbenchName string, review *askSpecReview) ownerAskP
 		if clipped {
 			p.DocBytes = &total
 		}
-		p.VerdictOptional = verdictOptional(r)
+		p.VerdictOptional = verdictOptional(r, record)
 	}
 	if !isOpen {
 		p.Answer, _ = storedJSON(r.answer, record, "answer")
@@ -225,11 +225,20 @@ func askPayload(r askRow, workbenchName string, review *askSpecReview) ownerAskP
 }
 
 // verdictOptional is the open review's verdict_optional key: true when
-// asks.VerdictOptional holds for its stored payload, nil otherwise (an
-// unreadable payload included, which storedJSON has already logged).
-func verdictOptional(r askRow) *bool {
+// asks.VerdictOptional holds for its stored payload, nil otherwise. A
+// payload that does not decode as asks.Payload leaves the key out (the
+// phone then asks for a verdict, as before #1260): malformed JSON is logged
+// by storedJSON, valid JSON of the wrong shape (storedJSON decodes into any
+// and keeps it) is logged here, once per build.
+func verdictOptional(r askRow, record string) *bool {
 	var payload asks.Payload
-	if json.Unmarshal([]byte(r.payload), &payload) != nil || !asks.VerdictOptional(r.kind, r.docType, payload) {
+	if err := json.Unmarshal([]byte(r.payload), &payload); err != nil {
+		if json.Valid([]byte(r.payload)) {
+			log.Printf("hub slices: payload on %s is not an ask payload, verdict_optional left out: %v", record, err)
+		}
+		return nil
+	}
+	if !asks.VerdictOptional(r.kind, r.docType, payload) {
 		return nil
 	}
 	yes := true

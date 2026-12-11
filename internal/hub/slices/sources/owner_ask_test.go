@@ -1,12 +1,15 @@
 package sources
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,7 +153,14 @@ func TestOwnerAskSliceCarriesVerdictOptional(t *testing.T) {
 			status: "answered", answer: answered}, false},
 		{"open question", askSpec{kind: "question", payload: questions}, false},
 		{"open review, unreadable payload", askSpec{kind: "review", payload: "{not json", docType: "other"}, false},
+		{"open review, payload of the wrong shape", askSpec{kind: "review", payload: `{"questions":"A or B"}`, docType: "other"}, false},
 	}
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&lockedWriter{mu: &mu, w: &buf})
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
 	d := openDB(t)
 	project := seedWorkbench(t, d, "acme")
 	ids := map[string]int64{}
@@ -171,6 +181,17 @@ func TestOwnerAskSliceCarriesVerdictOptional(t *testing.T) {
 		case !c.want && present:
 			t.Errorf("%s: verdict_optional %v, want the key absent", c.name, v)
 		}
+	}
+	mu.Lock()
+	logged := buf.String()
+	mu.Unlock()
+	shape := "hub slices: payload on owner_ask-" + strconv.FormatInt(ids["open review, payload of the wrong shape"], 10) + " is not an ask payload"
+	if strings.Count(logged, shape) != 1 {
+		t.Errorf("want one log line %q, got %q", shape, logged)
+	}
+	malformed := "owner_ask-" + strconv.FormatInt(ids["open review, unreadable payload"], 10) + " is not an ask payload"
+	if strings.Contains(logged, malformed) {
+		t.Errorf("malformed JSON is storedJSON's to log, got %q", logged)
 	}
 }
 
