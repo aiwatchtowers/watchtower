@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -15,9 +16,10 @@ const mediaCycleBudget = 2 * time.Minute
 // image rows an older binary may have left (KB-04: none is ever opened),
 // before HasPending, so an idle cycle sweeps too. Errors are logged: the
 // knowledge index runs next whatever happened here. A cycle with nothing to
-// work and a clean sweep writes no pipeline_runs row; a failed sweep writes
-// one carrying its error, and with pending work the describe run goes on
-// and its row carries it.
+// work and a clean check writes no pipeline_runs row; a failed sweep or
+// HasPending writes one carrying the error, and with pending work the
+// describe run goes on and its row carries the sweep's and the run's
+// errors.
 func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 	if !d.config.Knowledge.Enabled || d.mediaPipe == nil || d.db == nil || ctx.Err() != nil {
 		return
@@ -28,8 +30,8 @@ func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 		d.logger.Printf("media: %v", err)
 	}
 	if err != nil || !pending {
-		if sweepErr != nil {
-			d.trackedPipelineRun("media-describe", func() pipelineRunStats { return pipelineRunStats{err: sweepErr} })
+		if failed := errors.Join(sweepErr, err); failed != nil {
+			d.trackedPipelineRun("media-describe", func() pipelineRunStats { return pipelineRunStats{err: failed} })
 		}
 		return // idle cycle: no pipeline_runs row
 	}
@@ -37,11 +39,14 @@ func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 		st, err := d.mediaPipe.Run(ctx, mediaCycleBudget)
 		if err != nil && !isBenignShutdownErr(ctx, err) {
 			d.logger.Printf("media: %v", err)
+		} else {
+			err = nil
 		}
 		if st.Incomplete {
 			d.logger.Printf("media: cycle budget reached (%d described, %d copied), continuing next cycle", st.Described, st.Copied)
 		}
-		return pipelineRunStats{items: st.Described + st.Copied, inTok: st.InTok, outTok: st.OutTok, cost: st.Cost, err: sweepErr}
+		return pipelineRunStats{items: st.Described + st.Copied, inTok: st.InTok, outTok: st.OutTok, cost: st.Cost,
+			err: errors.Join(sweepErr, err)}
 	})
 }
 
