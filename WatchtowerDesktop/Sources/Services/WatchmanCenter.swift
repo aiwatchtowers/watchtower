@@ -1192,12 +1192,13 @@ final class WatchmanCenter {
         }
     }
 
-    /// The arm check again for a scope a workbench merge moved: the sheet
-    /// gets the new project's name and warnings. The line to show; a failed
-    /// check keeps Hand over off until the next Reload.
+    /// The arm check again for a scope a workbench merge moved, unless its
+    /// Save writes the goal alone: the sheet gets the new project's name and
+    /// warnings (a goal editor keeps its title and fields). The line to
+    /// show; a failed check keeps Hand over off until the next Reload.
     private func recheck(_ token: UUID, _ goal: WatchmanArmSheetModel, _ now: WatchmanGoalSnapshot) async -> String? {
-        // A goal edit saves without touching the arming: nothing to check.
-        guard let request = sheet, request.content.mode != .goal else { return nil }
+        // A goal-only save does not touch the arming: nothing to check.
+        guard let request = sheet, goal.save != .goalOnly else { return nil }
         let checked = await check(request.scope)
         guard sheet?.token == token else { return nil }
         switch checked {
@@ -1208,10 +1209,13 @@ final class WatchmanCenter {
             let names = (reply.sessions ?? []).map { id in
                 sessionTitle(id).map { "#\(id) \($0)" } ?? WatchmanArmingCopy.sessionFallback(id)
             }
-            sheet?.content = .handOver(
-                request.scope, workbench: now.workbenchName, reply: reply,
-                subject: request.content.subject ?? subject(request.scope, nil), sessions: names,
-                notice: request.content.notice)
+            let named = request.content.subject ?? subject(request.scope, nil)
+            // A goal editor whose Save hands over stays one, with the check's
+            // disclosures and warnings above its fields.
+            sheet?.content = request.content.mode == .goal
+                ? .goal(subject: named, reply: reply, notice: request.content.notice)
+                : .handOver(request.scope, workbench: now.workbenchName, reply: reply, subject: named,
+                            sessions: names, notice: request.content.notice)
             goal.setCheckPending(false)
             return nil
         }

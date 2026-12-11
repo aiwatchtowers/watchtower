@@ -1757,6 +1757,53 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertEqual(runner.args("arm"), [])
     }
 
+    /// A directly armed session with no goal: its goal editor's Save hands
+    /// over. After a merge Reload runs the new project's arm check and shows
+    /// its disclosures and warnings in the goal editor, which stays one.
+    func testGoalHandOverReloadAfterMergeChecksTheNewProject() async throws {
+        let runner = Runner()
+        let noGoal = WatchmanGoalSnapshot(scope: .session(5), workbenchID: 1, sessionTarget: 9, text: "Export settings",
+                                          goal: nil, criteria: [], revision: 0, ownRow: true)
+        let store = Store(noGoal)
+        runner.reply("settings", Self.approvers([:]))
+        let center = center(runner, store)
+        await center.editGoal(sessionID: 5, title: "Export settings")
+        let sheet = try XCTUnwrap(center.sheet)
+        let model = try XCTUnwrap(sheet.goal)
+        XCTAssertEqual(model.save, .handOver)
+        model.goal = "Ship it"
+        try add("Tests pass", to: model)
+        XCTAssertTrue(model.canSave)
+        runner.reply("arm", #"{"ok":false,"error":"Who approves was set elsewhere. Check it, then hand over again"}"#,
+                     exitCode: 1)
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.reviewsSetElsewhere)
+
+        store.set(WatchmanGoalSnapshot(scope: .session(5), workbenchID: 2, sessionTarget: 9, text: "Export settings",
+                                       goal: nil, criteria: [], revision: 0, ownRow: true, workbenchName: "acme-api"))
+        runner.reply("settings", WatchmanSetupFixtures.settings(
+            workbench: 2, autoMerge: "all", source: "project", reviews: SetupFixtures.allWatchman))
+        runner.reply("check", #"{"ok":true,"first_time":true,"protection_warning":"acme-api: main is not protected"}"#)
+        await center.reloadSheet(token: sheet.token)
+        XCTAssertNil(center.sheetError)
+        XCTAssertEqual(runner.args("check").count, 1)
+        let content = try XCTUnwrap(center.sheet?.content)
+        XCTAssertEqual(content.mode, .goal)
+        XCTAssertEqual(content.title, "Goal and criteria")
+        XCTAssertEqual(content.subject, sheet.content.subject)
+        XCTAssertEqual(content.warnings, ["acme-api: main is not protected"])
+        XCTAssertEqual(content.body, Copy.sheetBody)
+        XCTAssertTrue(content.lines.contains { $0.text == Copy.analyticsLine })
+        XCTAssertEqual(model.goal, "Ship it")
+        XCTAssertTrue(model.canSave)
+
+        runner.reply("arm", #"{"ok":true}"#)
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("set"), [])
+        XCTAssertEqual(runner.args("arm").last?.contains("--hand-over-file"), true)
+    }
+
     /// A failed arm check after a merge keeps Hand over off, even once who
     /// approves reads well again; only a check that succeeds lets it on.
     func testFailedRecheckKeepsHandOverOff() async throws {

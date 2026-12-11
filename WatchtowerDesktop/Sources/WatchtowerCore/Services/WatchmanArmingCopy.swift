@@ -598,10 +598,12 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
              sessions: [], notice: notice)
     }
 
-    /// Goal and criteria… on an armed session.
-    package static func goal(subject: String) -> Self {
-        Self(mode: .goal, title: WatchmanArmingCopy.goalTitle, reply: WatchmanArmReply(), subject: subject,
-             sessions: [], notice: nil)
+    /// Goal and criteria… on an armed session. `reply`: the arm check a
+    /// hand-over save ran after a workbench merge; what turns on and its
+    /// warnings show above the goal's fields when it asks for them.
+    package static func goal(subject: String, reply: WatchmanArmReply = WatchmanArmReply(), notice: String? = nil) -> Self {
+        Self(mode: .goal, title: WatchmanArmingCopy.goalTitle, reply: reply, subject: subject,
+             sessions: [], notice: notice)
     }
 
     private init(
@@ -622,9 +624,10 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         self.sessions = sessions
         self.leftOut = leftOut
         self.mergesMain = mergesMain
-        // The tray's sheet shows what turns on and the warnings only when
-        // its check asks for them, as a first time does.
-        let full = mode == .firstTime || (mode == .tray && !sessions.isEmpty && reply.needsSheet)
+        // The tray's and the goal editor's sheets show what turns on and the
+        // warnings only when their check asks for them, as a first time does.
+        let full = mode == .firstTime
+            || ((mode == .tray && !sessions.isEmpty) || mode == .goal) && reply.needsSheet
         body = full ? Copy.sheetBody : nil
         var lines: [Line] = []
         if full {
