@@ -17,7 +17,7 @@ final class CompanySetupPageTests: XCTestCase {
         return (model, cli)
     }
 
-    /// Under 520 pt the rail folds into "Step 1 of 3 · Services".
+    /// Under 520 pt the rail folds into "Step 1 of 2 · Services".
     func testNarrowFoldsRail() async throws {
         XCTAssertTrue(CompanySetupPage.foldsRail(width: 420))
         XCTAssertFalse(CompanySetupPage.foldsRail(width: 520))
@@ -26,12 +26,12 @@ final class CompanySetupPageTests: XCTestCase {
 
         let (model, _) = await opened()
         let narrow = CompanySetupPage(model: model, actions: CompanySetupActions(), layout: .narrow)
-        XCTAssertNoThrow(try narrow.inspect().find(text: "Step 1 of 3 · Services"))
+        XCTAssertNoThrow(try narrow.inspect().find(text: "Step 1 of 2 · Services"))
         XCTAssertThrowsError(try narrow.inspect().find(CompanySetupRail.self))
 
         let wide = CompanySetupPage(model: model, actions: CompanySetupActions(), layout: .wide)
         XCTAssertNoThrow(try wide.inspect().find(CompanySetupRail.self))
-        XCTAssertThrowsError(try wide.inspect().find(text: "Step 1 of 3 · Services"))
+        XCTAssertThrowsError(try wide.inspect().find(text: "Step 1 of 2 · Services"))
     }
 
     /// The prominent button is the model's `primary`, and pressing it runs `next()`.

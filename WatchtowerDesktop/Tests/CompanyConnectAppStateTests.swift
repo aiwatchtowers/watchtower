@@ -156,8 +156,7 @@ final class CompanyConnectAppStateTests: XCTestCase {
         model.setField(.linear, .clientID, "lin-0000-acme")
         cli.on(["company", "check", "linear"], [#"{"result":"ok","checked":true}"#])
         await model.next()
-        await untilObserved { model.current == .denyList }
-        await model.next()
+        await untilObserved { model.current == .publish }
         if published {
             cli.on(["company", "publish"], [#"{"result":"no_slack","slug":"acme","link":"l","code":"c"}"#])
             await model.next()
