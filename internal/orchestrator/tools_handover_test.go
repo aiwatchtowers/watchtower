@@ -610,6 +610,78 @@ func TestOrchestratorHandOver_ArmedSessionNotAskedForReviews(t *testing.T) {
 	assert.Equal(t, "The billing page ships today", g.Goal)
 }
 
+// TestOrchestratorHandOver_CoveredOnlyRaceKeepsTheGoal: a fresh session only
+// its target covers (no row of its own) still gets its goal saved when a
+// review choice goes between the check and the write.
+func TestOrchestratorHandOver_CoveredOnlyRaceKeepsTheGoal(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	arm(t, fx.d, "target", target)
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	fx.fake.beforeWrite = func() error {
+		_, err := fx.d.Exec(`DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = 'review_spec'`, fx.wb)
+		return err
+	}
+	rc, err := fx.call("hand_over", handOverCall(s))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	g, err := watchmangoal.Get(context.Background(), fx.d, target)
+	require.NoError(t, err)
+	assert.Equal(t, handOverCall(s)["goal"], g.Goal)
+	assert.True(t, fx.armed(s))
+}
+
+// TestOrchestratorHandOver_CoverageLostAsksWhoMerges: a session covered when
+// the check ran, whose target leaves the armed subtree before the write, is
+// a new arming: with who merges unset it is refused, never armed under the
+// default merge policy.
+func TestOrchestratorHandOver_CoverageLostAsksWhoMerges(t *testing.T) {
+	fx := newToolFx(t)
+	fx.reviewsSet()
+	parent := newTarget(t, fx.d, fx.wb, "Billing", "in_progress")
+	child := newTarget(t, fx.d, fx.wb, "Billing page", "in_progress")
+	exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	arm(t, fx.d, "target", parent)
+	s := newSession(t, fx.d, fx.wb, "billing", child)
+	fx.fake.beforeWrite = func() error {
+		_, err := fx.d.Exec(`UPDATE targets SET parent_id = NULL WHERE id = ?`, child)
+		return err
+	}
+	rc, err := fx.call("hand_over", handOverCall(s))
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, RefusedMergeUnset, refusalOf(t, rc).Code)
+	assert.False(t, fx.armed(s))
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, child))
+}
+
+// TestOrchestratorHandOver_InheritedGoalChangedIsStale: a hand-over that
+// copies the covering ancestor's goal refuses as stale when that goal
+// changes between the read and the write; the copy is never the old text.
+func TestOrchestratorHandOver_InheritedGoalChangedIsStale(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	parent := newTarget(t, fx.d, fx.wb, "Billing", "in_progress")
+	child := newTarget(t, fx.d, fx.wb, "Billing page", "in_progress")
+	exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	g, err := watchmangoal.Set(context.Background(), fx.d, watchmangoal.SetRequest{TargetID: parent, Goal: "Billing ships",
+		Criteria: []string{"invoices go out"}, By: "owner_ui"})
+	require.NoError(t, err)
+	arm(t, fx.d, "target", parent)
+	s := newSession(t, fx.d, fx.wb, "billing", child)
+	fx.fake.beforeWrite = func() error {
+		_, err := watchmangoal.Set(context.Background(), fx.d, watchmangoal.SetRequest{TargetID: parent, Goal: "Billing ships in May",
+			Criteria: []string{"invoices go out"}, By: "owner_ui", Revision: g.Revision})
+		return err
+	}
+	rc, err := fx.call("hand_over", map[string]any{"session_id": s, "reason": "the owner asked"})
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, RefusedStale, refusalOf(t, rc).Code)
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, child))
+}
+
 // TestOrchestratorHandOver_CoveredTakesTheShownGoal: a session covered by an
 // armed ancestor works under that ancestor's goal (as the Mac and the phone
 // show it); a hand-over that names no goal hands it over with that goal,
@@ -905,7 +977,7 @@ func TestOrchestratorHandOver_DeletingSessionNotFound(t *testing.T) {
 	fx := newToolFx(t)
 	s := newSession(t, fx.d, fx.wb, "billing", 0)
 	exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
-	_, _, err := readHandOver(context.Background(), fx.d, s)
+	_, _, _, err := readHandOver(context.Background(), fx.d, s)
 	var ve *tools.ValidationError
 	require.ErrorAs(t, err, &ve)
 	assert.Equal(t, fmt.Sprintf("there is no session #%d in this project", s), ve.Msg)

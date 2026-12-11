@@ -163,14 +163,16 @@ func handOverTool(deps ToolDeps) *tools.Tool {
 func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Call, session int64,
 	goal string, criteria []string, merge *string) (string, error) {
 	wb := call.Binding.WorkbenchID
-	target, stored, err := readHandOver(ctx, d, session)
+	target, stored, from, err := readHandOver(ctx, d, session)
 	if err != nil {
 		return "", err
 	}
+	inherited := false
 	if goal == "" {
-		goal = stored.Goal
+		goal, inherited = stored.Goal, true
 	}
 	if len(criteria) == 0 {
+		inherited = true
 		for _, c := range stored.Criteria {
 			criteria = append(criteria, c.Text)
 		}
@@ -178,15 +180,22 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 	hd := deps.HandOver
 	hd.DB = d
 	// Read again under the write lock: the session is still this project's,
-	// and the review choices are still saved unless the session is armed
-	// already. A removed auto_merge is written back from merge.
+	// and the choices are still saved unless the session is armed now (one
+	// that lost its coverage since the check is asked as any new arming). A
+	// removed auto_merge is written back from merge, when there is one; a
+	// goal copied from an ancestor is still that ancestor's, at its revision.
 	hd.Check = func(tx *sql.Tx) error {
 		if err := sessionInTx(ctx, tx, wb, session); err != nil {
 			return err
 		}
+		if inherited && from.target != 0 {
+			if err := sameShownGoal(ctx, tx, target, from); err != nil {
+				return err
+			}
+		}
 		_, err := handOverReadyFor(ctx, tx, wb, session)
 		var r *Refusal
-		if errors.As(err, &r) && r.Code == RefusedMergeUnset {
+		if errors.As(err, &r) && r.Code == RefusedMergeUnset && merge != nil {
 			return nil
 		}
 		return err
@@ -226,42 +235,69 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 	return line.String(), nil
 }
 
+// goalSource is the ancestor a copied goal came from, at the revision read;
+// zero = the goal is the target's own, or there is none.
+type goalSource struct {
+	target   int64
+	revision int
+}
+
 // readHandOver is the session's target (0 = none) and that target's stored
 // goal (zero = none), in one read; a session gone or being deleted is not
 // found. Without a goal of its own, a session an armed ancestor covers works
 // under the goal the Mac and the phone show (watchmangoal.ShownGoalTarget):
 // its text and criteria come back, at revision 0, so the hand-over stores
-// them on the session's own target.
-func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchmangoal.Goal, error) {
+// them on the session's own target, with the ancestor and revision they came
+// from.
+func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchmangoal.Goal, goalSource, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return 0, watchmangoal.Goal{}, fmt.Errorf("reading #%d: %w", session, err)
+		return 0, watchmangoal.Goal{}, goalSource{}, fmt.Errorf("reading #%d: %w", session, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	var target sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, session).Scan(&target); errors.Is(err, sql.ErrNoRows) {
-		return 0, watchmangoal.Goal{}, notFound("session", session) // gone or being deleted since the check
+		return 0, watchmangoal.Goal{}, goalSource{}, notFound("session", session) // gone or being deleted since the check
 	} else if err != nil {
-		return 0, watchmangoal.Goal{}, fmt.Errorf("reading #%d: %w", session, err)
+		return 0, watchmangoal.Goal{}, goalSource{}, fmt.Errorf("reading #%d: %w", session, err)
 	}
 	if !target.Valid {
-		return 0, watchmangoal.Goal{}, nil
+		return 0, watchmangoal.Goal{}, goalSource{}, nil
 	}
 	shown, err := watchmangoal.ShownGoalTarget(ctx, tx, target.Int64)
 	if err != nil {
-		return 0, watchmangoal.Goal{}, err //nolint:wrapcheck // names the target
+		return 0, watchmangoal.Goal{}, goalSource{}, err //nolint:wrapcheck // names the target
 	}
 	g, err := watchmangoal.GetTx(ctx, tx, shown)
 	if errors.Is(err, sql.ErrNoRows) {
-		return target.Int64, watchmangoal.Goal{}, nil
+		return target.Int64, watchmangoal.Goal{}, goalSource{}, nil
 	}
 	if err != nil {
-		return 0, watchmangoal.Goal{}, err //nolint:wrapcheck // names the target
+		return 0, watchmangoal.Goal{}, goalSource{}, err //nolint:wrapcheck // names the target
 	}
-	if shown != target.Int64 {
-		g = watchmangoal.Goal{Goal: g.Goal, Criteria: g.Criteria} // a copy: the own target has none, revision 0
+	if shown == target.Int64 {
+		return target.Int64, g, goalSource{}, nil
 	}
-	return target.Int64, g, nil
+	// A copy: the own target has none, revision 0.
+	return target.Int64, watchmangoal.Goal{Goal: g.Goal, Criteria: g.Criteria}, goalSource{target: shown, revision: g.Revision}, nil
+}
+
+// sameShownGoal is watchmangoal.ErrStale unless the goal target shows is
+// still from's, at from's revision, read in tx: a copied goal is never one
+// the owner changed meanwhile.
+func sameShownGoal(ctx context.Context, tx *sql.Tx, target int64, from goalSource) error {
+	shown, err := watchmangoal.ShownGoalTarget(ctx, tx, target)
+	if err != nil {
+		return err //nolint:wrapcheck // names the target
+	}
+	if shown != from.target {
+		return watchmangoal.ErrStale
+	}
+	g, err := watchmangoal.GetTx(ctx, tx, shown)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && g.Revision != from.revision) {
+		return watchmangoal.ErrStale
+	}
+	return err //nolint:wrapcheck // names the target
 }
 
 // turnOnLine says what the first hand-over turned on, with the learning

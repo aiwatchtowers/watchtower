@@ -311,26 +311,39 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 // are the daemon upkeep's to prune) while it is at revision, else ErrStale.
 // The revision is kept, so a goal set again starts above it. The goal's chat
 // and its queued drafts go too, as trigger targets_watchman_chat_ad drops
-// them with the target: one conversation per goal.
+// them with the target: one conversation per goal. The goal's chat is one
+// opened at or after the goal's last write — its birth for the one caller,
+// the orchestrator's undo of a first goal nothing changed since (updated_at
+// has whole seconds, so a chat opened in that second just before counts as
+// the goal's). An older chat (opened before any goal: watchman_chat_start, a
+// session armed without one) is not the goal's and stays whole, with its
+// drafts.
 func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) error {
-	res, err := tx.ExecContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ?`, targetID, revision)
-	if err != nil {
-		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
-	}
-	if n == 0 {
+	var updated string
+	err := tx.QueryRowContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ? RETURNING updated_at`,
+		targetID, revision).Scan(&updated)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrStale
 	}
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
+	born, err := time.Parse(time.RFC3339, updated)
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
 	// Its messages cascade (chat_messages.conversation_id ON DELETE CASCADE).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
-		db.WatchmanGoalContextType, targetID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)
+		AND created_at >= ?`, db.WatchmanGoalContextType, targetID, float64(born.Unix())); err != nil {
 		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
 	}
+	// The drafts of every chat but the older ones kept (a draft's key ends
+	// in its conversation id).
 	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_drafts
-		WHERE substr(surface_key, 1, length('watchman_goal.' || ?1 || '.')) = 'watchman_goal.' || ?1 || '.'`, targetID); err != nil {
+		WHERE substr(surface_key, 1, length('watchman_goal.' || ?1 || '.')) = 'watchman_goal.' || ?1 || '.'
+		AND substr(surface_key, length('watchman_goal.' || ?1 || '.') + 1) NOT IN (
+			SELECT CAST(id AS TEXT) FROM chat_conversations WHERE context_type = ?2 AND context_id = CAST(?1 AS TEXT))`,
+		targetID, db.WatchmanGoalContextType); err != nil {
 		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_cleared_goals (target_id, revision) VALUES (?, ?)

@@ -34,11 +34,14 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 	if it.State != "done" || text == "" || it.TargetID == 0 {
 		return nil
 	}
-	goal, err := db.WatchmanGoalFor(ctx, d, it.TargetID)
-	if err != nil || goal == 0 {
-		return err
-	}
 	if err := d.WithTx(func(tx *sql.Tx) error {
+		// The goal is read in the write transaction: a goal taken away
+		// (watchmangoal.ClearTx) never gets its chat made again by a late
+		// line.
+		goal, err := db.WatchmanGoalFor(ctx, tx, it.TargetID)
+		if err != nil || goal == 0 {
+			return err
+		}
 		conv, err := watchmangoal.ConversationFor(tx, goal)
 		if err != nil {
 			return err

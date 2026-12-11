@@ -306,6 +306,21 @@ func TestGoalClear_DropsTheGoalsChat(t *testing.T) {
 	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, next))
 }
 
+// TestGoalClear_KeepsAChatOlderThanTheGoal: a Watchman chat opened before
+// the goal (watchman_chat_start, a session armed with no goal) is not the
+// goal's: taking the goal away keeps it, its messages and its draft.
+func TestGoalClear_KeepsAChatOlderThanTheGoal(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	conv, draft := chatWithDraft(t, d, target)
+	exec(t, d, `UPDATE chat_conversations SET created_at = ? WHERE id = ?`, float64(testNow.Add(-time.Hour).Unix()), conv)
+	g := mustSet(t, d, target, 0, "a")
+
+	require.NoError(t, clearAt(d, target, g.Revision))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, draft))
+}
+
 // TestGoalClear_FailureKeepsTheChat: a stale clear, or one that fails after
 // the chat delete, leaves the chat as it was.
 func TestGoalClear_FailureKeepsTheChat(t *testing.T) {

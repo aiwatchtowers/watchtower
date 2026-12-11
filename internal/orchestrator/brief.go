@@ -300,12 +300,17 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 	}
 	rows.Close()
 	var liveLines, otherLines []string
+	shownFor := map[int64]int64{} // a target's shown goal, read once per brief
 	for _, l := range lines {
 		// The goal the Mac and the phone show for the session.
 		if l.target > 0 {
-			shown, err := watchmangoal.ShownGoalTarget(ctx, d, l.target)
-			if err != nil {
-				return nil, marks, err //nolint:wrapcheck // names the target
+			shown, ok := shownFor[l.target]
+			if !ok {
+				var err error
+				if shown, err = watchmangoal.ShownGoalTarget(ctx, d, l.target); err != nil {
+					return nil, marks, err //nolint:wrapcheck // names the target
+				}
+				shownFor[l.target] = shown
 			}
 			if i := slices.IndexFunc(goals, func(g watchmangoal.GoalRow) bool { return g.TargetID == shown }); i >= 0 {
 				l.parts = append(l.parts, fmt.Sprintf("goal %d/%d", goals[i].Met, goals[i].Total))
