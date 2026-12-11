@@ -59,7 +59,10 @@ type NowDeps struct {
 
 // nowEvents is every event of spec §6.4 of workbench ?, one row each:
 // kind, the id it names, the target's new status, and its time (in the
-// table's own text format; julianday reads them all). Shell sessions do not
+// table's own text format; julianday reads them all). A session's failure
+// (agent_failed_at: a failed launch, or a turn that ended on an error) is
+// one, so a resume that fails before the sweep, which nowResumed skips,
+// still rebuilds. Shell sessions do not
 // count, nor a session being deleted: the brief lists live agent sessions
 // only.
 const nowEvents = `
@@ -67,6 +70,8 @@ const nowEvents = `
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'finished', id, '', finished_at FROM terminal_sessions
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL AND ` + db.NotDeletingSQL + `
+	UNION ALL SELECT 'failed', id, '', agent_failed_at FROM terminal_sessions
+		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND agent_failed_at IS NOT NULL AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'ask_opened', id, '', created_at FROM owner_asks WHERE project_id = :wb
 	UNION ALL SELECT 'ask_answered', id, '', answered_at FROM owner_asks WHERE project_id = :wb AND answered_at != ''
 	UNION ALL SELECT 'item_done', id, '', decided_at FROM watchman_items
@@ -122,8 +127,9 @@ const agentSessionsOf = `FROM terminal_sessions s WHERE s.project_id = ? AND s.k
 // a terminal) is no resume. agent_failed_at set means the last state is a
 // failure with no 'working' write since: a launch that never ran
 // (SetTerminalSessionLaunchError clears finished_at) or a run that ended on
-// an error; neither is read as a resume, and nowSet keeps the session in the
-// set until it works. A relaunch that keeps finished_at until its first
+// an error; neither is read as a resume (the failure is a timed event of
+// its own, in nowEvents), and nowSet keeps the session in the set until it
+// works. A relaunch that keeps finished_at until its first
 // prompt is read at that prompt. With no good build there is no set, and no
 // resume.
 func nowResumed(ctx context.Context, d *db.DB, wb int64) (string, bool, error) {
@@ -179,7 +185,7 @@ func nowSet(ctx context.Context, d *db.DB, wb int64, marks sessionMarks) ([]int6
 // nowTrigger names an event the way the card reads it after "after ".
 func nowTrigger(kind string, ref int64, status string) string {
 	switch kind {
-	case "started", "resumed", "finished":
+	case "started", "resumed", "finished", "failed":
 		return fmt.Sprintf("#%d %s", ref, kind)
 	case "ask_opened":
 		return fmt.Sprintf("ask #%d opened", ref)
@@ -204,10 +210,11 @@ func parseNowTime(s string) time.Time {
 // BuildNow rebuilds workbench wb's Now: it reads the brief, asks the light
 // tier for the paragraph and saves it with built_at = when the brief was
 // read and the finished set (nowSet) taken from the brief's own session
-// rows, so the set and the paragraph never disagree on what finished. A failed, empty or timed-out (NowBuildTimeout) answer keeps the
-// body and its trigger and records the error; a cancelled ctx (the host
-// closing) writes nothing, so the event is still
-// newer than built_at and the next start rebuilds. No transaction is held
+// rows, so the set and the paragraph never disagree on what finished. A
+// failed, empty or timed-out (NowBuildTimeout) answer keeps the body and its
+// trigger and records the error; a cancelled ctx (the host closing) writes
+// nothing, so the event is still newer than built_at and the next start
+// rebuilds. No transaction is held
 // across the model call: the save is one upsert, and it writes nothing for
 // a workbench deleted meanwhile.
 func BuildNow(ctx context.Context, deps NowDeps, wb int64, trigger string) error {

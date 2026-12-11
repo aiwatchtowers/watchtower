@@ -577,8 +577,8 @@ func savedSet(t *testing.T, d *db.DB, wb int64) string {
 }
 
 // A relaunch whose launch failed (SetTerminalSessionLaunchError clears
-// finished_at) is no resume; the session stays in the saved set, so the
-// resume is read once the agent works.
+// finished_at) is no resume: it rebuilds as a failure, the session stays in
+// the saved set, and the resume is read once the agent works.
 func TestOrchestratorNow_FailedRelaunchIsNoResume(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)
@@ -594,20 +594,15 @@ func TestOrchestratorNow_FailedRelaunchIsNoResume(t *testing.T) {
 	require.NoError(t, d.SetTerminalSessionLaunchError(context.Background(), s, "claude not found", nowT0.Add(time.Minute)))
 	clock.Set(nowT0.Add(6 * time.Minute))
 	sweep(t, deps)
-	assert.Equal(t, 1, gen.count(), "a launch that never ran is no resume")
-
-	// Another event rebuilds; the failed session stays in the set.
-	askAt(t, d, wb, nowT0.Add(7*time.Minute))
-	clock.Set(nowT0.Add(8 * time.Minute))
-	sweep(t, deps)
 	require.Equal(t, 2, gen.count())
+	assert.Equal(t, fmt.Sprintf("#%d failed", s), nowRow(t, d, wb).Trigger, "a launch that never ran is a failure, no resume")
 	assert.Equal(t, fmt.Sprintf("[%d]", s), savedSet(t, d, wb), "a failed relaunch keeps its place in the set")
 
 	// The next relaunch runs: its 'working' write clears the error (as
 	// SetTerminalAgentState's does).
 	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = ?, agent_failed_at = NULL, agent_error = '' WHERE id = ?`,
-		nowT0.Add(9*time.Minute).Format(msStamp), s)
-	clock.Set(nowT0.Add(14 * time.Minute))
+		nowT0.Add(7*time.Minute).Format(msStamp), s)
+	clock.Set(nowT0.Add(12 * time.Minute))
 	sweep(t, deps)
 	assert.Equal(t, 3, gen.count())
 	assert.Equal(t, fmt.Sprintf("#%d resumed", s), nowRow(t, d, wb).Trigger)
@@ -634,4 +629,29 @@ func TestOrchestratorNow_SetMatchesBrief(t *testing.T) {
 	require.Equal(t, 1, gen.count())
 	assert.Contains(t, gen.prompt, fmt.Sprintf(`#%d "billing" · finished`, s))
 	assert.Equal(t, fmt.Sprintf("[%d]", s), savedSet(t, d, wb), "the set holds what the brief says")
+}
+
+// A resume whose first turn fails before the sweep is an event of its own:
+// nowResumed skips it, the failure rebuilds Now.
+func TestOrchestratorNow_FailedResumeIsEvent(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := sessionAt(t, d, wb, nowT0.Add(-2*time.Hour))
+	exec(t, d, `UPDATE terminal_sessions SET finished_at = ?, agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+		nowT0.Add(-time.Minute).Format(msStamp), nowT0.Add(-time.Minute).Format(msStamp), s)
+	gen := &fakeGen{reply: "Billing moves on."}
+	clock := &nowClock{at: nowT0}
+	sweep(t, nowDeps(d, clock, gen.Generate))
+	require.Equal(t, 1, gen.count())
+
+	// Relaunched, working, then the turn fails, all before the sweep.
+	exec(t, d, `UPDATE terminal_sessions SET finished_at = NULL, agent_state = 'working', agent_state_at = ? WHERE id = ?`,
+		nowT0.Add(time.Minute).Format(msStamp), s)
+	failedAt := nowT0.Add(2 * time.Minute).Format(msStamp)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?, agent_failed_at = ?, agent_error = 'overloaded' WHERE id = ?`,
+		failedAt, failedAt, s)
+	trigger, due, err := NowDue(context.Background(), d, wb, nowT0.Add(6*time.Minute))
+	require.NoError(t, err)
+	assert.True(t, due)
+	assert.Equal(t, fmt.Sprintf("#%d failed", s), trigger)
 }
