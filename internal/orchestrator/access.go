@@ -50,6 +50,21 @@ func TurnOrigin(origin, sentAt string, now time.Time) string {
 	return OriginPhone
 }
 
+// StaleNote is what the prompt of a stale phone turn (TurnOrigin answers
+// OriginStale for its sentAt) adds: the turn's tools only read, so the reply
+// gives the current state and tells the owner when the message was sent and
+// to say it again (spec §7, "Phone | Mac away"). The time is the Mac's local
+// clock time; an unreadable sentAt names no time.
+func StaleNote(sentAt string) string {
+	line := "this message waited too long to reach the Mac — say it again to act"
+	if sent, err := time.Parse(time.RFC3339, sentAt); err == nil {
+		line = "this was sent at " + sent.Local().Format("15:04") + " — say it again to act"
+	}
+	return "Watchtower note: the owner's message above waited over ten minutes before it reached the Mac, " +
+		"so this turn only reads: no tool may change anything. Answer with the current state, " +
+		"and end your reply with this line as it is: \"" + line + "\""
+}
+
 // ErrPhoneNotAllowed is a write the turn's origin does not allow; it changes
 // nothing.
 var ErrPhoneNotAllowed = errors.New("This phone is not allowed to do that") //nolint:staticcheck // ST1005: the owner reads it as a sentence

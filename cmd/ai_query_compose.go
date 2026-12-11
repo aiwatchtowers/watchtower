@@ -79,9 +79,18 @@ func orchestratorTurnAccess() db.OrchestratorTurnAccess {
 // the session states are unknown.
 var composeLive orchestrator.Live
 
+// composeOrchestrator composes a console turn; a phone turn sent over ten
+// minutes ago (--turn-sent-at) reads only, and its prompt says so with the
+// send time (orchestrator.StaleNote), so the reply asks the owner to say it
+// again.
 func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
 	_ func(string, ...any)) (system, prompt string, err error) {
-	return orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
+	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
+	if err == nil && aiFlagTurnOrigin == orchestrator.OriginPhone &&
+		orchestrator.TurnOrigin(aiFlagTurnOrigin, aiFlagTurnSentAt, time.Now()) == orchestrator.OriginStale {
+		prompt += "\n\n" + orchestrator.StaleNote(aiFlagTurnSentAt)
+	}
+	return system, prompt, err
 }
 
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,

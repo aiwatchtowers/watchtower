@@ -2225,7 +2225,10 @@
       "action_kind": "watchman_act",
       "slice_kinds": [
         "inbox_card",
-        "inbox_folder"
+        "inbox_folder",
+        "orchestrator_feed",
+        "orchestrator_setup",
+        "orchestrator_chat"
       ]
     },
     {
@@ -2237,7 +2240,10 @@
     {
       "action_kind": "tune_turn",
       "slice_kinds": [
-        "tune_feed"
+        "tune_feed",
+        "orchestrator_feed",
+        "orchestrator_setup",
+        "orchestrator_chat"
       ]
     },
     {

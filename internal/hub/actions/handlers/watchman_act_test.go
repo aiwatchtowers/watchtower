@@ -531,6 +531,13 @@ func TestWatchmanAct_TowerAnswers(t *testing.T) {
 func TestWatchmanAct_TableMatchesTheTower(t *testing.T) {
 	var r tower.Registry
 	commands.RegisterAll(&r, commands.Deps{})
+	// The console chat's taps (orchestrator spec §6.6) are listed.
+	for name, grant := range map[string]string{"orchestrator.undo": "permissions", "orchestrator.confirm": "permissions",
+		"orchestrator.clear": "chat", "orchestrator.now_refresh": "chat"} {
+		if row, ok := watchmanCommands[name]; !ok || row.grant != grant {
+			t.Errorf("%s: row %+v (listed %v), want grant %s", name, row, ok, grant)
+		}
+	}
 	for name, row := range watchmanCommands {
 		grant, err := r.GrantFor(name, nil)
 		if err != nil || grant != row.grant {

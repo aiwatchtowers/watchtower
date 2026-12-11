@@ -430,3 +430,43 @@ func TestOrchestratorTurn_ResendAfterClear(t *testing.T) {
 	assert.Equal(t, chat.ReasonTurnExists, ev.Reason)
 	assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "no model call")
 }
+
+// TestOrchestratorTurn_StaleQueuedTurnIsReadOnly: a phone turn that reached
+// the Mac over ten minutes after it was sent composes with the stale note
+// (its send time, "say it again to act") and its stored row's gate only
+// reads; one within the window, or dated ahead of the Mac's clock, composes
+// without the note and keeps its grants.
+func TestOrchestratorTurn_StaleQueuedTurnIsReadOnly(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		age   time.Duration
+		stale bool
+	}{
+		{"eleven minutes", 11 * time.Minute, true},
+		{"nine minutes", 9 * time.Minute, false},
+		{"ahead of the clock", -5 * time.Minute, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newOrchestratorComposeEnv(t, "")
+			sent := time.Now().Add(-c.age).UTC().Format(time.RFC3339)
+			evs := runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""), e.orchestratorArgs("hub-k1",
+				"--turn-origin", orchestrator.OriginPhone, "--turn-grants", "typing,start_sessions,permissions", "--turn-sent-at", sent)...)
+			require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+			prompt := e.captured(t, "prompt.txt")
+			assert.Equal(t, c.stale, strings.Contains(prompt, orchestrator.StaleNote(sent)), "prompt %q", prompt)
+			assert.Equal(t, c.stale, strings.Contains(prompt, "say it again to act"), "prompt %q", prompt)
+
+			rec, ok, err := db.OrchestratorTurn(e.d, e.conv, "hub-k1")
+			require.NoError(t, err)
+			require.True(t, ok, "the turn row is stored")
+			assert.Equal(t, orchestrator.OriginPhone, rec.Access.Origin)
+			gate := orchestrator.ParseAccess(orchestrator.TurnOrigin(rec.Access.Origin, rec.Access.SentAt, time.Now()), rec.Access.Grants)
+			err = gate.Allows("stop_session", json.RawMessage(`{"session":1}`))
+			if c.stale {
+				require.ErrorContains(t, err, "only reads")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

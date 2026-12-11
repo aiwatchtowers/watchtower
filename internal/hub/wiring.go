@@ -279,7 +279,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if o.Tune != nil && mode == policy.MobileAllowed && dbPath != "" {
 		w.tune = newTuneRunner(tuneRunnerConfig{
 			Exe: o.Tune.Exe, Workspace: o.Tune.Workspace, Config: o.Tune.Config, DBPath: dbPath, Provider: o.Tune.Provider,
-			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock,
+			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock, Devices: st,
 		})
 		tune = &sources.TuneFeedOptions{
 			Available: func() bool { on, _ := h.chatAvailable(); return on },
