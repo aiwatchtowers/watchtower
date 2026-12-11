@@ -1510,6 +1510,69 @@ extension WorkbenchesViewModelGitTests {
         XCTAssertEqual(vm.activeCodeRoot(project: project), worktreeRoot, "the session's page is in its worktree")
     }
 
+    /// The worktree session's page with only the Board, a conflicted
+    /// Makefile refused in the main folder: Files shows, the main folder
+    /// pinned over the worktree for the dialog.
+    private func pinnedRefusal() async throws -> (vm: WorkbenchesViewModel, main: CodeRoot, worktree: CodeRoot) {
+        let worktree = try makeWorktree("mobile-a")
+        let shown = try await agentRow(cwd: worktree.path)
+        let center = terminalCenter()
+        center.start(shown, fresh: true)
+        let vm = worktreeVM(WorktreeRunner(workbenchID: project.id, mainFolder: folder.path), terminals: center)
+        let worktreeRoot = await showWorktreeSession(shown.id, in: vm)
+        var board = WorkspaceLayout.default
+        board.show(.board)
+        vm.setLayout(board, projectID: project.id)
+        let main = vm.activeCodeRoot(project: project)
+        try openConflicted("Makefile", root: main, in: vm)
+        await vm.closeOpenFiles(project: project)
+        XCTAssertNotNil(vm.selectedFilesRoot[project.id], "pinned")
+        return (vm, main, worktreeRoot)
+    }
+
+    /// A second refused close in the pinned root keeps the pin: its dialog
+    /// shows over the same root.
+    func testASecondRefusalInThePinnedRootKeepsThePin() async throws {
+        let (vm, main, _) = try await pinnedRefusal()
+        defer { vm.stopGitWatching(projectID: project.id) }
+
+        await vm.closeOpenFiles(project: project)
+
+        XCTAssertEqual(vm.activeCodeRoot(project: project), main)
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: project)?.refusals.map(\.path), ["Makefile"])
+    }
+
+    /// Discard closes the refused tabs, then Files gives its place back
+    /// against the discarded root (the worktree's own open tab does not keep
+    /// it), and only then the pin goes.
+    func testDiscardSettlesFilesBeforeReleasingThePin() async throws {
+        let (vm, main, worktreeRoot) = try await pinnedRefusal()
+        defer { vm.stopGitWatching(projectID: project.id) }
+        vm.codeFiles.open("README.md", root: worktreeRoot, preview: false)
+        let pending = try XCTUnwrap(vm.pendingFileCloseRefusals(project: project))
+
+        vm.discardFileCloseRefusals(pending, project: project)
+
+        XCTAssertEqual(vm.codeFiles.tabs(for: main).paths, [])
+        XCTAssertEqual(vm.layout(projectID: project.id).visiblePanes, [.board], "Files gave its place back")
+        XCTAssertNil(vm.selectedFilesRoot[project.id])
+    }
+
+    /// The refused tab closed elsewhere (the Files pane's own dialog): the
+    /// refusal is no longer live, and its pin goes once that is seen.
+    func testARefusalNoLongerLiveReleasesItsPin() async throws {
+        let (vm, main, worktreeRoot) = try await pinnedRefusal()
+        defer { vm.stopGitWatching(projectID: project.id) }
+
+        vm.codeFiles.discardAndClose(["Makefile"], root: main)
+        XCTAssertNil(vm.pendingFileCloseRefusals(project: project))
+        for _ in 0..<3 { await Task.yield() }
+
+        XCTAssertNil(vm.selectedFilesRoot[project.id])
+        XCTAssertNil(vm.fileCloseRefusals[project.id])
+        XCTAssertEqual(vm.activeCodeRoot(project: project), worktreeRoot)
+    }
+
     /// The owner moved the page to another session (another root) while the
     /// close waited on the editor: the refusal waits in its root, and the
     /// new session is neither pinned to it nor shown Files.

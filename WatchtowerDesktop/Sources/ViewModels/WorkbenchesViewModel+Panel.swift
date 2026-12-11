@@ -915,20 +915,23 @@ extension WorkbenchesViewModel {
     func closeOpenFiles(project: Workbench) async {
         let root = activeCodeRoot(project: project)
         let refused = await codeFiles.close(codeFiles.tabs(for: root).paths, root: root)
+        // Pins are released last: Files settles against the root they hold,
+        // and a new refusal in this root carries the old one's pin over.
         var byRoot = fileCloseRefusals[project.id] ?? [:]
-        for (key, pending) in byRoot where liveRefusals(pending, projectID: project.id) == nil {
-            releasePin(of: pending, projectID: project.id)
-            byRoot[key] = nil
-        }
-        if let replaced = byRoot.removeValue(forKey: root) { releasePin(of: replaced, projectID: project.id) }
+        let replaced = byRoot.removeValue(forKey: root)
+        let gone = byRoot.values.filter { liveRefusals($0, projectID: project.id) == nil }
+        gone.forEach { byRoot[$0.root] = nil }
+        defer { gone.forEach { releasePin(of: $0, projectID: project.id) } }
         guard !refused.isEmpty else {
             fileCloseRefusals[project.id] = byRoot.isEmpty ? nil : byRoot
             settleFilesPane(project: project)
+            if let replaced { releasePin(of: replaced, projectID: project.id) }
             return
         }
         var pending = FileCloseRefusals(
             root: root, refusals: refused,
-            buffers: Dictionary(refused.map { ($0.path, codeFiles.existingBuffer(root, $0.path)?.id ?? "") }) { first, _ in first }
+            buffers: Dictionary(refused.map { ($0.path, codeFiles.existingBuffer(root, $0.path)?.id ?? "") }) { first, _ in first },
+            pin: replaced?.pin
         )
         if activeCodeRoot(project: project) == root {
             await showView(.files, project: project)
@@ -943,20 +946,35 @@ extension WorkbenchesViewModel {
     /// The refusal the header shows: the page's root's, so the dialog never
     /// sits over another root's files; another root's waits and shows again
     /// on return.
+    /// One found no longer live (its tabs closed elsewhere) goes with its
+    /// pin — deferred, as this runs while the header's body reads it.
     func pendingFileCloseRefusals(project: Workbench) -> FileCloseRefusals? {
-        fileCloseRefusals[project.id]?[activeCodeRoot(project: project)].flatMap {
-            liveRefusals($0, projectID: project.id)
+        guard let stored = fileCloseRefusals[project.id]?[activeCodeRoot(project: project)] else { return nil }
+        guard let live = liveRefusals(stored, projectID: project.id) else {
+            Task { @MainActor in
+                if self.liveRefusals(stored, projectID: project.id) == nil {
+                    self.removeFileCloseRefusals(stored, projectID: project.id)
+                }
+            }
+            return nil
         }
+        return live
     }
 
     /// The dialog's Close and Discard Edits for the refusal it showed: its
     /// tabs still live close unsaved in its root. A refusal replaced
     /// meanwhile by a newer close is left alone — the newer one has its own
     /// dialog.
+    /// Files then settles against that root, and only then its pin goes.
     func discardFileCloseRefusals(_ shown: FileCloseRefusals, project: Workbench) {
-        guard removeFileCloseRefusals(shown, projectID: project.id),
-              let live = liveRefusals(shown, projectID: project.id) else { return }
+        guard let live = liveRefusals(shown, projectID: project.id),
+              fileCloseRefusals[project.id]?[shown.root]?.id == shown.id else {
+            removeFileCloseRefusals(shown, projectID: project.id)
+            return
+        }
         codeFiles.discardAndClose(live.refusals.map(\.path), root: shown.root)
+        settleFilesPane(project: project)
+        removeFileCloseRefusals(shown, projectID: project.id)
     }
 
     /// The dialog's Cancel (or dismissal) for the refusal it showed.
