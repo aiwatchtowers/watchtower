@@ -423,6 +423,7 @@ func (db *DB) DeleteWorkbench(id int64) error {
 // took with it (its code questions, spec review threads, "Not clear?"
 // chats, reviewer threads' and targets' Watchman chats): the caller removes their own chat-work folders after the commit.
 func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
+	var notify func()
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var err error
 		if chats, err = workbenchChatsTx(tx, id); err != nil {
@@ -447,11 +448,19 @@ func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
 		if err := deleteWorkbenchAskExplainChats(tx, id); err != nil {
 			return err
 		}
-		return deleteWorkbenchSessionDecisionDiscussChats(tx, id)
+		if err := deleteWorkbenchSessionDecisionDiscussChats(tx, id); err != nil {
+			return err
+		}
+		// Its orchestrator actions still waiting leave Needs approval.
+		if _, notify, err = db.closeOrchestratorActionsTx(tx, id, fmt.Sprintf("workbench %d was deleted", id)); err != nil {
+			return err
+		}
+		return deleteWorkbenchOrchestratorTx(tx, id)
 	})
 	if err != nil {
 		return nil, err
 	}
+	notify()
 	return chats, nil
 }
 
@@ -469,8 +478,10 @@ func workbenchChatsTx(tx *sql.Tx, id int64) ([]int64, error) {
 		WHERE r.project_id = ?
 		UNION SELECT c.id FROM targets t
 		JOIN chat_conversations c ON c.context_type = ? AND c.context_id = CAST(t.id AS TEXT)
-		WHERE t.project_id = ?`,
-		SpecReviewThreadContextType, AskExplainContextType, prefix, prefix, id, WatchmanGoalContextType, id)
+		WHERE t.project_id = ?
+		UNION SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
+		SpecReviewThreadContextType, AskExplainContextType, prefix, prefix, id, WatchmanGoalContextType, id,
+		OrchestratorContextType, id)
 	if err != nil {
 		return nil, fmt.Errorf("deleting workbench %d: reading its chats: %w", id, err)
 	}

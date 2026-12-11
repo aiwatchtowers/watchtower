@@ -102,6 +102,10 @@ CREATE INDEX idx_chat_attachments_conversation ON chat_attachments(conversation_
 index	idx_chat_attachments_project
 CREATE INDEX idx_chat_attachments_project ON chat_attachments(project_id)
 
+index	idx_chat_conversations_orchestrator
+CREATE UNIQUE INDEX idx_chat_conversations_orchestrator
+ON chat_conversations(context_id) WHERE context_type = 'orchestrator'
+
 index	idx_chat_conversations_project
 CREATE INDEX idx_chat_conversations_project ON chat_conversations(project_id)
 
@@ -445,6 +449,9 @@ CREATE INDEX idx_messages_ts_unix ON messages(ts_unix)
 
 index	idx_messages_user_id
 CREATE INDEX idx_messages_user_id ON messages(user_id)
+
+index	idx_orchestrator_turns_created
+CREATE INDEX idx_orchestrator_turns_created ON orchestrator_turns(created_at)
 
 index	idx_owner_asks_project
 CREATE INDEX idx_owner_asks_project ON owner_asks(project_id, status, created_at)
@@ -2641,6 +2648,33 @@ CREATE TABLE 'messages_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
 
 table	messages_fts_idx
 CREATE TABLE 'messages_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+
+table	orchestrator_now
+CREATE TABLE orchestrator_now (
+workbench_id INTEGER PRIMARY KEY,
+body TEXT NOT NULL,
+trigger TEXT NOT NULL,
+built_at TEXT NOT NULL,
+error TEXT,
+error_at TEXT
+)
+
+table	orchestrator_turns
+CREATE TABLE orchestrator_turns (
+turn_id TEXT PRIMARY KEY,
+conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+owner_message_id INTEGER NOT NULL,
+created_at TEXT NOT NULL
+)
+
+table	orchestrator_undo
+CREATE TABLE orchestrator_undo (
+action_id INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE,
+kind TEXT NOT NULL,
+before_json TEXT NOT NULL,
+after_json TEXT NOT NULL,
+undone_at TEXT
+)
 
 table	owner_asks
 CREATE TABLE "owner_asks" (
@@ -6480,6 +6514,27 @@ GROUP BY up.ancestor
 0	segid		notnull=1	dflt=NULL	pk=1
 1	term		notnull=1	dflt=NULL	pk=2
 2	pgno		notnull=0	dflt=NULL	pk=0
+
+## orchestrator_now
+0	workbench_id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	body	TEXT	notnull=1	dflt=NULL	pk=0
+2	trigger	TEXT	notnull=1	dflt=NULL	pk=0
+3	built_at	TEXT	notnull=1	dflt=NULL	pk=0
+4	error	TEXT	notnull=0	dflt=NULL	pk=0
+5	error_at	TEXT	notnull=0	dflt=NULL	pk=0
+
+## orchestrator_turns
+0	turn_id	TEXT	notnull=0	dflt=NULL	pk=1
+1	conversation_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	owner_message_id	INTEGER	notnull=1	dflt=NULL	pk=0
+3	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## orchestrator_undo
+0	action_id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	kind	TEXT	notnull=1	dflt=NULL	pk=0
+2	before_json	TEXT	notnull=1	dflt=NULL	pk=0
+3	after_json	TEXT	notnull=1	dflt=NULL	pk=0
+4	undone_at	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## owner_asks
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

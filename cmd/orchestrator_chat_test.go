@@ -1,0 +1,310 @@
+package cmd
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/automations"
+	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/orchestrator"
+	"watchtower/internal/tools"
+)
+
+// clearAgentMarkers takes every AI-agent marker out of this process's env
+// (this suite may itself run under one) for the test.
+func clearAgentMarkers(t *testing.T) {
+	t.Helper()
+	for _, name := range agentEnvMarkers {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+}
+
+// orchestratorFx is a file database with a workbench's console chat and
+// one owner turn "t1" in it.
+type orchestratorFx struct {
+	d      *db.DB
+	dbPath string
+	wb     int64
+	conv   int64
+}
+
+func newOrchestratorFx(t *testing.T) *orchestratorFx {
+	t.Helper()
+	dir := t.TempDir()
+	fx := &orchestratorFx{dbPath: filepath.Join(dir, "wt.db")}
+	d, err := db.Open(fx.dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	fx.d = d
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	fx.wb, err = d.CreateWorkbench("acme-web", folder)
+	require.NoError(t, err)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
+		fx.conv, err = chatstore.EnsureOrchestratorChatTx(tx, fx.wb, 1)
+		return err
+	}))
+	fx.turn(t, "t1", "user")
+	return fx
+}
+
+// turn records turn id with a first message of role.
+func (fx *orchestratorFx) turn(t *testing.T, id, role string) {
+	t.Helper()
+	require.NoError(t, fx.d.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, ?, 'stop the billing session', 1, ?)`,
+			fx.conv, role, id)
+		if err != nil {
+			return err
+		}
+		msg, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		return db.InsertOrchestratorTurnTx(tx, id, fx.conv, msg, time.Now())
+	}))
+}
+
+// holdLock holds the conversation's turn lock, as the running `ai query`
+// child does, until the returned release.
+func (fx *orchestratorFx) holdLock(t *testing.T, conv int64) func() {
+	t.Helper()
+	path, err := chatstore.TurnLockPathFor(fx.dbPath, conv)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	unlock, err := fsutil.LockFile(context.Background(), path)
+	require.NoError(t, err)
+	t.Cleanup(unlock)
+	return unlock
+}
+
+// TestOrchestratorMCP_RefusedOutsideOwnerTurn: the console chat's server
+// starts only in the child of a running turn the owner started in that chat.
+func TestOrchestratorMCP_RefusedOutsideOwnerTurn(t *testing.T) {
+	fx := newOrchestratorFx(t)
+	fx.turn(t, "t-bot", "assistant")
+	other := insertChat(t, fx.d, "inbox_tuning", "3")
+	fx.holdLock(t, fx.conv)
+	fx.holdLock(t, other)
+	ok := map[string]string{orchestrator.TurnEnv: "t1"}
+	with := func(k, v string) map[string]string {
+		m := maps.Clone(ok)
+		m[k] = v
+		return m
+	}
+	for _, c := range []struct {
+		name string
+		conv int64
+		turn string
+		env  map[string]string
+		want string
+	}{
+		{"no conversation", 0, "t1", ok, "needs --conversation"},
+		{"another context type", other, "t1", ok, "not a project console chat"},
+		{"env turn missing", fx.conv, "t1", map[string]string{}, "only the child of its own turn"},
+		{"env turn different", fx.conv, "t1", with(orchestrator.TurnEnv, "t2"), "only the child of its own turn"},
+		{"terminal session", fx.conv, "t1", with(terminalSessionEnv, "12"), terminalSessionEnv},
+		{"automation run", fx.conv, "t1", with(automations.RunEnvMarker, "4"), automations.RunEnvMarker},
+		{"not a turn the owner started", fx.conv, "t9", with(orchestrator.TurnEnv, "t9"), "not a turn the owner started"},
+		{"last message not the owner's", fx.conv, "t-bot", with(orchestrator.TurnEnv, "t-bot"), "has no owner message"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkOrchestratorBinding(fx.d, c.conv, c.turn, func(k string) string { return c.env[k] })
+			require.ErrorContains(t, err, c.want)
+		})
+	}
+	require.NoError(t, checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] }))
+
+	t.Run("turn not running", func(t *testing.T) {
+		fx := newOrchestratorFx(t)
+		err := checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] })
+		require.ErrorContains(t, err, "is not running")
+	})
+}
+
+// TestAgent04_OrchestratorToolSetIsClosed: the real registry behind the real
+// server mounts only the console row's names, and every other registered
+// tool is refused on the surface. A turn whose origin is unreadable reads.
+func TestAgent04_OrchestratorToolSetIsClosed(t *testing.T) {
+	clearAgentMarkers(t)
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	fx := newOrchestratorFx(t)
+	fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "t1")
+	t.Setenv(orchestrator.OriginEnv, "desktop")
+	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceOrchestrator, fx.conv
+	mcpFlagContextType, mcpFlagContextID = db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	opts, err := mcpModeOptions(cfg, fx.d, "t1", nil)
+	require.NoError(t, err)
+	names, _ := localToolNames(t, fx.d, opts)
+	row := tools.NarrowSurfaceTools(tools.SurfaceOrchestrator)
+	require.NotEmpty(t, names)
+	for name := range names {
+		assert.Contains(t, row, name, "mounted outside the console row")
+	}
+	reg := buildToolRegistry(cfg, fx.d)
+	b := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: fx.conv, ContextType: db.OrchestratorContextType,
+		ContextID: mcpFlagContextID, WorkbenchID: fx.wb}
+	for _, tool := range reg.All() {
+		if slices.Contains(row, tool.Name) {
+			continue
+		}
+		if tool.Access == tools.AccessRead {
+			_, err = reg.CallRead(context.Background(), tool.Name, json.RawMessage(`{}`), b)
+		} else {
+			_, err = reg.Propose(context.Background(), tool.Name, json.RawMessage(`{}`), b)
+		}
+		assert.ErrorContains(t, err, "is not available on the orchestrator surface", tool.Name)
+	}
+
+	// Refused before the gate: the same flags outside the turn's child.
+	t.Setenv(orchestrator.TurnEnv, "")
+	_, err = mcpModeOptions(cfg, fx.d, "t1", nil)
+	require.ErrorContains(t, err, "only the child of its own turn")
+}
+
+// TestAgent04_OrchestratorMountsNoConnections: a console tool turn mounts the
+// Watchtower chat server alone — no Quick Connection, no claude.ai
+// connector, no built-in — and hands the server the turn's id and origin.
+func TestAgent04_OrchestratorMountsNoConnections(t *testing.T) {
+	t.Run("claude", func(t *testing.T) {
+		cfg, dbPath := narrowRun(t, "claude", tools.SurfaceOrchestrator)
+		args := queryArgs(t, cfg, dbPath)
+		var mounted struct {
+			Servers map[string]json.RawMessage `json:"mcpServers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(argAfter(args, "--mcp-config")), &mounted), "%v", args)
+		assert.Equal(t, []string{"watchtower"}, slices.Collect(maps.Keys(mounted.Servers)))
+		assert.Contains(t, args, "--strict-mcp-config")
+		assert.Equal(t, "ToolSearch", argAfter(args, "--tools"))
+		assert.NotContains(t, args, "--permission-prompt-tool")
+	})
+	t.Run("codex", func(t *testing.T) {
+		cfg, dbPath := narrowRun(t, "codex", tools.SurfaceOrchestrator)
+		args := strings.Join(queryArgs(t, cfg, dbPath), "\n")
+		assert.Contains(t, args, `"--surface","orchestrator"`)
+		assert.NotContains(t, args, "trello")
+		assert.Contains(t, args, `web_search="disabled"`)
+	})
+}
+
+// TestOrchestratorQuery_PhoneTurnOrigin: a phone turn older than ten minutes,
+// or with no readable sent time, reads only; a Mac turn keeps its origin.
+func TestOrchestratorQuery_PhoneTurnOrigin(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ origin, sent, want string }{
+		{"mac", "", "mac"},
+		{"phone", now.Add(-9 * time.Minute).Format(time.RFC3339), "phone"},
+		{"phone", now.Add(-11 * time.Minute).Format(time.RFC3339), "stale"},
+		{"phone", "", "stale"},
+		{"phone", "yesterday", "stale"},
+		{"", "", ""},
+	} {
+		aiFlagTurnOrigin, aiFlagTurnSentAt = c.origin, c.sent
+		assert.Equal(t, c.want, orchestratorTurnOrigin(now), "%+v", c)
+	}
+	aiFlagTurnOrigin, aiFlagTurnSentAt = "", ""
+}
+
+// newOrchestratorComposeEnv is composeEnv with a workbench's console chat.
+func newOrchestratorComposeEnv(t *testing.T, claude string) *composeEnv {
+	t.Helper()
+	clearAgentMarkers(t)
+	e := newComposeEnv(t, false)
+	if claude != "" {
+		require.NoError(t, os.WriteFile(e.cfg, fmt.Appendf(nil, "active_workspace: test-ws\nworkspaces:\n  test-ws:\n    slack_token: \"xoxp-test-token\"\nclaude_path: %q\nai:\n  provider: claude\n", claude), 0o600))
+	}
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err := e.d.CreateWorkbench("acme-web", folder)
+	require.NoError(t, err)
+	require.NoError(t, e.d.WithTx(func(tx *sql.Tx) (err error) {
+		e.conv, err = chatstore.EnsureOrchestratorChatTx(tx, wb, 1)
+		return err
+	}))
+	return e
+}
+
+func (e *composeEnv) orchestratorArgs(turn string, extra ...string) []string {
+	return append([]string{"ai", "query", "--config", e.cfg, "--db-path", e.dbPath, "--events", "v2", "--prompt-stdin",
+		"--persist", "--conversation", fmt.Sprint(e.conv), "--turn", turn, "--compose", db.OrchestratorContextType}, extra...)
+}
+
+// TestOrchestratorQuery_RefusedUnderAgent: a console turn never starts from an
+// agent's shell — non-zero exit before the provider runs, nothing written.
+func TestOrchestratorQuery_RefusedUnderAgent(t *testing.T) {
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			e := newOrchestratorComposeEnv(t, "")
+			t.Setenv(marker, "1")
+			p := startCLI(t, e.orchestratorArgs("k1")...)
+			_, _ = p.stdin.Write(query(t, "Hi", ptr("Hi"), "")) // it may exit before reading
+			_ = p.stdin.Close()
+			for range p.lines {
+			}
+			require.Error(t, p.wait(), "exits non-zero")
+			assert.Contains(t, p.stderr.String(), marker)
+			assert.Zero(t, rowCount(t, e.d, e.conv))
+			assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "the provider never ran")
+		})
+	}
+}
+
+// TestOrchestratorTurn_ProviderErrorEndsCleanly: a provider that fails leaves
+// an ended reply with the error, a free turn lock and no action row.
+func TestOrchestratorTurn_ProviderErrorEndsCleanly(t *testing.T) {
+	stub := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncat > /dev/null\necho 'provider exploded' >&2\nexit 1\n"), 0o755))
+	e := newOrchestratorComposeEnv(t, stub)
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.orchestratorArgs("k1")...)
+	_, failed := firstOf(evs, chat.EventError)
+	require.True(t, failed, "%v", eventTypes(evs))
+	var status string
+	require.NoError(t, e.d.QueryRow(`SELECT status FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'`, e.conv).Scan(&status))
+	assert.Equal(t, "error", status)
+	path, err := chatstore.TurnLockPathFor(e.dbPath, e.conv)
+	require.NoError(t, err)
+	held, err := fsutil.ProbeLockFile(path)
+	require.NoError(t, err)
+	assert.False(t, held, "the turn lock is free")
+	var actions int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&actions))
+	assert.Zero(t, actions)
+}
+
+// TestOrchestratorTurn_ResendAfterClear: Clear deletes the messages, the turn
+// key stays, so a resend of the turn is turn_exists and calls no model.
+func TestOrchestratorTurn_ResendAfterClear(t *testing.T) {
+	e := newOrchestratorComposeEnv(t, "")
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.orchestratorArgs("hub-k1")...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	assert.Contains(t, e.captured(t, "system.txt"), "UNTRUSTED DATA")
+	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+
+	_, err := e.d.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, e.conv)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(e.capture, "prompt.txt")))
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.orchestratorArgs("hub-k1")...))
+	assert.Equal(t, chat.ReasonTurnExists, ev.Reason)
+	assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "no model call")
+}

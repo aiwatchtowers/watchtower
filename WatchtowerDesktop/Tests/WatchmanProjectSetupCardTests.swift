@@ -88,4 +88,37 @@ final class WatchmanProjectSetupCardTests: XCTestCase {
         editing.saving.insert(.goal(workbench: 1))
         XCTAssertTrue(try section(editing: editing).inspect().find(button: "Retry").isDisabled())
     }
+
+    /// The card asks who approves above who merges, with its hint; the
+    /// section shows the three rows under Who approves.
+    func testReviewRowsInTheCardAndTheSection() async throws {
+        let settings = WatchmanSetupFixtures.settings(reviews: [:])
+        let rows = WatchmanSetupFixtures.rows(reviews: [:])
+        let model = WatchmanProjectSetupModel(
+            workbenchID: 1, runner: ScriptedSetupRunner(settings: settings), rows: rows,
+            settings: try JSONDecoder().decode(WatchmanProjectSettings.self, from: Data(settings.utf8))
+        ) { _ in rows }
+        let card = try WatchmanProjectSetupCardContent(model: model).inspect()
+        XCTAssertNoThrow(try card.find(text: WatchmanSetupCopy.reviewsQuestion))
+        XCTAssertNoThrow(try card.find(text: WatchmanSetupFixtures.reviewLastHint))
+        XCTAssertNoThrow(try card.find(text: "how it is split into tasks"))
+        XCTAssertNoThrow(try card.find(text: "Three things for acme-web"))
+
+        let section = try WatchmanProjectSettingsContent(model: model).inspect()
+        XCTAssertNoThrow(try section.find(text: WatchmanSetupCopy.whoApproves))
+        XCTAssertEqual(try section.findAll(WatchmanReviewRows.self).count, 1)
+        XCTAssertNoThrow(try section.find(text: "mockups and layouts"))
+    }
+
+    /// A row with no selection: a click on Watchman picks it (the section
+    /// saves it). A click on the selected segment does nothing.
+    func testUnselectedRowPicksWatchman() throws {
+        var picks: [WatchmanReviewDoc: WatchmanReviewer] = [:]
+        let rows = WatchmanReviewRows(docs: [.plan], selection: { _ in nil }, onPick: { picks[$0] = $1 })
+        let toggles = try rows.inspect().findAll(ViewType.Toggle.self)
+        XCTAssertEqual(toggles.count, 2)
+        XCTAssertFalse(try toggles[1].isOn())
+        try toggles[1].tap()
+        XCTAssertEqual(picks, [.plan: .watchman])
+    }
 }

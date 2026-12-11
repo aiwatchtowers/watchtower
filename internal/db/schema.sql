@@ -4343,3 +4343,38 @@ CREATE TABLE IF NOT EXISTS chat_tool_rules (
     created_at TEXT NOT NULL,             -- RFC 3339 UTC
     UNIQUE (tool, pattern)
 );
+
+-- Watchman orchestrator (00225): the Now paragraph of a workbench (one writer,
+-- BuildNow's upsert; no foreign key, DeleteWorkbench and Merge handle the row).
+CREATE TABLE IF NOT EXISTS orchestrator_now (
+    workbench_id INTEGER PRIMARY KEY,
+    body         TEXT NOT NULL,
+    trigger      TEXT NOT NULL,
+    built_at     TEXT NOT NULL,
+    error        TEXT,
+    error_at     TEXT
+);
+
+-- What Undo of an orchestrator action restores; one row per action.
+CREATE TABLE IF NOT EXISTS orchestrator_undo (
+    action_id   INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json  TEXT NOT NULL,
+    undone_at   TEXT
+);
+
+-- The phone's turn keys (turn id hub-<client_key>), apart from the messages so a
+-- resend after a Clear still finds its turn. Deleting the conversation deletes
+-- them; owner_message_id is not a key (the message may be gone).
+CREATE TABLE IF NOT EXISTS orchestrator_turns (
+    turn_id           TEXT PRIMARY KEY,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    owner_message_id  INTEGER NOT NULL,
+    created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
+
+-- One orchestrator chat per workbench (context_id = the workbench id).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
+    ON chat_conversations(context_id) WHERE context_type = 'orchestrator';

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +18,15 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/automations"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/connectmcp"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	internalmcp "watchtower/internal/mcp"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
 )
@@ -268,6 +272,14 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if err := checkNarrowContext(database, binding.Surface, binding.ConversationID, binding.ContextID); err != nil {
 		return nil, err
 	}
+	if binding.Surface == tools.SurfaceOrchestrator {
+		if err := checkOrchestratorBinding(database, binding.ConversationID, turn, os.Getenv); err != nil {
+			return nil, err
+		}
+		// What this turn may write: the origin `ai query` read (a phone
+		// turn's grants); anything unreadable reads only.
+		binding.TurnGate = orchestrator.ParseAccess(os.Getenv(orchestrator.OriginEnv), os.Getenv(orchestrator.GrantsEnv)).Allows
+	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
 }
@@ -337,6 +349,69 @@ func checkComposedBinding(surface string, conversation int64, contextType string
 	}
 	if contextType != want {
 		return fmt.Errorf("--surface %s needs --context-type %s", surface, want)
+	}
+	return nil
+}
+
+// checkOrchestratorBinding is who may mount the console chat's tools (spec
+// 2026-12-09-watchman-orchestrator-design §6.2, Binding), checked after the
+// composed checks: conversation is a console chat; turn is its turn the owner
+// started (an orchestrator_turns row whose owner message has role user) and
+// is running (its turn lock is held); env carries that turn in
+// WATCHTOWER_ORCHESTRATOR_TURN, which only `ai query --compose orchestrator`
+// sets on its own child; and env carries no terminal session's or automation
+// run's marker. The provider CLI's own markers (CLAUDECODE, CODEX_*) are not
+// checked here: the claude CLI sets CLAUDECODE on every MCP server it starts,
+// and `ai query` refused to start the turn under any of them.
+func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, env func(string) string) error {
+	refuse := func(format string, a ...any) error {
+		return fmt.Errorf("--surface %s: "+format, append([]any{tools.SurfaceOrchestrator}, a...)...)
+	}
+	ctx := context.Background()
+	if conversation <= 0 {
+		return refuse("needs --conversation N")
+	}
+	if _, err := orchestrator.ContextID(ctx, database, conversation); err != nil {
+		return refuse("%w", err)
+	}
+	if turn == "" || env(orchestrator.TurnEnv) != turn {
+		return refuse("serves only the child of its own turn (%s=<--turn>)", orchestrator.TurnEnv)
+	}
+	for _, name := range []string{terminalSessionEnv, automations.RunEnvMarker} {
+		if env(name) != "" {
+			return refuse("refused under an agent (%s is set)", name)
+		}
+	}
+	ownerID, found, err := db.OrchestratorTurn(database, conversation, turn)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if !found {
+		return refuse("turn %q is not a turn the owner started in conversation %d", turn, conversation)
+	}
+	var role string
+	err = database.QueryRowContext(ctx, `SELECT role FROM chat_messages WHERE id = ? AND conversation_id = ?`,
+		ownerID, conversation).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "user") {
+		return refuse("turn %q has no owner message", turn)
+	}
+	if err != nil {
+		return refuse("reading the turn's owner message: %w", err)
+	}
+	var file string
+	if err := database.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return refuse("reading the database file: %w", err)
+	}
+	lockPath, err := chatstore.TurnLockPathFor(file, conversation)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	held, err := fsutil.ProbeLockFile(lockPath)
+	if err != nil {
+		return refuse("probing the turn lock: %w", err)
+	}
+	if !held {
+		return refuse("turn %q is not running", turn)
 	}
 	return nil
 }

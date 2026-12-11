@@ -244,6 +244,21 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
 	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
+	// The orchestrator chat's retention and its workbench delete/merge (#2731): deletes and
+	// existence checks on conversation rows, no text read.
+	"db/orchestrator.go:DeleteOrchestratorHistoryBefore": "retention: deletes old messages of orchestrator chats, no text read",
+	"db/orchestrator.go:deleteWorkbenchOrchestratorTx":   "deletes a workbench's orchestrator chat, no text read",
+	"db/orchestrator.go:MergeOrchestratorChatTx":         "re-keys or drops the merged workbench's orchestrator chat, existence check only",
+	// The Watchman tab's feed (#2731): rendered on the Mac and in the phone's
+	// in-memory slice, never stored or handed to a model.
+	"orchestrator/feed.go:orchestratorChat": "the orchestrator conversation's id only, no text",
+	"orchestrator/feed.go:feedMessages":     "the console feed's messages, display only, like chatengine/feed.go:chatFeedMessageRowsTx",
+	"orchestrator/feed.go:feedActions":      "existence and time of the turn's messages, no text",
+	// The console chat's turn (#2731), like the Watchman chat's.
+	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
+	"chatstore/embedded.go:recordOrchestratorTurnTx": "reads the turn's conversation context_type to record its turn key; no text",
+	"orchestrator/compose.go:ContextID":              "reads a console chat's context_type and context_id (its workbench); no text",
+	"orchestrator/compose.go:history":                "a console turn's own conversation rows replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

@@ -274,4 +274,21 @@ final class WatchmanArmingCopyTests: XCTestCase {
         XCTAssertTrue(WatchmanArmReply(protectionWarning: Copy.protectionWarning).needsSheet)
         XCTAssertTrue(WatchmanArmReply(hooksWarning: "guard cannot be installed").needsSheet)
     }
+
+    /// The tray's line for sessions on projects without approvers (spec §5).
+    func testLeftOutReviewsLine() {
+        XCTAssertEqual(Copy.leftOutReviewsLine(1), "1 running session is on a project where you have not chosen who "
+            + "approves, so it is left out. Hand it over from the session itself.")
+        XCTAssertEqual(Copy.leftOutReviewsLine(2), "2 running sessions are on projects where you have not chosen who "
+            + "approves, so they are left out. Hand each over from the session itself.")
+        XCTAssertEqual(WatchmanLeftOut(noGoal: 1, mergingUnset: 1, reviewsUnset: 2).lines,
+                       [Copy.leftOutLine(1), Copy.leftOutReviewsLine(2), Copy.leftOutMergingLine(1)])
+        XCTAssertFalse(WatchmanLeftOut(reviewsUnset: 1).isEmpty)
+        XCTAssertEqual(Copy.reviewsQuestion, "Who approves on this project")
+        XCTAssertEqual(Copy.reviewsUnread("database is locked"),
+                       "Could not read who approves on this project: database is locked")
+        XCTAssertEqual(Copy.reviewsSetElsewhere, "Who approves was set elsewhere. Check it, then hand over again.")
+        XCTAssertEqual(Copy.reviewsToChoose,
+                       "Choose who approves the design, the spec and the plan, then hand over again.")
+    }
 }

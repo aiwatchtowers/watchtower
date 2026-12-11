@@ -233,6 +233,9 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 	if explain && !ok {
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
+	if x.Type == db.OrchestratorContextType {
+		return orchestratorChatNew(ctx, c, x.ID)
+	}
 	return write(ctx, c, "This project no longer exists.", func(tx *sql.Tx) (api.ChatNewResponse, error) {
 		if explain {
 			// A "Not clear?" chat only for a live workbench, checked in the
@@ -267,6 +270,45 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 			q.Routing.Provider, nullString(q.Routing.Model), id)
 		return api.ChatNewResponse{ConversationID: id}, err
 	})
+}
+
+// orchestratorChatNew is chat.new for a workbench's console chat: always the
+// one chat of the workbench (EnsureOrchestratorChatTx), whatever Reuse says,
+// and only for a live workbench.
+func orchestratorChatNew(ctx context.Context, c *tower.Ctx, rawID string) (api.ChatNewResponse, error) {
+	wb, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || wb <= 0 || strconv.FormatInt(wb, 10) != rawID {
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
+	}
+	return write(ctx, c, "This project no longer exists.", func(tx *sql.Tx) (api.ChatNewResponse, error) {
+		live, err := db.WorkbenchExistsTx(tx, wb)
+		if err != nil {
+			return api.ChatNewResponse{}, err
+		}
+		if !live {
+			return api.ChatNewResponse{}, errWorkbenchGone
+		}
+		id, err := EnsureOrchestratorChatTx(tx, wb, seconds(c.Now()))
+		return api.ChatNewResponse{ConversationID: id}, err
+	})
+}
+
+// EnsureOrchestratorChatTx is workbench wb's console chat, created on first
+// use: one per workbench (the unique partial index of 00225 makes a second
+// insert a no-op, so two first uses at once still share one chat). Its
+// project_id stays NULL: that column points at AI Chat projects.
+func EnsureOrchestratorChatTx(tx *sql.Tx, wb int64, now float64) (int64, error) {
+	ctxID := strconv.FormatInt(wb, 10)
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, ?, ?, ?)`, db.OrchestratorContextType, ctxID, now, now); err != nil {
+		return 0, fmt.Errorf("creating the console chat of workbench %d: %w", wb, err)
+	}
+	var id int64
+	if err := tx.QueryRow(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = ?`,
+		db.OrchestratorContextType, ctxID).Scan(&id); err != nil {
+		return 0, fmt.Errorf("reading the console chat of workbench %d: %w", wb, err)
+	}
+	return id, nil
 }
 
 // insertContextChatTx is ChatConversationQueries.create.
@@ -547,7 +589,7 @@ const TuneContextType = "inbox_tuning"
 // ComposedContextTypes are the chats whose turns `ai query --compose` builds
 // (cmd's composeKinds): the hub's tune_turn, tune_cancel and tune_feed act on
 // these and on no other chat.
-var ComposedContextTypes = []string{TuneContextType, db.WatchmanGoalContextType}
+var ComposedContextTypes = []string{TuneContextType, db.WatchmanGoalContextType, db.OrchestratorContextType}
 
 // removeTurnLock removes a deleted composed chat's turn lock file, after the
 // delete committed: a composed turn started later is refused by
