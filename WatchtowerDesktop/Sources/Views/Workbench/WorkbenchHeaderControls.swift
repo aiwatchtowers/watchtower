@@ -111,6 +111,7 @@ struct WorkbenchHeaderControls: View {
     /// stays open, on screen, with the Files pane's refusal dialog.
     @ViewBuilder private func fileTab(isOn: Bool) -> some View {
         let tabs = vm.codeFiles.tabs(for: vm.activeCodeRoot(project: project))
+        let shown = vm.pendingFileCloseRefusals(project: project)
         if let path = tabs.active ?? tabs.paths.last {
             HStack(spacing: 0) {
                 viewTab(.files, title: Self.fileTabTitle(path), systemImage: "doc.text", isOn: isOn, help: path)
@@ -124,14 +125,17 @@ struct WorkbenchHeaderControls: View {
                 .help("Close the open files")
                 .accessibilityLabel("Close the open files")
             }
-            .codeCloseRefusals(fileCloseRefusals) { _ in vm.discardFileCloseRefusals(project: project) }
+            .codeCloseRefusals(refusalsBinding(shown)) { _ in
+                if let shown { vm.discardFileCloseRefusals(shown, project: project) }
+            }
         }
     }
 
-    private var fileCloseRefusals: Binding<[CodeFilesCenter.Refusal]> {
-        let id = project.id
-        return Binding(get: { vm.pendingFileCloseRefusals(project: project)?.refusals ?? [] },
-                       set: { if $0.isEmpty { vm.fileCloseRefusals[id] = nil } else { vm.fileCloseRefusals[id]?.refusals = $0 } })
+    /// The dialog bound to the refusal it shows (`shown`): its Cancel
+    /// dismisses that refusal only, never a newer one.
+    private func refusalsBinding(_ shown: FileCloseRefusals?) -> Binding<[CodeFilesCenter.Refusal]> {
+        Binding(get: { shown?.refusals ?? [] },
+                set: { if $0.isEmpty, let shown { vm.dismissFileCloseRefusals(shown, project: project) } })
     }
 
     static let fileTabMaxLength = 24

@@ -126,7 +126,7 @@ extension WorkbenchesViewModel {
     }
 
     /// The root's folder is still on the bench (home always is).
-    private func isLiveFolderRoot(_ root: CodeRoot, projectID: Int64) -> Bool {
+    func isLiveFolderRoot(_ root: CodeRoot, projectID: Int64) -> Bool {
         guard let folderID = root.folderID else { return true }
         return benchFolders[projectID]?.folder(folderID).map { !$0.isRemoved } ?? false
     }

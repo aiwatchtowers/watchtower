@@ -890,8 +890,11 @@ extension WorkbenchesViewModel {
     }
 }
 
-/// The file tab's refused closes and the code root they belong to.
+/// One close of the file tab that refused to save (#2731 §4.1): the code
+/// root it was refused in, its reasons, and an identity, so the dialog that
+/// shows it discards or dismisses exactly it and never a newer one.
 struct FileCloseRefusals: Equatable {
+    let id = UUID()
     let root: CodeRoot
     var refusals: [CodeFilesCenter.Refusal]
 }
@@ -899,34 +902,64 @@ struct FileCloseRefusals: Equatable {
 extension WorkbenchesViewModel {
     /// The file tab's ✕ (#2731 §4.1): every open file closes, each saved
     /// first; one whose save is refused stays open and on screen, its
-    /// reasons in `fileCloseRefusals` for the Files pane's dialog. The last
-    /// one closed, Files gives its place back (`settleFilesPane`).
+    /// reasons kept per root in `fileCloseRefusals` for the header's dialog.
+    /// Showing Files may hand the page to another root (a lone Files pane
+    /// follows the live session's), so the refused root is kept the page's.
+    /// The last one closed, Files gives its place back (`settleFilesPane`).
     func closeOpenFiles(project: Workbench) async {
         let root = activeCodeRoot(project: project)
         let refused = await codeFiles.close(codeFiles.tabs(for: root).paths, root: root)
-        fileCloseRefusals[project.id] = refused.isEmpty ? nil : FileCloseRefusals(root: root, refusals: refused)
+        var byRoot = (fileCloseRefusals[project.id] ?? [:]).compactMapValues { liveRefusals($0, projectID: project.id) }
+        byRoot[root] = refused.isEmpty ? nil : FileCloseRefusals(root: root, refusals: refused)
+        fileCloseRefusals[project.id] = byRoot.isEmpty ? nil : byRoot
         if refused.isEmpty {
             settleFilesPane(project: project)
         } else {
             await showView(.files, project: project)
+            selectFilesRoot(root, project: project)
         }
     }
 
-    /// The file tab's refused closes the header shows: only while the page
-    /// is on the root they were refused in, so the dialog never sits over
-    /// another root's files. They wait meanwhile and show again on return.
+    /// The refusal the header shows: the page's root's, so the dialog never
+    /// sits over another root's files; another root's waits and shows again
+    /// on return.
     func pendingFileCloseRefusals(project: Workbench) -> FileCloseRefusals? {
-        guard let pending = fileCloseRefusals[project.id], pending.root == activeCodeRoot(project: project) else {
+        fileCloseRefusals[project.id]?[activeCodeRoot(project: project)].flatMap {
+            liveRefusals($0, projectID: project.id)
+        }
+    }
+
+    /// The dialog's Close and Discard Edits for the refusal it showed: its
+    /// tabs close unsaved in its root. A refusal replaced meanwhile by a
+    /// newer close is left alone — the newer one has its own dialog.
+    func discardFileCloseRefusals(_ shown: FileCloseRefusals, project: Workbench) {
+        guard removeFileCloseRefusals(shown, projectID: project.id) else { return }
+        codeFiles.discardAndClose(shown.refusals.map(\.path), root: shown.root)
+    }
+
+    /// The dialog's Cancel (or dismissal) for the refusal it showed.
+    func dismissFileCloseRefusals(_ shown: FileCloseRefusals, project: Workbench) {
+        removeFileCloseRefusals(shown, projectID: project.id)
+    }
+
+    @discardableResult
+    private func removeFileCloseRefusals(_ shown: FileCloseRefusals, projectID: Int64) -> Bool {
+        guard fileCloseRefusals[projectID]?[shown.root]?.id == shown.id else { return false }
+        fileCloseRefusals[projectID]?[shown.root] = nil
+        if fileCloseRefusals[projectID]?.isEmpty == true { fileCloseRefusals[projectID] = nil }
+        return true
+    }
+
+    /// A refusal while it is live: its root not removed and still on the
+    /// bench, only its tabs still open; nil once none is.
+    private func liveRefusals(_ pending: FileCloseRefusals, projectID: Int64) -> FileCloseRefusals? {
+        guard !codeFiles.removedRoots.contains(pending.root), isLiveFolderRoot(pending.root, projectID: projectID) else {
             return nil
         }
-        return pending
-    }
-
-    /// The header dialog's Close and Discard Edits: the refused tabs close
-    /// unsaved, in the root they were refused in.
-    func discardFileCloseRefusals(project: Workbench) {
-        guard let pending = fileCloseRefusals.removeValue(forKey: project.id) else { return }
-        codeFiles.discardAndClose(pending.refusals.map(\.path), root: pending.root)
+        let open = codeFiles.tabs(for: pending.root).paths
+        var live = pending
+        live.refusals.removeAll { !open.contains($0.path) }
+        return live.refusals.isEmpty ? nil : live
     }
 
     /// Files leaves the page with its last open file (#2731 §4.1): a split

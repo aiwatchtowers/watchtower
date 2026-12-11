@@ -699,9 +699,10 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
         await vm.closeOpenFiles(project: s.project)
 
-        XCTAssertEqual(vm.fileCloseRefusals[p]?.refusals.map(\.path), ["Makefile"])
-        XCTAssertEqual(vm.fileCloseRefusals[p]?.refusals.first?.reason, CodeFileBuffer.Problem.conflict.message)
-        XCTAssertEqual(vm.fileCloseRefusals[p]?.root, root)
+        let pending = try XCTUnwrap(vm.pendingFileCloseRefusals(project: s.project))
+        XCTAssertEqual(pending.refusals.map(\.path), ["Makefile"])
+        XCTAssertEqual(pending.refusals.first?.reason, CodeFileBuffer.Problem.conflict.message)
+        XCTAssertEqual(pending.root, root)
         XCTAssertTrue(vm.layout(projectID: p).isShowing(.files))
         XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile"])
 
@@ -724,10 +725,91 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         vm.selectedFilesRoot[p] = nil
         XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.root, root, "back on its root, it shows again")
         vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
-        vm.discardFileCloseRefusals(project: s.project)
+        vm.discardFileCloseRefusals(pending, project: s.project)
         XCTAssertNil(vm.fileCloseRefusals[p])
         XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, [], "the refused root's tab closed")
         XCTAssertEqual(vm.codeFiles.tabs(for: otherRoot).paths, ["Makefile"], "the other root's tab is untouched")
+    }
+
+    /// `path` open in `root` with an edit whose save is refused (the file
+    /// changed on disk under it: a conflict).
+    private func openConflicted(_ path: String, root: CodeRoot, in vm: WorkbenchesViewModel) throws {
+        let url = root.folder.appendingPathComponent(path)
+        try "a\n".write(to: url, atomically: true, encoding: .utf8)
+        vm.codeFiles.open(path, root: root, preview: false)
+        let buffer = vm.codeFiles.buffer(for: root, relPath: path)
+        buffer.loadIfNeeded()
+        try "b\n".write(to: url, atomically: false, encoding: .utf8)
+        buffer.edited("mine\n", base: 0)
+    }
+
+    /// The header's refusal dialog as rendered now.
+    private func refusalDialog(_ sut: WorkbenchHeaderControls) throws -> InspectableView<ViewType.ConfirmationDialog> {
+        try sut.inspect().find(ViewType.HStack.self) { (try? $0.confirmationDialog()) != nil }.confirmationDialog()
+    }
+
+    /// The dialog's Close and Discard acts on the refusal it showed: a newer
+    /// close that refused again before the owner confirmed is left alone
+    /// (its own dialog takes the place), nothing it lists is discarded.
+    func testDiscardActsOnTheRefusalTheDialogShowed() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        try openConflicted("Makefile", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        let shown = try refusalDialog(controls(vm, s.project))
+        let discard = try shown.actions().find(button: "Close and Discard Edits")
+
+        try openConflicted("b.txt", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        try discard.tap()
+
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile", "b.txt"], "nothing the newer refusal lists is discarded")
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.refusals.map(\.path), ["Makefile", "b.txt"])
+        XCTAssertEqual(try refusalDialog(controls(vm, s.project)).title().string(), "2 tabs have edits that could not be saved")
+    }
+
+    /// Refusals wait per root: a close refused in another root keeps the
+    /// first root's refusal, which shows again on return.
+    func testARefusalInAnotherRootKeepsTheFirstRootsRefusal() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        try openConflicted("Makefile", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+
+        let otherDir = folder.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherDir, withIntermediateDirectories: true)
+        let otherPath = otherDir.path
+        let other = try await pool.write { d -> Workbench in
+            let id = try TestDatabase.insertWorkbench(d, folder: otherPath)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id]))
+        }
+        let otherRoot = CodeRoot(main: other)
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        try openConflicted("Makefile", root: otherRoot, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.root, otherRoot)
+
+        vm.selectedFilesRoot[p] = nil
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.root, root, "the first root's refusal is still there")
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.refusals.map(\.path), ["Makefile"])
+
+        // Its tab closed elsewhere (the Files pane's own dialog): the
+        // refusal is no longer live, and the next close drops it.
+        vm.codeFiles.discardAndClose(["Makefile"], root: root)
+        XCTAssertNil(vm.pendingFileCloseRefusals(project: s.project))
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        await vm.closeOpenFiles(project: s.project)
+        XCTAssertEqual(vm.fileCloseRefusals[p].map { Array($0.keys) }, [otherRoot])
     }
 
     /// Expanding and collapsing a pane is not a replacement: Files still

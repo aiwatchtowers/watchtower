@@ -1448,6 +1448,38 @@ extension WorkbenchesViewModelGitTests {
         XCTAssertFalse(buffer.isDirty)
     }
 
+    /// The file tab's ✕ refused in the main folder with only the Board on
+    /// screen: showing Files would hand the page to the live session's
+    /// worktree, so the refused root stays the page's and its dialog shows.
+    func testARefusedCloseKeepsItsRootWhenFilesWouldShowAWorktree() async throws {
+        let worktree = try makeWorktree("mobile-a")
+        let shown = try await agentRow(cwd: worktree.path)
+        let center = terminalCenter()
+        center.start(shown, fresh: true)
+        let vm = worktreeVM(WorktreeRunner(workbenchID: project.id, mainFolder: folder.path), terminals: center)
+        let worktreeRoot = await showWorktreeSession(shown.id, in: vm)
+        defer { vm.stopGitWatching(projectID: project.id) }
+        var board = WorkspaceLayout.default
+        board.show(.board)
+        vm.setLayout(board, projectID: project.id)
+        let main = vm.activeCodeRoot(project: project)
+        XCTAssertTrue(main.isMain)
+        try writeFile("Makefile", "a\n")
+        vm.codeFiles.open("Makefile", root: main, preview: false)
+        let buffer = vm.codeFiles.buffer(for: main, relPath: "Makefile")
+        buffer.loadIfNeeded()
+        try writeFile("Makefile", "b\n")
+        buffer.edited("mine\n", base: 0)
+
+        await vm.closeOpenFiles(project: project)
+
+        XCTAssertTrue(vm.layout(projectID: project.id).isShowing(.files))
+        XCTAssertNotEqual(vm.codeRoot(sessionID: shown.id, project: project), main, "Files alone follows the worktree")
+        XCTAssertEqual(vm.codeRoot(sessionID: shown.id, project: project), worktreeRoot)
+        XCTAssertEqual(vm.activeCodeRoot(project: project), main, "the refused root stays on screen")
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: project)?.refusals.map(\.path), ["Makefile"])
+    }
+
     /// End to end: the session shown in worktree A runs in the
     /// TerminalCenter, its place is proven there, and a switch in A says an
     /// agent is running.

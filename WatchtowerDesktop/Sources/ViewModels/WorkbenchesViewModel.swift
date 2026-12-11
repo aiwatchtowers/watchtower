@@ -296,10 +296,10 @@ final class WorkbenchesViewModel {
     /// The pane Files took the place of (#2731 §4.1), kept while Files is
     /// on screen: closing the last file brings it back (`settleFilesPane`).
     var filesReplacedPanes: [Int64: WorkspacePane] = [:]
-    /// The file tab's ✕ met edits whose save was refused (#2731 §4.1): the
-    /// header shows the Files pane's refusal dialog for them, against the
-    /// root they were refused in (the page's root may change meanwhile).
-    var fileCloseRefusals: [Int64: FileCloseRefusals] = [:]
+    /// The file tab's ✕ met edits whose save was refused (#2731 §4.1), per
+    /// workbench and code root: the header shows the Files pane's refusal
+    /// dialog for the page's root's (`pendingFileCloseRefusals`).
+    var fileCloseRefusals: [Int64: [CodeRoot: FileCloseRefusals]] = [:]
     /// The workbenches whose Decisions screen is open (board #2640): in
     /// memory only, like `projectSetupScreens`.
     var decisionsScreens: Set<Int64> = []
@@ -964,6 +964,7 @@ final class WorkbenchesViewModel {
             codeFiles.forgetRemovedBuffers(workbenchID: id)
             codeFiles.retireWorkbenchRoots(workbenchID: id)
             askLinkTasks.removeValue(forKey: id)?.task.cancel()
+            fileCloseRefusals[id] = nil
             onWorkbenchRemoved?(id)
             // Deleted elsewhere (CLI): never leave its id selected.
             if selectedWorkbenchID == id { selectedWorkbenchID = nil }
