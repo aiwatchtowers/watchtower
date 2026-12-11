@@ -302,4 +302,118 @@ final class WatchmanSettingsModelTests: XCTestCase {
         phone.model.receive(rows: [Phone.row(merged, .pending)])
         XCTAssertFalse(phone.model.isSaving)
     }
+
+    // MARK: Who approves
+
+    /// The card asks the ones the project has not stored, pre-filled, and Save stores them with the merge choice and
+    /// the goal in one action.
+    func testCardSavesReviewsMergeAndGoalInOneAction() async throws {
+        let phone = Phone(preFill: "umbrella", reviews: ["me", nil, nil])
+        XCTAssertEqual(phone.model.cardReviewDocs, [.spec, .plan])
+        XCTAssertEqual(phone.model.reviewChoice(.spec), .me, "the pre-fill")
+        XCTAssertEqual(phone.model.reviewChoice(.plan), .watchman)
+        XCTAssertEqual(phone.model.reviewHint, "As last saved")
+        phone.model.pickReview(.spec, .watchman)
+        phone.model.editGoal("Never touch billing.")
+        phone.model.save()
+        await phone.model.sending?.value
+        XCTAssertEqual(phone.sent.count, 1)
+        let sent = try XCTUnwrap(phone.sent.first)
+        XCTAssertEqual(try sent.params.wireParams(), [
+            "command": .string("watchman.settings_set"),
+            "params": .object([
+                "request_id": .string(sent.id), "workbench_id": .integer(7),
+                "key": .string("auto_merge"), "value": .string("umbrella"), "goal": .string("Never touch billing."),
+                "settings": .object(["review_spec": .string("watchman"), "review_plan": .string("watchman")])
+            ])
+        ], "a stored one is not written again")
+        XCTAssertEqual(phone.model.review(.spec), .watchman, "the save shows at once")
+    }
+
+    /// A row of the section saves its own key alone, at once.
+    func testRowSavesItsOwnKey() async throws {
+        let phone = Phone(value: "off", source: "project", reviews: ["me", nil, "watchman"])
+        XCTAssertFalse(phone.model.needsSetup)
+        XCTAssertTrue(phone.model.showsReviews)
+        XCTAssertEqual(phone.model.review(.design), .me)
+        XCTAssertNil(phone.model.review(.spec), "unset: no segment, so either tap saves")
+        phone.model.setReview(.design, .me)
+        XCTAssertNil(phone.model.sending, "the stored value is not sent again")
+        phone.model.setReview(.spec, .me)
+        XCTAssertEqual(phone.model.review(.spec), .me)
+        await phone.model.sending?.value
+        let sent = try XCTUnwrap(phone.sent.first)
+        XCTAssertEqual(try sent.params.wireParams(), [
+            "command": .string("watchman.settings_set"),
+            "params": .object([
+                "request_id": .string(sent.id), "workbench_id": .integer(7),
+                "settings": .object(["review_spec": .string("me")])
+            ])
+        ])
+        phone.model.receiveApplied(phone.row().action)
+        phone.source.publish(Phone.payload(value: "off", source: "project", reviews: ["me", "me", "watchman"]))
+        XCTAssertEqual(phone.model.review(.spec), .me)
+    }
+
+    /// A hub that does not send them: no rows, no question on the card, and no keys in any write.
+    func testRecordWithoutReviewsShowsAndSavesNone() async throws {
+        let phone = Phone(preFill: "umbrella")
+        XCTAssertFalse(phone.model.showsReviews)
+        XCTAssertEqual(phone.model.cardReviewDocs, [])
+        XCTAssertNil(phone.model.reviewHint)
+        phone.model.pickReview(.spec, .watchman)
+        phone.model.setReview(.plan, .me)
+        XCTAssertNil(phone.model.sending)
+        phone.model.save()
+        await phone.model.sending?.value
+        XCTAssertEqual(phone.sent.count, 1)
+        XCTAssertNil(phone.sent[0].params.params.settings)
+        guard case let .object(params)? = try phone.sent[0].params.wireParams()["params"] else { return XCTFail("no params") }
+        XCTAssertNil(params["settings"])
+    }
+
+    /// Refused, or not answered in time: the stored value is back in the section, and the card keeps the picks.
+    func testFailedReviewSaveRestoresTheStoredValue() async {
+        let phone = Phone(value: "off", source: "project", reviews: ["me", "me", "me"])
+        phone.model.setReview(.plan, .watchman)
+        XCTAssertEqual(phone.model.review(.plan), .watchman)
+        await phone.model.sending?.value
+        phone.model.receive(rows: [phone.row()])
+        phone.model.receive(rows: [phone.row(.failed, reason: .deviceNotAllowed, message: Self.refusal)])
+        XCTAssertEqual(phone.model.review(.plan), .me)
+        XCTAssertEqual(phone.model.problem, Self.refusal)
+
+        let late = Phone(value: "off", source: "project", reviews: ["me", "me", "me"])
+        late.model.setReview(.design, .watchman)
+        await late.model.sending?.value
+        late.model.receive(rows: [late.row()])
+        await late.passLimit()
+        XCTAssertEqual(late.model.review(.design), .me)
+        XCTAssertEqual(late.model.problem, WatchmanSettingsModel.noAnswer)
+        XCTAssertEqual(late.withdrawn, [late.sent[0].id])
+
+        let card = Phone(preFill: "umbrella", reviews: [nil, nil, nil])
+        card.model.pickReview(.design, .watchman)
+        card.model.save()
+        await card.model.sending?.value
+        card.model.receive(rows: [card.row(.failed, reason: .deviceNotAllowed, message: Self.refusal)])
+        XCTAssertTrue(card.model.needsSetup)
+        XCTAssertEqual(card.model.reviewChoice(.design), .watchman, "the pick stays in the card")
+        XCTAssertNil(card.model.review(.design), "nothing stored")
+        card.model.forgetSeenFailure()
+        XCTAssertEqual(card.model.reviewChoice(.design), .me, "a later visit shows the pre-fill again")
+    }
+
+    /// A save from before a relaunch carries its keys: the section shows them until the record does.
+    func testRelaunchPicksUpTheQueuedReviewSave() async {
+        let before = Phone(value: "off", source: "project", reviews: ["me", "me", "me"])
+        before.model.setReview(.spec, .watchman)
+        await before.model.sending?.value
+        let after = Phone(value: "off", source: "project", reviews: ["me", "me", "me"])
+        after.model.receive(rows: [before.row()])
+        XCTAssertTrue(after.model.isSaving)
+        XCTAssertEqual(after.model.review(.spec), .watchman)
+        after.model.receive(rows: [before.row(.failed, reason: .writeFailed, message: "Couldn't save.")])
+        XCTAssertEqual(after.model.review(.spec), .me)
+    }
 }

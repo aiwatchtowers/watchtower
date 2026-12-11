@@ -37,6 +37,56 @@ public enum WatchmanText {
         "#\(target) is still handed over: take it back on its panel too, or Watchman keeps working on it"
     }
 
+    // MARK: Who approves (the Mac's `WatchmanSetupCopy` and `WatchmanArmingCopy`)
+
+    public static let reviewsQuestion = "Who approves before work goes on?"
+    public static let reviewsCardCaption = "Yours wait in your asks. Watchman answers the rest."
+    public static let whoApproves = "Who approves"
+    public static let whoApprovesCaption =
+        "Yours wait in your asks. A change counts from the next review; one already waiting for you stays yours."
+    public static let reviewsBlockTitle = "Who approves on this project"
+    public static let reviewsSetElsewhere = "Who approves was set elsewhere. Check it, then hand over again."
+    public static let reviewsToChoose = "Choose who approves the design, the spec and the plan, then hand over again."
+
+    public static func reviewDoc(_ doc: WatchmanReviewDoc) -> String {
+        switch doc {
+        case .design: "Design"
+        case .spec: "Spec"
+        case .plan: "Plan"
+        }
+    }
+
+    public static func reviewCaption(_ doc: WatchmanReviewDoc) -> String {
+        switch doc {
+        case .design: "mockups and layouts"
+        case .spec: "what gets built"
+        case .plan: "how it is split into tasks"
+        }
+    }
+
+    public static func reviewer(_ reviewer: WatchmanReviewer) -> String {
+        switch reviewer {
+        case .me: "Me"
+        case .watchman: "Watchman"
+        }
+    }
+
+    /// The one line a hand-over shows once all three are stored; a missing one is the owner's.
+    public static func approvalsLine(_ choice: [WatchmanReviewDoc: WatchmanReviewer]) -> String {
+        let mine = WatchmanReviewDoc.allCases.filter { choice[$0] != .watchman }
+        let his = WatchmanReviewDoc.allCases.filter { choice[$0] == .watchman }
+        let head = "Approvals on this project: "
+        if his.isEmpty { return head + "design, spec and plan are yours." }
+        if mine.isEmpty { return head + "Watchman approves designs, specs and plans." }
+        let yours = list(mine.map(\.rawValue)) + (mine.count == 1 ? " is yours" : " are yours")
+        return head + yours + "; Watchman approves " + list(his.map { $0.rawValue + "s" }) + "."
+    }
+
+    private static func list(_ items: [String]) -> String {
+        guard let last = items.last else { return "" }
+        return items.count == 1 ? last : items.dropLast().joined(separator: ", ") + " and " + last
+    }
+
     static func tooLong(_ what: String, _ count: Int, _ limit: Int) -> String {
         "\(what) has \(count) characters, at most \(limit) are kept"
     }

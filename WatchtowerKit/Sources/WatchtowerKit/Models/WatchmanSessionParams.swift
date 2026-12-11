@@ -12,10 +12,13 @@ public struct WatchmanHandOverParams: ActionParams {
     public let revision: Int
     /// The owner's pick on a project without a setting of its own; nil otherwise.
     public let autoMerge: String?
+    /// Who approves the documents the project has not stored; nil when none is asked (all stored, or an older Mac
+    /// that does not ask). A stored one is never sent: a different value would refuse the hand-over.
+    public var reviews: WatchmanReviewChoices?
 
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
-        case goal, criteria, revision, autoMerge
+        case goal, criteria, revision, autoMerge, reviews
     }
 }
 

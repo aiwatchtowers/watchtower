@@ -88,6 +88,9 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     public let instruction: String
     public let goal: Goal?
     public let merging: Merging
+    /// Who approves on the session's project; nil when the record does not carry all three (an older Mac, which does
+    /// not ask for them).
+    public let reviews: WatchmanReviews?
     /// Nil for a session with nothing to show, and when the tower could not read it.
     public let progress: WatchmanProgress?
     /// "Journal for this session": today's Watchman decisions on this session's own items, newest first. The
@@ -108,6 +111,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         instruction: String = "",
         goal: Goal? = nil,
         merging: Merging = .unknown,
+        reviews: WatchmanReviews? = nil,
         progress: WatchmanProgress? = nil,
         journal: [WatchmanProgress.Event]? = nil
     ) {
@@ -119,6 +123,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         self.instruction = instruction
         self.goal = goal
         self.merging = merging
+        self.reviews = reviews
         self.progress = progress
         self.journal = journal
     }
@@ -128,12 +133,33 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         case targetID = "targetId"
         case armed, since
         case armedTargetID = "armedTargetId"
-        case instruction, goal, merging, progress, journal
+        case instruction, goal, merging, reviews, reviewsHint, progress, journal
     }
 
     private struct WireMerging: Decodable {
         let value: String
         let source: String
+    }
+
+    private struct WireReviews: Decodable {
+        let design: WireReview?
+        let spec: WireReview?
+        let plan: WireReview?
+
+        struct WireReview: Decodable {
+            let value: String
+            let source: String
+            let preFill: String?
+        }
+
+        func entry(_ doc: WatchmanReviewDoc) -> WatchmanReviews.WireEntry? {
+            let review: WireReview? = switch doc {
+            case .design: design
+            case .spec: spec
+            case .plan: plan
+            }
+            return review.map { .init(value: $0.value, source: $0.source, preFill: $0.preFill) }
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -146,6 +172,10 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         instruction = try values.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         goal = try values.decodeIfPresent(Goal.self, forKey: .goal)
         merging = Self.merging(try? values.decode(WireMerging.self, forKey: .merging))
+        let wireReviews = try? values.decodeIfPresent(WireReviews.self, forKey: .reviews)
+        reviews = wireReviews.flatMap { wire in
+            WatchmanReviews(wire.entry, hint: try? values.decodeIfPresent(String.self, forKey: .reviewsHint))
+        }
         progress = try values.decodeIfPresent(WatchmanProgress.self, forKey: .progress)
         journal = try values.decodeIfPresent([WatchmanProgress.Event].self, forKey: .journal)
     }
