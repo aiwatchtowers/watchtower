@@ -117,7 +117,10 @@ final class CompanyConnectDriverTests: XCTestCase {
 
     func testDraftSaveIgnoresDenyHostsAndRefusesUnknownKeys() async {
         let cli = CompanyScriptedCLI()
-        let (driver, wizard) = make(cli)
+        // A draft saved before the step went still carries its hosts.
+        let (driver, wizard) = await resume(#"{"company":"","services":[],"step":"services","slack":{},"#
+            + #""deny_hosts":["wiki.example.com"]}"#, cli: cli)
+        XCTAssertEqual(wizard.draft.denyHosts, ["wiki.example.com"])
         // An older agent skill may still send deny_hosts: accepted, neither checked nor applied.
         let saved = await driver.saveDraft(vendor: "linear", fields: [
             "deny_hosts": "https://intranet.example.com/x, *", "company": "Acme", "client_id": "lin_client_1"
@@ -125,8 +128,8 @@ final class CompanyConnectDriverTests: XCTestCase {
         XCTAssertNil(Self.error(saved), "a malformed host is not an error")
         XCTAssertEqual(wizard.draft.company, "Acme")
         XCTAssertEqual(wizard.draft.linear?.clientID, "lin_client_1")
-        XCTAssertEqual(wizard.draft.denyHosts, [])
-        XCTAssertNil(savedDrafts(cli).last?["deny_hosts"])
+        XCTAssertEqual(wizard.draft.denyHosts, ["wiki.example.com"], "ignored: neither replaced nor cleared")
+        XCTAssertEqual(savedDrafts(cli).last?["deny_hosts"] as? [String], ["wiki.example.com"])
         let secret = await driver.saveDraft(vendor: "google", fields: ["client_secret": "x"])
         XCTAssertEqual(Self.error(secret), .badArgs("client_secret is not a google draft field (client_id, company, services)"))
         if case let .badArgs(text)? = Self.error(secret) {
