@@ -53,18 +53,18 @@ private final class ProbedInputSession: TerminalSessionProcess {
 
 @MainActor
 final class OwnerAsksViewModelTests: XCTestCase {
-    private var pool: DatabasePool!
+    var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
     private var folder: URL!
     private var processes: [ProbedInputSession] = []
-    private var center: TerminalCenter!
+    var center: TerminalCenter!
     private var copied: [String] = []
     /// Runs in the pause between an answer's paste and its Return.
     private var onPause: (() async -> Void)?
 
     nonisolated private static let checklist = #"{"checklist":[{"id":"1","text":"Launch"}]}"#
-    nonisolated private static let questions = #"{"questions":[{"id":"a","question":"Flag?","options":[{"label":"Yes"},{"label":"No"}]}]}"#
+    nonisolated static let questions = #"{"questions":[{"id":"a","question":"Flag?","options":[{"label":"Yes"},{"label":"No"}]}]}"#
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -100,7 +100,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
     /// Its sessions' hooks count as having reported this run and every
     /// state read as fresh (no `SessionAgentStateCenter` here), so an
     /// answer may be submitted. The held hint's wait never ends by itself.
-    private func makeVM() -> WorkbenchesViewModel {
+    func makeVM() -> WorkbenchesViewModel {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults, terminalCenter: center)
         vm.asks.hasHookState = { _ in true }
         vm.asks.refreshStates = { true }
@@ -110,7 +110,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
 
     /// A workbench with one shell session row, and an open question ask
     /// filed from it (`session: false` = filed outside the app).
-    private func seed(session: Bool = true) async throws -> (project: Int64, session: TerminalSession, ask: Int64) {
+    func seed(session: Bool = true) async throws -> (project: Int64, session: TerminalSession, ask: Int64) {
         let acme = folder.path
         return try await pool.write { d in
             let p = try TestDatabase.insertWorkbench(d, folder: acme)
@@ -120,23 +120,23 @@ final class OwnerAsksViewModelTests: XCTestCase {
         }
     }
 
-    private func openAsk(_ vm: WorkbenchesViewModel, project: Int64, id: Int64) async throws -> OwnerAsk {
+    func openAsk(_ vm: WorkbenchesViewModel, project: Int64, id: Int64) async throws -> OwnerAsk {
         await vm.asks.load(projectID: project)
         return try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == id })
     }
 
-    private func status(_ id: Int64) async throws -> (status: String, answer: String, answeredAt: String) {
+    func status(_ id: Int64) async throws -> (status: String, answer: String, answeredAt: String) {
         try await pool.read { d in
             let row = try XCTUnwrap(Row.fetchOne(d, sql: "SELECT status, answer, answered_at FROM owner_asks WHERE id = ?", arguments: [id]))
             return (row["status"], row["answer"], row["answered_at"])
         }
     }
 
-    private func pick(_ vm: WorkbenchesViewModel, _ askID: Int64) {
+    func pick(_ vm: WorkbenchesViewModel, _ askID: Int64) {
         vm.asks.drafts.update(askID) { $0.picks["a"] = .init(labels: ["Yes"]) }
     }
 
-    private var typed: [[UInt8]] { processes.flatMap(\.inputs) }
+    var typed: [[UInt8]] { processes.flatMap(\.inputs) }
 
     // MARK: - Navigation
 

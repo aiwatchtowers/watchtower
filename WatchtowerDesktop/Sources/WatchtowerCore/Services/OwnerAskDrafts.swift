@@ -67,7 +67,7 @@ package struct OwnerAskDraft: Equatable, Sendable {
     /// The first thing Go's reader would refuse in the answer this draft
     /// gives (`OwnerAskAnswer.problem`); nil when it can be sent.
     package func problem(for ask: OwnerAsk) -> OwnerAskAnswerProblem? {
-        answer(for: ask).problem(kind: ask.kind, payload: ask.payload)
+        answer(for: ask).problem(kind: ask.kind, docType: ask.docType, payload: ask.payload)
     }
 
     /// The answer as stored: questions and check items in the payload's

@@ -534,6 +534,18 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(ask.quick)
     }
 
+    func testAReviewWithQuestionsDecodesVerdictOptional() throws {
+        let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_review_questions"))
+        XCTAssertEqual(ask.kind, .review)
+        XCTAssertEqual(ask.verdictOptional, true)
+        XCTAssertEqual(try XCTUnwrap(ask.payload).questions.map(\.id), ["1", "2"])
+    }
+
+    func testAnAskWithoutVerdictOptionalDecodesNil() throws {
+        let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_review"))
+        XCTAssertNil(ask.verdictOptional)
+    }
+
     func testClosedCheckAskFixture() throws {
         let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_closed"))
         XCTAssertEqual(ask.kind, .check)
@@ -706,8 +718,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
 
     private static let allFixtures = [
         "workbench", "workbench_target", "workbench_comment", "terminal_session",
-        "owner_ask", "owner_ask_review", "owner_ask_closed", "session_report", "session_timeline",
-        "session_chat", "session_chat_subagent"
+        "owner_ask", "owner_ask_review", "owner_ask_review_questions", "owner_ask_closed", "session_report",
+        "session_timeline", "session_chat", "session_chat_subagent"
     ]
 
     private func decodeAny(_ name: String, _ payload: Data) throws -> AnyHashable {
@@ -716,7 +728,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         case "workbench_target": AnyHashable(try WorkbenchTarget.decode(payload: payload))
         case "workbench_comment": AnyHashable(try WorkbenchComment.decode(payload: payload))
         case "terminal_session": AnyHashable(try TerminalSessionState.decode(payload: payload))
-        case "owner_ask", "owner_ask_review", "owner_ask_closed": AnyHashable(try OwnerAsk.decode(payload: payload))
+        case "owner_ask", "owner_ask_review", "owner_ask_review_questions", "owner_ask_closed":
+            AnyHashable(try OwnerAsk.decode(payload: payload))
         case "session_report": AnyHashable(try SessionReport.decode(payload: payload))
         case "session_timeline": AnyHashable(try SessionTimeline.decode(payload: payload))
         case "session_chat", "session_chat_subagent": AnyHashable(try SessionChat.decode(payload: payload))
