@@ -14,13 +14,19 @@ package enum WatchmanGoalQueries {
     }
 
     /// How every session stands with the tray, which asks for neither a goal
-    /// (Go's `WithoutGoal` refuses a session whose own target has none) nor who
-    /// merges: a project without a readable choice of its own never chose.
+    /// (Go's `WithoutGoal` refuses a session whose own target has none), nor who
+    /// merges (a project without a readable choice of its own never chose), nor
+    /// who approves (Go's `watchmanNeedReviews` wants all three `review_*` rows).
+    /// A session in no project never reaches the tray: Go's `--all-running`
+    /// check lists only sessions on a workbench. A session short of several
+    /// counts once: no goal first, then merging.
     package static func trayStandings(_ db: Database) throws -> [Int64: WatchmanTrayStanding] {
         let held = try WatchmanArmingQueries.armedSessions(db)
         let rows = try Row.fetchAll(db, sql: """
             SELECT ts.id, ts.project_id, s.value AS auto_merge,
-              EXISTS (SELECT 1 FROM watchman_goals g WHERE g.target_id = ts.target_id) AS has_goal
+              EXISTS (SELECT 1 FROM watchman_goals g WHERE g.target_id = ts.target_id) AS has_goal,
+              (SELECT COUNT(*) FROM watchman_project_settings r WHERE r.workbench_id = ts.project_id
+                 AND r.key IN ('review_design', 'review_spec', 'review_plan')) AS reviews
             FROM terminal_sessions ts
             LEFT JOIN watchman_project_settings s ON s.workbench_id = ts.project_id AND s.key = 'auto_merge'
             WHERE ts.delete_requested_at IS NULL
@@ -28,22 +34,26 @@ package enum WatchmanGoalQueries {
         return Dictionary(uniqueKeysWithValues: rows.map { row -> (Int64, WatchmanTrayStanding) in
             let (id, project, hasGoal): (Int64, Int64?, Bool) = (row["id"], row["project_id"], row["has_goal"])
             let choice = (row["auto_merge"] as String?).flatMap(WatchmanMergeChoice.init(rawValue:))
-            if hasGoal, project == nil || choice != nil { return (id, .ready(mergesMain: choice == .all)) }
+            let merging = project == nil || choice != nil
+            let reviewed = (row["reviews"] as Int) == WatchmanReviewDoc.allCases.count
+            if hasGoal, merging, reviewed { return (id, .ready(mergesMain: choice == .all)) }
             if held[id] != nil { return (id, .held) }
-            return (id, hasGoal ? .mergingUnset : .noGoal)
+            if !hasGoal { return (id, .noGoal) }
+            return (id, merging ? .reviewsUnset : .mergingUnset)
         })
     }
 
     private static func snapshot(_ db: Database, target: Int64) throws -> WatchmanGoalSnapshot? {
         guard let row = try Row.fetchOne(db, sql: """
-            SELECT t.project_id, t.text,
+            SELECT t.project_id, t.text, p.name AS workbench_name,
               EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = t.id) AS own_row
-            FROM targets t WHERE t.id = ?
+            FROM targets t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?
             """, arguments: [target]) else { return nil }
         let stored = try Self.stored(db, target: target)
         return WatchmanGoalSnapshot(
             scope: .target(target), workbenchID: row["project_id"], sessionTarget: target, text: row["text"],
-            goal: stored.goal, criteria: stored.criteria, revision: stored.revision, ownRow: row["own_row"])
+            goal: stored.goal, criteria: stored.criteria, revision: stored.revision, ownRow: row["own_row"],
+            workbenchName: row["workbench_name"])
     }
 
     private static func stored(
@@ -61,9 +71,10 @@ package enum WatchmanGoalQueries {
     /// target's, where a hand-over writes. nil: no such agent session.
     package static func snapshot(_ db: Database, session: Int64, shown: Bool) throws -> WatchmanGoalSnapshot? {
         guard let row = try Row.fetchOne(db, sql: """
-            SELECT ts.project_id, ts.target_id, COALESCE(t.text, ts.title) AS text,
+            SELECT ts.project_id, ts.target_id, COALESCE(t.text, ts.title) AS text, p.name AS workbench_name,
               EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id) AS own_row
             FROM terminal_sessions ts LEFT JOIN targets t ON t.id = ts.target_id
+              LEFT JOIN projects p ON p.id = ts.project_id
             WHERE ts.id = ? AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
             """, arguments: [session]) else { return nil }
         let target: Int64 = row["target_id"] ?? 0
@@ -72,7 +83,7 @@ package enum WatchmanGoalQueries {
         return WatchmanGoalSnapshot(
             scope: .session(session), workbenchID: row["project_id"], sessionTarget: target, goalTarget: goalTarget,
             text: row["text"], goal: stored.goal, criteria: stored.criteria, revision: stored.revision,
-            ownRow: row["own_row"])
+            ownRow: row["own_row"], workbenchName: row["workbench_name"])
     }
 
     /// The nearest target with a goal from `target` up when an armed target
