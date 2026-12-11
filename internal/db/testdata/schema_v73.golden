@@ -2656,7 +2656,8 @@ body TEXT NOT NULL,
 trigger TEXT NOT NULL,
 built_at TEXT NOT NULL,
 error TEXT,
-error_at TEXT
+error_at TEXT,
+finished_ids TEXT NOT NULL DEFAULT '[]' -- JSON array of the agent sessions finished when the last good build read; one not finished now was resumed
 )
 
 table	orchestrator_turns
@@ -6522,6 +6523,7 @@ GROUP BY up.ancestor
 3	built_at	TEXT	notnull=1	dflt=NULL	pk=0
 4	error	TEXT	notnull=0	dflt=NULL	pk=0
 5	error_at	TEXT	notnull=0	dflt=NULL	pk=0
+6	finished_ids	TEXT	notnull=1	dflt='[]'	pk=0
 
 ## orchestrator_turns
 0	turn_id	TEXT	notnull=0	dflt=NULL	pk=1

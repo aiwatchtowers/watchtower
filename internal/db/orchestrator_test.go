@@ -223,7 +223,15 @@ func TestOrchestratorNow_FailKeepsBody(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Trigger: "ask_opened", Error: "model down", ErrorAt: "2026-12-10T12:00:00Z"}, n)
 
-	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "Two sessions run.", "session_started", at.Add(time.Minute)))
+	ids := func() string {
+		var v string
+		require.NoError(t, d.QueryRow(`SELECT finished_ids FROM orchestrator_now WHERE workbench_id = ?`, wb).Scan(&v))
+		return v
+	}
+	assert.Equal(t, "[]", ids(), "a failure-only row has an empty finished set")
+
+	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "Two sessions run.", "session_started", at.Add(time.Minute), []int64{3, 7}))
+	assert.Equal(t, "[3,7]", ids())
 	n, _, err = d.GetOrchestratorNow(ctx, wb)
 	require.NoError(t, err)
 	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "session_started",
@@ -235,6 +243,7 @@ func TestOrchestratorNow_FailKeepsBody(t *testing.T) {
 	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "session_started",
 		BuiltAt: "2026-12-10T12:01:00Z", Error: "timeout", ErrorAt: "2026-12-10T12:02:00Z"}, n,
 		"body, built_at and the trigger of the good build stay: the card never names an event its body does not cover")
+	assert.Equal(t, "[3,7]", ids(), "a failure keeps the good build's finished set")
 }
 
 func insertAction(t *testing.T, d *DB, tool, contextType, contextID, status string) int64 {
@@ -403,7 +412,7 @@ func TestDeleteWorkbench_RemovesOrchestratorRows(t *testing.T) {
 		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
 			return InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(id, 10), conv, msg, now)
 		}))
-		require.NoError(t, d.SaveOrchestratorNow(ctx, id, "now", "t", now))
+		require.NoError(t, d.SaveOrchestratorNow(ctx, id, "now", "t", now, nil))
 		return conv
 	}
 	conv := mk(wb)
@@ -433,11 +442,11 @@ func TestOrchestratorNow_GoneWorkbenchWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	wb := newTestWorkbench(t, d)
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "now", "t", at))
+	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "now", "t", at, nil))
 	require.NoError(t, d.DeleteWorkbench(wb))
 
 	// A build that finishes after the delete (or the merge) must not bring the row back.
-	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "late", "t", at))
+	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "late", "t", at, nil))
 	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "t", "late failure", at))
 	_, ok, err := d.GetOrchestratorNow(ctx, wb)
 	require.NoError(t, err)

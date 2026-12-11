@@ -4352,7 +4352,8 @@ CREATE TABLE IF NOT EXISTS orchestrator_now (
     trigger      TEXT NOT NULL,
     built_at     TEXT NOT NULL,
     error        TEXT,
-    error_at     TEXT
+    error_at     TEXT,
+    finished_ids TEXT NOT NULL DEFAULT '[]' -- JSON array of the agent sessions finished when the last good build read; one not finished now was resumed
 );
 
 -- What Undo of an orchestrator action restores; one row per action.

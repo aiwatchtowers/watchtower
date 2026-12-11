@@ -101,7 +101,7 @@ func TestOrchestratorNow_RefreshIsOwnerStarted(t *testing.T) {
 	_, database, gen, r := newOrchestratorDaemon(t, fc)
 	wb := orchestratorWorkbench(t, database)
 	// A build a second ago: inside the five-minute floor.
-	require.NoError(t, database.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", time.Now()))
+	require.NoError(t, database.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", time.Now(), nil))
 	gen.hold, gen.entered = make(chan struct{}), make(chan struct{})
 	entered := gen.entered
 

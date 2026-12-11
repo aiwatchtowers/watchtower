@@ -103,14 +103,6 @@ func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
 				after.Add(789*time.Millisecond).Format("2006-01-02T15:04:05.000Z"), id)
 			return fmt.Sprintf("#%d finished", id)
 		}},
-		{"session resumed", func(t *testing.T, d *db.DB, wb int64) string {
-			// A finished session opened again: resume touches last_active_at
-			// (Go's reopen and the Desktop's resume alike) after finished_at.
-			id := sessionAt(t, d, wb, before)
-			exec(t, d, `UPDATE terminal_sessions SET finished_at = ?, last_active_at = ? WHERE id = ?`,
-				before.Add(time.Minute).Format("2006-01-02T15:04:05.000Z"), stamp(after), id)
-			return fmt.Sprintf("#%d resumed", id)
-		}},
 		{"ask opened", func(t *testing.T, d *db.DB, wb int64) string {
 			return fmt.Sprintf("ask #%d opened", askAt(t, d, wb, after))
 		}},
@@ -137,7 +129,7 @@ func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
 		t.Run(k.name, func(t *testing.T) {
 			d := db.OpenTestDB(t)
 			wb := newWorkbench(t, d)
-			require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+			require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0, nil))
 			trigger := k.plant(t, d, wb)
 			clock := &nowClock{at: nowT0.Add(6 * time.Minute)}
 			gen := &fakeGen{reply: "Billing moves on."}
@@ -158,19 +150,8 @@ func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
 	t.Run("no event, no call", func(t *testing.T) {
 		d := db.OpenTestDB(t)
 		wb := newWorkbench(t, d)
-		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0, nil))
 		sessionAt(t, d, wb, before) // read by the last build
-		gen := &fakeGen{reply: "x"}
-		sweep(t, nowDeps(d, &nowClock{at: nowT0.Add(time.Hour)}, gen.Generate))
-		assert.Zero(t, gen.count())
-	})
-
-	t.Run("opening a session that runs is no event", func(t *testing.T) {
-		d := db.OpenTestDB(t)
-		wb := newWorkbench(t, d)
-		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
-		id := sessionAt(t, d, wb, before) // never finished
-		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, stamp(after), id)
 		gen := &fakeGen{reply: "x"}
 		sweep(t, nowDeps(d, &nowClock{at: nowT0.Add(time.Hour)}, gen.Generate))
 		assert.Zero(t, gen.count())
@@ -179,7 +160,7 @@ func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
 	t.Run("an event in the second of the last read", func(t *testing.T) {
 		d := db.OpenTestDB(t)
 		wb := newWorkbench(t, d)
-		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0, nil))
 		sessionAt(t, d, wb, nowT0)
 		gen := &fakeGen{reply: "x"}
 		clock := &nowClock{at: nowT0.Add(5*time.Minute - time.Second)}
@@ -257,7 +238,7 @@ func TestOrchestratorNow_FailureKeepsBody(t *testing.T) {
 		t.Run(fail.name, func(t *testing.T) {
 			d := db.OpenTestDB(t)
 			wb := newWorkbench(t, d)
-			require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+			require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0, nil))
 			sessionAt(t, d, wb, nowT0.Add(time.Minute))
 			gen := &fakeGen{reply: fail.reply, err: fail.err}
 			clock := &nowClock{at: nowT0.Add(6 * time.Minute)}
@@ -294,7 +275,7 @@ func TestOrchestratorNow_FailureKeepsBody(t *testing.T) {
 func TestOrchestratorNow_CancelledBuildLeavesRow(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)
-	require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+	require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0, nil))
 	sessionAt(t, d, wb, nowT0.Add(time.Minute))
 	clock := &nowClock{at: nowT0.Add(6 * time.Minute)}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -466,7 +447,7 @@ func TestOrchestratorNow_SweepRotates(t *testing.T) {
 func TestOrchestratorNow_BuildTimeout(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)
-	require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+	require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0, nil))
 	sessionAt(t, d, wb, nowT0.Add(time.Minute))
 	var deadline time.Duration
 	var hasDeadline bool
@@ -517,4 +498,72 @@ func TestOrchestratorNow_BrokenStoredPromptLogged(t *testing.T) {
 	assert.Equal(t, prompts.Defaults[prompts.OrchestratorNow], gen.system, "the default stands in")
 	require.Len(t, logs, 1)
 	assert.Contains(t, logs[0], "orchestrator.now")
+}
+
+const msStamp = "2006-01-02T15:04:05.000Z"
+
+// A resume is a session finished at the last good build and not finished
+// now (spec §6.4 "a session started"): the set of finished sessions is
+// saved with the build. last_active_at plays no part.
+func TestOrchestratorNow_Resume(t *testing.T) {
+	finish := func(t *testing.T, d *db.DB, id int64, at time.Time) {
+		exec(t, d, `UPDATE terminal_sessions SET finished_at = ?, agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+			at.Format(msStamp), at.Format(msStamp), id)
+	}
+	t.Run("relaunched and working before the sweep", func(t *testing.T) {
+		d := db.OpenTestDB(t)
+		wb := newWorkbench(t, d)
+		s := sessionAt(t, d, wb, nowT0.Add(-2*time.Hour))
+		finish(t, d, s, nowT0.Add(-time.Minute))
+		gen := &fakeGen{reply: "Billing moves on."}
+		clock := &nowClock{at: nowT0}
+		deps := nowDeps(d, clock, gen.Generate)
+		sweep(t, deps) // the build after the finish saves {s}
+		require.Equal(t, 1, gen.count())
+
+		// Relaunched: the first 'working' write clears finished_at.
+		exec(t, d, `UPDATE terminal_sessions SET finished_at = NULL, agent_state = 'working', agent_state_at = ? WHERE id = ?`,
+			nowT0.Add(time.Minute).Format(msStamp), s)
+		clock.Set(nowT0.Add(6 * time.Minute))
+		sweep(t, deps)
+		assert.Equal(t, 2, gen.count())
+		assert.Equal(t, fmt.Sprintf("#%d resumed", s), nowRow(t, d, wb).Trigger)
+
+		clock.Set(nowT0.Add(12 * time.Minute))
+		sweep(t, deps)
+		assert.Equal(t, 2, gen.count(), "the build saved the new set: the resume is read once")
+	})
+	t.Run("a focus-only touch of a finished session", func(t *testing.T) {
+		d := db.OpenTestDB(t)
+		wb := newWorkbench(t, d)
+		s := sessionAt(t, d, wb, nowT0.Add(-2*time.Hour))
+		finish(t, d, s, nowT0.Add(-time.Minute))
+		gen := &fakeGen{reply: "Billing moves on."}
+		clock := &nowClock{at: nowT0}
+		deps := nowDeps(d, clock, gen.Generate)
+		sweep(t, deps)
+		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, stamp(nowT0.Add(time.Minute)), s)
+		clock.Set(nowT0.Add(6 * time.Minute))
+		sweep(t, deps)
+		assert.Equal(t, 1, gen.count(), "no event")
+		brief, err := Brief(context.Background(), d, liveOf(s), wb)
+		require.NoError(t, err)
+		assert.Contains(t, brief, fmt.Sprintf(`- #%d "billing" · finished`+"\n", s), "finished_at is authoritative")
+	})
+	t.Run("no previous set: no false resumes", func(t *testing.T) {
+		d := db.OpenTestDB(t)
+		wb := newWorkbench(t, d)
+		running := sessionAt(t, d, wb, nowT0.Add(-72*time.Hour))
+		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, stamp(nowT0.Add(-time.Minute)), running)
+		old := sessionAt(t, d, wb, nowT0.Add(-72*time.Hour))
+		finish(t, d, old, nowT0.Add(-48*time.Hour))
+		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, stamp(nowT0.Add(-time.Minute)), old)
+		gen := &fakeGen{reply: "x"}
+		sweep(t, nowDeps(d, &nowClock{at: nowT0}, gen.Generate))
+		assert.Zero(t, gen.count(), "no row, no set: nothing reads as resumed")
+
+		require.NoError(t, d.FailOrchestratorNow(context.Background(), wb, "x", "model down", nowT0.Add(-time.Hour)))
+		sweep(t, nowDeps(d, &nowClock{at: nowT0}, gen.Generate))
+		assert.Zero(t, gen.count(), "a failure-only row has no set either")
+	})
 }

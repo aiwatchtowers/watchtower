@@ -1010,8 +1010,8 @@ func TestMerge_OrchestratorChat(t *testing.T) {
 		require.NoError(t, err)
 		fromAction, err = res.LastInsertId()
 		require.NoError(t, err)
-		require.NoError(t, d.SaveOrchestratorNow(ctx, from, "from now", "t", time.Now()))
-		require.NoError(t, d.SaveOrchestratorNow(ctx, into, "into now", "t", time.Now()))
+		require.NoError(t, d.SaveOrchestratorNow(ctx, from, "from now", "t", time.Now(), nil))
+		require.NoError(t, d.SaveOrchestratorNow(ctx, into, "into now", "t", time.Now(), nil))
 		return d, from, into, fromConv, intoConv, fromAction
 	}
 	convContext := func(t *testing.T, d *db.DB, conv int64) (string, bool) {

@@ -58,18 +58,12 @@ type NowDeps struct {
 
 // nowEvents is every event of spec §6.4 of workbench ?, one row each:
 // kind, the id it names, the target's new status, and its time (in the
-// table's own text format; julianday reads them all). A resume touches
-// last_active_at (Go's reopen and the Desktop's resume alike, its only
-// writers), so a finished session whose last_active_at passed finished_at
-// was opened again; opening a session that runs (no finished_at) is none. Shell sessions do not
+// table's own text format; julianday reads them all). Shell sessions do not
 // count, nor a session being deleted: the brief lists live agent sessions
 // only.
 const nowEvents = `
 	SELECT 'started' AS kind, id AS ref, '' AS status, created_at AS at FROM terminal_sessions
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND ` + db.NotDeletingSQL + `
-	UNION ALL SELECT 'resumed', id, '', last_active_at FROM terminal_sessions
-		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND julianday(last_active_at) > julianday(finished_at)
-			AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'finished', id, '', finished_at FROM terminal_sessions
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'ask_opened', id, '', created_at FROM owner_asks WHERE project_id = :wb
@@ -108,12 +102,53 @@ func NowDue(ctx context.Context, d *db.DB, wb int64, now time.Time) (trigger str
 		WHERE julianday(at) >= julianday(:since) ORDER BY julianday(at) DESC, kind LIMIT 1`,
 		sql.Named("wb", wb), sql.Named("since", since.UTC().Format(time.RFC3339))).Scan(&kind, &ref, &status)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return nowResumed(ctx, d, wb)
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("reading workbench %d's newest event: %w", wb, err)
 	}
 	return nowTrigger(kind, ref, status), true, nil
+}
+
+// agentSessionsOf is workbench ?'s agent sessions not being deleted.
+const agentSessionsOf = `FROM terminal_sessions s WHERE s.project_id = ? AND s.kind IN ('claude', 'codex') AND s.` + db.NotDeletingSQL
+
+// nowResumed is the resume event, which has no time of its own: a session
+// finished when the last good build read (orchestrator_now.finished_ids) and
+// not finished now. A resume's first 'working' write clears finished_at, so
+// it is read the same before and after the agent works; touching
+// last_active_at (focusing a terminal) is no resume. With no good build there
+// is no set, and no resume.
+func nowResumed(ctx context.Context, d *db.DB, wb int64) (string, bool, error) {
+	var id int64
+	err := d.QueryRowContext(ctx, `SELECT s.id `+agentSessionsOf+` AND s.finished_at IS NULL
+			AND s.id IN (SELECT j.value FROM orchestrator_now n, json_each(n.finished_ids) j WHERE n.workbench_id = ?)
+		ORDER BY s.id DESC LIMIT 1`, wb, wb).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("reading workbench %d's resumed sessions: %w", wb, err)
+	}
+	return nowTrigger("resumed", id, ""), true, nil
+}
+
+// finishedSessions is wb's agent sessions finished now, saved with a build.
+func finishedSessions(ctx context.Context, d *db.DB, wb int64) ([]int64, error) {
+	rows, err := d.QueryContext(ctx, `SELECT s.id `+agentSessionsOf+` AND s.finished_at IS NOT NULL ORDER BY s.id`, wb)
+	if err != nil {
+		return nil, fmt.Errorf("listing workbench %d's finished sessions: %w", wb, err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading a finished session of workbench %d: %w", wb, err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // nowTrigger names an event the way the card reads it after "after ".
@@ -151,7 +186,11 @@ func parseNowTime(s string) time.Time {
 // a workbench deleted meanwhile.
 func BuildNow(ctx context.Context, deps NowDeps, wb int64, trigger string) error {
 	readAt := deps.Now()
-	body, err := nowBody(ctx, deps, wb)
+	finished, err := finishedSessions(ctx, deps.DB, wb)
+	var body string
+	if err == nil {
+		body, err = nowBody(ctx, deps, wb)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -161,7 +200,7 @@ func BuildNow(ctx context.Context, deps NowDeps, wb int64, trigger string) error
 		}
 		return err
 	}
-	return deps.DB.SaveOrchestratorNow(ctx, wb, body, trigger, readAt)
+	return deps.DB.SaveOrchestratorNow(ctx, wb, body, trigger, readAt, finished)
 }
 
 func nowBody(ctx context.Context, deps NowDeps, wb int64) (string, error) {

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -43,22 +44,31 @@ func (db *DB) GetOrchestratorNow(ctx context.Context, wb int64) (OrchestratorNow
 }
 
 // SaveOrchestratorNow is the one writer of a good build: an upsert that also
-// clears the error. It writes nothing once the workbench is gone, so a build
-// that finishes after a delete or merge cannot bring the row back.
-func (db *DB) SaveOrchestratorNow(ctx context.Context, wb int64, body, trigger string, builtAt time.Time) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, error, error_at)
-		SELECT ?, ?, ?, ?, NULL, NULL WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)
+// clears the error. finished is the agent sessions finished when the build
+// read; the next NowDue reads one not finished any more as resumed. It writes
+// nothing once the workbench is gone, so a build that finishes after a
+// delete or merge cannot bring the row back.
+func (db *DB) SaveOrchestratorNow(ctx context.Context, wb int64, body, trigger string, builtAt time.Time, finished []int64) error {
+	if finished == nil {
+		finished = []int64{}
+	}
+	ids, err := json.Marshal(finished)
+	if err != nil {
+		return fmt.Errorf("saving the Now paragraph of workbench %d: %w", wb, err)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, finished_ids, error, error_at)
+		SELECT ?, ?, ?, ?, ?, NULL, NULL WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)
 		ON CONFLICT(workbench_id) DO UPDATE SET body = excluded.body, trigger = excluded.trigger,
-			built_at = excluded.built_at, error = NULL, error_at = NULL`,
-		wb, body, trigger, orchestratorTime(builtAt), wb)
+			built_at = excluded.built_at, error = NULL, error_at = NULL, finished_ids = excluded.finished_ids`,
+		wb, body, trigger, orchestratorTime(builtAt), string(ids), wb)
 	if err != nil {
 		return fmt.Errorf("saving the Now paragraph of workbench %d: %w", wb, err)
 	}
 	return nil
 }
 
-// FailOrchestratorNow records a failed build: body, built_at and trigger
-// stay, so the card never names an event its body does not cover; with no
+// FailOrchestratorNow records a failed build: body, built_at, trigger and
+// finished_ids stay, so the card never names an event its body does not cover; with no
 // row yet body and built_at are "" and the trigger is the failed build's.
 // Like SaveOrchestratorNow it writes nothing for a gone workbench.
 func (db *DB) FailOrchestratorNow(ctx context.Context, wb int64, trigger, msg string, at time.Time) error {

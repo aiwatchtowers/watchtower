@@ -221,7 +221,7 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 			SELECT t.id FROM targets t JOIN armed_t a ON t.parent_id = a.id
 		)
 		SELECT s.id, s.title, COALESCE(s.target_id, 0), COALESCE(t.text, ''), COALESCE(s.agent_state, ''),
-			s.finished_at IS NOT NULL AND NOT julianday(s.last_active_at) > julianday(s.finished_at),
+			s.finished_at IS NOT NULL,
 			EXISTS (SELECT 1 FROM watchman_arming w WHERE w.scope = 'session' AND w.ref_id = s.id)
 				OR COALESCE(s.target_id IN (SELECT id FROM armed_t), 0),
 			COALESCE((SELECT a.id FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open'
@@ -248,9 +248,9 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 		isLive := running[id]
 		if liveErr == nil {
 			// finished first: finish_session leaves the terminal open with
-			// a stale live state. A session opened again after it
-			// (last_active_at past finished_at) is not finished, nor one a
-			// 'working' write cleared.
+			// a stale live state. finished_at is authoritative: only a
+			// relaunch's 'working' write clears it; focusing the terminal
+			// (last_active_at) does not.
 			switch {
 			case finished:
 				parts = append(parts, "finished")
