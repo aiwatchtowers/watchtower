@@ -429,6 +429,49 @@ func TestPhaseMediaDescribe_CancelDuringHasPendingEndsQuietly(t *testing.T) {
 	assert.Zero(t, op.opens.Load())
 }
 
+// A sweep that failed for real while the cycle was live keeps its run row
+// when a shutdown then lands during HasPending: the row carries the sweep's
+// error only, never the shutdown's, and no describe run starts.
+func TestPhaseMediaDescribe_SweepErrorThenCancelDuringHasPendingWritesRun(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	seedPendingMedia(t, database)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &mediaTestOpener{}
+	newMediaTestPipeline(d, database, &cancelOnCheckGen{cancel: cancel}, op)
+	d.sweepLinkMedia = func(context.Context) (int64, error) { return 0, errors.New("sweep broke") }
+
+	d.phaseMediaDescribe(ctx)
+
+	runs := pipelineRunErrors(t, database, "media-describe")
+	require.Len(t, runs, 1)
+	assert.Contains(t, runs[0], "sweep broke")
+	assert.NotContains(t, runs[0], "context canceled")
+	assert.Zero(t, op.opens.Load(), "no describe run after the shutdown")
+}
+
+// A sweep that failed for real keeps its run row when a shutdown lands
+// right after it, before HasPending: the row carries the sweep's error only.
+func TestPhaseMediaDescribe_SweepErrorThenCancelBeforeHasPendingWritesRun(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	seedPendingMedia(t, database)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &mediaTestOpener{}
+	newMediaTestPipeline(d, database, &mediaTestGen{}, op)
+	d.sweepLinkMedia = func(context.Context) (int64, error) { cancel(); return 0, errors.New("sweep broke") }
+
+	d.phaseMediaDescribe(ctx)
+
+	runs := pipelineRunErrors(t, database, "media-describe")
+	require.Len(t, runs, 1)
+	assert.Contains(t, runs[0], "sweep broke")
+	assert.NotContains(t, runs[0], "context canceled")
+	assert.Zero(t, op.opens.Load(), "no describe run after the shutdown")
+}
+
 // cancelOnOpenOpener cancels the cycle when it is handed an item, the way a
 // daemon stop lands while a describe run is working.
 type cancelOnOpenOpener struct {

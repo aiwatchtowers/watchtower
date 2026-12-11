@@ -20,27 +20,30 @@ const mediaCycleBudget = 2 * time.Minute
 // HasPending writes one carrying the error, and with pending work the
 // describe run goes on and its row carries the sweep's and the run's
 // errors. A shutdown during the sweep, the check or the run is not a
-// failure: it logs nothing and leaves no error on a run row.
+// failure: it logs nothing and leaves no error on a run row, and no run
+// starts after it; a sweep that had already failed for real still writes
+// its row, carrying the sweep's error only.
 func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 	if !d.config.Knowledge.Enabled || d.mediaPipe == nil || d.db == nil || ctx.Err() != nil {
 		return
 	}
 	sweepErr := d.sweepMedia(ctx)
-	if ctx.Err() != nil {
-		return // shutdown during the sweep: nothing to check or record
+	var pending bool
+	var err error
+	if ctx.Err() == nil { // shutdown during the sweep: no check
+		pending, err = d.mediaPipe.HasPending(ctx)
+		if isBenignShutdownErr(ctx, err) {
+			err = nil // shutdown during the check: not a failure
+		}
+		if err != nil {
+			d.logger.Printf("media: %v", err)
+		}
 	}
-	pending, err := d.mediaPipe.HasPending(ctx)
-	if isBenignShutdownErr(ctx, err) {
-		return // shutdown during the check: not a failure, no run row
-	}
-	if err != nil {
-		d.logger.Printf("media: %v", err)
-	}
-	if err != nil || !pending {
+	if ctx.Err() != nil || err != nil || !pending {
 		if failed := errors.Join(sweepErr, err); failed != nil {
 			d.trackedPipelineRun("media-describe", func() pipelineRunStats { return pipelineRunStats{err: failed} })
 		}
-		return // idle cycle: no pipeline_runs row
+		return // idle cycle or shutdown: no pipeline_runs row
 	}
 	d.trackedPipelineRun("media-describe", func() pipelineRunStats {
 		st, err := d.mediaPipe.Run(ctx, mediaCycleBudget)
