@@ -57,6 +57,14 @@ final class ProjectSetupScreenTests: XCTestCase {
         }
     }
 
+    /// A column row's drag payload is tagged: a Board card's bare id is no
+    /// column, and the Kanban's card drop (`Int.init`) reads no card in it.
+    func testAColumnDragIsNeverACardDrag() {
+        XCTAssertEqual(BoardColumnDrag.columnID(BoardColumnDrag.payload(7)), 7)
+        XCTAssertNil(BoardColumnDrag.columnID("7"), "a card's payload")
+        XCTAssertNil(Int(BoardColumnDrag.payload(7)), "the card drop's parse")
+    }
+
     /// A Board row's line (#2731 §4.3): the status of a defined column,
     /// "hidden", the description.
     func testABoardRowNamesItsStatusAndDescription() throws {

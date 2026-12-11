@@ -105,6 +105,9 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
 
     package var isSplit: Bool { secondary != nil }
 
+    /// The panes in the two slots, whatever is expanded.
+    package var slots: [WorkspacePane] { [primary] + (secondary.map { [$0] } ?? []) }
+
     package var visiblePanes: [WorkspacePane] {
         if let expanded { return [expanded] }
         return [primary] + (secondary.map { [$0] } ?? [])

@@ -359,7 +359,20 @@ struct ProjectSetupBoardColumns: View {
     }
 }
 
-/// Drag and drop of one defined column row: its id as the payload, a drop
+/// A column row's drag payload: tagged, so a Board card (its bare id) is
+/// never taken for a column, and a column is never taken for a card.
+enum BoardColumnDrag {
+    private static let prefix = "watchtower-board-column:"
+
+    static func payload(_ id: Int64) -> String { prefix + String(id) }
+
+    static func columnID(_ payload: String) -> Int64? {
+        guard payload.hasPrefix(prefix) else { return nil }
+        return Int64(payload.dropFirst(prefix.count))
+    }
+}
+
+/// Drag and drop of one defined column row: its tagged id as the payload, a drop
 /// takes the target's place (`WorkbenchBoardViewModel.dropColumn`).
 private struct ColumnDrag: ViewModifier {
     let board: WorkbenchBoardViewModel
@@ -368,9 +381,11 @@ private struct ColumnDrag: ViewModifier {
     func body(content: Content) -> some View {
         if let columnID {
             content
-                .draggable(String(columnID))
+                .draggable(BoardColumnDrag.payload(columnID))
                 .dropDestination(for: String.self) { items, _ in
-                    guard let dragged = items.first.flatMap(Int64.init), dragged != columnID else { return false }
+                    guard let dragged = items.first.flatMap(BoardColumnDrag.columnID), dragged != columnID else {
+                        return false
+                    }
                     Task { await board.dropColumn(dragged, onto: columnID) }
                     return true
                 }

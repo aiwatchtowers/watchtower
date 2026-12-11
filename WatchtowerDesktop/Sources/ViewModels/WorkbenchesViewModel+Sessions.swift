@@ -99,15 +99,18 @@ extension WorkbenchesViewModel {
         )
     }
 
-    /// Files came on screen in another pane's place: that pane is kept for
-    /// when its last file closes (#2731 §4.1); Files gone, it is dropped.
+    /// Files took another pane's slot: that pane is kept for when its last
+    /// file closes (#2731 §4.1); Files out of both slots, it is dropped.
+    /// Slots, not what is visible: expanding or collapsing a pane replaces
+    /// nothing.
     private func noteFilesReplacing(old: WorkspaceLayout, new: WorkspaceLayout, projectID: Int64) {
-        guard new.visiblePanes.contains(.files) else {
+        let before = old.slots, after = new.slots
+        guard after.contains(.files) else {
             filesReplacedPanes[projectID] = nil
             return
         }
-        guard !old.visiblePanes.contains(.files),
-              let replaced = old.visiblePanes.first(where: { !new.visiblePanes.contains($0) }) else { return }
+        guard !before.contains(.files),
+              let replaced = before.first(where: { !after.contains($0) }) else { return }
         filesReplacedPanes[projectID] = replaced
     }
 

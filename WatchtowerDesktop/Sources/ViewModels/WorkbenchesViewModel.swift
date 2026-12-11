@@ -297,8 +297,9 @@ final class WorkbenchesViewModel {
     /// on screen: closing the last file brings it back (`settleFilesPane`).
     var filesReplacedPanes: [Int64: WorkspacePane] = [:]
     /// The file tab's ✕ met edits whose save was refused (#2731 §4.1): the
-    /// header shows the Files pane's refusal dialog for them.
-    var fileCloseRefusals: [Int64: [CodeFilesCenter.Refusal]] = [:]
+    /// header shows the Files pane's refusal dialog for them, against the
+    /// root they were refused in (the page's root may change meanwhile).
+    var fileCloseRefusals: [Int64: FileCloseRefusals] = [:]
     /// The workbenches whose Decisions screen is open (board #2640): in
     /// memory only, like `projectSetupScreens`.
     var decisionsScreens: Set<Int64> = []

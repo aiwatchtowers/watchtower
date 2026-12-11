@@ -125,14 +125,15 @@ struct WorkbenchHeaderControls: View {
                 .help("Close the open files")
                 .accessibilityLabel("Close the open files")
             }
-            .codeCloseRefusals(fileCloseRefusals, files: vm.codeFiles, root: root)
+            .codeCloseRefusals(fileCloseRefusals, files: vm.codeFiles,
+                               root: vm.fileCloseRefusals[project.id]?.root ?? root)
         }
     }
 
     private var fileCloseRefusals: Binding<[CodeFilesCenter.Refusal]> {
         let id = project.id
-        return Binding(get: { vm.fileCloseRefusals[id] ?? [] },
-                       set: { vm.fileCloseRefusals[id] = $0.isEmpty ? nil : $0 })
+        return Binding(get: { vm.fileCloseRefusals[id]?.refusals ?? [] },
+                       set: { if $0.isEmpty { vm.fileCloseRefusals[id] = nil } else { vm.fileCloseRefusals[id]?.refusals = $0 } })
     }
 
     static let fileTabMaxLength = 24

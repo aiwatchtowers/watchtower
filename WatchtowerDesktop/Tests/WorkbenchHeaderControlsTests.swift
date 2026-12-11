@@ -699,10 +699,59 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
         await vm.closeOpenFiles(project: s.project)
 
-        XCTAssertEqual(vm.fileCloseRefusals[p]?.map(\.path), ["Makefile"])
-        XCTAssertEqual(vm.fileCloseRefusals[p]?.first?.reason, CodeFileBuffer.Problem.conflict.message)
+        XCTAssertEqual(vm.fileCloseRefusals[p]?.refusals.map(\.path), ["Makefile"])
+        XCTAssertEqual(vm.fileCloseRefusals[p]?.refusals.first?.reason, CodeFileBuffer.Problem.conflict.message)
+        XCTAssertEqual(vm.fileCloseRefusals[p]?.root, root)
         XCTAssertTrue(vm.layout(projectID: p).isShowing(.files))
         XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile"])
+
+        // The page moves to another root before Discard: the refusal keeps
+        // its own, so Discard never reaches the other root's edits.
+        let otherDir = folder.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherDir, withIntermediateDirectories: true)
+        let otherPath = otherDir.path
+        let other = try await pool.write { d -> Workbench in
+            let id = try TestDatabase.insertWorkbench(d, folder: otherPath)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id]))
+        }
+        let otherRoot = CodeRoot(main: other)
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        XCTAssertEqual(vm.activeCodeRoot(project: s.project), otherRoot)
+        try "x\n".write(to: otherDir.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
+        vm.codeFiles.open("Makefile", root: otherRoot, preview: false)
+        let stored = try XCTUnwrap(vm.fileCloseRefusals[p])
+        vm.codeFiles.discardAndClose(stored.refusals.map(\.path), root: stored.root)
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, [], "the refused root's tab closed")
+        XCTAssertEqual(vm.codeFiles.tabs(for: otherRoot).paths, ["Makefile"], "the other root's tab is untouched")
+    }
+
+    /// Expanding and collapsing a pane is not a replacement: Files still
+    /// gives its place back to the pane it took.
+    func testExpandingDoesNotForgetThePaneFilesReplaced() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        var layout = WorkspaceLayout.default
+        layout.show(.console)
+        vm.setLayout(layout, projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.codeFiles.open("docs/README.md", root: root, preview: false)
+        await vm.showView(.files, project: s.project)
+        var split = vm.layout(projectID: p)
+        split.split(with: .board)
+        vm.setLayout(split, projectID: p)
+        vm.toggleExpand(.board, projectID: p)
+        vm.toggleExpand(.board, projectID: p)
+        var single = vm.layout(projectID: p)
+        single.unsplit()
+        vm.setLayout(single, projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.files])
+
+        await vm.closeOpenFiles(project: s.project)
+
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.console])
     }
 
     /// Files gives its place back to the pane it replaced — the Watchman

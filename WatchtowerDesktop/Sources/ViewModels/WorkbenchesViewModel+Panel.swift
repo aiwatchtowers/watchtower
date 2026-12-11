@@ -890,6 +890,12 @@ extension WorkbenchesViewModel {
     }
 }
 
+/// The file tab's refused closes and the code root they belong to.
+struct FileCloseRefusals: Equatable {
+    let root: CodeRoot
+    var refusals: [CodeFilesCenter.Refusal]
+}
+
 extension WorkbenchesViewModel {
     /// The file tab's ✕ (#2731 §4.1): every open file closes, each saved
     /// first; one whose save is refused stays open and on screen, its
@@ -898,7 +904,7 @@ extension WorkbenchesViewModel {
     func closeOpenFiles(project: Workbench) async {
         let root = activeCodeRoot(project: project)
         let refused = await codeFiles.close(codeFiles.tabs(for: root).paths, root: root)
-        fileCloseRefusals[project.id] = refused.isEmpty ? nil : refused
+        fileCloseRefusals[project.id] = refused.isEmpty ? nil : FileCloseRefusals(root: root, refusals: refused)
         if refused.isEmpty {
             settleFilesPane(project: project)
         } else {
