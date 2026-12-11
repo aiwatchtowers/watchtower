@@ -1010,10 +1010,10 @@ final class OwnerAsksViewModel {
     /// One of the drawer's answer buttons pressed — clicked, or by its key
     /// (`pressKey`): `answer` with its verdict, only while the button is
     /// enabled (`OwnerAskPresentation.canAnswer`), so a disabled one
-    /// changes nothing, not even the draft's verdict. On a review the
-    /// button's verdict is written into the draft first, none included:
-    /// Send answer (board #1260) clears one an earlier Request changes press
-    /// left. Unstructured: a view-bound task cancelled by navigation would
+    /// changes nothing, not even the draft's verdict. A review's buttons
+    /// pass their verdict, written into the draft here first, none
+    /// included: Send answer (board #1260) clears one an earlier Request
+    /// changes press left. Unstructured: a view-bound task cancelled by navigation would
     /// surface as a failed answer. Returns the answer's task, nil when the
     /// button is off.
     @discardableResult
@@ -1054,7 +1054,10 @@ final class OwnerAsksViewModel {
     /// brief delivers it. An ask the agent withdrew meanwhile writes nothing
     /// and keeps the draft. Returns the delivery, nil when nothing was written
     /// (an incomplete draft, an answer already running, a failure).
-    /// A review's buttons pass their `verdict`, set on the draft first.
+    /// A non-nil `verdict` is set on the draft first: `press` has already
+    /// written a button's (nil included), but a caller that answers a
+    /// review directly, with no button (the spec review loop's tests),
+    /// passes its verdict here; nil keeps the draft's.
     @discardableResult
     func answer(_ ask: OwnerAsk, verdict: OwnerAskAnswer.Verdict? = nil) async -> Delivery? {
         if let verdict { editDraft(ask.id) { $0.verdict = verdict } }
