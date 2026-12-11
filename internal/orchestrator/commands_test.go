@@ -472,23 +472,43 @@ func TestOrchestratorConfirm_RejectHashAnyCase(t *testing.T) {
 	assert.Equal(t, "rejected", fx.action(row.ID).Status)
 }
 
-// TestOrchestratorFeed_SinceSamePrecision: since cuts messages, actions and
-// twin items at the same second, so a page never keeps one and drops another
-// of the same instant.
-func TestOrchestratorFeed_SinceSamePrecision(t *testing.T) {
+// TestOrchestratorFeed_SinceFullCutoff: one fractional cutoff holds for
+// every source, against each entry's own time (an action's is its owner
+// message's when that is later).
+func TestOrchestratorFeed_SinceFullCutoff(t *testing.T) {
 	fx := newCmdFx(t)
 	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
-	msg := newMessage(t, fx.d, fx.conv, "assistant", "same second", "t9", base.Add(200*time.Millisecond))
-	act := newAction(t, fx.d, fx.conv, fx.wb, "set_project_goal", "t9", base)
-	entries, err := Feed(context.Background(), fx.d, fx.wb, base.Add(500*time.Millisecond))
+	since := base.Add(500 * time.Millisecond)
+	early := newMessage(t, fx.d, fx.conv, "assistant", "before the cutoff", "t8", base.Add(200*time.Millisecond))
+	earlyAct := newAction(t, fx.d, fx.conv, fx.wb, "set_project_goal", "t8", base)
+	asked := newMessage(t, fx.d, fx.conv, "user", "after the cutoff", "t9", base.Add(700*time.Millisecond))
+	lateAct := newAction(t, fx.d, fx.conv, fx.wb, "set_project_goal", "t9", base) // its owner message is at .700
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	earlyItem := newItem(t, fx.d, fx.wb, s, "Before?", base)
+	lateItem := newItem(t, fx.d, fx.wb, s, "After?", base.Add(time.Second))
+
+	entries, err := Feed(context.Background(), fx.d, fx.wb, since)
 	require.NoError(t, err)
-	var gotMsg, gotAct bool
+	got := map[string]bool{}
 	for _, e := range entries {
-		gotMsg = gotMsg || (e.Message != nil && e.Message.MessageID == msg)
-		gotAct = gotAct || (e.Action != nil && e.Action.ActionID == act)
+		assert.False(t, e.At.Before(since), "%s at %s is older than the cutoff", e.ID, e.At)
+		switch {
+		case e.Message != nil:
+			got[fmt.Sprint("m", e.Message.MessageID)] = true
+		case e.Action != nil:
+			got[fmt.Sprint("a", e.Action.ActionID)] = true
+		case e.Watchman != nil:
+			for _, it := range e.Watchman.Items {
+				got[fmt.Sprint("w", it.ID)] = true
+			}
+		}
 	}
-	assert.True(t, gotAct)
-	assert.Equal(t, gotAct, gotMsg, "the same precision for both")
+	assert.False(t, got[fmt.Sprint("m", early)])
+	assert.False(t, got[fmt.Sprint("a", earlyAct)])
+	assert.False(t, got[fmt.Sprint("w", earlyItem)])
+	assert.True(t, got[fmt.Sprint("m", asked)])
+	assert.True(t, got[fmt.Sprint("a", lateAct)])
+	assert.True(t, got[fmt.Sprint("w", lateItem)])
 }
 
 // TestOrchestratorUndo_AnswerWorded: an undo left pending or running reads
@@ -499,4 +519,33 @@ func TestOrchestratorUndo_AnswerWorded(t *testing.T) {
 		assert.NotContains(t, got, st)
 		assert.NotEmpty(t, got)
 	}
+}
+
+// TestOrchestratorConfirm_RetryAfterApplyFailed: an approval whose run never
+// started stays approved; the phone's retry with the same hash runs it, and
+// a third tap does nothing.
+func TestOrchestratorConfirm_RetryAfterApplyFailed(t *testing.T) {
+	fx := newCmdFx(t)
+	row := fx.pendingLoosening()
+	sha := tools.ArgsSHA256(row.ArgsJSON)
+	phone := cmdPhone("permissions")
+	lock, err := ApplyLockPath(fx.file, fx.conv)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(filepath.Dir(lock)))
+	require.NoError(t, os.WriteFile(filepath.Dir(lock), nil, 0o600))
+
+	assert.NotEqual(t, api.StatusOK, fx.confirm(phone, row.ID, "approve", sha).Status)
+	require.Equal(t, "approved", fx.action(row.ID).Status)
+	require.NoError(t, os.Remove(filepath.Dir(lock)))
+
+	requireRefusedWith(t, fx.confirm(phone, row.ID, "approve", tools.ArgsSHA256(`{}`)), api.CodeArgsChanged)
+	requireRefusedWith(t, fx.confirm(phone, row.ID, "reject", sha), api.CodeChanged)
+	assert.Equal(t, "approved", fx.action(row.ID).Status)
+
+	requireOK(t, fx.confirm(phone, row.ID, "approve", sha))
+	assert.Equal(t, "applied", fx.action(row.ID).Status)
+	assert.Equal(t, "umbrella", fx.setting("auto_merge"))
+
+	requireRefusedWith(t, fx.confirm(phone, row.ID, "approve", sha), api.CodeChanged)
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM orchestrator_undo WHERE action_id = ?`, row.ID))
 }

@@ -146,10 +146,11 @@ type CoachEntry struct {
 // Open state — merges waiting for the owner, open coach proposals — shows
 // whatever its age.
 func Feed(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]Entry, error) {
-	// Action and twin stamps are whole seconds: every source cuts at the
-	// same second, so one instant is never split across two pages.
-	since = since.Truncate(time.Second)
-	sinceText := since.UTC().Format(time.RFC3339)
+	// One cutoff for every source, compared with each entry's own time
+	// (an action's is its owner message's when that is later). Action and
+	// twin stamps are whole seconds, so their SQL filter keeps the whole
+	// second and the rows are cut against since itself.
+	sinceText := since.Truncate(time.Second).UTC().Format(time.RFC3339)
 	conv, err := orchestratorChat(ctx, d, wb)
 	if err != nil {
 		return nil, err
@@ -157,8 +158,8 @@ func Feed(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]Entry, er
 	var out []Entry
 	for _, read := range []func() ([]Entry, error){
 		func() ([]Entry, error) { return feedMessages(ctx, d, conv, since) },
-		func() ([]Entry, error) { return feedActions(ctx, d, wb, conv, sinceText) },
-		func() ([]Entry, error) { return feedWatchman(ctx, d, wb, sinceText) },
+		func() ([]Entry, error) { return feedActions(ctx, d, wb, conv, since, sinceText) },
+		func() ([]Entry, error) { return feedWatchman(ctx, d, wb, since, sinceText) },
 		func() ([]Entry, error) { return feedMerges(ctx, d, wb) },
 		func() ([]Entry, error) { return feedCoach(ctx, d, wb) },
 	} {
@@ -236,7 +237,7 @@ func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([
 // action stands no earlier than its turn's owner message: created_at keeps
 // whole seconds, the message's time a fraction. The turns are read in one
 // grouped pass over the actions' conversations, not once per action.
-func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([]Entry, error) {
+func feedActions(ctx context.Context, d *db.DB, wb, conv int64, cutoff time.Time, since string) ([]Entry, error) {
 	rows, err := d.QueryContext(ctx, `WITH acts AS (
 			SELECT * FROM agent_actions
 			WHERE context_type = ? AND (context_id = CAST(? AS TEXT) OR conversation_id = ?) AND created_at >= ?
@@ -286,6 +287,9 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 		if t := unixTime(asked); t.After(at) {
 			at = t
 		}
+		if at.Before(cutoff) {
+			continue
+		}
 		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryAction, a.ActionID), Kind: EntryAction, At: at,
 			Action: &a, row: a.ActionID})
 	}
@@ -311,7 +315,7 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 
 // feedWatchman folds wb's twin items and twin decisions by session and local
 // day.
-func feedWatchman(ctx context.Context, d *db.DB, wb int64, since string) ([]Entry, error) {
+func feedWatchman(ctx context.Context, d *db.DB, wb int64, cutoff time.Time, since string) ([]Entry, error) {
 	rows, err := d.QueryContext(ctx, `SELECT x.id, x.source, x.session_id, x.target_id, COALESCE(s.title, ''), x.at, x.kind, x.state,
 			x.outcome, x.question, x.choice, x.rationale, x.park_reason, x.decision, x.why
 		FROM (
@@ -341,6 +345,9 @@ func feedWatchman(ctx context.Context, d *db.DB, wb int64, since string) ([]Entr
 		}
 		if it.At, err = parseStamp(at); err != nil {
 			return nil, err
+		}
+		if it.At.Before(cutoff) {
+			continue
 		}
 		day := it.At.Local().Format(time.DateOnly)
 		id := fmt.Sprintf("%s-%d-%s", EntryWatchman, session, day)

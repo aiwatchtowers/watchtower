@@ -325,7 +325,10 @@ func (d CommandDeps) confirm(ctx context.Context, c *tower.Ctx, q api.Orchestrat
 	if row == nil || row.ContextType != db.OrchestratorContextType || row.ConversationID == 0 {
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeNotFound, sentenceActionGone)
 	}
-	if row.Status != "pending" {
+	// approved: an earlier approval whose run never started (Apply failed
+	// before its claim); the same tap with the same hash runs it again.
+	retry := row.Status == "approved" && q.Decision == "approve"
+	if row.Status != "pending" && !retry {
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeChanged, sentenceActionDecided)
 	}
 	// The chat is still there and still the action's: chat.delete leaves
@@ -352,6 +355,12 @@ func (d CommandDeps) confirm(ctx context.Context, c *tower.Ctx, q api.Orchestrat
 		return api.OrchestratorDone{}, nil
 	}
 	runCtx := context.WithoutCancel(ctx)
+	if retry {
+		if !strings.EqualFold(tools.ArgsSHA256(row.ArgsJSON), q.ArgsSHA256) {
+			return api.OrchestratorDone{}, tower.Refuse(api.CodeArgsChanged, sentenceArgsChanged)
+		}
+		return api.OrchestratorDone{}, d.applyApproved(runCtx, row.ID)
+	}
 	ok, err := d.Registry.ApproveSeen(runCtx, row.ID, nil, q.ArgsSHA256)
 	var verr *tools.ValidationError
 	switch {
@@ -368,14 +377,24 @@ func (d CommandDeps) confirm(ctx context.Context, c *tower.Ctx, q api.Orchestrat
 	case !ok:
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeChanged, sentenceActionDecided)
 	}
-	// Approved: run it here, as the Mac's card runs its approval. A tool's
-	// failure lands on the row (the feed shows it); an error here means the
-	// run never started and the row is still approved, so the call fails
-	// (the tower answers unknown) instead of reporting done.
-	if _, err := d.Registry.Apply(runCtx, row.ID); err != nil {
-		return api.OrchestratorDone{}, fmt.Errorf("running approved action #%d: %w", row.ID, err)
+	return api.OrchestratorDone{}, d.applyApproved(runCtx, row.ID)
+}
+
+// applyApproved runs approved action id here, as the Mac's card runs its
+// approval. A tool's failure lands on the row (the feed shows it). An
+// error means the run never started and the row is still approved, so
+// the call fails (the tower answers unknown) and a retry tap runs it.
+// Apply's claim (approved → executing) lets only one tap run it; a lost
+// claim is the card decided elsewhere.
+func (d CommandDeps) applyApproved(ctx context.Context, id int64) error {
+	_, err := d.Registry.Apply(ctx, id)
+	if errors.Is(err, tools.ErrBadTransition) {
+		return tower.Refuse(api.CodeChanged, sentenceActionDecided)
 	}
-	return api.OrchestratorDone{}, nil
+	if err != nil {
+		return fmt.Errorf("running approved action #%d: %w", id, err)
+	}
+	return nil
 }
 
 // The undo link's lines when the undo row did not settle here.
