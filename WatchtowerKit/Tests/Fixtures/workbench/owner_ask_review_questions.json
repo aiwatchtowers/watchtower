@@ -1,0 +1,31 @@
+{
+  "changes": "",
+  "created_at": 1700000000,
+  "doc_path": "docs/notes/acme-storage.md",
+  "doc_snapshot": "# Storage options\n\nA: one table. B: a table per source.\n",
+  "id": 15,
+  "kind": "review",
+  "payload": {
+    "checklist": [],
+    "focus": [],
+    "questions": [
+      {
+        "id": "1",
+        "options": [{"label": "One table", "recommended": true}, {"label": "A table per source"}],
+        "question": "Which storage layout?"
+      },
+      {
+        "id": "2",
+        "options": [{"label": "Now"}, {"label": "Next release", "recommended": true}],
+        "question": "When should it ship?"
+      }
+    ]
+  },
+  "session_id": 31,
+  "status": "open",
+  "summary": "The context is in the document.",
+  "title": "Pick the storage layout",
+  "verdict_optional": true,
+  "workbench_id": 7,
+  "workbench_name": "Acme"
+}
