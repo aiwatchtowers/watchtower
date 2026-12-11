@@ -324,6 +324,15 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   the daemon (goal reached) moves the screen when the record arrives. A goal edit carries the revision it was made
   on; an older one is refused `stale` and the sheet says "Changed elsewhere — reload". A refusal that lands after
   the sheet closed shows over the screen with the hub's message, and **Dismiss** drops the outbox row.
+- **Decisions, Serves, Changes and History on the phone** (#2732 Task 10b; wire in go-hub.md). A decision line of the
+  Watchman chat (`goal.decisions[].message_id`, through `ChatFeedContext.messageAccessory`) and its detail (a timeline
+  or journal `item:N` that the record lists; **Decision · time ● new**, **Asked**, **Answered**, **In chat ›** back to the
+  chat) carry **OK** / **Correct…** while the decision is new (`WatchmanJudgeRow`; Kit `WatchmanFeedbackModel`, one per
+  hub in `WatchmanSessionCenter`, keyed by the item). A sent judgement says "Sent — waits for your Mac" until the record
+  shows it, after a relaunch too (the outbox row); a refusal shows the hub's sentence with **Dismiss**. The record's
+  judgement wins over the phone's own. The task detail adds **Serves** (the criteria with their marks, each opening
+  its detail) and **Changes** (PR or branch, `+a −d`, commits); the criterion detail adds **History**; the hand-over
+  sheet tags a drafted goal **drafted from #N** and sends `drafted_from`. **In chat** does not scroll to the line.
 
 ## The goal's chat: how a turn is built (#2732)
 
