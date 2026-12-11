@@ -674,7 +674,11 @@ func TestOrchestratorUndo_FirstGoalFinishedWithWorkRefused(t *testing.T) {
 			id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
 			_, err := fx.d.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: s, ArmedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), ArmedBy: "desktop"})
 			require.NoError(t, err)
-			openItem(t, fx, s, target, kind)
+			if kind == "merge" {
+				mergeItem(t, fx, s, target)
+			} else {
+				handoverItem(t, fx, s, newTarget(t, fx.d, fx.wb, "feature/billing-ui", "todo"), "open", "queued", "")
+			}
 			_, err = fx.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-10T09:05:00Z' WHERE id = ?`, s)
 			require.NoError(t, err)
 			res, err := fx.undo(id)
@@ -686,6 +690,36 @@ func TestOrchestratorUndo_FirstGoalFinishedWithWorkRefused(t *testing.T) {
 			n, err := fx.d.PruneWatchmanArming()
 			require.NoError(t, err)
 			assert.Zero(t, n, "the scenario: upkeep keeps the row too")
+		})
+	}
+}
+
+// TestOrchestratorUndo_FirstGoalFinishedHeldHandoverIgnored: a finished
+// session whose only work left is a hand-over still held for a finish it
+// can no longer pass (queued, or deciding under a lease) does not hold the
+// goal: upkeep closes the held hand-over (CloseStaleWatchmanHandovers, or
+// its worker) before it prunes the arming row.
+func TestOrchestratorUndo_FirstGoalFinishedHeldHandoverIgnored(t *testing.T) {
+	for _, state := range []string{"queued", "deciding"} {
+		t.Run(state, func(t *testing.T) {
+			fx := newToolFx(t)
+			target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+			s := newSession(t, fx.d, fx.wb, "billing", target)
+			id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+			arm(t, fx.d, "session", s)
+			item, _ := handoverItem(t, fx, s, newTarget(t, fx.d, fx.wb, "feature/billing-ui", "todo"), "open", state, db.WatchmanHandoverHeld)
+			exec(t, fx.d, `UPDATE watchman_items SET lease_until = '2026-12-10T09:10:00Z' WHERE id = ? AND state = 'deciding'`, item)
+			exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T09:05:00Z' WHERE id = ?`, s)
+			res, err := fx.undo(id)
+			require.NoError(t, err)
+			assert.True(t, res.Applied, res.Text)
+			assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, target))
+			closed, err := fx.d.CloseStaleWatchmanHandovers(time.Date(2026, 12, 10, 9, 15, 0, 0, time.UTC))
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), closed, "the scenario: upkeep closes the held hand-over")
+			pruned, err := fx.d.PruneWatchmanArming()
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), pruned, "the scenario: then it prunes the arming row")
 		})
 	}
 }
@@ -708,4 +742,32 @@ func TestOrchestratorUndo_FirstGoalHandOverRaceIsChanged(t *testing.T) {
 	assert.False(t, res.Applied)
 	assert.Equal(t, undoChangedText, res.Text)
 	assert.Equal(t, "Ship billing v2", fx.goal(target).Goal)
+}
+
+// TestOrchestratorUndo_FirstGoalArmingQueryUsesIndexes: the first-goal
+// undo's arming read runs inside the write transaction, so it reads the
+// target's sessions and each one's items by index and never scans the
+// whole watchman_items history (or every session).
+func TestOrchestratorUndo_FirstGoalArmingQueryUsesIndexes(t *testing.T) {
+	fx := newToolFx(t)
+	rows, err := fx.d.Query(`EXPLAIN QUERY PLAN `+goalArmingQuery, 1, 1, db.WatchmanStartPending, db.WatchmanStartClaimed)
+	require.NoError(t, err)
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	joined := strings.Join(plan, "\n")
+	assert.Contains(t, joined, "idx_watchman_items_session", joined)
+	assert.Contains(t, joined, "idx_terminal_sessions_target", joined)
+	for _, line := range plan {
+		assert.NotRegexp(t, `^SCAN (wi|watchman_items|s|terminal_sessions)\b`, line, joined)
+		if strings.HasPrefix(line, "SEARCH wi ") {
+			assert.Contains(t, line, "idx_watchman_items_session (session_id=?", joined)
+		}
+	}
 }

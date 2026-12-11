@@ -449,9 +449,10 @@ func (e goalArmedError) Error() string { return "handed to the Watchman" }
 // clearGoalTx takes a first goal away (watchmangoal.ClearTx). The revision
 // is compared first, so a hand-over that rewrote the goal reads as changed;
 // then the Watchman must not have the target, or a session on it whose
-// arming upkeep keeps (db.WatchmanSessionArmingPrunedSQL, the rule
-// PruneWatchmanArming deletes by: a live session, or a finished one whose
-// hand-over or merge is still the twin's): arming does not bump the revision.
+// arming upkeep keeps (goalArmingQuery: the rule PruneWatchmanArming deletes
+// by, read after the stale held hand-overs upkeep closes first — a live
+// session, or a finished one whose hand-over or merge is still the twin's):
+// arming does not bump the revision.
 func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) error {
 	var stored int
 	err := tx.QueryRowContext(ctx, `SELECT revision FROM watchman_goals WHERE target_id = ?`, target).Scan(&stored)
@@ -463,11 +464,7 @@ func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) er
 	}
 	var armedTarget bool
 	var session int64
-	if err := tx.QueryRowContext(ctx, `SELECT
-		EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?),
-		COALESCE((SELECT MIN(watchman_arming.ref_id) FROM watchman_arming JOIN terminal_sessions s ON s.id = watchman_arming.ref_id
-			WHERE watchman_arming.scope = 'session' AND s.target_id = ? AND s.`+db.NotDeletingSQL+`
-				AND NOT (`+db.WatchmanSessionArmingPrunedSQL+`)), 0)`,
+	if err := tx.QueryRowContext(ctx, goalArmingQuery,
 		target, target, db.WatchmanStartPending, db.WatchmanStartClaimed).Scan(&armedTarget, &session); err != nil {
 		return fmt.Errorf("reading whether #%d is with the Watchman: %w", target, err)
 	}
@@ -479,6 +476,20 @@ func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) er
 	}
 	return watchmangoal.ClearTx(ctx, tx, target, revision) //nolint:wrapcheck // names the target
 }
+
+// goalArmingQuery reads whether target ?1 is armed, and the lowest armed
+// session on it whose row upkeep keeps once it has closed the stale held
+// hand-overs (db.WatchmanSessionArmingPrunedAfterCloseSQL). The target's
+// sessions are read first (idx_terminal_sessions_target), and each one's
+// items through idx_watchman_items_session: the write transaction never
+// scans the whole watchman_items history. It binds target twice, then
+// WatchmanStartPending and WatchmanStartClaimed.
+var goalArmingQuery = `SELECT
+		EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?),
+		COALESCE((SELECT MIN(s.id) FROM terminal_sessions s CROSS JOIN watchman_arming
+			ON watchman_arming.scope = 'session' AND watchman_arming.ref_id = s.id
+			WHERE s.target_id = ? AND s.` + db.NotDeletingSQL + `
+				AND NOT (` + db.WatchmanSessionArmingPrunedAfterCloseSQL + `)), 0)`
 
 func criteriaTexts(g watchmangoal.Goal) []string {
 	out := make([]string, 0, len(g.Criteria))

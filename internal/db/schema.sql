@@ -4190,6 +4190,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
+CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
 
 -- The stall watch's count per handed session (00212), written only by the
 -- twin worker and pruned with the arming: pings since the last progress (a

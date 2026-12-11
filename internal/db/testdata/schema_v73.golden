@@ -665,6 +665,9 @@ CREATE INDEX idx_watchman_items_created ON watchman_items(created_at)
 index	idx_watchman_items_queue
 CREATE INDEX idx_watchman_items_queue ON watchman_items(state, not_before)
 
+index	idx_watchman_items_session
+CREATE INDEX idx_watchman_items_session ON watchman_items(session_id, state)
+
 index	idx_watchman_items_wb
 CREATE INDEX idx_watchman_items_wb ON watchman_items(workbench_id, created_at)
 

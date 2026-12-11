@@ -680,7 +680,7 @@ func TestOrchestratorTakeBack_FinishedStillCoveredByTarget(t *testing.T) {
 	arm(t, fx.d, "target", parent)
 	arm(t, fx.d, "session", s)
 	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
-	openItem(t, fx, s, child, "merge")
+	mergeItem(t, fx, s, child)
 	rc, err := fx.call("take_back", map[string]any{"session_id": s})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
@@ -722,12 +722,14 @@ func TestOrchestratorSetGoal_CancelledWritesNothing(t *testing.T) {
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, target))
 }
 
-// openItem stores a queued autofinish item of kind on session and target
-// (ref_kind 'target', as the merge gate files it).
-func openItem(t *testing.T, fx *toolFx, session, target int64, kind string) {
+// mergeItem stores session's open merge as the review gate files it: bound
+// to an approved review round of session (ref_kind 'round').
+func mergeItem(t *testing.T, fx *toolFx, session, target int64) {
 	t.Helper()
-	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, created_at)
-		VALUES (?, ?, ?, ?, 'target', ?, 'queued', '2026-12-10T09:00:00Z')`, fx.wb, session, target, kind, target)
+	round := exec(t, fx.d, `INSERT INTO review_rounds (project_id, session_id, folder_root, base_sha, tree_sha, status, outcome, sent_at, head_sha)
+		VALUES (?, ?, 'f', 'b', 't', 'sent', 'approved', '2026-12-10T08:55:00Z', 'h1')`, fx.wb, session)
+	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, approved_head, created_at)
+		VALUES (?, ?, ?, 'merge', 'round', ?, 'queued', 'h1', '2026-12-10T09:00:00Z')`, fx.wb, session, target, round)
 }
 
 // handoverItem stores session's hand-over to dest as the twin files it:

@@ -122,14 +122,28 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // merge item is still open (queued, deciding or waiting_fix: the merge step
 // runs after the session ended). It binds two positional ?:
 // WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
-// these rows; a reader that must ignore what upkeep would prune uses it too.
-const WatchmanSessionArmingPrunedSQL = `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
+// these rows.
+const WatchmanSessionArmingPrunedSQL = wmArmingPrunedHead + wmArmingPrunedTail
+
+// WatchmanSessionArmingPrunedAfterCloseSQL is WatchmanSessionArmingPrunedSQL
+// as upkeep sees it once CloseStaleWatchmanHandovers has run: a held
+// handover (WatchmanHandoverHeld) of a finished session never passes its
+// finish, so it is closed (by upkeep, or by its worker under a live lease)
+// and does not keep the row. A reader that must ignore every row upkeep is
+// about to drop uses it; it binds the same two ?.
+var WatchmanSessionArmingPrunedAfterCloseSQL = wmArmingPrunedHead + ` AND wi.error != ` + watchmanHeldSQL + wmArmingPrunedTail
+
+// wmArmingPrunedHead and wmArmingPrunedTail are the two halves of
+// WatchmanSessionArmingPrunedSQL around the handover branch's own filter.
+const wmArmingPrunedHead = `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
 			WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NULL AND ts.` + NotDeletingSQL + `)
 		 AND NOT (EXISTS (SELECT 1 FROM terminal_sessions ts
 				WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NOT NULL AND ts.` + NotDeletingSQL + `)
 			AND EXISTS (SELECT 1 FROM watchman_items wi
 				WHERE wi.session_id = watchman_arming.ref_id
-				  AND ((wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
+				  AND ((wi.kind = 'handover'`
+
+const wmArmingPrunedTail = ` AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix')))))`
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any
