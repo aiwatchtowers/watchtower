@@ -1,7 +1,10 @@
 package sources
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +20,7 @@ var askOptional = []string{
 	"session_id", "target_id", "withdrawn_reason", "previous_ask_id", "answered_at", "delivered_at",
 	"title_clipped", "summary_clipped", "changes_clipped", "payload", "payload_clipped", "doc_path_clipped",
 	"doc_snapshot", "doc_clipped", "doc_bytes", "answer", "quick", "spec_review",
+	"verdict_optional",
 }
 
 func questionPayload(options [][2]any, multi bool, questions int) string {
@@ -126,6 +130,76 @@ func TestOwnerAskReviewAndClosedCheckMatchTheKitFixtures(t *testing.T) {
 	a, _ := c["answer"].(map[string]any)
 	if list, _ := a["checklist"].([]any); len(list) != 1 || c["answered_at"] == nil || c["delivered_at"] == nil {
 		t.Errorf("closed check %v", c)
+	}
+}
+
+func TestOwnerAskSliceCarriesVerdictOptional(t *testing.T) {
+	questions := questionPayload([][2]any{{"A", true}, {"B", false}}, false, 2)
+	answered := `{"verdict":"","answers":[{"question_id":"q1","selected":["A"]},{"question_id":"q2","selected":["B"]}],"checklist":[],"comments":[],"note":""}`
+	cases := []struct {
+		name string
+		ask  askSpec
+		want bool
+	}{
+		{"open review, questions, other", askSpec{kind: "review", payload: questions, docType: "other"}, true},
+		{"open review, questions, no doc_type", askSpec{kind: "review", payload: questions}, true},
+		{"open review, questions, spec", askSpec{kind: "review", payload: questions, docType: "spec"}, false},
+		{"open review, questions, plan", askSpec{kind: "review", payload: questions, docType: "plan"}, false},
+		{"open review, no questions, other", askSpec{kind: "review", docType: "other"}, false},
+		{"answered verdict-optional review", askSpec{kind: "review", payload: questions, docType: "other",
+			status: "answered", answer: answered}, false},
+		{"open question", askSpec{kind: "question", payload: questions}, false},
+		{"open review, unreadable payload", askSpec{kind: "review", payload: "{not json", docType: "other"}, false},
+	}
+	d := openDB(t)
+	project := seedWorkbench(t, d, "acme")
+	ids := map[string]int64{}
+	for _, c := range cases {
+		c.ask.project = project
+		ids[c.name] = seedAsk(t, d, c.ask)
+	}
+	all := payloadsByKey(t, OwnerAsk(d, nil))
+	for _, c := range cases {
+		p, ok := all[askID(ids[c.name])]
+		if !ok {
+			t.Fatalf("%s: not published", c.name)
+		}
+		v, present := p["verdict_optional"]
+		switch {
+		case c.want && v != true:
+			t.Errorf("%s: verdict_optional %v, want true", c.name, v)
+		case !c.want && present:
+			t.Errorf("%s: verdict_optional %v, want the key absent", c.name, v)
+		}
+	}
+}
+
+func TestOwnerAskReviewWithQuestionsMatchesTheKitFixture(t *testing.T) {
+	d := openDB(t)
+	project := seedWorkbench(t, d, "Acme")
+	session := seedSession(t, d, project, "claude")
+	id := seedAsk(t, d, askSpec{project: project, session: session, kind: "review", docType: "other",
+		title: "Pick the storage layout", payload: questionPayload([][2]any{{"A", true}, {"B", false}}, false, 2)})
+	execID(t, d, `UPDATE owner_asks SET summary = 'The context is in the document.', doc_snapshot = '# Storage' WHERE id = ?`, id)
+
+	p := payloadsByKey(t, OwnerAsk(d, nil))[askID(id)]
+	assertKitKeys(t, p, "owner_ask_review_questions.json", askOptional...)
+	if p["verdict_optional"] != true {
+		t.Errorf("verdict_optional %v", p["verdict_optional"])
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "WatchtowerKit", "Tests", "Fixtures", "workbench", "owner_ask_review_questions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture map[string]any
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if fixture["verdict_optional"] != true {
+		t.Errorf("fixture verdict_optional %v, want true", fixture["verdict_optional"])
+	}
+	if pl, _ := fixture["payload"].(map[string]any); len(pl["questions"].([]any)) != 2 {
+		t.Errorf("fixture payload %v, want 2 questions", fixture["payload"])
 	}
 }
 
