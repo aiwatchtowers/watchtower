@@ -1089,7 +1089,7 @@ final class OwnerAsksViewModel {
             answerErrors[askID] = reason
             return .failed(reason)
         }
-        if let problem = answer.problem(kind: ask.kind, payload: ask.payload) {
+        if let problem = answer.problem(kind: ask.kind, docType: ask.docType, payload: ask.payload) {
             answerErrors[askID] = "This answer cannot be sent: \(problem.message)"
             return .invalid(problem.message)
         }

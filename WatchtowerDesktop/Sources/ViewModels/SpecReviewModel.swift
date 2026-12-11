@@ -566,7 +566,7 @@ final class SpecReviewModel {
     var answerBlocker: String? {
         var answer = draft.answer(for: ask)
         answer.verdict = .approved
-        guard let problem = answer.problem(kind: ask.kind, payload: ask.payload) else { return nil }
+        guard let problem = answer.problem(kind: ask.kind, docType: ask.docType, payload: ask.payload) else { return nil }
         switch problem {
         case .questionUnanswered, .emptyQuestionAnswer: return "Answer the agent's questions above first"
         case .noteTooLong: return "Shorten the note to \(OwnerAskAnswerProblem.maxNoteRunes) characters"

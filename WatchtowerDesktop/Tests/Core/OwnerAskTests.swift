@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import WatchtowerChatText
 import WatchtowerTestSupport
 @testable import WatchtowerCore
 
@@ -118,5 +119,37 @@ final class OwnerAskTests: XCTestCase {
         let five = #"{"questions":[{"id":"1","question":"Q?","options":[{"label":"A"},{"label":"B"},{"label":"C"},{"label":"D"},{"label":"E"}]}]}"#
         XCTAssertThrowsError(try OwnerAskPayload.decode(one))
         XCTAssertThrowsError(try OwnerAskPayload.decode(five))
+    }
+
+    /// The same seven rows as Go's `TestVerdictOptional` (internal/asks):
+    /// a review with a question and a doc_type other than spec or plan may
+    /// be answered without a verdict.
+    func testIsVerdictOptional() throws {
+        let one = OwnerAskPayload(questions: [
+            ChatQuestion(id: "1", question: "Which?", options: [.init(label: "A"), .init(label: "B")])
+        ])
+        let none = OwnerAskPayload(questions: [])
+        let check = OwnerAskPayload(checklist: [OwnerAskCheckItem(id: "1", text: "Launch")])
+        let cases: [(name: String, kind: OwnerAskKind, docType: String, payload: OwnerAskPayload, want: Bool)] = [
+            ("review with a question, other", .review, "other", one, true),
+            ("review with a question, no doc_type", .review, "", one, true),
+            ("review with a question, spec", .review, "spec", one, false),
+            ("review with a question, plan", .review, "plan", one, false),
+            ("review without questions, other", .review, "other", none, false),
+            ("question with questions", .question, "", one, false),
+            ("check", .check, "", check, false),
+        ]
+        for row in cases {
+            XCTAssertEqual(OwnerAsk.verdictOptional(kind: row.kind, docType: row.docType, payload: row.payload), row.want, row.name)
+        }
+        let review = try OwnerAsk(row: Row([
+            "id": 9, "project_id": 1, "kind": "review", "level": "full", "origin": "agent", "title": "Ask",
+            "status": "open", "payload": Self.twoOptions, "doc_type": "other",
+        ]))
+        XCTAssertTrue(review.isVerdictOptional, "the row's kind, doc_type and payload")
+        XCTAssertFalse(try OwnerAsk(row: Row([
+            "id": 9, "project_id": 1, "kind": "review", "level": "full", "origin": "agent", "title": "Ask",
+            "status": "open", "payload": Self.twoOptions, "doc_type": "spec",
+        ])).isVerdictOptional, "a spec review always needs a verdict")
     }
 }
