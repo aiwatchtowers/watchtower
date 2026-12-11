@@ -602,3 +602,21 @@ func TestReplaceBoardColumnsIf_RefusesAfterIdReuse(t *testing.T) {
 	require.NoError(t, d.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, target).Scan(&col))
 	assert.False(t, col.Valid, "the card is not put into the unrelated column")
 }
+
+// The daemon's retention phase runs on the cycle's ctx: a cancelled ctx
+// (the daemon shutting down) begins no transaction and deletes nothing.
+func TestOrchestratorRetention_CancelledCtxDeletesNothing(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	seedRetention(t, d, now)
+	wantMsgs, wantTurns, wantActions := retentionState(t, d)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := d.DeleteOrchestratorHistoryBefore(ctx, now.Add(-14*24*time.Hour))
+	require.ErrorIs(t, err, context.Canceled)
+	msgs, turns, actions := retentionState(t, d)
+	assert.Equal(t, wantMsgs, msgs)
+	assert.Equal(t, wantTurns, turns)
+	assert.Equal(t, wantActions, actions)
+}

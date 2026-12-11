@@ -1,0 +1,353 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/llmusage"
+	"watchtower/internal/prompts"
+)
+
+var nowT0 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+// nowClock is the fake clock of the Now tests.
+type nowClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *nowClock) Now() time.Time   { c.mu.Lock(); defer c.mu.Unlock(); return c.at }
+func (c *nowClock) Set(at time.Time) { c.mu.Lock(); c.at = at; c.mu.Unlock() }
+
+// fakeGen counts the calls and answers with reply (or err).
+type fakeGen struct {
+	mu      sync.Mutex
+	calls   int
+	reply   string
+	err     error
+	system  string
+	prompt  string
+	purpose string
+}
+
+func (g *fakeGen) Generate(ctx context.Context, system, prompt string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls++
+	g.system, g.prompt = system, prompt
+	g.purpose, _ = llmusage.PurposeFrom(ctx)
+	return g.reply, g.err
+}
+
+func (g *fakeGen) count() int { g.mu.Lock(); defer g.mu.Unlock(); return g.calls }
+
+func nowDeps(d *db.DB, clock *nowClock, gen func(context.Context, string, string) (string, error)) NowDeps {
+	return NowDeps{DB: d, Live: liveOf(), Generate: gen, Now: clock.Now}
+}
+
+func sweep(t *testing.T, deps NowDeps) {
+	t.Helper()
+	r := NewNowRefresher(deps, t.Logf)
+	t.Cleanup(r.Close)
+	require.NoError(t, r.Sweep(context.Background()))
+}
+
+func nowRow(t *testing.T, d *db.DB, wb int64) db.OrchestratorNow {
+	t.Helper()
+	row, ok, err := d.GetOrchestratorNow(context.Background(), wb)
+	require.NoError(t, err)
+	require.True(t, ok, "a Now row")
+	return row
+}
+
+// Event fixtures with explicit times (the table defaults are the wall clock).
+
+func sessionAt(t *testing.T, d *db.DB, wb int64, created time.Time) int64 {
+	t.Helper()
+	id := newSession(t, d, wb, "billing", 0)
+	exec(t, d, `UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, stamp(created), id)
+	return id
+}
+
+func askAt(t *testing.T, d *db.DB, wb int64, created time.Time) int64 {
+	t.Helper()
+	session := sessionAt(t, d, wb, created.Add(-time.Hour))
+	id := newAsk(t, d, wb, session, "Which plan?", "")
+	exec(t, d, `UPDATE owner_asks SET created_at = ? WHERE id = ?`, stamp(created), id)
+	return id
+}
+
+func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
+	before := nowT0.Add(-time.Hour)
+	after := nowT0.Add(time.Minute)
+	kinds := []struct {
+		name  string
+		plant func(t *testing.T, d *db.DB, wb int64) string // returns the trigger
+	}{
+		{"session started", func(t *testing.T, d *db.DB, wb int64) string {
+			return fmt.Sprintf("#%d started", sessionAt(t, d, wb, after))
+		}},
+		{"session finished", func(t *testing.T, d *db.DB, wb int64) string {
+			id := sessionAt(t, d, wb, before)
+			exec(t, d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`,
+				after.Add(789*time.Millisecond).Format("2006-01-02T15:04:05.000Z"), id)
+			return fmt.Sprintf("#%d finished", id)
+		}},
+		{"ask opened", func(t *testing.T, d *db.DB, wb int64) string {
+			return fmt.Sprintf("ask #%d opened", askAt(t, d, wb, after))
+		}},
+		{"ask answered", func(t *testing.T, d *db.DB, wb int64) string {
+			id := askAt(t, d, wb, before)
+			exec(t, d, `UPDATE owner_asks SET status = 'answered', answer = '{}', answered_at = ? WHERE id = ?`, stamp(after), id)
+			return fmt.Sprintf("ask #%d answered", id)
+		}},
+		{"twin item done", func(t *testing.T, d *db.DB, wb int64) string {
+			id := exec(t, d, `INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, created_at, decided_at)
+				VALUES (?, 'ask', 'ask', 1, 'done', 'answered', ?, ?)`, wb, stamp(before), stamp(after))
+			return fmt.Sprintf("Watchman item #%d done", id)
+		}},
+		{"target status change", func(t *testing.T, d *db.DB, wb int64) string {
+			tgt := newTarget(t, d, wb, "Billing export", "in_progress")
+			exec(t, d, `INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor)
+				VALUES (?, NULL, 'todo', ?, 'agent')`, tgt, stamp(before))
+			exec(t, d, `INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor)
+				VALUES (?, 'todo', 'in_progress', ?, 'agent')`, tgt, stamp(after))
+			return fmt.Sprintf("target #%d moved to in_progress", tgt)
+		}},
+	}
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			wb := newWorkbench(t, d)
+			require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+			trigger := k.plant(t, d, wb)
+			clock := &nowClock{at: nowT0.Add(6 * time.Minute)}
+			gen := &fakeGen{reply: "Billing moves on."}
+
+			sweep(t, nowDeps(d, clock, gen.Generate))
+
+			assert.Equal(t, 1, gen.count())
+			row := nowRow(t, d, wb)
+			assert.Equal(t, "Billing moves on.", row.Body)
+			assert.Equal(t, trigger, row.Trigger)
+			assert.Equal(t, stamp(clock.Now()), row.BuiltAt, "built_at is when the brief was read")
+			assert.Equal(t, prompts.OrchestratorNow, gen.purpose, "tagged for the ledger and the light tier")
+			assert.Equal(t, prompts.Defaults[prompts.OrchestratorNow], gen.system)
+			assert.True(t, strings.HasPrefix(gen.prompt, "=== DATA ===\n"), "the brief follows the data line")
+		})
+	}
+
+	t.Run("no event, no call", func(t *testing.T) {
+		d := db.OpenTestDB(t)
+		wb := newWorkbench(t, d)
+		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+		sessionAt(t, d, wb, before) // read by the last build
+		gen := &fakeGen{reply: "x"}
+		sweep(t, nowDeps(d, &nowClock{at: nowT0.Add(time.Hour)}, gen.Generate))
+		assert.Zero(t, gen.count())
+	})
+
+	t.Run("an event in the second of the last read", func(t *testing.T) {
+		d := db.OpenTestDB(t)
+		wb := newWorkbench(t, d)
+		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+		sessionAt(t, d, wb, nowT0)
+		gen := &fakeGen{reply: "x"}
+		clock := &nowClock{at: nowT0.Add(5*time.Minute - time.Second)}
+		deps := nowDeps(d, clock, gen.Generate)
+		sweep(t, deps)
+		assert.Zero(t, gen.count(), "inside the floor")
+		clock.Set(nowT0.Add(5 * time.Minute))
+		sweep(t, deps)
+		assert.Equal(t, 1, gen.count(), "due after the floor: the brief may have missed it")
+		clock.Set(nowT0.Add(20 * time.Minute))
+		sweep(t, deps)
+		assert.Equal(t, 1, gen.count(), "read by the second build")
+	})
+
+	t.Run("no row", func(t *testing.T) {
+		d := db.OpenTestDB(t)
+		wb := newWorkbench(t, d)
+		sessionAt(t, d, wb, nowT0.Add(-25*time.Hour))
+		gen := &fakeGen{reply: "x"}
+		clock := &nowClock{at: nowT0}
+		deps := nowDeps(d, clock, gen.Generate)
+		sweep(t, deps)
+		assert.Zero(t, gen.count(), "only events older than 24h")
+		_, ok, err := d.GetOrchestratorNow(context.Background(), wb)
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		sessionAt(t, d, wb, nowT0.Add(-23*time.Hour))
+		sweep(t, deps)
+		assert.Equal(t, 1, gen.count(), "an event of the last 24 hours")
+	})
+}
+
+func TestOrchestratorNow_FiveMinuteFloor(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	gen := &fakeGen{reply: "Billing moves on."}
+	clock := &nowClock{at: nowT0}
+	deps := nowDeps(d, clock, gen.Generate)
+
+	sweep(t, deps)
+	require.Equal(t, 1, gen.count())
+	for i := range 10 { // 10 events in 4 minutes
+		at := nowT0.Add(time.Duration(i+1) * 24 * time.Second)
+		sessionAt(t, d, wb, at)
+		clock.Set(at.Add(time.Second))
+		sweep(t, deps)
+	}
+	assert.Equal(t, 1, gen.count(), "one build inside the floor")
+
+	clock.Set(nowT0.Add(5 * time.Minute))
+	sweep(t, deps)
+	assert.Equal(t, 2, gen.count(), "the second build at 5 minutes")
+
+	// A restart: a new refresher (a new value) reads the floor off the row.
+	sessionAt(t, d, wb, nowT0.Add(5*time.Minute+30*time.Second))
+	clock.Set(nowT0.Add(6 * time.Minute))
+	sweep(t, nowDeps(d, clock, gen.Generate))
+	assert.Equal(t, 2, gen.count(), "the floor survives a restart")
+	clock.Set(nowT0.Add(10 * time.Minute))
+	sweep(t, nowDeps(d, clock, gen.Generate))
+	assert.Equal(t, 3, gen.count())
+}
+
+func TestOrchestratorNow_FailureKeepsBody(t *testing.T) {
+	for _, fail := range []struct {
+		name  string
+		reply string
+		err   error
+	}{
+		{"model error", "", errors.New("model down")},
+		{"empty result", "  \n ", nil},
+	} {
+		t.Run(fail.name, func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			wb := newWorkbench(t, d)
+			require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+			sessionAt(t, d, wb, nowT0.Add(time.Minute))
+			gen := &fakeGen{reply: fail.reply, err: fail.err}
+			clock := &nowClock{at: nowT0.Add(6 * time.Minute)}
+			deps := nowDeps(d, clock, gen.Generate)
+
+			sweep(t, deps)
+			row := nowRow(t, d, wb)
+			assert.Equal(t, "old", row.Body, "a failed build keeps the body")
+			assert.Equal(t, stamp(nowT0), row.BuiltAt)
+			assert.NotEmpty(t, row.Error)
+			assert.Equal(t, stamp(clock.Now()), row.ErrorAt)
+
+			clock.Set(nowT0.Add(10 * time.Minute))
+			sweep(t, deps)
+			assert.Equal(t, 1, gen.count(), "the floor counts from the failure")
+
+			gen.mu.Lock()
+			gen.reply, gen.err = "Billing moves on.", nil
+			gen.mu.Unlock()
+			clock.Set(nowT0.Add(11 * time.Minute))
+			sweep(t, deps)
+			assert.Equal(t, 2, gen.count())
+			row = nowRow(t, d, wb)
+			assert.Equal(t, "Billing moves on.", row.Body)
+			assert.Empty(t, row.Error, "the next build clears the error")
+			assert.Empty(t, row.ErrorAt)
+		})
+	}
+}
+
+// The host closes mid-build: the cancelled build writes nothing, so the
+// event is still newer than built_at and the next start rebuilds.
+func TestOrchestratorNow_CancelledBuildLeavesRow(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+	sessionAt(t, d, wb, nowT0.Add(time.Minute))
+	clock := &nowClock{at: nowT0.Add(6 * time.Minute)}
+	ctx, cancel := context.WithCancel(context.Background())
+	gen := func(ctx context.Context, _, _ string) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	r := NewNowRefresher(nowDeps(d, clock, gen), t.Logf)
+	t.Cleanup(r.Close)
+	require.ErrorIs(t, r.Sweep(ctx), context.Canceled)
+
+	row := nowRow(t, d, wb)
+	assert.Equal(t, "old", row.Body)
+	assert.Empty(t, row.Error, "a shutdown is not a failed build")
+	assert.Empty(t, row.ErrorAt)
+
+	ok := &fakeGen{reply: "Billing moves on."}
+	sweep(t, nowDeps(d, clock, ok.Generate))
+	assert.Equal(t, 1, ok.count(), "the next start rebuilds")
+}
+
+// A workbench deleted while its build waits on the model gets no row back.
+func TestOrchestratorNow_DeletedWorkbenchWritesNothing(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	gen := func(context.Context, string, string) (string, error) {
+		_, err := d.Exec(`DELETE FROM projects WHERE id = ?`, wb)
+		require.NoError(t, err)
+		return "Billing moves on.", nil
+	}
+	sweep(t, nowDeps(d, &nowClock{at: nowT0}, gen))
+	_, ok, err := d.GetOrchestratorNow(context.Background(), wb)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestOrchestratorNow_ClipsAtWordEnd(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	long := strings.Repeat("billing ", 100) // 800 characters
+	gen := &fakeGen{reply: long}
+	require.NoError(t, BuildNow(context.Background(), nowDeps(d, &nowClock{at: nowT0}, gen.Generate), wb, "Refresh"))
+	body := nowRow(t, d, wb).Body
+	assert.LessOrEqual(t, len([]rune(body)), NowMaxChars)
+	assert.True(t, strings.HasSuffix(body, "billing…"), "cut at a word end: %q", body[len(body)-20:])
+}
+
+// The sweep shares the one-build-per-workbench limit with Refresh: while a
+// Refresh build runs, the sweep skips that workbench.
+func TestOrchestratorNow_SweepSkipsRunningRefresh(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	release, entered := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	gen := func(context.Context, string, string) (string, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return "Billing moves on.", nil
+	}
+	r := NewNowRefresher(nowDeps(d, &nowClock{at: nowT0}, gen), t.Logf)
+	t.Cleanup(r.Close)
+
+	require.True(t, r.Refresh(wb))
+	<-entered
+	require.NoError(t, r.Sweep(context.Background()))
+	assert.Equal(t, int32(1), calls.Load(), "the sweep skipped the workbench being refreshed")
+	close(release)
+	r.wg.Wait() // the build saved; Close would cancel it
+	r.Close()
+	assert.False(t, r.Refresh(wb), "closed: no new build")
+	assert.Equal(t, "Refresh", nowRow(t, d, wb).Trigger)
+}

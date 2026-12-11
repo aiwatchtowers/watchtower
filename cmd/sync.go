@@ -52,6 +52,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
 	"watchtower/internal/oauthclient"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -1075,6 +1076,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
+	// The Watchman tab's Now paragraph (#2731): the same port tells which
+	// sessions run. The refresher goes to the tower's Refresh (Task 8).
+	d.SetOrchestratorNow(orchestratorLive(messagePort))
 	// The sweep's relaunch is background work: the reviewer carries its
 	// origin (D20 of #1886).
 	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
@@ -2590,5 +2594,14 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 		Openers:      map[string]media.Opener{"chat": local, "target": local, "gmail": gmailMediaOpener(cfg, database), "imap": imapMediaOpener(cfg, database, logger)},
 		WorkspaceDir: wd,
 		Logger:       logger,
+	}
+}
+
+// orchestratorLive reads which sessions run off the session host's list,
+// the way the cleanup pass does (liveRows): a host certainly not running
+// means none runs; any other failure leaves the states unknown in the brief.
+func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
+	return func(ctx context.Context) (map[int64]bool, error) {
+		return liveRows(port.Runs(ctx))
 	}
 }

@@ -155,7 +155,9 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`
 	at := float64(cutoff.UnixNano()) / 1e9
 	var n int64
-	err := db.WithTx(func(tx *sql.Tx) error {
+	// BeginTx on ctx, not WithTx: the daemon's retention phase runs under
+	// the cycle's ctx, so a shutdown stops the wait for the write lock too.
+	err := db.withTxContext(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
 			WHERE parent_id IN (`+old+`) AND id NOT IN (`+old+`)`,
 			at, OrchestratorContextType, at, OrchestratorContextType); err != nil {
@@ -177,6 +179,19 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		return 0, err
 	}
 	return n, nil
+}
+
+// withTxContext is WithTx with the transaction begun on ctx.
+func (db *DB) withTxContext(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // deleteWorkbenchOrchestratorTx drops workbench id's orchestrator chat (its

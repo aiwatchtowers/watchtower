@@ -73,6 +73,7 @@ const (
 	WatchmanLabel              = "watchman.label"
 	WatchmanProfile            = "watchman.profile"
 	WatchmanRelevance          = "watchman.relevance"
+	OrchestratorNow            = "orchestrator.now"
 )
 
 // Store loads, caches, and persists prompt templates.
