@@ -1026,15 +1026,17 @@ func TestMerge_OrchestratorChat(t *testing.T) {
 
 	t.Run("only from has a chat", func(t *testing.T) {
 		d, from, into, fromConv, _, action := setup(t, true, false)
-		_, err := Merge(ctx, d, from, into, nil)
+		report, err := Merge(ctx, d, from, into, nil)
 		require.NoError(t, err)
 		got, ok := convContext(t, d, fromConv)
 		require.True(t, ok)
 		assert.Equal(t, strconv.FormatInt(into, 10), got)
-		var status, actCtx string
-		require.NoError(t, d.QueryRow(`SELECT status, context_id FROM agent_actions WHERE id = ?`, action).Scan(&status, &actCtx))
-		assert.Equal(t, "pending", status)
-		assert.Equal(t, strconv.FormatInt(into, 10), actCtx, "the pending action now names the surviving bench")
+		var status, actCtx, reason string
+		require.NoError(t, d.QueryRow(`SELECT status, context_id, error FROM agent_actions WHERE id = ?`, action).Scan(&status, &actCtx, &reason))
+		assert.Equal(t, "rejected", status, "an open action is closed, not moved: its approval hash omits the bench")
+		assert.Equal(t, strconv.FormatInt(from, 10), actCtx)
+		assert.Contains(t, reason, "was merged into")
+		assert.Contains(t, report.ClosedActions, action)
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, fromConv))
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, fromConv))
 		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, from))
@@ -1043,8 +1045,9 @@ func TestMerge_OrchestratorChat(t *testing.T) {
 
 	t.Run("both have one", func(t *testing.T) {
 		d, from, into, fromConv, intoConv, action := setup(t, true, true)
-		_, err := Merge(ctx, d, from, into, nil)
+		report, err := Merge(ctx, d, from, into, nil)
 		require.NoError(t, err)
+		assert.Contains(t, report.ClosedActions, action)
 		_, ok := convContext(t, d, fromConv)
 		assert.False(t, ok, "from's chat is deleted")
 		got, ok := convContext(t, d, intoConv)

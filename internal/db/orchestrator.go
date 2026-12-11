@@ -43,13 +43,14 @@ func (db *DB) GetOrchestratorNow(ctx context.Context, wb int64) (OrchestratorNow
 }
 
 // SaveOrchestratorNow is the one writer of a good build: an upsert that also
-// clears the error.
+// clears the error. It writes nothing once the workbench is gone, so a build
+// that finishes after a delete or merge cannot bring the row back.
 func (db *DB) SaveOrchestratorNow(ctx context.Context, wb int64, body, trigger string, builtAt time.Time) error {
 	_, err := db.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, error, error_at)
-		VALUES (?, ?, ?, ?, NULL, NULL)
+		SELECT ?, ?, ?, ?, NULL, NULL WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)
 		ON CONFLICT(workbench_id) DO UPDATE SET body = excluded.body, trigger = excluded.trigger,
 			built_at = excluded.built_at, error = NULL, error_at = NULL`,
-		wb, body, trigger, orchestratorTime(builtAt))
+		wb, body, trigger, orchestratorTime(builtAt), wb)
 	if err != nil {
 		return fmt.Errorf("saving the Now paragraph of workbench %d: %w", wb, err)
 	}
@@ -57,13 +58,14 @@ func (db *DB) SaveOrchestratorNow(ctx context.Context, wb int64, body, trigger s
 }
 
 // FailOrchestratorNow records a failed build: body and built_at stay; with no
-// row yet both are "".
+// row yet both are "". Like SaveOrchestratorNow it writes nothing for a gone
+// workbench.
 func (db *DB) FailOrchestratorNow(ctx context.Context, wb int64, trigger, msg string, at time.Time) error {
 	_, err := db.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, error, error_at)
-		VALUES (?, '', ?, '', ?, ?)
+		SELECT ?, '', ?, '', ?, ? WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)
 		ON CONFLICT(workbench_id) DO UPDATE SET trigger = excluded.trigger,
 			error = excluded.error, error_at = excluded.error_at`,
-		wb, trigger, msg, orchestratorTime(at))
+		wb, trigger, msg, orchestratorTime(at), wb)
 	if err != nil {
 		return fmt.Errorf("recording the failed Now build of workbench %d: %w", wb, err)
 	}
@@ -141,36 +143,45 @@ func OrchestratorTurn(q Querier, conv int64, turnID string) (ownerMessageID int6
 	return ownerMessageID, true, nil
 }
 
-// DeleteOrchestratorHistoryBefore is the retention sweep: one DELETE for the
-// messages of orchestrator conversations older than cutoff, then one for
-// orchestrator_turns. A rerun after a failure between them is idempotent.
-// agent_actions rows (the audit) and every other chat stay. It returns the
-// number of messages deleted.
+// DeleteOrchestratorHistoryBefore is the retention sweep, one transaction: the
+// messages of orchestrator conversations older than cutoff, then the turn keys
+// older than cutoff. chat_messages.parent_id cascades, and real messages form a
+// chain (each reply's parent is the message before it), so the children that
+// stay are re-rooted (parent_id NULL) before their old parent goes. agent_actions
+// rows (the audit) and every other chat stay. It returns the number of messages
+// deleted.
 func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	res, err := db.ExecContext(ctx, `DELETE FROM chat_messages WHERE created_at < ?
-		AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`,
-		float64(cutoff.UnixNano())/1e9, OrchestratorContextType)
+	const old = `SELECT id FROM chat_messages WHERE created_at < ?
+		AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`
+	at := float64(cutoff.UnixNano()) / 1e9
+	var n int64
+	err := db.WithTx(func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
+			WHERE parent_id IN (`+old+`) AND id NOT IN (`+old+`)`,
+			at, OrchestratorContextType, at, OrchestratorContextType); err != nil {
+			return fmt.Errorf("re-rooting the orchestrator messages that stay: %w", err)
+		}
+		// Counted first: a cascade through parent_id is not in RowsAffected.
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+old+`)`, at, OrchestratorContextType).Scan(&n); err != nil {
+			return fmt.Errorf("counting old orchestrator messages: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE id IN (`+old+`)`, at, OrchestratorContextType); err != nil {
+			return fmt.Errorf("deleting old orchestrator messages: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE created_at < ?`, orchestratorTime(cutoff)); err != nil {
+			return fmt.Errorf("deleting old orchestrator turns: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("deleting old orchestrator messages: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("deleting old orchestrator messages: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE created_at < ?`, orchestratorTime(cutoff)); err != nil {
-		return n, fmt.Errorf("deleting old orchestrator turns: %w", err)
+		return 0, err
 	}
 	return n, nil
 }
 
 // deleteWorkbenchOrchestratorTx drops workbench id's orchestrator chat (its
-// messages go by cascade), the turn keys of that chat and its Now row.
+// messages and turn keys go by cascade) and its Now row.
 func deleteWorkbenchOrchestratorTx(tx *sql.Tx, id int64) error {
-	if _, err := tx.Exec(`DELETE FROM orchestrator_turns WHERE conversation_id IN
-		(SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT))`,
-		OrchestratorContextType, id); err != nil {
-		return fmt.Errorf("deleting workbench %d orchestrator turns: %w", id, err)
-	}
 	if _, err := tx.Exec(`DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
 		OrchestratorContextType, id); err != nil {
 		return fmt.Errorf("deleting workbench %d orchestrator chat: %w", id, err)
@@ -181,55 +192,62 @@ func deleteWorkbenchOrchestratorTx(tx *sql.Tx, id int64) error {
 	return nil
 }
 
-// MergeOrchestratorChatTx is the orchestrator's part of a workbench merge. When
-// only from has a chat, it becomes into's, and so does the context of its
-// open actions. When both have one, into's stays: from's chat and turn keys
-// are deleted and from's open actions are rejected. (from's Now row is dropped
-// by the merge's own table list.) The returned notify tells the approval hook
-// of the rejected actions; the caller runs it once tx committed.
-func (db *DB) MergeOrchestratorChatTx(tx *sql.Tx, from, into int64) (notify func(), err error) {
-	notify = func() {}
+// closeOrchestratorActionsTx rejects every pending or approved orchestrator
+// action of workbench wb with reason (status rejected, decided_at stamped,
+// error = reason) and returns the ids it closed and a notify for the approval
+// hook (run it once tx committed). A merge or delete never moves them: the
+// approval hash covers the arguments, not the workbench.
+func (db *DB) closeOrchestratorActionsTx(tx *sql.Tx, wb int64, reason string) (closed []int64, notify func(), err error) {
+	ids, err := openOrchestratorActionsTx(tx, wb)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := orchestratorTime(time.Now())
+	for _, id := range ids {
+		res, err := tx.Exec(`UPDATE agent_actions SET status = 'rejected', decided_at = ?, error = ?
+			WHERE id = ? AND status IN ('pending', 'approved')`, now, reason, id)
+		if err != nil {
+			return nil, nil, fmt.Errorf("closing orchestrator action %d: %w", id, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			closed = append(closed, id)
+		}
+	}
+	return closed, func() {
+		for _, id := range closed {
+			db.approvalChanged(ActionRef(id))
+		}
+	}, nil
+}
+
+// MergeOrchestratorChatTx is the orchestrator's part of a workbench merge.
+// from's pending and approved orchestrator actions are rejected with reason in
+// every case (never moved: the approval hash does not cover the workbench). When
+// only from has a chat, it becomes into's; when both have one, into's stays and
+// from's chat (messages and turn keys by cascade) is deleted. (from's Now row is
+// dropped by the merge's own table list.) It returns the closed action ids and a
+// notify for the approval hook; the caller runs it once tx committed.
+func (db *DB) MergeOrchestratorChatTx(tx *sql.Tx, from, into int64, reason string) (closed []int64, notify func(), err error) {
+	closed, notify, err = db.closeOrchestratorActionsTx(tx, from, reason)
+	if err != nil {
+		return nil, func() {}, err
+	}
 	var intoHas bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM chat_conversations
 		WHERE context_type = ? AND context_id = CAST(? AS TEXT))`, OrchestratorContextType, into).Scan(&intoHas); err != nil {
-		return notify, fmt.Errorf("reading the orchestrator chat of workbench %d: %w", into, err)
+		return nil, func() {}, fmt.Errorf("reading the orchestrator chat of workbench %d: %w", into, err)
 	}
 	if !intoHas {
 		if _, err := tx.Exec(`UPDATE chat_conversations SET context_id = CAST(? AS TEXT)
 			WHERE context_type = ? AND context_id = CAST(? AS TEXT)`, into, OrchestratorContextType, from); err != nil {
-			return notify, fmt.Errorf("moving the orchestrator chat of workbench %d: %w", from, err)
+			return nil, func() {}, fmt.Errorf("moving the orchestrator chat of workbench %d: %w", from, err)
 		}
-		if _, err := tx.Exec(`UPDATE agent_actions SET context_id = CAST(? AS TEXT)
-			WHERE context_type = ? AND context_id = CAST(? AS TEXT) AND status IN ('pending', 'approved')`,
-			into, OrchestratorContextType, from); err != nil {
-			return notify, fmt.Errorf("moving the orchestrator actions of workbench %d: %w", from, err)
-		}
-		return notify, nil
-	}
-	ids, err := openOrchestratorActionsTx(tx, from)
-	if err != nil {
-		return notify, err
-	}
-	now := orchestratorTime(time.Now())
-	var rejected []int64
-	for _, id := range ids {
-		res, err := tx.Exec(`UPDATE agent_actions SET status = 'rejected', decided_at = ?
-			WHERE id = ? AND status IN ('pending', 'approved')`, now, id)
-		if err != nil {
-			return notify, fmt.Errorf("rejecting orchestrator action %d: %w", id, err)
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			rejected = append(rejected, id)
-		}
+		return closed, notify, nil
 	}
 	if err := deleteWorkbenchOrchestratorTx(tx, from); err != nil {
-		return notify, err
+		return nil, func() {}, err
 	}
-	return func() {
-		for _, id := range rejected {
-			db.approvalChanged(ActionRef(id))
-		}
-	}, nil
+	return closed, notify, nil
 }
 
 // openOrchestratorActionsTx is the ids of workbench wb's orchestrator actions

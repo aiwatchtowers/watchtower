@@ -423,6 +423,7 @@ func (db *DB) DeleteWorkbench(id int64) error {
 // took with it (its code questions, spec review threads, "Not clear?"
 // chats, reviewer threads' and targets' Watchman chats): the caller removes their own chat-work folders after the commit.
 func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
+	var notify func()
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var err error
 		if chats, err = workbenchChatsTx(tx, id); err != nil {
@@ -450,11 +451,16 @@ func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
 		if err := deleteWorkbenchSessionDecisionDiscussChats(tx, id); err != nil {
 			return err
 		}
+		// Its orchestrator actions still waiting leave Needs approval.
+		if _, notify, err = db.closeOrchestratorActionsTx(tx, id, fmt.Sprintf("workbench %d was deleted", id)); err != nil {
+			return err
+		}
 		return deleteWorkbenchOrchestratorTx(tx, id)
 	})
 	if err != nil {
 		return nil, err
 	}
+	notify()
 	return chats, nil
 }
 

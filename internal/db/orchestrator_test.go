@@ -142,6 +142,41 @@ func TestOrchestratorRetention_DeletesOlder(t *testing.T) {
 	assert.Equal(t, 1, actions, "agent_actions is the audit")
 }
 
+// A real conversation is a parent chain (each message's parent is the one
+// before it), and parent_id cascades: the sweep must not take the fresh tail
+// with the old head.
+func TestOrchestratorRetention_ChainCrossesCutoff(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	conv := insertChatConversation(t, d, OrchestratorContextType, "1")
+	var prev any
+	add := func(text string, age time.Duration) int64 {
+		res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, parent_id, created_at)
+			VALUES (?, 'user', ?, ?, ?)`, conv, text, prev, float64(now.Add(-age).Unix()))
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		prev = id
+		return id
+	}
+	add("m1", 16*day)
+	add("m2", 15*day)
+	m3 := add("m3", 13*day)
+	m4 := add("m4", 1*day)
+
+	n, err := d.DeleteOrchestratorHistoryBefore(context.Background(), now.Add(-14*day))
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, n)
+	assert.Equal(t, []string{"m3", "m4"}, column(t, d, `SELECT text FROM chat_messages ORDER BY id`))
+	var root sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT parent_id FROM chat_messages WHERE id = ?`, m3).Scan(&root))
+	assert.False(t, root.Valid, "the oldest survivor is the new root")
+	var p int64
+	require.NoError(t, d.QueryRow(`SELECT parent_id FROM chat_messages WHERE id = ?`, m4).Scan(&p))
+	assert.Equal(t, m3, p, "the rest of the chain is intact")
+}
+
 func TestOrchestratorRetention_Idempotent(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	cutoff := now.Add(-14 * 24 * time.Hour)
@@ -175,28 +210,29 @@ func TestOrchestratorNow_FailKeepsBody(t *testing.T) {
 	d := openTestDB(t)
 	ctx := context.Background()
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	wb := newTestWorkbench(t, d)
 
-	_, ok, err := d.GetOrchestratorNow(ctx, 5)
+	_, ok, err := d.GetOrchestratorNow(ctx, wb)
 	require.NoError(t, err)
 	assert.False(t, ok)
 
 	// No row yet: the failure creates one with an empty body and built_at.
-	require.NoError(t, d.FailOrchestratorNow(ctx, 5, "ask_opened", "model down", at))
-	n, ok, err := d.GetOrchestratorNow(ctx, 5)
+	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "ask_opened", "model down", at))
+	n, ok, err := d.GetOrchestratorNow(ctx, wb)
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, OrchestratorNow{WorkbenchID: 5, Trigger: "ask_opened", Error: "model down", ErrorAt: "2026-12-10T12:00:00Z"}, n)
+	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Trigger: "ask_opened", Error: "model down", ErrorAt: "2026-12-10T12:00:00Z"}, n)
 
-	require.NoError(t, d.SaveOrchestratorNow(ctx, 5, "Two sessions run.", "session_started", at.Add(time.Minute)))
-	n, _, err = d.GetOrchestratorNow(ctx, 5)
+	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "Two sessions run.", "session_started", at.Add(time.Minute)))
+	n, _, err = d.GetOrchestratorNow(ctx, wb)
 	require.NoError(t, err)
-	assert.Equal(t, OrchestratorNow{WorkbenchID: 5, Body: "Two sessions run.", Trigger: "session_started",
+	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "session_started",
 		BuiltAt: "2026-12-10T12:01:00Z"}, n, "a good build clears the error")
 
-	require.NoError(t, d.FailOrchestratorNow(ctx, 5, "ask_answered", "timeout", at.Add(2*time.Minute)))
-	n, _, err = d.GetOrchestratorNow(ctx, 5)
+	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "ask_answered", "timeout", at.Add(2*time.Minute)))
+	n, _, err = d.GetOrchestratorNow(ctx, wb)
 	require.NoError(t, err)
-	assert.Equal(t, OrchestratorNow{WorkbenchID: 5, Body: "Two sessions run.", Trigger: "ask_answered",
+	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "ask_answered",
 		BuiltAt: "2026-12-10T12:01:00Z", Error: "timeout", ErrorAt: "2026-12-10T12:02:00Z"}, n, "body and built_at stay")
 }
 
@@ -243,12 +279,13 @@ func TestOrchestratorUndo_ClaimOnce(t *testing.T) {
 func TestOrchestratorTurn_Roundtrip(t *testing.T) {
 	d := openTestDB(t)
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return InsertOrchestratorTurnTx(tx, "hub-k1", 7, 42, at) }))
-	id, found, err := OrchestratorTurn(d, 7, "hub-k1")
+	conv := insertChatConversation(t, d, OrchestratorContextType, "1")
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return InsertOrchestratorTurnTx(tx, "hub-k1", conv, 42, at) }))
+	id, found, err := OrchestratorTurn(d, conv, "hub-k1")
 	require.NoError(t, err)
 	assert.True(t, found)
 	assert.EqualValues(t, 42, id)
-	_, found, err = OrchestratorTurn(d, 8, "hub-k1")
+	_, found, err = OrchestratorTurn(d, conv+1, "hub-k1")
 	require.NoError(t, err)
 	assert.False(t, found, "keyed by conversation too")
 }
@@ -305,7 +342,7 @@ func TestReplaceBoardColumnsIf_Stale(t *testing.T) {
 		var ok bool
 		err := d.WithTx(func(tx *sql.Tx) error {
 			var err error
-			ok, err = ReplaceBoardColumnsIf(tx, wb, before, in)
+			ok, err = ReplaceBoardColumnsIf(tx, wb, before, in, nil)
 			return err
 		})
 		return ok, err
@@ -337,7 +374,7 @@ func TestReplaceBoardColumnsIf_Stale(t *testing.T) {
 	// Rolled back: the old value stays.
 	errRollback := errors.New("rollback")
 	err = d.WithTx(func(tx *sql.Tx) error {
-		ok, err := ReplaceBoardColumnsIf(tx, wb, got2, first)
+		ok, err := ReplaceBoardColumnsIf(tx, wb, got2, first, nil)
 		require.NoError(t, err)
 		require.True(t, ok)
 		return errRollback
@@ -388,4 +425,137 @@ func TestDeleteWorkbench_RemovesOrchestratorRows(t *testing.T) {
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, otherConv))
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, otherConv))
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, other))
+}
+
+func TestOrchestratorNow_GoneWorkbenchWritesNothing(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb := newTestWorkbench(t, d)
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "now", "t", at))
+	require.NoError(t, d.DeleteWorkbench(wb))
+
+	// A build that finishes after the delete (or the merge) must not bring the row back.
+	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "late", "t", at))
+	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "t", "late failure", at))
+	_, ok, err := d.GetOrchestratorNow(ctx, wb)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestDeleteWorkbench_ClosesOrchestratorActions(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	other := newTestWorkbench(t, d)
+	id := strconv.FormatInt(wb, 10)
+	pending := insertAction(t, d, "stop_session", OrchestratorContextType, id, "pending")
+	approved := insertAction(t, d, "stop_session", OrchestratorContextType, id, "approved")
+	applied := insertAction(t, d, "set_goal", OrchestratorContextType, id, "applied")
+	otherPending := insertAction(t, d, "stop_session", OrchestratorContextType, strconv.FormatInt(other, 10), "pending")
+	var notified []string
+	d.SetApprovalHook(func(ref string) { notified = append(notified, ref) })
+
+	require.NoError(t, d.DeleteWorkbench(wb))
+
+	status := func(a int64) (s, reason string) {
+		require.NoError(t, d.QueryRow(`SELECT status, COALESCE(error, '') FROM agent_actions WHERE id = ?`, a).Scan(&s, &reason))
+		return s, reason
+	}
+	for _, a := range []int64{pending, approved} {
+		s, reason := status(a)
+		assert.Equal(t, "rejected", s)
+		assert.Contains(t, reason, "was deleted")
+	}
+	s, _ := status(applied)
+	assert.Equal(t, "applied", s, "history stays")
+	s, _ = status(otherPending)
+	assert.Equal(t, "pending", s, "another workbench's action stays")
+	assert.ElementsMatch(t, []string{ActionRef(pending), ActionRef(approved)}, notified, "the approval hook hears of each closed row")
+}
+
+func TestOrchestratorTurns_GoWithTheConversation(t *testing.T) {
+	d := openTestDB(t)
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	conv := insertChatConversation(t, d, OrchestratorContextType, "1")
+	msg := insertChatMessage(t, d, conv, "user", "hi", 1)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return InsertOrchestratorTurnTx(tx, "hub-k", conv, msg, at) }))
+
+	// A Clear deletes messages: the key stays, so a resend still finds its turn.
+	_, err := d.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, conv)
+	require.NoError(t, err)
+	_, found, err := OrchestratorTurn(d, conv, "hub-k")
+	require.NoError(t, err)
+	assert.True(t, found)
+
+	// chat.delete removes the conversation: the keys go with it.
+	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
+	require.NoError(t, err)
+	_, found, err = OrchestratorTurn(d, conv, "hub-k")
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+func TestReplaceBoardColumnsIf_RestoresDeletedColumn(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	before, err := d.ReplaceBoardColumns(wb, BoardColumns{Columns: []BoardColumn{
+		{Status: "todo", Title: "Backlog"}, {Status: "todo", Title: "Ready"}}})
+	require.NoError(t, err)
+	ready := before.Columns[1]
+	res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end, status, project_id, board_column_id) VALUES ('t', '2026-01-01', '2026-12-31', 'todo', ?, ?)`, wb, ready.ID)
+	require.NoError(t, err)
+	target, _ := res.LastInsertId()
+
+	// The tool captures the placements, then deletes the column.
+	var cards map[int64][]int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		cards, err = BoardColumnTargetsTx(tx, wb)
+		return err
+	}))
+	assert.Equal(t, map[int64][]int64{ready.ID: {target}}, cards)
+	after, err := d.ReplaceBoardColumns(wb, BoardColumns{Columns: before.Columns[:1]})
+	require.NoError(t, err)
+	var col sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, target).Scan(&col))
+	require.False(t, col.Valid, "the delete unplaced the card")
+
+	// Undo: the column comes back with its id and the card goes back in it.
+	var ok bool
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		ok, err = ReplaceBoardColumnsIf(tx, wb, after, before, cards)
+		return err
+	}))
+	require.True(t, ok)
+	got, err := d.GetBoardColumns(wb)
+	require.NoError(t, err)
+	assert.Equal(t, before, got)
+	require.NoError(t, d.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, target).Scan(&col))
+	assert.Equal(t, ready.ID, col.Int64)
+
+	// The ordinary write path still refuses an id that is not stored.
+	_, err = d.ReplaceBoardColumns(wb, BoardColumns{Columns: []BoardColumn{{ID: 9999, Status: "todo", Title: "x"}}})
+	var be *BoardColumnsError
+	assert.ErrorAs(t, err, &be)
+}
+
+// The seeded trust leaves with Down only as far as it is still the seed: an
+// owner's 'ask' survives Up, Down and Up again.
+func TestMigration00225_DownKeepsOwnerOverride(t *testing.T) {
+	raw, err := sql.Open("sqlite3", ":memory:")
+	require.NoError(t, err)
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	require.NoError(t, gooseUpTo(raw, "migrations", 225))
+	_, err = raw.Exec(`UPDATE tool_trust SET trust = 'ask' WHERE surface = 'orchestrator' AND tool = 'stop_session'`)
+	require.NoError(t, err)
+
+	require.NoError(t, gooseDownTo(raw, "migrations", 224))
+	got := orchestratorTrust(t, raw)
+	assert.Equal(t, map[string]string{"stop_session": "ask"}, got, "only the seed is removed")
+	require.NoError(t, gooseUpTo(raw, "migrations", 225))
+	got = orchestratorTrust(t, raw)
+	assert.Equal(t, "ask", got["stop_session"])
+	assert.Len(t, got, len(orchestratorSeed))
 }

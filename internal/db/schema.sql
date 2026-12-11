@@ -4365,10 +4365,11 @@ CREATE TABLE IF NOT EXISTS orchestrator_undo (
 );
 
 -- The phone's turn keys (turn id hub-<client_key>), apart from the messages so a
--- resend after a Clear still finds its turn. No foreign key.
+-- resend after a Clear still finds its turn. Deleting the conversation deletes
+-- them; owner_message_id is not a key (the message may be gone).
 CREATE TABLE IF NOT EXISTS orchestrator_turns (
     turn_id           TEXT PRIMARY KEY,
-    conversation_id   INTEGER NOT NULL,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
     owner_message_id  INTEGER NOT NULL,
     created_at        TEXT NOT NULL
 );

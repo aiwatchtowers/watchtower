@@ -2835,7 +2835,7 @@ CREATE TABLE IF NOT EXISTS orchestrator_undo (
 );
 CREATE TABLE IF NOT EXISTS orchestrator_turns (
     turn_id           TEXT PRIMARY KEY,
-    conversation_id   INTEGER NOT NULL,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
     owner_message_id  INTEGER NOT NULL,
     created_at        TEXT NOT NULL
 );

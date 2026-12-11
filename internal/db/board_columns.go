@@ -210,7 +210,7 @@ func (db *DB) ReplaceBoardColumns(projectID int64, in BoardColumns) (BoardColumn
 		if err != nil {
 			return err
 		}
-		out, err = replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON)
+		out, err = replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON, false)
 		return err
 	})
 	if err != nil {
@@ -219,11 +219,41 @@ func (db *DB) ReplaceBoardColumns(projectID int64, in BoardColumns) (BoardColumn
 	return out, nil
 }
 
+// BoardColumnTargetsTx maps each column of workbench projectID to the ids of
+// the targets placed in it, for an Undo to put them back after a column is
+// deleted (the delete sets their board_column_id to NULL).
+func BoardColumnTargetsTx(tx *sql.Tx, projectID int64) (map[int64][]int64, error) {
+	rows, err := tx.Query(`SELECT board_column_id, id FROM targets
+		WHERE project_id = ? AND board_column_id IS NOT NULL ORDER BY id`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("reading workbench %d column placements: %w", projectID, err)
+	}
+	defer rows.Close()
+	out := map[int64][]int64{}
+	for rows.Next() {
+		var col, target int64
+		if err := rows.Scan(&col, &target); err != nil {
+			return nil, fmt.Errorf("reading workbench %d column placements: %w", projectID, err)
+		}
+		out[col] = append(out[col], target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading workbench %d column placements: %w", projectID, err)
+	}
+	return out, nil
+}
+
 // ReplaceBoardColumnsIf is ReplaceBoardColumns inside the caller's
 // transaction, applied only while the stored definition still equals before
 // (compared as the definition, column ids included); false and nothing written
 // when it changed. A refused input is a *BoardColumnsError as there.
-func ReplaceBoardColumnsIf(tx *sql.Tx, projectID int64, before, in BoardColumns) (bool, error) {
+//
+// It is the Undo path, so a column of in whose id is not stored (an owner's
+// delete being undone) is recreated with that id, and the targets cards lists
+// for it (BoardColumnTargetsTx's capture) are put back in it, each one only
+// while it is still of the workbench, still in the column's status and still
+// unplaced.
+func ReplaceBoardColumnsIf(tx *sql.Tx, projectID int64, before, in BoardColumns, cards map[int64][]int64) (bool, error) {
 	cols, hidden, err := validateBoardColumns(in)
 	if err != nil {
 		return false, err
@@ -239,8 +269,20 @@ func ReplaceBoardColumnsIf(tx *sql.Tx, projectID int64, before, in BoardColumns)
 	if !stored.sameAs(before) {
 		return false, nil
 	}
-	if _, err := replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON); err != nil {
+	if _, err := replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON, true); err != nil {
 		return false, err
+	}
+	for _, c := range cols {
+		if c.ID == 0 || slices.ContainsFunc(stored.Columns, func(s BoardColumn) bool { return s.ID == c.ID }) {
+			continue
+		}
+		for _, target := range cards[c.ID] {
+			if _, err := tx.Exec(`UPDATE targets SET board_column_id = ?
+				WHERE id = ? AND project_id = ? AND status = ? AND board_column_id IS NULL`,
+				c.ID, target, projectID, c.Status); err != nil {
+				return false, fmt.Errorf("putting target %d back in board column %d: %w", target, c.ID, err)
+			}
+		}
 	}
 	return true, nil
 }
@@ -265,8 +307,8 @@ func hiddenStatusesJSON(hidden []string) (sql.NullString, error) {
 // replaceBoardColumnsTx is the write ReplaceBoardColumns and
 // ReplaceBoardColumnsIf share: cols over the stored rows, then the hidden
 // list, then the definition as stored.
-func replaceBoardColumnsTx(tx *sql.Tx, projectID int64, stored BoardColumns, cols []BoardColumn, hiddenJSON sql.NullString) (BoardColumns, error) {
-	if err := writeBoardColumns(tx, projectID, stored.Columns, cols); err != nil {
+func replaceBoardColumnsTx(tx *sql.Tx, projectID int64, stored BoardColumns, cols []BoardColumn, hiddenJSON sql.NullString, restore bool) (BoardColumns, error) {
+	if err := writeBoardColumns(tx, projectID, stored.Columns, cols, restore); err != nil {
 		return BoardColumns{}, err
 	}
 	if _, err := tx.Exec(`UPDATE projects SET board_hidden_statuses = ? WHERE id = ?`, hiddenJSON, projectID); err != nil {
@@ -352,8 +394,10 @@ func checkColumnTitleNotOtherLabel(c BoardColumn) error {
 }
 
 // writeBoardColumns applies cols over the stored columns of projectID inside
-// tx: deletes the missing ones, updates by id, inserts the new ones.
-func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn) error {
+// tx: deletes the missing ones, updates by id, inserts the new ones. With
+// restore, a column whose id is not stored is inserted with that id (Undo of a
+// delete); otherwise such an id is refused.
+func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn, restore bool) error {
 	storedStatus := make(map[int64]string, len(stored))
 	for _, c := range stored {
 		storedStatus[c.ID] = c.Status
@@ -364,6 +408,10 @@ func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn) 
 			continue
 		}
 		s, ok := storedStatus[c.ID]
+		if !ok && restore {
+			keep[c.ID] = true
+			continue
+		}
 		if !ok {
 			return columnsErrorf("column %q: id %d is not a column of this workbench", c.Title, c.ID)
 		}
@@ -384,6 +432,14 @@ func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn) 
 		}
 	}
 	for _, c := range cols {
+		if _, isStored := storedStatus[c.ID]; c.ID != 0 && !isStored {
+			if _, err := tx.Exec(`INSERT INTO workbench_board_columns (id, project_id, status, title, description, position, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
+				c.ID, projectID, c.Status, c.Title, c.Description, c.Position); err != nil {
+				return fmt.Errorf("restoring board column %d: %w", c.ID, err)
+			}
+			continue
+		}
 		if c.ID != 0 {
 			if _, err := tx.Exec(`UPDATE workbench_board_columns SET title = ?, description = ?, position = ? WHERE id = ?`,
 				c.Title, c.Description, c.Position, c.ID); err != nil {

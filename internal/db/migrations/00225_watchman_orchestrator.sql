@@ -25,11 +25,12 @@ CREATE TABLE orchestrator_undo (
 );
 
 -- The phone's turn keys (turn id hub-<client_key>). Apart from the messages,
--- so a resend after a Clear still finds its turn. No foreign key: a Clear and
--- a retention sweep delete messages, not these rows.
+-- so a resend after a Clear still finds its turn. A Clear and a retention sweep
+-- delete messages, not these rows; deleting the conversation deletes them.
+-- owner_message_id is not a key: the message may be gone.
 CREATE TABLE orchestrator_turns (
     turn_id           TEXT PRIMARY KEY,
-    conversation_id   INTEGER NOT NULL,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
     owner_message_id  INTEGER NOT NULL,
     created_at        TEXT NOT NULL
 );
@@ -59,7 +60,9 @@ INSERT OR IGNORE INTO tool_trust (tool, surface, trust) VALUES
     ('undo', 'orchestrator', 'execute');
 
 -- +goose Down
-DELETE FROM tool_trust WHERE surface = 'orchestrator' AND tool IN (
+-- Only the seeded value goes: an owner's 'ask' for one of the names stays, so
+-- Up, Down and Up again keeps it.
+DELETE FROM tool_trust WHERE surface = 'orchestrator' AND trust = 'execute' AND tool IN (
     'start_project_session', 'stop_session', 'restart_session', 'message_session',
     'hand_over', 'take_back', 'set_goal', 'move_target', 'set_instructions',
     'set_board_columns', 'set_watchman_setting', 'add_hard_limit', 'set_project_goal',
