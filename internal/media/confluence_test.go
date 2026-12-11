@@ -290,11 +290,23 @@ func TestConfluenceOpener_GoneAndFailures(t *testing.T) {
 // its id.
 func (c *confEnv) insertConfLinkRow(extID, status, keysJSON string) int64 {
 	c.t.Helper()
+	return c.insertConfURLRow(extID, "link", "https://example.com/a", status, keysJSON)
+}
+
+// insertConfURLRow inserts a kind row with locator "url:"+u on page extID
+// (a link, or an external image an older binary recorded), bypassing
+// RecordMedia, and returns its id.
+func (c *confEnv) insertConfURLRow(extID, kind, u, status, keysJSON string) int64 {
+	c.t.Helper()
 	page := db.MediaParent{Kind: "confluence", ExtSourceID: c.src.ID, ExtID: extID}
+	contentKey := ""
+	if kind == "link" {
+		contentKey = "url:" + u
+	}
 	res, err := c.d.Exec(`INSERT INTO media_items (ext_source_id, ext_id, kind, parent_kind, parent_key, locator,
-			content_key, scope, content_at, status, keys_json)
-		VALUES (?, ?, 'link', 'confluence', ?, 'url:https://example.com/a', 'url:https://example.com/a', ?, ?, ?, ?)`,
-		c.src.ID, extID, page.Key(), page.Scope(), confMod.Format(time.RFC3339), status, keysJSON)
+			fetch_url, content_key, scope, content_at, status, keys_json)
+		VALUES (?, ?, ?, 'confluence', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.src.ID, extID, kind, page.Key(), "url:"+u, u, contentKey, page.Scope(), confMod.Format(time.RFC3339), status, keysJSON)
 	require.NoError(c.t, err)
 	id, err := res.LastInsertId()
 	require.NoError(c.t, err)
@@ -320,7 +332,8 @@ func (c *confEnv) mediaKinds() [][3]string {
 // attachment image, records only the attachment image: the page's inline
 // "att:" row and the attachment's own item. A link or "url:" image ref
 // handed to the recorder directly is not recorded either, and a page
-// re-sync drops a link row an older binary left (KB-04).
+// re-sync drops a link row and an external "url:" image row an older
+// binary left (KB-04).
 func TestConfluenceRecorder_PageRecordsOnlyAttachmentImages(t *testing.T) {
 	c := newConfEnv(t)
 	body := `<p>See <a href="https://example.com/a">a</a> and <a href="https://docs.example.net/spec">the spec</a>.</p>` +
@@ -340,9 +353,11 @@ func TestConfluenceRecorder_PageRecordsOnlyAttachmentImages(t *testing.T) {
 	assert.Equal(t, want, c.mediaKinds())
 
 	c.insertConfLinkRow("p1", "ok", "[]")
+	c.insertConfURLRow("p1", "image", "https://img.example.com/p.png", "ok", "[]")
+	require.Len(t, c.mediaKinds(), 4, "both stale rows are in place before the re-sync")
 	c.f.page("p1", 2, confMod.Add(time.Hour), "page body edited", refs...)
 	c.sync()
-	assert.Equal(t, want, c.mediaKinds(), "a re-sync drops the stale link row")
+	assert.Equal(t, want, c.mediaKinds(), "a re-sync drops the stale link and url: image rows")
 }
 
 func TestLinkConfluenceDoc_KeepsImageKeysOnPageResync(t *testing.T) {
