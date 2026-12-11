@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -64,4 +65,28 @@ func TestApply_ApplyLockSpansClaimAndOutcome(t *testing.T) {
 	require.ErrorContains(t, err, "cut")
 	assert.Equal(t, "approved", status(id), "nothing claimed")
 	assert.Equal(t, 1, runs)
+}
+
+// TestPropose_TrustedApplyLockFailureSurfaces: a trusted write whose
+// ApplyLock cannot be taken answers with its action id and the lock's
+// error, not a bare "approved" receipt.
+func TestPropose_TrustedApplyLockFailureSurfaces(t *testing.T) {
+	database := openDB(t)
+	reg := New(database)
+	schema, err := jsonschema.For[echoArgs](nil)
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&Tool{
+		Name: "locked", Description: "x", InputSchema: schema, Access: AccessWrite, Surfaces: []string{"main"},
+		Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil },
+		Execute:  func(context.Context, *db.DB, Call) (any, error) { return "ok", nil },
+		ApplyLock: func(context.Context, *db.DB, *db.AgentAction) (func(), error) {
+			return nil, errors.New("waiting for this chat's previous action: cut")
+		},
+	}))
+	require.NoError(t, reg.SetTrust("locked", "main", TrustExecute))
+	rc, err := reg.Propose(context.Background(), "locked", json.RawMessage(`{"text":"hi","reason":"r"}`), Binding{Surface: "main"})
+	require.NoError(t, err)
+	assert.NotZero(t, rc.ActionID)
+	assert.Contains(t, rc.Error, "cut")
+	assert.Contains(t, rc.Message, fmt.Sprintf("#%d", rc.ActionID))
 }

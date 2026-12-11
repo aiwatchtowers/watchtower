@@ -102,7 +102,7 @@ func Undo(ctx context.Context, d *db.DB, deps ToolDeps, wb, action int64) (UndoR
 	case "take_back":
 		out, text, err = undoTakeBack(ctx, d, deps, wb, u)
 	case "set_goal":
-		out, err = undoGoal(ctx, d, deps, wb, u)
+		out, text, err = undoGoal(ctx, d, deps, wb, u)
 	case "add_hard_limit":
 		out, err = undoLimit(ctx, d, deps, u)
 	default:
@@ -382,30 +382,30 @@ type goalAfter struct {
 // left (SetTx refuses another as ErrStale); a first goal is taken away, its
 // criteria with it (their events are the daemon upkeep's to prune). The
 // target is read again under the write lock: still of workbench wb.
-func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.OrchestratorUndo) (undoOutcome, error) {
+func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.OrchestratorUndo) (undoOutcome, string, error) {
 	var b goalBefore
 	var a goalAfter
 	if err := decodeUndo(u, &b, &a); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	g, err := watchmangoal.Get(ctx, d, a.TargetID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows) && b.Goal == "":
-		return undoAlreadyBack, nil
+		return undoAlreadyBack, "", nil
 	case errors.Is(err, sql.ErrNoRows):
-		return undoChanged, nil
+		return undoChanged, "", nil
 	case err != nil:
-		return 0, err //nolint:wrapcheck // names the target
+		return 0, "", err //nolint:wrapcheck // names the target
 	}
 	if g.Revision != a.Revision {
 		if g.Goal == b.Goal && slices.Equal(criteriaTexts(g), b.Criteria) {
-			return undoAlreadyBack, nil
+			return undoAlreadyBack, "", nil
 		}
-		return undoChanged, nil
+		return undoChanged, "", nil
 	}
 	if deps.HandOver.BeforeWrite != nil {
 		if err := deps.HandOver.BeforeWrite(); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 	err = withTxContext(ctx, d, func(tx *sql.Tx) error {
@@ -425,25 +425,35 @@ func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.Orche
 		return err //nolint:wrapcheck // worded for the owner
 	})
 	if errors.Is(err, watchmangoal.ErrStale) {
-		return undoChanged, nil
+		return undoChanged, "", nil
+	}
+	if errors.Is(err, errGoalArmed) {
+		return 0, fmt.Sprintf("#%d is with the Watchman now and needs its goal; take it back first", a.TargetID), nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return undoApplied, nil
+	return undoApplied, "", nil
 }
 
-// clearGoalTx deletes the target's goal (its criteria cascade) while it is
-// at revision; ErrStale when it is not, or gone.
+// errGoalArmed: the target, or a live session on it, is handed to the
+// Watchman, which runs on the goal a clear would take away.
+var errGoalArmed = errors.New("handed to the Watchman")
+
+// clearGoalTx takes a first goal away (watchmangoal.ClearTx) unless the
+// Watchman has the target or a session on it: arming does not bump the
+// revision, so the compare-and-set alone would leave it without a goal.
 func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) error {
-	res, err := tx.ExecContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ?`, target, revision)
-	if err != nil {
-		return fmt.Errorf("clearing the goal of #%d: %w", target, err)
+	var armed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE
+		(scope = 'target' AND ref_id = ?1) OR (scope = 'session' AND ref_id IN
+			(SELECT id FROM terminal_sessions WHERE target_id = ?1 AND `+db.NotDeletingSQL+`)))`, target).Scan(&armed); err != nil {
+		return fmt.Errorf("reading whether #%d is with the Watchman: %w", target, err)
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return watchmangoal.ErrStale
+	if armed {
+		return errGoalArmed
 	}
-	return nil
+	return watchmangoal.ClearTx(ctx, tx, target, revision) //nolint:wrapcheck // names the target
 }
 
 func criteriaTexts(g watchmangoal.Goal) []string {

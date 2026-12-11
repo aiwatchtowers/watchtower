@@ -567,3 +567,73 @@ func TestOrchestratorUndo_GoalTargetMovedRefused(t *testing.T) {
 	assert.Equal(t, "Ship billing fast", fx.goal(target).Goal, "nothing written")
 	assert.Empty(t, fx.undoneAt(id))
 }
+
+// TestOrchestratorUndo_ClearedGoalKeepsRevisions: a goal set again after
+// the undo cleared the first one carries on the revision sequence, so an
+// editor or judge holding the cleared goal's revision is stale.
+func TestOrchestratorUndo_ClearedGoalKeepsRevisions(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+	cleared := fx.goal(target).Revision
+	res, err := fx.undo(id)
+	require.NoError(t, err)
+	require.True(t, res.Applied, res.Text)
+	fx.ownerGoal(target, "Ship billing v2", "tests pass")
+	assert.Greater(t, fx.goal(target).Revision, cleared)
+	_, err = watchmangoal.Set(context.Background(), fx.d, watchmangoal.SetRequest{TargetID: target, Goal: "stale",
+		Criteria: []string{"x"}, By: "owner_ui", Revision: cleared})
+	require.ErrorIs(t, err, watchmangoal.ErrStale)
+}
+
+// TestOrchestratorUndo_FirstGoalArmedRefused: a first goal whose target, or
+// a session on it, was handed to the Watchman after the action is not
+// taken away: the hand-over would run without a goal.
+func TestOrchestratorUndo_FirstGoalArmedRefused(t *testing.T) {
+	for _, scope := range []string{"target", "session"} {
+		t.Run(scope, func(t *testing.T) {
+			fx := newToolFx(t)
+			target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+			ref := target
+			if scope == "session" {
+				ref = newSession(t, fx.d, fx.wb, "billing", target)
+			}
+			id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+			_, err := fx.d.ArmWatchman(db.WatchmanArming{Scope: scope, RefID: ref, ArmedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), ArmedBy: "desktop"})
+			require.NoError(t, err)
+			res, err := fx.undo(id)
+			require.NoError(t, err)
+			assert.False(t, res.Applied)
+			assert.Contains(t, res.Text, "Watchman")
+			assert.Equal(t, "Ship billing", fx.goal(target).Goal)
+			assert.Empty(t, fx.undoneAt(id))
+		})
+	}
+}
+
+// TestOrchestratorUndo_BoardColumnIDTakenRefused: a deleted column whose id
+// another workbench's new column took is refused by name, not with a raw
+// PRIMARY KEY error, and nothing is written.
+func TestOrchestratorUndo_BoardColumnIDTakenRefused(t *testing.T) {
+	fx := newToolFx(t)
+	_, err := fx.d.ReplaceBoardColumns(fx.wb, db.BoardColumns{Columns: []db.BoardColumn{
+		{Status: "todo", Title: "Backlog"}, {Status: "todo", Title: "Ready"}}})
+	require.NoError(t, err)
+	cols, err := fx.d.GetBoardColumns(fx.wb)
+	require.NoError(t, err)
+	ready := cols.Columns[1].ID
+	id := fx.applied("set_board_columns", map[string]any{"columns": []map[string]any{
+		{"id": cols.Columns[0].ID, "status": "todo", "title": "Backlog"}}})
+	other, err := fx.d.CreateWorkbench("acme-api", t.TempDir())
+	require.NoError(t, err)
+	_, err = fx.d.ReplaceBoardColumns(other, db.BoardColumns{Columns: []db.BoardColumn{{Status: "todo", Title: "Inbox"}}})
+	require.NoError(t, err)
+	require.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM workbench_board_columns WHERE id = ? AND project_id = ?`, ready, other),
+		"the scenario: the other board took the id")
+	_, err = fx.undo(id)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "UNIQUE")
+	assert.Contains(t, err.Error(), "another board")
+	assert.Empty(t, fx.undoneAt(id))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM workbench_board_columns WHERE project_id = ?`, fx.wb))
+}

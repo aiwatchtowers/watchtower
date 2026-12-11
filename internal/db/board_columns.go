@@ -444,6 +444,15 @@ func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn, 
 	// its id (ReplaceBoardColumnsIf) finds it free and puts its cards back.
 	for _, c := range cols {
 		if _, isStored := storedStatus[c.ID]; c.ID != 0 && !isStored {
+			// Ids are not AUTOINCREMENT: a deleted column holding the
+			// highest id can be another board's new column by now.
+			var taken bool
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM workbench_board_columns WHERE id = ?)`, c.ID).Scan(&taken); err != nil {
+				return fmt.Errorf("reading board column %d: %w", c.ID, err)
+			}
+			if taken {
+				return fmt.Errorf("%w: %q (column %d)", ErrBoardColumnIDTaken, c.Title, c.ID)
+			}
 			if _, err := tx.Exec(`INSERT INTO workbench_board_columns (id, project_id, status, title, description, position, created_at)
 				VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
 				c.ID, projectID, c.Status, c.Title, c.Description, c.Position); err != nil {
@@ -474,6 +483,10 @@ func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn, 
 	}
 	return nil
 }
+
+// ErrBoardColumnIDTaken is why a deleted column cannot come back under its id,
+// which another board's column has since taken.
+var ErrBoardColumnIDTaken = errors.New("a deleted board column's id is now another board's column; set the columns again on the board")
 
 // SetTargetColumnTx moves target targetID to status and column columnID (nil
 // = the status's first column) inside tx. A status change is one UPDATE of

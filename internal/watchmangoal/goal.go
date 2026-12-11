@@ -261,7 +261,9 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 		return ErrStale
 	}
 	if err == nil {
-		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4)
+		// A new row carries on above a cleared goal's revision (ClearTx).
+		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
+				1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
 			ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
 				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL,
 				judge_runs = CASE WHEN ?5 THEN MIN(judge_runs, ?6) ELSE judge_runs END`,
@@ -269,6 +271,28 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 	}
 	if err != nil {
 		return fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)
+	}
+	return nil
+}
+
+// ClearTx takes the target's goal away (its criteria cascade; the events
+// are the daemon upkeep's to prune) while it is at revision, else ErrStale.
+// The revision is kept, so a goal set again starts above it.
+func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) error {
+	res, err := tx.ExecContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ?`, targetID, revision)
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
+	if n == 0 {
+		return ErrStale
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_cleared_goals (target_id, revision) VALUES (?, ?)
+		ON CONFLICT(target_id) DO UPDATE SET revision = excluded.revision`, targetID, revision); err != nil {
+		return fmt.Errorf("keeping the revision of target %d's goal: %w", targetID, err)
 	}
 	return nil
 }

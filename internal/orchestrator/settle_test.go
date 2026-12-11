@@ -190,19 +190,20 @@ func TestOrchestratorSettle_InterruptedRestartShowsSessions(t *testing.T) {
 	fx := newToolFx(t)
 	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
 	old := newSession(t, fx.d, fx.wb, "billing", target)
-	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = '2026-12-10T08:00:00Z' WHERE id = ?`, old)
-	require.NoError(t, err)
 	id := fx.executing(fx.conv, "restart_session", fmt.Sprintf(`{"session_id":%d}`, old))
+	// The source session in the same second as the action is not "since".
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = (SELECT created_at FROM agent_actions WHERE id = ?) WHERE id = ?`, id, old)
+	require.NoError(t, err)
 	line, err := AfterInterrupted(context.Background(), fx.d, *fx.action(id))
 	require.NoError(t, err)
-	assert.Equal(t, fmt.Sprintf("#%d is not finished; no session started on #%d since", old, target), line)
+	// A restart stops the launch without finishing the session: whether it
+	// stopped is not known from the database, and the line says so.
+	assert.Equal(t, fmt.Sprintf("whether #%d was stopped is not known; no session started on #%d since", old, target), line)
 
-	_, err = fx.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:01Z' WHERE id = ?`, old)
-	require.NoError(t, err)
 	s := newSession(t, fx.d, fx.wb, "billing again", target)
 	line, err = AfterInterrupted(context.Background(), fx.d, *fx.action(id))
 	require.NoError(t, err)
-	assert.Equal(t, fmt.Sprintf("#%d is finished; started on #%d since: #%d", old, target, s), line)
+	assert.Equal(t, fmt.Sprintf("whether #%d was stopped is not known; started on #%d since: #%d", old, target, s), line)
 }
 
 // TestOrchestratorSettle_RefusesNoConversationOrRelativeDir: no lock file

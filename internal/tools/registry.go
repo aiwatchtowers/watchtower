@@ -1247,7 +1247,14 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 		// the action id and the row's own status, not be told the
 		// proposal was never recorded, which risks a duplicate re-propose.
 		if row, rerr := r.db.GetAgentAction(id); rerr == nil && row != nil {
-			return receiptFor(row), nil
+			rc := receiptFor(row)
+			if row.Status == "approved" {
+				// Never claimed (an ApplyLock not taken): nothing ran, and
+				// the model learns why, not a bare "approved".
+				rc.Error = err.Error()
+				rc.Message = fmt.Sprintf("Action #%d is approved but did not run: %v", id, err)
+			}
+			return rc, nil
 		}
 		return Receipt{}, err
 	}

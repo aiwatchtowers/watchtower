@@ -4298,6 +4298,13 @@ CREATE TABLE IF NOT EXISTS watchman_criteria (
     UNIQUE (target_id, pos)
 );
 
+-- The last revision of a goal taken away (00227): a goal set again on the
+-- target starts above it, so a holder of the old revision is stale.
+CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
+    target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    revision  INTEGER NOT NULL
+);
+
 -- Append-only: a criterion's History and the timeline. No FK: the daemon's
 -- upkeep prunes the events of a goal that is gone.
 CREATE TABLE IF NOT EXISTS watchman_criterion_events (

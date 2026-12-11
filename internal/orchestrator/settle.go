@@ -234,7 +234,7 @@ func firstLine(s string) string {
 // startedSince lists the sessions of target (of wb when target is 0)
 // created at or after since.
 func startedSince(ctx context.Context, d *db.DB, wb, target int64, since string) (string, error) {
-	ids, err := sessionsSince(ctx, d, wb, target, since)
+	ids, err := sessionsSince(ctx, d, wb, target, since, 0)
 	if err != nil {
 		return "", err
 	}
@@ -244,38 +244,36 @@ func startedSince(ctx context.Context, d *db.DB, wb, target int64, since string)
 	return "Started since: " + strings.Join(ids, ", "), nil
 }
 
-// restartedSince is what an interrupted restart left: whether the old
-// session finished, and the sessions started on its target since.
+// restartedSince is what an interrupted restart left: the sessions started
+// on the old session's target since, the old one left out.
 func restartedSince(ctx context.Context, d *db.DB, wb, session int64, since string) (string, error) {
 	var target int64
-	var finished bool
-	err := d.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0), finished_at IS NOT NULL FROM terminal_sessions
-		WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL, session, wb).Scan(&target, &finished)
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions
+		WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL, session, wb).Scan(&target)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && target == 0) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading session #%d: %w", session, err)
 	}
-	ids, err := sessionsSince(ctx, d, wb, target, since)
+	ids, err := sessionsSince(ctx, d, wb, target, since, session)
 	if err != nil {
 		return "", err
 	}
-	state := "is not finished"
-	if finished {
-		state = "is finished"
-	}
+	// A restart stops the launch and leaves the session unfinished, and the
+	// stop is written nowhere: whether it happened is not known here.
 	if len(ids) == 0 {
-		return fmt.Sprintf("#%d %s; no session started on #%d since", session, state, target), nil
+		return fmt.Sprintf("whether #%d was stopped is not known; no session started on #%d since", session, target), nil
 	}
-	return fmt.Sprintf("#%d %s; started on #%d since: %s", session, state, target, strings.Join(ids, ", ")), nil
+	return fmt.Sprintf("whether #%d was stopped is not known; started on #%d since: %s", session, target, strings.Join(ids, ", ")), nil
 }
 
 // sessionsSince is "#id" of the sessions of target (of wb when target is
-// 0) created at or after since.
-func sessionsSince(ctx context.Context, d *db.DB, wb, target int64, since string) ([]string, error) {
-	q := `SELECT id FROM terminal_sessions WHERE project_id = ? AND created_at >= ? AND ` + db.NotDeletingSQL
-	args := []any{wb, since}
+// 0) created at or after since, but except (0 = none): created_at has whole
+// seconds, so the action's own source session can fall in its second.
+func sessionsSince(ctx context.Context, d *db.DB, wb, target int64, since string, except int64) ([]string, error) {
+	q := `SELECT id FROM terminal_sessions WHERE project_id = ? AND created_at >= ? AND id != ? AND ` + db.NotDeletingSQL
+	args := []any{wb, since, except}
 	if target != 0 {
 		q += ` AND target_id = ?`
 		args = append(args, target)
