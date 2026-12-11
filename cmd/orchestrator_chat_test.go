@@ -237,11 +237,11 @@ func TestOrchestratorMCP_RetryKeepsItsOriginal(t *testing.T) {
 			fx := newOrchestratorFx(t)
 			store := chatstore.New(fx.d, db.ChatLeaseDesktop, "")
 			text := "stop the billing session"
-			first, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "", c.access)
+			first, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "", c.access, chatstore.OrchestratorRetry{})
 			require.NoError(t, err)
 			require.NoError(t, first.Finalize("error", nil))
 			_, err = store.BeginOrchestratorTurn(context.Background(), fx.conv, nil, "r1", "",
-				db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
+				db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, chatstore.OrchestratorRetry{Reply: first.MessageID, Prompt: text})
 			require.NoError(t, err)
 			fx.holdLock(t, fx.conv)
 			t.Setenv(orchestrator.TurnEnv, "r1")

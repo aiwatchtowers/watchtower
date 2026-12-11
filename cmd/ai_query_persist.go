@@ -61,8 +61,10 @@ type queryTurn interface {
 	Done() bool
 }
 
-// beginQueryPersist writes the turn's starting rows and answers `started`.
-func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w io.Writer) (*queryPersist, error) {
+// beginQueryPersist writes the turn's starting rows and answers `started`;
+// sentPrompt is the text the caller sent (a console Retry's, see
+// chatstore.OrchestratorRetry).
+func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath, sentPrompt string, w io.Writer) (*queryPersist, error) {
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
@@ -71,7 +73,7 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	var et *chatstore.EmbeddedTurn
 	if aiFlagCompose == db.OrchestratorContextType {
 		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
-			orchestratorTurnAccess())
+			orchestratorTurnAccess(), chatstore.OrchestratorRetry{Reply: aiFlagExpectReply, Prompt: sentPrompt})
 	} else {
 		et, err = store.BeginEmbedded(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider)
 	}

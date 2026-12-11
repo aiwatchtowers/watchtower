@@ -310,16 +310,37 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 
 // agentsReportValue is `agents report`'s value: one session's detail when
 // session is set, else the workbench's overview from since (zero = the whole
-// retention) for agent (all, claude or codex). The tuning session's report reads
-// (tuningDeps) call it too, so both read the same JSON.
+// retention) for agent (all, claude or codex), over the workspace's database.
 func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
-	lang := agentreport.LangOf(cfg.Digest.Language)
 	database, al, _, err := openAgentsDBs(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer database.Close()
 	defer al.Close()
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent)
+}
+
+// agentsReportOn is agentsReportValue over database — a handle the caller
+// already holds, opened from any path (`mcp --db-path`) — and the agent
+// analytics file beside it. The tuning session's report reads (tuningDeps)
+// call it with their tool's own database, so both read the same JSON from
+// the same files.
+func agentsReportOn(cfg *config.Config, database *db.DB, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	var file string
+	if err := database.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return nil, nil, fmt.Errorf("reading the database file: %w", err)
+	}
+	al, err := agentlogdb.Open(agentlogdb.PathFor(file))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer al.Close()
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent)
+}
+
+func agentsReportFrom(cfg *config.Config, database *db.DB, al *agentlogdb.DB, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	lang := agentreport.LangOf(cfg.Digest.Language)
 	if session != "" {
 		det, err := agentreport.BuildSession(database, al, wb, session, now, lang)
 		return nil, det, err

@@ -43,7 +43,7 @@ func ReadTools(deps Deps) []*tools.Tool {
 				if err != nil {
 					return nil, err
 				}
-				rep, err := deps.AgentReport(ctx, wb, a.Days, a.Agent)
+				rep, err := deps.AgentReport(ctx, d, wb, a.Days, a.Agent)
 				if err != nil {
 					return nil, err
 				}
@@ -59,7 +59,7 @@ func ReadTools(deps Deps) []*tools.Tool {
 				if err != nil {
 					return nil, err
 				}
-				rep, err := deps.AgentReport(ctx, wb, ra.Days, ra.Agent)
+				rep, err := deps.AgentReport(ctx, d, wb, ra.Days, ra.Agent)
 				if err != nil {
 					return nil, err
 				}
@@ -80,7 +80,7 @@ func ReadTools(deps Deps) []*tools.Tool {
 				if err != nil {
 					return nil, err
 				}
-				res, err := deps.AgentSession(ctx, wb, uuid)
+				res, err := deps.AgentSession(ctx, d, wb, uuid)
 				if errors.Is(err, ErrNotFound) {
 					return nil, &tools.ValidationError{Msg: "session " + a.Session + " not found"}
 				}

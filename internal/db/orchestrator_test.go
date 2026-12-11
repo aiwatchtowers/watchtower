@@ -290,21 +290,10 @@ func TestOrchestratorTurn_Roundtrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found, "keyed by conversation too")
 
-	// A Retry copies its original's owner message and access, and is newest.
-	var copied, missing bool
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
-		if copied, err = CopyOrchestratorTurnTx(tx, conv, "hub-k1", "retry-1", at.Add(time.Hour)); err != nil {
-			return err
-		}
-		missing, err = CopyOrchestratorTurnTx(tx, conv, "nope", "retry-2", at)
-		return err
+	// A later key (a Retry's) is the newest.
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return InsertOrchestratorTurnTx(tx, "retry-1", conv, 42, OrchestratorTurnAccess{}, at.Add(time.Hour))
 	}))
-	assert.True(t, copied)
-	assert.False(t, missing, "nothing to copy")
-	rec, found, err = OrchestratorTurn(d, conv, "retry-1")
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, OrchestratorTurnRecord{OwnerMessageID: 42, Access: access}, rec)
 	newest, err := NewestOrchestratorTurn(d, conv)
 	require.NoError(t, err)
 	assert.Equal(t, "retry-1", newest)

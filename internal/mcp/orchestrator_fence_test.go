@@ -26,7 +26,7 @@ func consoleRegistry(t *testing.T, database *db.DB) *tools.Registry {
 		tools.NewListSessions(tools.SessionDeps{Runs: func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }}),
 		tools.NewWorkbenchBoard(), tools.NewListAsks(func() string { return "" }), tools.NewGetAsk(),
 	}
-	for _, tl := range tuning.ReadTools(tuning.Deps{AgentSession: func(_ context.Context, _ int64, uuid string) (any, error) {
+	for _, tl := range tuning.ReadTools(tuning.Deps{AgentSession: func(_ context.Context, _ *db.DB, _ int64, uuid string) (any, error) {
 		return map[string]any{"session": map[string]any{"uuid": uuid}}, nil
 	}}) {
 		if tl.Name == "get_agent_session" {

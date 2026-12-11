@@ -53,12 +53,27 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 // BeginOrchestratorTurn is BeginEmbedded for a project console chat (`ai
 // query --compose orchestrator`): the owner row's turn key is recorded with
 // the turn's access in the same transaction (spec 2026-12-09 §6.6). A Retry
-// (nil ownerText) copies the key of the reply it retries — the newest one —
-// so it keeps its original's origin and send time (decision #62); a retried
-// turn with no key records none, and its tools do not mount.
+// (nil ownerText) records a key of the turn it reruns instead, never with
+// its own access (copyRetriedTurnTx); a Retry with no keyed turn to anchor
+// to records none, and its tools do not mount.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	access db.OrchestratorTurnAccess) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &access)
+	access db.OrchestratorTurnAccess, retry OrchestratorRetry) (*EmbeddedTurn, error) {
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retry: retry})
+}
+
+// OrchestratorRetry is what a console Retry reruns: Reply is the reply it
+// retries (`--expect-reply`, checked to be the newest under the turn lock;
+// 0 = not given) and Prompt the text it sends again.
+type OrchestratorRetry struct {
+	Reply  int64
+	Prompt string
+}
+
+// consoleTurn is a console chat turn's key material: the access of a new
+// owner turn, or what a Retry reruns.
+type consoleTurn struct {
+	access db.OrchestratorTurnAccess
+	retry  OrchestratorRetry
 }
 
 // ErrConsoleNeedsCompose refuses a turn written into a project console chat
@@ -70,7 +85,7 @@ var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start on
 var ErrNotConsole = errors.New("not a project console chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	access *db.OrchestratorTurnAccess) (*EmbeddedTurn, error) {
+	ct *consoleTurn) (*EmbeddedTurn, error) {
 	now := seconds(s.now())
 	et := &EmbeddedTurn{s: s, conv: conv, turnID: turnID}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -88,9 +103,9 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, err
 	}
 	switch {
-	case console && access == nil:
+	case console && ct == nil:
 		return nil, ErrConsoleNeedsCompose
-	case !console && access != nil:
+	case !console && ct != nil:
 		return nil, ErrNotConsole
 	}
 	if ownerText != nil {
@@ -103,12 +118,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, err
 		}
 		if console {
-			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, *access, s.now()); err != nil {
+			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.now()); err != nil {
 				return nil, err
 			}
 		}
 	} else if console {
-		if err := copyRetriedTurnTx(tx, conv, turnID, s.now()); err != nil {
+		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retry, s.now()); err != nil {
 			return nil, err
 		}
 	}
@@ -135,24 +150,60 @@ func isConsoleTx(tx *sql.Tx, conv int64) (bool, error) {
 	return contextType.String == db.OrchestratorContextType, nil
 }
 
-// copyRetriedTurnTx gives a console Retry its original's turn key: the key
-// of the newest reply's turn, the one a Retry reruns (`--expect-reply`
-// checked it is the newest under the turn lock).
-func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, at time.Time) error {
-	var retried sql.NullString
-	err := tx.QueryRow(`SELECT turn_id FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'
-		ORDER BY id DESC LIMIT 1`, conv).Scan(&retried)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !retried.Valid) {
+// copyRetriedTurnTx records a console Retry's turn key. The turn it reruns
+// is known only when the Retry names its reply (`--expect-reply`) and sends
+// again that turn's owner message: then it keeps that turn's access, origin
+// and send time included (decision #62). Otherwise — no --expect-reply, or
+// another text (carried follow-ups, a different prompt) — the prompt's turn
+// is unknown and the Retry reads only: its key anchors to the named reply's
+// turn, else the newest reply's, with no access (codex-2 P1). It never
+// borrows another turn's grants.
+func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retry OrchestratorRetry, at time.Time) error {
+	if turnID == "" {
 		return nil
+	}
+	of, ownerText, err := retriedTurnTx(tx, conv, retry.Reply)
+	if err != nil || of == "" {
+		return err
+	}
+	rec, found, err := db.OrchestratorTurn(tx, conv, of)
+	if err != nil || !found {
+		return err
+	}
+	access := db.OrchestratorTurnAccess{}
+	if retry.Reply != 0 && strings.TrimSpace(ownerText) == strings.TrimSpace(retry.Prompt) {
+		access = rec.Access
+	}
+	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, access, at)
+}
+
+// retriedTurnTx is the turn a Retry anchors to — reply's turn when reply is
+// set and is this chat's reply with a key, else the newest reply's — and
+// the owner text that turn's key names ("" when it names none).
+func retriedTurnTx(tx *sql.Tx, conv, reply int64) (turn, ownerText string, err error) {
+	const keyed = `SELECT m.turn_id, COALESCE(o.text, '') FROM chat_messages m
+		JOIN orchestrator_turns k ON k.conversation_id = m.conversation_id AND k.turn_id = m.turn_id
+		LEFT JOIN chat_messages o ON o.id = k.owner_message_id AND o.conversation_id = m.conversation_id AND o.role = 'user'
+		WHERE m.conversation_id = ? AND m.role = 'assistant'`
+	var t, text sql.NullString
+	if reply != 0 {
+		err = tx.QueryRow(keyed+` AND m.id = ?`, conv, reply).Scan(&t, &text)
+		if err == nil {
+			return t.String, text.String, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", "", fmt.Errorf("reading the retried turn: %w", err)
+		}
+	}
+	err = tx.QueryRow(`SELECT turn_id FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'
+		ORDER BY id DESC LIMIT 1`, conv).Scan(&t)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading the retried turn: %w", err)
+		return "", "", fmt.Errorf("reading the retried turn: %w", err)
 	}
-	if retried.String == "" || turnID == "" {
-		return nil
-	}
-	_, err = db.CopyOrchestratorTurnTx(tx, conv, retried.String, turnID, at)
-	return err
+	return t.String, "", nil
 }
 
 // Done reports whether the turn's end is on disk.

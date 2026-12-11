@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -47,6 +48,24 @@ func TestChatMCPArgs_CarryConfigScope(t *testing.T) {
 	args := chatMCPArgs()
 	assert.Equal(t, flagConfig, argAfter(args, "--config"))
 	assert.Equal(t, "acme", argAfter(args, "--workspace"))
+}
+
+// TestChatMCPArgs_ConfigPathIsAbsolute: the MCP child starts in another
+// folder, so a relative --config, or a relative WATCHTOWER_CONFIG_PATH
+// default, reaches it as an absolute path (codex-2 P2).
+func TestChatMCPArgs_ConfigPathIsAbsolute(t *testing.T) {
+	oldConfig, oldWorkspace := flagConfig, flagWorkspace
+	t.Cleanup(func() { flagConfig, flagWorkspace = oldConfig, oldWorkspace })
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	want := filepath.Join(cwd, "acme", "config.yaml")
+
+	flagConfig, flagWorkspace = filepath.Join("acme", "config.yaml"), ""
+	assert.Equal(t, want, argAfter(chatMCPArgs(), "--config"), "a relative --config")
+
+	t.Setenv("WATCHTOWER_CONFIG_PATH", filepath.Join("acme", "config.yaml"))
+	flagConfig = defaultConfigPath()
+	assert.Equal(t, want, argAfter(chatMCPArgs(), "--config"), "a relative default")
 }
 
 // TestAIQueryCmd_FlagsBeforeSeparatorReachRunEVerbatim is the cobra-side pin

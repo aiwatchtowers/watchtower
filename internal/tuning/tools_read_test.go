@@ -49,11 +49,11 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{d: d, reg: tools.New(d), wb: wb, home: t.TempDir(), report: map[string]any{"sessions": []any{}}}
 	deps := Deps{
 		Store: func(d *db.DB) *prompts.Store { return prompts.New(d, nil) },
-		AgentReport: func(_ context.Context, wb int64, days int, agent string) (any, error) {
+		AgentReport: func(_ context.Context, _ *db.DB, wb int64, days int, agent string) (any, error) {
 			f.reports = append(f.reports, reportCall{wb, days, agent})
 			return f.report, nil
 		},
-		AgentSession: func(_ context.Context, _ int64, uuid string) (any, error) {
+		AgentSession: func(_ context.Context, _ *db.DB, _ int64, uuid string) (any, error) {
 			if uuid != "s-1" {
 				return nil, fmt.Errorf("session %s: %w", uuid, ErrNotFound)
 			}

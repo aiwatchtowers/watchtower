@@ -145,23 +145,6 @@ func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID in
 	return nil
 }
 
-// CopyOrchestratorTurnTx records turn retry of conversation conv as a copy of
-// turn of: the same owner message and access (a Retry keeps its original's
-// origin and send time). It reports whether turn of has a row to copy.
-func CopyOrchestratorTurnTx(tx *sql.Tx, conv int64, of, retry string, at time.Time) (bool, error) {
-	res, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at, origin, grants, sent_at)
-		SELECT ?, conversation_id, owner_message_id, ?, origin, grants, sent_at FROM orchestrator_turns
-		WHERE conversation_id = ? AND turn_id = ?`, retry, orchestratorTime(at), conv, of)
-	if err != nil {
-		return false, fmt.Errorf("recording orchestrator retry %q: %w", retry, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("recording orchestrator retry %q: %w", retry, err)
-	}
-	return n > 0, nil
-}
-
 // OrchestratorTurn finds turn turnID of conversation conv.
 func OrchestratorTurn(q Querier, conv int64, turnID string) (OrchestratorTurnRecord, bool, error) {
 	var r OrchestratorTurnRecord
