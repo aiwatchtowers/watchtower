@@ -80,4 +80,11 @@ func TestConfluence_DoesNotImportMediaPipeline(t *testing.T) {
 			}
 		}
 	}
+	// Scan floor: the package's direct imports must be seen, or the walk
+	// read nothing and the checks above passed vacuously.
+	for _, want := range []string{"watchtower/internal/extsync", "watchtower/internal/jira"} {
+		if seen[want] != "watchtower/internal/confluence" {
+			t.Errorf("scan floor: expected internal/confluence to import %s directly; the import walk read nothing", want)
+		}
+	}
 }
