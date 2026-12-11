@@ -454,7 +454,7 @@ func TestWatchmanActGrant(t *testing.T) {
 	for kind, want := range map[string]string{
 		"watchman_hand_over": "permissions", "watchman_undo_take_back": "permissions", "watchman_goal_set": "typing",
 		"watchman_goal_edit": "permissions", "watchman_instruction_edit": "permissions",
-		"watchman_take_back": "", "watchman_goal_draft": "", "watchman_unknown": "never",
+		"watchman_take_back": "", "watchman_goal_draft": "", "watchman_feedback": "permissions", "watchman_unknown": "never",
 	} {
 		for _, c := range []struct{ typing, permissions bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 			e.grant(c.typing, c.permissions)
@@ -465,7 +465,7 @@ func TestWatchmanActGrant(t *testing.T) {
 			}
 		}
 	}
-	if len(watchmanKindGrants) != 7 {
+	if len(watchmanKindGrants) != 8 {
 		t.Errorf("%d kinds in watchmanKindGrants", len(watchmanKindGrants))
 	}
 	e.grant(false, false)
@@ -816,5 +816,114 @@ func TestHubWatchmanTakeBack_ArmedAgainDirectly(t *testing.T) {
 	wantOutcome(t, out, wire.StatusApplied, "")
 	if out.Result["warning"] != watchmanArmedAgainMsg || e.armings() != 1 {
 		t.Fatalf("result %v, armings %d", out.Result, e.armings())
+	}
+}
+
+// decision plants a finished Watchman item of the env's session.
+func (e *watchmanEnv) decision(kind, outcome string) int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at)
+		VALUES (?, ?, ?, 'session', (SELECT COALESCE(MAX(id), 0) + 1 FROM watchman_items), 'done', ?, 'Which cache?', 'Global', '2026-12-10T08:00:00Z')`,
+		e.wb, e.sid, kind, outcome)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return id
+}
+
+func (e *watchmanEnv) feedbackOf(item int64) string {
+	e.t.Helper()
+	return e.scalar(`SELECT feedback || '|' || feedback_text || '|' || (feedback_at IS NOT NULL) FROM watchman_items WHERE id = ?`, item)
+}
+
+// OK and Correct… from the phone write the Desktop's columns once; the same
+// verdict again is applied (a retried echo), another one loses to the first.
+func TestHubWatchmanFeedback_FirstJudgementWins(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	ok, corrected := e.decision("ask", "answered"), e.decision("review_code", "changes")
+
+	out := e.act("watchman_feedback", ok, map[string]any{"verdict": "ok", "text": "ignored"})
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if out.Result["feedback"] != "ok" || out.Result["feedback_text"] != "" || e.feedbackOf(ok) != "ok||1" {
+		t.Fatalf("ok: %v, %s", out.Result, e.feedbackOf(ok))
+	}
+	wantOutcome(t, e.act("watchman_feedback", ok, map[string]any{"verdict": "ok"}), wire.StatusApplied, "")
+
+	out = e.act("watchman_feedback", corrected, map[string]any{"verdict": "corrected", "text": "  Keep it local\n"})
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if e.feedbackOf(corrected) != "corrected|Keep it local|1" {
+		t.Fatalf("corrected: %s", e.feedbackOf(corrected))
+	}
+	wantOutcome(t, e.act("watchman_feedback", corrected, map[string]any{"verdict": "corrected", "text": "Keep it local"}), wire.StatusApplied, "")
+
+	// Judged on the Mac first (or by an earlier phone action): the phone's
+	// other verdict is refused with what stands.
+	out = e.act("watchman_feedback", ok, map[string]any{"verdict": "corrected", "text": "Global"})
+	wantOutcome(t, out, wire.StatusFailed, reasonConflict)
+	if out.Result["code"] != "judged" || out.Result["feedback"] != "ok" {
+		t.Errorf("judged: %v", out.Result)
+	}
+	out = e.act("watchman_feedback", corrected, map[string]any{"verdict": "corrected", "text": "Other"})
+	wantOutcome(t, out, wire.StatusFailed, reasonConflict)
+	if out.Result["code"] != "judged" || out.Result["feedback_text"] != "Keep it local" {
+		t.Errorf("judged: %v", out.Result)
+	}
+	if e.feedbackOf(ok) != "ok||1" || e.feedbackOf(corrected) != "corrected|Keep it local|1" {
+		t.Errorf("rewritten: %s, %s", e.feedbackOf(ok), e.feedbackOf(corrected))
+	}
+}
+
+func TestHubWatchmanFeedback_Refusals(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	item := e.decision("ask", "answered")
+	for _, params := range []map[string]any{
+		nil, {"verdict": "maybe"}, {"verdict": "corrected"}, {"verdict": "corrected", "text": " \n"}, {"verdict": "ok", "text": 3},
+	} {
+		wantOutcome(t, e.act("watchman_feedback", item, params), wire.StatusFailed, reasonInvalidParams)
+	}
+	wantOutcome(t, e.h.watchmanKinds()["watchman_feedback"](context.Background(), e.request("watchman_feedback", nil, map[string]any{"verdict": "ok"})),
+		wire.StatusFailed, reasonInvalidParams)
+
+	parked := e.decision("ask", "parked")
+	out := e.act("watchman_feedback", parked, map[string]any{"verdict": "ok"})
+	wantOutcome(t, out, wire.StatusFailed, reasonConflict)
+	if out.Result["code"] != "not_judgeable" {
+		t.Errorf("parked: %v", out.Result)
+	}
+	gone := e.decision("ask", "answered")
+	if _, err := e.db.Exec(`DELETE FROM watchman_items WHERE id = ?`, gone); err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, e.act("watchman_feedback", gone, map[string]any{"verdict": "ok"}), wire.StatusFailed, reasonNotFound)
+
+	// The grant is read when it is applied.
+	e.grant(true, false)
+	wantOutcome(t, e.act("watchman_feedback", item, map[string]any{"verdict": "ok"}), wire.StatusFailed, reasonNotPermitted)
+	if e.feedbackOf(item) != "||0" {
+		t.Errorf("written without the grant: %s", e.feedbackOf(item))
+	}
+}
+
+// drafted_from rides on a hand-over: a draft of the goal's own target is
+// noted on its criteria, anything else is ignored, a bad one refused.
+func TestHubWatchmanHandOver_DraftedFrom(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	for _, bad := range []any{"318", -1} {
+		params := goalOf(0, 0)
+		params["drafted_from"] = bad
+		wantOutcome(t, e.act("watchman_hand_over", e.sid, params), wire.StatusFailed, reasonInvalidParams)
+	}
+	target := e.handOver()
+	e.takeBack()
+	if _, err := e.db.Exec(`DELETE FROM watchman_goals WHERE target_id = ?`, target); err != nil {
+		t.Fatal(err)
+	}
+	params := goalOf(target, 0)
+	params["drafted_from"] = target
+	wantOutcome(t, e.act("watchman_hand_over", e.sid, params), wire.StatusApplied, "")
+	if got := e.scalar(`SELECT COUNT(*) FROM watchman_criterion_events e JOIN watchman_criteria c ON c.id = e.criterion_id
+		WHERE e.target_id = ? AND e.by = 'owner_edit' AND e.evidence LIKE '%"drafted"%'`, target); got != "1" {
+		t.Errorf("drafted events: %s", got)
 	}
 }

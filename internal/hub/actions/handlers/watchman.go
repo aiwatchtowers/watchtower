@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,11 @@ const (
 	watchmanNoTypingLead          = "This phone is not allowed to change Watchman's goal"
 	watchmanTimeoutMsg            = "Your tower is slow to answer — check there whether Watchman has this session"
 	watchmanGoalTimeoutMsg        = "Your tower is slow to answer — check there whether the goal was saved"
+	watchmanFeedbackTimeoutMsg    = "Your tower is slow to answer — check the decision there"
+	watchmanDecisionGoneMsg       = "This decision is no longer on your tower"
+	watchmanNotJudgeableMsg       = "Only Watchman's own decisions take an OK or a correction"
+	watchmanJudgedMsg             = "You already judged this decision"
+	watchmanFeedbackFailedMsg     = "Your tower could not save your judgement — try again"
 	watchmanInstructionTimeoutMsg = "Your tower is slow to answer — check there whether the instruction was saved"
 	watchmanThroughTargetMsg      = "This session was handed to Watchman with its target — take the target back on your tower"
 	watchmanStillCoveredMsg       = "Watchman still decides here: this session's target was handed over too — take the target back on your tower"
@@ -98,6 +104,9 @@ var watchmanKindGrants = map[string]string{
 	"watchman_instruction_edit": "permissions",
 	"watchman_take_back":        "",
 	"watchman_goal_draft":       "",
+	// The owner's OK or correction teaches the twin (WATCHMAN-03), as much
+	// as a hand-over trusts it.
+	"watchman_feedback": "permissions",
 }
 
 // watchmanKinds: a hand-over, an undo and a goal (set or edited) are claimed before they run
@@ -114,6 +123,7 @@ func (h *Handlers) watchmanKinds() map[string]actions.Handler {
 		"watchman_goal_edit":        h.watchmanAction(watchmanGoalTimeoutMsg, h.watchmanGoalEdit),
 		"watchman_instruction_edit": h.watchmanAction(watchmanInstructionTimeoutMsg, h.watchmanInstructionEdit),
 		"watchman_goal_draft":       h.watchmanAction(watchmanDraftTimeoutMsg, h.watchmanGoalDraft),
+		"watchman_feedback":         h.watchmanAction(watchmanFeedbackTimeoutMsg, h.watchmanFeedback),
 		"watchman_chat_start":       h.watchmanChatStart,
 	}
 }
@@ -193,7 +203,7 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 		}
 		return nil
 	}
-	if sessionID, ok := entityID(r); ok && r.Action.Kind != "watchman_goal_set" {
+	if sessionID, ok := entityID(r); ok && r.Action.Kind != "watchman_goal_set" && r.Action.Kind != "watchman_feedback" {
 		accepted := h.d.Running.takeBacks.of(sessionID)
 		deps.InWrite = func() error {
 			if h.d.Running.takeBacks.of(sessionID) != accepted {
@@ -207,7 +217,7 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 
 // watchmanHandOver is `watchman_hand_over` (entity: the session; params
 // {target_id, goal, criteria, revision, instruction?, auto_merge?, reviews?,
-// only_armed?}, the first and the revision as the slice gave them, 0 = none;
+// only_armed?, drafted_from?}, the first and the revision as the slice gave them, 0 = none;
 // reviews is who approves by document type, for the choices the project lacks).
 // only_armed is an edit of a session Watchman has: one taken back since is
 // refused, never armed again. Result {target_id, target_created, revision,
@@ -221,11 +231,15 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps
 	reviews, okReviews := optionalStrings(r, "reviews")
 	onlyArmed, okArmed := boolParam(r, "only_armed")
 	okArmed = okArmed || isNull(r, "only_armed")
-	if !ok || !okTarget || !okGoal || !okInstruction || !okMerge || !okReviews || !okArmed {
+	draftedFrom, okDrafted := intParam(r, "drafted_from")
+	_, sentDrafted := r.Action.Params["drafted_from"]
+	okDrafted = okDrafted || !sentDrafted || isNull(r, "drafted_from")
+	if !ok || !okTarget || !okGoal || !okInstruction || !okMerge || !okReviews || !okArmed || !okDrafted {
 		return failed(reasonInvalidParams, "watchman_hand_over needs a session id, target_id, goal, criteria and revision")
 	}
 	req := watchmangoal.HandOverRequest{SessionID: sessionID, TargetID: targetID, Goal: goal, Criteria: criteria,
-		Instruction: instruction, AutoMerge: autoMerge, Reviews: reviews, Origin: originPhone, Revision: revision, OnlyArmed: onlyArmed}
+		Instruction: instruction, AutoMerge: autoMerge, Reviews: reviews, Origin: originPhone, Revision: revision, OnlyArmed: onlyArmed,
+		DraftedFrom: draftedFrom}
 	if err := req.Validate(); err != nil {
 		return failed(reasonInvalidParams, sentence(err))
 	}
@@ -404,6 +418,51 @@ func (h *Handlers) watchmanGoalDraft(ctx context.Context, r actions.Request, _ w
 		return watchmanFailure("watchman_goal_draft", err, sessionGoneMessage, watchmanDraftFailedMsg)
 	}
 	return applied(map[string]any{"target_id": targetID, "goal": goal, "criteria": criteria})
+}
+
+// watchmanFeedback is `watchman_feedback` (entity: the Watchman item a
+// decision line tells of; params {verdict: "ok" | "corrected", text?}): the
+// owner's OK or correction, written by db.WatchmanItemFeedback on the
+// Desktop journal's predicate, so the first judgement wins wherever it was
+// made. The same verdict again is applied (a retry of a lost echo); another
+// one is conflict "judged" with the stored {feedback, feedback_text}; an item
+// that is no twin decision is conflict "not_judgeable"; a deleted one is
+// not_found. Result {feedback, feedback_text}.
+func (h *Handlers) watchmanFeedback(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
+	itemID, ok := entityID(r)
+	verdict, okVerdict := stringParam(r, "verdict")
+	text, okText := stringParam(r, "text")
+	_, sentText := r.Action.Params["text"]
+	okText = okText || !sentText
+	if !ok || !okVerdict || !okText || verdict != "ok" && verdict != "corrected" {
+		return failed(reasonInvalidParams, `watchman_feedback needs an item id and a verdict, "ok" or "corrected"`)
+	}
+	if verdict == "corrected" && strings.TrimSpace(text) == "" {
+		return failed(reasonInvalidParams, "Write what Watchman should have done")
+	}
+	if verdict == "ok" {
+		text = ""
+	}
+	if err := deps.BeforeWrite(); err != nil {
+		return watchmanFailure("watchman_feedback", err, watchmanDecisionGoneMsg, watchmanFeedbackFailedMsg)
+	}
+	res, err := h.d.DB.WatchmanItemFeedback(ctx, itemID, verdict, text, time.Now())
+	if err != nil {
+		return writeFailed("watchman_feedback", err, watchmanFeedbackFailedMsg)
+	}
+	stored := map[string]any{"feedback": res.Feedback, "feedback_text": res.Text}
+	switch {
+	case res.Gone:
+		return failed(reasonNotFound, watchmanDecisionGoneMsg)
+	case res.Wrote || res.Feedback == verdict && res.Text == strings.TrimSpace(text):
+		return applied(stored)
+	case res.Feedback != "":
+		o := conflict("judged", watchmanJudgedMsg)
+		maps.Copy(o.Result, stored)
+		return o
+	default:
+		return conflict("not_judgeable", watchmanNotJudgeableMsg)
+	}
 }
 
 // watchmanChatStart is `watchman_chat_start` (entity: the session; params

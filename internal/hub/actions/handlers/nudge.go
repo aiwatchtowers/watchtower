@@ -74,6 +74,8 @@ var NudgeTable = map[string][]slices.Kind{
 	"watchman_undo_take_back":   {slices.KindWatchmanSession},
 	"watchman_goal_set":         {slices.KindWatchmanSession},
 	"watchman_chat_start":       {slices.KindTuneFeed},
+	// The owner's OK or correction moves the decision's state on the goal.
+	"watchman_feedback": {slices.KindWatchmanSession},
 	// The draft answers in the echo (EchoOnlyKinds).
 	"watchman_goal_draft": {},
 }

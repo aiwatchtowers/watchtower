@@ -2,6 +2,9 @@ package db
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,4 +115,13 @@ func TestWatchmanItemFeedback_GoneAndUnknownVerdict(t *testing.T) {
 	assert.Equal(t, WatchmanFeedbackResult{Gone: true}, r)
 	_, err = d.WatchmanItemFeedback(context.Background(), 404, "maybe", "", wmFeedbackFirst)
 	require.Error(t, err)
+}
+
+// The phone's writer takes the very items the Desktop's OK and Correct… take:
+// the predicate of WatchmanFeedbackQueries.swift, word for word.
+func TestWatchmanItemFeedback_SamePredicateAsTheDesktop(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "WatchtowerDesktop", "Sources", "WatchtowerCore", "Database", "Queries", "WatchmanFeedbackQueries.swift"))
+	require.NoError(t, err)
+	flat := strings.Join(strings.Fields(string(src)), " ")
+	assert.Contains(t, flat, "id = ? AND feedback = '' AND "+WatchmanTwinDecisionSQL)
 }

@@ -2303,6 +2303,12 @@
     {
       "action_kind": "watchman_goal_draft",
       "slice_kinds": []
+    },
+    {
+      "action_kind": "watchman_feedback",
+      "slice_kinds": [
+        "watchman_session"
+      ]
     }
   ],
   "epoch_ack": [

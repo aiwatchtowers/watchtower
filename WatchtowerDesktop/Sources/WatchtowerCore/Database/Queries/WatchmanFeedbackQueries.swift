@@ -1,10 +1,11 @@
 import Foundation
 import GRDB
 
-/// The owner's morning feedback on the journal (spec §8.3, §10): the only
-/// writers of `watchman_items.feedback`, `feedback_text`, `feedback_at`,
-/// `check_done_at`, `owner_done_at` and `correction_sent_at` (Go never
-/// writes them). Learning reads an OK'd or
+/// The owner's morning feedback on the journal (spec §8.3, §10): the
+/// writers of `watchman_items.check_done_at`, `owner_done_at` and
+/// `correction_sent_at`, and with the phone's OK and Correct… (Go
+/// `db.WatchmanItemFeedback`, on this same predicate — whoever judges first
+/// wins) of `feedback`, `feedback_text` and `feedback_at`. Learning reads an OK'd or
 /// corrected twin decision as a precedent (WATCHMAN-03), so OK and
 /// Correct… take only a finished twin decision; a second tap, or an item
 /// already given feedback, writes nothing. Each returns whether it wrote.

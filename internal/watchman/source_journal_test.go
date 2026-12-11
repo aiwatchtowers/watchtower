@@ -143,3 +143,29 @@ func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error
 	id, err = res.LastInsertId()
 	return id, true, err
 }
+
+// WATCHMAN-03 holds for the phone's OK and Correct…: they go through
+// db.WatchmanItemFeedback into the same columns, and the journal learns them
+// as it learns the Desktop's.
+func TestJournalSource_PhoneJudgementBecomesPrecedent(t *testing.T) {
+	d := openSourceDB(t)
+	ok := seedJournalItem(t, d, 1, "sqlite", "", "", nil)
+	corrected := seedJournalItem(t, d, 2, "sqlite", "", "", nil)
+	at := srcT0.Add(time.Hour)
+	res, err := d.WatchmanItemFeedback(context.Background(), ok, "ok", "", at)
+	require.NoError(t, err)
+	require.True(t, res.Wrote)
+	res, err = d.WatchmanItemFeedback(context.Background(), corrected, "corrected", "redis", at)
+	require.NoError(t, err)
+	require.True(t, res.Wrote)
+
+	ps, _, _, err := (&journalSource{}).Next(context.Background(), d, 1, "", 50)
+	require.NoError(t, err)
+	require.Len(t, ps, 2)
+	byKey := map[string]string{}
+	for _, p := range ps {
+		byKey[p.SourceKey] = p.Choice
+		require.True(t, p.DecidedAt.Equal(at), p.DecidedAt)
+	}
+	require.Equal(t, map[string]string{strconv.FormatInt(ok, 10): "sqlite", strconv.FormatInt(corrected, 10): "redis"}, byKey)
+}
