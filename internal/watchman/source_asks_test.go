@@ -181,6 +181,50 @@ func TestAVerdictOptionalReviewWithAVerdictIsAParkedQuestionPrecedent(t *testing
 	require.True(t, *p.Parked)
 }
 
+// A spec or plan review with questions, answered with its verdict, is a
+// parked question precedent too (the twin parks it: its questions are the
+// owner's); the same review without questions stays a review_doc decision.
+func TestASpecOrPlanReviewWithQuestionsIsAParkedQuestionPrecedent(t *testing.T) {
+	answer := strings.Replace(twoQuestionAnswer(0), `"verdict":""`, `"verdict":"approved"`, 1)
+	noQuestions := `{"answers":[],"checklist":[],"comments":[],"note":"","verdict":"approved"}`
+	for _, docType := range []string{"spec", "plan"} {
+		t.Run(docType, func(t *testing.T) {
+			d := openSourceDB(t)
+			withQ := seedAsk(t, d, askSeed{kind: "review", title: "Review the importer " + docType, docPath: "docs/importer.md",
+				payload: twoQuestionPayload, answer: answer, answeredAt: srcT0})
+			bare := seedAsk(t, d, askSeed{kind: "review", title: "Review the cache " + docType, docPath: "docs/cache.md",
+				payload: `{"focus":[],"questions":[],"checklist":[]}`, answer: noQuestions, answeredAt: srcT0.Add(time.Minute)})
+			for _, id := range []int64{withQ, bare} {
+				_, err := d.Exec(`UPDATE owner_asks SET doc_type = ? WHERE id = ?`, docType, id)
+				require.NoError(t, err)
+			}
+			rows, err := d.AnsweredOwnerAsks(1, nil, false, 10)
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+			got := map[int64]bool{}
+			for _, r := range rows {
+				p, ok, err := askPrecedent(1, r)
+				require.NoError(t, err)
+				require.True(t, ok)
+				got[r.ID] = true
+				if r.ID == withQ {
+					require.Equal(t, clean("Which cache should the importer use?: sqlite\nShip it today?: no\nVerdict: approved"), p.Choice)
+					require.Equal(t, "", p.Category, "not CategoryReviewDoc: the labeller decides")
+					require.NotNil(t, p.IsDecision)
+					require.NotNil(t, p.Parked)
+					require.True(t, *p.IsDecision)
+					require.True(t, *p.Parked)
+					continue
+				}
+				require.Equal(t, CategoryReviewDoc, p.Category)
+				require.Equal(t, "approved", p.Choice)
+				require.Nil(t, p.Parked, "a review without questions is a backtest candidate")
+			}
+			require.Len(t, got, 2)
+		})
+	}
+}
+
 // A review with no verdict that is not verdict-optional (no questions, or a
 // spec/plan review with questions) cannot be read: skipped and counted.
 func TestAsksSource_ReviewWithoutVerdictSkippedUnlessVerdictOptional(t *testing.T) {

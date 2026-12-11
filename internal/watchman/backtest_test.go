@@ -838,9 +838,10 @@ func btAddReviewAsks(t *testing.T, d *db.DB, wb int64, title string, n int, star
 	require.NoError(t, tx.Commit())
 }
 
-// TestBacktestSkipsAVerdictOptionalReview: a review answered without a
-// verdict is learned (a parked question precedent) but never hidden and
-// scored; the review_doc row counts only the reviews with a verdict.
+// TestBacktestSkipsAVerdictOptionalReview: a review with questions (a
+// verdict-optional one, with or without a verdict, and a spec or plan one)
+// is learned (a parked question precedent) but never hidden and scored;
+// the review_doc row counts only the reviews without questions.
 func TestBacktestSkipsAVerdictOptionalReview(t *testing.T) {
 	d, wb := btDB(t)
 	btAddReviewAsks(t, d, wb, "Review the importer spec", 30, btT0, `{"focus":[],"questions":[],"checklist":[]}`,
@@ -852,6 +853,12 @@ func TestBacktestSkipsAVerdictOptionalReview(t *testing.T) {
 	withVerdict := strings.Replace(twoQuestionAnswer(0), `"verdict":""`, `"verdict":"changes"`, 1)
 	btAddReviewAsks(t, d, wb, "Review the cache decision", 5, btT0.Add(200*time.Hour), twoQuestionPayload,
 		withVerdict, "other")
+	// A spec or plan review with questions carries its verdict, and the
+	// twin parks it as well (its questions are the owner's): left out.
+	btAddReviewAsks(t, d, wb, "Review the cache spec", 5, btT0.Add(300*time.Hour), twoQuestionPayload,
+		withVerdict, "spec")
+	btAddReviewAsks(t, d, wb, "Review the cache plan", 5, btT0.Add(400*time.Hour), twoQuestionPayload,
+		withVerdict, "plan")
 	gen, judge := &btGen{}, &btJudge{}
 	_, err := Backtest(context.Background(), d, gen, judge, nil, wb, "", btT0.Add(1000*time.Hour))
 	require.NoError(t, err)
@@ -859,6 +866,9 @@ func TestBacktestSkipsAVerdictOptionalReview(t *testing.T) {
 	for _, in := range gen.decideIn {
 		require.NotContains(t, in.Situation, "Review the importer notes", "a verdict-less review is never hidden")
 		require.NotContains(t, in.Situation, "Review the cache decision", "a verdict-optional review with a verdict is never hidden")
+		require.NotContains(t, in.Situation, "Review the cache spec", "a spec review with questions is never hidden")
+		require.NotContains(t, in.Situation, "Review the cache plan", "a plan review with questions is never hidden")
+		require.Contains(t, in.Situation, "Review the importer spec", "a spec review without questions is still scored")
 	}
 	_, rows := btRows(t, d, wb)
 	require.Equal(t, 30, rows[CategoryReviewDoc].Total)

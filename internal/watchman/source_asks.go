@@ -14,12 +14,13 @@ import (
 // asksSource learns from answered owner asks. A review ask is a review_doc
 // decision (its verdict, its comments as the owner's words); a question or
 // check ask is left unlabelled (Category "") for the runner's labeller. A
-// verdict-optional review answered without a verdict (asks.VerdictOptional)
-// is a question precedent flagged parked: retrieval sees it, the backtest
-// never scores it. A dismissed ask is no decision and is left out; a row
-// that cannot be read (payload or answer JSON, any other review with no
-// verdict, no answered_at) is skipped, logged by id and counted
-// (SkipCounter). The cursor moves past both.
+// review with questions (a verdict-optional one, asks.VerdictOptional, with
+// or without a verdict; a spec or plan one, with its verdict) is a question
+// precedent flagged parked: retrieval sees it, the backtest never scores
+// it. A dismissed ask is no decision and is left out; a row that cannot be
+// read (payload or answer JSON, any other review with no verdict, no
+// answered_at) is skipped, logged by id and counted (SkipCounter). The
+// cursor moves past both.
 //
 // Handover asks (finish_session's handover_ask_id) carry no mark in the
 // database: the id is only checked and echoed by finish_session, and the ask
@@ -101,6 +102,13 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 		if answer.Verdict == "" {
 			return db.WatchmanPrecedent{}, false, errors.New("review answer has no verdict")
 		}
+		// A spec or plan review with questions carries a verdict, but the
+		// twin parks it too (its questions are the owner's): a parked
+		// question precedent, never a review_doc candidate (#1260).
+		if len(payload.Questions) > 0 {
+			reviewQuestionPrecedent(&p, r, doc, payload, answer)
+			break
+		}
 		p.Category = CategoryReviewDoc
 		p.Situation = joinNonEmpty("\n", doc, head, focusText(payload.Focus), r.DocSnapshot)
 		p.Choice = answer.Verdict
@@ -118,12 +126,13 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 	return p, true, nil
 }
 
-// reviewQuestionPrecedent maps a verdict-optional review
-// (asks.VerdictOptional) as a question precedent: the document line and the
-// questions, the owner's picks (then the verdict, when one was given), then
-// the comments and the note; the labeller sets its category. The twin parks
-// such a review, so it is flagged a parked decision: retrieval still sees
-// it, the backtest (db.WatchmanBacktestCandidates) never scores it.
+// reviewQuestionPrecedent maps a review with questions (verdict-optional,
+// asks.VerdictOptional, or a spec or plan review) as a question precedent:
+// the document line and the questions, the owner's picks (then the
+// verdict, when one was given), then the comments and the note; the
+// labeller sets its category. The twin parks every review with questions,
+// so it is flagged a parked decision: retrieval still sees it, the
+// backtest (db.WatchmanBacktestCandidates) never scores it.
 func reviewQuestionPrecedent(p *db.WatchmanPrecedent, r db.WatchmanAskRow, doc string, payload asks.Payload, answer asks.Answer) {
 	p.Situation = joinNonEmpty("\n", doc, AskSituation(r.Title, r.Summary, r.Changes, payload.Questions))
 	p.Choice, p.OwnerWords = questionChoice(payload.Questions, answer.Answers)
