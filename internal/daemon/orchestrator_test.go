@@ -241,12 +241,15 @@ func TestOrchestratorDaemon_HungModelDoesNotBlockRetention(t *testing.T) {
 		defer close(done)
 		d.orchestratorPhases(context.Background(), now)
 	}()
+	// Released and joined even when a require below fails.
+	t.Cleanup(func() {
+		close(hold)
+		<-done
+	})
 	<-entered // the model hangs
 	var n int
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM chat_messages`).Scan(&n))
 	assert.Zero(t, n, "retention ran before the hung build")
-	close(hold)
-	<-done
 }
 
 // The retention clock is wall time: a monotonic reading stops while the Mac

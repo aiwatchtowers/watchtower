@@ -58,17 +58,17 @@ type NowDeps struct {
 
 // nowEvents is every event of spec §6.4 of workbench ?, one row each:
 // kind, the id it names, the target's new status, and its time (in the
-// table's own text format; julianday reads them all). A resume keeps
-// created_at and touches last_active_at (Go's reopen and the Desktop's
-// resume alike, its only writers), so a later last_active_at is a session
-// started again. Shell sessions do not
+// table's own text format; julianday reads them all). A resume touches
+// last_active_at (Go's reopen and the Desktop's resume alike, its only
+// writers), so a finished session whose last_active_at passed finished_at
+// was opened again; opening a session that runs (no finished_at) is none. Shell sessions do not
 // count, nor a session being deleted: the brief lists live agent sessions
 // only.
 const nowEvents = `
 	SELECT 'started' AS kind, id AS ref, '' AS status, created_at AS at FROM terminal_sessions
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'resumed', id, '', last_active_at FROM terminal_sessions
-		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND julianday(last_active_at) > julianday(created_at)
+		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND julianday(last_active_at) > julianday(finished_at)
 			AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'finished', id, '', finished_at FROM terminal_sessions
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL AND ` + db.NotDeletingSQL + `
@@ -218,11 +218,23 @@ type NowRefresher struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	running map[int64]bool
-	closed  bool
-	wg      sync.WaitGroup
+	mu sync.Mutex
+	// running holds the workbenches being swept or refreshed, by holder.
+	running map[int64]string
+	// queued is a Refresh clicked while the sweep held the workbench: it
+	// builds when the sweep lets go.
+	queued map[int64]bool
+	closed bool
+	wg     sync.WaitGroup
+	// cursor is the last workbench a sweep built; the next sweep starts
+	// after it. Only Sweep reads and writes it (one sweep at a time).
+	cursor int64
 }
+
+const (
+	holdSweep   = "sweep"
+	holdRefresh = "refresh"
+)
 
 // NewNowRefresher returns a refresher over deps; logf takes the failures of
 // background builds. Close it when the host stops.
@@ -231,22 +243,34 @@ func NewNowRefresher(deps NowDeps, logf func(string, ...any)) *NowRefresher {
 		deps.Logf = logf
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &NowRefresher{deps: deps, logf: logf, ctx: ctx, cancel: cancel, running: map[int64]bool{}}
+	return &NowRefresher{deps: deps, logf: logf, ctx: ctx, cancel: cancel,
+		running: map[int64]string{}, queued: map[int64]bool{}}
 }
 
-func (r *NowRefresher) claim(wb int64) bool {
+// claimSweep holds wb for the sweep; false when it is held or closed.
+func (r *NowRefresher) claimSweep(wb int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.running[wb] {
+	if r.closed || r.running[wb] != "" {
 		return false
 	}
-	r.running[wb] = true
+	r.running[wb] = holdSweep
 	r.wg.Add(1)
 	return true
 }
 
+// release lets wb go; a Refresh queued meanwhile takes the hold over (the
+// WaitGroup count passes to it) unless the refresher closed.
 func (r *NowRefresher) release(wb int64) {
 	r.mu.Lock()
+	queued := r.queued[wb]
+	delete(r.queued, wb)
+	if queued && !r.closed {
+		r.running[wb] = holdRefresh
+		r.mu.Unlock()
+		go r.refresh(wb)
+		return
+	}
 	delete(r.running, wb)
 	r.mu.Unlock()
 	r.wg.Done()
@@ -254,27 +278,47 @@ func (r *NowRefresher) release(wb int64) {
 
 // Refresh starts a rebuild of wb's Now in the background, as the owner's
 // gesture: no floor and no consent gate, under the job inputs current at the
-// click (deps.Job). false when a build of wb already runs or the refresher
-// is closed.
+// build's start (deps.Job). While the sweep holds wb the click is queued and
+// builds right after it, so it is never lost. false when a Refresh of wb already
+// runs or waits, or the refresher is closed.
 func (r *NowRefresher) Refresh(wb int64) (started bool) {
-	if !r.claim(wb) {
+	r.mu.Lock()
+	switch {
+	case r.closed:
+		r.mu.Unlock()
+		return false
+	case r.running[wb] == holdSweep:
+		dup := r.queued[wb]
+		r.queued[wb] = true
+		r.mu.Unlock()
+		return !dup
+	case r.running[wb] != "":
+		r.mu.Unlock()
 		return false
 	}
+	r.running[wb] = holdRefresh
+	r.wg.Add(1)
+	r.mu.Unlock()
+	go r.refresh(wb)
+	return true
+}
+
+// refresh is one Refresh build; it holds wb and lets it go when done.
+func (r *NowRefresher) refresh(wb int64) {
+	defer r.release(wb)
 	ctx := r.ctx
 	if r.deps.Job != nil {
 		ctx = r.deps.Job(ctx)
 	}
-	go func() {
-		defer r.release(wb)
-		if err := BuildNow(aiconsent.WithOwnerStarted(ctx), r.deps, wb, NowRefreshTrigger); err != nil && r.ctx.Err() == nil {
-			r.logf("orchestrator: refreshing workbench %d's Now: %v", wb, err)
-		}
-	}()
-	return true
+	if err := BuildNow(aiconsent.WithOwnerStarted(ctx), r.deps, wb, NowRefreshTrigger); err != nil && r.ctx.Err() == nil {
+		r.logf("orchestrator: refreshing workbench %d's Now: %v", wb, err)
+	}
 }
 
 // Sweep rebuilds the workbenches whose Now is due, one at a time and at
-// most NowSweepMax of them, on ctx (the daemon's background phase); a
+// most NowSweepMax of them, on ctx (the daemon's background phase),
+// starting after the last workbench the previous sweep built and wrapping
+// around, so workbenches due every cycle cannot starve the rest; a
 // workbench a Refresh is building is skipped. A workbench's failure is
 // logged and the sweep goes on; it returns only when it cannot list the
 // workbenches or ctx ends.
@@ -283,6 +327,11 @@ func (r *NowRefresher) Sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	start := 0
+	for start < len(ids) && ids[start] <= r.cursor {
+		start++
+	}
+	ids = append(ids[start:], ids[:start]...)
 	built := 0
 	for _, wb := range ids {
 		if built >= NowSweepMax {
@@ -293,6 +342,7 @@ func (r *NowRefresher) Sweep(ctx context.Context) error {
 		}
 		if r.sweepOne(ctx, wb) {
 			built++
+			r.cursor = wb
 		}
 	}
 	return ctx.Err()
@@ -303,7 +353,7 @@ func (r *NowRefresher) Sweep(ctx context.Context) error {
 // and the build cannot let a second build in inside the floor. built is
 // whether a build ran.
 func (r *NowRefresher) sweepOne(ctx context.Context, wb int64) (built bool) {
-	if !r.claim(wb) {
+	if !r.claimSweep(wb) {
 		return false
 	}
 	defer r.release(wb)

@@ -115,9 +115,9 @@ func TestOrchestratorBrief_Sections(t *testing.T) {
 	assert.NotContains(t, brief, "Elsewhere")
 }
 
-// finish_session leaves the terminal open (the agent idles at "waiting"):
-// the brief says finished, not the live state, until a 'working' write clears
-// finished_at. The session stays among the live ones.
+// finish_session leaves the terminal open with a stale live state: the
+// brief says finished until the session is opened again or a 'working'
+// write clears finished_at. The session stays among the live ones.
 func TestOrchestratorBrief_FinishedWithOpenTerminal(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)
@@ -130,6 +130,20 @@ func TestOrchestratorBrief_FinishedWithOpenTerminal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, brief, fmt.Sprintf(`- #%d "Build billing" · finished`+"\n", s))
 	assert.Less(t, strings.Index(brief, `"Build billing"`), strings.Index(brief, fmt.Sprintf("#%d ", old)), "still among the live sessions")
+}
+
+// A finished session opened again (last_active_at after finished_at) shows
+// its live state: the finish is over.
+func TestOrchestratorBrief_ResumedAfterFinish(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := newSession(t, d, wb, "Build billing", 0)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'approval', agent_state_at = '2026-12-10T12:05:00.000Z',
+		finished_at = '2026-12-10T12:00:00.000Z', last_active_at = '2026-12-10T12:01:00Z' WHERE id = ?`, s)
+
+	brief, err := Brief(context.Background(), d, liveOf(s), wb)
+	require.NoError(t, err)
+	assert.Contains(t, brief, fmt.Sprintf(`- #%d "Build billing" · approval`+"\n", s))
 }
 
 func TestOrchestratorBrief_LiveFailed(t *testing.T) {

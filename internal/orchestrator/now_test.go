@@ -104,10 +104,11 @@ func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
 			return fmt.Sprintf("#%d finished", id)
 		}},
 		{"session resumed", func(t *testing.T, d *db.DB, wb int64) string {
-			// Resume touches last_active_at (Go's reopen and the Desktop's
-			// resume alike); created_at stays the first start.
+			// A finished session opened again: resume touches last_active_at
+			// (Go's reopen and the Desktop's resume alike) after finished_at.
 			id := sessionAt(t, d, wb, before)
-			exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, stamp(after), id)
+			exec(t, d, `UPDATE terminal_sessions SET finished_at = ?, last_active_at = ? WHERE id = ?`,
+				before.Add(time.Minute).Format("2006-01-02T15:04:05.000Z"), stamp(after), id)
 			return fmt.Sprintf("#%d resumed", id)
 		}},
 		{"ask opened", func(t *testing.T, d *db.DB, wb int64) string {
@@ -159,6 +160,17 @@ func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
 		wb := newWorkbench(t, d)
 		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
 		sessionAt(t, d, wb, before) // read by the last build
+		gen := &fakeGen{reply: "x"}
+		sweep(t, nowDeps(d, &nowClock{at: nowT0.Add(time.Hour)}, gen.Generate))
+		assert.Zero(t, gen.count())
+	})
+
+	t.Run("opening a session that runs is no event", func(t *testing.T) {
+		d := db.OpenTestDB(t)
+		wb := newWorkbench(t, d)
+		require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+		id := sessionAt(t, d, wb, before) // never finished
+		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, stamp(after), id)
 		gen := &fakeGen{reply: "x"}
 		sweep(t, nowDeps(d, &nowClock{at: nowT0.Add(time.Hour)}, gen.Generate))
 		assert.Zero(t, gen.count())
@@ -361,29 +373,92 @@ func TestOrchestratorNow_SweepSkipsRunningRefresh(t *testing.T) {
 }
 
 // The sweep checks a workbench's due state only while it holds the
-// workbench: a Refresh landing between the check and the build cannot slip
-// a second build inside the floor.
-func TestOrchestratorNow_SweepChecksDueUnderClaim(t *testing.T) {
-	d := db.OpenTestDB(t)
-	wb := newWorkbench(t, d)
-	sessionAt(t, d, wb, nowT0.Add(-time.Minute))
-	gen := &fakeGen{reply: "Billing moves on."}
-	var r *NowRefresher
-	var refreshed []bool
-	deps := nowDeps(d, &nowClock{at: nowT0}, gen.Generate)
-	deps.Now = func() time.Time {
-		if len(refreshed) == 0 {
-			refreshed = append(refreshed, r.Refresh(wb)) // the owner's click as the sweep reads the clock
-		}
-		return nowT0
-	}
-	r = NewNowRefresher(deps, t.Logf)
-	t.Cleanup(r.Close)
+// workbench, and an owner's Refresh clicked meanwhile is never lost: it waits
+// for the sweep's claim and builds after it.
+func TestOrchestratorNow_RefreshDuringSweepIsQueued(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		due    bool
+		builds int
+	}{
+		{"due: the sweep builds, then the Refresh", true, 2},
+		{"not due: the Refresh still builds", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			wb := newWorkbench(t, d)
+			if tc.due {
+				sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+			}
+			gen := &fakeGen{reply: "Billing moves on."}
+			var r *NowRefresher
+			var refreshed []bool
+			deps := nowDeps(d, &nowClock{at: nowT0}, gen.Generate)
+			deps.Now = func() time.Time {
+				if len(refreshed) == 0 {
+					refreshed = append(refreshed, r.Refresh(wb)) // the owner's click as the sweep reads the clock
+				}
+				return nowT0
+			}
+			r = NewNowRefresher(deps, t.Logf)
+			t.Cleanup(r.Close)
 
-	require.NoError(t, r.Sweep(context.Background()))
-	r.wg.Wait()
-	assert.Equal(t, []bool{false}, refreshed, "the sweep held the workbench while it read the due state")
-	assert.Equal(t, 1, gen.count(), "one build")
+			require.NoError(t, r.Sweep(context.Background()))
+			r.wg.Wait()
+			assert.Equal(t, []bool{true}, refreshed, "the click is taken while the sweep holds the workbench")
+			assert.Equal(t, tc.builds, gen.count())
+			assert.Equal(t, NowRefreshTrigger, nowRow(t, d, wb).Trigger, "the Refresh built last")
+		})
+	}
+}
+
+// With the cap, a sweep resumes after the last workbench it built and wraps
+// around, so workbenches that are due every cycle cannot starve the rest.
+func TestOrchestratorNow_SweepRotates(t *testing.T) {
+	d := db.OpenTestDB(t)
+	var wbs []int64
+	for range NowSweepMax + 1 {
+		wb := newWorkbench(t, d)
+		wbs = append(wbs, wb)
+		sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	}
+	clock := &nowClock{at: nowT0}
+	deps := nowDeps(d, clock, func(context.Context, string, string) (string, error) {
+		return "Billing moves on.", nil
+	})
+	r := NewNowRefresher(deps, t.Logf)
+	t.Cleanup(r.Close)
+	rows := func() map[int64]string {
+		out := map[int64]string{}
+		for _, wb := range wbs {
+			if n, ok, err := d.GetOrchestratorNow(context.Background(), wb); err == nil && ok {
+				out[wb] = n.BuiltAt
+			}
+		}
+		return out
+	}
+	cycle := func(at time.Time) []int64 {
+		before := rows()
+		clock.Set(at)
+		require.NoError(t, r.Sweep(context.Background()))
+		var got []int64
+		for _, wb := range wbs {
+			if rows()[wb] != before[wb] {
+				got = append(got, wb)
+			}
+		}
+		return got
+	}
+	a, b, c, last := wbs[0], wbs[1], wbs[2], wbs[3]
+	assert.Equal(t, []int64{a, b, c}, cycle(nowT0))
+	// Every workbench has a new event each cycle.
+	for i, want := range [][]int64{{a, b, last}, {a, c, last}} {
+		at := nowT0.Add(time.Duration(i+1) * 10 * time.Minute)
+		for _, wb := range wbs {
+			sessionAt(t, d, wb, at.Add(-time.Minute))
+		}
+		assert.ElementsMatch(t, want, cycle(at), "cycle %d resumes after the last one built and wraps around", i+2)
+	}
 }
 
 // A build whose model call outruns NowBuildTimeout fails like any model
