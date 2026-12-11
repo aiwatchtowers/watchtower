@@ -126,6 +126,8 @@ var mergeTables = []mergeTable{
 	// The project's settings (00222): the stricter of the two was written onto
 	// the surviving bench first (stricterWatchmanSettings), so its row stays;
 	// a lone review left to Watchman is gone by now.
+	// The Now paragraph is rebuilt from the merged state: B's is dropped (00225).
+	{table: "orchestrator_now", column: "workbench_id", op: opDrop},
 	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
 	// A merge item's NULL folder means B's home, as a target's does
 	// (#2568 X3).
@@ -632,6 +634,12 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	if err := closeChatProposals(ctx, tx, m); err != nil {
 		return err
 	}
+	// The orchestrator chat is keyed by the bare workbench id, not `<wb>:`.
+	notify, err := m.d.MergeOrchestratorChatTx(tx, m.from, m.into)
+	if err != nil {
+		return err //nolint:wrapcheck // db names the row
+	}
+	m.afterCommit = append(m.afterCommit, notify)
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1)
 		WHERE context_type IN ('code_question', ?, ?, ?) AND substr(context_id, 1, length(?)) = ?`,
 		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, db.SessionDecisionDiscussContextType, from, from); err != nil {
@@ -654,7 +662,7 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	}
 	// A branch name never holds a colon (git refuses one): a rest with a
 	// colon is already `f<folder>:<branch>`.
-	_, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? ||
+	_, err = tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? ||
 		CASE WHEN instr(substr(context_id, length(?) + 1), ':') > 0 THEN '' ELSE 'f' || ? || ':' END
 		|| substr(context_id, length(?) + 1)
 		WHERE context_type = 'review_reviewer' AND substr(context_id, 1, length(?)) = ?`,

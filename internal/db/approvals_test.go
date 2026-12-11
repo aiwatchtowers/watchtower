@@ -144,7 +144,7 @@ func TestApprovalHook_EveryWriterNotifies(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"InsertAgentAction", "TransitionAgentAction", "DismissAgentAction",
 		"ApproveAgentActionWithArgs", "SettleSaveAutomationFromDraft", "SettleAgentActionsTx", "ClaimSessionAgentAction", "ApproveAgentActionWithRule", "ExpireAgentActionKeepingRule",
-		"InsertInboxButtonProposal", "InsertInboxReplyProposal", "InsertReminder", "MarkReminderDone",
+		"InsertInboxButtonProposal", "InsertInboxReplyProposal", "MergeOrchestratorChatTx", "InsertReminder", "MarkReminderDone",
 		"SnoozeReminder"}, writers, "the writers the scan found")
 }
 

@@ -200,13 +200,9 @@ func (db *DB) ReplaceBoardColumns(projectID int64, in BoardColumns) (BoardColumn
 	if err != nil {
 		return BoardColumns{}, err
 	}
-	hiddenJSON := sql.NullString{}
-	if len(hidden) > 0 {
-		b, err := json.Marshal(hidden)
-		if err != nil {
-			return BoardColumns{}, fmt.Errorf("encoding hidden statuses: %w", err)
-		}
-		hiddenJSON = sql.NullString{String: string(b), Valid: true}
+	hiddenJSON, err := hiddenStatusesJSON(hidden)
+	if err != nil {
+		return BoardColumns{}, err
 	}
 	var out BoardColumns
 	err = db.WithTx(func(tx *sql.Tx) error {
@@ -214,19 +210,69 @@ func (db *DB) ReplaceBoardColumns(projectID int64, in BoardColumns) (BoardColumn
 		if err != nil {
 			return err
 		}
-		if err := writeBoardColumns(tx, projectID, stored.Columns, cols); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE projects SET board_hidden_statuses = ? WHERE id = ?`, hiddenJSON, projectID); err != nil {
-			return fmt.Errorf("writing workbench %d hidden statuses: %w", projectID, err)
-		}
-		out, err = getBoardColumnsOn(tx, projectID)
+		out, err = replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON)
 		return err
 	})
 	if err != nil {
 		return BoardColumns{}, err
 	}
 	return out, nil
+}
+
+// ReplaceBoardColumnsIf is ReplaceBoardColumns inside the caller's
+// transaction, applied only while the stored definition still equals before
+// (compared as the definition, column ids included); false and nothing written
+// when it changed. A refused input is a *BoardColumnsError as there.
+func ReplaceBoardColumnsIf(tx *sql.Tx, projectID int64, before, in BoardColumns) (bool, error) {
+	cols, hidden, err := validateBoardColumns(in)
+	if err != nil {
+		return false, err
+	}
+	hiddenJSON, err := hiddenStatusesJSON(hidden)
+	if err != nil {
+		return false, err
+	}
+	stored, err := getBoardColumnsOn(tx, projectID)
+	if err != nil {
+		return false, err
+	}
+	if !stored.sameAs(before) {
+		return false, nil
+	}
+	if _, err := replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// sameAs reports whether b and o define the same columns and hidden statuses.
+func (b BoardColumns) sameAs(o BoardColumns) bool {
+	return slices.Equal(b.Columns, o.Columns) && slices.Equal(normalizeHidden(b.Hidden), normalizeHidden(o.Hidden))
+}
+
+// hiddenStatusesJSON is projects.board_hidden_statuses for hidden (NULL = none).
+func hiddenStatusesJSON(hidden []string) (sql.NullString, error) {
+	if len(hidden) == 0 {
+		return sql.NullString{}, nil
+	}
+	b, err := json.Marshal(hidden)
+	if err != nil {
+		return sql.NullString{}, fmt.Errorf("encoding hidden statuses: %w", err)
+	}
+	return sql.NullString{String: string(b), Valid: true}, nil
+}
+
+// replaceBoardColumnsTx is the write ReplaceBoardColumns and
+// ReplaceBoardColumnsIf share: cols over the stored rows, then the hidden
+// list, then the definition as stored.
+func replaceBoardColumnsTx(tx *sql.Tx, projectID int64, stored BoardColumns, cols []BoardColumn, hiddenJSON sql.NullString) (BoardColumns, error) {
+	if err := writeBoardColumns(tx, projectID, stored.Columns, cols); err != nil {
+		return BoardColumns{}, err
+	}
+	if _, err := tx.Exec(`UPDATE projects SET board_hidden_statuses = ? WHERE id = ?`, hiddenJSON, projectID); err != nil {
+		return BoardColumns{}, fmt.Errorf("writing workbench %d hidden statuses: %w", projectID, err)
+	}
+	return getBoardColumnsOn(tx, projectID)
 }
 
 // validateBoardColumns checks in against the spec §3 limits and returns the

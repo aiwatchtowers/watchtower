@@ -447,7 +447,10 @@ func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
 		if err := deleteWorkbenchAskExplainChats(tx, id); err != nil {
 			return err
 		}
-		return deleteWorkbenchSessionDecisionDiscussChats(tx, id)
+		if err := deleteWorkbenchSessionDecisionDiscussChats(tx, id); err != nil {
+			return err
+		}
+		return deleteWorkbenchOrchestratorTx(tx, id)
 	})
 	if err != nil {
 		return nil, err
@@ -469,8 +472,10 @@ func workbenchChatsTx(tx *sql.Tx, id int64) ([]int64, error) {
 		WHERE r.project_id = ?
 		UNION SELECT c.id FROM targets t
 		JOIN chat_conversations c ON c.context_type = ? AND c.context_id = CAST(t.id AS TEXT)
-		WHERE t.project_id = ?`,
-		SpecReviewThreadContextType, AskExplainContextType, prefix, prefix, id, WatchmanGoalContextType, id)
+		WHERE t.project_id = ?
+		UNION SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
+		SpecReviewThreadContextType, AskExplainContextType, prefix, prefix, id, WatchmanGoalContextType, id,
+		OrchestratorContextType, id)
 	if err != nil {
 		return nil, fmt.Errorf("deleting workbench %d: reading its chats: %w", id, err)
 	}
