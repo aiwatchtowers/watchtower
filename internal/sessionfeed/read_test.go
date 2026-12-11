@@ -18,11 +18,16 @@ const readTwoQuestions = `{"focus":[],"questions":[` +
 const readVerdictlessAnswer = `{"answers":[{"id":"q1","labels":["sqlite"],"other":""},{"id":"q2","labels":["no"],"other":""}],` +
 	`"checklist":[],"comments":[],"note":"","verdict":""}`
 
-func seedReadAsk(t *testing.T, d *db.DB, docType string) int64 {
+// readCanaryAnswer picks a label the ask does not offer: ValidateAnswer's
+// error may quote it, the log line must not.
+const readCanaryAnswer = `{"answers":[{"id":"q1","labels":["canary-label-7f3"],"other":""},{"id":"q2","labels":["no"],"other":""}],` +
+	`"checklist":[],"comments":[],"note":"","verdict":""}`
+
+func seedReadAsk(t *testing.T, d *db.DB, docType, answer string) int64 {
 	t.Helper()
 	res, err := d.Exec(`INSERT INTO owner_asks (project_id, kind, title, payload, doc_path, doc_type, status, answer, answered_at)
 		VALUES (1, 'review', 'Review the importer notes', ?, 'docs/importer.md', ?, 'answered', ?, '2026-11-01T09:00:00Z')`,
-		readTwoQuestions, docType, readVerdictlessAnswer)
+		readTwoQuestions, docType, answer)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -39,8 +44,9 @@ func TestAskLookupForVerdictlessReview(t *testing.T) {
 	t.Cleanup(func() { _ = d.Close() })
 	_, err = d.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
 	require.NoError(t, err)
-	other := seedReadAsk(t, d, "other")
-	spec := seedReadAsk(t, d, "spec")
+	other := seedReadAsk(t, d, "other", readVerdictlessAnswer)
+	spec := seedReadAsk(t, d, "spec", readVerdictlessAnswer)
+	canary := seedReadAsk(t, d, "other", readCanaryAnswer)
 
 	var buf bytes.Buffer
 	prev, flags := log.Writer(), log.Flags()
@@ -59,5 +65,14 @@ func TestAskLookupForVerdictlessReview(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "Review the importer notes", title)
 	require.Empty(t, text)
-	require.Contains(t, buf.String(), "sessionfeed: ask "+strconv.FormatInt(spec, 10)+": answer not rendered")
+	require.Contains(t, buf.String(), "sessionfeed: ask "+strconv.FormatInt(spec, 10)+": answer not rendered: answer refused")
+
+	// The refusal is logged by id, class and size: no label or question id.
+	_, text, ok = look(canary)
+	require.True(t, ok)
+	require.Empty(t, text)
+	require.Contains(t, buf.String(), "sessionfeed: ask "+strconv.FormatInt(canary, 10)+": answer not rendered: answer refused")
+	for _, leak := range []string{"canary-label-7f3", "q1", "q2", "sqlite", "Which cache"} {
+		require.NotContains(t, buf.String(), leak)
+	}
 }

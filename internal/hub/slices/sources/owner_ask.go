@@ -234,7 +234,9 @@ func verdictOptional(r askRow, record string) *bool {
 	var payload asks.Payload
 	if err := json.Unmarshal([]byte(r.payload), &payload); err != nil {
 		if json.Valid([]byte(r.payload)) {
-			log.Printf("hub slices: payload on %s is not an ask payload, verdict_optional left out: %v", record, err)
+			// The decode error's class only: its text can quote the JSON
+			// (FILES-01).
+			log.Printf("hub slices: payload on %s is not an ask payload (%T, %d bytes), verdict_optional left out", record, err, len(r.payload))
 		}
 		return nil
 	}

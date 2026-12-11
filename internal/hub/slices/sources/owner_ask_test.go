@@ -153,7 +153,7 @@ func TestOwnerAskSliceCarriesVerdictOptional(t *testing.T) {
 			status: "answered", answer: answered}, false},
 		{"open question", askSpec{kind: "question", payload: questions}, false},
 		{"open review, unreadable payload", askSpec{kind: "review", payload: "{not json", docType: "other"}, false},
-		{"open review, payload of the wrong shape", askSpec{kind: "review", payload: `{"questions":"A or B"}`, docType: "other"}, false},
+		{"open review, payload of the wrong shape", askSpec{kind: "review", payload: `{"questions":"canary-payload-9c1"}`, docType: "other"}, false},
 	}
 	var mu sync.Mutex
 	var buf bytes.Buffer
@@ -188,6 +188,9 @@ func TestOwnerAskSliceCarriesVerdictOptional(t *testing.T) {
 	shape := "hub slices: payload on owner_ask-" + strconv.FormatInt(ids["open review, payload of the wrong shape"], 10) + " is not an ask payload"
 	if strings.Count(logged, shape) != 1 {
 		t.Errorf("want one log line %q, got %q", shape, logged)
+	}
+	if strings.Contains(logged, "canary-payload-9c1") {
+		t.Errorf("the log line quotes the payload: %q", logged)
 	}
 	malformed := "owner_ask-" + strconv.FormatInt(ids["open review, unreadable payload"], 10) + " is not an ask payload"
 	if strings.Contains(logged, malformed) {
