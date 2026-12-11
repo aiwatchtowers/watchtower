@@ -631,7 +631,7 @@ func confluenceRelink(ctx context.Context, q extsync.Queryer, ref string, texts 
 // registers nothing and is logged, once per daemon start.
 func registerConfluenceMedia(p *media.Pipeline, database *db.DB, fetchers map[int64]extsync.Fetcher, logger *log.Logger) {
 	if p == nil {
-		logger.Printf("confluence: no media pass to register with; Confluence images and links stay undescribed")
+		logger.Printf("confluence: no media pass to register with; Confluence images stay undescribed")
 		return
 	}
 	if p.Openers == nil {

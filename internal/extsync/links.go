@@ -72,10 +72,9 @@ func RelinkDocument(ctx context.Context, q Queryer, relink RelinkFunc, provider 
 // storedTexts returns the stored searchable text of one document: its
 // title, section headings and texts, the text read off its described
 // ('ok') images and their keys — never the model's own title or
-// description (a key counts only when it is verbatim on the image), never
-// a link's summary (a page Watchtower fetched, not this document's
-// content) — and comment bodies/anchors (nil when the document is not
-// stored).
+// description (a key counts only when it is verbatim on the image; image
+// rows only, Watchtower never opens a link, KB-04) — and comment
+// bodies/anchors (nil when the document is not stored).
 func storedTexts(ctx context.Context, q Queryer, sourceID int64, extID string) ([]string, error) {
 	var title, sectionsJSON string
 	err := q.QueryRowContext(ctx, `SELECT title, sections_json FROM ext_documents WHERE source_id = ? AND ext_id = ?`,
