@@ -124,8 +124,10 @@ No phone shot is attached: the phone's screenshot tour (`make mobile-shots`) has
 
 On a verdict-optional review (`ask.verdictOptional == true`):
 
-- The bottom bar (`AskSendBar.reviewBar`) keeps the note field (1–4 lines) and **Request changes** (secondary, enabled under today's rule: every question answered and a note or a comment, with the existing hint "Request changes needs a note or a comment"); **Send answer** (prominent) replaces **Approve** and sends the draft with no verdict (`AskViewModel.send`). Send answer is enabled when `form.canSend` (every question answered, the ask editable).
+- The bottom bar (`AskSendBar.reviewBar`) keeps the note field (1–4 lines) and **Request changes** (secondary, enabled under today's rule: every question answered and a note or a comment, with the existing hint "Add a comment or a note to request changes"); **Send answer** (prominent) replaces **Approve** and sends the draft with no verdict (`AskViewModel.send`). Send answer is enabled when `form.canSend` (every question answered, the ask editable).
 - `ReviewAskView`'s "Your verdict: …" line shows only when a verdict is set, as today.
+
+On every review with more than one question — spec and plan reviews included, not only verdict-optional ones — the bar also carries the question pager (**Previous** / **Next question**, `AskFormModel`), and the form shows the counter ("1 of 2"). The form shows one question at a time; without the pager the second question could not be reached, so it stayed unanswered and **Send answer** and **Request changes** never enabled. A page change brings the question into view.
 - Closed: `closedLines` lists one line per question and no Verdict line (P2) — today's code.
 
 On an older Mac or hub (no `verdict_optional` key) the phone keeps Approve, which is still a valid answer.
