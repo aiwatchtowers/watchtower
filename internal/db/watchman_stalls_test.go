@@ -11,8 +11,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"watchtower/internal/fsutil"
 )
 
 func TestWatchmanStall_RoundTrip(t *testing.T) {
@@ -899,10 +897,10 @@ func linkedWorkTree(t *testing.T, base, branch string) string {
 // started in its place, only while it is still the stopped one's:
 //   - its placement moves while the worktree is on the branch it placed; a
 //     checkout recreated at that path on another branch moves to no one;
-//   - its ledger row moves (a row the new session recorded itself wins), and
-//     a linked worktree born after the stopped session started becomes the
-//     new one's placement, so the new session's cleanup owns it; one born
-//     before stays ledger-only;
+//   - its ledger row moves (a row the new session recorded itself wins) and
+//     stays ledger-only: no placement is ever made from a ledger row, however
+//     old the worktree, so the new session's cleanup refuses it (born before
+//     the new session) — a stale row for a recreated checkout included;
 //   - a new session gone writes nothing: the stopped one keeps it.
 func TestHandOverSessionWorktree(t *testing.T) {
 	d := openTestDB(t)
@@ -928,7 +926,7 @@ func TestHandOverSessionWorktree(t *testing.T) {
 		require.NoError(t, err)
 	}
 	now := time.Now()
-	earlier, later := now.Add(-time.Hour), now.Add(time.Hour)
+	earlier := now.Add(-time.Hour)
 
 	t.Run("placed, still on its branch", func(t *testing.T) {
 		wt := linkedWorkTree(t, t.TempDir(), "wt/billing")
@@ -945,36 +943,26 @@ func TestHandOverSessionWorktree(t *testing.T) {
 	})
 	t.Run("placed, checkout recreated on another branch", func(t *testing.T) {
 		wt := linkedWorkTree(t, t.TempDir(), "owner/rework")
-		oldID, newID := session(wt, "wt/billing", later), session(wt, nil, later)
+		oldID, newID := session(wt, "wt/billing", earlier), session(wt, nil, now)
+		ledger(oldID, wt, "wt/billing") // stale: written for the worktree before it was recreated
 		require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
 		branch, _ := owned(newID)
 		assert.False(t, branch.Valid, "a recreated checkout is no one's placement")
 		branch, _ = owned(oldID)
 		assert.Equal(t, "wt/billing", branch.String, "the record stays as it was")
 	})
-	t.Run("ledger-owned linked worktree becomes the new one's placement", func(t *testing.T) {
+	t.Run("a ledger-only worktree stays ledger-only", func(t *testing.T) {
+		// Born after the stopped session started: its age still proves no
+		// branch ownership, so nothing makes it the new session's placement.
 		wt := linkedWorkTree(t, t.TempDir(), "wt2")
 		oldID, newID := session("/tmp/acme", nil, earlier), session(wt, nil, now)
 		ledger(oldID, wt, "wt2")
 		require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
 		branch, rows := owned(newID)
-		if _, known := fsutil.BirthTime(filepath.Join(filepath.Dir(wt), "repo", ".git", "worktrees", "wt")); known {
-			assert.Equal(t, "wt2", branch.String)
-		} else {
-			assert.False(t, branch.Valid, "an unknown birth places nothing")
-		}
+		assert.False(t, branch.Valid, "a ledger row places nothing")
 		assert.Equal(t, 1, rows)
 		_, rows = owned(oldID)
 		assert.Zero(t, rows)
-	})
-	t.Run("a worktree older than the stopped session stays ledger-only", func(t *testing.T) {
-		wt := linkedWorkTree(t, t.TempDir(), "owner/feature")
-		oldID, newID := session("/tmp/acme", nil, later), session(wt, nil, later)
-		ledger(oldID, wt, "owner/feature")
-		require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
-		branch, rows := owned(newID)
-		assert.False(t, branch.Valid, "the owner's own worktree is placed for no one")
-		assert.Equal(t, 1, rows)
 	})
 	t.Run("the new session is gone", func(t *testing.T) {
 		wt := linkedWorkTree(t, t.TempDir(), "wt/other")

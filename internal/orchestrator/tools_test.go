@@ -367,9 +367,9 @@ func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
 // the agent works — the worktree Watchtower placed the session in, or the
 // linked worktree the agent moved to — and takes over what the stopped one
 // owned there, so the stopped one's cleanup leaves the worktree alone: the
-// placement while the worktree is on the branch it placed, and for a linked
-// worktree born after the stopped session started (its by the ledger) a
-// placement of its own, since the new session is born after the worktree.
+// placement while the worktree is on the branch it placed, and the ledger
+// row, which stays ledger-only — no placement is made from it, so the new
+// session's cleanup refuses the moved-to worktree, born before it.
 func TestOrchestratorRestart_InTheAgentsWorktree(t *testing.T) {
 	gitOK(t)
 	home := realDir(t, t.TempDir())
@@ -381,16 +381,12 @@ func TestOrchestratorRestart_InTheAgentsWorktree(t *testing.T) {
 	placed := filepath.Join(filepath.Dir(home), filepath.Base(home)+"-billing")
 	gitRun(t, home, "worktree", "add", "-q", "-b", "wt/billing", placed)
 	placed = realDir(t, placed)
-	movedBranch := "wt2" // the moved-to worktree becomes the new session's placement
-	if _, known := fsutil.BirthTime(filepath.Join(home, ".git", "worktrees", filepath.Base(moved))); !known {
-		movedBranch = "" // no birth to prove it the stopped session's: placed for no one
-	}
 
 	for _, c := range []struct {
 		name, folder, cwd, want, branch, newBranch string
 	}{
 		{"placed by Watchtower", placed, "", placed, "wt/billing", "wt/billing"},
-		{"the agent moved", home, moved, moved, "", movedBranch},
+		{"the agent moved", home, moved, moved, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fx := newToolFx(t)

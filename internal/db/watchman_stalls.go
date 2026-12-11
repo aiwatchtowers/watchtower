@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"watchtower/internal/fsutil"
 	"watchtower/internal/gitdir"
 )
 
@@ -292,11 +290,8 @@ func (db *DB) watchmanSessionFolder(id int64) (dir string, exists bool, err erro
 // worktreeHere is the git work tree holding a folder, read on disk before
 // a hand-over's transaction.
 type worktreeHere struct {
-	root      string    // the work tree root; "" = outside any work tree
-	branch    string    // the branch checked out there now; "" = detached or unknown
-	linked    bool      // a linked worktree, not a repository's main checkout
-	born      time.Time // its admin dir's birth (the cleanup's worktree birth)
-	bornKnown bool
+	root   string // the work tree root; "" = outside any work tree
+	branch string // the branch checked out there now; "" = detached or unknown
 }
 
 // worktreeAt reads the work tree holding dir, found as the ledger writer
@@ -314,12 +309,7 @@ func worktreeAt(dir string) (worktreeHere, error) {
 	if !found {
 		return worktreeHere{}, nil
 	}
-	here := worktreeHere{root: root, branch: gitdir.HeadBranch(gitDir)}
-	if common, err := gitdir.CommonDir(gitDir); err == nil && filepath.Clean(common) != filepath.Clean(gitDir) {
-		here.linked = true
-		here.born, here.bornKnown = fsutil.BirthTime(gitDir)
-	}
-	return here, nil
+	return worktreeHere{root: root, branch: gitdir.HeadBranch(gitDir)}, nil
 }
 
 // handOverToReplacementTx is CompleteWatchmanRestart's part for a replacement
@@ -346,15 +336,15 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir string, here wo
 //     the branch checked out there now is the one it placed. A checkout
 //     recreated at the same path on another branch is not oldID's, so it is
 //     handed to no one;
-//   - oldID's ledger rows for the root (the ones newID recorded itself win);
-//     when the root is a linked worktree born after oldID started (oldID's
-//     by the ledger, the cleanup's rule) and newID has no placement, newID
-//     gets one for it (its branch, base unknown): newID is born after the
-//     worktree, so the ledger alone would not make it newID's.
+//   - oldID's ledger rows for the root (the ones newID recorded itself win).
+//     They stay ledger-only: a placement is never made from a ledger row or
+//     the worktree's age, neither of which proves the branch Watchtower's, so
+//     the cleanup refuses that worktree for newID (born before newID) and,
+//     with the row gone, for oldID too.
 func handOverWorktreeTx(tx *sql.Tx, oldID, newID int64, dir string, here worktreeHere) error {
-	var oldBranch, oldFolder, oldCreated sql.NullString
-	if err := tx.QueryRow(`SELECT worktree_branch, folder_path, created_at FROM terminal_sessions WHERE id = ?`, oldID).
-		Scan(&oldBranch, &oldFolder, &oldCreated); err != nil {
+	var oldBranch, oldFolder sql.NullString
+	if err := tx.QueryRow(`SELECT worktree_branch, folder_path FROM terminal_sessions WHERE id = ?`, oldID).
+		Scan(&oldBranch, &oldFolder); err != nil {
 		return err //nolint:wrapcheck // wrapped by the caller
 	}
 	if oldBranch.Valid && oldFolder.String == dir && here.root != "" && here.branch == oldBranch.String {
@@ -376,39 +366,13 @@ func handOverWorktreeTx(tx *sql.Tx, oldID, newID int64, dir string, here worktre
 	if here.root == "" {
 		return nil
 	}
-	var ledgered int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM terminal_session_worktrees WHERE session_id = ? AND root = ?`, oldID, here.root).
-		Scan(&ledgered); err != nil {
-		return err //nolint:wrapcheck // wrapped by the caller
-	}
-	if ledgered == 0 {
-		return nil
-	}
 	if _, err := tx.Exec(`UPDATE OR IGNORE terminal_session_worktrees SET session_id = ? WHERE session_id = ? AND root = ?`,
 		newID, oldID, here.root); err != nil {
 		return err //nolint:wrapcheck // wrapped by the caller
 	}
 	// What is left of oldID under that root the replacement already recorded.
-	if _, err := tx.Exec(`DELETE FROM terminal_session_worktrees WHERE session_id = ? AND root = ?`, oldID, here.root); err != nil {
-		return err //nolint:wrapcheck // wrapped by the caller
-	}
-	if !ledgerOwned(here, oldCreated.String) || (dir != here.root && !strings.HasPrefix(dir, here.root+string(filepath.Separator))) {
-		return nil
-	}
-	_, err := tx.Exec(`UPDATE terminal_sessions SET worktree_branch = ?, worktree_base = NULL WHERE id = ? AND worktree_branch IS NULL`,
-		here.branch, newID)
+	_, err := tx.Exec(`DELETE FROM terminal_session_worktrees WHERE session_id = ? AND root = ?`, oldID, here.root)
 	return err //nolint:wrapcheck // wrapped by the caller
-}
-
-// ledgerOwned: here is a linked worktree on a branch, born after a session
-// started at created (RFC 3339) — the session's by its ledger row, as the
-// cleanup's bornReason reads it (one second of slack, unknown = no).
-func ledgerOwned(here worktreeHere, created string) bool {
-	if !here.linked || here.branch == "" || !here.bornKnown {
-		return false
-	}
-	start, err := time.Parse(time.RFC3339, created)
-	return err == nil && !here.born.Before(start.Add(time.Second))
 }
 
 // watchmanCarriedAsksSQL selects the ids of session ?'s asks that wait, held,
