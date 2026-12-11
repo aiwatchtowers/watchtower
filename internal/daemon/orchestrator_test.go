@@ -175,7 +175,7 @@ func TestOrchestratorDaemon_RetentionRetriesAfterFailure(t *testing.T) {
 	require.NoError(t, err)
 	tx, err := database.Begin()
 	require.NoError(t, err)
-	require.NoError(t, db.InsertOrchestratorTurnTx(tx, "hub-old", conv, 1, now.Add(-15*24*time.Hour)))
+	require.NoError(t, db.InsertOrchestratorTurnTx(tx, "hub-old", conv, 1, db.OrchestratorTurnAccess{}, now.Add(-15*24*time.Hour)))
 	require.NoError(t, tx.Commit())
 	turns := func() int {
 		var n int
