@@ -175,11 +175,14 @@ func (j *job) putBack(moved bool) {
 // owner, when the document may change a contract: its fact line is the
 // item's Fact) over the review's findings, and answers the verdict with
 // the twin's marks (AnswerMarks) in one transaction. A review with
-// questions parks first, before the spec review is read (a verdict-optional
-// one has none, and a failed read must not turn the park into a retry):
-// verdict-optional, its context is in the document (reasonDocContextUnread);
-// a spec or plan review, its questions are the owner's
-// (reasonReviewQuestionsOwners).
+// questions parks first, before the spec review is read for its findings
+// (a verdict-optional one has none, and a failed read must not turn the
+// park into a retry): verdict-optional, its context is in the document
+// (reasonDocContextUnread); a spec or plan review, its questions are the
+// owner's (reasonReviewQuestionsOwners). park itself re-reads the spec
+// review (loopReopened), so a spec or plan review with questions whose
+// review or author loop is running is released every ReleaseBackoff while
+// the loop runs, and parked once it ends.
 func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 	if asks.VerdictOptional(asks.KindReview, j.ask.DocType, p) {
 		j.park(ctx, reasonDocContextUnread)

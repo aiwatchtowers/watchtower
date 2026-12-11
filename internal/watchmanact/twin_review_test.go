@@ -796,6 +796,26 @@ func TestTwinParksASpecReviewWithQuestions(t *testing.T) {
 	e.wantParkedUntouched(askID, itemID, reasonReviewQuestionsOwners)
 }
 
+// A spec review with questions whose review is still running is released
+// by the park's loop re-read (loopReopened), no attempt spent and nothing
+// written, and parked once the review ends.
+func TestTwinReleasesASpecReviewWithQuestionsWhileItsLoopRuns(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAskOf(planDoc, oneQuestion, "spec")
+	e.specReview(askID, "running", "", "")
+	e.run()
+	if it := e.item(itemID); it.State != "queued" || it.Outcome != "" || it.Attempts != 0 {
+		t.Fatalf("item = %s/%q attempts %d, want released", it.State, it.Outcome, it.Attempts)
+	}
+	if a, err := e.db.GetOwnerAskByID(askID); err != nil || a.Status != "open" || a.Answer != "" {
+		t.Fatalf("ask = %+v (%v), want open and unanswered", a, err)
+	}
+	e.specReview(askID, "done", "", specResult(t))
+	e.pastBackoff()
+	e.run()
+	e.wantParkedUntouched(askID, itemID, reasonReviewQuestionsOwners)
+}
+
 // The park comes before the spec review is read: a read that fails (not
 // NotFound) still parks a verdict-optional review instead of failing it.
 func TestTwinParksBeforeReadingTheSpecReview(t *testing.T) {
