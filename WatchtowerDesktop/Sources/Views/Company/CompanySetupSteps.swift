@@ -49,37 +49,6 @@ struct CompanySetupServicesStep: View {
     }
 }
 
-/// **Link deny list** (§2.9): the field, its error, and the hosts with Remove.
-struct CompanySetupDenyListStep: View {
-    @Bindable var model: CompanySetupWizardModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.medium) {
-            WizardCaption(Model.denyBody)
-            HStack(alignment: .bottom, spacing: Spacing.regular) {
-                WizardField(label: Model.addHostLabel, text: $model.hostField)
-                    .onSubmit { model.addHost() }
-                Button(Model.addTitle) { model.addHost() }
-                    .buttonStyle(.kitSecondary)
-                    .disabled(model.hostField.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            if model.hostInvalid {
-                Text(Model.denyInvalid).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
-            }
-            if !model.draft.denyHosts.isEmpty {
-                VStack(alignment: .leading, spacing: Spacing.medium) {
-                    ForEach(model.draft.denyHosts, id: \.self) { host in
-                        WizardValueRow(label: "", value: host, button: Model.removeTitle) { model.removeHost(host) }
-                    }
-                }
-                .padding(Spacing.medium)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .card()
-            }
-        }
-    }
-}
-
 /// The client JSON's drop zone (Google): drop a file, paste the JSON, or
 /// click to choose the file. Shared by the wizard's Google step and the
 /// own Google project page.

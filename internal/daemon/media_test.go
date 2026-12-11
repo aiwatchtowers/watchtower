@@ -7,7 +7,10 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"log"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -335,4 +338,60 @@ func TestPhaseMediaDescribe_OnlyWaitingRowsIsIdle(t *testing.T) {
 	require.NoError(t, database.QueryRow(`SELECT status, attempts FROM media_items WHERE id = ?`, img).Scan(&status, &attempts))
 	assert.Equal(t, "pending", status)
 	assert.Zero(t, attempts)
+}
+
+// A clean sweep and a Run that fails (here the temp dir cannot be made):
+// the cycle's run row carries the run's error, not a success.
+func TestPhaseMediaDescribe_RunErrorReachesRunRow(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	seedPendingMedia(t, database)
+	notDir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notDir, []byte("x"), 0o600))
+	d.SetMediaPipeline(&media.Pipeline{DB: database, Gen: &mediaTestGen{}, WorkspaceDir: notDir,
+		Openers: map[string]media.Opener{"slack": &mediaTestOpener{}}, Logger: d.logger})
+
+	d.phaseMediaDescribe(context.Background())
+
+	runs := pipelineRunErrors(t, database, "media-describe")
+	require.Len(t, runs, 1)
+	assert.Contains(t, runs[0], "temp dir")
+}
+
+// A clean sweep and a HasPending that fails: the idle branch writes one run
+// row carrying that error (a failed check is not an idle cycle).
+func TestPhaseMediaDescribe_HasPendingErrorReachesRunRow(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	newMediaTestPipeline(d, database, &mediaTestGen{}, &mediaTestOpener{})
+	d.sweepLinkMedia = func(context.Context) (int64, error) { return 0, nil }
+	_, err := database.Exec(`ALTER TABLE media_state RENAME TO media_state_gone`)
+	require.NoError(t, err)
+
+	d.phaseMediaDescribe(context.Background())
+
+	runs := pipelineRunErrors(t, database, "media-describe")
+	require.Len(t, runs, 1)
+	assert.Contains(t, runs[0], "media_state")
+}
+
+// A shutdown that cancels the cycle during the sweep ends the phase: no
+// HasPending on the cancelled context, no "context canceled" log line and
+// no run row.
+func TestPhaseMediaDescribe_CancelDuringSweepEndsQuietly(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	var logBuf bytes.Buffer
+	d.SetLogger(log.New(&logBuf, "", 0))
+	seedPendingMedia(t, database)
+	op := &mediaTestOpener{}
+	newMediaTestPipeline(d, database, &mediaTestGen{}, op)
+	ctx, cancel := context.WithCancel(context.Background())
+	d.sweepLinkMedia = func(context.Context) (int64, error) { cancel(); return 0, context.Canceled }
+
+	d.phaseMediaDescribe(ctx)
+
+	assert.Empty(t, logBuf.String())
+	assert.Zero(t, countPipelineRuns(t, database, "media-describe"))
+	assert.Zero(t, op.opens.Load())
 }

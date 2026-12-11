@@ -72,20 +72,20 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertEqual(row?.ticked, true)
         XCTAssertEqual(model.servicesRows.first { $0.vendor == .slack }?.detail, "Messages, digests and the Inbox")
         // The rail already lists the ticked service.
-        XCTAssertEqual(model.steps, [.services, .vendor(.atlassian), .denyList, .publish])
+        XCTAssertEqual(model.steps, [.services, .vendor(.atlassian), .publish])
     }
 
     func testRailListsOnlyTickedServices() async {
         let (model, _) = make()
         await model.open()
-        XCTAssertEqual(model.steps, [.services, .denyList, .publish])
+        XCTAssertEqual(model.steps, [.services, .publish])
         model.toggle(.microsoft)
         model.toggle(.slack)
         model.toggle(.google)
-        XCTAssertEqual(model.steps, [.services, .vendor(.slack), .vendor(.google), .vendor(.microsoft), .denyList, .publish])
-        XCTAssertEqual(model.steps.map(Model.railName), ["Services", "Slack", "Google", "Microsoft 365", "Link deny list", "Publish"])
+        XCTAssertEqual(model.steps, [.services, .vendor(.slack), .vendor(.google), .vendor(.microsoft), .publish])
+        XCTAssertEqual(model.steps.map(Model.railName), ["Services", "Slack", "Google", "Microsoft 365", "Publish"])
         await model.next()
-        XCTAssertEqual(model.railNarrowLine, "Step 2 of 6 · Slack")
+        XCTAssertEqual(model.railNarrowLine, "Step 2 of 5 · Slack")
     }
 
     func testUntickFilledStepAsksFirst() async {
@@ -248,7 +248,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertEqual(first?.sourceLabel, "acme's saved company setup")
         XCTAssertEqual(model.primary.title, "Use Watchtower")
         await model.next()
-        await untilObserved { model.current == .denyList }
+        await untilObserved { model.current == .publish }
         XCTAssertTrue(cli.calls(["slack", "app", "create"]).isEmpty, "never a second create")
         XCTAssertEqual(model.marks()[.vendor(.slack)], .done)
     }
@@ -296,7 +296,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
                                                 + #""client_id":"1111.2222","link_written":false}"#])
         cli.setups = acmeSetup
         await model.next()
-        await untilObserved { model.current == .denyList }
+        await untilObserved { model.current == .publish }
         XCTAssertEqual(model.draft.slack.appID, "A0ACME")
         XCTAssertEqual(model.marks()[.vendor(.slack)], .done)
         let create = cli.calls(["slack", "app", "create"]).first
@@ -374,7 +374,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
             + #""client_id":"3333.4444","link_written":false}"#])
         cli.setups = acmeSetup
         await model.next()
-        await untilObserved { model.current == .denyList }
+        await untilObserved { model.current == .publish }
         XCTAssertEqual(cli.calls(["slack", "app", "create"]).first?.args, ["slack", "app", "create", "--json", "--new-app"])
     }
 
@@ -402,7 +402,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
         cli.setups = acmeSetup
         await model.next()
         await settled(model)
-        XCTAssertEqual(model.current, .denyList)
+        XCTAssertEqual(model.current, .publish)
         XCTAssertEqual(cli.calls(["slack", "app", "create"]).map(\.args),
                        [["slack", "app", "create", "--json"], ["slack", "app", "create", "--json", "--new-app"]])
     }
@@ -466,7 +466,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
         cli.on(["slack", "app", "adopt"], [#"{"result":"ok","team_id":"T0ACME","team_name":"acme","app_id":"A0ACME","#
             + #""client_id":"1111.2222","link_written":true}"#])
         await model.next()
-        await untilObserved { model.current == .denyList }
+        await untilObserved { model.current == .publish }
         XCTAssertEqual(cli.calls(["slack", "app", "adopt"]).last?.args.contains("--confirm-app-id"), true)
         XCTAssertEqual(cli.calls(["slack", "app", "adopt"]).last?.args.contains("--dry-run"), false, "Update the app changes it")
         XCTAssertEqual(model.marks()[.vendor(.slack)], .reused)
@@ -674,13 +674,9 @@ final class CompanySetupWizardModelTests: XCTestCase {
             + #""source":"account","source_label":"Linear app — your connected account acme"}]}"#])
         let (model, _) = make(cli)
         await model.open()
-        model.hostField = "https://bad"
-        model.addHost()
         model.toggle(.slack)
         model.setField(.slack, .slackAppID, "nope")
         await model.discard()
-        XCTAssertEqual(model.hostField, "")
-        XCTAssertFalse(model.hostInvalid)
         XCTAssertEqual(model.slackAppIDInput, "")
         XCTAssertEqual(model.ticked, [.linear], "found apps are pre-ticked again")
     }
@@ -808,7 +804,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertTrue(model.primary.enabled)
         XCTAssertNil(model.publishBlockedReason)
         await model.next()
-        XCTAssertEqual(model.current, .denyList)
+        XCTAssertEqual(model.current, .publish)
     }
 
     func testPublishDisabledUntilAtlassianChecked() async {
@@ -1054,7 +1050,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertEqual(Model.railWord(.waiting), "Waiting")
         XCTAssertEqual(model.primary, .init(title: "Continue", enabled: true), "Continue is allowed")
         await model.next()
-        XCTAssertEqual(model.current, .denyList)
+        XCTAssertEqual(model.current, .publish)
         model.goTo(.publish)
         XCTAssertNil(model.publishBlockedReason)
         XCTAssertTrue(model.publishSummary.contains("Microsoft 365 · client 4b1e…77a · tenant 0000-acme · waiting for admin consent"))
@@ -1199,9 +1195,8 @@ final class CompanySetupWizardModelTests: XCTestCase {
             "Atlassian · client 9f3a…c21 · acme.atlassian.net · Confluence on · checked and connected by your sign-in",
             "Linear · skipped: colleagues use Watchtower's shared Linear app",
             "Microsoft 365 · not used: colleagues use Watchtower's shared Microsoft app, which your tenant may ask an admin "
-                + "to approve",
-            "Link deny list · 2 hosts"
-        ])
+                + "to approve"
+        ], "one line per service; a draft's deny_hosts adds none")
         XCTAssertEqual(model.publishName, "Acme")
         XCTAssertEqual(model.companyNameHelp, "Colleagues see “Connect Acme?”. Taken from your Slack workspace; change it if "
             + "people know the company by another name.")
@@ -1340,7 +1335,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertEqual(model.connectThisMacVendors, [.slack, .microsoft])
     }
 
-    // MARK: - Company name, token, deny list
+    // MARK: - Company name, token
 
     func testCompanyNameDerived() async {
         let (model, _) = make()
@@ -1383,30 +1378,24 @@ final class CompanySetupWizardModelTests: XCTestCase {
         }
     }
 
-    func testDenyListTakesHostNamesOnly() async {
-        let (model, _) = make()
-        await model.open()
-        for bad in ["https://intranet.example.com/home", "*", "example.com/path", "intranet", "10.0.0.1", "-a.example.com"] {
-            model.hostField = bad
-            model.addHost()
-            XCTAssertTrue(model.hostInvalid, bad)
-        }
-        XCTAssertEqual(Model.denyInvalid, "That is not a host name. Enter it like intranet.example.com, without https:// or a path.")
-        model.hostField = " Intranet.Example.com "
-        model.addHost()
-        XCTAssertFalse(model.hostInvalid)
-        XCTAssertEqual(model.draft.denyHosts, ["intranet.example.com"])
-        model.removeHost("intranet.example.com")
-        XCTAssertEqual(model.draft.denyHosts, [])
+    /// Progress saved on the removed "Link deny list" step resumes on Publish.
+    func testSavedDenyListStepOpensOnPublish() async {
+        let draft = #"{"company":"Acme","services":["linear"],"step":"deny_list","slack":{},"#
+            + #""deny_hosts":["intranet.example.com"]}"#
+        let (model, _) = await resume(draft)
+        XCTAssertEqual(model.current, .publish)
+        XCTAssertEqual(model.steps, [.services, .vendor(.linear), .publish])
+        XCTAssertEqual(model.draft.denyHosts, ["intranet.example.com"], "the saved field still decodes")
     }
 
     func testSkipMarksSkippedAndMovesOn() async {
         let (model, cli) = make()
         await model.open()
         model.toggle(.linear)
+        model.toggle(.microsoft)
         await model.next()
         await model.skip()
-        XCTAssertEqual(model.current, .denyList)
+        XCTAssertEqual(model.current, .vendor(.microsoft))
         XCTAssertEqual(model.marks()[.vendor(.linear)], .skipped)
         XCTAssertEqual(Model.railWord(.skipped), "Skipped")
         XCTAssertEqual(savedDrafts(cli).last?["skipped"] as? [String], ["linear"])
