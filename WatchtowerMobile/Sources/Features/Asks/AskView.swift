@@ -301,7 +301,8 @@ struct AskStatusRow: View {
 }
 
 /// Send (or Next question on a question page that is not the last), or
-/// Request changes and Approve on a review (mockup 10); the footer.
+/// Request changes and Approve on a review (mockup 10) — Request changes and
+/// Send answer on a verdict-optional one (#1260); the footer.
 private struct AskSendBar: View {
     let form: AskFormModel
     let ask: OwnerAsk
@@ -335,8 +336,9 @@ private struct AskSendBar: View {
     }
 
     /// A review's bar (#1787): the note always in view above Request
-    /// changes · Approve, riding over the keyboard; Request changes waits
-    /// for a note or a comment and says so.
+    /// changes · Approve (· Send answer on a verdict-optional review, which
+    /// sends the answers with no verdict), riding over the keyboard; Request
+    /// changes waits for a note or a comment and says so.
     private var reviewBar: some View {
         BottomActionBar {
             VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -356,12 +358,12 @@ private struct AskSendBar: View {
         Button(AskText.requestChanges) { verdict(.changes) }
             .buttonStyle(SecondaryActionStyle())
             .disabled(!form.canRequestChanges)
-        Button(AskText.approve) { verdict(.approved) }
+        Button(form.reviewPrimaryTitle) { verdict(form.isVerdictOptional ? nil : .approved) }
             .buttonStyle(ProminentActionStyle())
-            .disabled(!form.canSendVerdict)
+            .disabled(!form.canSendReviewPrimary)
     }
 
-    private func verdict(_ verdict: OwnerAskAnswer.Verdict) {
+    private func verdict(_ verdict: OwnerAskAnswer.Verdict?) {
         Task { await model.review(verdict, ask) }
     }
 }

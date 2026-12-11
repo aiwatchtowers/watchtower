@@ -166,6 +166,15 @@ struct AskFormModel {
     /// A review: Approve and Request changes (which set the verdict, then
     /// send) would send.
     let canSendVerdict: Bool
+    /// A review the hub marks verdict-optional (#1260): its bar offers Send
+    /// answer, which sends no verdict, in place of Approve.
+    let isVerdictOptional: Bool
+    /// The review bar's prominent button: "Send answer" on a verdict-optional
+    /// review, "Approve" otherwise.
+    let reviewPrimaryTitle: String
+    /// Whether that button would send: `canSend` for Send answer,
+    /// `canSendVerdict` for Approve.
+    let canSendReviewPrimary: Bool
     /// Request changes: a verdict would send and the owner said what to
     /// change, in a note or a comment with text (#1787; the Mac takes an
     /// empty one, the phone does not send it by one stray tap).
@@ -221,6 +230,9 @@ struct AskFormModel {
         let saidSomething = !AskDraft.trimmed(draft.note).isEmpty || draft.comments.contains { !AskDraft.trimmed($0.body).isEmpty }
         canRequestChanges = canSendVerdict && saidSomething
         requestChangesHint = canSendVerdict && !saidSomething ? AskText.requestChangesNeedsWords : nil
+        isVerdictOptional = ask.kind == .review && ask.verdictOptional == true
+        reviewPrimaryTitle = isVerdictOptional ? AskText.send : AskText.approve
+        canSendReviewPrimary = isVerdictOptional ? canSend : canSendVerdict
 
         let questions = open && !clipped ? payload?.questions ?? [] : []
         let shown = questions.isEmpty ? 0 : min(max(page, 0), questions.count - 1)

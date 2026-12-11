@@ -223,8 +223,10 @@ final class AskViewModel {
         }
     }
 
-    /// Approve or Request changes: sets the verdict and sends.
-    func review(_ verdict: OwnerAskAnswer.Verdict, _ ask: OwnerAsk) async {
+    /// Approve, Request changes or Send answer: writes the verdict into the
+    /// draft (nil for Send answer on a verdict-optional review, clearing an
+    /// earlier one) and sends.
+    func review(_ verdict: OwnerAskAnswer.Verdict?, _ ask: OwnerAsk) async {
         drafts.update(askID) { $0.verdict = verdict }
         await send(ask)
     }
