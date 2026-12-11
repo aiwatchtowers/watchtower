@@ -113,10 +113,11 @@ package final class CompanyConnectDriver: ConnectCompanyDriving, ConnectSecretCo
     }
 
     /// The keys a `company_draft` save takes: any vendor's call carries the
-    /// company name and the services; the rest are the vendor's. `deny_hosts`
-    /// (the removed link deny list) is still taken, as an older agent skill
-    /// may send it, and ignored: neither checked nor applied.
-    package static let commonKeys: Set<String> = ["company", "services", "deny_hosts"]
+    /// company name and the services; the rest are the vendor's.
+    package static let commonKeys: Set<String> = ["company", "services"]
+    /// Keys still taken but ignored, and never named to the agent: `deny_hosts`
+    /// (the removed link deny list), which an older agent skill may send.
+    package static let ignoredKeys: Set<String> = ["deny_hosts"]
     package static func vendorKeys(_ v: CompanyVendor) -> Set<String> {
         switch v {
         // `settings_link` is the older name of `app_id`: either takes the id or a link to the app.
@@ -154,7 +155,7 @@ package final class CompanyConnectDriver: ConnectCompanyDriving, ConnectSecretCo
     /// Everything wrong with a save's shape.
     private static func refusal(_ v: CompanyVendor, _ fields: [String: String]) -> ConnectDriverError? {
         let allowed = commonKeys.union(vendorKeys(v))
-        if let key = fields.keys.sorted().first(where: { !allowed.contains($0) }) {
+        if let key = fields.keys.sorted().first(where: { !allowed.contains($0) && !ignoredKeys.contains($0) }) {
             return .badArgs("\(key) is not a \(v.rawValue) draft field (\(allowed.sorted().joined(separator: ", ")))")
         }
         if let services = fields["services"], let bad = list(services).first(where: { CompanyVendor(rawValue: $0) == nil }) {

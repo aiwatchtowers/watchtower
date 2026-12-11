@@ -128,7 +128,10 @@ final class CompanyConnectDriverTests: XCTestCase {
         XCTAssertEqual(wizard.draft.denyHosts, [])
         XCTAssertNil(savedDrafts(cli).last?["deny_hosts"])
         let secret = await driver.saveDraft(vendor: "google", fields: ["client_secret": "x"])
-        XCTAssertEqual(Self.error(secret), .badArgs("client_secret is not a google draft field (client_id, company, deny_hosts, services)"))
+        XCTAssertEqual(Self.error(secret), .badArgs("client_secret is not a google draft field (client_id, company, services)"))
+        if case let .badArgs(text)? = Self.error(secret) {
+            XCTAssertFalse(text.contains("deny_hosts"), "an ignored field is not offered to the agent")
+        }
         let service = await driver.saveDraft(vendor: "google", fields: ["services": "google,dropbox"])
         XCTAssertEqual(Self.error(service), .badArgs("dropbox is not a service (slack, google, atlassian, linear, microsoft)"))
 
