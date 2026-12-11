@@ -204,7 +204,7 @@
    "name": "Inbox",
    "hook": "Everything that needs a decision from you, in one list, first.",
    "what": "Where what waits on you lands, and where automations put what they make. Select a row and its card opens beside the list with its buttons.",
-   "example": "09:00: Waiting for you lists the draft Jira issue your :ticket: reaction asked for and a ping from Alex. You Approve the draft, press Reply… on the ping, and both are handled before coffee.",
+   "example": "09:00: Waiting for you lists the draft Jira issue your :ticket: reaction asked for and a ping from Alice. You Approve the draft, press Reply… on the ping, and both are handled before coffee.",
    "under_the_hood": "Attention detection finds mentions, DMs, replies, assigned issues and mail to you every sync without an AI call; every external write waits in Needs approval.",
    "needs": "One connected source so Watchtower knows who you are.",
    "features": [
@@ -352,7 +352,7 @@
    "name": "Digests, Decisions & Ideas",
    "hook": "Read a channel in a minute, and never lose an idea someone floated by lunch.",
    "what": "Busy channels, mail and Jira become short summaries with topics, decisions and action items. Decisions go into a journal, and floated ideas wait in the Inbox for your verdict.",
-   "example": "Dana writes \"we could cache this per tenant\" in a thread. Next day it sits in Idea finder with her quote and a link; a month later Alex raises it again and the mention lands on the same entry.",
+   "example": "Dana writes \"we could cache this per tenant\" in a thread. Next day it sits in Idea finder with her quote and a link; a month later Alice raises it again and the mention lands on the same entry.",
    "under_the_hood": "Per-channel digests run after each sync; the Idea finder's stronger pass merges repeat mentions into one entry.",
    "needs": "Slack Digests on; Stream Digests for mail, Jira and Linear.",
    "features": [
@@ -388,7 +388,7 @@
    "name": "Tracks",
    "hook": "Stop scrolling for \"what was I asked to do?\"",
    "what": "The few things in Slack that need your eye: a request on you, a decision needing input, a thread you delegated. Mentions across channels merge into one card.",
-   "example": "Alex asks for sign-off in #design and again in #release-acme. You get one track with who asked, what blocks it and the key messages; a new reply brings it back marked Updated.",
+   "example": "Alice asks for sign-off in #design and again in #release-acme. You get one track with who asked, what blocks it and the key messages; a new reply brings it back marked Updated.",
    "under_the_hood": "The built-in Track my threads mines channel digests after each sync and updates a matching track instead of creating a new one.",
    "needs": "Slack Digests on and your Slack identity.",
    "features": [
@@ -525,40 +525,44 @@
   },
   {
    "id": "people-memory",
-   "name": "People & Memory",
-   "hook": "Walk into a 1:1 or a first message knowing the person and your history.",
-   "what": "People gives a card per colleague you work with directly: role in decisions, how to work with them, highlights. Memory is the assistant's notebook of people, channels and projects in plain files you can edit.",
-   "example": "Before your first message to Dana, her card shows her decision role and a communication guide. Later \"who owns the deploy pipeline?\" is answered from memory, with the note linked to its source messages.",
-   "under_the_hood": "Cards are built from a week of digests once a day; memory is markdown in a local git repository, indexed for search.",
-   "needs": "People Cards and Slack Digests on; Memory is off until you turn it on.",
+   "name": "Knowledge graph",
+   "hook": "Everything your work says becomes one graph you can ask about: who owns what, what was decided, what you promised.",
+   "what": "Watchtower keeps a graph of your work: a page per person, channel, project, target and track, linked to short episodes of what actually happened, each pointing back at the real messages. On top of them it forms beliefs (\"Alice owns the deploy pipeline\") whose confidence rises and falls with evidence.",
+   "example": "A thread in #payments: Alice says she'll take the deploy rollout. The graph records the episode, updates Alice's page and forms a belief. A week later you ask the chat \"who owns deploy?\" and get Alice, with the messages it came from; before your 1:1 meeting prep already knows what you promised her.",
+   "under_the_hood": "Markdown nodes with [[wiki-links]] in a git repository in your workspace (open it in Obsidian), indexed in SQLite with full-text search; the index can be rebuilt from the files at any time.",
+   "needs": "Turn Memory on. Slack feeds it first; Gmail, calendar, Jira/Linear, chats and Targets & Tracks are extra sources you switch on.",
    "features": [
     {
-     "name": "People cards",
-     "line": "Style, role and tips; never scores, monitors or counts activity."
+     "name": "Entity pages",
+     "line": "A page per person, channel, project, target and track, rewritten as new episodes arrive."
     },
     {
-     "name": "Team Summary",
-     "line": "What the team worked on, with tips, singling no one out."
-    },
-    {
-     "name": "Stop card",
-     "line": "Delete a colleague's card and never make one again."
-    },
-    {
-     "name": "Memory pages",
-     "line": "A page per person, channel and project, each note linked to real messages."
+     "name": "Episodes with sources",
+     "line": "Short notes of what happened, every one linked back to the messages, mails, issues or meetings."
     },
     {
      "name": "Beliefs",
-     "line": "\"Alex owns the deploy pipeline\", with confidence that follows evidence (Semantic tier)."
+     "line": "Facts like \"Alice owns the deploy pipeline\" with a confidence that moves with evidence, and a history."
     },
     {
-     "name": "remember:",
-     "line": "Start a chat line with remember: to record a fact in your own words."
+     "name": "Many sources, one graph",
+     "line": "Slack, Gmail, calendar and meeting recaps, Jira and Linear issues, your chats, targets and tracks."
     },
     {
-     "name": "Editable files",
-     "line": "Open the folder in any editor; your edits are kept."
+     "name": "remember this:",
+     "line": "Start a line in a target's or track's chat with it, and the graph keeps it as your own statement."
+    },
+    {
+     "name": "Reads everywhere",
+     "line": "The chat starts from a map of it; briefing, day plan and meeting prep fold it in."
+    },
+    {
+     "name": "Reflection",
+     "line": "About once a week it reviews its own history and marks beliefs that keep flip-flopping."
+    },
+    {
+     "name": "Plain files",
+     "line": "Markdown in git you can read, edit or open in Obsidian; your edits are kept as owner edits."
     }
    ],
    "guide": "docs/guide/features/people.md"
@@ -568,7 +572,7 @@
    "name": "Meetings & voice",
    "hook": "Walk in prepared, walk out with the decisions already written down.",
    "what": "Calendar puts meetings and recordings on one timeline; Prepare briefs you on the attendees. Record a call and get a local transcript, a recap with action items, and a follow-up draft.",
-   "example": "Ten minutes before a 1:1 with Alex, Prepare lists talking points and open items from Slack, Jira and tracks. You Join + Record; afterwards the recap has three action items and a follow-up draft in your voice.",
+   "example": "Ten minutes before a 1:1 with Alice, Prepare lists talking points and open items from Slack, Jira and tracks. You Join + Record; afterwards the recap has three action items and a follow-up draft in your voice.",
    "under_the_hood": "Audio is captured from mic and system audio and transcribed on your Mac; only transcript text goes to the AI for the recap.",
    "needs": "A connected calendar for the tab; macOS 14.4+ and two permissions to record.",
    "features": [
@@ -826,6 +830,37 @@
  ],
  "flows": [
   {
+   "id": "graph-loop",
+   "title": "How the graph grows",
+   "steps": [
+    {
+     "at": "slack",
+     "text": "A thread in #payments: Alice says she will take the deploy rollout."
+    },
+    {
+     "at": "people-memory",
+     "text": "The graph records an episode linked to those messages and updates Alice's page."
+    },
+    {
+     "at": "people-memory",
+     "text": "A belief forms: \"Alice owns the deploy pipeline\". More agreeing messages raise its confidence."
+    },
+    {
+     "at": "chat",
+     "text": "You ask \"who owns deploy?\" and get Alice, with the source messages."
+    },
+    {
+     "at": "meetings",
+     "text": "Before your 1:1, meeting prep adds what the graph knows about Alice."
+    },
+    {
+     "at": "your-day",
+     "text": "If the belief changes, the next briefing notes it under Memory revisions."
+    }
+   ],
+   "payoff": "Every source feeds one graph, and every part of Watchtower reads from it."
+  },
+  {
    "id": "ping-to-fix",
    "title": "A Slack ping becomes a fix",
    "steps": [
@@ -866,7 +901,7 @@
    "steps": [
     {
      "at": "meetings",
-     "text": "Prepare before the 1:1 with Alex: talking points and open items."
+     "text": "Prepare before the 1:1 with Alice: talking points and open items."
     },
     {
      "at": "notifications",
@@ -886,7 +921,7 @@
     },
     {
      "at": "meetings",
-     "text": "Next week's prep adds what memory knows about Alex."
+     "text": "Next week's prep adds what memory knows about Alice."
     }
    ],
    "payoff": "Each meeting starts where the last one ended, and nothing promised gets lost."
@@ -905,7 +940,7 @@
     },
     {
      "at": "inbox",
-     "text": "Waiting for me: Reply… to Alex; the reply waits in Needs approval."
+     "text": "Waiting for me: Reply… to Alice; the reply waits in Needs approval."
     },
     {
      "at": "inbox",
