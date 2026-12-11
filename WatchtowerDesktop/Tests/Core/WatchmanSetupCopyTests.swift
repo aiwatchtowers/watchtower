@@ -10,7 +10,7 @@ final class WatchmanSetupCopyTests: XCTestCase {
     private let utc = TimeZone(identifier: "UTC") ?? .current
 
     func testCardStrings() {
-        XCTAssertEqual(Copy.cardTitle("acme-web"), "Two things for acme-web")
+        XCTAssertEqual(Copy.cardTitle("acme-web"), "Three things for acme-web")
         XCTAssertEqual(Copy.cardCaption, "Asked once per project. This only shapes how it drives the sessions you hand "
             + "it. It never releases and never writes to people.")
         XCTAssertEqual(Copy.mergeQuestion, "Who merges finished work?")
@@ -24,6 +24,37 @@ final class WatchmanSetupCopyTests: XCTestCase {
         XCTAssertEqual(WatchmanSettingsCopy.save, "Save")
         XCTAssertEqual(Copy.goalChanged,
                        "The goal changed meanwhile, so nothing was saved. Save again to replace it with yours.")
+    }
+
+    func testReviewStrings() {
+        XCTAssertEqual(Copy.reviewsQuestion, "Who approves before work goes on?")
+        XCTAssertEqual(Copy.reviewsQuestionCaption, "Yours wait in your asks. Watchman answers the rest.")
+        XCTAssertEqual(Copy.whoApproves, "Who approves")
+        XCTAssertEqual(Copy.whoApprovesCaption, "Yours wait in your asks. A change counts from the next review; one "
+            + "already waiting for you stays yours.")
+        XCTAssertEqual(WatchmanReviewDoc.allCases.map(Copy.reviewDoc), ["Design", "Spec", "Plan"])
+        XCTAssertEqual(WatchmanReviewDoc.allCases.map(Copy.reviewDocCaption),
+                       ["mockups and layouts", "what gets built", "how it is split into tasks"])
+        XCTAssertEqual(WatchmanReviewer.allCases.map(Copy.reviewer), ["Me", "Watchman"])
+        XCTAssertEqual(WatchmanReviewDoc.allCases.map(\.key), ["review_design", "review_spec", "review_plan"])
+        XCTAssertEqual(WatchmanReviewer(stored: "someday"), .me, "an unlisted value reads me, as in Go")
+    }
+
+    /// All eight combinations, written out.
+    func testApprovalsLine() {
+        func line(_ design: WatchmanReviewer, _ spec: WatchmanReviewer, _ plan: WatchmanReviewer) -> String {
+            Copy.approvalsLine([.design: design, .spec: spec, .plan: plan])
+        }
+        let head = "Approvals on this project: "
+        XCTAssertEqual(line(.me, .me, .me), head + "design, spec and plan are yours.")
+        XCTAssertEqual(line(.watchman, .watchman, .watchman), head + "Watchman approves designs, specs and plans.")
+        XCTAssertEqual(line(.me, .me, .watchman), head + "design and spec are yours; Watchman approves plans.")
+        XCTAssertEqual(line(.me, .watchman, .me), head + "design and plan are yours; Watchman approves specs.")
+        XCTAssertEqual(line(.watchman, .me, .me), head + "spec and plan are yours; Watchman approves designs.")
+        XCTAssertEqual(line(.me, .watchman, .watchman), head + "design is yours; Watchman approves specs and plans.")
+        XCTAssertEqual(line(.watchman, .me, .watchman), head + "spec is yours; Watchman approves designs and plans.")
+        XCTAssertEqual(line(.watchman, .watchman, .me), head + "plan is yours; Watchman approves designs and specs.")
+        XCTAssertEqual(Copy.approvalsLine([:]), head + "design, spec and plan are yours.", "a missing one is yours")
     }
 
     /// The values `watchman settings set --value` takes.

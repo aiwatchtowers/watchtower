@@ -23,6 +23,8 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
     package let revision: Int
     /// The scope has an arming row of its own.
     package let ownRow: Bool
+    /// The workbench's name, for the sheet's title; nil outside one.
+    package let workbenchName: String?
 
     package init(
         scope: WatchmanArmScope,
@@ -33,7 +35,8 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
         goal: String? = nil,
         criteria: [String] = [],
         revision: Int = 0,
-        ownRow: Bool = false
+        ownRow: Bool = false,
+        workbenchName: String? = nil
     ) {
         self.scope = scope
         self.workbenchID = workbenchID
@@ -44,12 +47,14 @@ package struct WatchmanGoalSnapshot: Equatable, Sendable {
         self.criteria = criteria
         self.revision = revision
         self.ownRow = ownRow
+        self.workbenchName = workbenchName
     }
 
     /// This snapshot once `goal set` stored `text` on it.
     package func saved(_ text: WatchmanGoalText) -> Self {
         Self(scope: scope, workbenchID: workbenchID, sessionTarget: sessionTarget, goalTarget: goalTarget, text: self.text,
-             goal: text.goal, criteria: text.criteria, revision: revision + 1, ownRow: ownRow)
+             goal: text.goal, criteria: text.criteria, revision: revision + 1, ownRow: ownRow,
+             workbenchName: workbenchName)
     }
 }
 
@@ -60,6 +65,8 @@ package enum WatchmanTrayStanding: Equatable, Sendable {
     case ready(mergesMain: Bool)
     case noGoal
     case mergingUnset
+    /// It has a goal and a merge choice, but who approves is not chosen.
+    case reviewsUnset
     /// Not ready, and Watchman already has it, itself or under its target.
     case held
 }
@@ -77,19 +84,22 @@ package struct WatchmanDraftedGoal: Decodable, Equatable, Sendable {
 
 /// The stdin of `watchman arm --session N --hand-over-file -`
 /// (`readWatchmanHandOver`, which refuses any other key). A nil instruction
-/// keeps the stored one; a nil `autoMerge` leaves the project's setting; with
-/// `onlyArmed` a session without an arming of its own is refused.
+/// keeps the stored one; a nil `autoMerge` leaves the project's setting, and
+/// `reviews` (by document: `design`, `spec`, `plan`) gives the approvers the
+/// project has not stored yet; with `onlyArmed` a session without an arming
+/// of its own is refused.
 package struct WatchmanHandOver: Encodable, Equatable, Sendable {
     package let targetID: Int64
     package let goal: String
     package let criteria: [String]
     package let instruction: String?
     package let autoMerge: String?
+    package let reviews: [String: String]?
     package let revision: Int
     package let onlyArmed: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     enum CodingKeys: String, CodingKey {
-        case goal, criteria, instruction, revision
+        case goal, criteria, instruction, revision, reviews
         case onlyArmed = "only_armed"
         case targetID = "target_id"
         case autoMerge = "auto_merge"
