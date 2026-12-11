@@ -87,8 +87,6 @@ enum CompanyWizardLive {
     /// How a walk settles each step on the way to its target.
     private struct Walk {
         var skip: Set<CompanyVendor> = [.linear]
-        /// Microsoft waits for admin consent (else its dry check passes).
-        var microsoftWaits = true
         var googleCandidates: [String] = []
     }
 
@@ -134,10 +132,9 @@ enum CompanyWizardLive {
             run { await model.next() }
         case .vendor(.microsoft):
             fillMicrosoft(model)
-            cli.on(["company", "check", "microsoft"],
-                   [walk.microsoftWaits ? #"{"result":"admin_consent","admin_consent_url":"\#(consentURL)"}"# : dryOK])
-            run { await model.next() }
-            if walk.microsoftWaits { run { await model.next() } }
+            cli.on(["company", "check", "microsoft"], [#"{"result":"admin_consent","admin_consent_url":"\#(consentURL)"}"#])
+            run { await model.next() } // the check: waiting for admin consent
+            run { await model.next() } // Continue past the waiting step
         case .publish:
             break
         }
