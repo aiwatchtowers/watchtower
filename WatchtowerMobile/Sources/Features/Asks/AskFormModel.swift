@@ -248,6 +248,13 @@ struct AskFormModel {
 
     var footer: String { AskText.footer }
 
+    /// Next question: on a question page that is not the last, a question
+    /// ask's or a review's (#1260).
+    var hasNextQuestion: Bool { question.map { !$0.isLast } ?? false }
+
+    /// Previous: on any question page after the first.
+    var hasPreviousQuestion: Bool { (question?.index ?? 0) > 0 }
+
     var toneUses: [ToneUse] {
         [ToneUse(element: "ask \(askID) form header", tone: headerTone, role: .ask)]
             + checks.flatMap { row in

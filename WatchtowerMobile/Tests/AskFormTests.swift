@@ -592,6 +592,45 @@ final class AskFormTests: XCTestCase {
         XCTAssertTrue(try formOf(model, snapshot).canRequestChanges)
     }
 
+    /// A review with two questions pages like a question ask: Next from the
+    /// first page, Previous from the second, and Send answer only once both
+    /// are answered. Also on a review that needs a verdict.
+    func testAReviewWithTwoQuestionsPagesToItsSecondQuestion() async throws {
+        let fixture = try await makeFixture()
+        for (id, extra) in [(Int64(175), ["verdict_optional": true]), (176, [:])] as [(Int64, [String: Any])] {
+            let snapshot = try replica([try makeAsk(id, Self.reviewWithQuestions(extra))])
+            let model = AskViewModel(askID: id, drafts: fixture.drafts, answerer: fixture.answerer)
+            var form = try formOf(model, snapshot)
+            XCTAssertNotNil(form.review)
+            XCTAssertEqual(form.pageText, "1 of 2")
+            XCTAssertTrue(form.hasNextQuestion, "#\(id): Next leads to the second question")
+            XCTAssertFalse(form.hasPreviousQuestion)
+
+            model.pick("B: SQLite table", in: try XCTUnwrap(form.question))
+            XCTAssertFalse(try formOf(model, snapshot).canSendReviewPrimary, "the second question is open")
+            model.next(of: try XCTUnwrap(form.question).count)
+            form = try formOf(model, snapshot)
+            XCTAssertEqual(form.pageText, "2 of 2")
+            XCTAssertEqual(form.question?.questionID, "2")
+            XCTAssertFalse(form.hasNextQuestion)
+            XCTAssertTrue(form.hasPreviousQuestion)
+            XCTAssertFalse(form.canSendReviewPrimary)
+
+            model.pick("Yes", in: try XCTUnwrap(form.question))
+            form = try formOf(model, snapshot)
+            XCTAssertTrue(form.canSendReviewPrimary, "#\(id): both questions answered")
+            XCTAssertEqual(form.canSend, id == 175, "only the verdict-optional review sends without a verdict")
+        }
+    }
+
+    func testAReviewWithoutQuestionsHasNoPager() async throws {
+        let fixture = try await makeFixture()
+        let model = AskViewModel(askID: 130, drafts: fixture.drafts, answerer: fixture.answerer)
+        let form = try formOf(model, try replica([try makeAsk(130, Self.review)]))
+        XCTAssertFalse(form.hasNextQuestion)
+        XCTAssertFalse(form.hasPreviousQuestion)
+    }
+
     /// A clipped verdict-optional review has no questions on the phone, so
     /// nothing in it is sendable: the owner answers it at the Mac.
     func testAClippedVerdictOptionalReviewStaysUnsendable() async throws {

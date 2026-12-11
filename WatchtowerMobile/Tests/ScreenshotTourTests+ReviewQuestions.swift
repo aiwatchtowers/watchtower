@@ -9,7 +9,7 @@ extension ScreenshotTourTests {
     /// `SHOTS_ONLY=review-questions` runs `testTheReviewQuestionsShots` alone.
     static let onlyReviewQuestions = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_ONLY"] == "review-questions"
 
-    /// P1: the open review, both questions picked, its bar Request changes · Send answer. P2: the same review
+    /// P1: the open review on its second question, both picked, its bar Request changes · Send answer. P2: the same review
     /// delivered with no verdict (`make mobile-shots SHOTS_ONLY=review-questions`).
     func testTheReviewQuestionsShots() async throws {
         guard let path = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_DIR"], Self.onlyReviewQuestions else {
@@ -19,7 +19,7 @@ extension ScreenshotTourTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let (root, demo) = try makeDemoRoot()
         let env = root.env
-        try await poll({ Self.isHydrated(env) }, "the demo seed hydrated")
+        try await pollBounded({ Self.isHydrated(env) }, "the demo seed hydrated")
         let now = Date()
         let records = try [(Int64(412), Self.reviewWithQuestions(now: now, open: true)),
                            (Int64(413), Self.reviewWithQuestions(now: now, open: false))]
@@ -28,18 +28,23 @@ extension ScreenshotTourTests {
         try await sealing.save(records)
         _ = await env.refresh(.pull)
         try await pollBounded({ Set(env.workbenchReplica.snapshot.asks.map(\.id)).isSuperset(of: [412, 413]) }, "the review asks arrived")
-        env.askDrafts.update(412) { draft in
-            draft.picks = ["backend": AskQuestionPick(labels: ["B: SQLite table"]), "flag": AskQuestionPick(labels: ["Yes"])]
-        }
+        // P1 walks the form as the owner does: a pick on page 1, Next question, a pick on page 2.
+        let walked = AskViewModel(askID: 412, drafts: env.askDrafts, answerer: env.askAnswerer)
+        let first = try XCTUnwrap(walked.form(snapshot: env.workbenchReplica.snapshot, now: now)?.question)
+        walked.pick("B: SQLite table", in: first)
+        walked.next(of: first.count)
+        walked.pick("Yes", in: try XCTUnwrap(walked.form(snapshot: env.workbenchReplica.snapshot, now: now)?.question))
+        XCTAssertEqual(walked.form(snapshot: env.workbenchReplica.snapshot, now: now)?.canSendReviewPrimary, true)
         let host = ScreenshotHost(directory: dir, env: env, linking: root.linking)
-        let frames: [(String, Int64)] = [("review-questions-P1-open-answered", 412), ("review-questions-P2-closed", 413)]
-        for (name, id) in frames {
-            try await host.capture(name, NavigationStack {
-                AskView(replica: env.workbenchReplica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: id)
-            })
-        }
+        try await host.capture("review-questions-P1-open-answered", NavigationStack {
+            AskView(replica: env.workbenchReplica, model: walked)
+        })
+        try await host.capture("review-questions-P2-closed", NavigationStack {
+            AskView(replica: env.workbenchReplica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: 413)
+        })
+        let frames = 2
         let written = try FileManager.default.contentsOfDirectory(atPath: path).filter { $0.hasPrefix("review-questions-") }
-        XCTAssertEqual(written.count, 2 * frames.count)
+        XCTAssertEqual(written.count, 2 * frames)
     }
 
     /// The mockups' "Session cache: pick A, B or C": open (412) or delivered with its two answers and no verdict (413).
