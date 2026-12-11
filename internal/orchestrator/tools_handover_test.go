@@ -680,6 +680,7 @@ func TestOrchestratorTakeBack_FinishedStillCoveredByTarget(t *testing.T) {
 	arm(t, fx.d, "target", parent)
 	arm(t, fx.d, "session", s)
 	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
+	openItem(t, fx, s, child, "merge")
 	rc, err := fx.call("take_back", map[string]any{"session_id": s})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
@@ -719,4 +720,50 @@ func TestOrchestratorSetGoal_CancelledWritesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, target))
+}
+
+// openItem stores a queued item of kind on session and target.
+func openItem(t *testing.T, fx *toolFx, session, target int64, kind string) {
+	t.Helper()
+	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, created_at)
+		VALUES (?, ?, ?, ?, 'target', ?, 'queued', '2026-12-10T09:00:00Z')`, fx.wb, session, target, kind, target)
+}
+
+// finishedWithHandover is a finished session on an armed source target with
+// its own arming row and, as its only work left, a hand-over to dest.
+func finishedWithHandover(t *testing.T, fx *toolFx) (s, source, dest int64) {
+	t.Helper()
+	source = newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	dest = newTarget(t, fx.d, fx.wb, "feature/billing-ui", "todo")
+	s = newSession(t, fx.d, fx.wb, "billing", source)
+	arm(t, fx.d, "target", source)
+	arm(t, fx.d, "session", s)
+	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
+	openItem(t, fx, s, dest, "handover")
+	return s, source, dest
+}
+
+// TestOrchestratorTakeBack_HandoverSourceDoesNotCover: the next session of a
+// hand-over starts only under its destination's arming, so an armed source
+// target is not named.
+func TestOrchestratorTakeBack_HandoverSourceDoesNotCover(t *testing.T) {
+	fx := newToolFx(t)
+	s, _, _ := finishedWithHandover(t, fx)
+	rc, err := fx.call("take_back", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, fmt.Sprintf("Took #%d back from the Watchman", s), handOverOf(t, rc).Line)
+}
+
+// TestOrchestratorTakeBack_HandoverDestinationCovers: an armed destination
+// keeps the hand-over going, so it is the target named.
+func TestOrchestratorTakeBack_HandoverDestinationCovers(t *testing.T) {
+	fx := newToolFx(t)
+	s, _, dest := finishedWithHandover(t, fx)
+	arm(t, fx.d, "target", dest)
+	rc, err := fx.call("take_back", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, fmt.Sprintf("Took #%d's own hand-over back; target #%d still hands it to the Watchman — take the target back on its panel", s, dest),
+		handOverOf(t, rc).Line)
 }
