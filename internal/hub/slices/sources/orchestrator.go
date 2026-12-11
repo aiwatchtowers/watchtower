@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -250,12 +251,13 @@ func boundSetup(rec orchestrator.SetupRecord) orchestratorSetup {
 // commit, for the chat timer: each orchestrator conversation with its turn
 // lock's state (a turn killed with kill -9 frees its lock and writes
 // nothing) and the Paused value. A lock that cannot be probed keeps the
-// state last seen for its conversation (free for one never seen); the other
-// conversations still move. The chat timer alone reads it.
+// state last seen for its conversation ("unknown" for one never seen, so a
+// later free probe still moves the signature and clears a stale running
+// turn); the other conversations still move. The chat timer alone reads it.
 type OrchestratorTurnWatch struct {
 	d    *db.DB
 	o    OrchestratorOptions
-	held map[int64]bool
+	held map[int64]string // each conversation's last state: "true", "false" or "unknown"
 }
 
 // NewOrchestratorTurnWatch watches the orchestrator conversations of d.
@@ -285,15 +287,19 @@ func (w *OrchestratorTurnWatch) Read(ctx context.Context) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	held := make(map[int64]bool, len(convs))
+	held := make(map[int64]string, len(convs))
 	out := make([]string, len(convs))
 	for i, conv := range convs {
-		h, err := w.probe(conv)
-		if err != nil {
-			h = w.held[conv]
+		var state string
+		if h, err := w.probe(conv); err == nil {
+			state = strconv.FormatBool(h)
+		} else if last, ok := w.held[conv]; ok {
+			state = last
+		} else {
+			state = "unknown"
 		}
-		held[conv] = h
-		out[i] = fmt.Sprintf("%d:%t", conv, h)
+		held[conv] = state
+		out[i] = fmt.Sprintf("%d:%s", conv, state)
 	}
 	w.held = held
 	return fmt.Sprint(paused, out), nil

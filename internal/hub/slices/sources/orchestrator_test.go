@@ -720,6 +720,44 @@ func TestOrchestratorTurnWatch_ProbeErrorKeepsThatConversation(t *testing.T) {
 	}
 }
 
+// TestOrchestratorTurnWatch_FirstProbeErrorIsUnknown: a first probe that
+// fails reads as unknown, not free, so a later free probe moves the
+// signature (the chat record republishes and a stale running turn clears).
+func TestOrchestratorTurnWatch_FirstProbeErrorIsUnknown(t *testing.T) {
+	fx := newOrchFx(t)
+	o := fx.opts(true)
+	broken := true
+	notDir := filepath.Join(fx.locks, "plain-file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.LockPath = func(conv int64) (string, error) {
+		if broken {
+			return filepath.Join(notDir, "x.lock"), nil // ENOTDIR
+		}
+		return fx.lockPath(conv)
+	}
+	w := NewOrchestratorTurnWatch(fx.d, o)
+	first, err := w.Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(first, fmt.Sprintf("%d:unknown", fx.conv)) {
+		t.Fatalf("a failed first probe: %q", first)
+	}
+	if again, err := w.Read(context.Background()); err != nil || again != first {
+		t.Fatalf("a second failed probe moved the signature: %q -> %q (%v)", first, again, err)
+	}
+	broken = false
+	free, err := w.Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if free == first || !strings.Contains(free, fmt.Sprintf("%d:false", fx.conv)) {
+		t.Fatalf("a free probe after an unknown one: %q -> %q", first, free)
+	}
+}
+
 // TestOrchestratorSetupSlice_BoundsLimits: past MaxSetupLimits the setup
 // record keeps the first limits, cuts long patterns, and says so.
 func TestOrchestratorSetupSlice_BoundsLimits(t *testing.T) {
