@@ -233,6 +233,43 @@ func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at tim
 	return nil
 }
 
+// HandOverSessionWorktree gives newID, a session started in oldID's place
+// (the chat's restart_session), what oldID owns of the worktree newID
+// runs in (handOverWorktreeTx). Nothing is written when newID is gone or
+// its folder changed while it was resolved, or the work tree walk failed:
+// oldID keeps it, as before the restart. Writers of the same rows: the
+// stall restart's CompleteWatchmanRestart (another oldID/newID pair), the
+// ledger writer recording newID's own worktrees (its row wins: UPDATE OR
+// IGNORE), and the cleanup reading them; one transaction, so a reader sees
+// the worktree owned by one of the two, never neither.
+func (db *DB) HandOverSessionWorktree(oldID, newID int64) error {
+	dir, exists, err := db.watchmanSessionFolder(newID)
+	if err != nil || !exists {
+		if err == nil {
+			err = fmt.Errorf("session %d is gone", newID)
+		}
+		return fmt.Errorf("handing session %d's worktree to %d: %w", oldID, newID, err)
+	}
+	root, err := worktreeRootOf(dir)
+	if err != nil {
+		return fmt.Errorf("handing session %d's worktree to %d: %w", oldID, newID, err)
+	}
+	err = db.WithTx(func(tx *sql.Tx) error {
+		var cur string
+		if err := tx.QueryRow(`SELECT folder_path FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, newID).Scan(&cur); err != nil {
+			return err //nolint:wrapcheck // wrapped below
+		}
+		if cur != dir {
+			return fmt.Errorf("session %d's folder changed while it was resolved", newID)
+		}
+		return handOverWorktreeTx(tx, oldID, newID, dir, root)
+	})
+	if err != nil {
+		return fmt.Errorf("handing session %d's worktree to %d: %w", oldID, newID, err)
+	}
+	return nil
+}
+
 // watchmanRestartAfterResolve runs between CompleteWatchmanRestart's
 // resolution of the folder and its transaction; tests change the world there.
 var watchmanRestartAfterResolve = func() {}
@@ -281,6 +318,15 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, a
 		newID, wmStallTime(at), oldID); err != nil {
 		return err //nolint:wrapcheck // wrapped by the caller
 	}
+	return handOverWorktreeTx(tx, oldID, newID, dir, root)
+}
+
+// handOverWorktreeTx gives newID, in its folder dir inside the work tree
+// root ("" = none), what oldID owns there: the worktree Watchtower created
+// for oldID when dir is that worktree (worktree_branch/base; newID's own
+// kept), and oldID's ledger row for root (the one newID recorded itself
+// wins). Its cleanup then follows newID, not the stopped oldID.
+func handOverWorktreeTx(tx *sql.Tx, oldID, newID int64, dir, root string) error {
 	res, err := tx.Exec(`UPDATE terminal_sessions SET
 			worktree_branch = (SELECT worktree_branch FROM terminal_sessions WHERE id = ?),
 			worktree_base = (SELECT worktree_base FROM terminal_sessions WHERE id = ?)

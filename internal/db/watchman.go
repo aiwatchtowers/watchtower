@@ -436,13 +436,23 @@ func wmTwinAnswered(a string) string {
 // wmOrchestratorAnswered is true for ask a (alias) the project's Watchman
 // chat answered (answer_ask on the orchestrator surface, D7): the answer is
 // the chat's wording, not the owner's own, so it is no source to learn
-// from. An `executing` row counts too: the Answerer commits the answer before
-// the row turns applied, so a crash in between leaves it executing. A failed
-// row stored nothing (the owner's later answer stays a source).
+// from. The proof is the orchestrator_answers row answer_ask writes in the
+// compare-and-set that stored the answer (RecordOrchestratorAnswerTx), not
+// the action's status: an executing row may have lost to the owner, and a
+// row reclaimed as failed after a crash may have won.
 func wmOrchestratorAnswered(a string) string {
-	return `EXISTS (SELECT 1 FROM agent_actions x WHERE x.tool = 'answer_ask' AND x.surface = 'orchestrator'
-		AND x.status IN ('applied','executing') AND json_valid(x.args_json)
-		AND json_extract(x.args_json, '$.ask_id') = ` + a + `.id)`
+	return `EXISTS (SELECT 1 FROM orchestrator_answers o WHERE o.ask_id = ` + a + `.id)`
+}
+
+// RecordOrchestratorAnswerTx marks ask askID as answered by the project's
+// Watchman chat's action actionID. Called only inside the transaction whose
+// compare-and-set stored the chat's answer (askanswer.AnswerRequest.Also).
+func RecordOrchestratorAnswerTx(tx *sql.Tx, askID, actionID int64, at string) error {
+	if _, err := tx.Exec(`INSERT INTO orchestrator_answers (ask_id, action_id, answered_at) VALUES (?, ?, ?)`,
+		askID, actionID, at); err != nil {
+		return fmt.Errorf("recording the chat's answer to ask %d: %w", askID, err)
+	}
+	return nil
 }
 
 // wmTwinNoteAnswer is true when ask a's answer is a park or hand-back text

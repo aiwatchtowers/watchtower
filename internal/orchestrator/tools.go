@@ -64,6 +64,14 @@ type ToolDeps struct {
 }
 
 // liveFunc is Run as sessionmsg reads it: running = listed and not exited.
+// now is Now, or the wall clock when unset.
+func (d ToolDeps) now() time.Time {
+	if d.Now == nil {
+		return time.Now()
+	}
+	return d.Now()
+}
+
 func (d ToolDeps) liveFunc() sessionmsg.LiveFunc {
 	return func(ctx context.Context, id int64) (bool, error) {
 		if d.Run == nil {
@@ -248,15 +256,14 @@ var limitReasons = map[watchman.HardLimit]string{
 
 // checkHardLimit refuses text that asks a session for a hard limit's act.
 func checkHardLimit(text string) error {
-	l, hit := watchman.AskParkedBy(text)
-	if !hit {
-		return nil
+	// Every row the text hits, not the first: "cut a release and post in
+	// the channel" hits the release row before the outward one.
+	for _, l := range watchman.AskLimitsHit(text) {
+		if reason, ours := limitReasons[l]; ours {
+			return &tools.ValidationError{Msg: "refused, a hard limit: " + reason + " is the owner's own step"}
+		}
 	}
-	reason, ours := limitReasons[l]
-	if !ours {
-		return nil
-	}
-	return &tools.ValidationError{Msg: "refused, a hard limit: " + reason + " is the owner's own step"}
+	return nil
 }
 
 // needReason trims the reason and refuses an empty one.

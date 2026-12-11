@@ -19,6 +19,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
 )
@@ -74,8 +75,9 @@ func DeliveryUnknownLine(toID int64) string {
 const DaemonNotRunningWarning = "daemon_not_running: Watchtower's background sync is stopped; the message is delivered when it runs."
 
 // OwnerChatHeader is the first line of a message the project's Watchman
-// chat sends (SendFromOwnerChat): the owner's words, relayed by the chat.
-const OwnerChatHeader = "[Message from the project's Watchman chat]"
+// chat sends (SendFromOwnerChat): the owner's words, relayed by the chat;
+// the session feed classes it as Watchtower's line (ViaOrchestrator).
+const OwnerChatHeader = sessionfeed.OwnerChatPrefix
 
 // forgedPrefixes are the line starts only the deliverer writes; a sender's
 // line that starts with one gets "> " in front. OwnerChatHeader is named on

@@ -873,3 +873,57 @@ func TestSettleWatchmanHandovers_OldSessionCannotReleaseACarriedAsk(t *testing.T
 	require.NoError(t, err)
 	assert.True(t, released, "the replacement's own finish releases it")
 }
+
+// HandOverSessionWorktree moves the stopped session's worktree to the one
+// started in its place; a row the new session recorded itself wins, and a
+// new session gone (or its folder changed) writes nothing — the stopped
+// one keeps it, as before the restart.
+func TestHandOverSessionWorktree(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	wt := t.TempDir()
+	if r, err := filepath.EvalSymlinks(wt); err == nil {
+		wt = r
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, ".git"), 0o755))
+	at := AgentStateStamp(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	owned := func(s int64) (branch sql.NullString, rows int) {
+		t.Helper()
+		require.NoError(t, d.QueryRow(`SELECT worktree_branch FROM terminal_sessions WHERE id = ?`, s).Scan(&branch))
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM terminal_session_worktrees WHERE session_id = ?`, s).Scan(&rows))
+		return branch, rows
+	}
+	place := func(s int64, branch any) {
+		t.Helper()
+		_, err := d.Exec(`UPDATE terminal_sessions SET folder_path = ?, worktree_branch = ?, worktree_base = 'abc123' WHERE id = ?`, wt, branch, s)
+		require.NoError(t, err)
+	}
+	ledger := func(s int64, branch string) {
+		t.Helper()
+		_, err := d.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, ?, ?)`, s, wt, branch, at)
+		require.NoError(t, err)
+	}
+
+	oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+	place(oldID, "wt/billing")
+	place(newID, nil)
+	ledger(oldID, "wt/billing")
+	ledger(newID, "wt/billing") // the new session recorded the same row itself
+	require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
+	branch, rows := owned(newID)
+	assert.Equal(t, "wt/billing", branch.String)
+	assert.Equal(t, 1, rows)
+	branch, rows = owned(oldID)
+	assert.False(t, branch.Valid)
+	assert.Zero(t, rows)
+
+	gone, keeper := newTestSession(t, d, wb), newTestSession(t, d, wb)
+	place(keeper, "wt/other")
+	ledger(keeper, "wt/other")
+	_, err := d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, gone)
+	require.NoError(t, err)
+	require.ErrorContains(t, d.HandOverSessionWorktree(keeper, gone), "is gone")
+	branch, rows = owned(keeper)
+	assert.Equal(t, "wt/other", branch.String)
+	assert.Equal(t, 1, rows)
+}

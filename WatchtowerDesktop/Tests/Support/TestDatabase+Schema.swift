@@ -2846,6 +2846,11 @@ CREATE TABLE IF NOT EXISTS orchestrator_turns (
     grants            TEXT NOT NULL DEFAULT '',
     sent_at           TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS orchestrator_answers (
+    ask_id      INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id   INTEGER NOT NULL,
+    answered_at TEXT NOT NULL
+);
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
        ji.summary AS title, ji.description_text, ji.status, ji.status_category,

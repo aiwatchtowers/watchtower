@@ -4382,6 +4382,16 @@ CREATE TABLE IF NOT EXISTS orchestrator_turns (
 );
 CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
 
+-- Who answered an ask from the project's Watchman chat (00226): written in
+-- the answer's own compare-and-set transaction, so a row means the chat's
+-- answer won; the twin's learning sources leave the ask out (D7). action_id
+-- has no foreign key: the provenance outlives a pruned action row.
+CREATE TABLE IF NOT EXISTS orchestrator_answers (
+    ask_id      INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id   INTEGER NOT NULL,
+    answered_at TEXT NOT NULL
+);
+
 -- One orchestrator chat per workbench (context_id = the workbench id).
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';

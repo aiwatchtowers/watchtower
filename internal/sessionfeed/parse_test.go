@@ -105,6 +105,22 @@ func TestParse_WatchmanLinesAreWatchtower(t *testing.T) {
 	assert.Equal(t, KindOwner, res.Entries[2].Kind)
 }
 
+// A message the project's Watchman chat queued into a session is relayed by
+// the chat, never the owner typing (WATCHMAN-03, SDEC-01): Watchtower's words
+// with its own via, not a peer line; an owner line that only names the chat
+// stays his.
+func TestParse_OwnerChatMessagesAreWatchtower(t *testing.T) {
+	res := parseStr(t, join(
+		userStr("u1", OwnerChatPrefix+"\nrebase on the billing branch and rerun the tests"),
+		userStr("u2", "the project's Watchman chat said to rebase"),
+	), 0)
+	require.Len(t, res.Entries, 2)
+	assert.Equal(t, KindWatchtower, res.Entries[0].Kind)
+	assert.Equal(t, ViaOrchestrator, res.Entries[0].Via)
+	assert.Nil(t, res.Entries[0].Peer)
+	assert.Equal(t, KindOwner, res.Entries[1].Kind)
+}
+
 // The spec review lines and the agent-message deliverer's notes are
 // Watchtower's words (SDEC-01); an owner line that only mentions them is not.
 func TestParse_SpecReviewAndDeliveryLinesAreWatchtower(t *testing.T) {

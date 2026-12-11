@@ -2,9 +2,12 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -56,9 +59,13 @@ func (f *fakeSessions) hit(where string) {
 }
 
 func (f *fakeSessions) newSessionRow(wb, target int64) int64 {
+	return f.newSessionRowIn(wb, target, "/repo/acme-web")
+}
+
+func (f *fakeSessions) newSessionRowIn(wb, target int64, dir string) int64 {
 	f.seq++
 	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, claude_session_id, last_active_at)
-		VALUES (?, 'claude', 'started', ?, '/repo/acme-web', ?, '2026-12-01T00:00:00Z')`, wb, nullID(target), fmt.Sprintf("started-%d", f.seq))
+		VALUES (?, 'claude', 'started', ?, ?, ?, '2026-12-01T00:00:00Z')`, wb, nullID(target), dir, fmt.Sprintf("started-%d", f.seq))
 	if err != nil {
 		panic(err)
 	}
@@ -93,7 +100,7 @@ func (f *fakeSessions) deps() ToolDeps {
 			if f.startErr != nil {
 				return 0, f.startErr
 			}
-			return f.newSessionRow(p.WorkbenchID, p.TargetID), nil
+			return f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir), nil
 		},
 		Stop: func(_ context.Context, id int64, launch uint64) error {
 			f.hit("stop")
@@ -341,6 +348,103 @@ func TestOrchestratorRestart_StartFailureIsSaid(t *testing.T) {
 	assert.Empty(t, fx.fake.startIns, "a failed stop starts nothing")
 }
 
+// TestOrchestratorRestart_NotRunningIsNotStopped: a restart of a session
+// that is not running starts the new one and reports no stop.
+func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	rc, err := fx.call("restart_session", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	require.Len(t, fx.fake.startIns, 1)
+	assert.Empty(t, fx.fake.stops)
+	res := resultOf(t, rc)
+	assert.Zero(t, res.Stopped, "nothing was stopped")
+	assert.Equal(t, fmt.Sprintf("#%d was not running; started #%d", s, res.SessionID), res.Line)
+}
+
+// TestOrchestratorRestart_InTheAgentsWorktree: the new session starts where
+// the agent works — the worktree Watchtower placed the session in, or the
+// linked worktree the agent moved to — and takes over what the stopped one
+// owned there, so the stopped one's cleanup leaves the worktree alone.
+func TestOrchestratorRestart_InTheAgentsWorktree(t *testing.T) {
+	gitOK(t)
+	home := realDir(t, t.TempDir())
+	gitRun(t, home, "init", "-q", "-b", "main")
+	gitRun(t, home, "commit", "-q", "--allow-empty", "-m", "init")
+	moved := filepath.Join(filepath.Dir(home), filepath.Base(home)+"-wt2")
+	gitRun(t, home, "worktree", "add", "-q", "-b", "wt2", moved)
+	moved = realDir(t, moved)
+	placed := realDir(t, t.TempDir())
+	require.NoError(t, os.MkdirAll(filepath.Join(placed, ".git"), 0o755))
+
+	for _, c := range []struct {
+		name, folder, cwd, want, branch string
+	}{
+		{"placed by Watchtower", placed, "", placed, "wt/billing"},
+		{"the agent moved", home, moved, moved, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newToolFx(t)
+			exec(t, fx.d, `UPDATE projects SET folder_path = ? WHERE id = ?`, home, fx.wb)
+			target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+			s := newSession(t, fx.d, fx.wb, "billing", target)
+			exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, c.folder, s)
+			if c.cwd != "" {
+				exec(t, fx.d, `UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ? WHERE id = ?`, c.cwd, db.AgentStateStamp(time.Now()), s)
+			}
+			if c.branch != "" {
+				exec(t, fx.d, `UPDATE terminal_sessions SET worktree_branch = ?, worktree_base = 'abc123' WHERE id = ?`, c.branch, s)
+			}
+			exec(t, fx.d, `INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, 'wt2', ?)`,
+				s, c.want, db.AgentStateStamp(time.Now()))
+			fx.running(s, 3)
+			rc, err := fx.call("restart_session", map[string]any{"session_id": s})
+			require.NoError(t, err)
+			require.Equal(t, "applied", rc.Status, rc.Error)
+			require.Len(t, fx.fake.startIns, 1)
+			assert.Equal(t, c.want, fx.fake.startIns[0].Dir)
+			assert.Contains(t, fx.fake.startIns[0].Brief, "Worktree: "+c.want)
+			res := resultOf(t, rc)
+			assert.Equal(t, s, res.Stopped)
+
+			var ledgerOld, ledgerNew int
+			require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM terminal_session_worktrees WHERE session_id = ?`, s).Scan(&ledgerOld))
+			require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM terminal_session_worktrees WHERE session_id = ?`, res.SessionID).Scan(&ledgerNew))
+			assert.Zero(t, ledgerOld, "the stopped session owns no worktree")
+			assert.Equal(t, 1, ledgerNew)
+			var oldBranch, newBranch sql.NullString
+			require.NoError(t, fx.d.QueryRow(`SELECT worktree_branch FROM terminal_sessions WHERE id = ?`, s).Scan(&oldBranch))
+			require.NoError(t, fx.d.QueryRow(`SELECT worktree_branch FROM terminal_sessions WHERE id = ?`, res.SessionID).Scan(&newBranch))
+			assert.False(t, oldBranch.Valid)
+			assert.Equal(t, c.branch, newBranch.String)
+		})
+	}
+}
+
+func realDir(t *testing.T, p string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(p)
+	require.NoError(t, err)
+	return r
+}
+
+func gitOK(t *testing.T) {
+	t.Helper()
+	if _, err := osexec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := osexec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
 // TestOrchestratorStop_OtherLaunchIsKept: Stop stops the launch Run read; a
 // session restarted since keeps running and the action says so.
 func TestOrchestratorStop_OtherLaunchIsKept(t *testing.T) {
@@ -417,6 +521,10 @@ func TestOrchestratorTools_HardLimitRefused(t *testing.T) {
 	texts := map[string]string{
 		"send a message to the slack channel about the release": "a message outside the workbench",
 		"push the branch to main when green":                    "a push or rebase onto main",
+		// An earlier row (release, TestFlight) matches first: it may not hide
+		// the outward one behind it.
+		"cut a release and post in the slack channel":    "a message outside the workbench",
+		"upload to TestFlight, then message the channel": "a message outside the workbench",
 	}
 	for text, reason := range texts {
 		_, err := fx.call("message_session", map[string]any{"session_id": s, "text": text})
@@ -458,6 +566,28 @@ func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
+	// Both answers won their compare-and-set: each carries the chat's
+	// provenance, written in that transaction (D7).
+	assert.Equal(t, 2, fx.count(`SELECT COUNT(*) FROM orchestrator_answers o JOIN agent_actions x ON x.id = o.action_id
+		WHERE x.tool = 'answer_ask' AND o.ask_id IN (?, ?)`, held, typed))
+
+	// A stall restart carried the ask to its replacement after the tool read
+	// it: the held line goes to the session the row names at the write.
+	moved := newAsk(t, fx.d, fx.wb, s, "Then?", "pick")
+	next := newSession(t, fx.d, fx.wb, "billing-2", 0)
+	fx.running(next, 1)
+	fx.fake.delivery = askanswer.DeliveryHeld
+	fx.fake.probe = func(where string) {
+		if where == "answer" {
+			exec(t, fx.d, `UPDATE owner_asks SET session_id = ? WHERE id = ?`, next, moved)
+		}
+	}
+	rc, err = fx.call("answer_ask", map[string]any{"ask_id": moved, "answer": map[string]any{"note": "go"}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, next))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, s), "nothing more to the stopped one")
+	assert.Equal(t, next, resultOf(t, rc).SessionID)
 }
 
 // TestOrchestratorAnswer_OwnerWasFirst: an ask the owner answered first is
@@ -490,6 +620,7 @@ func TestOrchestratorAnswer_OwnerWasFirst(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, "answered meanwhile")
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM orchestrator_answers`), "a lost compare-and-set records no provenance")
 	for _, id := range []int64{ask, race} {
 		var got string
 		require.NoError(t, fx.d.QueryRow(`SELECT answer FROM owner_asks WHERE id = ?`, id).Scan(&got))

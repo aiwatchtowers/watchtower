@@ -241,6 +241,18 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	if err != nil {
 		return nil, err //nolint:wrapcheck // SessionTicket names the session
 	}
+	wb := call.Binding.WorkbenchID
+	bench, err := d.GetWorkbench(wb)
+	if err != nil {
+		return nil, fmt.Errorf("reading the project: %w", err)
+	}
+	// Where the agent works (the stall restart's rule): read before the stop,
+	// so a place that cannot be read stops nothing.
+	dir, folder, err := watchmanact.RestartPlace(ctx, d, db.ArmedSession{SessionID: a.SessionID, WorkbenchID: wb,
+		Folder: old.FolderPath, WorkbenchFolder: bench.FolderPath, TargetID: target, Kind: old.Kind})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // RestartPlace names what it read
+	}
 	run, running, err := runOf(ctx, deps, a.SessionID)
 	if err != nil {
 		return nil, err
@@ -252,16 +264,25 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 		}
 	}
 	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\nThe owner restarted session #%d from the project's Watchman chat; pick up from the branch's state.",
-		target, old.FolderPath, a.SessionID)
-	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: call.Binding.WorkbenchID, TargetID: target, Brief: brief,
-		Dir: old.FolderPath, Agent: old.Kind, FolderID: old.WorkbenchFolderID.Int64})
+		target, dir, a.SessionID)
+	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
+		Dir: dir, Agent: old.Kind, FolderID: folder})
 	if err != nil {
 		if running {
 			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
 		}
 		return nil, fmt.Errorf("#%d was not running and did not start again: %w", a.SessionID, err)
 	}
-	return sessionResult{Line: fmt.Sprintf("Restarted session #%d as #%d", a.SessionID, id), SessionID: id, Stopped: a.SessionID}, nil
+	out := sessionResult{Line: fmt.Sprintf("#%d was not running; started #%d", a.SessionID, id), SessionID: id}
+	if running {
+		out.Line, out.Stopped = fmt.Sprintf("Restarted session #%d as #%d", a.SessionID, id), a.SessionID
+	}
+	// The new session runs; a hand-over that fails leaves the worktree with
+	// the stopped one (as before the restart) and says so.
+	if err := d.HandOverSessionWorktree(a.SessionID, id); err != nil {
+		out.Line += fmt.Sprintf("; its worktree stays with #%d: %v", a.SessionID, err)
+	}
+	return out, nil
 }
 
 type messageArgs struct {
@@ -392,7 +413,12 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	if err != nil {
 		return nil, err
 	}
-	res, err := deps.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer})
+	// The chat's provenance (D7) is written by the compare-and-set that
+	// stores the answer, so it exists exactly when the chat's answer won.
+	provenance := func(tx *sql.Tx) error {
+		return db.RecordOrchestratorAnswerTx(tx, ask.ID, call.ActionID, deps.now().UTC().Format("2006-01-02T15:04:05Z"))
+	}
+	res, err := deps.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer, Also: provenance})
 	if err != nil {
 		return nil, fmt.Errorf("saving the answer to ask #%d: %w", a.AskID, err)
 	}
@@ -406,14 +432,16 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	// The session could not take the line now: it goes in after the owner's
 	// line, through the session-message queue (the Answerer's own hold dies
 	// with this process).
-	if res.Delivery == askanswer.DeliveryHeld && ask.SessionID.Valid {
-		id, err := queueLine(ctx, d, deps, wb, ask.SessionID.Int64, asks.DeliveryLine(ask.ID, ask.Kind, answer))
+	// To the session the row named at the write, not the one read before:
+	// a stall restart may have carried the ask to its replacement.
+	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
+		id, err := queueLine(ctx, d, deps, wb, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
 		if err != nil {
-			out.Line += fmt.Sprintf("; the line for #%d was not queued: %v", ask.SessionID.Int64, err)
+			out.Line += fmt.Sprintf("; the line for #%d was not queued: %v", to, err)
 			return out, nil
 		}
-		out.MessageID, out.SessionID = id, ask.SessionID.Int64
-		out.Line += fmt.Sprintf("; queued for #%d — after your line", ask.SessionID.Int64)
+		out.MessageID, out.SessionID = id, to
+		out.Line += fmt.Sprintf("; queued for #%d — after your line", to)
 	}
 	wake(deps.WakeLearner)
 	return out, nil

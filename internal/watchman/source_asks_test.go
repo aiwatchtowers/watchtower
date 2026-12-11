@@ -125,10 +125,13 @@ func TestAsksSource_CorruptPayloadSkippedAndCounted(t *testing.T) {
 }
 
 // TestWATCHMAN03_OrchestratorAnswerIsNotASource pins D7 of the orchestrator
-// spec: an ask the project's Watchman chat answered (an applied — or still
-// executing — answer_ask row on the orchestrator surface) is left out of the
-// ask source; one with only a failed row, a row of another surface, or the
-// owner's own answer stays.
+// spec: an ask the project's Watchman chat answered — its orchestrator_answers
+// row, written in the compare-and-set that stored the answer — is left out
+// of the ask source, whatever its answer_ask row's status now (applied,
+// still executing, or failed after a crash and a reclaim). An answer_ask row
+// alone proves nothing: one that lost the compare-and-set to the owner (no
+// provenance) leaves the owner's answer a source, as do a failed row, a row
+// of another surface and the owner's own answer.
 func TestWATCHMAN03_OrchestratorAnswerIsNotASource(t *testing.T) {
 	d := openSourceDB(t)
 	byChat := seedAsk(t, d, askSeed{answeredAt: srcT0})
@@ -136,27 +139,37 @@ func TestWATCHMAN03_OrchestratorAnswerIsNotASource(t *testing.T) {
 	failed := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(2 * time.Minute)})
 	owner := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(3 * time.Minute)})
 	otherSurface := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(4 * time.Minute)})
-	action := func(ask int64, surface, status string) {
-		_, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id, status)
+	crashed := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(5 * time.Minute)})
+	ownerWon := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(6 * time.Minute)})
+	action := func(ask int64, surface, status string, won bool) {
+		res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id, status)
 			VALUES ('answer_ask', ?, 'asked', ?, 1, 'orchestrator', '1', ?)`,
 			`{"ask_id":`+strconv.FormatInt(ask, 10)+`,"answer":{},"reason":"asked"}`, surface, status)
 		require.NoError(t, err)
+		if won {
+			id, err := res.LastInsertId()
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO orchestrator_answers (ask_id, action_id, answered_at) VALUES (?, ?, '2026-12-01T00:00:00Z')`, ask, id)
+			require.NoError(t, err)
+		}
 	}
-	action(byChat, "orchestrator", "applied")
-	action(inFlight, "orchestrator", "executing")
-	action(failed, "orchestrator", "failed")
-	action(otherSurface, "main", "applied")
+	action(byChat, "orchestrator", "applied", true)
+	action(inFlight, "orchestrator", "executing", true)
+	action(crashed, "orchestrator", "failed", true)
+	action(failed, "orchestrator", "failed", false)
+	action(ownerWon, "orchestrator", "executing", false)
+	action(otherSurface, "main", "applied", false)
 
 	ps, _, _, err := (&asksSource{}).Next(context.Background(), d, 1, "", 10)
 	require.NoError(t, err)
 	got := keys(ps)
-	for _, id := range []int64{failed, owner, otherSurface} {
+	for _, id := range []int64{failed, owner, otherSurface, ownerWon} {
 		require.Contains(t, got, strconv.FormatInt(id, 10))
 	}
-	for _, id := range []int64{byChat, inFlight} {
+	for _, id := range []int64{byChat, inFlight, crashed} {
 		require.NotContains(t, got, strconv.FormatInt(id, 10), "the chat's answer is not the owner's precedent")
 	}
 	counts, err := d.WatchmanCounts(1)
 	require.NoError(t, err)
-	require.Equal(t, 3, counts.Asks, "the estimate counts the same rows")
+	require.Equal(t, 4, counts.Asks, "the estimate counts the same rows")
 }
