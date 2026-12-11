@@ -9,9 +9,18 @@ private let chatsLogger = Logger(subsystem: "WatchtowerMobile", category: "HubSe
 extension HubSession {
     /// This hub's chats: the outbox sender, the upload ledger (sealed files in temp) and the copy (in memory without one).
     static func makeChats(
-        outbox: ActionOutbox, secure: SecureTransport, hubID: String, copyPath: String?
+        _ outbox: ActionOutbox,
+        _ secure: SecureTransport,
+        hubID: String,
+        copyPath: String?,
+        device deviceID: String?,
+        _ route: HubRoute?,
+        _ live: (any LiveTransport)?
     ) -> (ChatsCenter, ChatUploadLedger) {
-        let ledger = ChatUploadLedger(transport: secure, directory: ChatUploadLedger.directory(hubID: hubID))
+        var sendNow: (@Sendable () async -> Void)?
+        if case .hostedRelay? = route, let live { sendNow = { await live.sendNow() } }
+        let ledger = ChatUploadLedger(
+            transport: secure, directory: ChatUploadLedger.directory(hubID: hubID), deviceID: deviceID, sendNow: sendNow)
         let (copy, copyUnavailable) = openChatCopy(path: copyPath)
         let uploads = ChatUploads { payload, file in try await ledger.upload(payload, file: file) }
         let staging = ChatAttachmentPrep.stagingDirectory(hubID: hubID)

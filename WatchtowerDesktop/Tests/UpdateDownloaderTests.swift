@@ -66,14 +66,26 @@ private final class UpdateStubProtocol: URLProtocol, @unchecked Sendable {
         let size = max(1, (body.count + chunks - 1) / chunks)
         let pieces = stride(from: 0, to: body.count, by: size).map { body.subdata(in: $0..<min($0 + size, body.count)) }
         let step = Double(interval.components.attoseconds) / 1e18 + Double(interval.components.seconds)
-        for (index, piece) in pieces.enumerated() {
-            DispatchQueue.global().asyncAfter(deadline: .now() + step * Double(index)) { [self] in
-                guard !stopped.withLock({ $0 }) else { return }
-                client?.urlProtocol(self, didLoad: piece)
-                if index == pieces.count - 1 { client?.urlProtocolDidFinishLoading(self) }
-            }
+        DispatchQueue.global().async { [self] in
+            send(pieces, from: 0, interval: step)
         }
-        if pieces.isEmpty { client?.urlProtocolDidFinishLoading(self) }
+    }
+
+    // A real response delivers its chunks in order. Schedule the next one
+    // only after delivery so a busy executor cannot reorder the callbacks.
+    private func send(_ pieces: [Data], from index: Int, interval: Double) {
+        guard !stopped.withLock({ $0 }) else { return }
+        if index < pieces.count {
+            client?.urlProtocol(self, didLoad: pieces[index])
+        }
+        let next = index + 1
+        if next < pieces.count {
+            DispatchQueue.global().asyncAfter(deadline: .now() + interval) { [self] in
+                send(pieces, from: next, interval: interval)
+            }
+        } else {
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
     override func stopLoading() {
