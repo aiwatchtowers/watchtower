@@ -2,7 +2,10 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math/rand/v2"
+	"sort"
 	"testing"
 	"time"
 
@@ -215,4 +218,38 @@ func TestOrchestratorFeed_FinishedMergeHasNoCard(t *testing.T) {
 	for _, e := range entries {
 		assert.NotEqual(t, EntryMerge, e.Kind)
 	}
+}
+
+// A client re-sorting the serialized feed by sort_key alone gets Feed's order.
+func TestOrchestratorFeed_SortKeyRecoversTheOrder(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := newSession(t, d, wb, "Build billing", 0)
+	conv := newChat(t, d, wb)
+	newMessage(t, d, conv, "user", "Stop it", "turn-1", at(0, 9, 0, 0).Add(700*time.Millisecond))
+	newAction(t, d, conv, wb, "stop_session", "turn-1", at(0, 9, 0, 0))
+	newMessage(t, d, conv, "assistant", "Stopped", "turn-1", at(0, 9, 0, 1))
+	for range 10 {
+		newMessage(t, d, conv, "user", "x", "turn-2", at(0, 10, 0, 0))
+	}
+	newItem(t, d, wb, s, "Use EUR?", at(0, 10, 0, 0))
+	newCoach(t, d, wb, "Shorter briefs", at(0, 10, 0, 0))
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, entries, 15)
+
+	raw, err := json.Marshal(entries)
+	require.NoError(t, err)
+	var got []struct {
+		ID      string `json:"id"`
+		SortKey string `json:"sort_key"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	rand.New(rand.NewPCG(1, 2)).Shuffle(len(got), func(i, j int) { got[i], got[j] = got[j], got[i] })
+	sort.Slice(got, func(i, j int) bool { return got[i].SortKey < got[j].SortKey })
+	resorted := make([]string, len(got))
+	for i, e := range got {
+		resorted[i] = e.ID
+	}
+	assert.Equal(t, ids(entries), resorted)
 }

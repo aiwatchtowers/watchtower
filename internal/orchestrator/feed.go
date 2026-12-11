@@ -31,10 +31,20 @@ const (
 // "watchman-<session>-<YYYY-MM-DD>", or, for items of no session, a target's
 // day, "watchman-target-<target>-<YYYY-MM-DD>" (target 0 = none). Exactly
 // one payload is set, the one of Kind.
+//
+// Order contract: the feed's order is SortKey's byte order, ascending, and
+// nothing else. A client that merges or re-sorts entries (the Mac's and the
+// phone's feed, Tasks 12/13) sorts by SortKey alone; At and ID do not
+// recover the order (an action and its request can share At, and IDs compare
+// as text).
 type Entry struct {
-	ID       string         `json:"id"`
-	At       time.Time      `json:"at"`
-	Kind     EntryKind      `json:"kind"`
+	ID   string    `json:"id"`
+	At   time.Time `json:"at"`
+	Kind EntryKind `json:"kind"`
+	// SortKey is "<At in unix ns, 20 digits>.<kind rank>.<row id, 20
+	// digits>.<ID>": At first, then a turn's message before the actions it
+	// caused, then the numeric row id, then ID. Set by Feed.
+	SortKey  string         `json:"sort_key"`
 	Message  *MessageEntry  `json:"message,omitempty"`
 	Action   *ActionEntry   `json:"action,omitempty"`
 	Watchman *WatchmanEntry `json:"watchman,omitempty"`
@@ -151,18 +161,11 @@ func Feed(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]Entry, er
 		}
 		out = append(out, entries...)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		switch {
-		case !a.At.Equal(b.At):
-			return a.At.Before(b.At)
-		case a.Kind != b.Kind:
-			return kindOrder[a.Kind] < kindOrder[b.Kind]
-		case a.row != b.row:
-			return a.row < b.row
-		}
-		return a.ID < b.ID
-	})
+	for i := range out {
+		e := &out[i]
+		e.SortKey = fmt.Sprintf("%020d.%d.%020d.%s", e.At.UnixNano(), kindOrder[e.Kind], e.row, e.ID)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SortKey < out[j].SortKey })
 	return out, nil
 }
 
@@ -224,17 +227,25 @@ func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([
 // feedActions lists the actions of wb's chat — those of a workbench merged
 // into wb included, its chat having moved here — and those acting on wb. An
 // action stands no earlier than its turn's owner message: created_at keeps
-// whole seconds, the message's time a fraction.
+// whole seconds, the message's time a fraction. The turns are read in one
+// grouped pass over the actions' conversations, not once per action.
 func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([]Entry, error) {
-	rows, err := d.QueryContext(ctx, `SELECT a.id, a.tool, a.args_json, a.reason, a.status, COALESCE(a.result_json, ''),
+	rows, err := d.QueryContext(ctx, `WITH acts AS (
+			SELECT * FROM agent_actions
+			WHERE context_type = ? AND (context_id = CAST(? AS TEXT) OR conversation_id = ?) AND created_at >= ?
+		), turns AS (
+			SELECT conversation_id, turn_id, MAX(CASE WHEN role = 'user' THEN created_at END) AS asked
+			FROM chat_messages
+			WHERE conversation_id IN (SELECT conversation_id FROM acts) AND turn_id <> ''
+			GROUP BY conversation_id, turn_id
+		)
+		SELECT a.id, a.tool, a.args_json, a.reason, a.status, COALESCE(a.result_json, ''),
 			COALESCE(a.error, ''), a.turn_id, a.context_id, a.created_at,
-			a.turn_id <> '' AND NOT EXISTS (SELECT 1 FROM chat_messages m
-				WHERE m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id),
-			u.kind, u.undone_at,
-			COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = a.conversation_id
-				AND m.turn_id = a.turn_id AND m.role = 'user' AND a.turn_id <> ''), 0)
-		FROM agent_actions a LEFT JOIN orchestrator_undo u ON u.action_id = a.id
-		WHERE a.context_type = ? AND (a.context_id = CAST(? AS TEXT) OR a.conversation_id = ?) AND a.created_at >= ?`,
+			a.turn_id <> '' AND t.turn_id IS NULL,
+			u.kind, u.undone_at, COALESCE(t.asked, 0)
+		FROM acts a
+		LEFT JOIN turns t ON t.conversation_id = a.conversation_id AND t.turn_id = a.turn_id
+		LEFT JOIN orchestrator_undo u ON u.action_id = a.id`,
 		db.OrchestratorContextType, wb, conv, since)
 	if err != nil {
 		return nil, fmt.Errorf("listing orchestrator actions of workbench %d: %w", wb, err)
