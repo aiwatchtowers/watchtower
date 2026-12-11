@@ -154,6 +154,17 @@ final class ClosedAskListModelTests: XCTestCase {
                        "B; none fits · 1 comment · “go”")
     }
 
+    /// Degenerate: no picks at all — the detail starts at the comment
+    /// count, with no leading separator.
+    func testDetailOfAVerdictlessReviewWithNoPicks() throws {
+        let comment = #"{"quote":"q","prefix":"","suffix":"","heading":"","body":"b"}"#
+        let payload = #"{"questions":[{"id":"a","question":"Shape?","options":[{"label":"A"},{"label":"B"}]}]}"#
+        let review = try ask(1, kind: "review", payload: payload,
+                             answer: answer(answers: "[]", comments: "[\(comment)]", note: "go"))
+        XCTAssertNil(review.answer?.verdict)
+        XCTAssertEqual(Model.detail(for: review, replacedBy: nil, automationLabel: nil), "1 comment · “go”")
+    }
+
     func testDetailOfAQuestionKeepsQuestionOrder() throws {
         let payload = #"{"questions":[{"id":"a","question":"Store?","options":[{"label":"Server table"},{"label":"Cookie"}]},"#
             + #"{"id":"b","question":"When?","options":[{"label":"Now"},{"label":"Later"}]}]}"#
