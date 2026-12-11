@@ -804,6 +804,60 @@ func TestBacktest_SkipsRoundOutcomesAndReverts(t *testing.T) {
 	require.Equal(t, BacktestStrong, rows[CategoryReviewCode].Status)
 }
 
+// btAddReviewAsks seeds n answered review asks (payload, answer, docType)
+// one hour apart from start and stores them as review_doc precedents
+// through the real ask source mapping (a verdict-less one gets the category
+// the labeller would give it).
+func btAddReviewAsks(t *testing.T, d *db.DB, wb int64, title string, n int, start time.Time, payload, answer, docType string) {
+	t.Helper()
+	ids := map[int64]bool{}
+	for i := range n {
+		id := seedAsk(t, d, askSeed{wb: wb, kind: "review", title: fmt.Sprintf("%s %d", title, i), docPath: "docs/importer.md",
+			payload: payload, answer: answer, answeredAt: start.Add(time.Duration(i) * time.Hour)})
+		_, err := d.Exec(`UPDATE owner_asks SET doc_type = ? WHERE id = ?`, docType, id)
+		require.NoError(t, err)
+		ids[id] = true
+	}
+	rows, err := d.AnsweredOwnerAsks(wb, nil, false, 1000)
+	require.NoError(t, err)
+	var ps []db.WatchmanPrecedent
+	for _, r := range rows {
+		if !ids[r.ID] {
+			continue
+		}
+		p, ok, err := askPrecedent(wb, r)
+		require.NoError(t, err)
+		require.True(t, ok)
+		p.Category = CategoryReviewDoc
+		ps = append(ps, p)
+	}
+	require.Len(t, ps, n)
+	tx, err := d.Begin()
+	require.NoError(t, err)
+	require.NoError(t, d.UpsertWatchmanPrecedents(tx, ps))
+	require.NoError(t, tx.Commit())
+}
+
+// TestBacktestSkipsAVerdictOptionalReview: a review answered without a
+// verdict is learned (a parked question precedent) but never hidden and
+// scored; the review_doc row counts only the reviews with a verdict.
+func TestBacktestSkipsAVerdictOptionalReview(t *testing.T) {
+	d, wb := btDB(t)
+	btAddReviewAsks(t, d, wb, "Review the importer spec", 30, btT0, `{"focus":[],"questions":[],"checklist":[]}`,
+		`{"answers":[],"checklist":[],"comments":[],"note":"","verdict":"approved"}`, "spec")
+	btAddReviewAsks(t, d, wb, "Review the importer notes", 5, btT0.Add(100*time.Hour), twoQuestionPayload,
+		twoQuestionAnswer(0), "other")
+	gen, judge := &btGen{}, &btJudge{}
+	_, err := Backtest(context.Background(), d, gen, judge, nil, wb, "", btT0.Add(1000*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, gen.decideIn, 30)
+	for _, in := range gen.decideIn {
+		require.NotContains(t, in.Situation, "Review the importer notes", "a verdict-less review is never hidden")
+	}
+	_, rows := btRows(t, d, wb)
+	require.Equal(t, 30, rows[CategoryReviewDoc].Total)
+}
+
 // TestBacktest_RoundSituationNeverHidden: with only round outcomes and
 // undone hunks the category is not measured, with no model call.
 func TestBacktest_RoundSituationNeverHidden(t *testing.T) {
