@@ -278,11 +278,12 @@ type askOwnerArgs struct {
 // share asks.Validate and have no folder to write a document into).
 const summaryTooLong = "summary: at most 2000 characters"
 
-// withReviewRouteHint points a refused long summary at the review route: a
-// .md file of the folder filed as a review with questions. Any other error
-// comes back unchanged.
-func withReviewRouteHint(err error) error {
-	if err == nil || err.Error() != summaryTooLong {
+// withReviewRouteHint points a question ask's refused long summary at the
+// review route: a .md file of the folder filed as a review with questions.
+// Any other error, and a long summary on a review or a check (already a
+// document or a checklist), comes back unchanged.
+func withReviewRouteHint(kind string, err error) error {
+	if err == nil || kind != asks.KindQuestion || err.Error() != summaryTooLong {
 		return err
 	}
 	return fmt.Errorf("%w — put the long context in a .md file of this folder and file kind review with doc_path, doc_type other and questions", err)
@@ -337,7 +338,7 @@ func NewAskOwner(sessionEnv func() string, launch SpecReviewLauncher, wake func(
 				return &ValidationError{Msg: "level: must be quick or full"}
 			}
 			if _, err := asks.Validate(a.input(), asks.OriginAgent); err != nil {
-				return &ValidationError{Msg: withReviewRouteHint(err).Error()}
+				return &ValidationError{Msg: withReviewRouteHint(a.Kind, err).Error()}
 			}
 			return validateReviewReplies(a)
 		},
@@ -448,7 +449,7 @@ func fileAsk(ctx context.Context, d *db.DB, b Binding, a askOwnerArgs, sessionEn
 	}
 	payload, err := asks.Validate(a.input(), asks.OriginAgent)
 	if err != nil {
-		return nil, &ValidationError{Msg: withReviewRouteHint(err).Error()}
+		return nil, &ValidationError{Msg: withReviewRouteHint(a.Kind, err).Error()}
 	}
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {

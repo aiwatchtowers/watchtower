@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/workbenchfiles"
 )
@@ -164,8 +165,24 @@ func TestAskOwnerLongSummaryNamesTheReviewRoute(t *testing.T) {
 
 func TestWithReviewRouteHintLeavesOtherErrorsAlone(t *testing.T) {
 	other := errors.New("summary: something else")
-	assert.Same(t, other, withReviewRouteHint(other))
-	assert.NoError(t, withReviewRouteHint(nil))
+	assert.Same(t, other, withReviewRouteHint(asks.KindQuestion, other))
+	assert.NoError(t, withReviewRouteHint(asks.KindQuestion, nil))
+}
+
+// A review or a check over the summary limit gets the plain error: it is
+// already a document or a checklist, so the review route would not help.
+func TestAskOwnerLongSummaryOnAReviewOrCheckIsPlain(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	long := strings.Repeat("a", 2001)
+	tool := NewAskOwner(func() string { return "" }, nil, nil)
+	for kind, args := range map[string]string{
+		asks.KindReview: fmt.Sprintf(`{"kind":"review","title":"Review the plan","summary":%q,"doc_path":"plan.md","reason":"r"}`, long),
+		asks.KindCheck: fmt.Sprintf(`{"kind":"check","title":"Run it","summary":%q,"checklist":[{"text":"open the app"}],"reason":"r"}`,
+			long),
+	} {
+		err := tool.Validate(context.Background(), fx.d, json.RawMessage(args))
+		assert.Equal(t, summaryTooLong, refusal(t, err), kind)
+	}
 }
 
 // Board #1260, spec section 7: the texts that teach an agent the review
