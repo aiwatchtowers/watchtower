@@ -300,8 +300,17 @@ func scanMediaItem(row interface{ Scan(dest ...any) error }) (MediaItem, error) 
 // SweepLinkMedia deletes every link row and every image row with an
 // external "url:" locator — what an older binary may still record — in one
 // autocommit statement, and returns the rows removed. The media_items delete
-// trigger marks the documents of deleted 'ok' rows in kb_dirty.
+// trigger marks the documents of deleted 'ok' rows in kb_dirty. It runs on
+// every daemon media cycle, so a read-only probe goes first: a table with
+// nothing to sweep never takes the write lock.
 func (db *DB) SweepLinkMedia(ctx context.Context) (int64, error) {
+	var found bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_items WHERE `+linkMediaWhere+`)`).Scan(&found); err != nil {
+		return 0, fmt.Errorf("sweeping link media: %w", err)
+	}
+	if !found {
+		return 0, nil
+	}
 	res, err := db.ExecContext(ctx, `DELETE FROM media_items WHERE `+linkMediaWhere)
 	if err != nil {
 		return 0, fmt.Errorf("sweeping link media: %w", err)

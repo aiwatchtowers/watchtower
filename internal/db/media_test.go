@@ -700,3 +700,21 @@ func TestFinishMedia_RefusesLinkKind(t *testing.T) {
 		t.Fatalf("refused result changed the row: %+v", it)
 	}
 }
+
+// The daemon sweeps on every media cycle, so a table with nothing to sweep
+// must not take the write lock: on a query_only handle any write statement
+// is refused, even a DELETE that would match no row.
+func TestSweepLinkMedia_CleanTableDoesNotWrite(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	mediaFixtures(t, d) // only file images: the chat and target uploads
+	if err := d.SetReadOnly(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.SweepLinkMedia(ctx); err != nil || n != 0 {
+		t.Fatalf("clean sweep on a read-only handle: n=%d err=%v, want 0, nil", n, err)
+	}
+	if c := count(t, d, `SELECT COUNT(*) FROM media_items`); c != 2 {
+		t.Fatalf("clean sweep left %d rows, want 2", c)
+	}
+}
