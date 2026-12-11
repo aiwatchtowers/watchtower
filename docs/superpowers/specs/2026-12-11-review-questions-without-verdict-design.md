@@ -24,6 +24,7 @@ No migration, no new kind, no new table.
 - Work it now — ask #1174.
 - Approach 2: teach agents to file `review` + `doc_path` + `questions` for a decision with long context, and make the verdict optional on a review that has questions — answering the questions is the answer — on the Mac and the phone; no migration, no new kind — ask #1177. Rejected there: (1) docs only, the verdict still required; (3) `kind: question` with a `doc_path`, which needs a table rebuild of `owner_asks`' CHECK.
 - Every Proposal below and all 11 items of "For the owner's ask" — approved with the spec, ask #1182 (round 2 of ask #1181), no comments.
+- The phone's question pager (Previous / Next question) on every review with questions, spec and plan reviews included (§5.3) — ask #1200.
 
 ## 1. The rule (Proposal)
 
