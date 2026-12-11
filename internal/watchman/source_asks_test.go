@@ -157,6 +157,30 @@ func TestAVerdictlessReviewIsAQuestionPrecedent(t *testing.T) {
 	require.True(t, *p.Parked)
 }
 
+// A verdict-optional review answered with a verdict is still a question
+// precedent flagged parked: the picks, then the verdict (#1260).
+func TestAVerdictOptionalReviewWithAVerdictIsAParkedQuestionPrecedent(t *testing.T) {
+	d := openSourceDB(t)
+	answer := strings.Replace(twoQuestionAnswer(0), `"verdict":""`, `"verdict":"changes"`, 1)
+	id := seedAsk(t, d, askSeed{kind: "review", title: "Review the importer notes", docPath: "docs/notes/importer.md",
+		payload: twoQuestionPayload, answer: answer, answeredAt: srcT0})
+	_, err := d.Exec(`UPDATE owner_asks SET doc_type = 'other' WHERE id = ?`, id)
+	require.NoError(t, err)
+
+	rows, err := d.AnsweredOwnerAsks(1, nil, false, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	p, ok, err := askPrecedent(1, rows[0])
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, clean("Which cache should the importer use?: sqlite\nShip it today?: no\nVerdict: changes"), p.Choice)
+	require.Equal(t, "", p.Category, "not CategoryReviewDoc: the labeller decides")
+	require.NotNil(t, p.IsDecision)
+	require.NotNil(t, p.Parked)
+	require.True(t, *p.IsDecision)
+	require.True(t, *p.Parked)
+}
+
 // A review with no verdict that is not verdict-optional (no questions, or a
 // spec/plan review with questions) cannot be read: skipped and counted.
 func TestAsksSource_ReviewWithoutVerdictSkippedUnlessVerdictOptional(t *testing.T) {

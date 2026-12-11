@@ -25,7 +25,7 @@ Situation and owner words are redacted (`Redact`: known secret shapes, bearer to
 
 | Source | Reads | Category |
 |---|---|---|
-| `ask` | answered owner asks; a review ask is a `review_doc` decision (verdict, comments as words); a review answered without a verdict (a verdict-optional one, `asks.VerdictOptional`, board #1260) is a question precedent (the document line and the questions, the owner's picks, then comments and note), stored with `IsDecision=true` and `Parked=true`: it stays retrievable as a precedent and `db.WatchmanBacktestCandidates` leaves it out of the backtest; a question or check ask is left for the labeller; dismissed, open, withdrawn and automation-made asks are left out | labelled / `review_doc` |
+| `ask` | answered owner asks; a review ask is a `review_doc` decision (verdict, comments as words); a verdict-optional review (`asks.VerdictOptional`, board #1260), answered with or without a verdict, is a question precedent (the document line and the questions, the owner's picks and then the verdict if one was given, then comments and note), stored with `IsDecision=true` and `Parked=true`: it stays retrievable as a precedent and `db.WatchmanBacktestCandidates` leaves it out of the backtest; a question or check ask is left for the labeller; dismissed, open, withdrawn and automation-made asks are left out | labelled / `review_doc` |
 | `review` | comments of a sent diff-review round, each round's outcome, an undone hunk (weight 2), a decided review lesson | `review_code` |
 | `spec` | the owner's marks on spec review findings (ok, comment, not useful) | `review_doc` |
 | `permission` | prompts the owner allowed or denied (pending, expired and answered-on-Mac are left out) | `permission` |

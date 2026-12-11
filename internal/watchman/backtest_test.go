@@ -847,12 +847,18 @@ func TestBacktestSkipsAVerdictOptionalReview(t *testing.T) {
 		`{"answers":[],"checklist":[],"comments":[],"note":"","verdict":"approved"}`, "spec")
 	btAddReviewAsks(t, d, wb, "Review the importer notes", 5, btT0.Add(100*time.Hour), twoQuestionPayload,
 		twoQuestionAnswer(0), "other")
+	// The same kind of review answered with a verdict (Request changes, or
+	// Approve from an older client) is parked by the twin too: left out.
+	withVerdict := strings.Replace(twoQuestionAnswer(0), `"verdict":""`, `"verdict":"changes"`, 1)
+	btAddReviewAsks(t, d, wb, "Review the cache decision", 5, btT0.Add(200*time.Hour), twoQuestionPayload,
+		withVerdict, "other")
 	gen, judge := &btGen{}, &btJudge{}
 	_, err := Backtest(context.Background(), d, gen, judge, nil, wb, "", btT0.Add(1000*time.Hour))
 	require.NoError(t, err)
 	require.Len(t, gen.decideIn, 30)
 	for _, in := range gen.decideIn {
 		require.NotContains(t, in.Situation, "Review the importer notes", "a verdict-less review is never hidden")
+		require.NotContains(t, in.Situation, "Review the cache decision", "a verdict-optional review with a verdict is never hidden")
 	}
 	_, rows := btRows(t, d, wb)
 	require.Equal(t, 30, rows[CategoryReviewDoc].Total)

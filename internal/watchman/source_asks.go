@@ -90,12 +90,16 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 		if r.DocType != "" {
 			doc += " (" + r.DocType + ")"
 		}
-		if answer.Verdict == "" {
-			if !asks.VerdictOptional(r.Kind, r.DocType, payload) {
-				return db.WatchmanPrecedent{}, false, errors.New("review answer has no verdict")
-			}
+		// A verdict-optional review maps as a question precedent whether or
+		// not the owner also gave a verdict (Request changes, or Approve from
+		// an older client): the twin parks every such review, so none of
+		// them may become a backtest candidate (#1260).
+		if asks.VerdictOptional(r.Kind, r.DocType, payload) {
 			reviewQuestionPrecedent(&p, r, doc, payload, answer)
 			break
+		}
+		if answer.Verdict == "" {
+			return db.WatchmanPrecedent{}, false, errors.New("review answer has no verdict")
 		}
 		p.Category = CategoryReviewDoc
 		p.Situation = joinNonEmpty("\n", doc, head, focusText(payload.Focus), r.DocSnapshot)
@@ -114,15 +118,18 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 	return p, true, nil
 }
 
-// reviewQuestionPrecedent maps a review answered without a verdict (a
-// verdict-optional one, asks.VerdictOptional) as a question precedent: the
-// document line and the questions, the owner's picks, then the comments and
-// the note; the labeller sets its category. The twin parks such a review, so
-// it is flagged a parked decision: retrieval still sees it, the backtest
-// (db.WatchmanBacktestCandidates) never scores it.
+// reviewQuestionPrecedent maps a verdict-optional review
+// (asks.VerdictOptional) as a question precedent: the document line and the
+// questions, the owner's picks (then the verdict, when one was given), then
+// the comments and the note; the labeller sets its category. The twin parks
+// such a review, so it is flagged a parked decision: retrieval still sees
+// it, the backtest (db.WatchmanBacktestCandidates) never scores it.
 func reviewQuestionPrecedent(p *db.WatchmanPrecedent, r db.WatchmanAskRow, doc string, payload asks.Payload, answer asks.Answer) {
 	p.Situation = joinNonEmpty("\n", doc, AskSituation(r.Title, r.Summary, r.Changes, payload.Questions))
 	p.Choice, p.OwnerWords = questionChoice(payload.Questions, answer.Answers)
+	if answer.Verdict != "" {
+		p.Choice = joinNonEmpty("\n", p.Choice, "Verdict: "+answer.Verdict)
+	}
 	p.OwnerWords = joinNonEmpty("\n", p.OwnerWords, commentsText(answer.Comments), answer.Note)
 	yes := true
 	p.IsDecision, p.Parked = &yes, &yes
