@@ -3,6 +3,7 @@ package sessionfeed
 import (
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 	"time"
@@ -30,6 +31,9 @@ func AskLookupFor(d *db.DB, workbenchID int64) AskLookup {
 		}
 		text, _, err := asks.RenderStored(a.Kind, a.DocType, a.Payload, a.Answer)
 		if err != nil {
+			// The feed still shows the ask by its title; the refusal is logged
+			// so an answer that stopped rendering is not lost without a trace.
+			log.Printf("sessionfeed: ask %d: answer not rendered: %v", id, err)
 			return a.Title, "", true
 		}
 		return a.Title, text, true
