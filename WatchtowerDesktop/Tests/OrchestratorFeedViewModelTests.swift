@@ -26,6 +26,13 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         var coachReason: String?
         var opened: [Int64] = []
         var liveSessions: Set<Int64> = []
+        /// nil: the sessions could not be read.
+        var sessionsRead = true
+        var interrupted: [Int64: String] = [:]
+        var interruptedError: Error?
+        var interruptedCalls = 0
+        var stamp: String?
+        var stampCalls = 0
         var setupOpened = 0
         var turnRunning = false
         var paused = false
@@ -86,18 +93,33 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                 }
                 if let error { throw error }
             },
-            mergeIsSet: { [world] in world.mergeSet },
+            mergeIsSet: { [world] in await world.mergeSet },
             coach: { [world] id, accept in
                 world.coachCalls.append((id, accept))
                 return world.coachReason
             },
             openSession: { [world] id in
                 world.opened.append(id)
-                return world.liveSessions.contains(id)
+                guard world.sessionsRead else { return .unread }
+                return world.liveSessions.contains(id) ? .shown : .gone
             },
             openProjectSetup: { [world] in world.setupOpened += 1 },
             turnRuns: { [world] _ in world.turnRunning },
-            backgroundPaused: { [world] in world.paused }
+            backgroundPaused: { [world] in world.paused },
+            interrupted: { [world] _ in
+                let (lines, error) = await MainActor.run { () -> ([Int64: String], Error?) in
+                    world.interruptedCalls += 1
+                    return (world.interrupted, world.interruptedError)
+                }
+                if let error { throw error }
+                return lines
+            },
+            changeStamp: { [world] in
+                await MainActor.run {
+                    world.stampCalls += 1
+                    return world.stamp
+                }
+            }
         )
         let journal = journal ?? WatchmanJournalViewModel { .init(nights: [], deciding: []) }
         // The test moves the clock itself: a wake never fires on its own, it
@@ -200,7 +222,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         let vm = try model(world([]), journal: journal)
         XCTAssertEqual(journal.scope, 1, "the console's journal shows its own workbench")
         await journal.load()
-        XCTAssertEqual(journal.judgement(30)?.canJudge, true)
+        XCTAssertEqual(journal.feedState(30)?.canJudge, true)
 
         await vm.ok(30)
         let written = await writes.all
@@ -239,21 +261,26 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertNil(vm.mergeErrors[50])
     }
 
-    func testMergedRefusedChangedDropsCard() async throws {
+    func testMergedRefusalStaysUntilTheReadDropsTheCard() async throws {
         let world = world([merge(), merge(51)])
         world.mergedError = TowerWriteError("The item changed.", code: .changed)
         let vm = try model(world)
         await vm.reload()
         await vm.merged(try XCTUnwrap(world.snapshot.entries.first?.merge), anyway: false)
-        let shown = vm.days.flatMap(\.entries).map(\.id)
-        XCTAssertEqual(shown, ["merge-51"], "the changed card goes; the other stays")
-        XCTAssertNil(vm.mergeErrors[50])
+        // Go keeps the card when the item changed under it: the reread decides, the refusal is shown.
+        XCTAssertEqual(vm.days.flatMap(\.entries).map(\.id), ["merge-50", "merge-51"])
+        XCTAssertEqual(vm.mergeErrors[50], "The item changed.")
 
-        // Any other failure keeps the card with the reason.
         world.mergedError = TowerWriteError("The daemon is not running.")
         await vm.merged(try XCTUnwrap(world.snapshot.entries.last?.merge), anyway: false)
         XCTAssertEqual(vm.mergeErrors[51], "The daemon is not running.")
+
+        // The read no longer holds card 50: its error goes with it.
+        world.snapshot.entries.removeFirst()
+        await vm.reload()
         XCTAssertEqual(vm.days.flatMap(\.entries).map(\.id), ["merge-51"])
+        XCTAssertNil(vm.mergeErrors[50])
+        XCTAssertEqual(vm.mergeErrors[51], "The daemon is not running.")
     }
 
     // MARK: - Undo
@@ -343,40 +370,126 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
     }
 
     func testClearedActionsFolded() async throws {
-        let vm = try model(world([action(20, cleared: true), action(21), message(10)]))
+        let held = action(19, at: "2026-12-10T09:00:00Z", tool: "stop_session", status: "pending", cleared: true)
+        let vm = try model(world([held, action(20, cleared: true), action(21), message(10)]))
         await vm.reload()
         let today = try XCTUnwrap(vm.days.last)
         XCTAssertEqual(today.cleared.map(\.id), ["action-20"])
-        XCTAssertEqual(today.entries.map(\.id), ["action-21", "message-10"])
+        XCTAssertEqual(today.entries.map(\.id), ["action-19", "action-21", "message-10"],
+                       "a held call of a cleared chat keeps its Confirm card in the day")
         XCTAssertEqual(OrchestratorFeedViewModel.clearedTitle, "Earlier actions (chat cleared)")
     }
 
     // MARK: - Now and failures
 
-    func testNowPausedAndError() async throws {
+    func testNowStaleBannerUnderTheBody() async throws {
         let world = world([])
         world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "a session finished",
                                                 builtAt: Self.date("2026-12-10T11:40:00Z"), error: "quota")
         world.paused = true
         let vm = try model(world)
         await vm.reload()
-        let card = try XCTUnwrap(vm.nowCard)
-        XCTAssertEqual(card.meta, "11:40, a session finished")
+        let card = vm.nowCard
+        XCTAssertEqual(card.header, "Now · 11:40, a session finished")
         XCTAssertEqual(card.banner, "Summary from 11:40 — could not refresh (quota). The feed below is live.")
-        XCTAssertTrue(card.paused)
+        XCTAssertTrue(card.bannerIsError, "a failed build outranks the paused line")
         XCTAssertEqual(card.body, "Billing is in review.")
+    }
+
+    func testNowPausedKeepsRefresh() async throws {
+        let world = world([])
+        world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
+                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil)
+        world.paused = true
+        let vm = try model(world)
+        await vm.reload()
+        XCTAssertEqual(vm.nowCard.banner, "paused — Refresh to update")
+        XCTAssertFalse(vm.nowCard.bannerIsError)
+        // D16: Refresh still works while paused.
+        let reads = world.reads
+        await vm.refreshNow()
+        XCTAssertGreaterThan(world.reads, reads)
+        XCTAssertNil(vm.refreshError)
+    }
+
+    func testNowMissingOrEmptyKeepsTheCard() async throws {
+        let world = world([])
+        let vm = try model(world)
+        await vm.reload()
+        XCTAssertEqual(vm.nowCard, OrchestratorNowCard(body: "", header: "Now", banner: nil, bannerIsError: false))
+
+        // The first build failed: no body, no time, the banner still says why.
+        world.snapshot.now = OrchestratorNowRow(body: "", trigger: "", builtAt: nil, error: "Claude limit")
+        await vm.reload()
+        XCTAssertEqual(vm.nowCard.body, "")
+        XCTAssertEqual(vm.nowCard.banner, "Could not refresh (Claude limit). The feed below is live.")
     }
 
     func testInterruptedHasNoTryAgain() async throws {
         let cut = action(23, tool: "stop_session", status: "failed", error: OrchestratorFeedQueries.interruptedReason,
                          interrupted: "The Mac quit during the call.")
-        let vm = try model(world([cut]))
+        let world = world([cut])
+        let vm = try model(world)
         await vm.reload()
         let line = vm.line(try XCTUnwrap(cut.action))
         XCTAssertEqual(line.mark, .failed)
-        XCTAssertEqual(line.text, "Interrupted — result unknown…")
+        XCTAssertEqual(line.text, "Interrupted — result unknown.")
         XCTAssertEqual(line.detail, "The Mac quit during the call.")
         XCTAssertFalse(line.offersTryAgain)
+        XCTAssertEqual(world.interruptedCalls, 0, "a line the read carries is not asked for")
+    }
+
+    func testInterruptedLineAskedOnceFromGo() async throws {
+        let cut = action(23, tool: "stop_session", status: "failed", error: OrchestratorFeedQueries.interruptedReason)
+        let quiet = action(24, tool: "say", status: "failed", error: OrchestratorFeedQueries.interruptedReason)
+        let world = world([cut, quiet])
+        world.interrupted = [23: "Now: no session on #63 since the call."]
+        let vm = try model(world)
+        await vm.reload()
+        XCTAssertEqual(vm.line(try XCTUnwrap(cut.action)).detail, "Now: no session on #63 since the call.")
+        XCTAssertNil(vm.line(try XCTUnwrap(quiet.action)).detail, "nothing to read: no detail")
+        await vm.reload()
+        XCTAssertEqual(world.interruptedCalls, 1, "an answer, an empty one too, is kept")
+
+        // The tower does not answer: Go's own words for an unreadable state.
+        let later = action(25, tool: "stop_session", status: "failed", error: OrchestratorFeedQueries.interruptedReason)
+        world.snapshot.entries.append(later)
+        world.interruptedError = TowerWriteError("The daemon is not running.")
+        await vm.reload()
+        XCTAssertEqual(vm.line(try XCTUnwrap(later.action)).detail, "What it left could not be read")
+    }
+
+    func testTickReadsOnlyAfterACommit() async throws {
+        let world = world([])
+        world.stamp = "1-0"
+        let vm = try model(world)
+        await vm.reload()
+        let reads = world.reads
+        await vm.tick()
+        await vm.tick()
+        XCTAssertEqual(world.reads, reads, "no commit since: nothing is read")
+        world.turnRunning = true
+        await vm.tick()
+        XCTAssertTrue(vm.composerDisabled, "the turn is followed on every tick")
+        world.stamp = "2-0"
+        await vm.tick()
+        XCTAssertEqual(world.reads, reads + 1)
+        world.stamp = nil
+        await vm.tick()
+        await vm.tick()
+        XCTAssertEqual(world.reads, reads + 3, "an unknown stamp reads every time")
+    }
+
+    func testReloadLoadsTheJournal() async throws {
+        let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "check", question: "Use EUR?",
+                                choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: .none)
+        let vm = try model(world([]), journal: journal)
+        XCTAssertNil(journal.feedState(30))
+        await vm.reload()
+        XCTAssertEqual(journal.feedState(30)?.canJudge, true, "OK / Correct… render from the console's own read")
     }
 
     // MARK: - Coach, sessions, setup edits
@@ -386,6 +499,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         let vm = try model(world)
         await vm.reload()
         await vm.decideCoach(try XCTUnwrap(world.snapshot.entries[0].coach), accept: true)
+        XCTAssertNil(vm.coachErrors[60], "a decision that landed shows no reason")
         XCTAssertEqual(vm.days.flatMap(\.entries).map(\.id), ["coach-61"])
 
         world.coachReason = "The proposal was already declined."
@@ -403,11 +517,55 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         let vm = try model(world)
         await vm.reload()
         XCTAssertEqual(vm.line(try XCTUnwrap(stop.action)).session, 63)
-        vm.openSession(62)
+        await vm.openSession(62)
         XCTAssertNil(vm.notice)
-        vm.openSession(63)
-        XCTAssertEqual(vm.notice, "Session #63 was deleted.")
-        XCTAssertEqual(world.opened, [62, 63])
+        await vm.openSession(63)
+        XCTAssertEqual(vm.notice, "That session no longer exists.")
+        // The sessions could not be read: nothing is called gone.
+        world.sessionsRead = false
+        await vm.openSession(64)
+        XCTAssertNil(vm.notice)
+        XCTAssertEqual(world.opened, [62, 63, 64])
+    }
+
+    func testSessionGroupHeader() async throws {
+        let item = WatchmanItem(id: 101, workbenchID: 1, sessionID: 62, kind: "check", question: "Use EUR?",
+                                choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: .none)
+        var group = watchman(items: 3, at: "2026-12-10T11:40:00Z")
+        group.watchman?.items[0].at = "2026-12-10T09:05:00Z"
+        group.watchman?.items[2].outcome = "parked"
+        group.watchman?.items[2].parkReason = "merging into main is yours"
+        let vm = try model(world([group]), journal: journal)
+        await vm.reload()
+        let header = try XCTUnwrap(vm.group(group))
+        XCTAssertEqual(header.title, "#62 Build billing")
+        XCTAssertEqual(header.summary, "Watchman decided 2 · 1 unsure · parked — merging into main is yours")
+        XCTAssertEqual(header.span, "09:05–11:40")
+        XCTAssertTrue(header.parked)
+        XCTAssertTrue(header.isExpanded, "an item still to judge opens the group")
+        XCTAssertEqual(header.items.map(\.id), ["item-100", "item-101", "item-102"])
+        XCTAssertEqual(header.items[1].state?.canJudge, true)
+
+        vm.toggleGroup(group)
+        XCTAssertEqual(vm.group(group)?.isExpanded, false)
+
+        let settled = watchman(items: 1, at: "2026-12-10T11:40:00Z")
+        XCTAssertEqual(vm.group(settled)?.span, "11:40")
+        XCTAssertEqual(vm.group(settled)?.isExpanded, false, "nothing to judge: folded")
+    }
+
+    func testOwnerBubbleStaysInTheColumn() {
+        XCTAssertEqual(OrchestratorMessageView.bubbleWidth(500), 350)
+        XCTAssertEqual(OrchestratorMessageView.bubbleWidth(1_400), ProjectConsoleView.maxWidth * 0.7)
+    }
+
+    func testConfirmCardShowsReadableArgs() {
+        XCTAssertEqual(OrchestratorFeedViewModel.argsLines("{\"session_id\":63,\"text\":\"Stop now\"}"),
+                       ["session id: 63", "text: Stop now"])
+        XCTAssertEqual(OrchestratorFeedViewModel.argsLines(""), [])
     }
 
     func testSetupEditShowsDiff() async throws {

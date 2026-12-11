@@ -65,24 +65,39 @@ package struct OrchestratorNowRow: Equatable, Sendable {
 /// The Mac's read of Go's `orchestrator.Feed`: the same sources, grouping
 /// and order. Both read `internal/orchestrator/testdata/feed_cases.json`.
 /// What an interrupted action left (`AfterInterrupted`) is Go's alone: the
-/// line reads "result unknown" without it.
+/// feed model asks the tower's `orchestrator.feed` for it.
 package enum OrchestratorFeedQueries {
     /// The chat's context type (`db.OrchestratorContextType`).
     package static let contextType = "orchestrator"
     /// An interrupted action's error (`orchestrator.InterruptedReason`).
     package static let interruptedReason = "interrupted — result unknown"
 
-    package static func feed(_ db: Database, workbenchID wb: Int64, since: Date) throws -> [OrchestratorFeedEntry] {
+    /// `timeZone` names the twin groups' local days (Go's `time.Local`).
+    package static func feed(
+        _ db: Database,
+        workbenchID wb: Int64,
+        since: Date,
+        timeZone: TimeZone = .current
+    ) throws -> [OrchestratorFeedEntry] {
         let cutoff = FeedStamp(since)
         let sinceText = FeedStamp.rfc3339(seconds: cutoff.wholeSeconds)
         let conv = try conversationID(db, workbenchID: wb) ?? 0
         var out: [Keyed] = []
         out += try messages(db, conversation: conv, cutoff: cutoff)
         out += try actions(db, workbenchID: wb, conversation: conv, cutoff: cutoff, since: sinceText)
-        out += try twin(db, workbenchID: wb, cutoff: cutoff, since: sinceText)
+        out += try twin(db, workbenchID: wb, cutoff: cutoff, since: sinceText, timeZone: timeZone)
         out += try merges(db, workbenchID: wb)
         out += try coach(db, workbenchID: wb)
         return out.map(\.entry).sorted { $0.sortKey < $1.sortKey }
+    }
+
+    /// Changes whenever any connection commits: the writer connection's
+    /// `PRAGMA data_version` (another connection's commit, another process
+    /// included) with its own `total_changes` (its own). The console's
+    /// reread compares it before reading the feed again.
+    package static func changeStamp(_ db: Database) throws -> String {
+        let version = try Int64.fetchOne(db, sql: "PRAGMA data_version") ?? 0
+        return "\(version)-\(db.totalChangesCount)"
     }
 
     /// The workbench's orchestrator chat; nil = none yet.
@@ -198,7 +213,15 @@ package enum OrchestratorFeedQueries {
         }
     }
 
-    private static func twin(_ db: Database, workbenchID wb: Int64, cutoff: FeedStamp, since: String) throws -> [Keyed] {
+    private static func twin(
+        _ db: Database,
+        workbenchID wb: Int64,
+        cutoff: FeedStamp,
+        since: String,
+        timeZone: TimeZone
+    ) throws -> [Keyed] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
         let rows = try Row.fetchAll(db, sql: """
             SELECT x.id, x.source, x.session_id, x.target_id, COALESCE(s.title, '') AS title, x.at, x.kind, x.state,
                 x.outcome, x.question, x.choice, x.rationale, x.park_reason, x.decision, x.why
@@ -223,7 +246,7 @@ package enum OrchestratorFeedQueries {
             guard at.nanos >= cutoff.nanos else { continue }
             let session: Int64 = row["session_id"]
             var target: Int64 = row["target_id"]
-            let day = dayFormatter.string(from: at.date)
+            let day = dayKey(at.date, calendar: calendar)
             let id: String
             if session == 0 {
                 id = "watchman-target-\(target)-\(day)"
@@ -315,11 +338,10 @@ package enum OrchestratorFeedQueries {
     }
 
     /// The twin group's day: local, as Go's `Local().Format(time.DateOnly)`.
-    private static var dayFormatter: DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
+    /// Calendar arithmetic, no formatter built per row.
+    static func dayKey(_ date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 }
 

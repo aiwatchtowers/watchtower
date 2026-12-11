@@ -236,6 +236,20 @@ extension WorkbenchesViewModel {
         setLayout(updated, projectID: projectID)
     }
 
+    /// The project console's **Open #N** (#2731 §4.2): that session on
+    /// screen — shown, never started (a stopped one offers Resume), never
+    /// another session in its place. A session started since the last read
+    /// is read first.
+    func revealSessionOnly(projectID: Int64, sessionID: Int64) async -> SessionReveal {
+        if pendingDeletes.ids.contains(sessionID) { return .gone }
+        if terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) != true {
+            guard await loadSessions(projectID: projectID) else { return .unread }
+        }
+        guard terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return .gone }
+        await revealTerminal(projectID: projectID, sessionID: sessionID)
+        return .shown
+    }
+
     /// A level-2 click on a session — or a pick in the collapsed header's
     /// switcher, or ⌘N — in the workbench on screen: it is opened (one not
     /// running starts) and put on screen like any panel click.
@@ -1032,4 +1046,14 @@ extension WorkbenchesViewModel {
         guard let sessionID = WorkspaceLayout.sessionID(ofAny: pane) else { return pane }
         return orderedSessions(projectID: projectID).contains { $0.id == sessionID } ? pane : nil
     }
+}
+
+/// What the console's **Open #N** found (`revealSessionOnly`).
+enum SessionReveal: Equatable {
+    /// On screen.
+    case shown
+    /// Deleted, waiting in the Undo batch, or another workbench's.
+    case gone
+    /// The sessions could not be read; the read reports itself.
+    case unread
 }

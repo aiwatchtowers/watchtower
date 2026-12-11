@@ -259,6 +259,12 @@ func TestOrchestratorFeed_SortKeyRecoversTheOrder(t *testing.T) {
 // Desktop's OrchestratorFeedQueriesTests runs too: both reads give the same
 // entries in the same order.
 func TestOrchestratorFeed_SharedCases(t *testing.T) {
+	// The cases' days are UTC days: pin the zone the groups' days are read
+	// in, as the Swift side passes UTC (an item at 09:00Z is the day before
+	// in UTC-10).
+	local := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = local })
 	raw, err := os.ReadFile("testdata/feed_cases.json")
 	require.NoError(t, err)
 	var file struct {

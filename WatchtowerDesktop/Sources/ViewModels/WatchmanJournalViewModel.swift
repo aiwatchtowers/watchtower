@@ -640,15 +640,27 @@ final class WatchmanJournalViewModel {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
-    /// An item of the nights read, or one being decided.
-    /// The project console's OK / Correct… on a twin item (spec 2026-12-09
-    /// §4.2): whether the owner can still judge it — the rule of a decided
-    /// card's `canJudge` — and what he said about it. Nil when the item is not
-    /// in the journal's nights.
-    func judgement(_ itemID: Int64) -> (canJudge: Bool, line: String?)? {
+    /// A twin item as the project console's session group draws it (spec
+    /// 2026-12-09 §4.2): the decided card's OK / Correct…, the correction's
+    /// delivery (with Retry) and a relevance close's Undo.
+    struct FeedState: Equatable {
+        /// OK / Correct… are offered: an unsure decision nobody judged yet.
+        var canJudge = false
+        var unsure = false
+        var feedbackLine: String?
+        var sendLine: String?
+        var sendFailed = false
+        var canUndo = false
+        var undoing = false
+    }
+
+    /// The item's feed state; nil when it is not in the journal's nights.
+    func feedState(_ itemID: Int64) -> FeedState? {
         guard let item = item(itemID) else { return nil }
-        let judgeable = item.unsure && item.feedback.isEmpty && !item.isAutofinish
-        return (judgeable, feedbackLine(item))
+        let card = decidedCard(item)
+        return FeedState(
+            canJudge: item.unsure && card.canJudge, unsure: item.unsure, feedbackLine: card.feedbackLine,
+            sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing)
     }
 
     private func item(_ id: Int64) -> WatchmanItem? {

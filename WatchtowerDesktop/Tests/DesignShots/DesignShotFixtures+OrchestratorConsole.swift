@@ -7,15 +7,18 @@ import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
 /// The project console's feed (#2731 §4.2, Task 12) on fixture data: empty,
-/// busy (a turn runs, every entry kind), paused (background AI off) and a
-/// held call's Confirm card. Sample data only (`acme-web`, made-up ids).
+/// busy (a turn runs, every entry kind), paused (background AI off), stale
+/// (the last Now build failed) and a held call's Confirm card, each over the
+/// real composer. Sample data only (`acme-web`, made-up ids).
 @MainActor
 enum OrchestratorConsoleShotFixtures {
     private static var paths: [String] = []
+    private static var engines: [EmbeddedChatEngine] = []
 
     static func cleanUp() {
         paths.forEach { TestDatabase.cleanup(path: $0) }
         paths = []
+        engines = []
     }
 
     static var shots: [DesignShot] {
@@ -26,12 +29,14 @@ enum OrchestratorConsoleShotFixtures {
                        size: NSSize(width: 760, height: 720)),
             DesignShot(name: "orchestrator-console-paused", prepare: { try await feed(.paused) },
                        size: NSSize(width: 760, height: 420)),
+            DesignShot(name: "orchestrator-console-stale", prepare: { try await feed(.stale) },
+                       size: NSSize(width: 760, height: 420)),
             DesignShot(name: "orchestrator-console-confirm", prepare: { try await feed(.confirm) },
                        size: NSSize(width: 760, height: 420))
         ]
     }
 
-    private enum State { case empty, busy, paused, confirm }
+    private enum State { case empty, busy, paused, stale, confirm }
 
     private static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
@@ -48,6 +53,7 @@ enum OrchestratorConsoleShotFixtures {
         var deps = OrchestratorFeedViewModel.Deps.none
         deps.read = { _ in snapshot }
         deps.mergeIsSet = { state != .empty }
+        deps.interrupted = { _ in [13: "Now: no session on #63 since the call. Ask again to start it."] }
         deps.turnRuns = { _ in state == .busy }
         deps.backgroundPaused = { state == .paused }
         let clock: () -> Date = { date("2026-12-10T12:00:00Z") }
@@ -59,14 +65,11 @@ enum OrchestratorConsoleShotFixtures {
             deps: deps, now: clock, calendar: calendar, sleep: still)
         await model.reload()
         model.stop()
-        let composer = HStack {
-            Text(state == .busy ? "Watchman is answering…" : OrchestratorFeedViewModel.composerPlaceholder)
-                .foregroundStyle(.secondary)
-            Spacer()
+        let center = EmbeddedChatCenter { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: MemoryEmbeddedChatStore(), aiService: ScriptedAIService(), gate: gate)
         }
-        .padding(Spacing.regular)
-        .background(RoundedRectangle(cornerRadius: Radius.control).stroke(Stroke.hairlineColor))
-        .padding(Spacing.medium)
+        let engine = center.engine(for: OrchestratorChatSurface.spec(workbenchID: 1, conversationID: 5))
+        engines.append(engine)
         let prURL: (Int) -> URL? = { URL(string: "https://example.com/acme-web/pull/\($0)") }
         return AnyView(VStack(spacing: 0) {
             ProjectConsoleFeedView(model: model, pullRequestURL: prURL) {
@@ -75,7 +78,7 @@ enum OrchestratorConsoleShotFixtures {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: Radius.container).stroke(Stroke.hairlineColor))
             }
-            composer.opacity(model.composerDisabled ? 0.5 : 1)
+            ProjectConsoleComposer(feed: model, engine: engine, center: center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .detailBackground())
@@ -92,7 +95,11 @@ enum OrchestratorConsoleShotFixtures {
                                builtAt: date("2026-12-10T11:40:00Z"), error: nil)
         case .paused:
             OrchestratorNowRow(body: "Billing export is in review (PR #12).", trigger: "you asked",
-                               builtAt: date("2026-12-10T09:10:00Z"), error: "quota reached")
+                               builtAt: date("2026-12-10T09:10:00Z"), error: nil)
+        case .stale:
+            OrchestratorNowRow(body: "Billing export is in review (PR #12).", trigger: "after #58 finished",
+                               builtAt: date("2026-12-10T09:10:00Z"),
+                               error: "Claude limit, back at 15:00")
         }
     }
 
@@ -121,20 +128,27 @@ enum OrchestratorConsoleShotFixtures {
         args: String = "{}",
         reason: String = "",
         at: String,
-        undo: OrchestratorActionUndo? = nil
+        undo: OrchestratorActionUndo? = nil,
+        error: String = ""
     ) -> OrchestratorFeedEntry {
         entry("action-\(id)", .action, at: at) {
             $0.action = OrchestratorActionEntry(actionID: id, tool: tool, argsJSON: args, reason: reason, status: status,
-                                                resultJSON: result, error: "", turnID: "t1", cleared: false,
+                                                resultJSON: result, error: error, turnID: "t1", cleared: false,
                                                 movedFrom: 0, undo: undo)
         }
+    }
+
+    private static func watchmanItem(_ id: Int64, at: String, question: String) -> OrchestratorWatchmanItem {
+        OrchestratorWatchmanItem(id: id, source: "item", at: at, kind: "check", state: "done", outcome: "answered",
+                                 question: question, choice: "yes", rationale: "Matches the ledger.", parkReason: "",
+                                 decision: "", why: "")
     }
 
     private static func entries(_ state: State) -> [OrchestratorFeedEntry] {
         switch state {
         case .empty:
             return []
-        case .paused:
+        case .paused, .stale:
             return [message(1, "user", "Where is billing?", at: "2026-12-10T09:00:00Z"),
                     message(2, "assistant", "Billing export is in review as PR #12.", at: "2026-12-10T09:00:10Z")]
         case .confirm:
@@ -155,14 +169,22 @@ enum OrchestratorConsoleShotFixtures {
                 action(12, "take_back", status: "applied",
                        result: "{\"line\":\"Took #62 back\",\"session_id\":62,\"undo_until\":\"\(until)\"}",
                        at: "2026-12-10T11:58:00Z", undo: OrchestratorActionUndo(kind: "take_back", undoneAt: "")),
-                entry("watchman-61-2026-12-10", .watchman, at: "2026-12-10T10:30:00Z") {
+                action(13, "start_session", status: "failed", result: "{}", args: "{\"target_id\":2741}",
+                       at: "2026-12-10T10:10:00Z", error: OrchestratorFeedQueries.interruptedReason),
+                entry("watchman-57-2026-12-10", .watchman, at: "2026-12-10T10:30:00Z") {
                     $0.watchman = OrchestratorWatchmanEntry(
-                        sessionID: 61, targetID: 0, sessionTitle: "Billing export", day: "2026-12-10",
-                        items: [OrchestratorWatchmanItem(id: 100, source: "item", at: "2026-12-10T10:30:00Z",
-                                                         kind: "check", state: "done", outcome: "answered",
-                                                         question: "Round invoice totals to cents?", choice: "yes",
-                                                         rationale: "Matches the ledger.", parkReason: "",
-                                                         decision: "", why: "")])
+                        sessionID: 57, targetID: 0, sessionTitle: "Invoice PDF layout", day: "2026-12-10",
+                        items: [watchmanItem(100, at: "2026-12-10T09:40:00Z", question: "Round invoice totals to cents?"),
+                                watchmanItem(101, at: "2026-12-10T10:05:00Z", question: "Keep the old footer?"),
+                                watchmanItem(102, at: "2026-12-10T10:30:00Z", question: "Embed the font?")])
+                },
+                entry("watchman-56-2026-12-10", .watchman, at: "2026-12-10T10:40:00Z") {
+                    var parked = watchmanItem(103, at: "2026-12-10T10:40:00Z", question: "Merge into main?")
+                    parked.outcome = "parked"
+                    parked.state = "parked"
+                    parked.parkReason = "merging into main is yours"
+                    $0.watchman = OrchestratorWatchmanEntry(
+                        sessionID: 56, targetID: 0, sessionTitle: "Billing export", day: "2026-12-10", items: [parked])
                 },
                 entry("merge-50", .merge, at: "2026-12-10T11:00:00Z") {
                     $0.merge = OrchestratorMergeEntry(

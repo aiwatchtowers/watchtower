@@ -25,7 +25,8 @@ struct ProjectConsoleView: View {
                 ProjectConsoleFeedView(model: feed, pullRequestURL: pullRequestURL) {
                     WatchmanProjectSetupCard(workbenchID: project.id)
                 }
-                ProjectConsoleComposer(feed: feed, engine: engine, engineError: engineError)
+                ProjectConsoleComposer(feed: feed, engine: engine, center: appState.embeddedChatCenter,
+                                       engineError: engineError)
             } else {
                 ScrollView {
                     WatchmanProjectSetupCard(workbenchID: project.id)
@@ -39,8 +40,9 @@ struct ProjectConsoleView: View {
         .onChange(of: engine?.isBusy) { Task { await feed?.reload() } }
     }
 
-    /// Builds the feed and the chat for this project, then rereads them while
-    /// the tab is on screen: Go and the phone write the same rows.
+    /// Builds the feed and the chat for this project, then follows them while
+    /// the tab is on screen: Go and the phone write the same rows, so each
+    /// tick asks whether the database changed and reads only then.
     private func follow() async {
         feed?.stop()
         engine = nil
@@ -48,6 +50,8 @@ struct ProjectConsoleView: View {
         guard let model = appState.makeOrchestratorFeed(workbenchID: project.id) else { return }
         feed = model
         await model.reload()
+        // The merge card's Open PR needs the project's GitHub remote.
+        if vm.gitHubRepositories[project.id] == nil { await vm.loadGitHubRepository(project: project) }
         do {
             engine = try await appState.orchestratorEngine(workbenchID: project.id)
         } catch {
@@ -56,7 +60,7 @@ struct ProjectConsoleView: View {
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.rereadEvery)
             guard !Task.isCancelled else { break }
-            await model.reload()
+            await model.tick()
         }
         model.stop()
     }
@@ -68,15 +72,19 @@ struct ProjectConsoleView: View {
 
     static let maxWidth: CGFloat = 760
     /// Go, the daemon and the phone write the feed's rows from other
-    /// processes, which GRDB's observation does not see.
+    /// processes, which GRDB's observation does not see; a tick with no
+    /// commit since costs one `PRAGMA data_version`.
     static let rereadEvery: Duration = .seconds(3)
 }
 
 /// The project chat's composer: off while a turn of this chat runs, the
 /// phone's too (`composerDisabled`), or another process holds the turn.
+/// While on screen it marks its engine shown, so the center's idle sweep
+/// keeps it (a turn running here is not cut off).
 struct ProjectConsoleComposer: View {
     let feed: OrchestratorFeedViewModel
     let engine: EmbeddedChatEngine?
+    let center: EmbeddedChatCenter
     var engineError: String?
 
     var body: some View {
@@ -87,6 +95,7 @@ struct ProjectConsoleComposer: View {
             if let engine {
                 EmbeddedChatComposer(engine: engine, placeholder: OrchestratorFeedViewModel.composerPlaceholder)
                     .disabled(Self.isDisabled(feed: feed, engine: engine))
+                    .embeddedChatVisibility(engine.spec.key, in: center)
             }
         }
         .frame(maxWidth: ProjectConsoleView.maxWidth)
@@ -116,7 +125,7 @@ struct ProjectConsoleStrip: View {
     var body: some View {
         KitPaneStrip {
             HStack(spacing: Spacing.small) {
-                Circle().fill(WatchmanArmControl.tone).frame(width: 7, height: 7)
+                Circle().fill(WatchmanArmControl.tone).frame(width: IconSize.stateDot, height: IconSize.stateDot)
                 ProjectConsoleSummary(text: Self.summary(handed: handed, merge: merge))
             }
         } trailing: {

@@ -24,7 +24,12 @@ extension AppState {
         return embeddedChatCenter.engine(for: OrchestratorChatSurface.spec(workbenchID: workbenchID, conversationID: id))
     }
 
-    private func orchestratorDeps(pool: DatabasePool, workbenchID wb: Int64) -> OrchestratorFeedViewModel.Deps {
+    /// `coachRunner` stands in for the CLI in tests.
+    func orchestratorDeps(
+        pool: DatabasePool,
+        workbenchID wb: Int64,
+        coachRunner: (any CLIRunnerProtocol)? = nil
+    ) -> OrchestratorFeedViewModel.Deps {
         let tower = screenTower
         let dbPath = pool.path
         return OrchestratorFeedViewModel.Deps(
@@ -61,21 +66,30 @@ extension AppState {
                     WatchmanMergedRequest(requestID: $0, item: itemID, anyway: anyway)
                 }
             },
-            mergeIsSet: { [weak self] in
-                guard let setup = self?.watchmanCenter?.setup(workbench: wb) else { return true }
-                await setup.load()
-                return !setup.showsCard
+            mergeIsSet: {
+                // The stored choice, read from the database: no CLI per reread.
+                // A failed read keeps the card away rather than flashing it.
+                do {
+                    return try await pool.read { db in
+                        try WatchmanProjectSettingsQueries.rows(db, workbenchID: wb).map { $0.autoMerge != nil } ?? true
+                    }
+                } catch {
+                    NSLog("Orchestrator: reading workbench %lld's merge choice failed: %@", wb, "\(error)")
+                    return true
+                }
             },
             coach: { [weak self] id, accept in
-                await self?.decideCoachProposal(id: id, accept: accept) ?? "The app is not ready."
+                guard let self else { return "The app is not ready." }
+                // nil = it landed; only a missing app is a reason of its own.
+                return await self.decideCoachProposal(id: id, accept: accept, runner: coachRunner)
             },
             openSession: { [weak self] sessionID in
-                guard let workbenches = self?.workbenchesViewModel,
-                      workbenches.terminalSessions[wb]?.contains(where: { $0.id == sessionID }) == true else { return false }
-                Task { await workbenches.showSession(id: sessionID) }
-                return true
+                guard let workbenches = self?.workbenchesViewModel else { return .unread }
+                return await workbenches.revealSessionOnly(projectID: wb, sessionID: sessionID)
             },
-            openProjectSetup: { [weak self] in self?.workbenchesViewModel?.openProjectSetup(projectID: wb) },
+            openProjectSetup: { [weak self] in
+                self?.workbenchesViewModel?.openProjectSetup(projectID: wb, section: .watchman)
+            },
             turnRuns: { [weak self] conversationID in
                 guard let conversationID else { return false }
                 let key = OrchestratorChatSurface.key(workbenchID: wb, conversationID: conversationID)
@@ -87,7 +101,27 @@ extension AppState {
                     return false
                 }
             },
-            backgroundPaused: { [weak self] in self?.backgroundAI.isAllowed == false }
+            backgroundPaused: { [weak self] in self?.backgroundAI.isAllowed == false },
+            interrupted: { since in try await Self.interruptedLines(tower: tower, workbenchID: wb, since: since) },
+            changeStamp: { try? await pool.writeWithoutTransaction { try OrchestratorFeedQueries.changeStamp($0) } }
         )
+    }
+
+    /// What interrupted actions left, by action id, as Go reads it
+    /// (`orchestrator.feed` fills `interrupted` through `AfterInterrupted`).
+    nonisolated private static func interruptedLines(
+        tower: (any TowerSending)?,
+        workbenchID wb: Int64,
+        since: Date
+    ) async throws -> [Int64: String] {
+        guard let tower else { throw TowerWriteError(TowerText.didntConfirmMac) }
+        let feed: OrchestratorFeed = try await tower.perform(.orchestratorFeed) { _ in
+            OrchestratorFeedRequest(workbenchID: wb, since: FeedStamp.rfc3339(seconds: FeedStamp(since).wholeSeconds))
+        }
+        var lines: [Int64: String] = [:]
+        for entry in feed.entries {
+            if let action = entry.action { lines[action.actionID] = action.interrupted ?? "" }
+        }
+        return lines
     }
 }

@@ -1719,6 +1719,18 @@ extension EmbeddedChatEngineTests {
         XCTAssertFalse(argv.contains("stop the docs session"), "the owner's text travels on stdin")
         ai.finish()
         expectTrue(await waitIdle(engine))
+
+        // A surface with no compose keeps its argv: no compose flag, no compose args.
+        let plain = makeEngine(spec: base)
+        plain.send("hello")
+        await plain.finished()
+        let plainPersist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertEqual(plainPersist.composeArgs, [])
+        let plainArgv = WatchtowerAIService.persistArgs(plainPersist)
+        XCTAssertFalse(plainArgv.contains("--compose"))
+        XCTAssertFalse(plainArgv.contains("--turn-origin"))
+        ai.finish()
+        expectTrue(await waitIdle(plain))
     }
 
     /// Every other surface keeps its Swift replay and sends no compose flag;

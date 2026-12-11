@@ -47,7 +47,7 @@ struct OrchestratorActionLine: Equatable {
     /// "Open #62".
     let session: Int64?
     let undo: Undo
-    /// The undo's own answer this run ("Undone", "changed after — not undone").
+    /// The undo's own answer this run (Go's line, e.g. "changed after — not undone").
     let undoNote: String?
     /// A refusal that points at a place: `setup_card` or `project_setup`.
     let opens: String?
@@ -67,15 +67,46 @@ struct OrchestratorActionLine: Equatable {
     var offersTryAgain: Bool { false }
 }
 
-/// The Now card (spec §4.2, §6.4).
+/// The Now card (spec §4.2, §6.4, §7): always on top, Refresh included,
+/// even before the first paragraph was built.
 struct OrchestratorNowCard: Equatable {
+    /// Empty before the first build (or when it failed before any body).
     let body: String
-    /// "14:02, after #58 finished".
-    let meta: String
-    /// Stale or failed: "Summary from 14:02 — could not refresh (…). The feed below is live."
+    /// "Now · 14:02, after #58 finished".
+    let header: String
+    /// The line under the body (§7 "Now build"): the last build failed
+    /// ("Summary from 14:02 — could not refresh (…). The feed below is
+    /// live.") or background AI is paused ("paused — Refresh to update").
     let banner: String?
-    /// Background AI is paused: "paused — Refresh to update".
-    let paused: Bool
+    /// The banner is a failure (drawn as a warning), not the paused line.
+    let bannerIsError: Bool
+}
+
+/// A session group (spec §4.2 "Session group"): dot, `#id title`, one-line
+/// summary, time span; expands to its items.
+struct OrchestratorSessionGroup: Equatable {
+    struct Item: Identifiable, Equatable {
+        /// `source-id`: a twin item and a twin decision may share an id.
+        let id: String
+        let item: OrchestratorWatchmanItem
+        /// "parked — merging into main is yours"; nil = not parked.
+        let parkedLine: String?
+        /// The journal's state of a twin item (`source == "item"`): OK /
+        /// Correct…, the correction's delivery, a relevance close's undo.
+        let state: WatchmanJournalViewModel.FeedState?
+    }
+
+    let id: String
+    let sessionID: Int64
+    /// "#57 Invoice PDF layout".
+    let title: String
+    /// "Watchman decided 3 · 1 unsure", "parked — merging into main is yours".
+    let summary: String
+    /// "11:40–13:55", or one time.
+    let span: String
+    let parked: Bool
+    let isExpanded: Bool
+    let items: [Item]
 }
 
 /// The project console's feed, Now card, cards and composer state (spec
@@ -101,30 +132,45 @@ final class OrchestratorFeedViewModel {
         var refresh: @Sendable () async throws -> Void
         /// `watchman.merged`: I merged it / Check again (false), Settle anyway (true).
         var merged: @Sendable (_ itemID: Int64, _ anyway: Bool) async throws -> Void
-        /// Whether the project has its own `auto_merge` (the setup card goes then).
-        var mergeIsSet: @MainActor () async -> Bool
+        /// Whether the project has its own `auto_merge` (the setup card goes
+        /// then): a database read, cheap enough for every reread.
+        var mergeIsSet: @Sendable () async -> Bool
         /// Coach Accept (true) / Decline (false); nil = done, else the reason.
         var coach: @MainActor (_ proposalID: Int64, _ accept: Bool) async -> String?
-        /// Shows the Session view on that session; false = it is gone.
-        var openSession: @MainActor (_ sessionID: Int64) -> Bool
+        /// Puts that session on screen, never resuming it.
+        var openSession: @MainActor (_ sessionID: Int64) async -> SessionReveal
         var openProjectSetup: @MainActor () -> Void
         /// A turn of this chat runs: this Mac's own or another process's
         /// (the phone's, through the turn lock).
         var turnRuns: @MainActor (_ conversationID: Int64?) -> Bool
         /// Background AI is paused.
         var backgroundPaused: @MainActor () -> Bool
+        /// What interrupted actions left (Go's `AfterInterrupted`, through
+        /// the tower's `orchestrator.feed`), by action id.
+        var interrupted: @Sendable (_ since: Date) async throws -> [Int64: String]
+        /// A stamp that moves on every commit to the database (any process);
+        /// nil = unknown, read again.
+        var changeStamp: @Sendable () async -> String?
 
         static var none: Self {
             Self(read: { _ in .empty }, undo: { _ in OrchestratorUndoResult(applied: false, text: "") },
                  clear: {}, refresh: {}, merged: { _, _ in }, mergeIsSet: { true }, coach: { _, _ in nil },
-                 openSession: { _ in false }, openProjectSetup: {}, turnRuns: { _ in false },
-                 backgroundPaused: { false })
+                 openSession: { _ in .shown }, openProjectSetup: {}, turnRuns: { _ in false },
+                 backgroundPaused: { false }, interrupted: { _ in [:] }, changeStamp: { nil })
         }
     }
 
     static let composerPlaceholder = "Ask about the project, nudge a session, change the setup…"
     static let clearedTitle = "Earlier actions (chat cleared)"
     static let undoingText = "Undoing…"
+    /// The mockup's interrupted line; what it left goes under it.
+    static let interruptedText = "Interrupted — result unknown."
+    /// Go's own words when what an interrupted call left cannot be read.
+    static let interruptedUnreadable = "What it left could not be read"
+    /// D16 / §6.4.
+    static let pausedLine = "paused — Refresh to update"
+    /// The app's words for a session that is gone (`showSession`).
+    static let sessionGone = "That session no longer exists."
     /// How far back the feed reads.
     static let windowDays = 7
 
@@ -141,17 +187,23 @@ final class OrchestratorFeedViewModel {
     /// Refresh's own failure, shown as the Now banner.
     private(set) var refreshError: String?
     private(set) var refreshing = false
-    /// A line about the last gesture that went nowhere ("Session #62 was deleted.").
+    /// A line about the last gesture that went nowhere ("That session no longer exists.").
     private(set) var notice: String?
     private(set) var undoing: Set<Int64> = []
     private(set) var undoNotes: [Int64: String] = [:]
     private(set) var mergeErrors: [Int64: String] = [:]
     private(set) var coachErrors: [Int64: String] = [:]
-    /// Cards a gesture settled, hidden before the reread drops them.
-    private(set) var hiddenMerges: Set<Int64> = []
+    /// Coach cards a decision settled, hidden before the reread drops them.
+    /// (A merge card waits for the reread: Go decides whether it goes.)
     private(set) var hiddenCoach: Set<Int64> = []
+    /// What interrupted actions left, by action id ("" = nothing to read):
+    /// asked once per action.
+    private(set) var interruptedLines: [Int64: String] = [:]
     /// Days the owner opened or folded; any other day is open only when it is today.
     private var toggled: [Date: Bool] = [:]
+    /// Session groups the owner opened or folded; any other one is open
+    /// while it holds an item the owner can still judge.
+    private var groupToggled: [String: Bool] = [:]
     /// Bumped when the clock passes a point the feed changes at (a take-back's
     /// `undo_until`, midnight): computed rows read `now()` again.
     private(set) var clockTick = 0
@@ -162,6 +214,10 @@ final class OrchestratorFeedViewModel {
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
     @ObservationIgnored private var wake: Task<Void, Never>?
     @ObservationIgnored private var readToken = 0
+    /// The change stamp the last read saw; a tick with the same stamp reads nothing.
+    @ObservationIgnored private var stamp: String?
+    @ObservationIgnored private let dayTitle: DateFormatter
+    @ObservationIgnored private let clockFormat: DateFormatter
 
     init(
         workbenchID: Int64,
@@ -179,6 +235,15 @@ final class OrchestratorFeedViewModel {
         self.now = now
         self.calendar = calendar
         self.sleep = sleep
+        dayTitle = DateFormatter()
+        dayTitle.calendar = calendar
+        dayTitle.timeZone = calendar.timeZone
+        dayTitle.setLocalizedDateFormatFromTemplate("EEE d MMM")
+        clockFormat = DateFormatter()
+        clockFormat.calendar = calendar
+        clockFormat.timeZone = calendar.timeZone
+        clockFormat.locale = Locale(identifier: "en_US_POSIX")
+        clockFormat.dateFormat = "HH:mm"
         journal.scope = workbenchID
     }
 
@@ -189,19 +254,39 @@ final class OrchestratorFeedViewModel {
 
     // MARK: - Reads
 
-    /// Rereads the feed, the Now row, the setup card's rule and the turn state.
+    /// The console's 3 s tick: the feed is read again only when the
+    /// database changed since the last read (one `PRAGMA` otherwise); the
+    /// turn state is followed either way (the turn lock is a file, not a row).
+    func tick() async {
+        let current = await deps.changeStamp()
+        if let current, current == stamp {
+            followTurn()
+            return
+        }
+        await reload(stamp: current)
+    }
+
+    /// Rereads the feed, the Now row, the setup card's rule, the journal
+    /// (OK / Correct… read it) and the turn state.
     func reload() async {
+        await reload(stamp: await deps.changeStamp())
+    }
+
+    private func reload(stamp current: String?) async {
         readToken += 1
         let token = readToken
         let since = calendar.date(byAdding: .day, value: -Self.windowDays, to: calendar.startOfDay(for: now())) ?? now()
         do {
             let read = try await deps.read(since)
             let mergeSet = await deps.mergeIsSet()
+            await journal.load()
             guard token == readToken else { return }
+            stamp = current
             snapshot = read
             showsSetupCard = !mergeSet
             loadError = nil
-            hiddenMerges.formIntersection(Set(read.entries.compactMap { $0.merge?.itemID }))
+            let merges = Set(read.entries.compactMap { $0.merge?.itemID })
+            mergeErrors = mergeErrors.filter { merges.contains($0.key) }
             hiddenCoach.formIntersection(Set(read.entries.compactMap { $0.coach?.proposalID }))
         } catch is CancellationError {
             return
@@ -211,6 +296,30 @@ final class OrchestratorFeedViewModel {
         }
         followTurn()
         scheduleWake()
+        await readInterrupted(since: since, token: token)
+    }
+
+    private func isUnreadInterruption(_ action: OrchestratorActionEntry) -> Bool {
+        action.error == OrchestratorFeedQueries.interruptedReason && action.interrupted == nil
+            && interruptedLines[action.actionID] == nil
+    }
+
+    /// Go alone reads what an interrupted call left (`AfterInterrupted`):
+    /// asked once for the actions that lack it, a failed ask in Go's words.
+    private func readInterrupted(since: Date, token: Int) async {
+        let actions = snapshot.entries.compactMap(\.action)
+        let missing = actions.filter(isUnreadInterruption).map(\.actionID)
+        guard !missing.isEmpty else { return }
+        let lines: [Int64: String]
+        do {
+            lines = try await deps.interrupted(since)
+        } catch is CancellationError {
+            return
+        } catch {
+            lines = Dictionary(uniqueKeysWithValues: missing.map { ($0, Self.interruptedUnreadable) })
+        }
+        guard token == readToken else { return }
+        for id in missing { interruptedLines[id] = lines[id] ?? "" }
     }
 
     /// The composer is off while a turn of this chat runs, the phone's too.
@@ -253,8 +362,9 @@ final class OrchestratorFeedViewModel {
         }
         return byDay.keys.sorted().map { day in
             let all = byDay[day] ?? []
-            let cleared = all.filter { $0.action?.cleared == true }
-            let entries = all.filter { $0.action?.cleared != true }
+            // A held call stays in the day, cleared or not: Confirm is still owed.
+            let cleared = all.filter(Self.foldsAsCleared)
+            let entries = all.filter { !Self.foldsAsCleared($0) }
             let expanded = toggled[day] ?? (day == today)
             return OrchestratorFeedDay(
                 id: day, title: title(day, today: today), summary: Self.summary(all), entries: entries,
@@ -268,8 +378,12 @@ final class OrchestratorFeedViewModel {
         toggled[day] = !(toggled[day] ?? (day == today))
     }
 
+    private static func foldsAsCleared(_ entry: OrchestratorFeedEntry) -> Bool {
+        guard let action = entry.action else { return false }
+        return action.cleared && action.status != "pending"
+    }
+
     private func isShown(_ entry: OrchestratorFeedEntry) -> Bool {
-        if let merge = entry.merge { return !hiddenMerges.contains(merge.itemID) }
         if let coach = entry.coach { return !hiddenCoach.contains(coach.proposalID) }
         return true
     }
@@ -277,11 +391,7 @@ final class OrchestratorFeedViewModel {
     private func title(_ day: Date, today: Date) -> String {
         if day == today { return "Today" }
         if calendar.date(byAdding: .day, value: 1, to: day) == today { return "Yesterday" }
-        let format = DateFormatter()
-        format.calendar = calendar
-        format.timeZone = calendar.timeZone
-        format.setLocalizedDateFormatFromTemplate("EEE d MMM")
-        return format.string(from: day)
+        return dayTitle.string(from: day)
     }
 
     static func summary(_ entries: [OrchestratorFeedEntry]) -> String {
@@ -298,13 +408,26 @@ final class OrchestratorFeedViewModel {
 
     // MARK: - Now
 
-    var nowCard: OrchestratorNowCard? {
-        guard let row = snapshot.now, !row.body.isEmpty else { return nil }
-        let time = row.builtAt.map(clock) ?? ""
-        let meta = [time, row.trigger].filter { !$0.isEmpty }.joined(separator: ", ")
-        let error = refreshError ?? row.error
-        let banner = error.map { "Summary from \(time) — could not refresh (\($0)). The feed below is live." }
-        return OrchestratorNowCard(body: row.body, meta: meta, banner: banner, paused: deps.backgroundPaused())
+    /// Always there: a project with no Now yet still gets the header and
+    /// Refresh, and a failed first build its banner.
+    var nowCard: OrchestratorNowCard {
+        let row = snapshot.now
+        let time = row?.builtAt.map(clock) ?? ""
+        let meta = [time, row?.trigger ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let header = meta.isEmpty ? "Now" : "Now · \(meta)"
+        let error = refreshError ?? row?.error
+        let banner: String?
+        if let error {
+            // A Now never built has no time to name: the spec's line without its first clause.
+            banner = time.isEmpty
+                ? "Could not refresh (\(error)). The feed below is live."
+                : "Summary from \(time) — could not refresh (\(error)). The feed below is live."
+        } else if deps.backgroundPaused() {
+            banner = Self.pausedLine
+        } else {
+            banner = nil
+        }
+        return OrchestratorNowCard(body: row?.body ?? "", header: header, banner: banner, bannerIsError: error != nil)
     }
 
     func refreshNow() async {
@@ -334,8 +457,8 @@ final class OrchestratorFeedViewModel {
         case "failed":
             if action.error == OrchestratorFeedQueries.interruptedReason {
                 mark = .failed
-                text = "Interrupted — result unknown…"
-                detail = action.interrupted
+                text = Self.interruptedText
+                detail = (action.interrupted ?? interruptedLines[action.actionID]).flatMap { $0.isEmpty ? nil : $0 }
             } else if result.refused != nil {
                 mark = .refused
                 text = result.line.isEmpty ? action.error : result.line
@@ -402,8 +525,10 @@ final class OrchestratorFeedViewModel {
         }
     }
 
-    func openSession(_ sessionID: Int64) {
-        notice = deps.openSession(sessionID) ? nil : "Session #\(sessionID) was deleted."
+    /// Open #N: the session on screen, never resumed. Only a session the
+    /// fresh read did not find is called gone; a failed read says nothing here.
+    func openSession(_ sessionID: Int64) async {
+        notice = await deps.openSession(sessionID) == .gone ? Self.sessionGone : nil
     }
 
     // MARK: - Cards
@@ -413,13 +538,12 @@ final class OrchestratorFeedViewModel {
     }
 
     /// I merged it / Check again (`anyway` false) and Settle anyway (true).
-    /// A card whose item changed under it (`.changed`) goes.
+    /// The reread decides whether the card goes; a refusal stays on the card
+    /// while it does.
     func merged(_ merge: OrchestratorMergeEntry, anyway: Bool) async {
         mergeErrors[merge.itemID] = nil
         do {
             try await deps.merged(merge.itemID, anyway)
-        } catch let error as TowerWriteError where error.code == .changed || error.code == .notFound {
-            hiddenMerges.insert(merge.itemID)
         } catch {
             mergeErrors[merge.itemID] = Self.sentence(error)
         }
@@ -446,8 +570,58 @@ final class OrchestratorFeedViewModel {
 
     /// Correct…: the journal's sheet; the journal reads first when it does not hold the item yet.
     func correct(_ itemID: Int64) async {
-        if journal.judgement(itemID) == nil { await journal.load() }
+        if journal.feedState(itemID) == nil { await journal.load() }
         journal.beginCorrect(itemID)
+    }
+
+    /// Retry on a correction stored but not delivered.
+    func retrySend(_ itemID: Int64) async {
+        await journal.retrySend(itemID)
+    }
+
+    /// Undo on a relevance close (the journal's Undo).
+    func undoItem(_ itemID: Int64) async {
+        await journal.undo(itemID)
+    }
+
+    // MARK: - Session groups
+
+    func group(_ entry: OrchestratorFeedEntry) -> OrchestratorSessionGroup? {
+        guard let group = entry.watchman else { return nil }
+        let items = group.items.map { item in
+            OrchestratorSessionGroup.Item(
+                id: "\(item.source)-\(item.id)", item: item, parkedLine: Self.parkedLine(item),
+                state: item.source == "item" ? journal.feedState(item.id) : nil)
+        }
+        let decided = items.filter { $0.parkedLine == nil }.count
+        let unsure = items.filter { $0.state?.unsure == true }.count
+        var parts: [String] = []
+        if decided > 0 { parts.append("Watchman decided \(decided)") }
+        if unsure > 0 { parts.append("\(unsure) unsure") }
+        parts += items.compactMap(\.parkedLine)
+        let times = group.items.compactMap { FeedStamp.parse($0.at)?.date }.sorted()
+        var span = ""
+        if let first = times.first, let last = times.last {
+            span = clock(first) == clock(last) ? clock(first) : "\(clock(first))–\(clock(last))"
+        }
+        let number = group.sessionID > 0 ? group.sessionID : group.targetID
+        let title = number > 0 ? "#\(number) \(group.sessionTitle)".trimmingCharacters(in: .whitespaces) : group.sessionTitle
+        let judgeable = items.contains { $0.state?.canJudge == true }
+        return OrchestratorSessionGroup(
+            id: entry.id, sessionID: group.sessionID, title: title, summary: parts.joined(separator: " · "),
+            span: span, parked: items.contains { $0.parkedLine != nil },
+            isExpanded: groupToggled[entry.id] ?? judgeable, items: items)
+    }
+
+    func toggleGroup(_ entry: OrchestratorFeedEntry) {
+        guard let group = group(entry) else { return }
+        groupToggled[entry.id] = !group.isExpanded
+    }
+
+    /// A parked item (`outcome = 'parked'`, whatever its state): "parked — <why>".
+    static func parkedLine(_ item: OrchestratorWatchmanItem) -> String? {
+        guard item.outcome == "parked" else { return nil }
+        return item.parkReason.isEmpty ? "parked" : "parked — \(item.parkReason)"
     }
 
     // MARK: - Chat
@@ -492,6 +666,27 @@ final class OrchestratorFeedViewModel {
         return (object["session_id"] as? NSNumber)?.int64Value
     }
 
+    /// A held call's arguments as "key: value" lines, for the Confirm card.
+    static func argsLines(_ json: String) -> [String] {
+        guard let data = json.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return json.isEmpty ? [] : [json]
+        }
+        return object.keys.sorted().map { key in
+            let value = object[key]
+            let text: String
+            if let string = value as? String {
+                text = string
+            } else if let value, let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
+                      let json = String(data: data, encoding: .utf8) {
+                text = json
+            } else {
+                text = "\(value ?? "")"
+            }
+            return "\(key.replacingOccurrences(of: "_", with: " ")): \(text)"
+        }
+    }
+
     /// A tool's name as a verb phrase, for a row with no result line yet.
     static func verb(_ tool: String) -> String {
         let words = tool.replacingOccurrences(of: "_", with: " ")
@@ -503,11 +698,6 @@ final class OrchestratorFeedViewModel {
     }
 
     private func clock(_ date: Date) -> String {
-        let format = DateFormatter()
-        format.calendar = calendar
-        format.timeZone = calendar.timeZone
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "HH:mm"
-        return format.string(from: date)
+        clockFormat.string(from: date)
     }
 }

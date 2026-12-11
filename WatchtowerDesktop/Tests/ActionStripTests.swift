@@ -35,4 +35,33 @@ final class ActionStripTests: XCTestCase {
         try view.inspect().find(button: WatchmanWaitingView.openConsoleTitle).tap()
         XCTAssertEqual(opened, 1)
     }
+
+    func testWaitingSaysNothingWaitsOnlyAfterARead() async throws {
+        struct ReadError: Error {}
+        let loading = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
+        XCTAssertNoThrow(try WatchmanWaitingContent(model: loading).inspect().find(text: loading.loadingText))
+        XCTAssertThrowsError(try WatchmanWaitingContent(model: loading).inspect()
+            .find(text: WatchmanWaitingView.nothingWaiting), "a read under way claims nothing")
+
+        let failed = WatchmanJournalViewModel { throw ReadError() }
+        await failed.load()
+        let view = WatchmanWaitingContent(model: failed)
+        XCTAssertNoThrow(try view.inspect().find(text: failed.readFailedText))
+        XCTAssertNoThrow(try view.inspect().find(button: failed.retryTitle))
+        XCTAssertThrowsError(try view.inspect().find(text: WatchmanWaitingView.nothingWaiting))
+
+        let empty = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
+        await empty.load()
+        XCTAssertNoThrow(try WatchmanWaitingContent(model: empty).inspect().find(text: WatchmanWaitingView.nothingWaiting))
+
+        // Mark done that could not be saved says so on the waiting list too.
+        struct WriteError: Error {}
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { _ in throw WriteError() }
+        let refused = WatchmanJournalViewModel(read: { .init(nights: [], deciding: []) }, actions: actions)
+        await refused.load()
+        await refused.markDone(31)
+        let error = try XCTUnwrap(refused.actionError)
+        XCTAssertNoThrow(try WatchmanWaitingContent(model: refused).inspect().find(text: error))
+    }
 }

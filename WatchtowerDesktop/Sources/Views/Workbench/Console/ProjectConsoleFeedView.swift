@@ -29,15 +29,8 @@ struct ProjectConsoleFeedView<SetupCard: View>: View {
                     if let notice = model.notice {
                         Text(notice).font(.caption).foregroundStyle(.secondary)
                     }
-                    if let now = model.nowCard {
-                        OrchestratorNowView(card: now, refreshing: model.refreshing) {
-                            Task { await model.refreshNow() }
-                        }
-                    }
-                    if model.days.isEmpty {
-                        Text(OrchestratorFeedView.emptyLine)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                    OrchestratorNowView(card: model.nowCard, refreshing: model.refreshing) {
+                        Task { await model.refreshNow() }
                     }
                     ForEach(model.days) { day in
                         OrchestratorDayView(model: model, day: day, pullRequestURL: pullRequestURL)
@@ -57,17 +50,18 @@ struct ProjectConsoleFeedView<SetupCard: View>: View {
     }
 }
 
-/// The feed's fixed copy.
+/// The feed's fixed copy (spec §4.2 and the mockup).
 enum OrchestratorFeedView {
-    static let emptyLine = "Nothing happened on this project in the last week."
-    static let undoTitle = "Undo"
+    /// The action line's link, lowercase as in "· undo".
+    static let undoTitle = "undo"
     static let confirmTitle = "Confirm"
     static let cancelTitle = "Cancel"
     static let okTitle = "OK"
     static let correctTitle = "Correct…"
+    static let retryTitle = "Retry"
     static let openSessionTitle = "Open session"
+    static let openPRTitle = "Open PR"
     static let refreshTitle = "Refresh"
-    static let pausedLine = "Background AI is paused — Now is not refreshed."
     static let acceptTitle = "Accept"
     static let declineTitle = "Decline"
 }
@@ -82,25 +76,25 @@ struct OrchestratorNowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                Text("NOW")
+                Text(card.header)
                     .font(.caption.weight(.semibold))
-                    .tracking(Tracking.caps)
                     .foregroundStyle(.secondary)
-                Text(card.meta).font(.caption).foregroundStyle(.tertiary)
                 Spacer(minLength: Spacing.regular)
+                // Refresh stays while background AI is paused (D16): it is the owner's own ask.
                 if refreshing {
                     ProgressView().controlSize(.mini)
-                } else if !card.paused {
+                } else {
                     Button(OrchestratorFeedView.refreshTitle, action: refresh).buttonStyle(.kitQuiet)
                 }
             }
+            if !card.body.isEmpty {
+                Text(card.body).font(.callout).textSelection(.enabled)
+            }
             if let banner = card.banner {
-                Text(banner).font(.caption).foregroundStyle(Tone.status("red"))
+                Text(banner)
+                    .font(.caption)
+                    .foregroundStyle(card.bannerIsError ? Tone.warning : Color.secondary)
             }
-            if card.paused {
-                Text(OrchestratorFeedView.pausedLine).font(.caption).foregroundStyle(.secondary)
-            }
-            Text(card.body).font(.callout).textSelection(.enabled)
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,8 +166,8 @@ struct OrchestratorEntryView: View {
             OrchestratorMessageView(message: message)
         } else if let action = entry.action {
             OrchestratorActionView(model: model, action: action)
-        } else if let group = entry.watchman {
-            OrchestratorSessionGroupView(model: model, group: group)
+        } else if let group = model.group(entry) {
+            OrchestratorSessionGroupView(model: model, entry: entry, group: group)
         } else if let merge = entry.merge {
             OrchestratorMergeView(model: model, merge: merge, pullRequestURL: pullRequestURL)
         } else if let coach = entry.coach {
@@ -200,13 +194,20 @@ struct OrchestratorMessageView: View {
                     .padding(.horizontal, Spacing.medium)
                     .padding(.vertical, Spacing.regular)
                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
-                    .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.7 }
+                    .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in
+                        Self.bubbleWidth(width)
+                    }
             }
         } else {
             text
                 .padding(.vertical, Spacing.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// 70% of the feed's column: the scroll view is wider than the 760 column.
+    static func bubbleWidth(_ containerWidth: CGFloat) -> CGFloat {
+        min(containerWidth, ProjectConsoleView.maxWidth) * 0.7
     }
 }
 
@@ -224,7 +225,13 @@ struct OrchestratorActionView: View {
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(tint(line.mark))
                     .frame(width: ListLayout.markColumn, alignment: .center)
-                Text(line.text).font(.callout)
+                if line.opens != nil {
+                    // A refusal that points at a place: its words are the link.
+                    Button(line.text) { model.openRefusal(action) }
+                        .buttonStyle(.kitQuiet)
+                } else {
+                    Text(line.text).font(.callout)
+                }
                 Spacer(minLength: Spacing.regular)
                 links(line)
             }
@@ -253,14 +260,8 @@ struct OrchestratorActionView: View {
     }
 
     @ViewBuilder private func links(_ line: OrchestratorActionLine) -> some View {
-        if line.opens != nil {
-            Button(line.opens == "setup_card" ? "Open the setup card" : "Open Project setup") {
-                model.openRefusal(action)
-            }
-            .buttonStyle(.kitQuiet)
-        }
         if let session = line.session {
-            Button("Open #\(session)") { model.openSession(session) }.buttonStyle(.kitQuiet)
+            Button("Open #\(session)") { Task { await model.openSession(session) } }.buttonStyle(.kitQuiet)
         }
         switch line.undo {
         case .available:
@@ -268,9 +269,7 @@ struct OrchestratorActionView: View {
                 .buttonStyle(.kitQuiet)
         case .undoing:
             Text(OrchestratorFeedViewModel.undoingText).font(.caption).foregroundStyle(.secondary)
-        case .undone:
-            Text("Undone").font(.caption).foregroundStyle(.tertiary)
-        case .none:
+        case .undone, .none:
             EmptyView()
         }
     }
@@ -280,10 +279,9 @@ struct OrchestratorActionView: View {
             if !action.reason.isEmpty {
                 Text(action.reason).font(.callout)
             }
-            Text(action.argsJSON)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+            ForEach(Array(OrchestratorFeedViewModel.argsLines(action.argsJSON).enumerated()), id: \.offset) { _, line in
+                Text(line).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             HStack(spacing: Spacing.regular) {
                 Button(OrchestratorFeedView.confirmTitle) { Task { await model.confirm(action) } }
                     .buttonStyle(.kitPrimary)
@@ -309,19 +307,21 @@ struct OrchestratorActionView: View {
 
 struct OrchestratorSessionGroupView: View {
     let model: OrchestratorFeedViewModel
-    let group: OrchestratorWatchmanEntry
+    let entry: OrchestratorFeedEntry
+    let group: OrchestratorSessionGroup
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
-            HStack(spacing: Spacing.regular) {
-                Text(group.sessionTitle.isEmpty ? "Session #\(group.sessionID)" : group.sessionTitle)
-                    .font(.callout.weight(.semibold))
-                Spacer(minLength: Spacing.regular)
-                Button(OrchestratorFeedView.openSessionTitle) { model.openSession(group.sessionID) }
-                    .buttonStyle(.kitQuiet)
+            Button {
+                model.toggleGroup(entry)
+            } label: {
+                header
             }
-            ForEach(group.items, id: \.id) { item in
-                itemRow(item)
+            .buttonStyle(.plain)
+            if group.isExpanded {
+                ForEach(group.items) { item in
+                    itemRow(item)
+                }
             }
         }
         .padding(Spacing.medium)
@@ -329,12 +329,36 @@ struct OrchestratorSessionGroupView: View {
         .card()
     }
 
-    @ViewBuilder private func itemRow(_ item: OrchestratorWatchmanItem) -> some View {
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+            Circle()
+                .fill(group.parked ? Tone.warning : Tone.success)
+                .frame(width: IconSize.stateDot, height: IconSize.stateDot)
+            Text(group.title).font(.callout.weight(.semibold)).lineLimit(1)
+            Text(group.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: Spacing.regular)
+            Text(group.span).font(.caption).foregroundStyle(.tertiary)
+            Image(systemName: group.isExpanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: IconSize.chevron, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func itemRow(_ row: OrchestratorSessionGroup.Item) -> some View {
+        let item = row.item
         VStack(alignment: .leading, spacing: Spacing.small) {
-            if item.state == "parked" {
-                Text("Parked: \(item.parkReason.isEmpty ? item.question : item.parkReason)")
-                    .font(.callout)
-                    .foregroundStyle(Tone.status("red"))
+            if let parked = row.parkedLine {
+                HStack(spacing: Spacing.regular) {
+                    Text(parked).font(.callout).foregroundStyle(Tone.warning)
+                    Spacer(minLength: Spacing.regular)
+                    if group.sessionID > 0 {
+                        Button(OrchestratorFeedView.openSessionTitle) {
+                            Task { await model.openSession(group.sessionID) }
+                        }
+                        .buttonStyle(.kitQuiet)
+                    }
+                }
             } else {
                 if !item.question.isEmpty {
                     Text(item.question).font(.caption).foregroundStyle(.secondary)
@@ -344,18 +368,37 @@ struct OrchestratorSessionGroupView: View {
                     Text(item.why).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let judgement = model.journal.judgement(item.id) {
-                if judgement.canJudge {
-                    HStack(spacing: Spacing.regular) {
-                        Button(OrchestratorFeedView.okTitle) { Task { await model.ok(item.id) } }
-                            .buttonStyle(.kitSecondary)
-                        Button(OrchestratorFeedView.correctTitle) { Task { await model.correct(item.id) } }
-                            .buttonStyle(.kitQuiet)
-                    }
-                } else if let line = judgement.line {
-                    Text(line).font(.caption).foregroundStyle(.tertiary)
+            if let state = row.state {
+                judgement(item.id, state)
+            }
+        }
+    }
+
+    @ViewBuilder private func judgement(_ itemID: Int64, _ state: WatchmanJournalViewModel.FeedState) -> some View {
+        if state.canJudge {
+            HStack(spacing: Spacing.regular) {
+                Button(OrchestratorFeedView.okTitle) { Task { await model.ok(itemID) } }
+                    .buttonStyle(.kitSecondary)
+                Button(OrchestratorFeedView.correctTitle) { Task { await model.correct(itemID) } }
+                    .buttonStyle(.kitQuiet)
+            }
+        }
+        if let line = state.feedbackLine {
+            Text(line).font(.caption).foregroundStyle(.tertiary)
+        }
+        if let line = state.sendLine {
+            HStack(spacing: Spacing.regular) {
+                Text(line).font(.caption).foregroundStyle(state.sendFailed ? Tone.warning : Color.secondary)
+                if state.sendFailed {
+                    Button(OrchestratorFeedView.retryTitle) { Task { await model.retrySend(itemID) } }
+                        .buttonStyle(.kitQuiet)
                 }
             }
+        }
+        if state.canUndo {
+            Button(OrchestratorFeedView.undoTitle) { Task { await model.undoItem(itemID) } }
+                .buttonStyle(.kitQuiet)
+                .disabled(state.undoing)
         }
     }
 }
@@ -399,7 +442,7 @@ struct OrchestratorMergeView: View {
         switch button {
         case .openPR(let number):
             if let url = pullRequestURL(number) {
-                Link("Open PR #\(number)", destination: url).buttonStyle(.kitSecondary)
+                Link(OrchestratorFeedView.openPRTitle, destination: url).buttonStyle(.kitSecondary)
             }
         case .iMergedIt:
             Button("I merged it") { Task { await model.merged(merge, anyway: false) } }.buttonStyle(.kitSecondary)

@@ -49,10 +49,13 @@ package struct OrchestratorMergeCardText: Equatable, Sendable {
             self.init(line: "PR #\(pr) is \(green). Merging into \(base) is yours on this project.",
                       command: nil, buttons: [.openPR(pr), .iMergedIt])
         case 0:
+            let command = card.base.isEmpty || card.branch.isEmpty
+                ? nil : Self.command(base: card.base, branch: card.branch)
             self.init(line: "Task \(card.title) is \(approved). Merging it into \(base) is yours:",
-                      command: Self.command(base: base, branch: card.branch), buttons: [.copy, .iMergedIt])
+                      command: command, buttons: command == nil ? [.iMergedIt] : [.copy, .iMergedIt])
         default:
-            self.init(line: "A merge waits for you on this project.", command: nil, buttons: [.iMergedIt])
+            // `pr = -1`: the PR is unknown — the PR form's second sentence, I merged it only.
+            self.init(line: "Merging into \(base) is yours on this project.", command: nil, buttons: [.iMergedIt])
         }
     }
 
@@ -62,7 +65,11 @@ package struct OrchestratorMergeCardText: Equatable, Sendable {
         self.buttons = buttons
     }
 
+    /// The umbrella task's merge command, each ref shell-quoted where it
+    /// needs it: a branch name may hold `;`, `$(…)` or a quote.
     package static func command(base: String, branch: String) -> String {
-        "git switch \(base) && git pull --ff-only && git merge \(branch) && git push"
+        let base = OwnerConfirmRequest.shellQuoted(base)
+        let branch = OwnerConfirmRequest.shellQuoted(branch)
+        return "git switch \(base) && git pull --ff-only && git merge \(branch) && git push"
     }
 }

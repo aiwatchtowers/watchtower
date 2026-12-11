@@ -52,8 +52,25 @@ struct WatchmanWaitingContent: View {
                     CountBadge(text: "\(model.allWaiting.count)")
                     Spacer(minLength: Spacing.regular)
                 }
-                if model.allWaiting.isEmpty {
-                    Text(WatchmanWaitingView.nothingWaiting).font(.callout).foregroundStyle(.secondary)
+                if let error = model.actionError {
+                    WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: error)
+                }
+                switch model.phase {
+                case .loading:
+                    HStack(spacing: Spacing.regular) {
+                        ProgressView().controlSize(.small)
+                        Text(model.loadingText).font(.caption).foregroundStyle(.secondary)
+                    }
+                case .failed:
+                    HStack(spacing: Spacing.regular) {
+                        Text(model.readFailedText).font(.callout).foregroundStyle(.secondary)
+                        Button(model.retryTitle) { Task { await model.retry() } }.buttonStyle(.kitQuiet)
+                    }
+                case .empty, .journal:
+                    // "Nothing waits" only once a read said so, never before or after a failed one.
+                    if model.allWaiting.isEmpty {
+                        Text(WatchmanWaitingView.nothingWaiting).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 ForEach(model.allWaiting) { WatchmanWaitingCard(card: $0, model: model) }
                 HStack(spacing: Spacing.regular) {

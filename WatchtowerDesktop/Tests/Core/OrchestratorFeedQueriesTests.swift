@@ -58,8 +58,11 @@ final class OrchestratorFeedQueriesTests: XCTestCase {
         for item in try Self.cases() {
             let pool = try seeded(item.sql)
             let since = try XCTUnwrap(FeedStamp.parse(item.since), item.name).date
-            let ids = try pool.read { try OrchestratorFeedQueries.feed($0, workbenchID: item.workbenchID, since: since) }
-                .map(\.id)
+            // The cases' days are UTC days (Go's test pins time.Local the same way).
+            let ids = try pool.read {
+                try OrchestratorFeedQueries.feed($0, workbenchID: item.workbenchID, since: since, timeZone: .gmt)
+            }
+            .map(\.id)
             XCTAssertEqual(ids, item.want, item.name)
         }
     }
@@ -97,6 +100,14 @@ final class OrchestratorFeedQueriesTests: XCTestCase {
         XCTAssertEqual(local.command,
                        "git switch main && git pull --ff-only && git merge feature/billing && git push")
         XCTAssertEqual(local.buttons, [.copy, .iMergedIt])
+        // A ref with shell syntax in it is quoted, so the copied line runs nothing else.
+        XCTAssertEqual(card(pr: 0, base: "release 1", branch: "feature/x;echo hi").command,
+                       "git switch 'release 1' && git pull --ff-only && git merge 'feature/x;echo hi' && git push")
+        XCTAssertEqual(card(pr: 0, branch: "it's").command,
+                       #"git switch main && git pull --ff-only && git merge 'it'\''s' && git push"#)
+        // Without a stored branch there is nothing to copy.
+        XCTAssertNil(card(pr: 0, branch: "").command)
+        XCTAssertEqual(card(pr: 0, branch: "").buttons, [.iMergedIt])
 
         // Checking…: the owner pressed, Go is looking; nothing to press.
         let checking = card(pr: 12, ask: "ask-1")
@@ -113,6 +124,46 @@ final class OrchestratorFeedQueriesTests: XCTestCase {
         let unknown = card(pr: -1, notLanded: notLanded)
         XCTAssertFalse(unknown.buttons.contains(.settleAnyway), "pr -1: no card was stored")
         XCTAssertEqual(unknown.buttons, [.iMergedIt])
+        // pr -1 waiting: the PR form's sentence on the base, I merged it only.
+        XCTAssertEqual(card(pr: -1).line, "Merging into main is yours on this project.")
+        XCTAssertEqual(card(pr: -1).buttons, [.iMergedIt])
+    }
+
+    /// A watchman group's day is the local day of the zone given (Go's
+    /// `time.Local`): an item at 09:00Z is the day before in UTC-10.
+    func testWatchmanGroupDayFollowsTheZone() throws {
+        let pool = try seeded([
+            "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme-web', '/repo/acme-web')",
+            """
+            INSERT INTO watchman_items (id, workbench_id, session_id, kind, ref_kind, ref_id, state, outcome,
+                                        question, choice, created_at, decided_at)
+            VALUES (30, 1, 62, 'check', 'round', 30, 'done', 'answered', 'Use EUR?', 'yes',
+                    '2026-12-10T09:00:00Z', '2026-12-10T09:00:00Z')
+            """
+        ])
+        let since = try XCTUnwrap(FeedStamp.parse("2026-12-01T00:00:00Z")).date
+        let zone = try XCTUnwrap(TimeZone(identifier: "Pacific/Honolulu"))
+        let utc = try pool.read { try OrchestratorFeedQueries.feed($0, workbenchID: 1, since: since, timeZone: .gmt) }
+        let honolulu = try pool.read { try OrchestratorFeedQueries.feed($0, workbenchID: 1, since: since, timeZone: zone) }
+        XCTAssertEqual(utc.map(\.id), ["watchman-62-2026-12-10"])
+        XCTAssertEqual(honolulu.map(\.id), ["watchman-62-2026-12-09"])
+    }
+
+    /// The reread's gate: no commit, the same stamp; another connection's
+    /// commit (another process's, as Go's) or the writer's own, a new one.
+    func testChangeStampMovesOnEveryCommit() throws {
+        let pool = try seeded([])
+        let stamp = { try pool.writeWithoutTransaction { try OrchestratorFeedQueries.changeStamp($0) } }
+        let first = try stamp()
+        XCTAssertEqual(try stamp(), first, "nothing committed")
+
+        let other = try DatabaseQueue(path: try XCTUnwrap(paths.last))
+        try other.write { try $0.execute(sql: "INSERT INTO projects (name, folder_path) VALUES ('acme', '/repo/a')") }
+        let afterOther = try stamp()
+        XCTAssertNotEqual(afterOther, first, "another connection committed")
+
+        try pool.write { try $0.execute(sql: "INSERT INTO projects (name, folder_path) VALUES ('acme2', '/repo/b')") }
+        XCTAssertNotEqual(try stamp(), afterOther, "the writer itself committed")
     }
 
     /// Taking the session back hides its waiting merge card: the card is the
