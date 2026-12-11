@@ -23,10 +23,12 @@ import (
 // them —, the requests the phone made, the relay-only capability and the
 // timer that republishes what only time changes.
 
-// chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed is
-// dropped and republished with them (a grant change, a watch lapse).
+// chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed and
+// the orchestrator chat are dropped and republished with them (a grant
+// change, a watch lapse).
 var chatKinds = []hubslices.Kind{hubslices.KindChatList, hubslices.KindChatFeed, hubslices.KindChatPage, hubslices.KindChatSearch,
-	hubslices.KindTuneFeed}
+	hubslices.KindTuneFeed,
+	hubslices.KindOrchestratorChat}
 
 // chatTickEvery is how often the chat timer looks at what time alone
 // changes (a watch or request ending, a lease going stale, a grant or the

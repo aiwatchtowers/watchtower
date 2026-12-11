@@ -86,6 +86,11 @@ type Config struct {
 	// AnyChatPhone and its Watches (nil = a new registry, returned in
 	// Set.TuneWatches) the Tune sheet's requests.
 	Tune *TuneFeedOptions
+	// Orchestrator (nil = no orchestrator on the phone) is the wiring of
+	// orchestrator_feed and orchestrator_setup (both modes) and of
+	// orchestrator_chat (only under "allowed"; its Grant is the hub state's
+	// AnyChatPhone, its Now this Config's).
+	Orchestrator *OrchestratorOptions
 }
 
 // Set is the hub's sources and what the runtime must start and tell.
@@ -128,6 +133,7 @@ type StagedAssets interface{ ForgetStaged() }
 var WorkbenchOnlyKinds = []slices.Kind{
 	"workbench", "workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 	"session_timeline", slices.KindAskAlert, "permission_request", slices.KindSessionChat, slices.KindWatchmanSession,
+	slices.KindOrchestratorFeed, slices.KindOrchestratorSetup,
 }
 
 // ChangeTables maps each watchtower.db table a database-backed source reads
@@ -143,7 +149,7 @@ var WorkbenchOnlyKinds = []slices.Kind{
 // marks dirty (the Mac's Tune turns and decisions), with no chat_* key. spec_reviews feeds every kind whose
 // read hides the author loop's asks (askVisible) or reads the loop round
 // (db.SpecLoopRoundSQL): a queue or a reveal writes only that table (#1945).
-var ChangeTables = withInboxTables(map[string][]slices.Kind{
+var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Kind{
 	"projects":                  {"workbench", slices.KindWatchmanSession},
 	"automations":               {"workbench"},
 	"automation_runs":           {"workbench"},
@@ -167,7 +173,30 @@ var ChangeTables = withInboxTables(map[string][]slices.Kind{
 	"meeting_transcripts":       {"calendar_event", "meeting_transcript"},
 	"meeting_recaps":            {"meeting_transcript"},
 	"agent_actions":             {slices.KindChatList, slices.KindChatFeed, slices.KindTuneFeed},
-})
+}))
+
+// orchestratorTables are the tables the orchestrator slices read (#2731):
+// orchestrator.Feed's for the feed and the chat, orchestrator.Setup's for
+// the setup. The chat's messages and conversation live in chat_* tables the
+// watch cannot list; a commit to one still marks orchestrator_chat dirty,
+// as every commit marks every database kind.
+var orchestratorTables = map[slices.Kind][]string{
+	slices.KindOrchestratorFeed: {"projects", "watchman_items", "session_decisions", "terminal_sessions", "watchman_arming", "targets"},
+	slices.KindOrchestratorChat: {"projects", "agent_actions", "orchestrator_undo", "orchestrator_turns", "coach_proposals", "orchestrator_now"},
+	slices.KindOrchestratorSetup: {"projects", "workbench_board_columns", "watchman_project_settings", "watchman_instructions",
+		"watchman_extra_limits", "watchman_arming", "terminal_sessions", "targets", "watchman_workbenches", "watchman_precedents",
+		"watchman_backtests", "watchman_backtest_rows"},
+}
+
+// withOrchestratorTables adds the orchestrator kinds to orchestratorTables'.
+func withOrchestratorTables(m map[string][]slices.Kind) map[string][]slices.Kind {
+	for _, kind := range []slices.Kind{slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindOrchestratorChat} {
+		for _, table := range orchestratorTables[kind] {
+			m[table] = append(m[table], kind)
+		}
+	}
+	return m
+}
 
 // withInboxTables adds inbox_folder, inbox_card and inbox_brief_day to every
 // table inbox.feed reads (inboxfeed.ChangeTables, its registration's).
@@ -182,10 +211,13 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 //   - workbench_only: the workbench family (workbench, workbench_target,
 //     workbench_comment), terminal sessions and what Watchman has of
 //     them (watchman_session), the timeline, asks, permission
-//     requests, alerts, the session chat and the report;
+//     requests, alerts, the session chat, the report and, when
+//     Orchestrator is set, the orchestrator's log and setup
+//     (orchestrator_feed, orchestrator_setup);
 //   - allowed: those plus calendar events, meeting transcripts, recording
-//     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search) and
-//     the Inbox (inbox_folder, inbox_card, inbox_brief_day, when InboxFeed
+//     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search), the
+//     Inbox (inbox_folder, inbox_card, inbox_brief_day, when InboxFeed is
+//     set) and the orchestrator chat (orchestrator_chat, when Orchestrator
 //     is set): company data, so never under workbench_only;
 //   - any other mode (off, unknown): nothing; unknown modes fail closed on
 //     purpose, so a mistyped policy never widens what the phone sees.
@@ -251,6 +283,12 @@ func All(c Config) (*Set, error) {
 		chat,
 		report.Source(),
 	}
+	var orch OrchestratorOptions
+	if c.Orchestrator != nil {
+		orch = *c.Orchestrator
+		orch.Grant, orch.Now = c.Store.AnyChatPhone, now
+		set.Sources = append(set.Sources, OrchestratorFeed(c.DB, orch), OrchestratorSetup(c.DB, orch))
+	}
 
 	if c.Mode == policy.MobileAllowed {
 		cal := CalendarOptions{Now: now, Location: c.Location}
@@ -289,6 +327,9 @@ func All(c Config) (*Set, error) {
 			tune.Grant, tune.Now = c.Store.AnyChatPhone, now
 			set.TuneWatches = tune.Watches
 			set.Sources = append(set.Sources, TuneFeed(c.DB, tune))
+		}
+		if c.Orchestrator != nil {
+			set.Sources = append(set.Sources, OrchestratorChat(c.DB, orch))
 		}
 	}
 	return set, nil

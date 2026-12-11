@@ -251,7 +251,7 @@ func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.Orchestrator
 	if err := ownerAllowed(ctx, c.Origin, commandGrantChat); err != nil {
 		return api.OrchestratorDone{}, err
 	}
-	conv, err := orchestratorChat(ctx, c.DB, q.WorkbenchID)
+	conv, err := ChatOf(ctx, c.DB, q.WorkbenchID)
 	if err != nil {
 		return api.OrchestratorDone{}, err
 	}

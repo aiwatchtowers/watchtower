@@ -151,7 +151,7 @@ func Feed(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]Entry, er
 	// twin stamps are whole seconds, so their SQL filter keeps the whole
 	// second and the rows are cut against since itself.
 	sinceText := since.Truncate(time.Second).UTC().Format(time.RFC3339)
-	conv, err := orchestratorChat(ctx, d, wb)
+	conv, err := ChatOf(ctx, d, wb)
 	if err != nil {
 		return nil, err
 	}
@@ -177,8 +177,8 @@ func Feed(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]Entry, er
 	return out, nil
 }
 
-// orchestratorChat is wb's orchestrator conversation, 0 = none yet.
-func orchestratorChat(ctx context.Context, d *db.DB, wb int64) (int64, error) {
+// ChatOf is wb's orchestrator conversation, 0 = none yet.
+func ChatOf(ctx context.Context, d *db.DB, wb int64) (int64, error) {
 	var id int64
 	err := d.QueryRowContext(ctx, `SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
 		db.OrchestratorContextType, wb).Scan(&id)

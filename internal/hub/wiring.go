@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
@@ -301,6 +303,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
+		Orchestrator:   orchestratorOptions(dbPath),
 	})
 	if err != nil {
 		w.close()
@@ -464,6 +467,20 @@ func (w *wiring) openWatch(ctx context.Context, main *db.DB, touched, clock func
 	w.watchDB = r
 	w.watch = slices.NewChangeWatch(conn, sources.ChangeTables, touched, clock)
 	w.watchConnClose = conn.Close
+}
+
+// orchestratorOptions wires the orchestrator slices: the Now card reads
+// paused while the background AI is off, and a turn runs while its turn
+// lock is held (none without a database file).
+func orchestratorOptions(dbPath string) *sources.OrchestratorOptions {
+	o := &sources.OrchestratorOptions{
+		Paused: func() bool { return !aiconsent.Current().Allowed() },
+		Logf:   log.Printf,
+	}
+	if dbPath != "" {
+		o.LockPath = func(conv int64) (string, error) { return chatstore.TurnLockPathFor(dbPath, conv) }
+	}
+	return o
 }
 
 // mainFile is the file of the database's main schema; an in-memory database
