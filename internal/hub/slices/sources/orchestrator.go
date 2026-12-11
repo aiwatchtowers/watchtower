@@ -126,7 +126,10 @@ func (s *orchestratorSource) Items(ctx context.Context) ([]hubslices.Item, error
 	for _, r := range refs {
 		b, err := s.record(ctx, r.id)
 		if err != nil {
-			return nil, err
+			// One workbench's failure leaves its record out, not the kind:
+			// the others still publish.
+			s.o.Logf("hub slices: %s of workbench %d: %v", s.Kind(), r.id, err)
+			continue
 		}
 		items = append(items, hubslices.Item{ID: fmt.Sprint(r.id), Payload: b})
 	}
@@ -139,7 +142,7 @@ func (s *orchestratorSource) record(ctx context.Context, wb int64) ([]byte, erro
 		if err != nil {
 			return nil, err //nolint:wrapcheck // names the workbench
 		}
-		return wire.Marshal(rec) //nolint:wrapcheck // a plain encode
+		return wire.Marshal(boundSetup(rec)) //nolint:wrapcheck // a plain encode
 	}
 	all, err := s.feed(ctx, s.d, wb, s.o.Now().Add(-orchestratorWindow))
 	if err != nil {
@@ -170,6 +173,77 @@ func (s *orchestratorSource) record(ctx context.Context, wb int64) ([]byte, erro
 		}
 	}
 	return encodeOrchestrator(p, s.Kind())
+}
+
+// MaxSetupLimits and MaxSetupLimitPattern bound the owner's own limits a
+// setup record carries: the list is workspace-wide and grows without end.
+const (
+	MaxSetupLimits       = 200
+	MaxSetupLimitPattern = 512
+)
+
+// orchestratorSetup is the setup record: the command's JSON, with
+// limits_truncated set when the limits list was bounded.
+type orchestratorSetup struct {
+	orchestrator.SetupRecord
+	LimitsTruncated bool `json:"limits_truncated,omitempty"`
+}
+
+// boundSetup keeps the first MaxSetupLimits limits (by id) and cuts each
+// pattern to MaxSetupLimitPattern bytes.
+func boundSetup(rec orchestrator.SetupRecord) orchestratorSetup {
+	out := orchestratorSetup{SetupRecord: rec}
+	limits := rec.Watchman.Limits
+	if len(limits) > MaxSetupLimits {
+		limits, out.LimitsTruncated = limits[:MaxSetupLimits], true
+	}
+	bounded := make([]orchestrator.SetupLimit, len(limits))
+	for i, l := range limits {
+		if len(l.Pattern) > MaxSetupLimitPattern {
+			l.Pattern, out.LimitsTruncated = chatengine.ClipBytes(l.Pattern, MaxSetupLimitPattern), true
+		}
+		bounded[i] = l
+	}
+	out.Watchman.Limits = bounded
+	return out
+}
+
+// OrchestratorTurns is what moves an orchestrator_chat record with no
+// commit, for the chat timer: each orchestrator conversation with its turn
+// lock's state (a failed probe reads as free: a turn killed with kill -9
+// frees its lock and writes nothing) and the Paused value. A failed read is
+// "".
+func OrchestratorTurns(ctx context.Context, d *db.DB, o OrchestratorOptions) string {
+	paused := o.Paused != nil && o.Paused()
+	var convs []int64
+	if err := readTx(ctx, d, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM chat_conversations WHERE context_type = ? ORDER BY id`, db.OrchestratorContextType)
+		if err != nil {
+			return err //nolint:wrapcheck // logged by nobody: "" is no change
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err //nolint:wrapcheck // as above
+			}
+			convs = append(convs, id)
+		}
+		return rows.Err() //nolint:wrapcheck // as above
+	}); err != nil {
+		return ""
+	}
+	out := make([]string, len(convs))
+	for i, conv := range convs {
+		held := false
+		if o.LockPath != nil {
+			if path, err := o.LockPath(conv); err == nil {
+				held, _ = fsutil.ProbeLockFile(path)
+			}
+		}
+		out[i] = fmt.Sprintf("%d:%t", conv, held)
+	}
+	return fmt.Sprint(paused, out)
 }
 
 // chatFields fills the chat record's conversation, running turn and Now card.
@@ -236,8 +310,9 @@ func (e orchestratorEntry) kept() bool {
 }
 
 // encodeOrchestrator fits p under MaxOrchestratorBytes: the oldest entries
-// go first (the kept ones and the newest stay), then the largest message
-// text is cut.
+// go first (the kept ones and the newest stay; the "more" marker counted),
+// then the largest message text is cut or the oldest items of the largest
+// Watchman day group are left out.
 func encodeOrchestrator(p orchestratorPayload, kind hubslices.Kind) ([]byte, error) {
 	b, err := wire.Marshal(p)
 	if err != nil || len(b) <= MaxOrchestratorBytes {
@@ -247,7 +322,13 @@ func encodeOrchestrator(p orchestratorPayload, kind hubslices.Kind) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	over := len(b) - MaxOrchestratorBytes
+	marked := p
+	marked.More = true
+	mb, err := wire.Marshal(marked)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // a plain encode
+	}
+	over := len(mb) - MaxOrchestratorBytes
 	keep := make([]orchestratorEntry, 0, len(p.Entries))
 	last := len(p.Entries) - 1
 	for i, e := range p.Entries {
@@ -264,10 +345,51 @@ func encodeOrchestrator(p orchestratorPayload, kind hubslices.Kind) ([]byte, err
 		if err != nil || len(b) <= MaxOrchestratorBytes {
 			return b, err //nolint:wrapcheck // a plain encode
 		}
-		if !shrinkLargestMessage(p.Entries, len(b)-MaxOrchestratorBytes) {
+		over := len(b) - MaxOrchestratorBytes
+		if shrinkLargestMessage(p.Entries, over) {
+			continue
+		}
+		if !p.More {
+			p.More = true // the marker before the cut it announces
+			continue
+		}
+		cut, err := trimLargestGroup(p.Entries, over)
+		if err != nil {
+			return nil, err
+		}
+		if !cut {
 			return nil, fmt.Errorf("the %s record of workbench %d is %d bytes with nothing left to cut", kind, p.WorkbenchID, len(b))
 		}
 	}
+}
+
+// trimLargestGroup leaves out the oldest items of the Watchman day group
+// with the most items, enough of them to free over bytes; the newest item
+// stays. False when no group has two items.
+func trimLargestGroup(entries []orchestratorEntry, over int) (bool, error) {
+	best := -1
+	for i, e := range entries {
+		if e.Watchman != nil && len(e.Watchman.Items) > 1 && (best < 0 || len(e.Watchman.Items) > len(entries[best].Watchman.Items)) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return false, nil
+	}
+	items := entries[best].Watchman.Items
+	n, freed := 0, 0
+	for n < len(items)-1 && freed < over {
+		b, err := wire.Marshal(items[n])
+		if err != nil {
+			return false, err //nolint:wrapcheck // a plain encode
+		}
+		freed += len(b) + 1
+		n++
+	}
+	w := *entries[best].Watchman
+	w.Items = items[n:]
+	entries[best].Watchman = &w
+	return true, nil
 }
 
 // shrinkLargestMessage cuts the longest message text by over bytes; false

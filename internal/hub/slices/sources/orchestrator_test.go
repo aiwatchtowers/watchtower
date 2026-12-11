@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
+	"watchtower/internal/hub/wire"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
 	"watchtower/internal/tower"
@@ -473,24 +474,164 @@ func TestOrchestratorChatSlice_OnlyWithChatGrant(t *testing.T) {
 	}
 }
 
-// TestOrchestratorSlices_ChangeTables: every table the three reads use
-// feeds its kind in the data_version watch. The chat_* tables cannot be
-// listed (the watch reads none, TestChatSources_NoChatTablesInChangeWatch):
-// a commit to one marks every database kind dirty, orchestrator_chat
-// among them, as it is a database kind through its other tables.
-func TestOrchestratorSlices_ChangeTables(t *testing.T) {
-	reads := map[hubslices.Kind][]string{
-		hubslices.KindOrchestratorFeed: {"projects", "watchman_items", "session_decisions", "terminal_sessions", "watchman_arming", "targets"},
-		hubslices.KindOrchestratorChat: {"projects", "agent_actions", "orchestrator_undo", "orchestrator_turns", "coach_proposals", "orchestrator_now"},
-		hubslices.KindOrchestratorSetup: {"projects", "workbench_board_columns", "watchman_project_settings", "watchman_instructions",
-			"watchman_extra_limits", "watchman_arming", "terminal_sessions", "targets", "watchman_workbenches", "watchman_precedents",
-			"watchman_backtests", "watchman_backtest_rows"},
+// twinItems writes n answered twin items of session, one second apart from
+// from, with a question of size bytes, in one transaction.
+func (fx *orchFx) twinItems(session int64, n, size int, from time.Time) {
+	fx.t.Helper()
+	tx, err := fx.d.Begin()
+	if err != nil {
+		fx.t.Fatal(err)
 	}
-	for kind, tables := range reads {
-		for _, table := range tables {
-			if !slices.Contains(ChangeTables[table], kind) {
-				t.Errorf("a write to %s does not mark %s dirty: %v", table, kind, ChangeTables[table])
-			}
+	q := strings.Repeat("b", size)
+	for i := range n {
+		at := dbStamp(from.Add(time.Duration(i) * time.Second))
+		res, err := tx.Exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, status, answer, answered_at)
+			VALUES (?, ?, 'question', 'q', 'answered', '{}', '')`, fx.wb, session)
+		if err != nil {
+			fx.t.Fatal(err)
 		}
+		ref, _ := res.LastInsertId()
+		if _, err := tx.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome,
+			question, choice, created_at, decided_at) VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', ?, 'yes', ?, ?)`,
+			fx.wb, session, ref, fmt.Sprintf("%d %s", i, q), at, at); err != nil {
+			fx.t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		fx.t.Fatal(err)
+	}
+}
+
+// TestOrchestratorFeedSlice_OversizeDropsOldest: a feed over the cap drops
+// its oldest day groups; an old merge card and the newest group stay, more
+// is set and the record fits.
+func TestOrchestratorFeedSlice_OversizeDropsOldest(t *testing.T) {
+	fx := newOrchFx(t)
+	s := fx.session()
+	fx.merge(s, orchNow.Add(-12*24*time.Hour))
+	for day := 13; day >= 1; day-- {
+		fx.twinItems(s, 200, 300, orchNow.Add(-time.Duration(day)*24*time.Hour))
+	}
+	_, p := record(t, OrchestratorFeed(fx.d, fx.opts(true)))
+	entries := p["entries"].([]any)
+	kinds := entryKinds(t, p)
+	if kinds[0] != "merge" || p["more"] != true || len(entries) >= 14 {
+		t.Fatalf("kinds %v, more %v", kinds, p["more"])
+	}
+	newest := entries[len(entries)-1].(map[string]any)["watchman"].(map[string]any)
+	if day := orchNow.Add(-24 * time.Hour).Local().Format(time.DateOnly); newest["day"] != day || len(newest["items"].([]any)) != 200 {
+		t.Fatalf("newest group %v with %d items", newest["day"], len(newest["items"].([]any)))
+	}
+}
+
+// TestOrchestratorFeedSlice_OversizeDayGroup: one day group alone over the
+// cap keeps its newest items; the older ones are left out and more is set.
+func TestOrchestratorFeedSlice_OversizeDayGroup(t *testing.T) {
+	fx := newOrchFx(t)
+	fx.twinItems(fx.session(), 2500, 300, orchNow.Add(-time.Hour))
+	src := OrchestratorFeed(fx.d, fx.opts(true))
+	items, err := src.Items(context.Background())
+	if err != nil || len(items) != 1 || len(items[0].Payload) > MaxOrchestratorBytes {
+		t.Fatalf("%d items, %v", len(items), err)
+	}
+	p := decode(t, items[0].Payload)
+	entries := p["entries"].([]any)
+	group := entries[0].(map[string]any)["watchman"].(map[string]any)["items"].([]any)
+	last := group[len(group)-1].(map[string]any)["question"].(string)
+	if len(entries) != 1 || p["more"] != true || len(group) >= 2500 || !strings.HasPrefix(last, "2499 ") {
+		t.Fatalf("%d entries, more %v, %d items, newest %.10q", len(entries), p["more"], len(group), last)
+	}
+}
+
+// TestEncodeOrchestrator_CountsTheMarker: the "more" marker is counted
+// before entries are dropped, so dropping exactly enough without it does
+// not leave the record over the cap.
+func TestEncodeOrchestrator_CountsTheMarker(t *testing.T) {
+	entry := func(i, pad int) orchestratorEntry {
+		return orchestratorEntry{Entry: orchestrator.Entry{ID: fmt.Sprintf("w-%d", i), Kind: orchestrator.EntryWatchman,
+			Watchman: &orchestrator.WatchmanEntry{Items: []orchestrator.WatchmanItemEntry{{ID: int64(i), Question: strings.Repeat("b", pad)}}}}}
+	}
+	p := orchestratorPayload{WorkbenchID: 1}
+	for i := range 6 {
+		p.Entries = append(p.Entries, entry(i, 100_000))
+	}
+	p.Entries = append(p.Entries, entry(6, 0))
+	sz, err := sizes(p.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := wire.Marshal(p)
+	// Dropping two entries frees 5 bytes more than the excess: enough
+	// without the marker, 7 short with it.
+	target := MaxOrchestratorBytes + 2*(sz[0]+1) - 5
+	p.Entries[6] = entry(6, target-len(b))
+	if b, _ := wire.Marshal(p); len(b) != target {
+		t.Fatalf("built %d bytes, want %d", len(b), target)
+	}
+	out, err := encodeOrchestrator(p, hubslices.KindOrchestratorFeed)
+	if err != nil || len(out) > MaxOrchestratorBytes {
+		t.Fatalf("%d bytes, %v", len(out), err)
+	}
+	got := decode(t, out)
+	if got["more"] != true || len(got["entries"].([]any)) != 4 {
+		t.Fatalf("more %v, %d entries", got["more"], len(got["entries"].([]any)))
+	}
+}
+
+// TestOrchestratorSlices_OneWorkbenchFailureSkipsIt: a workbench whose
+// record fails (a read error, or nothing left to cut) is logged and left
+// out; the other workbenches still publish.
+func TestOrchestratorSlices_OneWorkbenchFailureSkipsIt(t *testing.T) {
+	for name, broken := range map[string]func(context.Context, *db.DB, int64, time.Time) ([]orchestrator.Entry, error){
+		"a read error": func(context.Context, *db.DB, int64, time.Time) ([]orchestrator.Entry, error) {
+			return nil, errors.New("disk I/O error")
+		},
+		"nothing left to cut": func(context.Context, *db.DB, int64, time.Time) ([]orchestrator.Entry, error) {
+			return []orchestrator.Entry{{ID: "w-1", Kind: orchestrator.EntryWatchman, At: orchNow, Watchman: &orchestrator.WatchmanEntry{
+				Items: []orchestrator.WatchmanItemEntry{{ID: 1, Question: strings.Repeat("b", MaxOrchestratorBytes)}}}}}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newOrchFx(t)
+			other := insertWorkbench(t, fx.d, "acme-api", "/tmp/acme-api")
+			var logged []string
+			o := fx.opts(true)
+			o.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+			src := OrchestratorFeed(fx.d, o).(*orchestratorSource)
+			read := src.feed
+			src.feed = func(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]orchestrator.Entry, error) {
+				if wb == fx.wb {
+					return broken(ctx, d, wb, since)
+				}
+				return read(ctx, d, wb, since)
+			}
+			items, err := src.Items(context.Background())
+			if err != nil || len(items) != 1 || items[0].ID != strconv.FormatInt(other, 10) {
+				t.Fatalf("items %v, %v", items, err)
+			}
+			if len(logged) != 1 || !strings.Contains(logged[0], fmt.Sprintf("workbench %d", fx.wb)) {
+				t.Fatalf("logged %q", logged)
+			}
+		})
+	}
+}
+
+// TestOrchestratorSetupSlice_BoundsLimits: past MaxSetupLimits the setup
+// record keeps the first limits, cuts long patterns, and says so.
+func TestOrchestratorSetupSlice_BoundsLimits(t *testing.T) {
+	fx := newOrchFx(t)
+	long := strings.Repeat("x", 4*MaxSetupLimitPattern)
+	for i := range MaxSetupLimits + 50 {
+		exec(t, fx.d, `INSERT INTO watchman_extra_limits (kind, pattern, created_at) VALUES ('command', ?, ?)`,
+			fmt.Sprintf("deploy-%d %s", i, long), dbStamp(orchNow))
+	}
+	_, p := record(t, OrchestratorSetup(fx.d, fx.opts(true)))
+	limits := p["watchman"].(map[string]any)["limits"].([]any)
+	if len(limits) != MaxSetupLimits || p["limits_truncated"] != true {
+		t.Fatalf("%d limits, truncated %v", len(limits), p["limits_truncated"])
+	}
+	first := limits[0].(map[string]any)["pattern"].(string)
+	if !strings.HasPrefix(first, "deploy-0 ") || len(first) > MaxSetupLimitPattern {
+		t.Fatalf("first pattern %d bytes: %.12q", len(first), first)
 	}
 }

@@ -140,7 +140,9 @@ func (h *hubRuntime) chatDeps(o Options, w *wiring, path string) *handlers.ChatD
 // (an "answering" chat turning back to read); a phone's chat grant toggled
 // in the sidecar; a watched Tune chat's turn lock taken or freed with no
 // commit (a child killed with kill -9). And the heartbeat and tune_feed when
-// the chat capability changed (the transport switching).
+// the chat capability changed (the transport switching); orchestrator_chat
+// when an orchestrator turn's lock is taken or freed, or the background AI
+// is paused or resumed (turn_running and now.paused, no commit for either).
 type chatTimer struct {
 	watches *sources.ChatWatches
 	// tune and held (nil = no Tune) are the Tune sheet's watches and a
@@ -150,11 +152,14 @@ type chatTimer struct {
 	fresh     func(nowMS int64) ([]int64, error)
 	grant     func() (bool, error)
 	available func() (bool, string)
-	now       func() time.Time
-	publish   func(kinds ...hubslices.Kind)
+	// orch (nil = no orchestrator slices) is sources.OrchestratorTurns.
+	orch    func() string
+	now     func() time.Time
+	publish func(kinds ...hubslices.Kind)
 
 	primed                bool
 	lastChat, lastCap     string
+	lastOrch              string
 	lastLeases, lastGrant string
 }
 
@@ -179,7 +184,14 @@ func (c *chatTimer) check() {
 		c.tuneLocks(now))
 	on, reason := c.available()
 	capSig := fmt.Sprint(on, reason)
+	orch := ""
+	if c.orch != nil {
+		orch = c.orch()
+	}
 	if c.primed {
+		if orch != c.lastOrch {
+			c.publish(hubslices.KindOrchestratorChat)
+		}
 		if chat != c.lastChat {
 			c.publish(chatKinds...)
 		}
@@ -187,7 +199,7 @@ func (c *chatTimer) check() {
 			c.publish(hubslices.KindHeartbeat, hubslices.KindTuneFeed)
 		}
 	}
-	c.primed, c.lastChat, c.lastCap = true, chat, capSig
+	c.primed, c.lastChat, c.lastCap, c.lastOrch = true, chat, capSig, orch
 }
 
 // tuneLocks is each watched Tune chat with its turn lock's state (a failed

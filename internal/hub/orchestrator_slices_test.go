@@ -3,14 +3,22 @@ package hub
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"testing/synctest"
 
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/link"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
+	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 )
 
@@ -234,4 +242,67 @@ func TestOrchestratorPolicy_FailedChatDeleteIsRetried(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestChatTimer_OrchestratorTurnAndPause: with no commit, an orchestrator
+// turn's lock taken or freed (a child killed with kill -9 frees it and
+// writes nothing) and the background AI paused or resumed republish
+// orchestrator_chat (turn_running, now.paused); nothing moving publishes
+// nothing.
+func TestChatTimer_OrchestratorTurnAndPause(t *testing.T) {
+	allowed := true
+	prev := aiconsent.SetCurrentOverrideForTest(func() aiconsent.State {
+		answer := aiconsent.AnswerPaused
+		if allowed {
+			answer = aiconsent.AnswerAllowed
+		}
+		return aiconsent.Resolve(answer, nil)
+	})
+	t.Cleanup(func() { aiconsent.SetCurrentOverrideForTest(prev) })
+	r := newChatRig(t, policy.MobileAllowed, transport.KindRelay)
+	res, err := r.d.Exec(`INSERT INTO projects (name, folder_path) VALUES ('acme-web', '/tmp/acme-web')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, _ := res.LastInsertId()
+	res, err = r.d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 0, 0)`,
+		db.OrchestratorContextType, strconv.FormatInt(wb, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, _ := res.LastInsertId()
+	tm := r.w.chatTimer
+	tm.check()
+	r.published = nil
+	moved := func(what string) {
+		t.Helper()
+		tm.check()
+		if !slices.ContainsFunc(r.published, func(ks []hubslices.Kind) bool { return slices.Contains(ks, hubslices.KindOrchestratorChat) }) {
+			t.Fatalf("%s: no orchestrator_chat publish: %v", what, r.published)
+		}
+		r.published = nil
+	}
+	tm.check()
+	if len(r.published) != 0 {
+		t.Fatalf("nothing changed: published %v", r.published)
+	}
+	dbPath, _ := mainFile(context.Background(), r.d)
+	lock, err := chatstore.TurnLockPathFor(dbPath, conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := fsutil.LockFile(context.Background(), lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved("the turn's lock taken")
+	unlock()
+	moved("the lock freed with no commit")
+	allowed = false
+	moved("the background AI paused")
+	allowed = true
+	moved("the background AI resumed")
 }

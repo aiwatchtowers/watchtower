@@ -287,6 +287,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			Turns:     w.tune,
 		}
 	}
+	orch := orchestratorOptions(dbPath)
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
@@ -303,7 +304,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
-		Orchestrator:   orchestratorOptions(dbPath),
+		Orchestrator:   orch,
 	})
 	if err != nil {
 		w.close()
@@ -328,6 +329,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
+		w.chatTimer.orch = func() string { return sources.OrchestratorTurns(context.Background(), o.DB, *orch) }
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
