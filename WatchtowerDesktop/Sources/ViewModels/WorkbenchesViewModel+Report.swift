@@ -195,4 +195,32 @@ extension WorkbenchesViewModel {
         let remote = await readOriginRemote(URL(fileURLWithPath: project.folderPath, isDirectory: true))
         gitHubRepositories[project.id] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))
     }
+
+    /// A merge card's PR page (#2731): the repository of the folder its
+    /// session works in, never the workbench's home one — PR numbers are per
+    /// repository, and an attached folder's #N is another PR there. Nil
+    /// (no Open PR) while that folder is unknown or unread, or off GitHub.
+    func pullRequestURL(projectID: Int64, sessionID: Int64, number: Int) -> URL? {
+        guard let folder = sessionFolder(projectID: projectID, sessionID: sessionID),
+              case let repository?? = folderGitHubRepositories[folder] else { return nil }
+        return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
+    }
+
+    /// Reads the `origin` of each listed session's folder, once per folder.
+    func loadGitHubRepositories(projectID: Int64, sessionIDs: [Int64]) async {
+        for sessionID in sessionIDs {
+            guard let folder = sessionFolder(projectID: projectID, sessionID: sessionID),
+                  folderGitHubRepositories[folder] == nil,
+                  folderGitHubRepositoryReads.insert(folder).inserted else { continue }
+            let remote = await readOriginRemote(URL(fileURLWithPath: folder, isDirectory: true))
+            folderGitHubRepositoryReads.remove(folder)
+            folderGitHubRepositories[folder] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))
+        }
+    }
+
+    private func sessionFolder(projectID: Int64, sessionID: Int64) -> String? {
+        guard let session = terminalSessions[projectID]?.first(where: { $0.id == sessionID }),
+              !session.folderPath.isEmpty else { return nil }
+        return session.folderPath
+    }
 }

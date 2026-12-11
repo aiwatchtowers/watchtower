@@ -11,7 +11,7 @@ import WatchtowerInterface
 struct ProjectConsoleFeedView<SetupCard: View>: View {
     let model: OrchestratorFeedViewModel
     /// A PR number's GitHub page; nil when the remote is not known.
-    var pullRequestURL: (Int) -> URL? = { _ in nil }
+    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
     @ViewBuilder let setupCard: () -> SetupCard
 
     static var setupAnchor: String { "orchestrator.setup" }
@@ -107,7 +107,7 @@ struct OrchestratorNowView: View {
 struct OrchestratorDayView: View {
     let model: OrchestratorFeedViewModel
     let day: OrchestratorFeedDay
-    var pullRequestURL: (Int) -> URL? = { _ in nil }
+    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
@@ -159,7 +159,7 @@ struct OrchestratorClearedFold: View {
 struct OrchestratorEntryView: View {
     let model: OrchestratorFeedViewModel
     let entry: OrchestratorFeedEntry
-    var pullRequestURL: (Int) -> URL? = { _ in nil }
+    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
 
     var body: some View {
         if let message = entry.message {
@@ -269,7 +269,11 @@ struct OrchestratorActionView: View {
                 .buttonStyle(.kitQuiet)
         case .undoing:
             Text(OrchestratorFeedViewModel.undoingText).font(.caption).foregroundStyle(.secondary)
-        case .undone, .none:
+        case .undone:
+            if let mark = line.undoneMark {
+                Text(mark).font(.caption).foregroundStyle(.secondary)
+            }
+        case .none:
             EmptyView()
         }
     }
@@ -400,6 +404,9 @@ struct OrchestratorSessionGroupView: View {
                 .buttonStyle(.kitQuiet)
                 .disabled(state.undoing)
         }
+        if let error = model.itemError(itemID) {
+            Text(error).font(.caption).foregroundStyle(Tone.status("red"))
+        }
     }
 }
 
@@ -408,7 +415,7 @@ struct OrchestratorSessionGroupView: View {
 struct OrchestratorMergeView: View {
     let model: OrchestratorFeedViewModel
     let merge: OrchestratorMergeEntry
-    var pullRequestURL: (Int) -> URL? = { _ in nil }
+    var pullRequestURL: (OrchestratorMergeEntry, Int) -> URL? = { _, _ in nil }
 
     var body: some View {
         let text = model.mergeText(merge)
@@ -441,7 +448,7 @@ struct OrchestratorMergeView: View {
     @ViewBuilder private func button(_ button: OrchestratorMergeCardText.Button, command: String?) -> some View {
         switch button {
         case .openPR(let number):
-            if let url = pullRequestURL(number) {
+            if let url = pullRequestURL(merge, number) {
                 Link(OrchestratorFeedView.openPRTitle, destination: url).buttonStyle(.kitSecondary)
             }
         case .iMergedIt:

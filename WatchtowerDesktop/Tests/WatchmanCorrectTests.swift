@@ -742,6 +742,43 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(gate.starts, 1, "nothing to retry once it went")
     }
 
+    /// #2731: a console closed and reopened while its correction is on the
+    /// way gets a new journal; through the app's store it reads Sending, and
+    /// its Retry starts no second session.
+    func testReopenedJournalSeesTheSendInFlight() async {
+        final class Gate: @unchecked Sendable {
+            var waiting: CheckedContinuation<Void, Never>?
+            var starts = 0
+        }
+        let gate = Gate()
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"),
+                                  decided: [item(feedback: "corrected", feedbackText: "Global.")])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { _ in true }
+        actions.startSession = { _, _ in
+            gate.starts += 1
+            if gate.starts == 1 { await withCheckedContinuation { gate.waiting = $0 } }
+            return 42
+        }
+        let store = WatchmanCorrectionSends()
+        let first = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                             correctionSends: store)
+        first.apply(.success(.init(nights: [night], deciding: [])))
+        let sending = Task { await first.retrySend(1826) }
+        for _ in 0..<1000 where gate.waiting == nil { await Task.yield() }
+
+        let reopened = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                                correctionSends: store)
+        reopened.apply(.success(.init(nights: [night], deciding: [])))
+        XCTAssertEqual(reopened.page?.decided.first?.sendLine, "Sending your correction…")
+        XCTAssertEqual(reopened.page?.decided.first?.sendFailed, false)
+        await reopened.retrySend(1826)
+        XCTAssertEqual(gate.starts, 1, "the reopened console's Retry sends nothing")
+        gate.waiting?.resume()
+        await sending.value
+        XCTAssertEqual(reopened.page?.decided.first?.sendLine, "Started session 42 with your correction")
+    }
+
     /// Fix 5: Cancel does nothing while the correction is being saved.
     func testCancelIsOffWhileSaving() {
         let vm = model([item()], recorder: Recorder())

@@ -70,7 +70,7 @@ enum OrchestratorConsoleShotFixtures {
         }
         let engine = center.engine(for: OrchestratorChatSurface.spec(workbenchID: 1, conversationID: 5))
         engines.append(engine)
-        let prURL: (Int) -> URL? = { URL(string: "https://example.com/acme-web/pull/\($0)") }
+        let prURL: (OrchestratorMergeEntry, Int) -> URL? = { URL(string: "https://example.com/acme-web/pull/\($1)") }
         return AnyView(VStack(spacing: 0) {
             ProjectConsoleFeedView(model: model, pullRequestURL: prURL) {
                 Text("Who merges acme-web's pull requests? (setup card)")

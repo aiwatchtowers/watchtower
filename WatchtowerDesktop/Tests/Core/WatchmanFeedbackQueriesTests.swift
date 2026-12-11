@@ -80,6 +80,23 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: approved) })
     }
 
+    /// The screen's rule (`isTwinDecision`, the console's "decided" count and
+    /// OK / Correct…) says yes exactly where the write does: a queued or
+    /// deciding item, a parked one and a check are not decisions.
+    func testScreenRuleMatchesTheWrite() throws {
+        let queue = try TestDatabase.create()
+        let cases: [(kind: String, outcome: String, state: String)] = [
+            ("ask", "", "queued"), ("ask", "", "deciding"), ("ask", "parked", "done"), ("ask", "handed", "done"),
+            ("check", "answered", "done"), ("ask", "answered", "done"), ("review_code", "changes", "done")
+        ]
+        for one in cases {
+            let id = try queue.write { try item($0, kind: one.kind, outcome: one.outcome, state: one.state) }
+            let wrote = try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: id) }
+            XCTAssertEqual(WatchmanFeedbackQueries.isTwinDecision(state: one.state, kind: one.kind, outcome: one.outcome),
+                           wrote, "\(one)")
+        }
+    }
+
     /// A leaf Watchman closed as the system (from `prior`), its relevance row and the journal item.
     private func closedLeaf(
         _ db: Database, prior: String, verdict: String = "done_already", closedAs: String = "done"

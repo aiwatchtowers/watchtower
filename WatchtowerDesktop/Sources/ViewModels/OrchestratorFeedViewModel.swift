@@ -62,6 +62,10 @@ struct OrchestratorActionLine: Equatable {
         }
     }
 
+    /// A stored `undone_at` with no answer of this run to show (reopened,
+    /// or undone from the phone). Derived copy: the spec has no word for it.
+    var undoneMark: String? { undo == .undone && undoNote == nil ? "Undone" : nil }
+
     /// No action line offers Try again (D19: an interrupted call shows the
     /// state now; the owner asks again in the chat).
     var offersTryAgain: Bool { false }
@@ -135,6 +139,8 @@ final class OrchestratorFeedViewModel {
         /// Whether the project has its own `auto_merge` (the setup card goes
         /// then): a database read, cheap enough for every reread.
         var mergeIsSet: @Sendable () async -> Bool
+        /// The setup card holds a failed Save (`WatchmanProjectSetupModel.holdsFailedSave`).
+        var setupHeld: @MainActor () -> Bool
         /// Coach Accept (true) / Decline (false); nil = done, else the reason.
         var coach: @MainActor (_ proposalID: Int64, _ accept: Bool) async -> String?
         /// Puts that session on screen, never resuming it.
@@ -154,7 +160,7 @@ final class OrchestratorFeedViewModel {
 
         static var none: Self {
             Self(read: { _ in .empty }, undo: { _ in OrchestratorUndoResult(applied: false, text: "") },
-                 clear: {}, refresh: {}, merged: { _, _ in }, mergeIsSet: { true }, coach: { _, _ in nil },
+                 clear: {}, refresh: {}, merged: { _, _ in }, mergeIsSet: { true }, setupHeld: { false }, coach: { _, _ in nil },
                  openSession: { _ in .shown }, openProjectSetup: {}, turnRuns: { _ in false },
                  backgroundPaused: { false }, interrupted: { _ in [:] }, changeStamp: { nil })
         }
@@ -169,6 +175,10 @@ final class OrchestratorFeedViewModel {
     static let interruptedUnreadable = "What it left could not be read"
     /// D16 / §6.4.
     static let pausedLine = "paused — Refresh to update"
+    /// Derived (the spec names the case, §4.2, not its words).
+    static func staleLine(_ time: String) -> String {
+        "Summary from \(time) — the feed below has newer events. Refresh to update."
+    }
     /// The app's words for a session that is gone (`showSession`).
     static let sessionGone = "That session no longer exists."
     /// How far back the feed reads.
@@ -179,7 +189,11 @@ final class OrchestratorFeedViewModel {
     let actions: AgentActionFeed
 
     private(set) var snapshot = Snapshot.empty
-    private(set) var showsSetupCard = false
+    /// The project has no own merge choice yet (or a refusal points at the card).
+    private(set) var mergeMissing = false
+    /// The card stays while its own failed Save is still to be read, even
+    /// when part of that Save set who merges (it would unmount and drop it).
+    var showsSetupCard: Bool { mergeMissing || deps.setupHeld() }
     /// Bumped by a refusal that opens the setup card: the view scrolls to it.
     private(set) var setupCardFocus = 0
     private(set) var composerDisabled = false
@@ -191,6 +205,8 @@ final class OrchestratorFeedViewModel {
     private(set) var notice: String?
     private(set) var undoing: Set<Int64> = []
     private(set) var undoNotes: [Int64: String] = [:]
+    /// The twin item whose OK / Undo the journal ran last (its one `actionError`).
+    private var journalActionItem: Int64?
     private(set) var mergeErrors: [Int64: String] = [:]
     private(set) var coachErrors: [Int64: String] = [:]
     /// Coach cards a decision settled, hidden before the reread drops them.
@@ -216,6 +232,8 @@ final class OrchestratorFeedViewModel {
     @ObservationIgnored private var readToken = 0
     /// The change stamp the last read saw; a tick with the same stamp reads nothing.
     @ObservationIgnored private var stamp: String?
+    /// The window the last landed read covered.
+    @ObservationIgnored private var readSince: Date?
     @ObservationIgnored private let dayTitle: DateFormatter
     @ObservationIgnored private let clockFormat: DateFormatter
 
@@ -259,7 +277,8 @@ final class OrchestratorFeedViewModel {
     /// turn state is followed either way (the turn lock is a file, not a row).
     func tick() async {
         let current = await deps.changeStamp()
-        if let current, current == stamp {
+        // No commit, the last read landed and the window did not cross midnight.
+        if let current, current == stamp, loadError == nil, readSince == windowStart() {
             followTurn()
             return
         }
@@ -272,18 +291,24 @@ final class OrchestratorFeedViewModel {
         await reload(stamp: await deps.changeStamp())
     }
 
+    /// The feed's window: today and the `windowDays` before it.
+    private func windowStart() -> Date {
+        calendar.date(byAdding: .day, value: -Self.windowDays, to: calendar.startOfDay(for: now())) ?? now()
+    }
+
     private func reload(stamp current: String?) async {
         readToken += 1
         let token = readToken
-        let since = calendar.date(byAdding: .day, value: -Self.windowDays, to: calendar.startOfDay(for: now())) ?? now()
+        let since = windowStart()
         do {
             let read = try await deps.read(since)
             let mergeSet = await deps.mergeIsSet()
             await journal.load()
             guard token == readToken else { return }
             stamp = current
+            readSince = since
             snapshot = read
-            showsSetupCard = !mergeSet
+            mergeMissing = !mergeSet
             loadError = nil
             let merges = Set(read.entries.compactMap { $0.merge?.itemID })
             mergeErrors = mergeErrors.filter { merges.contains($0.key) }
@@ -299,27 +324,25 @@ final class OrchestratorFeedViewModel {
         await readInterrupted(since: since, token: token)
     }
 
-    private func isUnreadInterruption(_ action: OrchestratorActionEntry) -> Bool {
-        action.error == OrchestratorFeedQueries.interruptedReason && action.interrupted == nil
-            && interruptedLines[action.actionID] == nil
-    }
-
-    /// Go alone reads what an interrupted call left (`AfterInterrupted`):
-    /// asked once for the actions that lack it, a failed ask in Go's words.
+    /// Go alone reads what an interrupted call left (`AfterInterrupted`).
+    /// Asked again on every reread (each follows a commit), so a later state
+    /// or a recovered tower replaces the line; a failed ask keeps the lines
+    /// already read and gives the rest Go's words for an unreadable state.
     private func readInterrupted(since: Date, token: Int) async {
-        let actions = snapshot.entries.compactMap(\.action)
-        let missing = actions.filter(isUnreadInterruption).map(\.actionID)
-        guard !missing.isEmpty else { return }
-        let lines: [Int64: String]
+        let asked = snapshot.entries.compactMap(\.action)
+            .filter { $0.error == OrchestratorFeedQueries.interruptedReason && $0.interrupted == nil }
+            .map(\.actionID)
+        guard !asked.isEmpty else { return }
         do {
-            lines = try await deps.interrupted(since)
+            let lines = try await deps.interrupted(since)
+            guard token == readToken else { return }
+            for id in asked { interruptedLines[id] = lines[id] ?? "" }
         } catch is CancellationError {
             return
         } catch {
-            lines = Dictionary(uniqueKeysWithValues: missing.map { ($0, Self.interruptedUnreadable) })
+            guard token == readToken else { return }
+            for id in asked where interruptedLines[id] == nil { interruptedLines[id] = Self.interruptedUnreadable }
         }
-        guard token == readToken else { return }
-        for id in missing { interruptedLines[id] = lines[id] ?? "" }
     }
 
     /// The composer is off while a turn of this chat runs, the phone's too.
@@ -424,6 +447,9 @@ final class OrchestratorFeedViewModel {
                 : "Summary from \(time) — could not refresh (\(error)). The feed below is live."
         } else if deps.backgroundPaused() {
             banner = Self.pausedLine
+        } else if let built = row?.builtAt, let newest = snapshot.entries.map(\.at).max(), newest > built {
+            // Stale by age (§4.2): the feed moved on since the paragraph was built.
+            banner = Self.staleLine(time)
         } else {
             banner = nil
         }
@@ -516,7 +542,7 @@ final class OrchestratorFeedViewModel {
     func openRefusal(_ action: OrchestratorActionEntry) {
         switch Self.result(action.resultJSON).open {
         case "setup_card":
-            showsSetupCard = true
+            mergeMissing = true
             setupCardFocus += 1
         case "project_setup":
             deps.openProjectSetup()
@@ -564,6 +590,7 @@ final class OrchestratorFeedViewModel {
 
     /// OK: WATCHMAN-03's feedback write, through the journal.
     func ok(_ itemID: Int64) async {
+        journalActionItem = itemID
         await journal.ok(itemID)
         await journal.load()
     }
@@ -581,7 +608,14 @@ final class OrchestratorFeedViewModel {
 
     /// Undo on a relevance close (the journal's Undo).
     func undoItem(_ itemID: Int64) async {
+        journalActionItem = itemID
         await journal.undo(itemID)
+    }
+
+    /// The journal's last OK / Undo failure (or Undo's "nothing reopened"),
+    /// under the item it was pressed on.
+    func itemError(_ itemID: Int64) -> String? {
+        journalActionItem == itemID ? journal.actionError : nil
     }
 
     // MARK: - Session groups
@@ -593,7 +627,9 @@ final class OrchestratorFeedViewModel {
                 id: "\(item.source)-\(item.id)", item: item, parkedLine: Self.parkedLine(item),
                 state: item.source == "item" ? journal.feedState(item.id) : nil)
         }
-        let decided = items.filter { $0.parkedLine == nil }.count
+        let decided = group.items.filter {
+            WatchmanFeedbackQueries.isTwinDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
+        }.count
         let unsure = items.filter { $0.state?.unsure == true }.count
         var parts: [String] = []
         if decided > 0 { parts.append("Watchman decided \(decided)") }

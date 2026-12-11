@@ -15,6 +15,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
     private final class World {
         var snapshot = OrchestratorFeedViewModel.Snapshot.empty
         var reads = 0
+        var readError: Error?
         var undos: [Int64] = []
         var undoResult = OrchestratorUndoResult(applied: true, text: "Handed #62 back to you.")
         var undoGate: CheckedContinuation<Void, Never>?
@@ -22,6 +23,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         var merged: [(Int64, Bool)] = []
         var mergedError: Error?
         var mergeSet = true
+        var setupHeld = false
         var coachCalls: [(Int64, Bool)] = []
         var coachReason: String?
         var opened: [Int64] = []
@@ -67,10 +69,12 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         paths.append(path)
         let deps = OrchestratorFeedViewModel.Deps(
             read: { [world] _ in
-                await MainActor.run {
+                let (snapshot, error) = await MainActor.run { () -> (OrchestratorFeedViewModel.Snapshot, Error?) in
                     world.reads += 1
-                    return world.snapshot
+                    return (world.snapshot, world.readError)
                 }
+                if let error { throw error }
+                return snapshot
             },
             undo: { [world] id in
                 let hold = await MainActor.run { () -> Bool in
@@ -94,6 +98,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                 if let error { throw error }
             },
             mergeIsSet: { [world] in await world.mergeSet },
+            setupHeld: { [world] in world.setupHeld },
             coach: { [world] id, accept in
                 world.coachCalls.append((id, accept))
                 return world.coachReason
@@ -195,7 +200,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
             $0.watchman = OrchestratorWatchmanEntry(
                 sessionID: 62, targetID: 0, sessionTitle: "Build billing", day: String(at.prefix(10)),
                 items: (0..<items).map {
-                    OrchestratorWatchmanItem(id: Int64(100 + $0), source: "item", at: at, kind: "check",
+                    OrchestratorWatchmanItem(id: Int64(100 + $0), source: "item", at: at, kind: "ask",
                                              state: "done", outcome: "answered", question: "Use EUR?", choice: "yes",
                                              rationale: "", parkReason: "", decision: "", why: "")
                 })
@@ -214,7 +219,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         let writes = WriteLog()
         var actions = WatchmanJournalViewModel.Actions.none
         actions.write = { write in await writes.add(write); return true }
-        let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "check", question: "Use EUR?",
+        let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "ask", question: "Use EUR?",
                                 choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
         let journal = WatchmanJournalViewModel(
             read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
@@ -355,6 +360,20 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertFalse(vm.showsSetupCard)
     }
 
+    func testSetupCardStaysWhileItHoldsAFailedSave() async throws {
+        let world = world([])
+        world.mergeSet = false
+        let vm = try model(world)
+        await vm.reload()
+        // The Save stored who merges, then failed on the goal.
+        world.mergeSet = true
+        world.setupHeld = true
+        await vm.reload()
+        XCTAssertTrue(vm.showsSetupCard, "the failed Save's line keeps the card mounted")
+        world.setupHeld = false
+        XCTAssertFalse(vm.showsSetupCard)
+    }
+
     func testComposerDisabledWhileTurnRuns() async throws {
         let world = world([])
         let vm = try model(world)
@@ -394,6 +413,21 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertEqual(card.banner, "Summary from 11:40 — could not refresh (quota). The feed below is live.")
         XCTAssertTrue(card.bannerIsError, "a failed build outranks the paused line")
         XCTAssertEqual(card.body, "Billing is in review.")
+    }
+
+    func testNowOlderThanTheFeedSaysSo() async throws {
+        let world = world([action(21, at: "2026-12-10T11:50:00Z")])
+        world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
+                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil)
+        let vm = try model(world)
+        await vm.reload()
+        XCTAssertEqual(vm.nowCard.banner, "Summary from 11:40 — the feed below has newer events. Refresh to update.")
+        XCTAssertFalse(vm.nowCard.bannerIsError)
+
+        world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
+                                                builtAt: Self.date("2026-12-10T11:55:00Z"), error: nil)
+        await vm.reload()
+        XCTAssertNil(vm.nowCard.banner, "built after the newest event: current")
     }
 
     func testNowPausedKeepsRefresh() async throws {
@@ -439,7 +473,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertEqual(world.interruptedCalls, 0, "a line the read carries is not asked for")
     }
 
-    func testInterruptedLineAskedOnceFromGo() async throws {
+    func testInterruptedLineFollowsGo() async throws {
         let cut = action(23, tool: "stop_session", status: "failed", error: OrchestratorFeedQueries.interruptedReason)
         let quiet = action(24, tool: "say", status: "failed", error: OrchestratorFeedQueries.interruptedReason)
         let world = world([cut, quiet])
@@ -448,15 +482,27 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         await vm.reload()
         XCTAssertEqual(vm.line(try XCTUnwrap(cut.action)).detail, "Now: no session on #63 since the call.")
         XCTAssertNil(vm.line(try XCTUnwrap(quiet.action)).detail, "nothing to read: no detail")
-        await vm.reload()
-        XCTAssertEqual(world.interruptedCalls, 1, "an answer, an empty one too, is kept")
 
-        // The tower does not answer: Go's own words for an unreadable state.
+        // The state moved on: the next reread shows Go's new answer.
+        world.interrupted = [23: "Now: session 70 on #63 since the call."]
+        await vm.reload()
+        XCTAssertEqual(world.interruptedCalls, 2, "every reread asks again")
+        XCTAssertEqual(vm.line(try XCTUnwrap(cut.action)).detail, "Now: session 70 on #63 since the call.")
+
+        // The tower does not answer: a line already read stays, a new one
+        // gets Go's own words for an unreadable state.
         let later = action(25, tool: "stop_session", status: "failed", error: OrchestratorFeedQueries.interruptedReason)
         world.snapshot.entries.append(later)
         world.interruptedError = TowerWriteError("The daemon is not running.")
         await vm.reload()
         XCTAssertEqual(vm.line(try XCTUnwrap(later.action)).detail, "What it left could not be read")
+        XCTAssertEqual(vm.line(try XCTUnwrap(cut.action)).detail, "Now: session 70 on #63 since the call.")
+
+        // It answers again: the unreadable line recovers.
+        world.interruptedError = nil
+        world.interrupted[25] = "Now: #63 is stopped."
+        await vm.reload()
+        XCTAssertEqual(vm.line(try XCTUnwrap(later.action)).detail, "Now: #63 is stopped.")
     }
 
     func testTickReadsOnlyAfterACommit() async throws {
@@ -480,8 +526,37 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertEqual(world.reads, reads + 3, "an unknown stamp reads every time")
     }
 
+    func testTickRereadsAfterMidnightWithoutACommit() async throws {
+        let world = world([], now: "2026-12-10T23:59:00Z")
+        world.stamp = "1-0"
+        let vm = try model(world)
+        await vm.reload()
+        let reads = world.reads
+        world.now = Self.date("2026-12-11T00:01:00Z")
+        await vm.tick()
+        XCTAssertEqual(world.reads, reads + 1, "a new day moves the window: read it")
+        await vm.tick()
+        XCTAssertEqual(world.reads, reads + 1)
+    }
+
+    func testTickRetriesAFailedRead() async throws {
+        let world = world([])
+        world.stamp = "1-0"
+        let vm = try model(world)
+        await vm.reload()
+        // A reread at the same stamp (Refresh, a turn ending) fails.
+        world.readError = TowerWriteError("disk I/O error")
+        await vm.reload()
+        XCTAssertNotNil(vm.loadError)
+        world.readError = nil
+        let reads = world.reads
+        await vm.tick()
+        XCTAssertEqual(world.reads, reads + 1, "no commit since, but the last read failed: read again")
+        XCTAssertNil(vm.loadError)
+    }
+
     func testReloadLoadsTheJournal() async throws {
-        let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "check", question: "Use EUR?",
+        let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "ask", question: "Use EUR?",
                                 choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
         let journal = WatchmanJournalViewModel(
             read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
@@ -529,7 +604,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
     }
 
     func testSessionGroupHeader() async throws {
-        let item = WatchmanItem(id: 101, workbenchID: 1, sessionID: 62, kind: "check", question: "Use EUR?",
+        let item = WatchmanItem(id: 101, workbenchID: 1, sessionID: 62, kind: "ask", question: "Use EUR?",
                                 choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
         let journal = WatchmanJournalViewModel(
             read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
@@ -557,6 +632,24 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertEqual(vm.group(settled)?.isExpanded, false, "nothing to judge: folded")
     }
 
+    /// A queued item is not a decision: not counted as decided, and an
+    /// unsure one offers no OK / Correct… (the write would refuse it).
+    func testQueuedItemIsNotDecided() async throws {
+        let queued = WatchmanItem(id: 101, workbenchID: 1, sessionID: 62, kind: "ask", state: "queued", outcome: "",
+                                  question: "Use EUR?", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [queued])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: .none)
+        var group = watchman(items: 2, at: "2026-12-10T11:40:00Z")
+        group.watchman?.items[1].state = "queued"
+        group.watchman?.items[1].outcome = ""
+        let vm = try model(world([group]), journal: journal)
+        await vm.reload()
+        let header = try XCTUnwrap(vm.group(group))
+        XCTAssertEqual(header.summary, "Watchman decided 1 · 1 unsure")
+        XCTAssertEqual(header.items[1].state?.canJudge, false)
+    }
+
     func testOwnerBubbleStaysInTheColumn() {
         XCTAssertEqual(OrchestratorMessageView.bubbleWidth(500), 350)
         XCTAssertEqual(OrchestratorMessageView.bubbleWidth(1_400), ProjectConsoleView.maxWidth * 0.7)
@@ -581,6 +674,22 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         let undoneLine = vm.line(try XCTUnwrap(undone.action))
         XCTAssertEqual(undoneLine.diff, "- you merge\n+ merge into main", "an undone edit keeps its diff")
         XCTAssertEqual(undoneLine.undo, .undone)
+        XCTAssertEqual(undoneLine.undoneMark, "Undone", "a stored undo with no note of this run still shows")
+        XCTAssertNil(line.undoneMark)
+    }
+
+    func testJournalFailureShowsUnderItsItem() async throws {
+        let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "ask", question: "Use EUR?",
+                                choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: .none)
+        let vm = try model(world([]), journal: journal)
+        await vm.reload()
+        await vm.undoItem(30)
+        let error = try XCTUnwrap(vm.itemError(30), "a failed Undo is said under the item")
+        XCTAssertTrue(error.contains("read-only"), error)
+        XCTAssertNil(vm.itemError(31), "only under the item it was pressed on")
     }
 
     func testDaysFoldedExceptToday() async throws {

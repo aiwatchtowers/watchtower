@@ -10,7 +10,10 @@ extension AppState {
     /// Nil before the database opens.
     func makeOrchestratorFeed(workbenchID: Int64) -> OrchestratorFeedViewModel? {
         guard let pool = workbenchesViewModel?.dbPool ?? databaseManager?.dbPool else { return nil }
-        let journal = WatchmanJournalViewModel(pool: pool, actions: watchmanJournalActions())
+        let journal = WatchmanJournalViewModel(pool: pool, actions: watchmanJournalActions(),
+                                               // Corrections on their way: the Inbox journal's store, so a
+                                               // reopened console sees a send in flight and never repeats it.
+                                               correctionSends: watchmanJournal?.correctionSends)
         let actions = AgentActionFeed(dbPool: pool, cliRunner: ProcessCLIRunner.makeDefault())
         return OrchestratorFeedViewModel(workbenchID: workbenchID, journal: journal, actions: actions,
                                          deps: orchestratorDeps(pool: pool, workbenchID: workbenchID))
@@ -77,6 +80,9 @@ extension AppState {
                     NSLog("Orchestrator: reading workbench %lld's merge choice failed: %@", wb, "\(error)")
                     return true
                 }
+            },
+            setupHeld: { [weak self] in
+                self?.watchmanCenter?.setup(workbench: wb).holdsFailedSave == true
             },
             coach: { [weak self] id, accept in
                 guard let self else { return "The app is not ready." }

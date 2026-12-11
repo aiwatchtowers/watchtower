@@ -237,16 +237,22 @@ extension WorkbenchesViewModel {
     }
 
     /// The project console's **Open #N** (#2731 §4.2): that session on
-    /// screen — shown, never started (a stopped one offers Resume), never
-    /// another session in its place. A session started since the last read
-    /// is read first.
+    /// screen — its pane placed, never opened, so nothing starts (a stopped
+    /// one offers Resume), never another session in its place. The row is
+    /// read every time, a cached one too (another process may have deleted
+    /// it); a failed read is `.unread`, not `.gone`. The switch ticket is
+    /// taken at entry, so a later click that lands during the read wins.
     func revealSessionOnly(projectID: Int64, sessionID: Int64) async -> SessionReveal {
+        let ticket = beginSwitch(projectID: projectID)
         if pendingDeletes.ids.contains(sessionID) { return .gone }
-        if terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) != true {
-            guard await loadSessions(projectID: projectID) else { return .unread }
-        }
-        guard terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return .gone }
-        await revealTerminal(projectID: projectID, sessionID: sessionID)
+        guard await loadSessions(projectID: projectID) else { return .unread }
+        guard !pendingDeletes.ids.contains(sessionID),
+              terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return .gone }
+        guard isLatestSwitch(ticket, projectID: projectID) else { return .superseded }
+        drill(into: projectID)
+        var updated = layout(projectID: projectID)
+        updated.show(updated.pane(forSession: sessionID))
+        setLayout(updated, projectID: projectID)
         return .shown
     }
 
@@ -1056,4 +1062,6 @@ enum SessionReveal: Equatable {
     case gone
     /// The sessions could not be read; the read reports itself.
     case unread
+    /// A later switch won while the row was read; nothing moved.
+    case superseded
 }

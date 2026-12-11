@@ -189,10 +189,19 @@ final class WatchmanJournalViewModel {
     var correcting: CorrectDraft?
     /// An OK or Mark done that could not be saved.
     private(set) var actionError: String?
-    /// Corrections sent (or not) this run, by item id.
-    private(set) var sends: [Int64: Send] = [:]
+    /// Corrections sent (or not) this run, by item id — the app's store, so
+    /// a console closed and reopened mid-send (or the Inbox's journal) sees
+    /// Sending, not Not sent with a second Retry.
+    private(set) var sends: [Int64: Send] {
+        get { correctionSends.states }
+        set { correctionSends.states = newValue }
+    }
     /// Sessions a correction started, by item id: Open session opens them.
-    private(set) var startedSessions: [Int64: Int64] = [:]
+    private(set) var startedSessions: [Int64: Int64] {
+        get { correctionSends.startedSessions }
+        set { correctionSends.startedSessions = newValue }
+    }
+    @ObservationIgnored let correctionSends: WatchmanCorrectionSends
     /// Items whose Undo is under way, each with the first read token whose
     /// snapshot may clear it: `.max` while the press is out, then the token of
     /// the first read started after the write. Only a snapshot read after the
@@ -219,9 +228,11 @@ final class WatchmanJournalViewModel {
         calendar: Calendar = .current,
         pool: DatabasePool? = nil,
         actions: Actions = .none,
+        correctionSends: WatchmanCorrectionSends? = nil,
         tick: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.read = read
+        self.correctionSends = correctionSends ?? WatchmanCorrectionSends()
         self.actions = actions
         self.now = now
         self.calendar = calendar
@@ -231,7 +242,12 @@ final class WatchmanJournalViewModel {
 
     /// The journal over the app's database; `actions` reach the sessions
     /// (its `write` is replaced by the database's).
-    convenience init(pool: DatabasePool, actions: Actions, calendar: Calendar = .current) {
+    convenience init(
+        pool: DatabasePool,
+        actions: Actions,
+        calendar: Calendar = .current,
+        correctionSends: WatchmanCorrectionSends? = nil
+    ) {
         var actions = actions
         actions.write = Actions.write(pool)
         self.init(read: {
@@ -242,7 +258,7 @@ final class WatchmanJournalViewModel {
                                 precedents: try WatchmanJournalQueries.precedentTitles(db, ids: ids),
                                 waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db))
             }
-        }, calendar: calendar, pool: pool, actions: actions)
+        }, calendar: calendar, pool: pool, actions: actions, correctionSends: correctionSends)
     }
 
     // MARK: - Reads
@@ -659,7 +675,9 @@ final class WatchmanJournalViewModel {
         guard let item = item(itemID) else { return nil }
         let card = decidedCard(item)
         return FeedState(
-            canJudge: item.unsure && card.canJudge, unsure: item.unsure, feedbackLine: card.feedbackLine,
+            canJudge: item.unsure && card.canJudge
+                && WatchmanFeedbackQueries.isTwinDecision(state: item.state, kind: item.kind, outcome: item.outcome),
+            unsure: item.unsure, feedbackLine: card.feedbackLine,
             sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing)
     }
 
@@ -767,6 +785,16 @@ final class WatchmanJournalViewModel {
         case nil: nil
         }
     }
+}
+
+/// Corrections on their way, app-wide (#2731): every journal instance — the
+/// Inbox's and each project console's — reads and writes this one store, so
+/// a send outlives the screen that started it and Retry is offered only
+/// once it failed.
+@MainActor @Observable
+final class WatchmanCorrectionSends {
+    var states: [Int64: WatchmanJournalViewModel.Send] = [:]
+    var startedSessions: [Int64: Int64] = [:]
 }
 
 /// Why a correction could not be sent, in words for `Not sent — <reason>`.

@@ -1,6 +1,7 @@
 import DesignKit
 import SwiftUI
 import WatchtowerCore
+import WatchtowerInterface
 
 /// The project's Watchman tab (#2731 §4.2): its strip, the setup card
 /// until who merges is saved, the feed — Now, the days, Confirm cards, the
@@ -50,8 +51,7 @@ struct ProjectConsoleView: View {
         guard let model = appState.makeOrchestratorFeed(workbenchID: project.id) else { return }
         feed = model
         await model.reload()
-        // The merge card's Open PR needs the project's GitHub remote.
-        if vm.gitHubRepositories[project.id] == nil { await vm.loadGitHubRepository(project: project) }
+        await readMergeRepositories(model)
         do {
             engine = try await appState.orchestratorEngine(workbenchID: project.id)
         } catch {
@@ -61,13 +61,24 @@ struct ProjectConsoleView: View {
             try? await Task.sleep(for: Self.rereadEvery)
             guard !Task.isCancelled else { break }
             await model.tick()
+            await readMergeRepositories(model)
         }
         model.stop()
     }
 
-    private func pullRequestURL(_ number: Int) -> URL? {
-        guard case let repository?? = vm.gitHubRepositories[project.id] else { return nil }
-        return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
+    /// A merge card's Open PR needs its session folder's GitHub remote
+    /// (read once per folder; a cached one costs nothing per tick).
+    private func readMergeRepositories(_ model: OrchestratorFeedViewModel) async {
+        let sessions = model.snapshot.entries.compactMap { $0.merge?.sessionID }
+        guard !sessions.isEmpty else { return }
+        if !sessions.allSatisfy({ id in vm.terminalSessions[project.id]?.contains { $0.id == id } == true }) {
+            _ = await vm.loadSessions(projectID: project.id)
+        }
+        await vm.loadGitHubRepositories(projectID: project.id, sessionIDs: sessions)
+    }
+
+    private func pullRequestURL(_ merge: OrchestratorMergeEntry, _ number: Int) -> URL? {
+        vm.pullRequestURL(projectID: project.id, sessionID: merge.sessionID, number: number)
     }
 
     static let maxWidth: CGFloat = 760
