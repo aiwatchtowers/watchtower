@@ -334,3 +334,31 @@ func TestOrchestratorPolicy_WinsOverChatGate(t *testing.T) {
 		})
 	}
 }
+
+// TestOrchestratorTurn_UnlinkedAtSpawn: a phone the runner finds unlinked at
+// the spawn (ErrTuneUnlinked) is told to link it again, not to turn a grant
+// on.
+func TestOrchestratorTurn_UnlinkedAtSpawn(t *testing.T) {
+	c := newChatEnv(t, true)
+	wb := c.orchestratorWorkbench()
+	c.tune.start = func(TuneTurn) (TuneStart, error) { return TuneStart{}, ErrTuneUnlinked }
+	out := c.runTune("tune_turn", orchestratorTurnParams(wb, "k1"))
+	wantOutcome(t, out, wire.StatusFailed, reasonDeviceNotAllowed)
+	if out.Message != deviceUnlinkedMessage {
+		t.Fatalf("message %q", out.Message)
+	}
+}
+
+// TestOrchestratorPolicy_PrecheckInsideTheDeadline: the policy precheck runs
+// inside the handlers' await (its deadline and its panic containment), not
+// before it on the pass's goroutine: a policy read that panics is answered
+// as the hub's internal error instead of crashing the pass.
+func TestOrchestratorPolicy_PrecheckInsideTheDeadline(t *testing.T) {
+	c := newChatEnv(t, true)
+	wb := c.orchestratorWorkbench()
+	c.h.d.Policy = func() string { panic("policy read") }
+	wantOutcome(t, c.runTune("tune_turn", orchestratorTurnParams(wb, "k1")), wire.StatusFailed, reasonWriteFailed)
+	if c.tune.startCount() != 0 {
+		t.Fatalf("%d starts", c.tune.startCount())
+	}
+}

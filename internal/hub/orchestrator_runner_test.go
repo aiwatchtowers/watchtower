@@ -102,7 +102,9 @@ func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
 // TestOrchestratorRunner_RevokedChatIsRefusedAtSpawn: the device record is
 // read again at the spawn, so a phone unlinked, or whose Chat the owner
 // turned off, while its turn waited is refused (handlers.ErrTuneNotAllowed)
-// and no child is taken or forked — even with every other grant on.
+// and no child is taken or forked — even with every other grant on. An
+// unlinked phone is told apart (handlers.ErrTuneUnlinked): its next step is
+// to link it again, not a grant.
 func TestOrchestratorRunner_RevokedChatIsRefusedAtSpawn(t *testing.T) {
 	all := state.Device{TypingAllowed: true, StartSessionsAllowed: true, StartSessionsGranted: true, PermissionsAllowed: true}
 	chatOn := all
@@ -110,9 +112,10 @@ func TestOrchestratorRunner_RevokedChatIsRefusedAtSpawn(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		devices deviceReader
+		want    error
 	}{
-		{"unlinked", fakeDevices{d: chatOn}},
-		{"chat off", fakeDevices{linked: true, d: all}},
+		{"unlinked", fakeDevices{d: chatOn}, handlers.ErrTuneUnlinked},
+		{"chat off", fakeDevices{linked: true, d: all}, handlers.ErrTuneNotAllowed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := newTuneRunnerRig(t)
@@ -121,8 +124,8 @@ func TestOrchestratorRunner_RevokedChatIsRefusedAtSpawn(t *testing.T) {
 			g.r.beforeFork = func() { forked = true }
 			_, err := g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: 5, ContextType: "orchestrator",
 				ContextID: "31", TurnID: "hub-K", Text: "x", Device: "dev-1", SentAt: time.Now()})
-			if !errors.Is(err, handlers.ErrTuneNotAllowed) {
-				t.Fatalf("Start = %v, want ErrTuneNotAllowed", err)
+			if !errors.Is(err, c.want) {
+				t.Fatalf("Start = %v, want %v", err, c.want)
 			}
 			if forked || len(g.r.children) != 0 {
 				t.Fatalf("a refused turn took a slot (forked %v, %d children)", forked, len(g.r.children))

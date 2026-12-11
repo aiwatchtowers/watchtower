@@ -145,10 +145,14 @@ type OrchestratorTurnRecord struct {
 }
 
 // InsertOrchestratorTurnTx records turn turnID of conversation conv with its
-// access, in the transaction that stores the owner's message.
+// access, in the transaction that stores the owner's message. created_at
+// keeps at's full precision (RFC 3339 with fractions): the MCP child judges
+// a phone turn's age at it, and a whole second would let a turn just over
+// ten minutes old keep its grants. It still sorts against a whole-second
+// cutoff to within that second (the pruning's string compare).
 func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID int64, access OrchestratorTurnAccess, at time.Time) error {
 	if _, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at, origin, grants, sent_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, turnID, conv, ownerMessageID, orchestratorTime(at),
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, turnID, conv, ownerMessageID, at.UTC().Format(time.RFC3339Nano),
 		access.Origin, access.Grants, access.SentAt); err != nil {
 		return fmt.Errorf("recording orchestrator turn %q: %w", turnID, err)
 	}

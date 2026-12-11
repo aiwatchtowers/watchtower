@@ -290,9 +290,15 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 		// What this turn may write: the access stored with its key (a phone
 		// turn's grants; a phone turn sent over ten minutes before its turn
 		// was composed reads only — the clock its prompt's stale note was
-		// decided on), never the environment. An unreadable time reads only.
+		// decided on), never the environment. An unreadable time reads only,
+		// with one diagnostic line.
 		origin := ""
-		if at, found, err := db.OrchestratorTurnRecordedAt(database, binding.ConversationID, turn); err == nil && found {
+		switch at, found, err := db.OrchestratorTurnRecordedAt(database, binding.ConversationID, turn); {
+		case err != nil:
+			fmt.Fprintf(mcpStderr, "watchtower: reading when turn %s was composed: %v; this turn only reads\n", turn, err)
+		case !found:
+			fmt.Fprintf(mcpStderr, "watchtower: turn %s has no recorded compose time; this turn only reads\n", turn)
+		default:
 			origin = orchestrator.TurnOrigin(access.Origin, access.SentAt, at)
 		}
 		binding.TurnGate = orchestrator.ParseAccess(origin, access.Grants).Allows

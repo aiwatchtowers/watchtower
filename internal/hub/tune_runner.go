@@ -84,8 +84,9 @@ type deviceReader interface {
 // as orchestrator.ParseAccess names, read from the device record at the
 // spawn (a grant revoked while the turn waited is gone): "none" for a
 // device that holds none, "" when the record cannot be read (no
-// --turn-grants: the turn reads only). A device no longer linked, or whose
-// Chat is now off, is refused (handlers.ErrTuneNotAllowed): no child.
+// --turn-grants: the turn reads only). A device no longer linked
+// (handlers.ErrTuneUnlinked) or whose Chat is now off
+// (handlers.ErrTuneNotAllowed) is refused: no child.
 func turnGrants(devices deviceReader, id string) (string, error) {
 	if devices == nil {
 		return "", nil
@@ -95,7 +96,10 @@ func turnGrants(devices deviceReader, id string) (string, error) {
 		log.Printf("hub tune: reading the grants of a phone turn failed (%s)", errClass(err))
 		return "", nil
 	}
-	if !linked || !d.ChatAllowed {
+	if !linked {
+		return "", handlers.ErrTuneUnlinked
+	}
+	if !d.ChatAllowed {
 		return "", handlers.ErrTuneNotAllowed
 	}
 	var grants []string

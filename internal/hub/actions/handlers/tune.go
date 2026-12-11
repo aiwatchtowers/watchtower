@@ -51,6 +51,9 @@ const (
 	// orchestratorPolicyMsg refuses the console chat's turns and taps under
 	// any MobileSync but allowed (spec §6.6: the chat reads knowledge).
 	orchestratorPolicyMsg = "Your organization turned the chat on iPhone off"
+	// deviceUnlinkedMessage refuses a turn of a phone unlinked while it
+	// waited: its next step is to link it again, not a grant.
+	deviceUnlinkedMessage = "This iPhone is no longer linked to your tower — link it again to chat"
 	// orchestratorWorkbenchGone is the tower's sentence for a gone
 	// workbench (chatstore), for a console chat that left its workbench.
 	orchestratorWorkbenchGone = "This workbench no longer exists."
@@ -86,9 +89,12 @@ var (
 	// ErrTuneTurnRunning: a child of the same turn still runs (a resend
 	// after an unknown answer); no second child is started.
 	ErrTuneTurnRunning = errors.New("handlers: this Tune turn's child still runs")
-	// ErrTuneNotAllowed: the turn's device is no longer linked or its Chat
-	// is off at the spawn (a phone turn of the orchestrator chat); no child.
+	// ErrTuneNotAllowed: the turn's device has Chat off at the spawn (a
+	// phone turn of the orchestrator chat); no child.
 	ErrTuneNotAllowed = errors.New("handlers: this device may no longer chat")
+	// ErrTuneUnlinked: the turn's device is no longer linked at the spawn;
+	// no child.
+	ErrTuneUnlinked = errors.New("handlers: this device is no longer linked")
 )
 
 // TuneTurn is one composed turn for the runner: its conversation, the
@@ -158,7 +164,24 @@ func (h *Handlers) tuneKinds() map[string]actions.Handler {
 func (h *Handlers) tuneAction(ctx context.Context, name string, r actions.Request,
 	work func(context.Context, *ChatDeps) actions.Outcome,
 ) actions.Outcome {
-	return h.chatAction(ctx, name, r, false, func(ctx context.Context, c *ChatDeps) actions.Outcome {
+	return h.tuneActionFirst(ctx, name, r, nil, work)
+}
+
+// tuneActionFirst is tuneAction with first (nil: none) run before chatGate,
+// inside the same deadline: a refusal of first's wins over the gate's.
+func (h *Handlers) tuneActionFirst(ctx context.Context, name string, r actions.Request,
+	first func(context.Context) *actions.Outcome, work func(context.Context, *ChatDeps) actions.Outcome,
+) actions.Outcome {
+	return h.withTimeout(ctx, name, aiChatTimeoutMessage, func(ctx context.Context) actions.Outcome {
+		if first != nil {
+			if refused := first(ctx); refused != nil {
+				return *refused
+			}
+		}
+		c, refused := h.chatGate(r.Device, false)
+		if refused != nil {
+			return *refused
+		}
 		if c.Tune == nil {
 			return failed(reasonNotSupported, tuneNoRunnerMessage)
 		}
@@ -295,10 +318,8 @@ func (h *Handlers) tuneConversationLock(conv int64) *sync.Mutex {
 // by its events (see tuneStartOutcome). Result {conversation_id, turn_id,
 // owner_message_id, already}.
 func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outcome {
-	if refused := h.orchestratorTurnRefused(ctx, r); refused != nil {
-		return *refused
-	}
-	return h.tuneAction(ctx, "tune_turn", r, func(ctx context.Context, c *ChatDeps) actions.Outcome {
+	first := func(ctx context.Context) *actions.Outcome { return h.orchestratorTurnRefused(ctx, r) }
+	return h.tuneActionFirst(ctx, "tune_turn", r, first, func(ctx context.Context, c *ChatDeps) actions.Outcome {
 		conv, okConv := intParam(r, "conversation_id")
 		ctxType, okType := stringParam(r, "context_type")
 		ctxID, okID := stringParam(r, "context_id")
@@ -364,6 +385,8 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 				return o
 			}
 			return failed(reasonOutcomeUnknown, tuneStillStarting)
+		case errors.Is(err, ErrTuneUnlinked):
+			return failed(reasonDeviceNotAllowed, deviceUnlinkedMessage)
 		case errors.Is(err, ErrTuneNotAllowed):
 			return failed(reasonDeviceNotAllowed, h.chatAllowStep(chatNotAllowedLead, r.Device, "chat"))
 		case errors.Is(err, ErrTuneFull):
@@ -432,8 +455,9 @@ func sameID(a, b string) bool {
 
 // orchestratorTurnRefused is orchestratorRefused for a tune_turn of the
 // console chat — its context form, or its conversation_id when that names
-// one — read before chatGate, so the policy's sentence wins over a hub with
-// chat off or without a Tune runner (after a restart too). An unreadable
+// one — read before chatGate (inside the handlers' deadline), so the
+// policy's sentence wins over a hub with chat off or without a Tune runner
+// (after a restart too). An unreadable
 // chat is left to the turn's own reads.
 func (h *Handlers) orchestratorTurnRefused(ctx context.Context, r actions.Request) *actions.Outcome {
 	refused := h.orchestratorRefused()

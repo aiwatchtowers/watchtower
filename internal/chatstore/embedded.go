@@ -70,6 +70,15 @@ type consoleTurn struct {
 	retryReply int64
 }
 
+// orchestratorTurnTime is a console turn key's created_at
+// (WithOrchestratorTurnTime), else the Store's clock.
+func (s *Store) orchestratorTurnTime() time.Time {
+	if !s.turnAt.IsZero() {
+		return s.turnAt
+	}
+	return s.now()
+}
+
 // ErrConsoleNeedsCompose refuses a turn written into a project console chat
 // other than through BeginOrchestratorTurn: an owner row with no turn key
 // would be replayed as the owner's words.
@@ -112,12 +121,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, err
 		}
 		if console {
-			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.now()); err != nil {
+			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
 				return nil, err
 			}
 		}
 	} else if console {
-		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.now()); err != nil {
+		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
 			return nil, err
 		}
 	}

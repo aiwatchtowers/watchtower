@@ -144,3 +144,17 @@ Results are in the hand-back.
   - `watchmangoal/goal.go:ClearTx`
   
   It also reports a stale `displayOnlyReadersAt` key. These all come from earlier tasks (4–9); nothing in this round adds a reader. The guard is untouched and is left to the controller: LIVE-01 needs a per-reader decision.
+
+## Fix round 2
+
+Inputs: `task-10-rereview-1.md` (Important + Minor) and `task-10-codex-2.md` (P2, 3×P3). BASE 9a32a141d; the LIVE-01 registry was left as the other agent fixed it. Each fix was checked by reverting it in a scripted mutation: every test failed without its fix, none by a build failure.
+
+| Item | Fix | Test (fails without the fix) |
+|---|---|---|
+| Frozen Store clock (Important / codex P2) | The new `chatstore.WithOrchestratorTurnTime(at)` sets only the turn key's `created_at` (new turn and Retry copy). `beginQueryPersist` takes its options from `orchestratorStoreOptions()`, which no longer passes `WithClock`, so flushes, step durations and `updated_at` keep the real clock. | `cmd.TestOrchestratorTurn_StoreKeepsTheRealClock`: two deltas one `FlushInterval` apart are both on disk before the turn ends, and `created_at` equals the compose clock. |
+| Unlinked told to turn Chat on (Minor) | `turnGrants` returns the new `handlers.ErrTuneUnlinked` for an unlinked device and `ErrTuneNotAllowed` for Chat off. `tuneTurn` answers `device_not_allowed` with `deviceUnlinkedMessage` ("…no longer linked to your tower — link it again to chat"). | `hub.TestOrchestratorRunner_RevokedChatIsRefusedAtSpawn` (per-case error), `handlers.TestOrchestratorTurn_UnlinkedAtSpawn` |
+| Seconds truncation (codex P3) | The compose clock is no longer truncated. `orchestrator_turns.created_at` is stored as RFC 3339 with fractions (the pruning compare stays correct to within one second). | `cmd.TestOrchestratorTurn_StaleAtFullPrecision`: a turn 10 min 0.5 s old gets the note and a read-only gate. Reverting either the truncation or the storage format makes it fail. |
+| Precheck outside the deadline (codex P3) | The new `tuneActionFirst` runs the policy precheck inside `withTimeout`/`await`, before `chatGate`. `tuneAction` delegates to it. | `handlers.TestOrchestratorPolicy_PrecheckInsideTheDeadline`: a policy read that panics is contained as `write_failed`, where before the fix it crashed the caller. |
+| Silent timestamp failure (codex P3) | `checkedChatBinding` writes one line to `mcpStderr` for an unreadable or missing compose time and still mounts read-only. | `cmd.TestOrchestratorMCP_UnreadableComposeTimeReadsOnly` |
+
+Checks: see the hand-back.

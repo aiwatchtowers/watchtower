@@ -80,7 +80,7 @@ func orchestratorTurnAccess() db.OrchestratorTurnAccess {
 var composeLive orchestrator.Live
 
 // orchestratorTurnClock is the one clock reading a console turn's age is
-// judged on: composeOrchestrator takes it (whole seconds, as the turn row
+// judged on: composeOrchestrator takes it (full precision, as the turn row
 // stores it), the turn's row records it as created_at (beginQueryPersist),
 // and the MCP child judges the stored access at that time. The prompt's
 // stale note and the write gate therefore never disagree. Zero until a
@@ -109,7 +109,7 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 			return "", "", err
 		}
 	}
-	orchestratorTurnClock = orchestratorTurnNow().UTC().Truncate(time.Second)
+	orchestratorTurnClock = orchestratorTurnNow()
 	if access.Origin == orchestrator.OriginPhone &&
 		orchestrator.TurnOrigin(access.Origin, access.SentAt, orchestratorTurnClock) == orchestrator.OriginStale {
 		prompt += "\n\n" + orchestrator.StaleNote(access.SentAt)

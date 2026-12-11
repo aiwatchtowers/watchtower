@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -539,4 +540,73 @@ func TestOrchestratorTurn_RetryOfAgedPhoneTurnIsStale(t *testing.T) {
 	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Contains(t, e.captured(t, "prompt.txt"), orchestrator.StaleNote(older))
 	require.ErrorContains(t, e.turnGate(t, "r1")("stop_session", json.RawMessage(`{"session":1}`)), "only reads")
+}
+
+// TestOrchestratorTurn_StoreKeepsTheRealClock: a console turn's Store
+// records the compose clock on the turn's key only; the streamed rows keep
+// the Store's own clock, so two deltas a flush interval apart are both on
+// disk before the turn ends (a frozen clock would hold the second back).
+func TestOrchestratorTurn_StoreKeepsTheRealClock(t *testing.T) {
+	fx := newOrchestratorFx(t)
+	savedCompose, savedClock := aiFlagCompose, orchestratorTurnClock
+	t.Cleanup(func() { aiFlagCompose, orchestratorTurnClock = savedCompose, savedClock })
+	composed := time.Date(2026, 12, 1, 9, 0, 0, 500_000_000, time.UTC)
+	aiFlagCompose, orchestratorTurnClock = db.OrchestratorContextType, composed
+	clock := composed
+	store := chatstore.New(fx.d, db.ChatLeaseDesktop, "",
+		append([]chatstore.Option{chatstore.WithClock(func() time.Time { return clock })}, orchestratorStoreOptions()...)...)
+	text := "status?"
+	et, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "",
+		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, 0)
+	require.NoError(t, err)
+	require.NoError(t, et.Apply(chat.Event{Type: chat.EventTextDelta, TurnID: "t2", Text: "one "}))
+	clock = clock.Add(chatstore.FlushInterval)
+	require.NoError(t, et.Apply(chat.Event{Type: chat.EventTextDelta, TurnID: "t2", Text: "two"}))
+	var reply string
+	require.NoError(t, fx.d.QueryRow(`SELECT text FROM chat_messages WHERE id = ?`, et.MessageID).Scan(&reply))
+	assert.Equal(t, "one two", reply)
+	var created string
+	require.NoError(t, fx.d.QueryRow(`SELECT created_at FROM orchestrator_turns WHERE turn_id = 't2'`).Scan(&created))
+	assert.Equal(t, composed.Format(time.RFC3339Nano), created)
+}
+
+// TestOrchestratorTurn_StaleAtFullPrecision: the age is judged at the
+// compose clock's full precision: a phone turn ten minutes and half a second
+// old reads only (whole seconds would make it exactly ten and keep its
+// grants), in the prompt and in its MCP child's gate alike.
+func TestOrchestratorTurn_StaleAtFullPrecision(t *testing.T) {
+	clearAgentMarkers(t)
+	e := newOrchestratorComposeEnv(t, "")
+	sentAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	composed := sentAt.Add(orchestrator.PhoneTurnMaxAge + 500*time.Millisecond)
+	t.Setenv(orchestratorTurnNowEnv, composed.Format(time.RFC3339Nano))
+	sent := sentAt.Format(time.RFC3339)
+	runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""), e.orchestratorArgs("hub-k1", phoneTurnArgs(sent)...)...)
+	assert.Contains(t, e.captured(t, "prompt.txt"), orchestrator.StaleNote(sent))
+	require.ErrorContains(t, e.turnGate(t, "hub-k1")("stop_session", json.RawMessage(`{"session":1}`)), "only reads")
+}
+
+// TestOrchestratorMCP_UnreadableComposeTimeReadsOnly: a turn whose compose
+// time cannot be read mounts read-only and says so on stderr, never silently.
+func TestOrchestratorMCP_UnreadableComposeTimeReadsOnly(t *testing.T) {
+	clearAgentMarkers(t)
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	fx := newOrchestratorFx(t)
+	fx.turnWith(t, "t2", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "typing,start_sessions,permissions",
+		SentAt: time.Now().UTC().Format(time.RFC3339)})
+	_, err := fx.d.Exec(`UPDATE orchestrator_turns SET created_at = 'yesterday' WHERE turn_id = 't2'`)
+	require.NoError(t, err)
+	var stderr bytes.Buffer
+	orig := mcpStderr
+	mcpStderr = &stderr
+	t.Cleanup(func() { mcpStderr = orig })
+	fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "t2")
+	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceOrchestrator, fx.conv
+	mcpFlagContextType, mcpFlagContextID = db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10)
+	b, err := checkedChatBinding(fx.d, "t2", nil)
+	require.NoError(t, err)
+	require.ErrorContains(t, b.TurnGate("stop_session", json.RawMessage(`{"session":1}`)), "only reads")
+	assert.Contains(t, stderr.String(), "this turn only reads")
 }
