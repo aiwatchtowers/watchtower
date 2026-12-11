@@ -286,7 +286,7 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
         let vm = makeVM()
         let (a, _, _) = try await threeRows(vm)
         await vm.showSession(id: a.id)
-        vm.openAgentSettingsScreen(projectID: projectID)
+        vm.openProjectSetup(projectID: projectID)
         XCTAssertTrue(vm.isObscured(sessionID: a.id, projectID: projectID))
 
         XCTAssertFalse(vm.returnKeyboardToTerminal(projectID: projectID))

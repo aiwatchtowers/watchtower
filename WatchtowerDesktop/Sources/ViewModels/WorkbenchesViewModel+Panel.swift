@@ -275,8 +275,9 @@ extension WorkbenchesViewModel {
     // MARK: - Main area (single / split / expand)
 
     /// The page's Split toggle. A split's second pane is Board when the
-    /// first is a session, else the active live session, else whichever of
-    /// Board and Files is not already shown. Nothing starts.
+    /// first is a session, else the active live session, else the Watchman
+    /// tab beside the Board and the Board beside anything else. Nothing
+    /// starts.
     func toggleSplit(projectID: Int64) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
@@ -287,9 +288,20 @@ extension WorkbenchesViewModel {
         } else if let id = activeSessionID(projectID: projectID) {
             updated.split(with: .session(id))
         } else {
-            updated.split(with: updated.primary == .board ? .files : .board)
+            // Never an empty Files pane (#2731): Files is there while a file is open.
+            updated.split(with: updated.primary == .board ? .console : .board)
         }
         setLayout(updated, projectID: projectID)
+    }
+
+    /// The pane of a view with no session of its own.
+    private static func workbenchPane(_ view: WorkspaceView) -> WorkspacePane {
+        switch view {
+        case .files: .files
+        case .analytics: .analytics
+        case .console: .console
+        default: .board
+        }
     }
 
     /// The page header's Terminal / Session / Board / Files buttons. Session,
@@ -301,12 +313,8 @@ extension WorkbenchesViewModel {
         var updated = layout(projectID: project.id)
         guard !updated.isShowing(view) else { return }
         switch view {
-        case .board:
-            updated.showWorkbenchView(.board)
-        case .files:
-            updated.showWorkbenchView(.files)
-        case .analytics:
-            updated.showWorkbenchView(.analytics)
+        case .board, .files, .analytics, .console:
+            updated.showWorkbenchView(Self.workbenchPane(view))
         case .chat where !updated.isSplit:
             // The twin switch's Workchat half: the session's Workchat in
             // place of the pane on screen, its mode recorded (#711).
@@ -879,5 +887,149 @@ extension WorkbenchesViewModel {
     func showStandalone(_ id: Int64) {
         selectedWorkbenchID = nil
         selectedStandaloneID = id
+    }
+}
+
+/// One close of the file tab that refused to save (#2731 §4.1): the code
+/// root it was refused in, its reasons, the buffer each was refused for (a
+/// tab closed and opened again is a new buffer, never this refusal's), the
+/// FILES root it pinned to keep its root on screen, and an identity, so the
+/// dialog that shows it discards or dismisses exactly it.
+struct FileCloseRefusals: Equatable {
+    let id = UUID()
+    let root: CodeRoot
+    var refusals: [CodeFilesCenter.Refusal]
+    let buffers: [String: String]
+    var pin: FilesRootSelection?
+}
+
+extension WorkbenchesViewModel {
+    /// The file tab's ✕ (#2731 §4.1): every open file closes, each saved
+    /// first; one whose save is refused stays open and on screen, its
+    /// reasons kept per root in `fileCloseRefusals` for the header's dialog.
+    /// Showing Files may hand the page to another root (a lone Files pane
+    /// follows the live session's), so the refused root is pinned the page's
+    /// until the refusal goes — unless the owner moved the page to another
+    /// root while the close ran: then the refusal waits in its root.
+    /// The last one closed, Files gives its place back (`settleFilesPane`).
+    func closeOpenFiles(project: Workbench) async {
+        let root = activeCodeRoot(project: project)
+        let refused = await codeFiles.close(codeFiles.tabs(for: root).paths, root: root)
+        // Pins are released last: Files settles against the root they hold,
+        // and a new refusal in this root carries the old one's pin over.
+        var byRoot = fileCloseRefusals[project.id] ?? [:]
+        let replaced = byRoot.removeValue(forKey: root)
+        let gone = byRoot.values.filter { liveRefusals($0, projectID: project.id) == nil }
+        gone.forEach { byRoot[$0.root] = nil }
+        defer { gone.forEach { releasePin(of: $0, projectID: project.id) } }
+        guard !refused.isEmpty else {
+            fileCloseRefusals[project.id] = byRoot.isEmpty ? nil : byRoot
+            settleFilesPane(project: project)
+            if let replaced { releasePin(of: replaced, projectID: project.id) }
+            return
+        }
+        var pending = FileCloseRefusals(
+            root: root, refusals: refused,
+            buffers: Dictionary(refused.map { ($0.path, codeFiles.existingBuffer(root, $0.path)?.id ?? "") }) { first, _ in first },
+            pin: replaced?.pin
+        )
+        if activeCodeRoot(project: project) == root {
+            await showView(.files, project: project)
+            let before = selectedFilesRoot[project.id]
+            selectFilesRoot(root, project: project)
+            if selectedFilesRoot[project.id] != before { pending.pin = selectedFilesRoot[project.id] }
+        }
+        byRoot[root] = pending
+        fileCloseRefusals[project.id] = byRoot
+    }
+
+    /// The refusal the header shows: the page's root's, so the dialog never
+    /// sits over another root's files; another root's waits and shows again
+    /// on return.
+    /// One found no longer live (its tabs closed elsewhere) goes with its
+    /// pin — deferred, as this runs while the header's body reads it.
+    func pendingFileCloseRefusals(project: Workbench) -> FileCloseRefusals? {
+        guard let stored = fileCloseRefusals[project.id]?[activeCodeRoot(project: project)] else { return nil }
+        guard let live = liveRefusals(stored, projectID: project.id) else {
+            Task { @MainActor in
+                if self.liveRefusals(stored, projectID: project.id) == nil {
+                    self.removeFileCloseRefusals(stored, projectID: project.id)
+                }
+            }
+            return nil
+        }
+        return live
+    }
+
+    /// The dialog's Close and Discard Edits for the refusal it showed: its
+    /// tabs still live close unsaved in its root. A refusal replaced
+    /// meanwhile by a newer close is left alone — the newer one has its own
+    /// dialog.
+    /// Files then settles against that root, and only then its pin goes.
+    func discardFileCloseRefusals(_ shown: FileCloseRefusals, project: Workbench) {
+        guard let live = liveRefusals(shown, projectID: project.id),
+              fileCloseRefusals[project.id]?[shown.root]?.id == shown.id else {
+            removeFileCloseRefusals(shown, projectID: project.id)
+            return
+        }
+        codeFiles.discardAndClose(live.refusals.map(\.path), root: shown.root)
+        settleFilesPane(project: project)
+        removeFileCloseRefusals(shown, projectID: project.id)
+    }
+
+    /// The dialog's Cancel (or dismissal) for the refusal it showed.
+    func dismissFileCloseRefusals(_ shown: FileCloseRefusals, project: Workbench) {
+        removeFileCloseRefusals(shown, projectID: project.id)
+    }
+
+    @discardableResult
+    private func removeFileCloseRefusals(_ shown: FileCloseRefusals, projectID: Int64) -> Bool {
+        guard let stored = fileCloseRefusals[projectID]?[shown.root], stored.id == shown.id else { return false }
+        releasePin(of: stored, projectID: projectID)
+        fileCloseRefusals[projectID]?[shown.root] = nil
+        if fileCloseRefusals[projectID]?.isEmpty == true { fileCloseRefusals[projectID] = nil }
+        return true
+    }
+
+    /// The FILES root a refusal pinned goes with it, unless the owner chose
+    /// another root since.
+    private func releasePin(of pending: FileCloseRefusals, projectID: Int64) {
+        if let pin = pending.pin, selectedFilesRoot[projectID] == pin { selectedFilesRoot[projectID] = nil }
+    }
+
+    /// A refusal while it is live: its root not removed and still on the
+    /// bench, only the tabs still open on the buffer it was refused for;
+    /// nil once none is.
+    private func liveRefusals(_ pending: FileCloseRefusals, projectID: Int64) -> FileCloseRefusals? {
+        guard !codeFiles.removedRoots.contains(pending.root), isLiveFolderRoot(pending.root, projectID: projectID) else {
+            return nil
+        }
+        let open = codeFiles.tabs(for: pending.root).paths
+        var live = pending
+        live.refusals.removeAll {
+            !open.contains($0.path) || codeFiles.existingBuffer(pending.root, $0.path)?.id != pending.buffers[$0.path]
+        }
+        return live.refusals.isEmpty ? nil : live
+    }
+
+    /// Files leaves the page with its last open file (#2731 §4.1): a split
+    /// keeps the other pane, a lone Files pane gives its place back to the
+    /// pane it replaced (`filesReplacedPanes`; a session's only while the
+    /// session is there), else to the session the Session tab would show,
+    /// the Board without one.
+    func settleFilesPane(project: Workbench) {
+        guard codeFiles.tabs(for: activeCodeRoot(project: project)).paths.isEmpty else { return }
+        var updated = layout(projectID: project.id)
+        guard updated.primary == .files || updated.secondary == .files else { return }
+        let fallback = replacedPane(projectID: project.id)
+            ?? sessionViewTarget(projectID: project.id).map { updated.pane(forSession: $0) } ?? .board
+        updated.closeFiles(fallback: fallback)
+        setLayout(updated, projectID: project.id)
+    }
+
+    private func replacedPane(projectID: Int64) -> WorkspacePane? {
+        guard let pane = filesReplacedPanes[projectID] else { return nil }
+        guard let sessionID = WorkspaceLayout.sessionID(ofAny: pane) else { return pane }
+        return orderedSessions(projectID: projectID).contains { $0.id == sessionID } ? pane : nil
     }
 }

@@ -22,7 +22,7 @@ final class WorkbenchBoardViewModel {
     /// The column writer (#713 AI-14 §1): `WorkbenchesViewModel.saveBoardColumns`,
     /// Go's `workbench columns --set -`. Set by the view; nil (no CLI) refuses.
     var saveColumns: ((WorkbenchBoardColumns) async throws -> WorkbenchBoardColumns)?
-    /// The last column edit's refusal, under the Kanban's header row; the
+    /// The last column edit's refusal, under Project setup's column rows; the
     /// next edit or its ✕ clears it.
     var columnsError: String?
     /// The column header whose title is an inline field: its Kanban key.

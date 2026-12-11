@@ -4,7 +4,8 @@ import WatchtowerCore
 
 /// The workbench row's controls in the window's title row (spec
 /// 2026-10-20-workbench-header §1): the place and branch crumbs while no
-/// session strip carries them, the `Session | Board | Files` tabs, then
+/// session strip carries them, the `Session | Board | Watchman` tabs and
+/// the open file's tab, then
 /// at the trailing edge the ⚡ automations menu, the Analytics icon, split
 /// and ⋯. What belongs to one session — Terminal | Workchat, report,
 /// Changes, the sessions menu — is that session pane's strip
@@ -37,7 +38,7 @@ struct WorkbenchHeaderControls: View {
                 // The tabs never truncate; the name before them does.
                 .fixedSize()
                 .layoutPriority(1)
-            if let screen = vm.pageScreen(projectID: project.id) {
+            if let screen = vm.pageScreen(projectID: project.id), screen != .projectSetup {
                 screenCrumb(screen)
             }
             Spacer(minLength: Spacing.regular)
@@ -51,18 +52,21 @@ struct WorkbenchHeaderControls: View {
         }
     }
 
-    /// Session / Board / Files: on = on screen (call 7). On a single pane
-    /// they pick — an unlit tab replaces the pane, the lit one does nothing
-    /// (`hideView` / `hideSessionViews` keep a single pane); in a split they
-    /// toggle: on shows the view beside the other pane, off closes its pane.
-    /// Session stands for every view of a session (terminal, Workchat,
-    /// report, Changes) and comes back in the mode it was last shown in.
-    /// While a page screen (Clean Up, Agent Settings) covers the workspace
-    /// no tab is on, and clicking one closes the screen and shows that view
-    /// (spec 2026-10-26 §3.1).
+    /// Session / Board / Watchman, then the open file's tab: on = on
+    /// screen (call 7). On a single pane they pick — an unlit tab replaces
+    /// the pane, the lit one does nothing (`hideView` / `hideSessionViews`
+    /// keep a single pane); in a split they toggle: on shows the view beside
+    /// the other pane, off closes its pane. Session stands for every view of
+    /// a session (terminal, Workchat, report, Changes, its Watchman view)
+    /// and comes back in the mode it was last shown in. Watchman is the
+    /// project's (#2731) and stays lit under Project setup, its screen;
+    /// clicking it there goes back to the feed. While another page screen
+    /// (Clean Up, Decisions) covers the workspace no tab is on, and clicking
+    /// one closes the screen and shows that view (spec 2026-10-26 §3.1).
     private var tabs: some View {
         let layout = vm.layout(projectID: project.id)
-        let covered = vm.pageCovered(projectID: project.id)
+        let screen = vm.pageScreen(projectID: project.id)
+        let covered = screen != nil
         return HStack(spacing: Spacing.tight) {
             tab("Session", systemImage: WorkspaceView.terminal.icon, isOn: !covered && layout.isShowingSessionView,
                 help: "Show the session — its terminal or Workchat, as last shown; in a split, beside the other pane") { on in
@@ -73,18 +77,76 @@ struct WorkbenchHeaderControls: View {
                     vm.hideSessionViews(projectID: project.id)
                 }
             }
-            ForEach([WorkspaceView.board, .files], id: \.self) { view in
-                tab(view.title, systemImage: view.icon, isOn: !covered && layout.isShowing(view), help: view.help) { on in
-                    if covered { vm.closePageScreen(projectID: project.id) }
-                    if on {
-                        Task { await vm.showView(view, project: project) }
-                    } else {
-                        vm.hideView(view, projectID: project.id)
-                    }
+            viewTab(.board, isOn: !covered && layout.isShowing(.board))
+            if screen == .projectSetup {
+                tab(WorkspaceView.console.title, systemImage: WorkspaceView.console.icon, isOn: true,
+                    help: WorkspaceView.console.help) { _ in
+                    vm.backToTheFeed(projectID: project.id)
                 }
+            } else {
+                viewTab(.console, isOn: !covered && layout.isShowing(.console))
             }
+            fileTab(isOn: !covered && layout.isShowing(.files))
         }
         .segmentCapsule()
+    }
+
+    private func viewTab(
+        _ view: WorkspaceView, title: String? = nil, systemImage: String? = nil, isOn: Bool, help: String? = nil
+    ) -> some View {
+        tab(title ?? view.title, systemImage: systemImage ?? view.icon, isOn: isOn, help: help ?? view.help) { on in
+            if vm.pageCovered(projectID: project.id) { vm.closePageScreen(projectID: project.id) }
+            if on {
+                Task { await vm.showView(view, project: project) }
+            } else {
+                vm.hideView(view, projectID: project.id)
+            }
+        }
+    }
+
+    /// The open file's tab (#2731 §4.1): there only while a file is open,
+    /// titled with the active one (shortened in the middle, the path in its
+    /// help, so a narrow window keeps the header's controls); it shows
+    /// Files, its ✕ closes every open file. A file whose save is refused
+    /// stays open, on screen, with the Files pane's refusal dialog.
+    @ViewBuilder private func fileTab(isOn: Bool) -> some View {
+        let tabs = vm.codeFiles.tabs(for: vm.activeCodeRoot(project: project))
+        let shown = vm.pendingFileCloseRefusals(project: project)
+        if let path = tabs.active ?? tabs.paths.last {
+            HStack(spacing: 0) {
+                viewTab(.files, title: Self.fileTabTitle(path), systemImage: "doc.text", isOn: isOn, help: path)
+                Button {
+                    Task { await vm.closeOpenFiles(project: project) }
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.kitIcon(isOn: false))
+                .controlSize(.small)
+                .help("Close the open files")
+                .accessibilityLabel("Close the open files")
+            }
+            .codeCloseRefusals(refusalsBinding(shown)) { _ in
+                if let shown { vm.discardFileCloseRefusals(shown, project: project) }
+            }
+        }
+    }
+
+    /// The dialog bound to the refusal it shows (`shown`): its Cancel
+    /// dismisses that refusal only, never a newer one.
+    private func refusalsBinding(_ shown: FileCloseRefusals?) -> Binding<[CodeFilesCenter.Refusal]> {
+        Binding(get: { shown?.refusals ?? [] },
+                set: { if $0.isEmpty, let shown { vm.dismissFileCloseRefusals(shown, project: project) } })
+    }
+
+    static let fileTabMaxLength = 24
+
+    /// The file tab's title: the file's name, its middle cut past
+    /// `fileTabMaxLength` characters (the tabs never truncate themselves).
+    static func fileTabTitle(_ path: String) -> String {
+        let name = CodeFilesPaneView.name(path)
+        guard name.count > fileTabMaxLength else { return name }
+        let tail = (fileTabMaxLength - 1) / 2
+        return "\(name.prefix(fileTabMaxLength - 1 - tail))…\(name.suffix(tail))"
     }
 
     private func tab(
@@ -93,8 +155,9 @@ struct WorkbenchHeaderControls: View {
         KitStripToggle(title, systemImage: systemImage, isOn: Binding(get: { isOn }, set: set), help: help)
     }
 
-    /// **Clean Up ✕** / **Agent Settings ✕** beside the tabs while that
-    /// page screen is open: ✕ closes it and the workspace shows as it was.
+    /// **Clean Up ✕** / **Decisions ✕** beside the tabs while that page
+    /// screen is open: ✕ closes it and the workspace shows as it was.
+    /// Project setup has its own strip and none.
     private func screenCrumb(_ screen: WorkbenchPageScreen) -> some View {
         KitStripToggle("\(screen.title) ✕",
                        isOn: Binding(get: { true }, set: { if !$0 { vm.closePageScreen(projectID: project.id) } }),
@@ -137,7 +200,7 @@ struct WorkbenchHeaderControls: View {
     }
 
     /// Show in Finder (the folder path is the name's help, call 2), Repair
-    /// install, Re-run Setup, the archive items, Agent Settings…, Clean Up
+    /// install, Re-run Setup, the archive items, Project Setup…, Clean Up
     /// Old Worktrees… and Delete…, out of the row. New Automation… is the
     /// ⚡ menu's.
     private var moreMenu: some View {
@@ -183,17 +246,11 @@ struct WorkbenchHeaderControls: View {
             }
             .help("A command a new session's worktree runs before the agent starts")
             Button {
-                vm.openAgentSettingsScreen(projectID: project.id)
+                vm.openProjectSetup(projectID: project.id)
             } label: {
-                Label("Agent Settings…", systemImage: "slider.horizontal.3")
+                Label("Project Setup…", systemImage: "gearshape")
             }
-            .help("The methodology, the ask guard and the finish check this workbench's agents run under")
-            Button {
-                vm.editColumnsOnKanban(projectID: project.id)
-            } label: {
-                Label("Edit Columns on the Kanban", systemImage: "rectangle.split.3x1")
-            }
-            .help("Opens the Board in Kanban: right-click a column header to rename, add, move, delete or hide columns")
+            .help("The project's workflow, board columns and Watchman")
             Divider()
             Button {
                 onCleanUpOldWorktrees()
@@ -309,6 +366,7 @@ extension WorkspaceView {
         switch self {
         case .board: "Show the Board (in a split, beside the terminal)"
         case .files: "Show the open files (in a split, beside the terminal)"
+        case .console: "Show the Watchman's feed for this project (in a split, beside the terminal)"
         case .analytics: "Agent time, cost and hints for this workbench"
         case .changes: "Review this session's branch"
         // The other session views are the strip's and the Session tab's, with help of their own.

@@ -6,7 +6,7 @@ import ViewInspector
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The workbench row's `[Session | Board | Files] … ⚡ ▥ ◫ ⋯` (spec
+/// The workbench row's `[Session | Board | Watchman] … ⚡ ▥ ◫ ⋯` (spec
 /// 2026-10-20-workbench-header §1, calls 2 and 7): the tabs, the Session
 /// tab's lit rule, Analytics and split as icons, the ⚡ menu's New
 /// Automation… and the ⋯ menu's actions.
@@ -102,16 +102,17 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
     // MARK: - View tabs
 
-    /// The tab capsule holds exactly Session | Board | Files (spec
-    /// 2026-10-20 §1): Terminal, Workchat, Report and Changes moved to the
-    /// session strip, Analytics is an icon. The ⋯ menu's archive choices are
-    /// plain-titled toggles, not tabs.
-    func testTheViewTabsReadSessionBoardFiles() async throws {
+    /// The tab capsule holds exactly Session | Board | Watchman (spec
+    /// 2026-10-20 §1, #2731 §4.1): Terminal, Workchat, Report and Changes
+    /// moved to the session strip, Analytics is an icon, Watchman took the
+    /// Files button's place. The ⋯ menu's archive choices are plain-titled
+    /// toggles, not tabs.
+    func testTheViewTabsReadSessionBoardWatchman() async throws {
         let s = try await seed()
         let sut = controls(makeVM(), s.project)
 
         let titles = try sut.inspect().findAll(ViewType.Toggle.self).compactMap { try? Self.title($0) }
-        XCTAssertEqual(titles, ["Session", "Board", "Files"])
+        XCTAssertEqual(titles, ["Session", "Board", "Watchman"])
         XCTAssertThrowsError(try sut.inspect().find(WorkbenchSessionsMenu.self), "the sessions menu is the strip's")
     }
 
@@ -126,7 +127,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         vm.setLayout(Self.split(.session(s.first.id), .changes(s.first.id)), projectID: s.project.id)
 
         let titles = try controls(vm, s.project).inspect().findAll(ViewType.Toggle.self).compactMap { try? Self.title($0) }
-        XCTAssertEqual(titles, ["Session", "Board", "Files"])
+        XCTAssertEqual(titles, ["Session", "Board", "Watchman"])
     }
 
     // MARK: - Branch crumb
@@ -274,9 +275,9 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(rows.count, 1, "Terminal's path with none: the most recent session, here a new one")
     }
 
-    /// Board and Files toggle their views as before: on puts the view
-    /// beside the session in a split, off closes that pane.
-    func testBoardAndFilesToggleTheirViews() async throws {
+    /// Board and Watchman toggle their views: on puts the view beside the
+    /// session in a split, off closes that pane.
+    func testBoardAndWatchmanToggleTheirViews() async throws {
         let s = try await seed()
         let vm = makeVM()
         vm.selectedWorkbenchID = s.project.id
@@ -286,8 +287,8 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         vm.setLayout(Self.split(terminal, .board), projectID: p)
         let panes = { vm.layout(projectID: p).visiblePanes }
 
-        try toggle("Files", controls(vm, s.project)).tap()
-        await untilObserved { panes() == [terminal, .files] }
+        try toggle("Watchman", controls(vm, s.project)).tap()
+        await untilObserved { panes() == [terminal, .console] }
         XCTAssertFalse(try toggle("Board", controls(vm, s.project)).isOn())
         try toggle("Board", controls(vm, s.project)).tap()
         await untilObserved { panes() == [terminal, .board] }
@@ -632,17 +633,284 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(deletes, 1)
     }
 
-    /// The ⋯ menu's Edit Columns on the Kanban (board #712, replacing the
-    /// Board Columns… sheet) puts the Board on screen and asks it for Kanban once.
-    func testEditColumnsOnTheKanbanShowsTheBoardInKanban() async throws {
+    /// The ⋯ menu's Project Setup… (#2731 §4.3, was Agent Settings…) opens
+    /// the screen with the Watchman tab lit and no crumb beside the tabs;
+    /// Edit Columns on the Kanban is gone — the columns are the screen's.
+    func testProjectSetupOpensTheScreenUnderTheWatchmanTab() async throws {
         let s = try await seed()
         let vm = makeVM()
-        vm.setLayout(Self.split(.session(s.first.id), .files), projectID: s.project.id)
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: s.project.id)
+        XCTAssertThrowsError(try controls(vm, s.project).inspect().find(button: "Edit Columns on the Kanban"))
+        XCTAssertThrowsError(try controls(vm, s.project).inspect().find(button: "Agent Settings…"))
 
-        try controls(vm, s.project).inspect().find(button: "Edit Columns on the Kanban").tap()
-        XCTAssertTrue(vm.layout(projectID: s.project.id).isShowing(.board))
-        XCTAssertTrue(vm.takeKanbanRequest(projectID: s.project.id))
-        XCTAssertThrowsError(try controls(vm, s.project).inspect().find(button: "Board Columns…"), "the sheet is gone")
+        try controls(vm, s.project).inspect().find(button: "Project Setup…").tap()
+        XCTAssertEqual(vm.pageScreen(projectID: s.project.id), .projectSetup)
+        let sut = controls(vm, s.project)
+        XCTAssertTrue(try toggle("Watchman", sut).isOn())
+        XCTAssertFalse(try toggle("Session", sut).isOn())
+        XCTAssertThrowsError(try toggle("Project setup ✕", sut), "the screen's own strip closes it")
+
+        try toggle("Watchman", sut).tap()
+        XCTAssertNil(vm.pageScreen(projectID: s.project.id), "the lit tab goes back to the feed")
+        XCTAssertTrue(vm.layout(projectID: s.project.id).isShowing(.console))
+    }
+
+    /// The file tab (#2731 §4.1): there only while a file is open, titled
+    /// with the active file; it shows Files, and its ✕ closes every open
+    /// file and gives the pane's place back.
+    func testTheFileTabShowsOnlyWhileAFileIsOpen() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: p)
+        XCTAssertThrowsError(try button(help: "Close the open files", controls(vm, s.project)), "no file, no tab")
+
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.codeFiles.open("docs/README.md", root: root, preview: false)
+        let titles = try controls(vm, s.project).inspect().findAll(ViewType.Toggle.self).compactMap { try? Self.title($0) }
+        XCTAssertEqual(titles, ["Session", "Board", "Watchman", "README.md"])
+        try toggle("README.md", controls(vm, s.project)).tap()
+        await untilObserved { vm.layout(projectID: p).isShowing(.files) }
+
+        try button(help: "Close the open files", controls(vm, s.project)).tap()
+        await untilObserved { !vm.layout(projectID: p).isShowing(.files) }
+        XCTAssertTrue(vm.codeFiles.tabs(for: root).paths.isEmpty)
+        XCTAssertThrowsError(try toggle("README.md", controls(vm, s.project)))
+    }
+
+    /// A file whose save is refused stays open: the ✕ shows Files with the
+    /// Files pane's own refusal dialog (its reasons, Close and Discard).
+    func testTheFileTabsCloseShowsARefusedSave() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: p)
+        try "all:\n".write(to: folder.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.codeFiles.open("Makefile", root: root, preview: false)
+        let buffer = vm.codeFiles.buffer(for: root, relPath: "Makefile")
+        buffer.loadIfNeeded()
+        try "all: agent\n".write(to: folder.appendingPathComponent("Makefile"), atomically: false, encoding: .utf8)
+        buffer.edited("all: mine\n", base: 0)
+
+        await vm.closeOpenFiles(project: s.project)
+
+        let pending = try XCTUnwrap(vm.pendingFileCloseRefusals(project: s.project))
+        XCTAssertEqual(pending.refusals.map(\.path), ["Makefile"])
+        XCTAssertEqual(pending.refusals.first?.reason, CodeFileBuffer.Problem.conflict.message)
+        XCTAssertEqual(pending.root, root)
+        XCTAssertTrue(vm.layout(projectID: p).isShowing(.files))
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile"])
+
+        // The page moves to another root: the dialog waits (it never sits
+        // over another root's files), and its Discard — the action the
+        // header's button calls — closes only the refused root's tab.
+        let otherDir = folder.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherDir, withIntermediateDirectories: true)
+        let otherPath = otherDir.path
+        let other = try await pool.write { d -> Workbench in
+            let id = try TestDatabase.insertWorkbench(d, folder: otherPath)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id]))
+        }
+        let otherRoot = CodeRoot(main: other)
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        XCTAssertEqual(vm.activeCodeRoot(project: s.project), otherRoot)
+        try "x\n".write(to: otherDir.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
+        vm.codeFiles.open("Makefile", root: otherRoot, preview: false)
+        XCTAssertNil(vm.pendingFileCloseRefusals(project: s.project), "no dialog over the other root")
+        vm.selectedFilesRoot[p] = nil
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.root, root, "back on its root, it shows again")
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        vm.discardFileCloseRefusals(pending, project: s.project)
+        XCTAssertNil(vm.fileCloseRefusals[p])
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, [], "the refused root's tab closed")
+        XCTAssertEqual(vm.codeFiles.tabs(for: otherRoot).paths, ["Makefile"], "the other root's tab is untouched")
+    }
+
+    /// `path` open in `root` with an edit whose save is refused (the file
+    /// changed on disk under it: a conflict).
+    private func openConflicted(_ path: String, root: CodeRoot, in vm: WorkbenchesViewModel) throws {
+        let url = root.folder.appendingPathComponent(path)
+        try "a\n".write(to: url, atomically: true, encoding: .utf8)
+        vm.codeFiles.open(path, root: root, preview: false)
+        let buffer = vm.codeFiles.buffer(for: root, relPath: path)
+        buffer.loadIfNeeded()
+        try "b\n".write(to: url, atomically: false, encoding: .utf8)
+        buffer.edited("mine\n", base: 0)
+    }
+
+    /// The header's refusal dialog as rendered now.
+    private func refusalDialog(_ sut: WorkbenchHeaderControls) throws -> InspectableView<ViewType.ConfirmationDialog> {
+        try sut.inspect().find(ViewType.HStack.self) { (try? $0.confirmationDialog()) != nil }.confirmationDialog()
+    }
+
+    /// The dialog's Close and Discard acts on the refusal it showed: a newer
+    /// close that refused again before the owner confirmed is left alone
+    /// (its own dialog takes the place), nothing it lists is discarded.
+    func testDiscardActsOnTheRefusalTheDialogShowed() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        try openConflicted("Makefile", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        let shown = try refusalDialog(controls(vm, s.project))
+        let discard = try shown.actions().find(button: "Close and Discard Edits")
+
+        try openConflicted("b.txt", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        try discard.tap()
+
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile", "b.txt"], "nothing the newer refusal lists is discarded")
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.refusals.map(\.path), ["Makefile", "b.txt"])
+        XCTAssertEqual(try refusalDialog(controls(vm, s.project)).title().string(), "2 tabs have edits that could not be saved")
+    }
+
+    /// Refusals wait per root: a close refused in another root keeps the
+    /// first root's refusal, which shows again on return.
+    func testARefusalInAnotherRootKeepsTheFirstRootsRefusal() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        try openConflicted("Makefile", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+
+        let otherDir = folder.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherDir, withIntermediateDirectories: true)
+        let otherPath = otherDir.path
+        let other = try await pool.write { d -> Workbench in
+            let id = try TestDatabase.insertWorkbench(d, folder: otherPath)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id]))
+        }
+        let otherRoot = CodeRoot(main: other)
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        try openConflicted("Makefile", root: otherRoot, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.root, otherRoot)
+
+        vm.selectedFilesRoot[p] = nil
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.root, root, "the first root's refusal is still there")
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.refusals.map(\.path), ["Makefile"])
+
+        // Its tab closed elsewhere (the Files pane's own dialog): the
+        // refusal is no longer live, and the next close drops it.
+        vm.codeFiles.discardAndClose(["Makefile"], root: root)
+        XCTAssertNil(vm.pendingFileCloseRefusals(project: s.project))
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        await vm.closeOpenFiles(project: s.project)
+        XCTAssertEqual(vm.fileCloseRefusals[p].map { Array($0.keys) }, [otherRoot])
+    }
+
+    /// A refusal belongs to the tab it was refused for: the tab closed and
+    /// the same path opened again (a new tab, a new buffer) does not bring
+    /// the old dialog back, and its Discard never closes the new tab.
+    func testARefusalDoesNotComeBackForTheSamePathOpenedAgain() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        vm.setLayout(Self.split(.session(s.first.id), .board), projectID: s.project.id)
+        let root = vm.activeCodeRoot(project: s.project)
+        try openConflicted("Makefile", root: root, in: vm)
+        await vm.closeOpenFiles(project: s.project)
+        let stale = try XCTUnwrap(vm.pendingFileCloseRefusals(project: s.project))
+
+        vm.codeFiles.discardAndClose(["Makefile"], root: root)
+        vm.codeFiles.open("Makefile", root: root, preview: false)
+
+        XCTAssertNil(vm.pendingFileCloseRefusals(project: s.project), "the reopened tab has no refusal")
+        vm.discardFileCloseRefusals(stale, project: s.project)
+        XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile"], "the new tab stays open")
+    }
+
+    /// Expanding and collapsing a pane is not a replacement: Files still
+    /// gives its place back to the pane it took.
+    func testExpandingDoesNotForgetThePaneFilesReplaced() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        var layout = WorkspaceLayout.default
+        layout.show(.console)
+        vm.setLayout(layout, projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.codeFiles.open("docs/README.md", root: root, preview: false)
+        await vm.showView(.files, project: s.project)
+        var split = vm.layout(projectID: p)
+        split.split(with: .board)
+        vm.setLayout(split, projectID: p)
+        vm.toggleExpand(.board, projectID: p)
+        vm.toggleExpand(.board, projectID: p)
+        var single = vm.layout(projectID: p)
+        single.unsplit()
+        vm.setLayout(single, projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.files])
+
+        await vm.closeOpenFiles(project: s.project)
+
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.console])
+    }
+
+    /// Files gives its place back to the pane it replaced — the Watchman
+    /// tab here — when its last file closes.
+    func testClosingTheLastFileReturnsToThePaneFilesReplaced() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        var layout = WorkspaceLayout.default
+        layout.show(.console)
+        vm.setLayout(layout, projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.codeFiles.open("docs/README.md", root: root, preview: false)
+        await vm.showView(.files, project: s.project)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.files])
+
+        await vm.closeOpenFiles(project: s.project)
+
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.console])
+        XCTAssertNil(vm.fileCloseRefusals[p])
+    }
+
+    /// A long file name does not push the header's controls off: the tab
+    /// shortens it in the middle and its help names the whole path.
+    func testALongFileNameIsShortenedInTheTab() {
+        XCTAssertEqual(WorkbenchHeaderControls.fileTabTitle("docs/README.md"), "README.md")
+        let long = WorkbenchHeaderControls.fileTabTitle("Sources/WorkbenchesViewModel+PanelCursorRestoration.swift")
+        XCTAssertEqual(long, "WorkbenchesV…ation.swift")
+        XCTAssertLessThanOrEqual(long.count, WorkbenchHeaderControls.fileTabMaxLength)
+    }
+
+    /// #2732's session Watchman view is still the Session tab's: a session
+    /// Watchman has shows under Session, not under the project's Watchman tab.
+    func testTheSessionWatchmanViewStaysUnderSession() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        let state = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, goal: .init(met: 0, total: 1))
+        let center = WatchmanCenter(runner: FakeCLIRunner(), armings: [s.first.id: state])
+        vm.watchman = center
+        var layout = WorkspaceLayout.default
+        layout.show(.session(s.first.id))
+        vm.setLayout(layout, projectID: s.project.id)
+        XCTAssertEqual(vm.layout(projectID: s.project.id).visiblePanes, [.sessionWatchman(s.first.id)])
+
+        let sut = controls(vm, s.project)
+        XCTAssertTrue(try toggle("Session", sut).isOn())
+        XCTAssertFalse(try toggle("Watchman", sut).isOn())
+        withExtendedLifetime(center) {}
     }
 
     /// "Clean Up Old Worktrees…" opens the sweep (board #535); off without a

@@ -53,11 +53,12 @@ struct WorkspacePaneView: View {
                 )
                 Divider()
                 SessionPromptNotice(vm: vm, projectID: project.id, sessionID: sessionID)
-            } else if isSplit {
+            } else if isSplit, pane != .console {
+                // The Watchman tab carries its own strip, split or not.
                 header
                 Divider()
             }
-            if isHidden, [.terminal, .report, .changes, .analytics, .chat, .watchman].contains(WorkspaceView(pane)) {
+            if isHidden, [.terminal, .report, .changes, .analytics, .chat, .watchman, .console].contains(WorkspaceView(pane)) {
                 // A hidden Session view leaves the screen too: its report
                 // stops refreshing until it is back; so do a Changes pane
                 // and the Analytics pane.
@@ -83,7 +84,10 @@ struct WorkspacePaneView: View {
     private var picker: some View {
         Menu {
             Button("Board") { show(.board) }.disabled(pane == .board)
-            Button("Files") { show(.files) }.disabled(pane == .files)
+            // Files only while a file is open (#2731): never an empty pane.
+            if pane == .files || !vm.codeFiles.tabs(for: vm.activeCodeRoot(project: project)).paths.isEmpty {
+                Button("Files") { show(.files) }.disabled(pane == .files)
+            }
             Button("Analytics") { show(.analytics) }.disabled(pane == .analytics)
             if let id = currentSessionID {
                 Button("Branch review") { show(.changes(id)) }.disabled(pane == .changes(id))
@@ -155,6 +159,9 @@ struct WorkspacePaneView: View {
                 .id(project.id)
         case .analytics:
             AgentAnalyticsPaneView(vm: vm, project: project)
+                .id(project.id)
+        case .console:
+            ProjectConsoleView(vm: vm, project: project, isSplit: isSplit, isExpanded: isExpanded)
                 .id(project.id)
         case let .sessionReport(id):
             WorkbenchSessionReportView(vm: vm, project: project, sessionID: id)
@@ -320,6 +327,7 @@ extension WorkspaceView {
         case .changes: "Branch review"
         case .chat: "Workchat"
         case .watchman: WatchmanArmingCopy.handTo
+        case .console: "Watchman"
         }
     }
 
@@ -332,7 +340,7 @@ extension WorkspaceView {
         case .analytics: "chart.bar.xaxis"
         case .changes: "plus.forwardslash.minus"
         case .chat: "bubble.left.and.bubble.right"
-        case .watchman: WatchmanStyle.icon
+        case .watchman, .console: WatchmanStyle.icon
         }
     }
 }

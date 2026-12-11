@@ -105,7 +105,6 @@ struct WorkbenchBoardView: View {
                 viewModel = vm
             }
             takeFocus()
-            takeKanbanRequest()
             viewModel?.startPolling()
         }
         .onChange(of: appState.workbenchesViewModel?.benchFolders[projectID], initial: true) { _, folders in
@@ -113,8 +112,6 @@ struct WorkbenchBoardView: View {
         }
         // A target id in the Session view opens its card here.
         .onChange(of: appState.workbenchesViewModel?.boardFocus[projectID]) { _, _ in takeFocus() }
-        // The header menu's Edit Columns on the Kanban (#713 AI-14 §1).
-        .onChange(of: appState.workbenchesViewModel?.kanbanRequests.contains(projectID)) { _, _ in takeKanbanRequest() }
         .onDisappear { viewModel?.stopPolling() }
         // The header's "Archive Closed Targets After" and "Archive Closed
         // Targets Now" / "Undo Archive Now" apply at once, not at the next poll
@@ -189,11 +186,6 @@ struct WorkbenchBoardView: View {
     private func takeFocus() {
         guard let vm = viewModel, let id = appState.workbenchesViewModel?.takeBoardFocus(projectID: projectID) else { return }
         vm.select(Int(id))
-    }
-
-    private func takeKanbanRequest() {
-        guard let vm = viewModel, appState.workbenchesViewModel?.takeKanbanRequest(projectID: projectID) == true else { return }
-        vm.mode = .kanban
     }
 
     // MARK: - Board (list or kanban)
@@ -290,6 +282,9 @@ struct WorkbenchBoardView: View {
             .fixedSize()
             if kanban != nil {
                 lanesMenu(vm)
+            }
+            if let projects = appState.workbenchesViewModel {
+                WorkbenchBoardColumnsLink(vm: projects, projectID: projectID)
             }
             Spacer()
             searchField(vm)
@@ -445,5 +440,19 @@ struct WorkbenchBoardView: View {
 
     private var clampedPanelWidth: Double {
         min(max(panelWidth, Self.panelWidthRange.lowerBound), Self.panelWidthRange.upperBound)
+    }
+}
+
+/// The Board header's "Columns…": the columns are edited in Project setup
+/// (#2731 §4.3), which opens on its Board section.
+struct WorkbenchBoardColumnsLink: View {
+    let vm: WorkbenchesViewModel
+    let projectID: Int64
+
+    var body: some View {
+        Button("Columns…") { vm.openProjectSetup(projectID: projectID, section: .board) }
+            .buttonStyle(.link)
+            .font(.caption)
+            .help("Rename, add, move, delete or hide the board's columns in Project setup")
     }
 }

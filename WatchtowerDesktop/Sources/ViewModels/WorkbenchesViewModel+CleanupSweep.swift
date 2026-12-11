@@ -80,8 +80,8 @@ extension WorkbenchesViewModel {
             // Leaving the old scope is closing it: its result goes.
             closeCleanupScreen(projectID: projectID)
         }
-        // One page screen at a time: Clean Up takes Agent Settings' or Decisions' place.
-        agentSettingsScreens.remove(projectID)
+        // One page screen at a time: Clean Up takes Project setup's or Decisions' place.
+        projectSetupScreens.remove(projectID)
         decisionsScreens.remove(projectID)
         if cleanupScreens[projectID] == nil {
             cleanupScreens[projectID] = CleanupScreenState(scope: scope)
