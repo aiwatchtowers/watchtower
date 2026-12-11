@@ -271,6 +271,20 @@ func syncLine(r watchmangoal.SyncResult, armed int64) string {
 	return s
 }
 
+// withTxContext runs fn in one write transaction opened with ctx: a ctx
+// cancelled before the commit rolls it back.
+func withTxContext(ctx context.Context, d *db.DB, fn func(tx *sql.Tx) error) error {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit() //nolint:wrapcheck // the commit's own error
+}
+
 // writeUndo stores the action's undo row right after its self-committing
 // write.
 func writeUndo(d *db.DB, action int64, kind string, before, after any) error {
@@ -295,12 +309,11 @@ func takeBackTool(deps ToolDeps) *tools.Tool {
 			wb := call.Binding.WorkbenchID
 			hd.Check = func(tx *sql.Tx) error { return sessionInTx(ctx, tx, wb, a.SessionID) }
 			res, err := watchmangoal.TakeBack(ctx, hd, a.SessionID, "orchestrator")
-			if errors.Is(err, watchmangoal.ErrNotArmed) {
-				// Only a session's own row is this tool's to take back.
-				if armings, rerr := db.WatchmanSessionArmings(ctx, d); rerr == nil && armings[a.SessionID].TargetID != 0 {
-					return nil, fmt.Errorf("#%d is handed to the Watchman through target #%d — take the target back on its panel",
-						a.SessionID, armings[a.SessionID].TargetID)
-				}
+			// Only a session's own row is this tool's to take back.
+			var covered *watchmangoal.CoveredError
+			if errors.As(err, &covered) {
+				return nil, fmt.Errorf("#%d is handed to the Watchman through target #%d — take the target back on its panel",
+					a.SessionID, covered.Target)
 			}
 			if err != nil {
 				return nil, err //nolint:wrapcheck // TakeBack names the session
@@ -369,10 +382,16 @@ func runSetGoal(ctx context.Context, d *db.DB, deps ToolDeps, a setGoalArgs, cal
 			}
 		}
 		var g watchmangoal.Goal
-		err = d.WithTx(func(tx *sql.Tx) error {
+		// The request's ctx: cancelled before the commit, nothing is written.
+		err = withTxContext(ctx, d, func(tx *sql.Tx) error {
 			// Read again under the write lock: still this project's target.
 			if err := targetIn(ctx, tx, call.Binding.WorkbenchID, a.TargetID); err != nil {
 				return err
+			}
+			if deps.HandOver.InWrite != nil { // a test's seam, as in HandOver
+				if err := deps.HandOver.InWrite(); err != nil {
+					return err
+				}
 			}
 			var err error
 			g, err = watchmangoal.SetTx(tx, watchmangoal.SetRequest{TargetID: a.TargetID, Goal: a.Goal, Criteria: a.Criteria,

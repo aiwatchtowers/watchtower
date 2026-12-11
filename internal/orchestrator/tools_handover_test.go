@@ -667,3 +667,56 @@ func TestOrchestratorStart_TurnOnWriteFailsKeepsSession(t *testing.T) {
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))
 	assert.Zero(t, fx.fake.learnerWakes)
 }
+
+// TestOrchestratorTakeBack_FinishedStillCoveredByTarget: a finished session
+// whose own row is taken back while an armed target above it still
+// authorizes its open work is said to stay with the Watchman.
+func TestOrchestratorTakeBack_FinishedStillCoveredByTarget(t *testing.T) {
+	fx := newToolFx(t)
+	parent := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	child := newTarget(t, fx.d, fx.wb, "feature/billing-ui", "in_progress")
+	exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	s := newSession(t, fx.d, fx.wb, "billing", child)
+	arm(t, fx.d, "target", parent)
+	arm(t, fx.d, "session", s)
+	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
+	rc, err := fx.call("take_back", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, fmt.Sprintf("Took #%d's own hand-over back; target #%d still hands it to the Watchman — take the target back on its panel", s, parent),
+		handOverOf(t, rc).Line)
+	assert.Nil(t, handOverOf(t, rc).UndoUntil)
+}
+
+// TestOrchestratorTakeBack_TargetOnlyReadInTheTakeBack: the target that
+// covers a session without its own row is read for that session alone, so a
+// bad arming row elsewhere neither hides it nor is swallowed.
+func TestOrchestratorTakeBack_TargetOnlyReadInTheTakeBack(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	arm(t, fx.d, "target", target)
+	other := newSession(t, fx.d, fx.wb, "web", 0)
+	exec(t, fx.d, `INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, 'garbage', 'cli')`, other)
+	rc, err := fx.call("take_back", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, fmt.Sprintf("#%d is handed to the Watchman through target #%d — take the target back on its panel", s, target), rc.Error)
+}
+
+// TestOrchestratorSetGoal_CancelledWritesNothing: a request cancelled inside
+// the goal's transaction, after the project check, leaves the goal unwritten.
+func TestOrchestratorSetGoal_CancelledWritesNothing(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fx.fake.inWrite = func() error { cancel(); return nil }
+	raw, err := json.Marshal(map[string]any{"target_id": target, "goal": "The billing page ships",
+		"criteria": []string{"the billing tests pass"}, "reason": "asked"})
+	require.NoError(t, err)
+	rc, err := fx.reg.Propose(ctx, "set_goal", raw, fx.binding(OriginMac, ""))
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, target))
+}

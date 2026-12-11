@@ -2,6 +2,7 @@ package watchmangoal
 
 import (
 	"errors"
+	"fmt"
 
 	"watchtower/internal/db"
 )
@@ -34,3 +35,13 @@ var (
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing
 // was written.
 var ErrNoArmingSync = errors.New("watchman: arming effects not wired")
+
+// CoveredError is ErrNotArmed for a session an armed target still covers:
+// Target is the oldest-armed one, which a session's Take back leaves alone.
+type CoveredError struct{ Session, Target int64 }
+
+func (e *CoveredError) Error() string {
+	return fmt.Sprintf("session %d %s on its own: armed target %d covers it", e.Session, ErrNotArmed, e.Target)
+}
+
+func (e *CoveredError) Unwrap() error { return ErrNotArmed }

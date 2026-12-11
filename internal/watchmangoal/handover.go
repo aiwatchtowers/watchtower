@@ -472,6 +472,13 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 			return err
 		}
 		if a == nil {
+			target, err := coveringTarget(ctx, tx, sessionID)
+			if err != nil {
+				return err
+			}
+			if target != 0 {
+				return &CoveredError{Session: sessionID, Target: target}
+			}
 			return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
 		}
 		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: time.Now()}
@@ -492,21 +499,21 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 	return res, nil
 }
 
-// coveringTarget is the oldest-armed target that covers sessionID (the rule
-// of db.WatchmanSessionArmings for one session), 0 = none. It reads no
-// timestamp, so a bad row elsewhere does not stop a Take back.
+// coveringTarget is the oldest-armed target that still lets Watchman act for
+// sessionID: its target or an ancestor, finished or not (the rule of
+// db.WatchmanItemArmed, under which a finished session's open merge or
+// hand-over goes on), 0 = none. It reads no timestamp, so a bad row
+// elsewhere does not stop a Take back.
 func coveringTarget(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, error) {
 	var id int64
 	err := tx.QueryRowContext(ctx, `
-		WITH RECURSIVE sub(root, id) AS (
-			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
+		WITH RECURSIVE up(id) AS (
+			SELECT target_id FROM terminal_sessions WHERE id = ? AND target_id IS NOT NULL AND `+db.NotDeletingSQL+`
 			UNION
-			SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
 		)
-		SELECT sub.root FROM terminal_sessions ts JOIN sub ON ts.target_id = sub.id
-		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
-		WHERE ts.id = ? AND ts.finished_at IS NULL AND ts.`+db.NotDeletingSQL+` AND ts.kind <> 'shell'
-		ORDER BY a.armed_at, sub.root LIMIT 1`, sessionID).Scan(&id)
+		SELECT ref_id FROM watchman_arming WHERE scope = 'target' AND ref_id IN (SELECT id FROM up)
+		ORDER BY armed_at, ref_id LIMIT 1`, sessionID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
