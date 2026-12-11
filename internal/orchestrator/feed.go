@@ -209,9 +209,11 @@ func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([
 	if conv == 0 {
 		return nil, nil
 	}
+	// The REAL column is filtered to the whole second; each row is then cut
+	// against since by its decoded time, as the other sources are.
 	sinceUnix := 0.0
 	if !since.IsZero() {
-		sinceUnix = float64(since.UnixNano()) / 1e9
+		sinceUnix = float64(since.Truncate(time.Second).Unix())
 	}
 	rows, err := d.QueryContext(ctx, `SELECT id, role, text, status, turn_id, created_at FROM chat_messages
 		WHERE conversation_id = ? AND role IN ('user', 'assistant') AND created_at >= ?`, conv, sinceUnix)
@@ -226,8 +228,12 @@ func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([
 		if err := rows.Scan(&m.MessageID, &m.Role, &m.Text, &m.Status, &m.TurnID, &created); err != nil {
 			return nil, fmt.Errorf("reading an orchestrator message: %w", err)
 		}
+		at := unixTime(created)
+		if at.Before(since) {
+			continue
+		}
 		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryMessage, m.MessageID), Kind: EntryMessage,
-			At: unixTime(created), Message: &m, row: m.MessageID})
+			At: at, Message: &m, row: m.MessageID})
 	}
 	return out, rows.Err()
 }
@@ -276,10 +282,6 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, cutoff time.Time
 		if undoKind.Valid {
 			a.Undo = &ActionUndo{Kind: undoKind.String, UndoneAt: undoneAt.String}
 		}
-		if a.Status == "failed" && a.Error == InterruptedReason {
-			interrupted = append(interrupted, db.AgentAction{ID: a.ActionID, Tool: a.Tool, ArgsJSON: a.ArgsJSON,
-				ContextID: contextID, CreatedAt: created})
-		}
 		at, err := parseStamp(created)
 		if err != nil {
 			return nil, err
@@ -289,6 +291,10 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, cutoff time.Time
 		}
 		if at.Before(cutoff) {
 			continue
+		}
+		if a.Status == "failed" && a.Error == InterruptedReason {
+			interrupted = append(interrupted, db.AgentAction{ID: a.ActionID, Tool: a.Tool, ArgsJSON: a.ArgsJSON,
+				ContextID: contextID, CreatedAt: created})
 		}
 		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryAction, a.ActionID), Kind: EntryAction, At: at,
 			Action: &a, row: a.ActionID})
@@ -308,7 +314,9 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, cutoff time.Time
 			// keeps the feed.
 			line = "What it left could not be read"
 		}
-		byID[a.ID].Interrupted = line
+		if e := byID[a.ID]; e != nil {
+			e.Interrupted = line
+		}
 	}
 	return out, nil
 }

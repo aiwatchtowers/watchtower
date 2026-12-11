@@ -549,3 +549,57 @@ func TestOrchestratorConfirm_RetryAfterApplyFailed(t *testing.T) {
 	requireRefusedWith(t, fx.confirm(phone, row.ID, "approve", sha), api.CodeChanged)
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM orchestrator_undo WHERE action_id = ?`, row.ID))
 }
+
+// TestOrchestratorFeed_InterruptedBeforeCutoff: an interrupted action older
+// than since is left out, not looked up.
+func TestOrchestratorFeed_InterruptedBeforeCutoff(t *testing.T) {
+	fx := newCmdFx(t)
+	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	act := newAction(t, fx.d, fx.conv, fx.wb, "set_project_goal", "t9", base)
+	_, err := fx.d.Exec(`UPDATE agent_actions SET status = 'failed', error = ? WHERE id = ?`, InterruptedReason, act)
+	require.NoError(t, err)
+	var entries []Entry
+	require.NotPanics(t, func() {
+		entries, err = Feed(context.Background(), fx.d, fx.wb, base.Add(500*time.Millisecond))
+	})
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.False(t, e.Action != nil && e.Action.ActionID == act)
+	}
+}
+
+// TestOrchestratorConfirm_RetryOnlyAfterACard: an approved row that never had
+// a Confirm card (execute trust) is not run by the phone's approve.
+func TestOrchestratorConfirm_RetryOnlyAfterACard(t *testing.T) {
+	fx := newCmdFx(t)
+	row := fx.pendingLoosening()
+	_, err := fx.d.Exec(`UPDATE agent_actions SET status = 'approved', trust_at_create = 'execute' WHERE id = ?`, row.ID)
+	require.NoError(t, err)
+
+	requireRefusedWith(t, fx.confirm(cmdPhone("permissions"), row.ID, "approve", tools.ArgsSHA256(row.ArgsJSON)), api.CodeChanged)
+	assert.Equal(t, "approved", fx.action(row.ID).Status)
+	assert.Equal(t, "off", fx.setting("auto_merge"))
+}
+
+// TestOrchestratorFeed_MessageCutAtItsDecodedTime: a message whose stored
+// time decodes just before since is left out, as the cutoff says.
+func TestOrchestratorFeed_MessageCutAtItsDecodedTime(t *testing.T) {
+	fx := newCmdFx(t)
+	base := time.Date(2026, 12, 10, 9, 0, 0, 123456789, time.UTC)
+	since := time.Time{}
+	for i := range 1000 {
+		at := base.Add(time.Duration(i))
+		if unixTime(float64(at.UnixNano()) / 1e9).Before(at) {
+			since = at
+			break
+		}
+	}
+	require.False(t, since.IsZero(), "a time whose stored form decodes earlier")
+	msg := newMessage(t, fx.d, fx.conv, "assistant", "at the cutoff", "t9", since)
+	entries, err := Feed(context.Background(), fx.d, fx.wb, since)
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.False(t, e.At.Before(since), e.ID)
+		assert.False(t, e.Message != nil && e.Message.MessageID == msg)
+	}
+}

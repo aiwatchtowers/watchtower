@@ -325,9 +325,11 @@ func (d CommandDeps) confirm(ctx context.Context, c *tower.Ctx, q api.Orchestrat
 	if row == nil || row.ContextType != db.OrchestratorContextType || row.ConversationID == 0 {
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeNotFound, sentenceActionGone)
 	}
-	// approved: an earlier approval whose run never started (Apply failed
-	// before its claim); the same tap with the same hash runs it again.
-	retry := row.Status == "approved" && q.Decision == "approve"
+	// approved: an earlier approval of a Confirm card (trust ask) whose run
+	// never started (Apply failed before its claim); the same tap with the
+	// same hash runs it again. A row approved at creation (execute trust)
+	// never had a card, so a phone's confirm never runs it.
+	retry := row.Status == "approved" && row.TrustAtCreate == "ask" && q.Decision == "approve"
 	if row.Status != "pending" && !retry {
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeChanged, sentenceActionDecided)
 	}
