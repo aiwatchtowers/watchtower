@@ -1,6 +1,6 @@
 # Review asks with questions: answering the questions is the answer
 
-**Target:** #1260 · **Status:** draft for owner review · **Mockups:** `docs/design/mockups/review-questions-without-verdict/index.html` · **Shots of today's screens:** `docs/design/mockups/review-questions-without-verdict/current-*.png`
+**Target:** #1260 · **Status:** approved (ask #1182) · **Mockups:** `docs/design/mockups/review-questions-without-verdict/index.html` · **Shots of today's screens:** `docs/design/mockups/review-questions-without-verdict/current-*.png`
 
 ## Goal
 
@@ -151,7 +151,7 @@ Tests (Kit / mobile): `AskFormTests.testVerdictOptionalReviewIsAnswerableWithout
 
 **Description (`:301`).** `Ask the owner for a document review (kind review, doc_path), a check they run (kind check, checklist) or a decision (kind question, questions). A decision that needs more context than summary holds is a review of a .md file of this folder with doc_type other and questions: the owner reads it and answers the questions, without a verdict. Returns at once with the ask id — do not wait: the answer reaches this session as a typed line; read it with get_ask. A follow-up round names the earlier ask in previous_ask_id (and what changed in changes). Applied immediately.`
 
-**The summary error.** `asks.Validate` keeps `summary: at most 2000 characters` (automations and chat escalation share it). The `ask_owner` tool — its `Validate` hook (`:322`) and its handler (`:432`) — appends, when the error is that one: ` — put the long context in a .md file of this folder and file kind review with doc_path, doc_type other and questions`. Test: `TestAskOwnerLongSummaryNamesTheReviewRoute`.
+**The summary error.** `asks.Validate` keeps `summary: at most 2000 characters` (automations and chat escalation share it). The `ask_owner` tool — its `Validate` hook (`:322`) and its handler (`:432`) — appends, when the error is that one and the ask is kind question (the hint tells the agent to file a review, which makes no sense on a review or a check): ` — put the long context in a .md file of this folder and file kind review with doc_path, doc_type other and questions`. Test: `TestAskOwnerLongSummaryNamesTheReviewRoute`.
 
 **Skill pack v27** (`internal/devpack/workbenchskill/watchtower-workbench/SKILL.md`, marker `x-watchtower-pack: v26` → `v27`). Bump procedure (DEV-04 in `docs/inventory/dev-surface.md`, as #1170 did for v26): copy today's v26 file byte for byte to `internal/devpack/testdata/watchtower-workbench-v26.md`; add `v26CoreSHA256` (its sha256) to `methodology.go`, to the comment ("v10 … v26") and to `adoptShippedSingleFile`'s list; add the fixture to `TestShippedCoreDigestsAreTheFixtures`' map and to the every-previous-version loop in `workbench_test.go` (v1..v26 → v27); the marker test expects v27 and its comment gains "v27: board #1260, a decision with long context is a review with questions"; a dev-surface inventory history line "2026-12-xx (board #1260): marker bump only — pack v27 …". New test `TestWorkbenchSkillV27_DecisionWithLongContext` checks the sentences below are present.
 
