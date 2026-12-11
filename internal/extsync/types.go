@@ -161,7 +161,7 @@ type Options struct {
 	// writes or deletes, inside the batch transaction (see RelinkFunc).
 	// nil = no links.
 	Relink RelinkFunc
-	// Media records the images and links of every page and image
+	// Media records the images of every page and image
 	// attachment the engine writes, inside the item's write transaction
 	// (see MediaRecorder). nil = no media.
 	Media MediaRecorder
