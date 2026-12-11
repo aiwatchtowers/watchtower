@@ -1678,9 +1678,6 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 	// is workspace-wide (issue_slack_links is deliberately not account-scoped)
 	// and its only mutable state is behind a mutex.
 	keyDetector := newIssueKeyDetector(cfg, database, logger)
-	// One deny source for every account too: a damaged company file is then
-	// logged once, not once per account.
-	deny := linkDenySource(cfg, logger)
 	var orchestrators []*sync.Orchestrator
 	for _, acct := range accounts {
 		token, err := loadSlackToken(ctx, cfg, database, acct.ID)
@@ -1710,7 +1707,6 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 		client.SetLogger(logger)
 		orch := sync.NewOrchestrator(database, client, cfg, acct.ID)
 		orch.SetLogger(logger)
-		orch.SetDenyHosts(deny)
 		orch.SetTokenTeam(token.TeamID)
 		orch.SetTokenScope(token.Scope)
 		if keyDetector != nil {
