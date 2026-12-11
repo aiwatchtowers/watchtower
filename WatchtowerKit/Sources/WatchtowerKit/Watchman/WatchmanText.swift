@@ -47,6 +47,13 @@ public enum WatchmanText {
     public static let reviewsBlockTitle = "Who approves on this project"
     public static let reviewsSetElsewhere = "Who approves was set elsewhere. Check it, then hand over again."
     public static let reviewsToChoose = "Choose who approves the design, the spec and the plan, then hand over again."
+    public static let reviewsUnreadable =
+        "Could not read who approves on this project: your Mac sent it in a form this iPhone can't read. Hand it over there."
+
+    /// The choices made elsewhere for documents a refused hand-over asked about, shown beside the rows still asked.
+    public static func reviewsSetMeanwhile(_ choices: [(WatchmanReviewDoc, WatchmanReviewer)]) -> String {
+        "Set elsewhere meanwhile: " + choices.map { reviewDoc($0.0) + " — " + reviewer($0.1) }.joined(separator: ", ") + "."
+    }
 
     public static func reviewDoc(_ doc: WatchmanReviewDoc) -> String {
         switch doc {

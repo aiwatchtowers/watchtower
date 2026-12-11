@@ -49,7 +49,16 @@ struct WatchmanGoalSheet: View {
                     goalSections
                 }
                 if let problem = form.problem {
-                    Section { Text(problem).font(.footnote).foregroundStyle(PhoneTone.red.color) }
+                    Section {
+                        HStack {
+                            Text(problem).font(.footnote).foregroundStyle(PhoneTone.red.color)
+                            // Refused for who approves: Reload takes it from the record and keeps what is typed.
+                            if form.waitsForReviews, !form.isStale {
+                                Spacer()
+                                if model.canReload { Button(WatchmanPhoneText.reload) { model.reload() } }
+                            }
+                        }
+                    }
                 }
             }
             .navigationTitle(title)
@@ -112,8 +121,13 @@ struct WatchmanGoalSheet: View {
             } header: {
                 Text(WatchmanText.reviewsBlockTitle)
             } footer: {
-                if let hint = form.reviewHint { Text(hint) }
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    if let meanwhile = form.reviewsSetMeanwhile { Text(meanwhile) }
+                    if let hint = form.reviewHint { Text(hint) }
+                }
             }
+        } else if let line = form.reviewsUnreadableLine {
+            Section { Text(line).font(.footnote).foregroundStyle(PhoneTone.red.color) }
         } else if let line = form.approvalsLine {
             Section { Text(line).font(.footnote).foregroundStyle(.secondary) }
         }

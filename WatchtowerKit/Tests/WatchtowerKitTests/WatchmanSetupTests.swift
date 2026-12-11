@@ -68,6 +68,18 @@ final class WatchmanSetupTests: XCTestCase {
             #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"#
                 + #""reviews":{"design":{"value":"me","source":"project","pre_fill":"me"}}}"#).utf8))
         XCTAssertNil(partial.reviews, "a record missing one of the three tells nothing reliable")
+        XCTAssertTrue(partial.reviewsUnreadable, "present but not readable: not an older Mac")
+        XCTAssertFalse(older.reviewsUnreadable)
+        XCTAssertFalse(session.reviewsUnreadable)
+        let malformed = try WatchmanSession.decode(payload: Data((
+            #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"#
+                + #""reviews":"oops"}"#).utf8))
+        XCTAssertNil(malformed.reviews)
+        XCTAssertTrue(malformed.reviewsUnreadable)
+        let null = try WatchmanSession.decode(payload: Data((
+            #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"#
+                + #""reviews":null}"#).utf8))
+        XCTAssertFalse(null.reviewsUnreadable, "null is no reviews, as from an older Mac")
     }
 
     /// The Mac's eight sentences (WatchmanSetupCopyTests.testApprovalsLine), written out again.

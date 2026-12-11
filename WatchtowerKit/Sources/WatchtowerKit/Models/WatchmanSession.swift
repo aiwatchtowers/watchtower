@@ -91,6 +91,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     /// Who approves on the session's project; nil when the record does not carry all three (an older Mac, which does
     /// not ask for them).
     public let reviews: WatchmanReviews?
+    /// The record carries who approves but not in a form this build reads: never a guess, and no hand-over from here.
+    public let reviewsUnreadable: Bool
     /// Nil for a session with nothing to show, and when the tower could not read it.
     public let progress: WatchmanProgress?
     /// "Journal for this session": today's Watchman decisions on this session's own items, newest first. The
@@ -112,6 +114,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         goal: Goal? = nil,
         merging: Merging = .unknown,
         reviews: WatchmanReviews? = nil,
+        reviewsUnreadable: Bool = false,
         progress: WatchmanProgress? = nil,
         journal: [WatchmanProgress.Event]? = nil
     ) {
@@ -124,6 +127,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         self.goal = goal
         self.merging = merging
         self.reviews = reviews
+        self.reviewsUnreadable = reviewsUnreadable
         self.progress = progress
         self.journal = journal
     }
@@ -172,10 +176,19 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         instruction = try values.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         goal = try values.decodeIfPresent(Goal.self, forKey: .goal)
         merging = Self.merging(try? values.decode(WireMerging.self, forKey: .merging))
-        let wireReviews = try? values.decodeIfPresent(WireReviews.self, forKey: .reviews)
+        // Absent or null: an older Mac. Present otherwise and still not three entries: unreadable.
+        let wireReviews: WireReviews?
+        var unreadable = false
+        do {
+            wireReviews = try values.decodeIfPresent(WireReviews.self, forKey: .reviews)
+        } catch {
+            wireReviews = nil
+            unreadable = true
+        }
         reviews = wireReviews.flatMap { wire in
             WatchmanReviews(wire.entry, hint: try? values.decodeIfPresent(String.self, forKey: .reviewsHint))
         }
+        reviewsUnreadable = unreadable || (wireReviews != nil && reviews == nil)
         progress = try values.decodeIfPresent(WatchmanProgress.self, forKey: .progress)
         journal = try values.decodeIfPresent([WatchmanProgress.Event].self, forKey: .journal)
     }

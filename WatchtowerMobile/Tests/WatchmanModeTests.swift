@@ -166,9 +166,9 @@ final class WatchmanSheetTests: XCTestCase {
         XCTAssertNil(try WatchmanHandOverParams(wireParams: XCTUnwrap(try hub.row(.watchmanHandOver)).action.params).reviews)
     }
 
-    /// `reviews_unset` from the hub: its sentence in the sheet, the typed goal kept, Hand over back once the record
-    /// carries other choices.
-    func testReviewsRefusalWaitsForTheRecordAndKeepsTheGoal() async throws {
+    /// `reviews_unset` from the hub: its sentence in the sheet, the typed goal kept, Hand over back after Reload
+    /// takes the record's choices.
+    func testReviewsRefusalWaitsForReloadAndKeepsTheGoal() async throws {
         let hub = try WatchmanHub()
         try hub.publish(WatchmanHub.record())
         let form = try filled(hub)
@@ -180,6 +180,9 @@ final class WatchmanSheetTests: XCTestCase {
         XCTAssertFalse(form.canSubmit)
         try hub.publish(WatchmanHub.record(reviews: [nil, nil, nil]))
         XCTAssertEqual(form.reviewRows, [.design, .spec, .plan])
+        XCTAssertFalse(form.canSubmit, "a record alone does not lift it")
+        XCTAssertTrue(hub.model.canReload)
+        hub.model.reload()
         XCTAssertTrue(form.canSubmit)
         XCTAssertEqual(form.goal, "Export settings")
     }

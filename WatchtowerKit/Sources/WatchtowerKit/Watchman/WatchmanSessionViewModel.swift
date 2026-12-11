@@ -388,10 +388,10 @@ public final class WatchmanSessionViewModel {
         guard !failures.contains(where: { $0.id == row.id && $0.isRow }) else { return }
         let undelivered = row.delivery == .undelivered || row.undeliveredReason != nil
         let code: String? = if case let .string(value)? = row.result?["code"] { value } else { nil }
-        keepText(of: row.action)
         let text = undelivered
             ? link.undelivered()
             : refusalText(row.action.kind, code: code) ?? row.failureText(fallback: WatchmanText.notDone)
+        keepText(of: row.action, refused: undelivered ? nil : code, text: text)
         fail(
             Failure(
                 id: row.id, kind: row.action.kind, arms: !Self.editKinds.contains(row.action.kind), text: text,
@@ -437,8 +437,9 @@ public final class WatchmanSessionViewModel {
         link.dismiss(failure.id)
     }
 
-    /// A refused text whose sheet is gone, also one of an earlier run, is there again when the sheet opens.
-    private func keepText(of action: ActionRequestPayload) {
+    /// A refused text whose sheet is gone, also one of an earlier run, is there again when the sheet opens; refused
+    /// for who approves, that sheet says why and waits for Reload as the open one would have.
+    private func keepText(of action: ActionRequestPayload, refused code: String?, text: String) {
         guard form?.writeID != action.id else { return }
         let params = action.params
         var typed: WatchmanGoalForm.Typed?
@@ -465,6 +466,12 @@ public final class WatchmanSessionViewModel {
             break
         }
         if let typed { keptGoal = keptGoal ?? Kept(text: typed, writeID: nil) }
+        if action.kind == .watchmanHandOver, WatchmanGoalForm.reviewsCodes.contains(code ?? ""), var kept = keptGoal?.text {
+            let asked = (try? WatchmanHandOverParams(wireParams: params))?.reviews?.byDoc.keys
+            kept.reviewsCheck = .init(
+                id: action.id, text: text, asked: WatchmanReviewDoc.allCases.filter { asked?.contains($0) == true })
+            keptGoal = Kept(text: kept, writeID: nil)
+        }
     }
 
     // MARK: - The draft

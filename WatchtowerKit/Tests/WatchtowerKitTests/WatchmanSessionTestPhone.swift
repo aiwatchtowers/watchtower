@@ -56,6 +56,7 @@ final class WatchmanSessionTestPhone {
         reachedAt: Date? = nil,
         merging: WatchmanSession.Merging = .stored(.umbrella),
         reviews: WatchmanReviews? = nil,
+        reviewsUnreadable: Bool = false,
         progress: WatchmanProgress? = nil,
         goalTargetID: Int64? = nil
     ) -> WatchmanSession {
@@ -67,7 +68,7 @@ final class WatchmanSessionTestPhone {
                     targetID: goalTargetID ?? targetID, text: goal, revision: revision, reachedAt: reachedAt,
                     criteria: criteria.enumerated().map { .init(id: Int64($0.offset + 1), text: $0.element, verdict: .open) })
             },
-            merging: merging, reviews: reviews, progress: progress)
+            merging: merging, reviews: reviews, reviewsUnreadable: reviewsUnreadable, progress: progress)
     }
 
     /// Who approves: a nil one is unset (the default `watchman` in force), shown with its pre-fill.

@@ -608,7 +608,11 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         phone.model.receive(record: Phone.record(reviews: Phone.reviews([nil, .me, nil])))
         XCTAssertEqual(form.reviewRows, [.design, .plan])
         XCTAssertEqual(form.reviewPick(.design), .watchman, "the pick stays")
+        XCTAssertFalse(form.canSubmit, "a record alone does not lift it: Reload does")
+        XCTAssertTrue(phone.model.canReload)
+        phone.model.reload()
         XCTAssertTrue(form.canSubmit)
+        XCTAssertNil(form.problem)
         XCTAssertEqual(form.goal, "Typed goal")
     }
 
@@ -625,20 +629,166 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         phone.model.receive(record: Phone.record(reviews: Phone.reviews([.me, .me, .me])))
         XCTAssertEqual(form.reviewRows, [])
         XCTAssertEqual(form.approvalsLine, "Approvals on this project: design, spec and plan are yours.")
+        XCTAssertFalse(form.canSubmit)
+        phone.model.reload()
         XCTAssertTrue(form.canSubmit)
         await phone.submit()
         XCTAssertNil(phone.last.params["reviews"], "a pick for a stored one is not sent")
     }
 
-    /// The record had already moved when the refusal came: Hand over is back at once.
-    func testReviewsRefusalAfterTheRecordMovedNeedsNoOtherRecord() async throws {
+    /// The record had already moved when the refusal came: Reload needs no other record.
+    func testReviewsRefusalAfterTheRecordMovedNeedsOnlyReload() async throws {
         let phone = Phone()
         let form = try await phone.openFilled(Phone.record(reviews: Phone.reviews([nil, .me, .me])))
         await phone.submit()
         phone.model.receive(record: Phone.record(reviews: Phone.reviews([.watchman, .me, .me])))
         phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: changed", code: "reviews_changed")])
         XCTAssertEqual(form.problem, WatchmanText.reviewsSetElsewhere)
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertTrue(phone.model.canReload)
+        phone.model.reload()
         XCTAssertTrue(form.canSubmit)
+    }
+
+    /// Refused after the sheet closed while the hand-over was on its way: the next sheet says why and waits for Reload.
+    func testReviewsRefusalReachingAClosedSheetComesBackWithIt() async throws {
+        let phone = Phone()
+        let record = Phone.record(reviews: Phone.reviews([nil, .me, .me]))
+        let form = try await phone.openFilled(record)
+        form.pickReview(.design, .watchman)
+        await phone.submit()
+        phone.model.receive(rows: [phone.row()])
+        phone.model.closeForm()
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: changed", code: "reviews_changed")])
+        phone.model.openHandOver(targetText: "Export")
+        let again = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(again.problem, WatchmanText.reviewsSetElsewhere)
+        XCTAssertNil(phone.model.problem, "said once, in the sheet")
+        XCTAssertEqual(again.goal, "Typed goal")
+        XCTAssertEqual(again.reviewPick(.design), .watchman)
+        XCTAssertFalse(again.canSubmit)
+        phone.model.reload()
+        XCTAssertTrue(again.canSubmit)
+    }
+
+    /// Refused with the sheet open, then closed and opened again: still waiting for Reload.
+    func testReviewsRefusalSurvivesClosingTheSheet() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(reviews: Phone.reviews([nil, nil, nil])))
+        await phone.submit()
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: unset", code: "reviews_unset")])
+        XCTAssertFalse(form.canSubmit)
+        phone.model.closeForm()
+        phone.model.openHandOver(targetText: "Export")
+        let again = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(again.problem, WatchmanText.reviewsToChoose)
+        XCTAssertEqual(again.goal, "Typed goal")
+        XCTAssertFalse(again.canSubmit)
+        phone.model.reload()
+        XCTAssertTrue(again.canSubmit)
+    }
+
+    /// After a relaunch the refused row is all there is: the sheet waits for Reload all the same.
+    func testReviewsRefusalAfterARelaunchWaitsForReload() async throws {
+        let phone = Phone()
+        let record = Phone.record(reviews: Phone.reviews([nil, nil, .me]))
+        _ = try await phone.openFilled(record)
+        await phone.submit()
+        let sent = phone.last
+
+        let relaunched = Phone()
+        relaunched.model.receive(record: record)
+        relaunched.model.receive(rows: [phone.row(sent, .failed, reason: .conflict, message: "tower: unset", code: "reviews_unset")])
+        relaunched.model.openHandOver(targetText: "Export")
+        let restored = try XCTUnwrap(relaunched.model.form)
+        XCTAssertEqual(restored.problem, WatchmanText.reviewsToChoose)
+        XCTAssertEqual(restored.goal, "Typed goal")
+        XCTAssertFalse(restored.canSubmit, "no send on a record nobody read again")
+        relaunched.model.reload()
+        XCTAssertTrue(restored.canSubmit)
+    }
+
+    /// `reviews_changed` while other rows are still asked: the choice made elsewhere is shown next to them.
+    func testReviewsChangedElsewhereShownNextToTheUnsetRows() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(reviews: Phone.reviews([nil, nil, .me])))
+        form.pickReview(.design, .me)
+        await phone.submit()
+        phone.model.receive(record: Phone.record(reviews: Phone.reviews([.watchman, nil, .me])))
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: changed", code: "reviews_changed")])
+        XCTAssertEqual(form.reviewRows, [.spec])
+        XCTAssertNil(form.approvalsLine)
+        XCTAssertEqual(form.reviewsSetMeanwhile, "Set elsewhere meanwhile: Design — Watchman.")
+        XCTAssertFalse(form.canSubmit)
+        phone.model.reload()
+        XCTAssertTrue(form.canSubmit)
+        XCTAssertEqual(form.reviewsSetMeanwhile, "Set elsewhere meanwhile: Design — Watchman.", "still shown after Reload")
+        await phone.submit()
+        XCTAssertEqual(phone.last.params["reviews"], .object(["spec": .string("me")]))
+    }
+
+    /// Changed elsewhere and back again (A→B→A): the record is what was sent, and only Reload lifts the wait.
+    func testReviewsCheckLiftsOnReloadEvenWhenTheRecordCameBack() async throws {
+        let phone = Phone()
+        let record = Phone.record(reviews: Phone.reviews([nil, .me, .me]))
+        let form = try await phone.openFilled(record)
+        await phone.submit()
+        phone.model.receive(record: Phone.record(reviews: Phone.reviews([.watchman, .me, .me])))
+        phone.model.receive(record: record)
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: changed", code: "reviews_changed")])
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertTrue(phone.model.canReload)
+        phone.model.reload()
+        XCTAssertTrue(form.canSubmit)
+    }
+
+    /// A new hint alone is not a read of who approves.
+    func testReviewsHintChangeDoesNotLiftTheWait() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(reviews: Phone.reviews([nil, nil, nil])))
+        await phone.submit()
+        phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: unset", code: "reviews_unset")])
+        phone.model.receive(record: Phone.record(reviews: Phone.reviews([nil, nil, nil], hint: "From project acme")))
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertEqual(form.reviewHint, "From project acme")
+    }
+
+    /// While the Mac has not answered, the rows show what went, not a pre-fill that changed meanwhile.
+    func testWaitingHandOverShowsTheSentValuesNotANewPreFill() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(reviews: Phone.reviews([nil, nil, nil])))
+        form.pickReview(.spec, .watchman)
+        await phone.submit()
+        phone.model.receive(rows: [phone.row()])
+        phone.model.receive(record: Phone.record(reviews: Phone.reviews([.me, nil, nil], preFill: [.watchman, .watchman, .me])))
+        XCTAssertTrue(form.isReadOnly)
+        XCTAssertEqual(form.reviewRows, [.design, .spec, .plan], "the rows it sent")
+        XCTAssertEqual(form.reviewPick(.design), .me, "the untouched pre-fill as sent")
+        XCTAssertEqual(form.reviewPick(.spec), .watchman)
+        XCTAssertEqual(form.reviewPick(.plan), .watchman)
+    }
+
+    /// A record whose who-approves cannot be read: never a guess, and no hand-over from here.
+    func testUnreadableReviewsBlockHandOver() async throws {
+        let phone = Phone()
+        let form = try await phone.openFilled(Phone.record(reviewsUnreadable: true))
+        XCTAssertEqual(form.reviewRows, [])
+        XCTAssertNil(form.approvalsLine)
+        XCTAssertEqual(form.reviewsUnreadableLine, WatchmanText.reviewsUnreadable)
+        XCTAssertFalse(form.canSubmit)
+        phone.model.receive(record: Phone.record(reviews: Phone.reviews([.me, .me, .me])))
+        XCTAssertNil(form.reviewsUnreadableLine)
+        XCTAssertTrue(form.canSubmit)
+
+        let armed = Phone()
+        armed.model.receive(record: Phone.record(armed: true, reviewsUnreadable: true))
+        armed.model.openGoal(targetText: "Export")
+        await armed.model.sending?.value
+        let edit = try XCTUnwrap(armed.model.form)
+        edit.goal = "Typed goal"
+        edit.criteria = [.init(text: "Typed criterion")]
+        XCTAssertNil(edit.reviewsUnreadableLine, "C7: a goal edit never waits for who approves")
+        XCTAssertTrue(edit.canSubmit)
     }
 
     /// A phone without the `permissions` grant: the tower's reason, and the typed text and picks stay.
@@ -702,8 +852,11 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(form.goal, "Typed goal")
         XCTAssertEqual(form.reviewRows, [])
         XCTAssertFalse(form.canSubmit)
+        XCTAssertFalse(phone.model.canReload, "nothing to read yet")
         phone.model.receive(record: Phone.record(reviews: Phone.reviews([nil, nil, nil])))
         XCTAssertEqual(form.reviewRows, [.design, .spec, .plan])
+        XCTAssertFalse(form.canSubmit)
+        phone.model.reload()
         XCTAssertTrue(form.canSubmit)
         await phone.submit()
         XCTAssertEqual(phone.last.params["reviews"],
