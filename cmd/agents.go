@@ -323,15 +323,13 @@ func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, sessi
 
 // agentsReportOn is agentsReportValue over database — a handle the caller
 // already holds, opened from any path (`mcp --db-path`) — and the agent
-// analytics file beside it. The tuning session's report reads (tuningDeps)
-// call it with their tool's own database, so both read the same JSON from
-// the same files.
-func agentsReportOn(cfg *config.Config, database *db.DB, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
-	var file string
-	if err := database.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
-		return nil, nil, fmt.Errorf("reading the database file: %w", err)
-	}
-	al, err := agentlogdb.Open(agentlogdb.PathFor(file))
+// analytics file at alPath, which the caller derives from the same logical
+// path it opened (agentlogdb.PathFor), as `agents report` does from the
+// configured one. The tuning session's report reads (tuningDeps) call it
+// with their tool's own database, so both read the same JSON from the same
+// files.
+func agentsReportOn(cfg *config.Config, database *db.DB, alPath string, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	al, err := agentlogdb.Open(alPath)
 	if err != nil {
 		return nil, nil, err
 	}

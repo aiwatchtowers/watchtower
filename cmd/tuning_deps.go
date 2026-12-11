@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
 	"watchtower/internal/coach"
 	"watchtower/internal/config"
@@ -21,9 +22,11 @@ import (
 // MCP child and `coach accept` read a repository file's state alike. It runs
 // no git itself (COACH-01: TestCOACH01_NoGitWrites). Each report read uses
 // its tool's own database handle — the one the MCP server opened, `--db-path`
-// included — and opens the agent analytics file beside it.
+// included — and opens the agent analytics file beside the path that
+// handle was opened from (mcpDBPath), not beside SQLite's resolved file.
 func tuningDeps(cfg *config.Config) tuning.Deps {
 	now := func() time.Time { return time.Now().UTC() }
+	alPath := func() string { return agentlogdb.PathFor(mcpDBPath(cfg)) }
 	return tuning.Deps{
 		Store: func(d *db.DB) *prompts.Store { return prompts.New(d, nil) },
 		AgentReport: func(_ context.Context, d *db.DB, wb int64, days int, agent string) (any, error) {
@@ -32,14 +35,14 @@ func tuningDeps(cfg *config.Config) tuning.Deps {
 			if days > 0 {
 				since = t.AddDate(0, 0, -days)
 			}
-			ov, _, err := agentsReportOn(cfg, d, wb, since, t, "", agent)
+			ov, _, err := agentsReportOn(cfg, d, alPath(), wb, since, t, "", agent)
 			if err != nil {
 				return nil, err
 			}
 			return ov, nil
 		},
 		AgentSession: func(_ context.Context, d *db.DB, wb int64, uuid string) (any, error) {
-			_, det, err := agentsReportOn(cfg, d, wb, time.Time{}, now(), uuid, agentreport.AgentAll)
+			_, det, err := agentsReportOn(cfg, d, alPath(), wb, time.Time{}, now(), uuid, agentreport.AgentAll)
 			if errors.Is(err, agentreport.ErrSessionNotFound) {
 				return nil, fmt.Errorf("%w: %w", tuning.ErrNotFound, err)
 			}

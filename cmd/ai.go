@@ -1037,15 +1037,18 @@ func chatMCPArgs() []string {
 // configScopeArgs hands this process's --config and --workspace to a child
 // `watchtower` (the chat's MCP server), so it reads the same workspace's
 // database and host; an absolute default is left out. The child starts in
-// another folder, so the config path goes absolute — a relative
-// WATCHTOWER_CONFIG_PATH default included. --workspace is a name, not a
-// path.
+// another folder, so a relative config path — a relative
+// WATCHTOWER_CONFIG_PATH default included — is joined to this process's
+// working folder; an absolute one goes as given (never cleaned: through a
+// symlink, "a/link/.." is not "a"). --workspace is a name, not a path.
 func configScopeArgs() []string {
 	var args []string
 	if flagConfig != "" && (flagConfig != defaultConfigPath() || !filepath.IsAbs(flagConfig)) {
 		path := flagConfig
-		if abs, err := filepath.Abs(path); err == nil {
-			path = abs
+		if !filepath.IsAbs(path) {
+			if cwd, err := os.Getwd(); err == nil {
+				path = filepath.Join(cwd, path)
+			}
 		}
 		args = append(args, "--config", path)
 	}

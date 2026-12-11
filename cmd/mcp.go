@@ -662,10 +662,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	dbPath := cfg.DBPath()
-	if mcpFlagDBPath != "" {
-		dbPath = mcpFlagDBPath
-	}
+	dbPath := mcpDBPath(cfg)
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
@@ -714,4 +711,14 @@ func writeAutomationReadyFile() error {
 		return fmt.Errorf("writing the automation ready file: %w", err)
 	}
 	return nil
+}
+
+// mcpDBPath is the database path `mcp` opens: --db-path, else the
+// workspace's. Tools that need a file beside it (the tuning reports'
+// agentlog.db) derive it from this same logical path.
+func mcpDBPath(cfg *config.Config) string {
+	if mcpFlagDBPath != "" {
+		return mcpFlagDBPath
+	}
+	return cfg.DBPath()
 }
