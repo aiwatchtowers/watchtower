@@ -828,13 +828,13 @@ jobs:
       # Three concurrent xctest processes (six on the Mac's 16 cores) over
       # round-robin slices of the test classes (see the script): serially the
       # suite took ~5 min (2026-10-13).
-      # LANE_TIMEOUT: the script kills a lane hung past it and prints its log
-      # (the step's own timeout would kill the script with every log unread).
-      # One phase of lanes; a lane's 10 minutes fit the step's 25.
+      # The watchdog stops an over-budget lane and prints its log. GitHub's
+      # three lanes were still finishing tests at the 600s cutoff (#2737).
+      # Give them 15 minutes within the 25-minute step. Six local lanes keep 10.
       - name: Test
         timeout-minutes: 25
         env:
-          LANE_TIMEOUT: "600"
+          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '900' }}
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}
