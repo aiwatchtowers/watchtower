@@ -1197,8 +1197,17 @@ final class WatchmanCenter {
     /// warnings (a goal editor keeps its title and fields). The line to
     /// show; a failed check keeps Hand over off until the next Reload.
     private func recheck(_ token: UUID, _ goal: WatchmanArmSheetModel, _ now: WatchmanGoalSnapshot) async -> String? {
-        // A goal-only save does not touch the arming: nothing to check.
-        guard let request = sheet, goal.save != .goalOnly else { return nil }
+        guard let request = sheet else { return nil }
+        // A goal-only save does not touch the arming: nothing to check, no
+        // pending check holds it, and an earlier check's lines go.
+        if goal.save == .goalOnly {
+            goal.setCheckPending(false)
+            if request.content.mode == .goal {
+                sheet?.content = .goal(subject: request.content.subject ?? subject(request.scope, nil),
+                                       notice: request.content.notice)
+            }
+            return nil
+        }
         let checked = await check(request.scope)
         guard sheet?.token == token else { return nil }
         switch checked {
