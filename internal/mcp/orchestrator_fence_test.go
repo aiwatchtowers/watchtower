@@ -12,7 +12,49 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
+	"watchtower/internal/tuning"
 )
+
+// consoleRegistry is chatRegistry plus the console row's reads that need
+// dependencies (list_sessions over a host with no runs, get_agent_session over
+// one stored report, the workbench board and asks), as buildToolRegistry
+// mounts them.
+func consoleRegistry(t *testing.T, database *db.DB) *tools.Registry {
+	t.Helper()
+	reg := chatRegistry(t, database)
+	extra := []*tools.Tool{
+		tools.NewListSessions(tools.SessionDeps{Runs: func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }}),
+		tools.NewWorkbenchBoard(), tools.NewListAsks(func() string { return "" }), tools.NewGetAsk(),
+	}
+	for _, tl := range tuning.ReadTools(tuning.Deps{AgentSession: func(_ context.Context, _ int64, uuid string) (any, error) {
+		return map[string]any{"session": map[string]any{"uuid": uuid}}, nil
+	}}) {
+		if tl.Name == "get_agent_session" {
+			extra = append(extra, tl)
+		}
+	}
+	for _, tl := range extra {
+		if err := reg.Register(tl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg
+}
+
+// insertAsk is an answered ask of workbench wb.
+func insertAsk(t *testing.T, database *db.DB, wb int64, title string) int64 {
+	t.Helper()
+	res, err := database.Exec(`INSERT INTO owner_asks (project_id, kind, title, status, answer, answered_at)
+		VALUES (?, 'question', ?, 'answered', '{}', '')`, wb, title)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 // The console chat's read results reach the model inside the untrusted-data
 // envelope (spec 2026-12-09-watchman-orchestrator-design §6.1); a result that
@@ -36,7 +78,8 @@ func TestOrchestratorTools_ResultsFenced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := chatRegistry(t, database)
+	askID := insertAsk(t, database, wb, "Ship billing?\n"+hostile)
+	reg := consoleRegistry(t, database)
 	binding := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 1, WorkbenchID: wb}
 	actionID, err := database.InsertAgentAction(db.AgentAction{
 		Surface: tools.SurfaceOrchestrator, ContextType: db.OrchestratorContextType,
@@ -47,9 +90,24 @@ func TestOrchestratorTools_ResultsFenced(t *testing.T) {
 	}
 	cs := newChatSession(t, database, reg, binding)
 	calls := map[string]any{
-		"list_targets": map[string]any{},
-		"get_target":   map[string]any{"id": targetID},
-		"get_action":   map[string]any{"id": actionID},
+		"list_sessions":     map[string]any{},
+		"get_agent_session": map[string]any{"session": "s-1"},
+		"list_targets":      map[string]any{},
+		"get_target":        map[string]any{"id": targetID},
+		"workbench_board":   map[string]any{},
+		"list_asks":         map[string]any{"status": "all"},
+		"get_ask":           map[string]any{"ask_id": askID},
+		"search_knowledge":  map[string]any{"queries": []string{"billing"}},
+		"get_action":        map[string]any{"id": actionID},
+	}
+	if want := tools.NarrowSurfaceTools(tools.SurfaceOrchestrator); true {
+		for _, name := range want {
+			if tl, ok := reg.Get(name); ok && tl.Access == tools.AccessRead {
+				if _, covered := calls[name]; !covered {
+					t.Errorf("read %s of the console row has no fence row", name)
+				}
+			}
+		}
 	}
 	for name, args := range calls {
 		res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: name, Arguments: args})
@@ -80,5 +138,51 @@ func TestOrchestratorTools_ResultsFenced(t *testing.T) {
 	}
 	if text := textContent(t, res); strings.Contains(text, "UNTRUSTED DATA "+"list_targets") || !json.Valid([]byte(text)) {
 		t.Fatalf("the main chat's result changed:\n%s", text)
+	}
+}
+
+// TestOrchestratorTools_OtherWorkbenchNotFound: through the real tools, the
+// console chat of one workbench reads no target or ask of another: they are
+// not found (spec 2026-12-09 §6.2, the workbench is bound).
+func TestOrchestratorTools_OtherWorkbenchNotFound(t *testing.T) {
+	database := seedDB(t)
+	mk := func(name string) int64 {
+		folder, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wb, err := database.CreateWorkbench(name, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wb
+	}
+	mine, theirs := mk("acme-web"), mk("acme-api")
+	targetID, err := database.CreateTarget(db.Target{
+		Text: "Their billing", Status: "todo", Priority: "high", Ownership: "mine",
+		SourceType: "manual", WorkbenchID: sql.NullInt64{Int64: theirs, Valid: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	askID := insertAsk(t, database, theirs, "Their question")
+	cs := newChatSession(t, database, consoleRegistry(t, database),
+		tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 1, WorkbenchID: mine})
+	for name, c := range map[string]struct {
+		args    any
+		missing string
+	}{
+		"get_target": {map[string]any{"id": targetID}, fmt.Sprintf("no target with id %d", targetID)},
+		"get_ask":    {map[string]any{"ask_id": askID}, fmt.Sprintf("no ask with id %d", askID)},
+	} {
+		args := c.args
+		res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		text := textContent(t, res)
+		if !res.IsError || !strings.Contains(text, c.missing) || strings.Contains(text, "Their") {
+			t.Fatalf("%s of another workbench: want not found, got error=%v:\n%s", name, res.IsError, text)
+		}
 	}
 }

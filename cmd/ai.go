@@ -506,12 +506,13 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
 	if aiFlagCompose == db.OrchestratorContextType && aiFlagTools == "chat" {
 		// The console chat's MCP child checks this turn and reads its
-		// origin (checkOrchestratorBinding, orchestrator.ParseAccess).
-		if err := setOrchestratorTurnEnv(time.Now()); err != nil {
-			emitError(enc, err.Error())
+		// access from the turn's row (checkOrchestratorBinding); only the
+		// turn id rides the environment.
+		if err := os.Setenv(orchestrator.TurnEnv, aiFlagTurn); err != nil {
+			emitError(enc, fmt.Sprintf("setting %s: %v", orchestrator.TurnEnv, err))
 			return nil
 		}
-		queryOpts.MCPEnvVars = []string{orchestrator.TurnEnv, orchestrator.OriginEnv, orchestrator.GrantsEnv}
+		queryOpts.MCPEnvVars = []string{orchestrator.TurnEnv}
 	}
 	aiClient, cleanup, err := newQueryClient(cfg, dbPath, queryOpts)
 	if err != nil {
@@ -1029,6 +1030,20 @@ func chatMCPArgs() []string {
 	}
 	if aiFlagChatWorkbench > 0 {
 		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiFlagChatWorkbench, 10))
+	}
+	return append(args, configScopeArgs()...)
+}
+
+// configScopeArgs hands this process's --config and --workspace to a child
+// `watchtower` (the chat's MCP server), so it reads the same workspace's
+// database and host; the defaults are left out.
+func configScopeArgs() []string {
+	var args []string
+	if flagConfig != "" && flagConfig != defaultConfigPath() {
+		args = append(args, "--config", flagConfig)
+	}
+	if flagWorkspace != "" {
+		args = append(args, "--workspace", flagWorkspace)
 	}
 	return args
 }

@@ -33,6 +33,22 @@ func TestChatMCPArgs_Shape(t *testing.T) {
 	}
 }
 
+// TestChatMCPArgs_CarryConfigScope: the chat's MCP child gets this
+// process's --config and --workspace, so it reads the same workspace's
+// database and host (codex P2 #2731); the defaults add nothing.
+func TestChatMCPArgs_CarryConfigScope(t *testing.T) {
+	oldConfig, oldWorkspace := flagConfig, flagWorkspace
+	t.Cleanup(func() { flagConfig, flagWorkspace = oldConfig, oldWorkspace })
+	flagConfig, flagWorkspace = defaultConfigPath(), ""
+	assert.NotContains(t, chatMCPArgs(), "--config")
+	assert.NotContains(t, chatMCPArgs(), "--workspace")
+
+	flagConfig, flagWorkspace = filepath.Join(t.TempDir(), "config.yaml"), "acme"
+	args := chatMCPArgs()
+	assert.Equal(t, flagConfig, argAfter(args, "--config"))
+	assert.Equal(t, "acme", argAfter(args, "--workspace"))
+}
+
 // TestAIQueryCmd_FlagsBeforeSeparatorReachRunEVerbatim is the cobra-side pin
 // for task 12's Swift argv ordering: WatchtowerAIService.buildArgs must emit
 // ["ai", "query"], then every flag, then ["--", prompt] — flags first, `--`

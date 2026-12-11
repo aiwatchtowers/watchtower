@@ -4,23 +4,21 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 // ChatPurpose is the usage-ledger purpose of an orchestrator chat turn (`ai
 // query --purpose`).
 const ChatPurpose = "orchestrator.chat"
 
-// The environment `ai query --compose orchestrator` hands its own MCP child
-// (spec §6.2 Binding, §6.6 Origin of a turn): the running turn, where it came
-// from and, for a phone, the device's grants.
-const (
-	TurnEnv   = "WATCHTOWER_ORCHESTRATOR_TURN"
-	OriginEnv = "WATCHTOWER_ORCHESTRATOR_ORIGIN"
-	GrantsEnv = "WATCHTOWER_ORCHESTRATOR_GRANTS"
-)
+// TurnEnv names the running turn to the MCP child `ai query --compose
+// orchestrator` starts (spec §6.2 Binding). The turn's access is never taken
+// from the environment: the child reads it from the turn's orchestrator_turns
+// row (TurnAccess).
+const TurnEnv = "WATCHTOWER_ORCHESTRATOR_TURN"
 
 // The origins of a turn. OriginStale is a phone turn that waited too long to
-// run (StaleAfter): it reads, it acts on nothing.
+// run (PhoneTurnMaxAge): it reads, it acts on nothing.
 const (
 	OriginMac   = "mac"
 	OriginPhone = "phone"
@@ -34,6 +32,23 @@ const (
 	GrantStartSessions = "start_sessions"
 	GrantPermissions   = "permissions"
 )
+
+// PhoneTurnMaxAge is how old a phone turn may be and still act: an older one
+// (a queued send that arrives late, or a Retry of it) reads only.
+const PhoneTurnMaxAge = 10 * time.Minute
+
+// TurnOrigin is the origin a turn's tools get at now: a phone turn sent more
+// than PhoneTurnMaxAge before now, or with no readable send time, is stale.
+func TurnOrigin(origin, sentAt string, now time.Time) string {
+	if origin != OriginPhone {
+		return origin
+	}
+	sent, err := time.Parse(time.RFC3339, sentAt)
+	if err != nil || now.Sub(sent) > PhoneTurnMaxAge {
+		return OriginStale
+	}
+	return OriginPhone
+}
 
 // ErrPhoneNotAllowed is a write the turn's origin does not allow; it changes
 // nothing.

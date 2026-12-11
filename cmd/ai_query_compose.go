@@ -68,37 +68,10 @@ func orchestratorContextID(ctx context.Context, d *db.DB, conv int64) (string, e
 // --turn-sent-at): what its tools may write (orchestrator.ParseAccess).
 var aiFlagTurnOrigin, aiFlagTurnGrants, aiFlagTurnSentAt string
 
-// phoneTurnMaxAge is how old a phone turn may be and still act: an older one
-// (a queued send that arrives late) reads only.
-const phoneTurnMaxAge = 10 * time.Minute
-
-// orchestratorTurnOrigin is the origin the turn's tools get: a phone turn
-// sent more than phoneTurnMaxAge before now, or with no readable sent time,
-// is stale.
-func orchestratorTurnOrigin(now time.Time) string {
-	if aiFlagTurnOrigin != orchestrator.OriginPhone {
-		return aiFlagTurnOrigin
-	}
-	sent, err := time.Parse(time.RFC3339, aiFlagTurnSentAt)
-	if err != nil || now.Sub(sent) > phoneTurnMaxAge {
-		return orchestrator.OriginStale
-	}
-	return orchestrator.OriginPhone
-}
-
-// setOrchestratorTurnEnv hands the console turn's id and origin to its MCP
-// child (with transport.Options.MCPEnvVars).
-func setOrchestratorTurnEnv(now time.Time) error {
-	for name, value := range map[string]string{
-		orchestrator.TurnEnv:   aiFlagTurn,
-		orchestrator.OriginEnv: orchestratorTurnOrigin(now),
-		orchestrator.GrantsEnv: aiFlagTurnGrants,
-	} {
-		if err := os.Setenv(name, value); err != nil {
-			return fmt.Errorf("setting %s: %w", name, err)
-		}
-	}
-	return nil
+// orchestratorTurnAccess is the access `ai query --persist --compose
+// orchestrator` stores with its turn's key, where its MCP child reads it.
+func orchestratorTurnAccess() db.OrchestratorTurnAccess {
+	return db.OrchestratorTurnAccess{Origin: aiFlagTurnOrigin, Grants: aiFlagTurnGrants, SentAt: aiFlagTurnSentAt}
 }
 
 // composeLive is the session host's view a console turn's brief reads

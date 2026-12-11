@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,5 +85,21 @@ func TestOrchestratorAccess_MacAndPhoneGrants(t *testing.T) {
 	none := ParseAccess("phone", "none")
 	for _, name := range writeNames(t) {
 		assert.ErrorIs(t, none.Allows(name, nil), ErrPhoneNotAllowed, name)
+	}
+}
+
+// TestOrchestratorTurnOrigin_StalePhone: a phone turn older than ten minutes,
+// or with no readable send time, reads only; a Mac turn keeps its origin.
+func TestOrchestratorTurnOrigin_StalePhone(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ origin, sent, want string }{
+		{OriginMac, "", OriginMac},
+		{OriginPhone, now.Add(-9 * time.Minute).Format(time.RFC3339), OriginPhone},
+		{OriginPhone, now.Add(-11 * time.Minute).Format(time.RFC3339), OriginStale},
+		{OriginPhone, "", OriginStale},
+		{OriginPhone, "yesterday", OriginStale},
+		{"", "", ""},
+	} {
+		assert.Equal(t, c.want, TurnOrigin(c.origin, c.sent, now), "%+v", c)
 	}
 }

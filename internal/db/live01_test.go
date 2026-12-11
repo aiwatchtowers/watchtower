@@ -195,7 +195,7 @@ var displayOnlyReadersAt = map[string]string{
 	// --persist` turn (the DatabaseEmbeddedChatStore twin). It writes that
 	// turn's rows and reads no chat text; embedded chats never carry Slack
 	// connectors (main surface only).
-	"chatstore/embedded.go:BeginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply",
+	"chatstore/embedded.go:beginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply",
 	"chatstore/embedded.go:Apply":         "writes the turn's own reply text and steps",
 	"chatstore/embedded.go:saveActual":    "routing columns of the turn's own reply",
 	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
@@ -256,7 +256,8 @@ var displayOnlyReadersAt = map[string]string{
 	"orchestrator/feed.go:feedActions":      "existence and time of the turn's messages, no text",
 	// The console chat's turn (#2731), like the Watchman chat's.
 	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
-	"chatstore/embedded.go:recordOrchestratorTurnTx": "reads the turn's conversation context_type to record its turn key; no text",
+	"chatstore/embedded.go:isConsoleTx":              "reads the turn's conversation context_type to tell a console chat; no text",
+	"chatstore/embedded.go:copyRetriedTurnTx":        "a console Retry reads the newest reply's turn_id to copy its original's turn key; ids only, no text",
 	"orchestrator/compose.go:ContextID":              "reads a console chat's context_type and context_id (its workbench); no text",
 	"orchestrator/compose.go:history":                "a console turn's own conversation rows replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the

@@ -2,10 +2,12 @@ package tuning
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -74,7 +76,11 @@ func ReadTools(deps Deps) []*tools.Tool {
 				if a.Session == "" {
 					return nil, &tools.ValidationError{Msg: "session is required"}
 				}
-				res, err := deps.AgentSession(ctx, wb, a.Session)
+				uuid, err := agentSessionUUID(ctx, d, wb, a.Session)
+				if err != nil {
+					return nil, err
+				}
+				res, err := deps.AgentSession(ctx, wb, uuid)
 				if errors.Is(err, ErrNotFound) {
 					return nil, &tools.ValidationError{Msg: "session " + a.Session + " not found"}
 				}
@@ -126,7 +132,7 @@ type sessionListArgs struct {
 
 type sessionArgs struct {
 	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
-	Session     string   `json:"session" jsonschema:"the session's uuid, from list_agent_sessions"`
+	Session     string   `json:"session" jsonschema:"the session's uuid from list_agent_sessions, or its id from list_sessions"`
 	Sections    []string `json:"sections,omitempty" jsonschema:"the sections to return, e.g. [\"time\",\"lanes\"]; omit for all"`
 	Limit       int      `json:"limit,omitempty" jsonschema:"rows kept in every list section; default 50, at most 200"`
 }
@@ -173,6 +179,27 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 	}
 	a.Days = min(a.Days, maxReportDays)
 	return workbenchOf(d, b, a.WorkbenchID)
+}
+
+// agentSessionUUID is get_agent_session's session: a uuid as given, or the
+// numeric id list_sessions shows (the console chat has no
+// list_agent_sessions), resolved to its agent session within workbench wb
+// only; an id of another workbench, or of a session with no agent session
+// yet, or of one being deleted, is not found.
+func agentSessionUUID(ctx context.Context, d *db.DB, wb int64, session string) (string, error) {
+	id, parseErr := strconv.ParseInt(session, 10, 64)
+	if parseErr != nil {
+		return session, nil //nolint:nilerr // not a number: the session is a uuid as given
+	}
+	var uuid sql.NullString
+	err := d.QueryRowContext(ctx, `SELECT claude_session_id FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL, id, wb).Scan(&uuid)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && uuid.String == "") {
+		return "", &tools.ValidationError{Msg: "session " + session + " not found"}
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading session %d: %w", id, err)
+	}
+	return uuid.String, nil
 }
 
 // workbenchOf is the named workbench, else the one the session is bound to,

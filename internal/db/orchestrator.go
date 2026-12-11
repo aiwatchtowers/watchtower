@@ -120,27 +120,75 @@ func ClaimOrchestratorUndoTx(tx *sql.Tx, actionID int64, at time.Time) (bool, er
 	return n > 0, nil
 }
 
-// InsertOrchestratorTurnTx records the phone turn turnID of conversation conv,
-// in the transaction that stores the owner's message.
-func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID int64, at time.Time) error {
-	if _, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at)
-		VALUES (?, ?, ?, ?)`, turnID, conv, ownerMessageID, orchestratorTime(at)); err != nil {
+// OrchestratorTurnAccess is what a console turn's tools may do, as its
+// starter said: Origin (orchestrator.OriginMac, OriginPhone, or anything else
+// = reads only), Grants (the phone's JSON grants) and SentAt (RFC 3339, the
+// phone's send time). The turn's MCP child reads it from the turn's row.
+type OrchestratorTurnAccess struct {
+	Origin, Grants, SentAt string
+}
+
+// OrchestratorTurnRecord is one orchestrator_turns row.
+type OrchestratorTurnRecord struct {
+	OwnerMessageID int64
+	Access         OrchestratorTurnAccess
+}
+
+// InsertOrchestratorTurnTx records turn turnID of conversation conv with its
+// access, in the transaction that stores the owner's message.
+func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID int64, access OrchestratorTurnAccess, at time.Time) error {
+	if _, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at, origin, grants, sent_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, turnID, conv, ownerMessageID, orchestratorTime(at),
+		access.Origin, access.Grants, access.SentAt); err != nil {
 		return fmt.Errorf("recording orchestrator turn %q: %w", turnID, err)
 	}
 	return nil
 }
 
+// CopyOrchestratorTurnTx records turn retry of conversation conv as a copy of
+// turn of: the same owner message and access (a Retry keeps its original's
+// origin and send time). It reports whether turn of has a row to copy.
+func CopyOrchestratorTurnTx(tx *sql.Tx, conv int64, of, retry string, at time.Time) (bool, error) {
+	res, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at, origin, grants, sent_at)
+		SELECT ?, conversation_id, owner_message_id, ?, origin, grants, sent_at FROM orchestrator_turns
+		WHERE conversation_id = ? AND turn_id = ?`, retry, orchestratorTime(at), conv, of)
+	if err != nil {
+		return false, fmt.Errorf("recording orchestrator retry %q: %w", retry, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("recording orchestrator retry %q: %w", retry, err)
+	}
+	return n > 0, nil
+}
+
 // OrchestratorTurn finds turn turnID of conversation conv.
-func OrchestratorTurn(q Querier, conv int64, turnID string) (ownerMessageID int64, found bool, err error) {
-	err = q.QueryRowContext(context.Background(), `SELECT owner_message_id FROM orchestrator_turns
-		WHERE conversation_id = ? AND turn_id = ?`, conv, turnID).Scan(&ownerMessageID)
+func OrchestratorTurn(q Querier, conv int64, turnID string) (OrchestratorTurnRecord, bool, error) {
+	var r OrchestratorTurnRecord
+	err := q.QueryRowContext(context.Background(), `SELECT owner_message_id, origin, grants, sent_at FROM orchestrator_turns
+		WHERE conversation_id = ? AND turn_id = ?`, conv, turnID).Scan(&r.OwnerMessageID, &r.Access.Origin, &r.Access.Grants, &r.Access.SentAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return OrchestratorTurnRecord{}, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("reading orchestrator turn %q: %w", turnID, err)
+		return OrchestratorTurnRecord{}, false, fmt.Errorf("reading orchestrator turn %q: %w", turnID, err)
 	}
-	return ownerMessageID, true, nil
+	return r, true, nil
+}
+
+// NewestOrchestratorTurn is the turn id of conversation conv's newest turn
+// row ("" = none): the one a running turn's MCP child must be.
+func NewestOrchestratorTurn(q Querier, conv int64) (string, error) {
+	var id string
+	err := q.QueryRowContext(context.Background(), `SELECT turn_id FROM orchestrator_turns
+		WHERE conversation_id = ? ORDER BY rowid DESC LIMIT 1`, conv).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the newest orchestrator turn: %w", err)
+	}
+	return id, nil
 }
 
 // DeleteOrchestratorHistoryBefore is the retention sweep, one transaction: the

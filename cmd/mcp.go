@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -265,23 +266,35 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if mcpFlagSurface == tools.AutomationSurface || mcpFlagAutomationRun != 0 || mcpFlagAutomationTools != nil {
 		return mcpAutomationOptions(cfg, database)
 	}
-	binding, err := mcpChatBinding(turn, turnFunc)
+	binding, err := checkedChatBinding(database, turn, turnFunc)
 	if err != nil {
 		return nil, err
 	}
+	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+}
+
+// checkedChatBinding is the chat binding the flags name, checked against the
+// stored conversation, with the console turn's write gate.
+func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (tools.Binding, error) {
+	binding, err := mcpChatBinding(turn, turnFunc)
+	if err != nil {
+		return tools.Binding{}, err
+	}
 	if err := checkNarrowContext(database, binding.Surface, binding.ConversationID, binding.ContextID); err != nil {
-		return nil, err
+		return tools.Binding{}, err
 	}
 	if binding.Surface == tools.SurfaceOrchestrator {
-		if err := checkOrchestratorBinding(database, binding.ConversationID, turn, os.Getenv); err != nil {
-			return nil, err
+		access, err := checkOrchestratorBinding(database, binding.ConversationID, turn, os.Getenv)
+		if err != nil {
+			return tools.Binding{}, err
 		}
-		// What this turn may write: the origin `ai query` read (a phone
-		// turn's grants); anything unreadable reads only.
-		binding.TurnGate = orchestrator.ParseAccess(os.Getenv(orchestrator.OriginEnv), os.Getenv(orchestrator.GrantsEnv)).Allows
+		// What this turn may write: the access stored with its key (a phone
+		// turn's grants; a phone turn sent over ten minutes ago reads
+		// only), never the environment.
+		binding.TurnGate = orchestrator.ParseAccess(orchestrator.TurnOrigin(access.Origin, access.SentAt, time.Now()), access.Grants).Allows
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
-	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+	return binding, nil
 }
 
 // chatWorkbenchFlag is the chat workbench hint's flag on `mcp --chat`, `ai
@@ -355,17 +368,19 @@ func checkComposedBinding(surface string, conversation int64, contextType string
 
 // checkOrchestratorBinding is who may mount the console chat's tools (spec
 // 2026-12-09-watchman-orchestrator-design §6.2, Binding), checked after the
-// composed checks: conversation is a console chat; turn is its turn the owner
-// started (an orchestrator_turns row whose owner message has role user) and
-// is running (its turn lock is held); env carries that turn in
+// composed checks: conversation is a console chat; turn is its newest turn
+// the owner started (the newest orchestrator_turns row, whose owner message
+// has role user), its reply is still in flight (`partial`) and it is running
+// (its turn lock is held); env carries that turn in
 // WATCHTOWER_ORCHESTRATOR_TURN, which only `ai query --compose orchestrator`
 // sets on its own child; and env carries no terminal session's or automation
 // run's marker. The provider CLI's own markers (CLAUDECODE, CODEX_*) are not
 // checked here: the claude CLI sets CLAUDECODE on every MCP server it starts,
-// and `ai query` refused to start the turn under any of them.
-func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, env func(string) string) error {
-	refuse := func(format string, a ...any) error {
-		return fmt.Errorf("--surface %s: "+format, append([]any{tools.SurfaceOrchestrator}, a...)...)
+// and `ai query` refused to start the turn under any of them. It answers the
+// turn's stored access.
+func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, env func(string) string) (db.OrchestratorTurnAccess, error) {
+	refuse := func(format string, a ...any) (db.OrchestratorTurnAccess, error) {
+		return db.OrchestratorTurnAccess{}, fmt.Errorf("--surface %s: "+format, append([]any{tools.SurfaceOrchestrator}, a...)...)
 	}
 	ctx := context.Background()
 	if conversation <= 0 {
@@ -382,21 +397,36 @@ func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, 
 			return refuse("refused under an agent (%s is set)", name)
 		}
 	}
-	ownerID, found, err := db.OrchestratorTurn(database, conversation, turn)
+	rec, found, err := db.OrchestratorTurn(database, conversation, turn)
 	if err != nil {
 		return refuse("%w", err)
 	}
 	if !found {
 		return refuse("turn %q is not a turn the owner started in conversation %d", turn, conversation)
 	}
+	newest, err := db.NewestOrchestratorTurn(database, conversation)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if newest != turn {
+		return refuse("turn %q is not the conversation's newest turn", turn)
+	}
 	var role string
 	err = database.QueryRowContext(ctx, `SELECT role FROM chat_messages WHERE id = ? AND conversation_id = ?`,
-		ownerID, conversation).Scan(&role)
+		rec.OwnerMessageID, conversation).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "user") {
 		return refuse("turn %q has no owner message", turn)
 	}
 	if err != nil {
 		return refuse("reading the turn's owner message: %w", err)
+	}
+	var inFlight bool
+	if err := database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = ?
+		AND turn_id = ? AND role = 'assistant' AND status = 'partial')`, conversation, turn).Scan(&inFlight); err != nil {
+		return refuse("reading the turn's reply: %w", err)
+	}
+	if !inFlight {
+		return refuse("turn %q has no reply in flight", turn)
 	}
 	var file string
 	if err := database.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
@@ -413,7 +443,7 @@ func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, 
 	if !held {
 		return refuse("turn %q is not running", turn)
 	}
-	return nil
+	return rec.Access, nil
 }
 
 // checkNarrowContext checks a chat binding against the stored conversation.

@@ -222,6 +222,39 @@ func TestGetAgentSession_OrchestratorChat(t *testing.T) {
 	require.ErrorContains(t, err, "leave workbench_id out")
 }
 
+// TestGetAgentSession_ByListSessionsID: get_agent_session takes the numeric
+// id list_sessions shows (the console surface has no list_agent_sessions),
+// resolved to its agent session within this workbench only (codex P2 #2731).
+func TestGetAgentSession_ByListSessionsID(t *testing.T) {
+	f := newFixture(t)
+	insert := func(wb int64, uuid any) int64 {
+		kind := "claude"
+		if uuid == nil {
+			kind = "codex" // a codex row has no id until its first SessionStart
+		}
+		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+			VALUES (?, ?, 'billing', '/tmp/acme', ?)`, wb, kind, uuid)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	mine := insert(f.wb, "s-1")
+	other, err := f.d.CreateWorkbench("acme-other", t.TempDir())
+	require.NoError(t, err)
+	theirs := insert(other, "s-1")
+	unstarted := insert(f.wb, nil)
+	b := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 1, ContextType: db.OrchestratorContextType,
+		ContextID: fmt.Sprint(f.wb), WorkbenchID: f.wb}
+	call := func(session int64) error {
+		_, err := f.reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(fmt.Sprintf(`{"session":"%d"}`, session)), b)
+		return err
+	}
+	require.NoError(t, call(mine))
+	require.ErrorContains(t, call(theirs), fmt.Sprintf("session %d not found", theirs))
+	require.ErrorContains(t, call(unstarted), fmt.Sprintf("session %d not found", unstarted))
+}
+
 func TestGetLLMUsage_Period(t *testing.T) {
 	f := newFixture(t)
 	got, err := f.call(t, "get_llm_usage", `{"period":"7d"}`)

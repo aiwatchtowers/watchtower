@@ -66,8 +66,15 @@ func newOrchestratorFx(t *testing.T) *orchestratorFx {
 	return fx
 }
 
-// turn records turn id with a first message of role.
+// turn records turn id with a first message of role, its key and its
+// reply in flight.
 func (fx *orchestratorFx) turn(t *testing.T, id, role string) {
+	t.Helper()
+	fx.turnWith(t, id, role, db.OrchestratorTurnAccess{})
+}
+
+// turnWith is turn with the key's stored access.
+func (fx *orchestratorFx) turnWith(t *testing.T, id, role string, access db.OrchestratorTurnAccess) {
 	t.Helper()
 	require.NoError(t, fx.d.WithTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, ?, 'stop the billing session', 1, ?)`,
@@ -79,7 +86,12 @@ func (fx *orchestratorFx) turn(t *testing.T, id, role string) {
 		if err != nil {
 			return err
 		}
-		return db.InsertOrchestratorTurnTx(tx, id, fx.conv, msg, time.Now())
+		if err := db.InsertOrchestratorTurnTx(tx, id, fx.conv, msg, access, time.Now()); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status) VALUES (?, 'assistant', '', 1, ?, 'partial')`,
+			fx.conv, id)
+		return err
 	}))
 }
 
@@ -97,10 +109,10 @@ func (fx *orchestratorFx) holdLock(t *testing.T, conv int64) func() {
 }
 
 // TestOrchestratorMCP_RefusedOutsideOwnerTurn: the console chat's server
-// starts only in the child of a running turn the owner started in that chat.
+// starts only in the child of the running turn the owner started in that
+// chat: the conversation's newest turn, its reply still in flight.
 func TestOrchestratorMCP_RefusedOutsideOwnerTurn(t *testing.T) {
 	fx := newOrchestratorFx(t)
-	fx.turn(t, "t-bot", "assistant")
 	other := insertChat(t, fx.d, "inbox_tuning", "3")
 	fx.holdLock(t, fx.conv)
 	fx.holdLock(t, other)
@@ -122,22 +134,129 @@ func TestOrchestratorMCP_RefusedOutsideOwnerTurn(t *testing.T) {
 		{"env turn missing", fx.conv, "t1", map[string]string{}, "only the child of its own turn"},
 		{"env turn different", fx.conv, "t1", with(orchestrator.TurnEnv, "t2"), "only the child of its own turn"},
 		{"terminal session", fx.conv, "t1", with(terminalSessionEnv, "12"), terminalSessionEnv},
-		{"automation run", fx.conv, "t1", with(automations.RunEnvMarker, "4"), automations.RunEnvMarker},
+		{"another agent marker (an automation run)", fx.conv, "t1", with(automations.RunEnvMarker, "4"), automations.RunEnvMarker},
 		{"not a turn the owner started", fx.conv, "t9", with(orchestrator.TurnEnv, "t9"), "not a turn the owner started"},
-		{"last message not the owner's", fx.conv, "t-bot", with(orchestrator.TurnEnv, "t-bot"), "has no owner message"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkOrchestratorBinding(fx.d, c.conv, c.turn, func(k string) string { return c.env[k] })
+			_, err := checkOrchestratorBinding(fx.d, c.conv, c.turn, func(k string) string { return c.env[k] })
 			require.ErrorContains(t, err, c.want)
 		})
 	}
-	require.NoError(t, checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] }))
+	_, err := checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] })
+	require.NoError(t, err)
 
 	t.Run("turn not running", func(t *testing.T) {
 		fx := newOrchestratorFx(t)
-		err := checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] })
+		_, err := checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] })
 		require.ErrorContains(t, err, "is not running")
 	})
+	t.Run("last message not the owner's", func(t *testing.T) {
+		fx := newOrchestratorFx(t)
+		fx.holdLock(t, fx.conv)
+		fx.turn(t, "t-bot", "assistant")
+		_, err := checkOrchestratorBinding(fx.d, fx.conv, "t-bot", func(k string) string { return with(orchestrator.TurnEnv, "t-bot")[k] })
+		require.ErrorContains(t, err, "has no owner message")
+	})
+	t.Run("an old turn while another turn runs", func(t *testing.T) {
+		fx := newOrchestratorFx(t)
+		fx.holdLock(t, fx.conv)
+		fx.turn(t, "t2", "user")
+		_, err := checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] })
+		require.ErrorContains(t, err, "not the conversation's newest turn")
+		_, err = checkOrchestratorBinding(fx.d, fx.conv, "t2", func(k string) string { return with(orchestrator.TurnEnv, "t2")[k] })
+		require.NoError(t, err)
+	})
+	t.Run("the turn's reply is no longer in flight", func(t *testing.T) {
+		fx := newOrchestratorFx(t)
+		fx.holdLock(t, fx.conv)
+		_, err := fx.d.Exec(`UPDATE chat_messages SET status = 'complete' WHERE turn_id = 't1' AND role = 'assistant'`)
+		require.NoError(t, err)
+		_, err = checkOrchestratorBinding(fx.d, fx.conv, "t1", func(k string) string { return ok[k] })
+		require.ErrorContains(t, err, "no reply in flight")
+	})
+}
+
+// TestOrchestratorMCP_AccessFromTheTurnRow: the server's write gate comes
+// from the access stored with the turn's key, never from env: a stale phone
+// turn reads only though env claims a Mac with every grant; a Mac turn's
+// writes pass the gate.
+func TestOrchestratorMCP_AccessFromTheTurnRow(t *testing.T) {
+	clearAgentMarkers(t)
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	stale := db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "typing,start_sessions,permissions",
+		SentAt: time.Now().Add(-20 * time.Minute).Format(time.RFC3339)}
+	for _, c := range []struct {
+		name   string
+		access db.OrchestratorTurnAccess
+		allows bool
+	}{
+		{"stale phone row, env says mac", stale, false},
+		{"mac row", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newOrchestratorFx(t)
+			fx.holdLock(t, fx.conv)
+			fx.turnWith(t, "t2", "user", c.access)
+			t.Setenv(orchestrator.TurnEnv, "t2")
+			t.Setenv("WATCHTOWER_ORCHESTRATOR_ORIGIN", "mac")
+			t.Setenv("WATCHTOWER_ORCHESTRATOR_GRANTS", "typing,start_sessions,permissions")
+			mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceOrchestrator, fx.conv
+			mcpFlagContextType, mcpFlagContextID = db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10)
+			b, err := checkedChatBinding(fx.d, "t2", nil)
+			require.NoError(t, err)
+			require.NotNil(t, b.TurnGate)
+			err = b.TurnGate("stop_session", json.RawMessage(`{"session":1}`))
+			if c.allows {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "only reads")
+			}
+		})
+	}
+}
+
+// TestOrchestratorMCP_RetryKeepsItsOriginal: a Retry's turn carries its
+// original's access (decision #62): a Mac turn's Retry writes, a phone turn
+// sent over ten minutes ago reads only, whatever the Retry's own flags say.
+func TestOrchestratorMCP_RetryKeepsItsOriginal(t *testing.T) {
+	clearAgentMarkers(t)
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	stale := db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "typing,start_sessions,permissions",
+		SentAt: time.Now().Add(-20 * time.Minute).Format(time.RFC3339)}
+	for _, c := range []struct {
+		name   string
+		access db.OrchestratorTurnAccess
+		allows bool
+	}{
+		{"a Mac turn's Retry", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, true},
+		{"a stale phone turn's Retry", stale, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newOrchestratorFx(t)
+			store := chatstore.New(fx.d, db.ChatLeaseDesktop, "")
+			text := "stop the billing session"
+			first, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "", c.access)
+			require.NoError(t, err)
+			require.NoError(t, first.Finalize("error", nil))
+			_, err = store.BeginOrchestratorTurn(context.Background(), fx.conv, nil, "r1", "",
+				db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
+			require.NoError(t, err)
+			fx.holdLock(t, fx.conv)
+			t.Setenv(orchestrator.TurnEnv, "r1")
+			mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceOrchestrator, fx.conv
+			mcpFlagContextType, mcpFlagContextID = db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10)
+			b, err := checkedChatBinding(fx.d, "r1", nil)
+			require.NoError(t, err)
+			err = b.TurnGate("stop_session", json.RawMessage(`{"session":1}`))
+			if c.allows {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "only reads")
+			}
+		})
+	}
 }
 
 // TestAgent04_OrchestratorToolSetIsClosed: the real registry behind the real
@@ -150,7 +269,6 @@ func TestAgent04_OrchestratorToolSetIsClosed(t *testing.T) {
 	fx := newOrchestratorFx(t)
 	fx.holdLock(t, fx.conv)
 	t.Setenv(orchestrator.TurnEnv, "t1")
-	t.Setenv(orchestrator.OriginEnv, "desktop")
 	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceOrchestrator, fx.conv
 	mcpFlagContextType, mcpFlagContextID = db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10)
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
@@ -206,24 +324,6 @@ func TestAgent04_OrchestratorMountsNoConnections(t *testing.T) {
 		assert.NotContains(t, args, "trello")
 		assert.Contains(t, args, `web_search="disabled"`)
 	})
-}
-
-// TestOrchestratorQuery_PhoneTurnOrigin: a phone turn older than ten minutes,
-// or with no readable sent time, reads only; a Mac turn keeps its origin.
-func TestOrchestratorQuery_PhoneTurnOrigin(t *testing.T) {
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	for _, c := range []struct{ origin, sent, want string }{
-		{"mac", "", "mac"},
-		{"phone", now.Add(-9 * time.Minute).Format(time.RFC3339), "phone"},
-		{"phone", now.Add(-11 * time.Minute).Format(time.RFC3339), "stale"},
-		{"phone", "", "stale"},
-		{"phone", "yesterday", "stale"},
-		{"", "", ""},
-	} {
-		aiFlagTurnOrigin, aiFlagTurnSentAt = c.origin, c.sent
-		assert.Equal(t, c.want, orchestratorTurnOrigin(now), "%+v", c)
-	}
-	aiFlagTurnOrigin, aiFlagTurnSentAt = "", ""
 }
 
 // newOrchestratorComposeEnv is composeEnv with a workbench's console chat.

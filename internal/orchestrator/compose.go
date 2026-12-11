@@ -59,12 +59,14 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, wit
 	if err != nil {
 		return "", "", fmt.Errorf("reading the project's state: %w", err)
 	}
-	prompt = "The project now:\n" + Fence("state brief", brief) + "\n\n" + chat.BuildEmbeddedReplay(rows, text, false) + text
+	prompt = "The project now:\n" + Fence("state brief", brief) + "\n\n" + chat.BuildEmbeddedReplayRunes(rows, text, false) + text
 	return SystemPrompt(withTools), prompt, nil
 }
 
 // history reads conv's messages but the running turn's, oldest first, in one
-// read-only transaction.
+// read-only transaction. An owner row is read only when a turn key names it
+// (a composed turn wrote it): any other owner row is never replayed as the
+// owner's words.
 func history(ctx context.Context, d *db.DB, conv int64, turnID string) ([]chat.EmbeddedReplayRow, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -72,7 +74,9 @@ func history(ctx context.Context, d *db.DB, conv int64, turnID string) ([]chat.E
 	}
 	defer func() { _ = tx.Rollback() }()
 	q, err := tx.QueryContext(ctx, `SELECT role, status, text FROM chat_messages
-		WHERE conversation_id = ? AND turn_id != ? ORDER BY created_at ASC, id ASC`, conv, turnID)
+		WHERE conversation_id = ? AND turn_id != ? AND (role != 'user' OR id IN
+			(SELECT owner_message_id FROM orchestrator_turns WHERE conversation_id = ?))
+		ORDER BY created_at ASC, id ASC`, conv, turnID, conv)
 	if err != nil {
 		return nil, err
 	}

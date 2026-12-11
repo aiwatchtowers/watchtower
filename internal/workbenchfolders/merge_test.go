@@ -995,7 +995,7 @@ func TestMerge_OrchestratorChat(t *testing.T) {
 			_, err = d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, 'user', 'hi', 1)`, id)
 			require.NoError(t, err)
 			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-				return db.InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(wb, 10), id, 1, time.Now())
+				return db.InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(wb, 10), id, 1, db.OrchestratorTurnAccess{}, time.Now())
 			}))
 			return id
 		}

@@ -44,8 +44,33 @@ type EmbeddedTurn struct {
 // transaction, the owner row (nil ownerText: none) and the reply's empty
 // `partial` row recording provider ("" = NULL). ErrConversationGone when the
 // conversation does not exist, ErrNotEmbedded (nothing written) when it is a
-// main chat.
+// main chat, ErrConsoleNeedsCompose when it is a project console chat (its
+// turns start through BeginOrchestratorTurn only).
 func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string) (*EmbeddedTurn, error) {
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil)
+}
+
+// BeginOrchestratorTurn is BeginEmbedded for a project console chat (`ai
+// query --compose orchestrator`): the owner row's turn key is recorded with
+// the turn's access in the same transaction (spec 2026-12-09 §6.6). A Retry
+// (nil ownerText) copies the key of the reply it retries — the newest one —
+// so it keeps its original's origin and send time (decision #62); a retried
+// turn with no key records none, and its tools do not mount.
+func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	access db.OrchestratorTurnAccess) (*EmbeddedTurn, error) {
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &access)
+}
+
+// ErrConsoleNeedsCompose refuses a turn written into a project console chat
+// other than through BeginOrchestratorTurn: an owner row with no turn key
+// would be replayed as the owner's words.
+var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
+
+// ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
+var ErrNotConsole = errors.New("not a project console chat")
+
+func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	access *db.OrchestratorTurnAccess) (*EmbeddedTurn, error) {
 	now := seconds(s.now())
 	et := &EmbeddedTurn{s: s, conv: conv, turnID: turnID}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -58,6 +83,16 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := requireEmbeddedTx(tx, conv); err != nil {
 		return nil, err
 	}
+	console, err := isConsoleTx(tx, conv)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case console && access == nil:
+		return nil, ErrConsoleNeedsCompose
+	case !console && access != nil:
+		return nil, ErrNotConsole
+	}
 	if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
@@ -67,7 +102,13 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
 			return nil, err
 		}
-		if err := recordOrchestratorTurnTx(tx, conv, turnID, et.OwnerID, s.now()); err != nil {
+		if console {
+			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, *access, s.now()); err != nil {
+				return nil, err
+			}
+		}
+	} else if console {
+		if err := copyRetriedTurnTx(tx, conv, turnID, s.now()); err != nil {
 			return nil, err
 		}
 	}
@@ -85,18 +126,33 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 	return et, nil
 }
 
-// recordOrchestratorTurnTx keeps a console chat turn's key beside its owner
-// message (spec 2026-12-09-watchman-orchestrator-design §6.6): Clear deletes
-// the messages, the key stays, so a resend of the turn is still found.
-func recordOrchestratorTurnTx(tx *sql.Tx, conv int64, turnID string, ownerID int64, at time.Time) error {
+// isConsoleTx reports whether conv is a project console chat.
+func isConsoleTx(tx *sql.Tx, conv int64) (bool, error) {
 	var contextType sql.NullString
 	if err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, conv).Scan(&contextType); err != nil {
-		return fmt.Errorf("reading chat conversation %d: %w", conv, err)
+		return false, fmt.Errorf("reading chat conversation %d: %w", conv, err)
 	}
-	if contextType.String != db.OrchestratorContextType || turnID == "" {
+	return contextType.String == db.OrchestratorContextType, nil
+}
+
+// copyRetriedTurnTx gives a console Retry its original's turn key: the key
+// of the newest reply's turn, the one a Retry reruns (`--expect-reply`
+// checked it is the newest under the turn lock).
+func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, at time.Time) error {
+	var retried sql.NullString
+	err := tx.QueryRow(`SELECT turn_id FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'
+		ORDER BY id DESC LIMIT 1`, conv).Scan(&retried)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !retried.Valid) {
 		return nil
 	}
-	return db.InsertOrchestratorTurnTx(tx, turnID, conv, ownerID, at)
+	if err != nil {
+		return fmt.Errorf("reading the retried turn: %w", err)
+	}
+	if retried.String == "" || turnID == "" {
+		return nil
+	}
+	_, err = db.CopyOrchestratorTurnTx(tx, conv, retried.String, turnID, at)
+	return err
 }
 
 // Done reports whether the turn's end is on disk.
