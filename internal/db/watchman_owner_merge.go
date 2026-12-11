@@ -264,7 +264,7 @@ func RequestWatchmanOwnerMergeCheckIn(ctx context.Context, q Querier, item int64
 		return false, fmt.Errorf("owner-merge ask %q, want check or settle", ask)
 	}
 	res, err := q.ExecContext(ctx, `UPDATE watchman_items SET owner_merge_ask = ?, owner_merge_ask_at = ?, not_before = ?
-		WHERE id = ? AND `+waitsForOwnerMerge+` AND `+watchmanItemArmedSQL+extra,
+		WHERE id = ? AND `+WatchmanWaitsForOwnerMergeSQL+` AND `+watchmanItemArmedSQL+extra,
 		ask, ownerMergeToken(now), wmTime(now), item)
 	if err != nil {
 		return false, fmt.Errorf("requesting an owner-merge %s of watchman item %d: %w", ask, item, err)
@@ -273,8 +273,8 @@ func RequestWatchmanOwnerMergeCheckIn(ctx context.Context, q Querier, item int64
 	return n > 0, err
 }
 
-// waitsForOwnerMerge is a watchman_items row whose merge waits for the owner.
-const waitsForOwnerMerge = `state IN ('queued', 'deciding') AND owner_merge_since IS NOT NULL`
+// WatchmanWaitsForOwnerMergeSQL is a watchman_items row whose merge waits for the owner.
+const WatchmanWaitsForOwnerMergeSQL = `state IN ('queued', 'deciding') AND owner_merge_since IS NOT NULL`
 
 // WatchmanOwnerMergeTakenBackIn reports whether item still waits for the
 // owner's merge but its work is no longer handed to Watchman: why
@@ -282,7 +282,7 @@ const waitsForOwnerMerge = `state IN ('queued', 'deciding') AND owner_merge_sinc
 func WatchmanOwnerMergeTakenBackIn(ctx context.Context, q Querier, item int64) (bool, error) {
 	var back bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_items
-		WHERE id = ? AND `+waitsForOwnerMerge+` AND NOT `+watchmanItemArmedSQL+`)`, item).Scan(&back); err != nil {
+		WHERE id = ? AND `+WatchmanWaitsForOwnerMergeSQL+` AND NOT `+watchmanItemArmedSQL+`)`, item).Scan(&back); err != nil {
 		return false, fmt.Errorf("reading the arming of watchman item %d: %w", item, err)
 	}
 	return back, nil

@@ -249,6 +249,11 @@ var displayOnlyReadersAt = map[string]string{
 	"db/orchestrator.go:DeleteOrchestratorHistoryBefore": "retention: deletes old messages of orchestrator chats, no text read",
 	"db/orchestrator.go:deleteWorkbenchOrchestratorTx":   "deletes a workbench's orchestrator chat, no text read",
 	"db/orchestrator.go:MergeOrchestratorChatTx":         "re-keys or drops the merged workbench's orchestrator chat, existence check only",
+	// The Watchman tab's feed (#2731): rendered on the Mac and in the phone's
+	// in-memory slice, never stored or handed to a model.
+	"orchestrator/feed.go:orchestratorChat": "the orchestrator conversation's id only, no text",
+	"orchestrator/feed.go:feedMessages":     "the console feed's messages, display only, like chatengine/feed.go:chatFeedMessageRowsTx",
+	"orchestrator/feed.go:feedActions":      "existence and time of the turn's messages, no text",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

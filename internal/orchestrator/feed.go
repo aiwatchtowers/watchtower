@@ -27,9 +27,10 @@ const (
 )
 
 // Entry is one line of the Watchman tab's feed. ID is "<kind>-<row id>",
-// except a watchman entry, which folds a session's day:
-// "watchman-<session>-<YYYY-MM-DD>". Exactly one payload is set, the one of
-// Kind.
+// except a watchman entry, which folds a session's day,
+// "watchman-<session>-<YYYY-MM-DD>", or, for items of no session, a target's
+// day, "watchman-target-<target>-<YYYY-MM-DD>" (target 0 = none). Exactly
+// one payload is set, the one of Kind.
 type Entry struct {
 	ID       string         `json:"id"`
 	At       time.Time      `json:"at"`
@@ -39,7 +40,13 @@ type Entry struct {
 	Watchman *WatchmanEntry `json:"watchman,omitempty"`
 	Merge    *MergeEntry    `json:"merge,omitempty"`
 	Coach    *CoachEntry    `json:"coach,omitempty"`
+
+	row int64 // the row id: the order of entries of one kind at one instant
 }
+
+// kindOrder orders entries at one instant: a turn's message before the
+// actions it caused.
+var kindOrder = map[EntryKind]int{EntryMessage: 0, EntryAction: 1, EntryWatchman: 2, EntryMerge: 3, EntryCoach: 4}
 
 // MessageEntry is an owner or assistant message of the orchestrator chat.
 type MessageEntry struct {
@@ -78,6 +85,7 @@ type ActionUndo struct {
 // day, oldest first; At is the newest one's.
 type WatchmanEntry struct {
 	SessionID    int64               `json:"session_id"` // 0 = items of no session
+	TargetID     int64               `json:"target_id"`  // the items' target when SessionID is 0, else 0
 	SessionTitle string              `json:"session_title"`
 	Day          string              `json:"day"` // YYYY-MM-DD, local
 	Items        []WatchmanItemEntry `json:"items"`
@@ -144,10 +152,16 @@ func Feed(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]Entry, er
 		out = append(out, entries...)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].At.Equal(out[j].At) {
-			return out[i].At.Before(out[j].At)
+		a, b := out[i], out[j]
+		switch {
+		case !a.At.Equal(b.At):
+			return a.At.Before(b.At)
+		case a.Kind != b.Kind:
+			return kindOrder[a.Kind] < kindOrder[b.Kind]
+		case a.row != b.row:
+			return a.row < b.row
 		}
-		return out[i].ID < out[j].ID
+		return a.ID < b.ID
 	})
 	return out, nil
 }
@@ -174,6 +188,12 @@ func parseStamp(s string) (time.Time, error) {
 	return t, nil
 }
 
+// unixTime is a chat_messages created_at (unix seconds, REAL) as a time.
+func unixTime(sec float64) time.Time {
+	whole, frac := math.Modf(sec)
+	return time.Unix(int64(whole), int64(frac*1e9))
+}
+
 func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([]Entry, error) {
 	if conv == 0 {
 		return nil, nil
@@ -195,21 +215,24 @@ func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([
 		if err := rows.Scan(&m.MessageID, &m.Role, &m.Text, &m.Status, &m.TurnID, &created); err != nil {
 			return nil, fmt.Errorf("reading an orchestrator message: %w", err)
 		}
-		sec, frac := math.Modf(created)
 		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryMessage, m.MessageID), Kind: EntryMessage,
-			At: time.Unix(int64(sec), int64(frac*1e9)), Message: &m})
+			At: unixTime(created), Message: &m, row: m.MessageID})
 	}
 	return out, rows.Err()
 }
 
 // feedActions lists the actions of wb's chat — those of a workbench merged
-// into wb included, its chat having moved here — and those acting on wb.
+// into wb included, its chat having moved here — and those acting on wb. An
+// action stands no earlier than its turn's owner message: created_at keeps
+// whole seconds, the message's time a fraction.
 func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([]Entry, error) {
 	rows, err := d.QueryContext(ctx, `SELECT a.id, a.tool, a.args_json, a.reason, a.status, COALESCE(a.result_json, ''),
 			COALESCE(a.error, ''), a.turn_id, a.context_id, a.created_at,
 			a.turn_id <> '' AND NOT EXISTS (SELECT 1 FROM chat_messages m
 				WHERE m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id),
-			u.kind, u.undone_at
+			u.kind, u.undone_at,
+			COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = a.conversation_id
+				AND m.turn_id = a.turn_id AND m.role = 'user' AND a.turn_id <> ''), 0)
 		FROM agent_actions a LEFT JOIN orchestrator_undo u ON u.action_id = a.id
 		WHERE a.context_type = ? AND (a.context_id = CAST(? AS TEXT) OR a.conversation_id = ?) AND a.created_at >= ?`,
 		db.OrchestratorContextType, wb, conv, since)
@@ -222,8 +245,9 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 		var a ActionEntry
 		var contextID, created string
 		var undoKind, undoneAt sql.NullString
+		var asked float64
 		if err := rows.Scan(&a.ActionID, &a.Tool, &a.ArgsJSON, &a.Reason, &a.Status, &a.ResultJSON, &a.Error, &a.TurnID,
-			&contextID, &created, &a.Cleared, &undoKind, &undoneAt); err != nil {
+			&contextID, &created, &a.Cleared, &undoKind, &undoneAt, &asked); err != nil {
 			return nil, fmt.Errorf("reading an orchestrator action: %w", err)
 		}
 		if acted, err := strconv.ParseInt(contextID, 10, 64); err == nil && acted != wb {
@@ -236,7 +260,11 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryAction, a.ActionID), Kind: EntryAction, At: at, Action: &a})
+		if t := unixTime(asked); t.After(at) {
+			at = t
+		}
+		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryAction, a.ActionID), Kind: EntryAction, At: at,
+			Action: &a, row: a.ActionID})
 	}
 	return out, rows.Err()
 }
@@ -244,14 +272,15 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 // feedWatchman folds wb's twin items and twin decisions by session and local
 // day.
 func feedWatchman(ctx context.Context, d *db.DB, wb int64, since string) ([]Entry, error) {
-	rows, err := d.QueryContext(ctx, `SELECT x.id, x.source, x.session_id, COALESCE(s.title, ''), x.at, x.kind, x.state,
+	rows, err := d.QueryContext(ctx, `SELECT x.id, x.source, x.session_id, x.target_id, COALESCE(s.title, ''), x.at, x.kind, x.state,
 			x.outcome, x.question, x.choice, x.rationale, x.park_reason, x.decision, x.why
 		FROM (
-			SELECT id, 'item' AS source, COALESCE(session_id, 0) AS session_id, COALESCE(decided_at, created_at) AS at,
+			SELECT id, 'item' AS source, COALESCE(session_id, 0) AS session_id, COALESCE(target_id, 0) AS target_id,
+				COALESCE(decided_at, created_at) AS at,
 				kind, state, outcome, question, choice, rationale, park_reason, '' AS decision, '' AS why
 			FROM watchman_items WHERE workbench_id = ?
 			UNION ALL
-			SELECT id, 'decision', COALESCE(session_id, 0), created_at, '', '', '', '', '', '', '', decision, why
+			SELECT id, 'decision', COALESCE(session_id, 0), COALESCE(target_id, 0), created_at, '', '', '', '', '', '', '', decision, why
 			FROM session_decisions WHERE workbench_id = ? AND decided_by = 'watchman'
 		) x LEFT JOIN terminal_sessions s ON s.id = x.session_id
 		WHERE x.at >= ?
@@ -264,9 +293,9 @@ func feedWatchman(ctx context.Context, d *db.DB, wb int64, since string) ([]Entr
 	var order []string
 	for rows.Next() {
 		var it WatchmanItemEntry
-		var session int64
+		var session, target int64
 		var title, at string
-		if err := rows.Scan(&it.ID, &it.Source, &session, &title, &at, &it.Kind, &it.State, &it.Outcome, &it.Question,
+		if err := rows.Scan(&it.ID, &it.Source, &session, &target, &title, &at, &it.Kind, &it.State, &it.Outcome, &it.Question,
 			&it.Choice, &it.Rationale, &it.ParkReason, &it.Decision, &it.Why); err != nil {
 			return nil, fmt.Errorf("reading a twin item of workbench %d: %w", wb, err)
 		}
@@ -275,10 +304,15 @@ func feedWatchman(ctx context.Context, d *db.DB, wb int64, since string) ([]Entr
 		}
 		day := it.At.Local().Format(time.DateOnly)
 		id := fmt.Sprintf("%s-%d-%s", EntryWatchman, session, day)
+		if session == 0 {
+			id = fmt.Sprintf("%s-target-%d-%s", EntryWatchman, target, day)
+		} else {
+			target = 0 // a session's items fold together whatever their target
+		}
 		g, ok := groups[id]
 		if !ok {
 			g = &Entry{ID: id, Kind: EntryWatchman,
-				Watchman: &WatchmanEntry{SessionID: session, SessionTitle: title, Day: day}}
+				Watchman: &WatchmanEntry{SessionID: session, TargetID: target, SessionTitle: title, Day: day}}
 			groups[id] = g
 			order = append(order, id)
 		}
@@ -306,7 +340,7 @@ func feedMerges(ctx context.Context, d *db.DB, wb int64) ([]Entry, error) {
 	err := func() error {
 		rows, err := d.QueryContext(ctx, `SELECT id, COALESCE(session_id, 0), COALESCE(target_id, 0), owner_merge_since,
 				owner_merge_card, COALESCE(owner_merge_ask, '')
-			FROM watchman_items WHERE workbench_id = ? AND owner_merge_since IS NOT NULL`, wb)
+			FROM watchman_items WHERE workbench_id = ? AND `+db.WatchmanWaitsForOwnerMergeSQL, wb)
 		if err != nil {
 			return fmt.Errorf("listing owner merges of workbench %d: %w", wb, err)
 		}
@@ -342,7 +376,8 @@ func feedMerges(ctx context.Context, d *db.DB, wb int64) ([]Entry, error) {
 			m.Card = db.OwnerMergeCard{PR: -1}
 		}
 		entry := m.MergeEntry
-		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryMerge, m.ItemID), Kind: EntryMerge, At: m.Since, Merge: &entry})
+		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryMerge, m.ItemID), Kind: EntryMerge, At: m.Since, Merge: &entry,
+			row: m.ItemID})
 	}
 	return out, nil
 }
@@ -365,7 +400,7 @@ func feedCoach(ctx context.Context, d *db.DB, wb int64) ([]Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryCoach, c.ProposalID), Kind: EntryCoach, At: at, Coach: &c})
+		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryCoach, c.ProposalID), Kind: EntryCoach, At: at, Coach: &c, row: c.ProposalID})
 	}
 	return out, rows.Err()
 }

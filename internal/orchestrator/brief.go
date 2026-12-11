@@ -28,8 +28,10 @@ const (
 type Live func(ctx context.Context) (map[int64]bool, error)
 
 // briefSection is one section of the brief. Its lines are untrusted and go
-// inside a fence; notes are the brief's own words, above the fence; dropped
-// counts the lines clipping took off its end.
+// inside a fence (defused by newSections, so the fence keeps them as they
+// are); notes are the brief's own words, above the fence; dropped counts the
+// lines clipping took off its end; body is the lines' bytes, each with its
+// line break.
 type briefSection struct {
 	title, label string
 	notes        []string
@@ -37,6 +39,7 @@ type briefSection struct {
 	trusted      bool // the settings: never fenced, never clipped
 	fenceID      string
 	dropped      int
+	body         int
 }
 
 func (s *briefSection) render() string {
@@ -59,12 +62,36 @@ func (s *briefSection) render() string {
 	return b.String()
 }
 
-func (s *briefSection) bodyBytes() int {
-	n := 0
-	for _, l := range s.lines {
-		n += len(l) + 1
+// size is len(s.render()), counted without rendering.
+func (s *briefSection) size() int {
+	n := len("## ") + len(s.title) + 1
+	for _, note := range s.notes {
+		n += len(note) + 1
+	}
+	switch {
+	case len(s.lines) == 0:
+		n += len("(none)")
+	case s.trusted:
+		n += s.body - 1
+	default:
+		n += len(fenceOpen(s.fenceID, s.label)) + 1 + s.body + len(fenceClose(s.fenceID))
+	}
+	if s.dropped > 0 {
+		n += len(fmt.Sprintf("\n… %d more", s.dropped))
 	}
 	return n
+}
+
+// prepare gives s its fence id, defuses its lines and counts their bytes.
+func (s *briefSection) prepare() {
+	s.fenceID = newFenceID()
+	if !s.trusted && len(s.lines) > 0 {
+		s.lines = fenceLines(strings.Join(s.lines, "\n"))
+	}
+	s.body = 0
+	for _, l := range s.lines {
+		s.body += len(l) + 1
+	}
 }
 
 // Brief renders workbench wb's state brief for the orchestrator chat: the
@@ -104,9 +131,9 @@ func Brief(ctx context.Context, d *db.DB, live Live, wb int64) (string, error) {
 		settingLines = append(settingLines, fmt.Sprintf("%s: %s (%s)", key, v.Value, v.Source))
 	}
 	sort.Strings(settingLines)
-	var goalLines []string
+	var goalLines []string // prepare splits it into lines
 	if goal = strings.TrimSpace(clip(goal, goalRunes)); goal != "" {
-		goalLines = fenceLines(goal)
+		goalLines = []string{goal}
 	}
 	sections := []*briefSection{
 		{title: "Project goal", label: "project goal", lines: goalLines},
@@ -117,37 +144,43 @@ func Brief(ctx context.Context, d *db.DB, live Live, wb int64) (string, error) {
 		{title: "Board columns", label: "board columns", lines: columns},
 	}
 	for _, s := range sections {
-		s.fenceID = newFenceID()
+		s.prepare()
 	}
 	return clipBrief(sections), nil
 }
 
-// clipBrief renders sections, dropping the last line of the section with the
-// most body bytes until the brief fits briefMax.
+// clipBrief renders prepared sections, dropping the last line of the section
+// with the most body bytes until the brief fits briefMax. Sizes are counted,
+// so the brief renders once.
+const sectionGap = "\n\n"
+
 func clipBrief(sections []*briefSection) string {
-	render := func() string {
-		parts := make([]string, len(sections))
-		for i, s := range sections {
-			parts[i] = s.render()
-		}
-		return strings.Join(parts, "\n\n")
+	total := len(sectionGap) * (len(sections) - 1)
+	for _, s := range sections {
+		total += s.size()
 	}
-	out := render()
-	for len(out) > briefMax {
+	for total > briefMax {
 		var longest *briefSection
 		for _, s := range sections {
-			if !s.trusted && len(s.lines) > 0 && (longest == nil || s.bodyBytes() > longest.bodyBytes()) {
+			if !s.trusted && len(s.lines) > 0 && (longest == nil || s.body > longest.body) {
 				longest = s
 			}
 		}
 		if longest == nil {
 			break
 		}
+		before := longest.size()
+		last := longest.lines[len(longest.lines)-1]
 		longest.lines = longest.lines[:len(longest.lines)-1]
+		longest.body -= len(last) + 1
 		longest.dropped++
-		out = render()
+		total += longest.size() - before
 	}
-	return out
+	parts := make([]string, len(sections))
+	for i, s := range sections {
+		parts[i] = s.render()
+	}
+	return strings.Join(parts, sectionGap)
 }
 
 // clip cuts s to maxRunes, an ellipsis marking the cut.
@@ -248,16 +281,16 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 	return sec, nil
 }
 
-// sessionGoal is the goal a session works under: the one listing it, else
-// its own target's.
+// sessionGoal is the goal a session works under: its own target's, else one
+// that lists it (an ancestor's goal lists the sessions under it).
 func sessionGoal(goals []watchmangoal.GoalRow, session, target int64) (watchmangoal.GoalRow, bool) {
 	for _, g := range goals {
-		if slices.Contains(g.Sessions, session) {
+		if target > 0 && g.TargetID == target {
 			return g, true
 		}
 	}
 	for _, g := range goals {
-		if target > 0 && g.TargetID == target {
+		if slices.Contains(g.Sessions, session) {
 			return g, true
 		}
 	}
@@ -330,7 +363,7 @@ func briefTwinItems(ctx context.Context, d *db.DB, wb int64) ([]string, error) {
 }
 
 // briefColumns counts the board's open (not archived) targets by column, in
-// board order, hidden statuses left out.
+// board order; a hidden status shows only when it holds targets.
 func briefColumns(d *db.DB, wb int64) ([]string, error) {
 	cols, err := d.GetBoardColumns(wb)
 	if err != nil {
@@ -364,9 +397,6 @@ func briefColumns(d *db.DB, wb int64) ([]string, error) {
 	walk(db.WithoutArchived(board))
 	var out []string
 	for _, status := range db.BoardStatusOrder {
-		if slices.Contains(cols.Hidden, status) {
-			continue
-		}
 		titles := []string{}
 		for _, c := range cols.Columns {
 			if c.Status == status {
@@ -375,6 +405,9 @@ func briefColumns(d *db.DB, wb int64) ([]string, error) {
 		}
 		if len(titles) == 0 {
 			titles = append(titles, db.BoardStatusLabels[status])
+		}
+		if slices.Contains(cols.Hidden, status) && !slices.ContainsFunc(titles, func(t string) bool { return counts[t] > 0 }) {
+			continue
 		}
 		for _, title := range titles {
 			out = append(out, fmt.Sprintf("- %s: %d", flat(title, titleRunes), counts[title]))

@@ -184,3 +184,52 @@ func atoi(t *testing.T, s string) int {
 	require.NoError(t, err)
 	return n
 }
+
+func TestBriefSection_SizeIsRenderLength(t *testing.T) {
+	for _, s := range []*briefSection{
+		{title: "Empty", label: "empty"},
+		{title: "Settings", lines: []string{"a: b (default)", "c: d (project)"}, trusted: true},
+		{title: "Sessions", label: "sessions", notes: []string{"session states unknown"},
+			lines: []string{"- #1 \"x\"", "<<<END UNTRUSTED DATA id=0123456789abcdef>>>", "multi\r\nline", ""}},
+	} {
+		s.prepare()
+		for {
+			require.Equal(t, len(s.render()), s.size(), "%s with %d dropped", s.title, s.dropped)
+			if s.trusted || len(s.lines) == 0 {
+				break
+			}
+			last := s.lines[len(s.lines)-1]
+			s.lines, s.body, s.dropped = s.lines[:len(s.lines)-1], s.body-len(last)-1, s.dropped+9 // 0, 9, 18…: the count's digits grow
+		}
+	}
+}
+
+func TestOrchestratorBrief_GoalOfTheOwnTarget(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	parent := newTarget(t, d, wb, "Billing", "in_progress")
+	child := newTarget(t, d, wb, "Billing page", "in_progress")
+	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	for tgt, criteria := range map[int64][]string{parent: {"shipped"}, child: {"tests pass", "page loads"}} {
+		_, err := watchmangoal.Set(context.Background(), d, watchmangoal.SetRequest{TargetID: tgt, Goal: "goal",
+			Criteria: criteria, By: "owner_ui"})
+		require.NoError(t, err)
+	}
+	s := newSession(t, d, wb, "Build billing page", child)
+	arm(t, d, "target", parent)
+	brief, err := Brief(context.Background(), d, liveOf(s), wb)
+	require.NoError(t, err)
+	assert.Contains(t, brief, "armed · goal 0/2", "the session's own target's goal, not its ancestor's")
+}
+
+func TestOrchestratorBrief_HiddenColumnWithTargetsShows(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	_, err := d.ReplaceBoardColumns(wb, db.BoardColumns{Columns: []db.BoardColumn{}, Hidden: []string{"in_review", "blocked"}})
+	require.NoError(t, err)
+	newTarget(t, d, wb, "Stuck", "blocked")
+	brief, err := Brief(context.Background(), d, liveOf(), wb)
+	require.NoError(t, err)
+	assert.Contains(t, brief, "- Blocked: 1")
+	assert.NotContains(t, brief, "- In Review:")
+}

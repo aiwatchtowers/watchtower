@@ -168,3 +168,51 @@ func TestOrchestratorFeed_MovedChatKeepsItsActions(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("action-%d", own), entries[2].ID)
 	assert.Zero(t, entries[2].Action.MovedFrom)
 }
+
+// An action's created_at keeps whole seconds; its turn's message a fraction.
+// The action still follows its request, and ids order numerically.
+func TestOrchestratorFeed_TurnOrder(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	conv := newChat(t, d, wb)
+	ask := newMessage(t, d, conv, "user", "Stop it", "turn-1", at(0, 9, 0, 0).Add(700*time.Millisecond))
+	act := newAction(t, d, conv, wb, "stop_session", "turn-1", at(0, 9, 0, 0))
+	reply := newMessage(t, d, conv, "assistant", "Stopped", "turn-1", at(0, 9, 0, 1))
+	var same []string
+	for range 10 {
+		same = append(same, fmt.Sprintf("message-%d", newMessage(t, d, conv, "user", "x", "turn-2", at(0, 10, 0, 0))))
+	}
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	want := append([]string{fmt.Sprintf("message-%d", ask), fmt.Sprintf("action-%d", act), fmt.Sprintf("message-%d", reply)}, same...)
+	assert.Equal(t, want, ids(entries))
+}
+
+func TestOrchestratorFeed_SessionlessItemsFoldByTarget(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	a, b := newTarget(t, d, wb, "A", "todo"), newTarget(t, d, wb, "B", "todo")
+	ia := newItem(t, d, wb, 0, "On A?", at(0, 10, 0, 0))
+	ib := newItem(t, d, wb, 0, "On B?", at(0, 11, 0, 0))
+	exec(t, d, `UPDATE watchman_items SET target_id = ? WHERE id = ?`, a, ia)
+	exec(t, d, `UPDATE watchman_items SET target_id = ? WHERE id = ?`, b, ib)
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	day := at(0, 0, 0, 0).Format(time.DateOnly)
+	assert.Equal(t, []string{fmt.Sprintf("watchman-target-%d-%s", a, day), fmt.Sprintf("watchman-target-%d-%s", b, day)}, ids(entries))
+	assert.Equal(t, a, entries[0].Watchman.TargetID)
+}
+
+func TestOrchestratorFeed_FinishedMergeHasNoCard(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := newSession(t, d, wb, "Build billing", 0)
+	arm(t, d, "session", s)
+	merge := newMergeItem(t, d, wb, s, at(0, 8, 0, 0), at(0, 10, 0, 0))
+	exec(t, d, `UPDATE watchman_items SET state = 'done', outcome = 'answered' WHERE id = ?`, merge)
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.NotEqual(t, EntryMerge, e.Kind)
+	}
+}
