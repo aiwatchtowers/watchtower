@@ -406,20 +406,29 @@ func TestPublish_PacksCheckedBlocksAndDraftRest(t *testing.T) {
 	assert.Equal(t, checked, b.Google)
 	assert.Nil(t, b.Linear, "skipped")
 	assert.NotNil(t, b.Microsoft)
-	assert.Equal(t, []string{"intranet.example.com"}, b.LinkDenyHosts)
+	assert.Empty(t, b.LinkDenyHosts, "a draft's deny hosts are not published (link_deny_hosts is omitted): Watchtower opens no link (KB-04)")
 }
 
+// The deny hosts no longer reach the bundle, so the big bundle comes from
+// the longest field values a bundle accepts: checked Google and Atlassian
+// blocks with long secrets, a long Microsoft tenant domain and Linear id.
 func TestPublish_LongDescriptionUnder4000(t *testing.T) {
 	h := newPublishHarness(t)
-	hosts := make([]string, 0, 45)
-	for i := range 45 {
-		hosts = append(hosts, "host"+strings.Repeat("x", 10)+string(rune('a'+i%26))+string(rune('a'+i/26))+".example.com")
-	}
+	secret := strings.Repeat("s", 256)
+	atl := &companybundle.Atlassian{ClientID: strings.Repeat("a", 128), ClientSecret: secret, Site: "https://acme.atlassian.net", Confluence: true}
+	require.NoError(t, h.store.Save("acme", companybundle.Bundle{V: 1, Company: "Acme", Atlassian: atl,
+		Google: &companybundle.Google{ClientID: "1234-abcd.apps.googleusercontent.com", ClientSecret: secret, Domain: "example.com"}}))
+	tenant := strings.Repeat("t", 60) + "." + strings.Repeat("u", 60) + "." + strings.Repeat("v", 60) + ".example.com"
 	h.draft(t, func(d *company.Draft) {
-		d.Services = []string{"slack", "linear", "microsoft"}
-		d.Microsoft = &companybundle.Microsoft{ClientID: "00000000-0000-0000-0000-000000000001", TenantID: "00000000-0000-0000-0000-0000000000aa"}
-		d.DenyHosts = hosts
+		d.Slug = "acme"
+		d.Services = []string{"slack", "google", "atlassian", "linear", "microsoft"}
+		d.Atlassian = atl
+		d.Linear = &companybundle.Linear{ClientID: strings.Repeat("l", 128)}
+		d.Microsoft = &companybundle.Microsoft{ClientID: "00000000-0000-0000-0000-000000000001", TenantID: tenant}
 	})
+	d, _, _, err := h.store.LoadDraft(companyDraftT0)
+	require.NoError(t, err)
+	require.NoError(t, h.store.MarkDraftChecked("atlassian", company.CheckHash("atlassian", d)))
 	res := h.publish(t, companyPublishInput{Company: "Acme", ConfigToken: publishTestToken})
 	require.Equal(t, publishOK, res.Result, res.Message)
 	require.Greater(t, len(res.Code), 1500, "a bundle big enough that link + code + disclosures pass the cap")
