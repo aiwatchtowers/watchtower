@@ -22,6 +22,11 @@ package struct OrchestratorFeedEntry: Identifiable, Equatable, Sendable {
     package var watchman: OrchestratorWatchmanEntry?
     package var merge: OrchestratorMergeEntry?
     package var coach: OrchestratorCoachEntry?
+    /// A merge card's repository folder, pinned when its item was queued
+    /// (`watchman_items.workbench_folder_id`: its session's folder, a final
+    /// item's target's; NULL = the home folder). Nil: the pinned folder's
+    /// row is gone — Go's `itemFolder` errors then, so no Open PR.
+    package var mergeFolder: String?
 
     package init(
         id: String,
@@ -53,12 +58,18 @@ package struct OrchestratorNowRow: Equatable, Sendable {
     package let builtAt: Date?
     /// The last build's failure, kept with the old body; nil = it worked.
     package let error: String?
+    /// The newest event Now is rebuilt for (§6.4, Go's `nowEvents`): a
+    /// session started, finished or failed, an ask opened or answered, a twin
+    /// item done, a target moved. Later than `builtAt` = the paragraph is
+    /// stale; a chat turn or a coach card never is.
+    package let newestEvent: Date?
 
-    package init(body: String, trigger: String, builtAt: Date?, error: String?) {
+    package init(body: String, trigger: String, builtAt: Date?, error: String?, newestEvent: Date? = nil) {
         self.body = body
         self.trigger = trigger
         self.builtAt = builtAt
         self.error = error
+        self.newestEvent = newestEvent
     }
 }
 
@@ -107,20 +118,6 @@ package enum OrchestratorFeedQueries {
             """, arguments: [contextType, workbenchID])
     }
 
-    /// A merge item's repository folder, pinned when it was queued
-    /// (`watchman_items.workbench_folder_id`: its session's folder, a final
-    /// item's target's; NULL = the home folder). Nil: no such merge item of
-    /// this workbench.
-    package static func mergeFolder(_ db: Database, workbenchID: Int64, itemID: Int64) throws -> String? {
-        try String.fetchOne(db, sql: """
-            SELECT COALESCE(f.folder_path, p.folder_path)
-            FROM watchman_items w
-            JOIN projects p ON p.id = w.workbench_id
-            LEFT JOIN workbench_folders f ON f.id = w.workbench_folder_id
-            WHERE w.id = ? AND w.workbench_id = ? AND w.kind = 'merge'
-            """, arguments: [itemID, workbenchID])
-    }
-
     /// The Now paragraph; nil = never built.
     package static func now(_ db: Database, workbenchID: Int64) throws -> OrchestratorNowRow? {
         guard let row = try Row.fetchOne(db, sql: """
@@ -129,7 +126,32 @@ package enum OrchestratorFeedQueries {
         let error: String? = row["error"]
         return OrchestratorNowRow(body: row["body"], trigger: row["trigger"],
                                   builtAt: FeedStamp.parse(row["built_at"] ?? "")?.date,
-                                  error: (error ?? "").isEmpty ? nil : error)
+                                  error: (error ?? "").isEmpty ? nil : error,
+                                  newestEvent: try newestNowEvent(db, workbenchID: workbenchID))
+    }
+
+    /// Go's `nowEvents` (`internal/orchestrator/now.go`), newest first: the
+    /// time of the workbench's latest event that rebuilds Now.
+    private static func newestNowEvent(_ db: Database, workbenchID wb: Int64) throws -> Date? {
+        let newest = try String.fetchOne(db, sql: """
+            SELECT at FROM (
+                SELECT created_at AS at FROM terminal_sessions
+                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND delete_requested_at IS NULL
+                UNION ALL SELECT finished_at FROM terminal_sessions
+                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL
+                        AND delete_requested_at IS NULL
+                UNION ALL SELECT agent_failed_at FROM terminal_sessions
+                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND agent_failed_at IS NOT NULL
+                        AND delete_requested_at IS NULL
+                UNION ALL SELECT created_at FROM owner_asks WHERE project_id = :wb
+                UNION ALL SELECT answered_at FROM owner_asks WHERE project_id = :wb AND answered_at != ''
+                UNION ALL SELECT decided_at FROM watchman_items
+                    WHERE workbench_id = :wb AND state = 'done' AND decided_at IS NOT NULL
+                UNION ALL SELECT h.changed_at FROM target_status_history h
+                    JOIN targets t ON t.id = h.target_id WHERE t.project_id = :wb AND h.from_status IS NOT NULL
+            ) ORDER BY julianday(at) DESC LIMIT 1
+            """, arguments: ["wb": wb])
+        return newest.flatMap { FeedStamp.parse($0)?.date }
     }
 
     /// The workbench whose twin item is the newest (D17: Home's Journal ›);
@@ -287,10 +309,13 @@ package enum OrchestratorFeedQueries {
 
     private static func merges(_ db: Database, workbenchID wb: Int64) throws -> [Keyed] {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT id, COALESCE(session_id, 0) AS session_id, COALESCE(target_id, 0) AS target_id, owner_merge_since,
-                owner_merge_card, COALESCE(owner_merge_ask, '') AS ask
-            FROM watchman_items
-            WHERE workbench_id = ? AND state IN ('queued', 'deciding') AND owner_merge_since IS NOT NULL
+            SELECT w.id, COALESCE(w.session_id, 0) AS session_id, COALESCE(w.target_id, 0) AS target_id,
+                w.owner_merge_since, w.owner_merge_card, COALESCE(w.owner_merge_ask, '') AS ask,
+                CASE WHEN w.workbench_folder_id IS NULL THEN p.folder_path ELSE f.folder_path END AS folder
+            FROM watchman_items w
+            JOIN projects p ON p.id = w.workbench_id
+            LEFT JOIN workbench_folders f ON f.id = w.workbench_folder_id
+            WHERE w.workbench_id = ? AND w.state IN ('queued', 'deciding') AND w.owner_merge_since IS NOT NULL
             """, arguments: [wb])
         return try rows.compactMap { row in
             let id: Int64 = row["id"]
@@ -304,7 +329,11 @@ package enum OrchestratorFeedQueries {
                 ?? OrchestratorMergeCard(pr: -1, base: "", branch: "", title: "", hasCI: false)
             let merge = OrchestratorMergeEntry(itemID: id, sessionID: session, targetID: target, since: sinceText,
                                                card: card, ask: row["ask"])
-            return Keyed(id: "merge-\(id)", kind: .merge, at: at, row: id) { $0.merge = merge }
+            let folder: String? = row["folder"]
+            return Keyed(id: "merge-\(id)", kind: .merge, at: at, row: id) {
+                $0.merge = merge
+                $0.mergeFolder = folder
+            }
         }
     }
 

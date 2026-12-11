@@ -418,34 +418,42 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
     func testNowOlderThanTheFeedSaysSo() async throws {
         let world = world([watchman(items: 1, at: "2026-12-10T11:50:00Z")])
         world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
-                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil)
+                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil,
+                                                newestEvent: Self.date("2026-12-10T11:50:00Z"))
         let vm = try model(world)
         await vm.reload()
         XCTAssertEqual(vm.nowCard.banner, "Summary from 11:40 — the feed below has newer events. Refresh to update.")
         XCTAssertFalse(vm.nowCard.bannerIsError)
 
         world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
-                                                builtAt: Self.date("2026-12-10T11:55:00Z"), error: nil)
+                                                builtAt: Self.date("2026-12-10T11:55:00Z"), error: nil,
+                                                newestEvent: Self.date("2026-12-10T11:50:00Z"))
         await vm.reload()
         XCTAssertNil(vm.nowCard.banner, "built after the newest event: current")
     }
 
-    /// §6.4: a chat turn never rebuilds Now, so its messages and actions
-    /// never call it stale — only the twin's work (or a merge, the coach) does.
-    func testChatTurnsLeaveNowCurrent() async throws {
+    /// §6.4: Now is stale by the events that rebuild it, not by the feed's
+    /// newest line. A chat turn or a coach card after the build leaves it
+    /// current; a chat's move_target (a target moved) makes it stale.
+    func testNowStaleFollowsItsOwnEvents() async throws {
         let world = world([watchman(items: 1, at: "2026-12-10T11:30:00Z"),
                            message(5, at: "2026-12-10T11:50:00Z"),
                            message(6, at: "2026-12-10T11:51:00Z", role: "assistant"),
-                           action(21, at: "2026-12-10T11:52:00Z")])
+                           coach(7, at: "2026-12-10T11:53:00Z")])
         world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
-                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil)
+                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil,
+                                                newestEvent: Self.date("2026-12-10T11:30:00Z"))
         let vm = try model(world)
         await vm.reload()
-        XCTAssertNil(vm.nowCard.banner, "a chat turn is not a newer event for Now")
+        XCTAssertNil(vm.nowCard.banner, "a chat turn or a coach card is not a newer event for Now")
 
-        world.snapshot.entries.append(merge(at: "2026-12-10T11:55:00Z"))
+        world.snapshot.entries.append(action(21, at: "2026-12-10T11:55:00Z", tool: "move_target"))
+        world.snapshot.now = OrchestratorNowRow(body: "Billing is in review.", trigger: "",
+                                                builtAt: Self.date("2026-12-10T11:40:00Z"), error: nil,
+                                                newestEvent: Self.date("2026-12-10T11:55:00Z"))
         await vm.reload()
-        XCTAssertEqual(vm.nowCard.banner, "Summary from 11:40 — the feed below has newer events. Refresh to update.")
+        XCTAssertEqual(vm.nowCard.banner, "Summary from 11:40 — the feed below has newer events. Refresh to update.",
+                       "the chat moved a target: Now is behind")
     }
 
     func testNowPausedKeepsRefresh() async throws {
@@ -724,14 +732,30 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertNil(vm.itemError(31), "only under the item it was pressed on")
     }
 
+    /// A press's line goes with the next feed read: Undo's "nothing
+    /// reopened" or a failed OK does not stay under its item for the life
+    /// of the console.
+    func testItemLineClearsOnTheNextRead() async throws {
+        let item = WatchmanItem(id: 30, workbenchID: 1, sessionID: 62, kind: "ask", question: "Use EUR?",
+                                choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), decided: [item])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: .none)
+        let world = world([])
+        let vm = try model(world, journal: journal)
+        await vm.reload()
+        await vm.undoItem(30)
+        XCTAssertNotNil(vm.itemError(30), "said under the item")
+        world.snapshot.entries.append(message(5, at: "2026-12-10T11:50:00Z"))
+        await vm.reload()
+        XCTAssertNil(vm.itemError(30), "the next read clears it")
+    }
+
     /// Overlapping OKs: A's write fails after B's went through — A's line
     /// is said under A, never under B.
     func testOverlappingOKsKeepTheirOwnLines() async throws {
-        final class Gate: @unchecked Sendable {
-            var waiting: CheckedContinuation<Void, Never>?
-        }
         struct Refused: LocalizedError { var errorDescription: String? { "the disk is full" } }
-        let gate = Gate()
+        let gate = HeldGate()
         let items = [30, 31].map {
             WatchmanItem(id: $0, workbenchID: 1, sessionID: 62, kind: "ask", question: "Use EUR?",
                          choice: "yes", unsure: true, createdAt: Self.date("2026-12-10T09:30:00Z"))
@@ -739,7 +763,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         var actions = WatchmanJournalViewModel.Actions.none
         actions.write = { change in
             guard change == .ok(30) else { return true }
-            await withCheckedContinuation { gate.waiting = $0 }
+            await gate.pass()
             throw Refused()
         }
         let journal = WatchmanJournalViewModel(
@@ -749,11 +773,11 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         await vm.reload()
         await journal.load()
         let first = Task { await vm.ok(30) }
-        for _ in 0..<1000 where gate.waiting == nil { await Task.yield() }
-        XCTAssertNotNil(gate.waiting)
+        let held = await settles { gate.isHolding }
         await vm.ok(31)
-        gate.waiting?.resume()
+        gate.release()
         await first.value
+        XCTAssertTrue(held, "A's write was held while B's went")
         XCTAssertNil(vm.itemError(31), "B saved: nothing under B")
         let error = try XCTUnwrap(vm.itemError(30), "A's failure is said under A")
         XCTAssertTrue(error.contains("the disk is full"), error)

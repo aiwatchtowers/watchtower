@@ -179,4 +179,45 @@ final class OrchestratorFeedQueriesTests: XCTestCase {
         let after = try pool.read { try OrchestratorFeedQueries.feed($0, workbenchID: 1, since: since) }
         XCTAssertFalse(after.contains { $0.id == "merge-50" })
     }
+
+    /// Now's age is read off the events that rebuild it (Go's `nowEvents`):
+    /// a coach card or a chat's action row after the build is none; the
+    /// target the chat moved (its status history row) is.
+    func testNowNewestEventIsGosRebuildEvents() throws {
+        let pool = try seeded([
+            "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme-web', '/repo/acme-web')",
+            """
+            INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, created_at, finished_at)
+            VALUES (62, 1, 'claude', 'Build billing', '/repo/acme-web', 'cs-62', '2026-12-10T09:00:00Z', '2026-12-10T10:00:00Z')
+            """,
+            """
+            INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at)
+            VALUES (1, 'Billing is in review.', '#62 finished', '2026-12-10T11:00:00Z')
+            """,
+            """
+            INSERT INTO coach_proposals (id, fingerprint, kind, destination, workbench_id, title, why, metric, sources, created_at)
+            VALUES (60, 'fp-a', 'add', 'session', 1, 'Shorter briefs', 'because', 'corrections', 2, '2026-12-10T12:00:00Z')
+            """,
+            """
+            INSERT INTO agent_actions (id, tool, args_json, reason, surface, context_type, context_id, turn_id, status, created_at)
+            VALUES (21, 'move_target', '{}', 'asked', 'orchestrator', 'orchestrator', '1', 'turn-0', 'applied', '2026-12-10T12:05:00Z')
+            """
+        ])
+        let read = { try pool.read { try XCTUnwrap(OrchestratorFeedQueries.now($0, workbenchID: 1)) } }
+        XCTAssertEqual(try read().newestEvent, FeedStamp.parse("2026-12-10T10:00:00Z")?.date,
+                       "a coach card and an action row are no Now events")
+
+        try pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO targets (id, project_id, text, period_start, period_end)
+                VALUES (9, 1, 'Billing', '2026-12-01', '2026-12-31')
+                """)
+            try db.execute(sql: """
+                INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor)
+                VALUES (9, 'todo', 'in_progress', '2026-12-10T12:05:00Z', 'agent')
+                """)
+        }
+        XCTAssertEqual(try read().newestEvent, FeedStamp.parse("2026-12-10T12:05:00Z")?.date,
+                       "the target the chat moved")
+    }
 }

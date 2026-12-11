@@ -67,11 +67,9 @@ struct ProjectConsoleView: View {
     }
 
     /// A merge card's Open PR needs its item's folder's GitHub remote (each
-    /// read once; a tick with every item known reads nothing).
+    /// read once; a tick with every remote known reads nothing).
     private func readMergeRepositories(_ model: OrchestratorFeedViewModel) async {
-        let items = model.snapshot.entries.compactMap { $0.merge?.itemID }
-        guard !items.isEmpty else { return }
-        await vm.loadMergeRepositories(projectID: project.id, itemIDs: items)
+        await vm.loadMergeRepositories(model.snapshot.entries)
     }
 
     private func pullRequestURL(_ merge: OrchestratorMergeEntry, _ number: Int) -> URL? {

@@ -199,30 +199,26 @@ extension WorkbenchesViewModel {
     /// A merge card's PR page (#2731): the repository of the folder its
     /// item was queued for (its session's, a final item's target's, else the
     /// home folder), never a guess — PR numbers are per repository. Nil (no
-    /// Open PR) while that folder is unread, or off GitHub.
+    /// Open PR) while that folder is unread, gone, or off GitHub.
     func pullRequestURL(mergeItemID: Int64, number: Int) -> URL? {
-        guard let folder = mergeFolders[mergeItemID], !folder.isEmpty,
+        guard let folder = mergeFolders[mergeItemID],
               case let repository?? = folderGitHubRepositories[folder] else { return nil }
         return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
     }
 
-    /// Reads each merge item's folder once, then that folder's `origin` once:
-    /// a tick with every item known reads nothing.
-    func loadMergeRepositories(projectID: Int64, itemIDs: [Int64]) async {
-        for itemID in itemIDs {
-            if mergeFolders[itemID] == nil {
-                do {
-                    mergeFolders[itemID] = try await dbPool.read {
-                        try OrchestratorFeedQueries.mergeFolder($0, workbenchID: projectID, itemID: itemID)
-                    } ?? ""
-                } catch {
-                    // Unread, not missing: the next tick asks again.
-                    NSLog("Workbenches: reading merge item %lld's folder failed: %@", itemID, "\(error)")
-                    continue
-                }
-            }
-            guard let folder = mergeFolders[itemID], !folder.isEmpty, folderGitHubRepositories[folder] == nil,
-                  folderGitHubRepositoryReads.insert(folder).inserted else { continue }
+    /// Takes the merge cards' folders from the console's feed read (the
+    /// feed resolves them on every read, so a requeue's new folder lands),
+    /// then reads each folder's `origin` once: a tick with every remote
+    /// known reads nothing.
+    func loadMergeRepositories(_ entries: [OrchestratorFeedEntry]) async {
+        var folders: [Int64: String] = [:]
+        for entry in entries {
+            if let item = entry.merge?.itemID, let folder = entry.mergeFolder { folders[item] = folder }
+        }
+        if folders != mergeFolders { mergeFolders = folders }
+        for folder in Set(folders.values).sorted() {
+            guard folderGitHubRepositories[folder] == nil, folderGitHubRepositoryReads.insert(folder).inserted
+            else { continue }
             let remote = await readOriginRemote(URL(fileURLWithPath: folder, isDirectory: true))
             folderGitHubRepositoryReads.remove(folder)
             folderGitHubRepositories[folder] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))

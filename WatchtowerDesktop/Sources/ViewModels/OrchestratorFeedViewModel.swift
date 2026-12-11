@@ -176,13 +176,6 @@ final class OrchestratorFeedViewModel {
     /// D16 / §6.4.
     static let pausedLine = "paused — Refresh to update"
     /// Derived (the spec names the case, §4.2, not its words).
-    /// A feed event Now is rebuilt for (§6.4): twin work, a merge, the
-    /// coach. The chat's messages and actions are not — a turn never makes
-    /// the summary stale.
-    static func movesNow(_ entry: OrchestratorFeedEntry) -> Bool {
-        entry.kind != .message && entry.kind != .action
-    }
-
     static func staleLine(_ time: String) -> String {
         "Summary from \(time) — the feed below has newer events. Refresh to update."
     }
@@ -214,7 +207,12 @@ final class OrchestratorFeedViewModel {
     private(set) var undoNotes: [Int64: String] = [:]
     /// An OK / Undo failure (or Undo's "nothing reopened"), by twin item:
     /// each press's own result, so overlapping presses never swap lines.
+    /// The next feed read that starts after it clears it (the item changed
+    /// or not, the line has been read).
     private(set) var itemErrors: [Int64: String] = [:]
+    /// The read count when each line was set: a read that began earlier
+    /// keeps it.
+    @ObservationIgnored private var itemErrorsSince: [Int64: Int] = [:]
     private(set) var mergeErrors: [Int64: String] = [:]
     private(set) var coachErrors: [Int64: String] = [:]
     /// Coach cards a decision settled, hidden before the reread drops them.
@@ -320,6 +318,8 @@ final class OrchestratorFeedViewModel {
             loadError = nil
             let merges = Set(read.entries.compactMap { $0.merge?.itemID })
             mergeErrors = mergeErrors.filter { merges.contains($0.key) }
+            itemErrors = itemErrors.filter { (itemErrorsSince[$0.key] ?? 0) >= token }
+            itemErrorsSince = itemErrorsSince.filter { itemErrors[$0.key] != nil }
             hiddenCoach.formIntersection(Set(read.entries.compactMap { $0.coach?.proposalID }))
         } catch is CancellationError {
             return
@@ -455,10 +455,10 @@ final class OrchestratorFeedViewModel {
                 : "Summary from \(time) — could not refresh (\(error)). The feed below is live."
         } else if deps.backgroundPaused() {
             banner = Self.pausedLine
-        } else if let built = row?.builtAt,
-                  let newest = snapshot.entries.filter(Self.movesNow).map(\.at).max(), newest > built {
-            // Stale by age (§4.2): the feed moved on since the paragraph was
-            // built — by what rebuilds Now (§6.4), never by a chat turn.
+        } else if let built = row?.builtAt, let newest = row?.newestEvent, newest > built {
+            // Stale by age (§4.2): an event that rebuilds Now (§6.4) came
+            // after the paragraph — a chat's move_target included, never a
+            // chat turn or a coach card as such.
             banner = Self.staleLine(time)
         } else {
             banner = nil
@@ -601,8 +601,13 @@ final class OrchestratorFeedViewModel {
     /// OK: WATCHMAN-03's feedback write, through the journal.
     func ok(_ itemID: Int64) async {
         itemErrors[itemID] = nil
-        itemErrors[itemID] = await journal.ok(itemID)
+        setItemError(itemID, await journal.ok(itemID))
         await journal.load()
+    }
+
+    private func setItemError(_ itemID: Int64, _ error: String?) {
+        itemErrors[itemID] = error
+        itemErrorsSince[itemID] = readToken
     }
 
     /// Correct…: the journal's sheet; the journal reads first when it does not hold the item yet.
@@ -619,7 +624,7 @@ final class OrchestratorFeedViewModel {
     /// Undo on a relevance close (the journal's Undo).
     func undoItem(_ itemID: Int64) async {
         itemErrors[itemID] = nil
-        itemErrors[itemID] = await journal.undo(itemID)
+        setItemError(itemID, await journal.undo(itemID))
     }
 
     /// The item's last OK / Undo failure (or Undo's "nothing reopened").

@@ -361,8 +361,10 @@ final class WorkbenchesViewModel {
     /// card's PR lives in the repository its item was queued for.
     var folderGitHubRepositories: [String: URL?] = [:]
     @ObservationIgnored var folderGitHubRepositoryReads: Set<String> = []
-    /// Each merge item's pinned folder, read once ("" = no such item).
-    @ObservationIgnored var mergeFolders: [Int64: String] = [:]
+    /// The console's merge cards' pinned folders, by item, from its latest
+    /// feed read (a requeued item's new folder replaces the old). Observed:
+    /// Open PR appears when it lands, even with the remote read already.
+    var mergeFolders: [Int64: String] = [:]
     /// `git remote get-url origin` of a folder. A seam for tests.
     @ObservationIgnored var readOriginRemote: (URL) async -> String? = { await GitHubRemote.readOrigin(folder: $0) }
     /// Runs `watchtower terminal title` for a session row; nil without a CLI. A seam for tests.
