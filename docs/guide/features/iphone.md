@@ -14,7 +14,7 @@ Everything is sealed with keys exchanged at linking; iCloud holds only ciphertex
 
 An ask answered on the phone waits as **Waiting for your tower** while it sleeps. A Mac checks for requests every 30 seconds and writes a heartbeat every 15 minutes.
 
-A phone links up to four towers and switches between them; each has its own data.
+A phone links up to four towers, each with its own data.
 
 ### What the Mac shows about each phone
 
@@ -92,7 +92,7 @@ changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
 - **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers** and **Settings**. **Calendar** lists events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
 
-Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or note; a review with questions has **Send answer**, not **Approve**) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
+Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or note; a review with questions (not a spec or plan) has **Send answer**, not **Approve**) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
 
 ### Read a session's chat
 A session opens as its chat, with a field to write to it and its report behind **⋯**. See [iPhone: the workchat](iphone-workbench.md).
