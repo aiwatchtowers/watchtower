@@ -194,7 +194,8 @@ public final class WatchmanGoalForm: Identifiable {
     }
 
     /// Hand over waits for Reload after a refusal for who approves.
-    public var waitsForReviews: Bool { reviewsCheck?.waits == true }
+    /// Only a hand-over asks who approves: a goal edit never waits for it (C7).
+    public var waitsForReviews: Bool { purpose == .handOver && reviewsCheck?.waits == true }
 
     public var limitsLine: String {
         let mergesMain = merging == .stored(.all) || (merging == .notSet && mergePick == .all)
@@ -386,7 +387,8 @@ public final class WatchmanGoalForm: Identifiable {
         criteria = typed.criteria.map { Criterion(text: $0) }
         if asksMerging { mergePick = typed.mergePick }
         reviewPicked = typed.reviewPicks.filter { reviewRows.contains($0.key) }
-        if let check = typed.reviewsCheck, check.waits {
+        // Only a hand-over waits for it; a sheet that opens as a goal edit drops it (C7).
+        if purpose == .handOver, let check = typed.reviewsCheck, check.waits {
             // Refused while no sheet was open, or before it closed: this one says why and waits the same.
             reviewsCheck = check
             refusedID = check.id
@@ -421,6 +423,7 @@ public final class WatchmanGoalForm: Identifiable {
 
     private func take(_ record: WatchmanSession, purpose new: Purpose) {
         let (typedGoal, typedCriteria) = (isGoalTyped, areCriteriaTyped)
+        if new != .handOver { reviewsCheck = nil }
         if purpose == .instruction, instruction == filledInstruction { instruction = record.instruction }
         filledInstruction = record.instruction
         purpose = new

@@ -185,13 +185,21 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             wireReviews = nil
             unreadable = true
         }
-        reviews = wireReviews.flatMap { wire in
+        // A source this build does not know is not "unset": no guessed row for it.
+        if let wireReviews, WatchmanReviewDoc.allCases.contains(where: { doc in
+            wireReviews.entry(doc).map { !Self.reviewSources.contains($0.source) } ?? false
+        }) {
+            unreadable = true
+        }
+        reviews = unreadable ? nil : wireReviews.flatMap { wire in
             WatchmanReviews(wire.entry, hint: try? values.decodeIfPresent(String.self, forKey: .reviewsHint))
         }
         reviewsUnreadable = unreadable || (wireReviews != nil && reviews == nil)
         progress = try values.decodeIfPresent(WatchmanProgress.self, forKey: .progress)
         journal = try values.decodeIfPresent([WatchmanProgress.Event].self, forKey: .journal)
     }
+
+    private static let reviewSources: Set<String> = ["project", "default"]
 
     private static func merging(_ wire: WireMerging?) -> Merging {
         guard let wire, let value = WatchmanAutoMerge(rawValue: wire.value) else { return .unknown }

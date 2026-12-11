@@ -80,6 +80,13 @@ final class WatchmanSetupTests: XCTestCase {
             #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"#
                 + #""reviews":null}"#).utf8))
         XCTAssertFalse(null.reviewsUnreadable, "null is no reviews, as from an older Mac")
+        let unknownSource = try WatchmanSession.decode(payload: Data((
+            #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"reviews":{"#
+                + #""design":{"value":"me","source":"policy","pre_fill":"me"},"#
+                + #""spec":{"value":"me","source":"project","pre_fill":"me"},"#
+                + #""plan":{"value":"me","source":"project","pre_fill":"me"}}}"#).utf8))
+        XCTAssertNil(unknownSource.reviews, "a source this build does not know is not \"unset\"")
+        XCTAssertTrue(unknownSource.reviewsUnreadable)
     }
 
     /// The Mac's eight sentences (WatchmanSetupCopyTests.testApprovalsLine), written out again.

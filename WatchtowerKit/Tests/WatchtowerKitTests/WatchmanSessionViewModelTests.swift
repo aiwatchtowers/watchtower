@@ -791,6 +791,49 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertTrue(edit.canSubmit)
     }
 
+    /// C7: a hand-over refused for who approves, then armed elsewhere: the next sheet is a goal edit, which saves
+    /// whatever the record says about who approves (stored, absent or unreadable), and Undo of a Take back is not held.
+    func testKeptReviewsRefusalDoesNotHoldAGoalEdit() async throws {
+        let armedRecords: [(String, WatchmanSession)] = [
+            ("with reviews", Phone.record(armed: true, reviews: Phone.reviews([nil, nil, nil]))),
+            ("without reviews", Phone.record(armed: true)),
+            ("unreadable reviews", Phone.record(armed: true, reviewsUnreadable: true))
+        ]
+        for (name, armed) in armedRecords {
+            let phone = Phone()
+            _ = try await phone.openFilled(Phone.record(reviews: Phone.reviews([nil, nil, nil])))
+            await phone.submit()
+            phone.model.receive(rows: [phone.row()])
+            phone.model.closeForm()
+            phone.model.receive(rows: [phone.row(nil, .failed, reason: .conflict, message: "tower: unset", code: "reviews_unset")])
+            phone.model.receive(record: armed)
+            phone.model.openGoal(targetText: "Export")
+            await phone.model.sending?.value
+            let edit = try XCTUnwrap(phone.model.form, name)
+            XCTAssertEqual(edit.purpose, .goalOfArmed, name)
+            XCTAssertEqual(edit.goal, "Typed goal", name)
+            XCTAssertFalse(edit.waitsForReviews, name)
+            XCTAssertNotEqual(edit.problem, WatchmanText.reviewsToChoose, name)
+            XCTAssertTrue(edit.canSubmit, name)
+            await phone.submit()
+            XCTAssertEqual(phone.last.kind, .watchmanGoalEdit, name)
+        }
+
+        let undo = Phone()
+        _ = try await undo.openFilled(Phone.record(revision: 1, reviews: Phone.reviews([nil, nil, nil])))
+        await undo.submit()
+        undo.model.receive(rows: [undo.row(nil, .failed, reason: .conflict, message: "tower: unset", code: "reviews_unset")])
+        undo.model.closeForm()
+        undo.model.receive(record: Phone.record(armed: true, revision: 1))
+        undo.model.takeBack()
+        await undo.model.sending?.value
+        undo.model.receiveApplied(undo.action(result: ["taken_at": .string("2026-12-10T09:30:00Z")]))
+        undo.model.receive(record: Phone.record(revision: 1))
+        undo.model.undo()
+        await undo.model.sending?.value
+        XCTAssertEqual(undo.last.kind, .watchmanUndoTakeBack)
+    }
+
     /// A phone without the `permissions` grant: the tower's reason, and the typed text and picks stay.
     func testHandOverWithoutTheGrantShowsTheRefusal() async throws {
         let phone = Phone()
