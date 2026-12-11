@@ -314,6 +314,13 @@ Both are idempotent and check the caller themselves: a socket caller must be the
 - **Working and now.** `working` comes from the snapshot. `now` comes from the `ActivityFunc` the caller passes (nil leaves it out; the CLI passes `sessionActivity`), after the snapshot closed. One read is a `git worktree list` and a transcript's tail, so a turn reads each agent once, at most 10 agents, all within 3 seconds. The rules tell the model that a missing `now` does not mean idle. An agent whose session left its target since the snapshot gets no `now`.
 - **`now` never carries a shell command.** `Activity.Text` is the owner's view (`watchman progress`) and can be a raw command. `Compose` never uses it: it takes `Detail` (a Bash description, a file name, a search query), through `watchman.Redact` before any cut, or only the tool's name. A Codex call has no `Detail`. A permission item is different: its question in `items` holds the command, redacted before its 2048-rune cut (`watchman.ItemQuestion`, `cmd/workbench_permission_wait.go`), as in the twin's own decide prompt, so the chat can explain the decision.
 - **Failures.** When the progress cannot be read, the block has no `progress`, no tasks and no events, and the turn goes on; the log has ids only (FILES-01). A done context ends the turn and starts no further read.
+- **One conversation per goal.** Taking a goal away (`watchmangoal.ClearTx`, the orchestrator's undo of a first goal) deletes its chat and its queued drafts in the same transaction, as trigger `targets_watchman_chat_ad` does for a deleted target; a later goal starts a new chat.
+
+## The orchestrator (project console, #2731)
+
+- **The goal it reads is the one the Mac and the phone show.** The brief's session line and `hand_over` take a session's goal from `watchmangoal.ShownGoalTarget`, the Go copy of `shownGoalTarget` in `WatchmanGoalQueries.swift`: under an armed target, the nearest goal from the session's target up. A `hand_over` that names no goal for a session covered that way stores a copy of that goal on the session's own target.
+- **An armed session is not asked for review choices** (checkpoints C7): `hand_over` checks who merges and who approves only when it arms a session that is not armed yet, its own row or through a target.
+- **A goal change on an armed session goes through `set_goal`, never `hand_over`**: `hand_over` arms, so it would hand back a session the owner took back meanwhile.
 
 ## Guards
 

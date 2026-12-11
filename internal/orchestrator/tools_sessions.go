@@ -120,7 +120,7 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 	}
 	// The session runs whatever the hand-over says: a failure keeps it and
 	// says why.
-	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, merge)
+	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, &merge)
 	if err != nil {
 		out.Line = fmt.Sprintf("#%d started, not handed over: %v", res.SessionID, err)
 		return out, nil

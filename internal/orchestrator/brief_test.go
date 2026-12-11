@@ -240,6 +240,32 @@ func TestOrchestratorBrief_GoalOfTheOwnTarget(t *testing.T) {
 	assert.Contains(t, brief, "armed · goal 0/2", "the session's own target's goal, not its ancestor's")
 }
 
+// TestOrchestratorBrief_GoalTheMacShows: a session covered by an armed
+// ancestor works under the nearest goal from its target up, as the Mac and
+// the phone show it (watchmangoal.ShownGoalTarget); a session armed on its
+// own under a goal of an unarmed ancestor shows none.
+func TestOrchestratorBrief_GoalTheMacShows(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	parent := newTarget(t, d, wb, "Billing", "in_progress")
+	child := newTarget(t, d, wb, "Billing page", "in_progress")
+	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	_, err := watchmangoal.Set(context.Background(), d, watchmangoal.SetRequest{TargetID: parent, Goal: "goal",
+		Criteria: []string{"shipped"}, By: "owner_ui"})
+	require.NoError(t, err)
+	s := newSession(t, d, wb, "Build billing page", child)
+	arm(t, d, "session", s)
+	brief, err := Brief(context.Background(), d, liveOf(s), wb)
+	require.NoError(t, err)
+	assert.Contains(t, brief, "armed\n", "an unarmed ancestor's goal is not the session's")
+	assert.NotContains(t, brief, "goal 0/1")
+
+	arm(t, d, "target", parent)
+	brief, err = Brief(context.Background(), d, liveOf(s), wb)
+	require.NoError(t, err)
+	assert.Contains(t, brief, "armed · goal 0/1", "the armed ancestor's goal")
+}
+
 func TestOrchestratorBrief_HiddenColumnWithTargetsShows(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)

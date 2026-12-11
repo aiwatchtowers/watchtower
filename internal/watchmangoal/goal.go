@@ -114,6 +114,38 @@ func GetTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 	return g, nil
 }
 
+// ShownGoalTarget is the target whose goal a session on targetID works
+// under, as the Mac and the phone show it: under an armed target (targetID
+// itself or an ancestor), the nearest target with a goal from targetID up;
+// otherwise targetID. It mirrors shownGoalTarget in
+// WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanGoalQueries.swift
+// step for step; a parent cycle ends the walk.
+func ShownGoalTarget(ctx context.Context, q db.Querier, targetID int64) (int64, error) {
+	visited := map[int64]bool{}
+	var nearest int64
+	covered := false
+	for id, ok := targetID, true; ok && !visited[id]; {
+		visited[id] = true
+		var hasGoal, armed bool
+		var parent sql.NullInt64
+		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?1),
+			EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?1),
+			(SELECT parent_id FROM targets WHERE id = ?1)`, id).Scan(&hasGoal, &armed, &parent)
+		if err != nil {
+			return 0, fmt.Errorf("reading the goal shown for target %d: %w", targetID, err)
+		}
+		if nearest == 0 && hasGoal {
+			nearest = id
+		}
+		covered = covered || armed
+		id, ok = parent.Int64, parent.Valid
+	}
+	if covered && nearest != 0 {
+		return nearest, nil
+	}
+	return targetID, nil
+}
+
 func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 	g := Goal{TargetID: targetID, Criteria: []Criterion{}}
 	var updated string
@@ -277,7 +309,9 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 
 // ClearTx takes the target's goal away (its criteria cascade; the events
 // are the daemon upkeep's to prune) while it is at revision, else ErrStale.
-// The revision is kept, so a goal set again starts above it.
+// The revision is kept, so a goal set again starts above it. The goal's chat
+// and its queued drafts go too, as trigger targets_watchman_chat_ad drops
+// them with the target: one conversation per goal.
 func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) error {
 	res, err := tx.ExecContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ?`, targetID, revision)
 	if err != nil {
@@ -289,6 +323,15 @@ func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) erro
 	}
 	if n == 0 {
 		return ErrStale
+	}
+	// Its messages cascade (chat_messages.conversation_id ON DELETE CASCADE).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
+		db.WatchmanGoalContextType, targetID); err != nil {
+		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_drafts
+		WHERE substr(surface_key, 1, length('watchman_goal.' || ?1 || '.')) = 'watchman_goal.' || ?1 || '.'`, targetID); err != nil {
+		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_cleared_goals (target_id, revision) VALUES (?, ?)
 		ON CONFLICT(target_id) DO UPDATE SET revision = excluded.revision`, targetID, revision); err != nil {

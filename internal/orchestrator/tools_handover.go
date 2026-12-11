@@ -70,6 +70,29 @@ func handOverReady(q db.Querier, wb int64) (string, error) {
 	return merge.Value, nil
 }
 
+// handOverReadyFor is handOverReady for a hand-over of session: a session
+// armed already (its own row, or through an armed target) is not asked
+// (checkpoints C7: saving its goal is no new arming). merge is the saved
+// auto_merge, nil when there is none to write back.
+func handOverReadyFor(ctx context.Context, q db.Querier, wb, session int64) (merge *string, err error) {
+	saved, err := handOverReady(q, wb)
+	var r *Refusal
+	if !errors.As(err, &r) {
+		if err != nil {
+			return nil, err
+		}
+		return &saved, nil
+	}
+	armings, aerr := db.WatchmanSessionArmings(ctx, q)
+	if aerr != nil {
+		return nil, aerr //nolint:wrapcheck // wrapped in db
+	}
+	if _, armed := armings[session]; armed {
+		return nil, nil
+	}
+	return nil, err
+}
+
 // reviewsRefusal asks for the review choices: on the setup card while who
 // merges is unset too, else in Project setup.
 func reviewsRefusal(mergeUnset bool) *Refusal {
@@ -103,7 +126,7 @@ func trimCriteria(c []string) []string {
 
 func handOverTool(deps ToolDeps) *tools.Tool {
 	return writeTool("hand_over",
-		"Hand a session of this project over to the Watchman with a goal and its criteria; it then decides for the session. The project's first hand-over turns Watchman learning and Agent analytics on.",
+		"Hand a session of this project over to the Watchman with a goal and its criteria; it then decides for the session. The project's first hand-over turns Watchman learning and Agent analytics on. To change the goal of a session the Watchman already has, use set_goal, never hand_over: hand_over arms, so it would hand back a session the owner took back.",
 		deps,
 		func(a *handOverArgs) error {
 			if err := needReason(&a.Reason); err != nil {
@@ -120,7 +143,7 @@ func handOverTool(deps ToolDeps) *tools.Tool {
 			return err
 		},
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a handOverArgs, call tools.Call) (any, error) {
-			merge, err := handOverReady(d, call.Binding.WorkbenchID)
+			merge, err := handOverReadyFor(ctx, d, call.Binding.WorkbenchID, a.SessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -138,7 +161,7 @@ func handOverTool(deps ToolDeps) *tools.Tool {
 // the hand-over turned Watchman on. It returns what to add to the action's
 // line: the turn-on, the learning estimate, the arming effects' warnings.
 func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Call, session int64,
-	goal string, criteria []string, merge string) (string, error) {
+	goal string, criteria []string, merge *string) (string, error) {
 	wb := call.Binding.WorkbenchID
 	target, stored, err := readHandOver(ctx, d, session)
 	if err != nil {
@@ -155,14 +178,13 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 	hd := deps.HandOver
 	hd.DB = d
 	// Read again under the write lock: the session is still this project's,
-	// and the review choices are still saved, even for a session an armed
-	// target covers (HandOver asks for them only for a new hand-over). A
-	// removed auto_merge is written back from merge.
+	// and the review choices are still saved unless the session is armed
+	// already. A removed auto_merge is written back from merge.
 	hd.Check = func(tx *sql.Tx) error {
 		if err := sessionInTx(ctx, tx, wb, session); err != nil {
 			return err
 		}
-		_, err := handOverReady(tx, wb)
+		_, err := handOverReadyFor(ctx, tx, wb, session)
 		var r *Refusal
 		if errors.As(err, &r) && r.Code == RefusedMergeUnset {
 			return nil
@@ -171,7 +193,7 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 	}
 	res, err := watchmangoal.HandOver(ctx, hd, watchmangoal.HandOverRequest{
 		SessionID: session, TargetID: target, Goal: goal, Criteria: criteria,
-		AutoMerge: &merge, Origin: "orchestrator", Revision: stored.Revision,
+		AutoMerge: merge, Origin: "orchestrator", Revision: stored.Revision,
 	})
 	switch {
 	case errors.Is(err, watchmangoal.ErrStale):
@@ -206,7 +228,10 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 
 // readHandOver is the session's target (0 = none) and that target's stored
 // goal (zero = none), in one read; a session gone or being deleted is not
-// found.
+// found. Without a goal of its own, a session an armed ancestor covers works
+// under the goal the Mac and the phone show (watchmangoal.ShownGoalTarget):
+// its text and criteria come back, at revision 0, so the hand-over stores
+// them on the session's own target.
 func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchmangoal.Goal, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -222,12 +247,19 @@ func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchman
 	if !target.Valid {
 		return 0, watchmangoal.Goal{}, nil
 	}
-	g, err := watchmangoal.GetTx(ctx, tx, target.Int64)
+	shown, err := watchmangoal.ShownGoalTarget(ctx, tx, target.Int64)
+	if err != nil {
+		return 0, watchmangoal.Goal{}, err //nolint:wrapcheck // names the target
+	}
+	g, err := watchmangoal.GetTx(ctx, tx, shown)
 	if errors.Is(err, sql.ErrNoRows) {
 		return target.Int64, watchmangoal.Goal{}, nil
 	}
 	if err != nil {
 		return 0, watchmangoal.Goal{}, err //nolint:wrapcheck // names the target
+	}
+	if shown != target.Int64 {
+		g = watchmangoal.Goal{Goal: g.Goal, Criteria: g.Criteria} // a copy: the own target has none, revision 0
 	}
 	return target.Int64, g, nil
 }

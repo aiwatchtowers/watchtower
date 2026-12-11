@@ -564,26 +564,77 @@ func TestOrchestratorWrites_ProjectCheckedInTheWrite(t *testing.T) {
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, target))
 }
 
-// TestOrchestratorHandOver_ReviewRemovedUnderTargetArmsNothing: a session
-// covered through its armed target, whose review choice is removed after the
-// check, gets no arming row of its own.
-func TestOrchestratorHandOver_ReviewRemovedUnderTargetArmsNothing(t *testing.T) {
+// TestOrchestratorHandOver_ArmedSessionNotAskedForReviews: checkpoints C7 —
+// a hand-over of a session already armed (its own row, or through its
+// target) saves its goal without asking who merges or who approves, even
+// when the choice goes between the check and the write; an unarmed session
+// is still asked.
+func TestOrchestratorHandOver_ArmedSessionNotAskedForReviews(t *testing.T) {
 	fx := newToolFx(t)
-	fx.ready("off")
 	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
-	s := newSession(t, fx.d, fx.wb, "billing", target)
+	covered := newSession(t, fx.d, fx.wb, "billing", target)
 	arm(t, fx.d, "target", target)
+	own := newSession(t, fx.d, fx.wb, "invoices", 0)
+	arm(t, fx.d, "session", own)
+	unarmed := newSession(t, fx.d, fx.wb, "payments", 0)
+
+	for _, s := range []int64{covered, own} {
+		rc, err := fx.call("hand_over", handOverCall(s))
+		require.NoError(t, err)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		assert.True(t, fx.armed(s))
+	}
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, fx.wb),
+		"no choice is written for the project")
+
+	rc, err := fx.call("hand_over", handOverCall(unarmed))
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, RefusedReviewsUnset, refusalOf(t, rc).Code)
+	assert.False(t, fx.armed(unarmed))
+
+	// A review choice removed after the check: an armed session's goal is
+	// still saved.
+	fx.ready("off")
 	fx.fake.beforeWrite = func() error {
 		_, err := fx.d.Exec(`DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = 'review_spec'`, fx.wb)
 		return err
 	}
-	rc, err := fx.call("hand_over", handOverCall(s))
+	call := handOverCall(covered)
+	call["goal"] = "The billing page ships today"
+	rc, err = fx.call("hand_over", call)
 	require.NoError(t, err)
-	require.Equal(t, "failed", rc.Status)
-	assert.Equal(t, RefusedReviewsUnset, refusalOf(t, rc).Code)
-	assert.Equal(t, db.ErrReviewsUnset.Error(), rc.Error)
-	assert.False(t, fx.armed(s))
-	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	g, err := watchmangoal.Get(context.Background(), fx.d, target)
+	require.NoError(t, err)
+	assert.Equal(t, "The billing page ships today", g.Goal)
+}
+
+// TestOrchestratorHandOver_CoveredTakesTheShownGoal: a session covered by an
+// armed ancestor works under that ancestor's goal (as the Mac and the phone
+// show it); a hand-over that names no goal hands it over with that goal,
+// stored on the session's own target.
+func TestOrchestratorHandOver_CoveredTakesTheShownGoal(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	parent := newTarget(t, fx.d, fx.wb, "Billing", "in_progress")
+	child := newTarget(t, fx.d, fx.wb, "Billing page", "in_progress")
+	exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	_, err := watchmangoal.Set(context.Background(), fx.d, watchmangoal.SetRequest{TargetID: parent, Goal: "Billing ships",
+		Criteria: []string{"invoices go out"}, By: "owner_ui"})
+	require.NoError(t, err)
+	arm(t, fx.d, "target", parent)
+	s := newSession(t, fx.d, fx.wb, "billing", child)
+
+	rc, err := fx.call("hand_over", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	g, err := watchmangoal.Get(context.Background(), fx.d, child)
+	require.NoError(t, err)
+	assert.Equal(t, "Billing ships", g.Goal)
+	require.Len(t, g.Criteria, 1)
+	assert.Equal(t, "invoices go out", g.Criteria[0].Text)
+	assert.True(t, fx.armed(s))
 }
 
 // TestOrchestratorHandOver_UndoRecordsTheArming: the undo row says whether

@@ -245,7 +245,12 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 		return nil, marks, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)
 	}
 	defer rows.Close()
-	var liveLines, otherLines []string
+	type sessionLine struct {
+		parts  []string
+		target int64
+		live   bool
+	}
+	var lines []sessionLine
 	for rows.Next() {
 		var id, target, ask int64
 		var title, targetText, agentState string
@@ -288,37 +293,33 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 		if armed {
 			parts = append(parts, "armed")
 		}
-		if g, ok := sessionGoal(goals, id, target); ok {
-			parts = append(parts, fmt.Sprintf("goal %d/%d", g.Met, g.Total))
+		lines = append(lines, sessionLine{parts: parts, target: target, live: isLive})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, marks, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)
+	}
+	rows.Close()
+	var liveLines, otherLines []string
+	for _, l := range lines {
+		// The goal the Mac and the phone show for the session.
+		if l.target > 0 {
+			shown, err := watchmangoal.ShownGoalTarget(ctx, d, l.target)
+			if err != nil {
+				return nil, marks, err //nolint:wrapcheck // names the target
+			}
+			if i := slices.IndexFunc(goals, func(g watchmangoal.GoalRow) bool { return g.TargetID == shown }); i >= 0 {
+				l.parts = append(l.parts, fmt.Sprintf("goal %d/%d", goals[i].Met, goals[i].Total))
+			}
 		}
-		line := strings.Join(parts, " · ")
-		if isLive {
+		line := strings.Join(l.parts, " · ")
+		if l.live {
 			liveLines = append(liveLines, line)
 		} else {
 			otherLines = append(otherLines, line)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, marks, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)
-	}
 	sec.lines = append(liveLines, otherLines...)
 	return sec, marks, nil
-}
-
-// sessionGoal is the goal a session works under: its own target's, else one
-// that lists it (an ancestor's goal lists the sessions under it).
-func sessionGoal(goals []watchmangoal.GoalRow, session, target int64) (watchmangoal.GoalRow, bool) {
-	for _, g := range goals {
-		if target > 0 && g.TargetID == target {
-			return g, true
-		}
-	}
-	for _, g := range goals {
-		if slices.Contains(g.Sessions, session) {
-			return g, true
-		}
-	}
-	return watchmangoal.GoalRow{}, false
 }
 
 // briefAsks lists the workbench's open asks, newest first.
