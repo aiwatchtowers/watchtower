@@ -43,6 +43,12 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case inboxWatch = "inbox.watch"
     case inboxItemsRead = "inbox_items.read"
     case meetingsDelete = "meetings.delete"
+    case orchestratorClear = "orchestrator.clear"
+    case orchestratorConfirm = "orchestrator.confirm"
+    case orchestratorFeed = "orchestrator.feed"
+    case orchestratorNowRefresh = "orchestrator.now_refresh"
+    case orchestratorSetup = "orchestrator.setup"
+    case orchestratorUndo = "orchestrator.undo"
     case outputsDismiss = "outputs.dismiss"
     case outputsDone = "outputs.done"
     case outputsRead = "outputs.read"
@@ -114,6 +120,12 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .inboxWatch: false
         case .inboxItemsRead: false
         case .meetingsDelete: false
+        case .orchestratorClear: false
+        case .orchestratorConfirm: false
+        case .orchestratorFeed: true
+        case .orchestratorNowRefresh: false
+        case .orchestratorSetup: true
+        case .orchestratorUndo: false
         case .outputsDismiss: false
         case .outputsDone: false
         case .outputsRead: false

@@ -1078,7 +1078,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
 	// The Watchman tab's Now paragraph (#2731): the same port tells which
 	// sessions run. The refresher goes to the tower's Refresh (Task 8).
-	d.SetOrchestratorNow(orchestratorLive(messagePort))
+	orchestratorNow := d.SetOrchestratorNow(orchestratorLive(messagePort))
 	// The sweep's relaunch is background work: the reviewer carries its
 	// origin (D20 of #1886).
 	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
@@ -1210,9 +1210,13 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	bg := &towerBackground{}
 	lines, stopLines := chatLineDelivery(ctx, twinLines, d.WatchmanTwinRunning)
 	defer bg.wait()
+	act := towerActDeps(cfg, database, lines, d.WakeAutomations, bg.run)
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
-		Act:              towerActDeps(cfg, database, lines, d.WakeAutomations, bg.run),
+		Act:              act,
+		// The registry inbox.act decides with: it has the orchestrator's
+		// write tools (buildDeliveringRegistry).
+		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh},
 	}, logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too

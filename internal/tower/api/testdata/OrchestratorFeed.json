@@ -1,0 +1,102 @@
+{
+  "entries": [
+    {
+      "id": "message-7",
+      "at": "2026-12-10T09:00:00.5Z",
+      "kind": "message",
+      "sort_key": "01765357200500000000.0.00000000000000000007.message-7",
+      "message": {
+        "message_id": 7,
+        "role": "user",
+        "text": "Hand feature/billing to the Watchman",
+        "status": "done",
+        "turn_id": "t1"
+      }
+    },
+    {
+      "id": "action-42",
+      "at": "2026-12-10T09:00:01Z",
+      "kind": "action",
+      "sort_key": "01765357201000000000.1.00000000000000000042.action-42",
+      "action": {
+        "action_id": 42,
+        "tool": "set_watchman_setting",
+        "args_json": "{\"key\":\"auto_merge\",\"reason\":\"the owner asked\",\"value\":\"off\"}",
+        "reason": "the owner asked",
+        "status": "applied",
+        "result_json": "{\"line\":\"Who merges: me\"}",
+        "error": "",
+        "turn_id": "t1",
+        "cleared": true,
+        "moved_from": 0,
+        "undo": {
+          "kind": "set_watchman_setting",
+          "undone_at": ""
+        },
+        "interrupted": "auto_merge is off now; change it in Project setup"
+      }
+    },
+    {
+      "id": "watchman-3-2026-12-10",
+      "at": "2026-12-10T10:00:00Z",
+      "kind": "watchman",
+      "sort_key": "01765360800000000000.2.00000000000000000009.watchman-3-2026-12-10",
+      "watchman": {
+        "session_id": 3,
+        "target_id": 0,
+        "session_title": "billing",
+        "day": "2026-12-10",
+        "items": [
+          {
+            "id": 9,
+            "source": "item",
+            "at": "2026-12-10T10:00:00Z",
+            "kind": "ask",
+            "state": "done",
+            "outcome": "answered",
+            "question": "Ship it?",
+            "choice": "yes",
+            "rationale": "the tests pass",
+            "park_reason": "",
+            "decision": "",
+            "why": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "merge-11",
+      "at": "2026-12-10T11:00:00Z",
+      "kind": "merge",
+      "sort_key": "01765364400000000000.3.00000000000000000011.merge-11",
+      "merge": {
+        "item_id": 11,
+        "session_id": 3,
+        "target_id": 8,
+        "since": "2026-12-10T11:00:00Z",
+        "card": {
+          "pr": 12,
+          "base": "main",
+          "branch": "feature/billing",
+          "title": "Billing page",
+          "has_ci": true,
+          "not_landed_at": "2026-12-10T11:30:00Z"
+        },
+        "ask": "Merge it?"
+      }
+    },
+    {
+      "id": "coach-2",
+      "at": "2026-12-10T12:00:00Z",
+      "kind": "coach",
+      "sort_key": "01765368000000000000.4.00000000000000000002.coach-2",
+      "coach": {
+        "proposal_id": 2,
+        "title": "Run the tests first",
+        "why": "twice corrected",
+        "kind": "add",
+        "destination": "session"
+      }
+    }
+  ]
+}
