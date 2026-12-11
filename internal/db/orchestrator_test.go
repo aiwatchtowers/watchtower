@@ -559,3 +559,46 @@ func TestMigration00225_DownKeepsOwnerOverride(t *testing.T) {
 	assert.Equal(t, "ask", got["stop_session"])
 	assert.Len(t, got, len(orchestratorSeed))
 }
+
+// workbench_board_columns.id has no AUTOINCREMENT, so deleting the max-id
+// column and creating another one reuses its id. The CAS compares the whole
+// stored definition with the state the action left, so the undo is refused and
+// writes nothing.
+func TestReplaceBoardColumnsIf_RefusesAfterIdReuse(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	before, err := d.ReplaceBoardColumns(wb, BoardColumns{Columns: []BoardColumn{
+		{Status: "todo", Title: "Backlog"}, {Status: "todo", Title: "Ready"}}})
+	require.NoError(t, err)
+	ready := before.Columns[1]
+	res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end, status, project_id, board_column_id) VALUES ('t', '2026-01-01', '2026-12-31', 'todo', ?, ?)`, wb, ready.ID)
+	require.NoError(t, err)
+	target, _ := res.LastInsertId()
+	var cards map[int64][]int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		cards, err = BoardColumnTargetsTx(tx, wb)
+		return err
+	}))
+
+	after, err := d.ReplaceBoardColumns(wb, BoardColumns{Columns: before.Columns[:1]})
+	require.NoError(t, err)
+	// The owner adds a column; SQLite hands it the deleted max id.
+	later, err := d.ReplaceBoardColumns(wb, BoardColumns{Columns: []BoardColumn{after.Columns[0], {Status: "todo", Title: "Other"}}})
+	require.NoError(t, err)
+	require.Equal(t, ready.ID, later.Columns[1].ID, "the id is reused")
+
+	var ok bool
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		ok, err = ReplaceBoardColumnsIf(tx, wb, after, before, cards)
+		return err
+	}))
+	assert.False(t, ok, "the undo is refused")
+	got, err := d.GetBoardColumns(wb)
+	require.NoError(t, err)
+	assert.Equal(t, later, got, "nothing written")
+	var col sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, target).Scan(&col))
+	assert.False(t, col.Valid, "the card is not put into the unrelated column")
+}
