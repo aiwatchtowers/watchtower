@@ -146,7 +146,6 @@ final class WatchmanCenter {
     /// tray's sheet does not open and says why.
     /// Sheets whose check after a workbench merge failed: their next Reload
     /// checks again.
-    @ObservationIgnored private var recheckPending: Set<UUID> = []
     @ObservationIgnored var readTrayStandings: (@Sendable () async throws -> [Int64: WatchmanTrayStanding])?
     /// The sheet's Project settings: the workbench's Watchman pane. nil: no link.
     @ObservationIgnored var openProjectSettings: ((_ workbench: Int64) -> Void)?
@@ -1166,7 +1165,7 @@ final class WatchmanCenter {
             // Only who approves was refused, but the goal changed too: as on
             // any goal conflict, the typed text stays with the line, and the
             // next Reload goes on from the stored goal.
-            let moved = now.workbenchID != goal.snapshot.workbenchID || recheckPending.remove(token) != nil
+            let moved = now.workbenchID != goal.snapshot.workbenchID || goal.checkPending
             if !goal.isStale, !goal.rebase(now) {
                 goal.markStale()
                 sheetError = WatchmanArmingCopy.changedElsewhere
@@ -1197,13 +1196,13 @@ final class WatchmanCenter {
     /// gets the new project's name and warnings. The line to show; a failed
     /// check keeps Hand over off until the next Reload.
     private func recheck(_ token: UUID, _ goal: WatchmanArmSheetModel, _ now: WatchmanGoalSnapshot) async -> String? {
-        guard let request = sheet else { return nil }
+        // A goal edit saves without touching the arming: nothing to check.
+        guard let request = sheet, request.content.mode != .goal else { return nil }
         let checked = await check(request.scope)
         guard sheet?.token == token else { return nil }
         switch checked {
         case let .failed(message):
-            goal.markReviewsStale()
-            recheckPending.insert(token)
+            goal.setCheckPending(true)
             return WatchmanArmingCopy.armFailed(message)
         case let .reply(reply):
             let names = (reply.sessions ?? []).map { id in
@@ -1211,7 +1210,9 @@ final class WatchmanCenter {
             }
             sheet?.content = .handOver(
                 request.scope, workbench: now.workbenchName, reply: reply,
-                subject: request.content.subject ?? subject(request.scope, nil), sessions: names)
+                subject: request.content.subject ?? subject(request.scope, nil), sessions: names,
+                notice: request.content.notice)
+            goal.setCheckPending(false)
             return nil
         }
     }

@@ -1711,6 +1711,134 @@ final class WatchmanArmSheetTests: XCTestCase {
         ])
     }
 
+    /// The session in workbench 2 after a merge, as `Self.goal` but moved.
+    nonisolated private static func moved(
+        _ goal: String = "Ship it", _ criteria: [String] = ["Tests pass"], revision: Int = 3, ownRow: Bool = false
+    ) -> WatchmanGoalSnapshot {
+        WatchmanGoalSnapshot(scope: .session(5), workbenchID: 2, sessionTarget: 9, text: "Export settings", goal: goal,
+                             criteria: criteria, revision: revision, ownRow: ownRow, workbenchName: "acme-api")
+    }
+
+    /// A session's hand-over refused for who approves, Reload pending.
+    private func refusedForReviews(_ runner: Runner, _ store: Store) async throws -> (WatchmanCenter, UUID) {
+        runner.reply("settings", Self.approvers([:]))
+        runner.reply("arm", #"{"ok":false,"error":"Who approves was set elsewhere. Check it, then hand over again"}"#,
+                     exitCode: 1)
+        let center = center(runner, store)
+        _ = try await opened(center)
+        let token = try XCTUnwrap(center.sheet?.token)
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.reviewsSetElsewhere)
+        return (center, token)
+    }
+
+    /// The goal editor stays one after a merge: Reload runs no arm check and
+    /// Save writes the goal alone.
+    func testGoalEditReloadAfterMergeStaysAGoalEdit() async throws {
+        let runner = Runner()
+        let store = Store(Self.goal("Ship it", ["Tests pass"], revision: 3, ownRow: true))
+        let center = center(runner, store)
+        await center.editGoal(sessionID: 5, title: "Export settings")
+        let sheet = try XCTUnwrap(center.sheet)
+        let model = try XCTUnwrap(sheet.goal)
+        try add("Docs", to: model)
+        store.set(Self.goal("Other", ["x"], revision: 3, target: 12))
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.changedElsewhere)
+
+        store.set(Self.moved(revision: 4, ownRow: true))
+        await center.reloadSheet(token: sheet.token)
+        XCTAssertEqual(center.sheet?.content.title, "Goal and criteria")
+        XCTAssertEqual(runner.args("check"), [])
+        try add("Docs", to: model)
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        XCTAssertEqual(runner.args("set").count, 1)
+        XCTAssertEqual(runner.args("arm"), [])
+    }
+
+    /// A failed arm check after a merge keeps Hand over off, even once who
+    /// approves reads well again; only a check that succeeds lets it on.
+    func testFailedRecheckKeepsHandOverOff() async throws {
+        let runner = Runner()
+        let store = Store(Self.stored)
+        let (center, token) = try await refusedForReviews(runner, store)
+        let model = try XCTUnwrap(center.sheet?.goal)
+        store.set(Self.moved())
+        runner.reply("settings", "", exitCode: 1, stderr: "error: locked")
+        runner.reply("check", "", exitCode: 1, stderr: "error: locked")
+        await center.reloadSheet(token: token)
+        XCTAssertFalse(model.canSave)
+
+        runner.reply("settings", Self.approvers(SetupFixtures.allWatchman))
+        await center.retryReviews(token: token)
+        XCTAssertEqual(model.reviews, .fixed(SetupFixtures.allWatchman))
+        XCTAssertFalse(model.canSave, "the arm check has not succeeded yet")
+        XCTAssertTrue(model.canReload)
+
+        runner.reply("check", #"{"ok":true,"first_time":true,"protection_warning":"acme-api: main is not protected"}"#)
+        await center.reloadSheet(token: token)
+        XCTAssertTrue(model.canSave)
+        XCTAssertEqual(center.sheet?.content.warnings, ["acme-api: main is not protected"])
+    }
+
+    /// A goal conflict right after a failed check: the next Reload still
+    /// checks.
+    func testGoalConflictAfterFailedRecheckChecksAgain() async throws {
+        let runner = Runner()
+        let store = Store(Self.stored)
+        let (center, token) = try await refusedForReviews(runner, store)
+        store.set(Self.moved())
+        runner.reply("settings", Self.approvers(SetupFixtures.allWatchman))
+        runner.reply("check", "", exitCode: 1, stderr: "error: locked")
+        await center.reloadSheet(token: token)
+        let checks = runner.args("check").count
+
+        store.set(Self.moved("Theirs", ["Their check"], revision: 4))
+        await center.reloadSheet(token: token)
+        XCTAssertEqual(center.sheetError, Copy.changedElsewhere)
+
+        runner.reply("check", #"{"ok":true,"first_time":true,"protection_warning":"acme-api: main is not protected"}"#)
+        await center.reloadSheet(token: token)
+        XCTAssertEqual(runner.args("check").count, checks + 1)
+        XCTAssertEqual(center.sheet?.content.warnings, ["acme-api: main is not protected"])
+        XCTAssertTrue(try XCTUnwrap(center.sheet?.goal).canSave)
+    }
+
+    /// The instruction-changed line survives the check after a merge, as the
+    /// typed instruction does.
+    func testRecheckKeepsTheNotice() async throws {
+        let runner = Runner()
+        let store = Store(Self.stored)
+        let center = center(runner, store)
+        let text = Text()
+        struct Locked: Error {}
+        let fails = Text()
+        center.readInstruction = { _ in
+            if fails.value == "yes" { throw Locked() }
+            return text.value
+        }
+        center.openProjectSettings = { _ in }
+        runner.reply("settings", Self.approvers([:]))
+        _ = try await opened(center)
+        try leave(center, "mine")
+        fails.value = "yes"
+        _ = try await opened(center)
+        let token = try XCTUnwrap(center.sheet?.token)
+        XCTAssertEqual(center.sheet?.content.notice, Copy.instructionNotRead)
+        runner.reply("arm", #"{"ok":false,"error":"Who approves was set elsewhere. Check it, then hand over again"}"#,
+                     exitCode: 1)
+        await center.confirmShown("mine")
+        XCTAssertEqual(center.sheetError, Copy.reviewsSetElsewhere)
+
+        store.set(Self.moved())
+        runner.reply("check", #"{"ok":true,"first_time":true}"#)
+        await center.reloadSheet(token: token)
+        XCTAssertNil(center.sheetError)
+        XCTAssertEqual(center.sheet?.content.title, Copy.sheetTitle("#5"))
+        XCTAssertEqual(center.sheet?.content.notice, Copy.instructionNotRead)
+    }
+
     /// Reload after only who approves was refused finds the goal saved
     /// elsewhere too: as on any goal conflict, the typed text stays with the
     /// changed-elsewhere line, and only the next Reload replaces it.

@@ -72,6 +72,10 @@ package final class WatchmanArmSheetModel {
     /// Go refused the approvers sent (set or removed elsewhere): Hand over
     /// waits for a Reload, which reads them again and keeps what is typed.
     package private(set) var reviewsStale = false
+    /// The arm check after a move to another workbench failed: Hand over
+    /// waits until a Reload's check succeeds; reading who approves again
+    /// does not lift it.
+    package private(set) var checkPending = false
     package var goal: String
     package private(set) var criteria: [Criterion]
     package private(set) var draft: DraftState = .none
@@ -197,7 +201,7 @@ package final class WatchmanArmSheetModel {
     /// Who approves is unread, or Go refused it: nothing is handed over.
     private var reviewsBlock: Bool {
         if case .unread = reviews { return true }
-        return reviewsStale
+        return reviewsStale || checkPending
     }
 
     // MARK: - Who approves
@@ -221,6 +225,8 @@ package final class WatchmanArmSheetModel {
     }
 
     package func markReviewsStale() { reviewsStale = true }
+
+    package func setCheckPending(_ pending: Bool) { checkPending = pending }
 
     // MARK: - The draft
 
@@ -272,7 +278,7 @@ package final class WatchmanArmSheetModel {
     /// is nothing to go on with.
     /// Who approves alone was refused: Reload reads it again.
     package var canReload: Bool {
-        isStale ? !(isTakenBack && snapshot.sessionTarget == 0) : reviewsStale
+        isStale ? !(isTakenBack && snapshot.sessionTarget == 0) : reviewsStale || checkPending
     }
 
     package func handOver(instruction: String?) -> WatchmanHandOver {
