@@ -392,6 +392,28 @@ func TestOrchestratorTurn_ProviderErrorEndsCleanly(t *testing.T) {
 	assert.Zero(t, actions)
 }
 
+// TestOrchestratorTurn_SettlesThePreviousTurnsActions: a new turn holds the
+// turn lock, so the previous turn's process is gone; its action left
+// executing is settled interrupted before the new turn reads the chat.
+func TestOrchestratorTurn_SettlesThePreviousTurnsActions(t *testing.T) {
+	stub := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncat > /dev/null\nexit 1\n"), 0o755))
+	e := newOrchestratorComposeEnv(t, stub)
+	var wb string
+	require.NoError(t, e.d.QueryRow(`SELECT context_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&wb))
+	res, err := e.d.Exec(`INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status) VALUES ('set_project_goal', '{"text":"Ship billing"}', 'asked', 'orchestrator', ?, ?, ?, 'k0', 'executing')`,
+		e.conv, db.OrchestratorContextType, wb)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.orchestratorArgs("k1")...)
+	var status, reason string
+	require.NoError(t, e.d.QueryRow(`SELECT status, error FROM agent_actions WHERE id = ?`, id).Scan(&status, &reason))
+	assert.Equal(t, "failed", status)
+	assert.Equal(t, orchestrator.InterruptedReason, reason)
+}
+
 // TestOrchestratorTurn_ResendAfterClear: Clear deletes the messages, the turn
 // key stays, so a resend of the turn is turn_exists and calls no model.
 func TestOrchestratorTurn_ResendAfterClear(t *testing.T) {

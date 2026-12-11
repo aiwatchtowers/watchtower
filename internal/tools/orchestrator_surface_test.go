@@ -124,3 +124,56 @@ func TestOrchestratorTools_TurnGateRefusesWrites(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, pending, "a refused write writes no row")
 }
+
+// TestTools_AskFirstHoldsATrustedWrite: a tool's AskFirst answering true, or
+// failing, records the call pending although its trust is execute, and
+// nothing runs; false runs it at once. NormalizeBound's args, read with the
+// binding, are what is stored and asked about.
+func TestTools_AskFirstHoldsATrustedWrite(t *testing.T) {
+	d := openDB(t)
+	wb := seedWorkbench(t, d, "acme-web")
+	reg, ran := orchestratorRegistry(t, d)
+	tl, ok := reg.Get("stop_session")
+	require.True(t, ok)
+	var answer bool
+	var askErr error
+	var seen []string
+	tl.NormalizeBound = func(_ context.Context, _ *db.DB, raw json.RawMessage, b Binding) (json.RawMessage, error) {
+		var a orchArgs
+		require.NoError(t, json.Unmarshal(raw, &a))
+		a.Text = "pinned in " + strconv.FormatInt(b.WorkbenchID, 10)
+		return json.Marshal(a)
+	}
+	tl.AskFirst = func(_ context.Context, _ *db.DB, raw json.RawMessage, _ Binding) (bool, error) {
+		seen = append(seen, string(raw))
+		return answer, askErr
+	}
+	b := Binding{Surface: SurfaceOrchestrator, ConversationID: 1, ContextType: db.OrchestratorContextType,
+		ContextID: strconv.FormatInt(wb, 10), WorkbenchID: wb,
+		TurnGate: func(string, json.RawMessage) error { return nil }}
+	ctx := context.Background()
+	args := json.RawMessage(`{"text":"x","reason":"r"}`)
+	pinned := `{"text":"pinned in ` + strconv.FormatInt(wb, 10) + `","reason":"r"}`
+
+	answer = true
+	rc, err := reg.Propose(ctx, "stop_session", args, b)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", rc.Status)
+	row, err := d.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.JSONEq(t, pinned, row.ArgsJSON, "the bound normalize's args are stored")
+
+	answer, askErr = false, errors.New("cannot read")
+	rc, err = reg.Propose(ctx, "stop_session", args, b)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", rc.Status, "an error asks too")
+	assert.Empty(t, *ran)
+
+	askErr = nil
+	rc, err = reg.Propose(ctx, "stop_session", args, b)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", rc.Status)
+	assert.Len(t, *ran, 1)
+	require.Len(t, seen, 3)
+	assert.JSONEq(t, pinned, seen[0], "AskFirst sees the normalized args")
+}

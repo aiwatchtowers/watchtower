@@ -255,6 +255,16 @@ type Tool struct {
 	// approval is of the resolved action, not of a string that gets
 	// re-interpreted at apply time. Optional; nil leaves args unchanged.
 	Normalize func(ctx context.Context, d *db.DB, args json.RawMessage) (json.RawMessage, error)
+	// NormalizeBound is Normalize for what depends on the binding (the
+	// stored value a chat's setup edit starts from, read in the bound
+	// workbench): it runs once in Propose, after Scope, and its args are the
+	// ones stored and executed. Optional.
+	NormalizeBound func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (json.RawMessage, error)
+	// AskFirst is asked in Propose after the args are normalized: true, or
+	// an error, records the row pending (a Confirm card) whatever the trust
+	// says, so a write toward less control waits for the owner's tap.
+	// Optional.
+	AskFirst func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (bool, error)
 
 	// ValidateBinding runs the argument checks that depend on where the call
 	// comes from (create_target's parent_id, accepted on the inbox surface
@@ -696,7 +706,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if err != nil {
 		return Receipt{}, err
 	}
-	trust, auto, err := r.resolveTrust(t, args, b)
+	trust, auto, err := r.resolveTrust(ctx, t, args, b)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -918,6 +928,16 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err := t.scope(ctx, r.db, args, b); err != nil {
 		return nil, b, err
 	}
+	if t.NormalizeBound != nil {
+		bound, err := t.NormalizeBound(ctx, r.db, args, b)
+		if err != nil {
+			return nil, b, err
+		}
+		if !json.Valid(bound) {
+			return nil, b, fmt.Errorf("normalize: tool %q returned invalid JSON", t.Name)
+		}
+		args = bound
+	}
 	if t.AcceptsWorkbenchArg && KnownChatSurface(b.Surface) && b.Surface != SurfaceOrchestrator {
 		// A chat row keeps the chat's context, not the workbench's
 		// (newProposalRow): the resolved workbench rides in its args.
@@ -1011,7 +1031,8 @@ func directApplyGate(t *Tool, b Binding) error {
 
 // resolveTrust decides how this one call runs. External is always ask —
 // including a ProposeUnderDirectApply tool in a direct-apply session, which is
-// therefore recorded pending and waits for the owner's Approve:
+// therefore recorded pending and waits for the owner's Approve, and so is a
+// call the tool's AskFirst answers true for (or fails on), whatever follows:
 // SetTrust refuses `execute` for an external tool, but db.SetToolTrust does
 // not, and a trust row keyed by tool NAME outlives a tool later being marked
 // External — the read side decides too (AGENT-03). DirectApply is execute for
@@ -1020,9 +1041,16 @@ func directApplyGate(t *Tool, b Binding) error {
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
-func (r *Registry) resolveTrust(t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
+func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
 	if !t.runsHere() {
 		return TrustAsk, false, nil // pending, for the process that delivers
+	}
+	if t.AskFirst != nil {
+		// An error asks too: a write that cannot tell whether it loosens
+		// waits for the owner rather than running.
+		if ask, err := t.AskFirst(ctx, r.db, args, b); ask || err != nil {
+			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
+		}
 	}
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)

@@ -61,6 +61,8 @@ type fakeSessions struct {
 	beforeWrite  func() error
 	inWrite      func() error
 	git          watchman.GitRunner // nil = a repository with 7 commits
+	workspace    string             // ToolDeps.Workspace: the limits sidecar's home
+	now          func() time.Time   // nil = the wall clock
 }
 
 func (f *fakeSessions) gitRunner() watchman.GitRunner {
@@ -93,9 +95,22 @@ func (f *fakeSessions) newSessionRowIn(wb, target int64, dir string) int64 {
 	return id
 }
 
+// clock reads f.now at each call, so a test may set it after the tools are
+// built.
+func (f *fakeSessions) clock() func() time.Time {
+	return func() time.Time {
+		if f.now != nil {
+			return f.now()
+		}
+		return time.Now()
+	}
+}
+
 func (f *fakeSessions) deps() ToolDeps {
 	answerer := askanswer.New(askanswer.Deps{DB: f.d, Sessions: noHost{}})
 	return ToolDeps{
+		Workspace: f.workspace,
+		Now:       f.clock(),
 		Run: func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 			f.hit("run")
 			r, ok := f.runs[id]
@@ -162,6 +177,7 @@ func (f *fakeSessions) deps() ToolDeps {
 				return nil
 			},
 			Git: f.gitRunner(),
+			Now: f.clock(),
 		},
 		WakeLearner: func() { f.learnerWakes++ },
 	}
@@ -188,7 +204,7 @@ func newToolFx(t *testing.T) *toolFx {
 	fx.wb = newWorkbench(t, d)
 	fx.conv = newChat(t, d, fx.wb)
 	newOwnerTurn(t, d, fx.conv, "do it", "t1", time.Now())
-	fx.fake = &fakeSessions{d: d, runs: map[int64]askanswer.LiveRun{}, launch: map[int64]uint64{}}
+	fx.fake = &fakeSessions{d: d, runs: map[int64]askanswer.LiveRun{}, launch: map[int64]uint64{}, workspace: t.TempDir()}
 	fx.reg = tools.New(d)
 	for _, tl := range WriteTools(fx.fake.deps()) {
 		require.NoError(t, fx.reg.Register(tl))
@@ -265,10 +281,21 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 		{"hand_over", map[string]any{"session_id": s, "goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}},
 		{"take_back", map[string]any{"session_id": s}},
 		{"set_goal", map[string]any{"target_id": target, "goal": "The billing page ships", "criteria": []string{"the invoices render"}}},
+		{"move_target", map[string]any{"target_id": target, "status": "in_review"}},
+		{"set_instructions", map[string]any{"field": "session", "text": "Run the billing tests first."}},
+		{"set_board_columns", map[string]any{"columns": []map[string]any{{"status": "todo", "title": "Backlog"}}}},
+		{"set_watchman_setting", map[string]any{"key": "review_plan", "value": "me"}},
+		{"add_hard_limit", map[string]any{"kind": "command", "pattern": "git push --force"}},
+		{"set_project_goal", map[string]any{"text": "The billing page ships."}},
+		{"undo", map[string]any{}}, // the action before it
 	}
 	require.Len(t, cases, len(WriteTools(ToolDeps{})), "every tool is exercised")
 	fx.ready("off")
+	var last int64
 	for _, c := range cases {
+		if c.tool == "undo" {
+			c.args["action_id"] = last
+		}
 		rc, err := fx.call(c.tool, c.args)
 		require.NoError(t, err, c.tool)
 		require.Equal(t, "applied", rc.Status, "%s: %s", c.tool, rc.Error)
@@ -278,6 +305,7 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 		assert.Equal(t, strconv.FormatInt(fx.wb, 10), row.ContextID, c.tool)
 		assert.Equal(t, fx.conv, row.ConversationID, c.tool)
 		assert.Equal(t, "t1", row.TurnID, c.tool)
+		last = rc.ActionID
 		res := resultOf(t, rc)
 		assert.NotEmpty(t, res.Line, c.tool)
 		if c.tool == "start_project_session" || c.tool == "restart_session" {

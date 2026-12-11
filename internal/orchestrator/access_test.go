@@ -103,3 +103,29 @@ func TestOrchestratorTurnOrigin_StalePhone(t *testing.T) {
 		assert.Equal(t, c.want, TurnOrigin(c.origin, c.sent, now), "%+v", c)
 	}
 }
+
+// TestOrchestratorTools_SeedEqualsWriteTools: the 00225 seed's execute rows,
+// the surface's write names and the registered write tools are one list, so
+// no write tool runs on a missing trust row and no seed row names a tool
+// that is gone.
+func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {
+	fx := newToolFx(t)
+	rows, err := fx.d.Query(`SELECT tool FROM tool_trust WHERE surface = ? AND trust = 'execute'`, tools.SurfaceOrchestrator)
+	require.NoError(t, err)
+	defer rows.Close()
+	var seeded []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		seeded = append(seeded, name)
+	}
+	require.NoError(t, rows.Err())
+	var registered []string
+	for _, tl := range WriteTools(ToolDeps{}) {
+		registered = append(registered, tl.Name)
+	}
+	slices.Sort(seeded)
+	slices.Sort(registered)
+	assert.Equal(t, registered, seeded)
+	assert.Equal(t, registered, slices.Sorted(slices.Values(writeNames(t))))
+}

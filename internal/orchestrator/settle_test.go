@@ -1,0 +1,162 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+)
+
+// executing inserts an orchestrator row left executing in conv.
+func (fx *toolFx) executing(conv int64, tool, args string) int64 {
+	fx.t.Helper()
+	return exec(fx.t, fx.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status, created_at) VALUES (?, ?, 'asked', 'orchestrator', ?, ?, ?, 't1', 'executing', '2026-12-10T09:00:00Z')`,
+		tool, args, conv, db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10))
+}
+
+// holdLock takes the lock file dir/name/conv.lock until the test ends or the
+// returned func runs.
+func holdLock(t *testing.T, dbDir, dir string, conv int64) func() {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dbDir, dir), 0o700))
+	unlock, err := fsutil.LockFile(context.Background(), filepath.Join(dbDir, dir, strconv.FormatInt(conv, 10)+".lock"))
+	require.NoError(t, err)
+	once := false
+	release := func() {
+		if !once {
+			once = true
+			unlock()
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// TestOrchestratorSettle_SettledOnlyWhenTurnGone: a row whose turn or apply
+// lock is held is left executing; once both are free it is settled
+// interrupted, once; another surface's executing row is not touched.
+func TestOrchestratorSettle_SettledOnlyWhenTurnGone(t *testing.T) {
+	fx := newToolFx(t)
+	ctx := context.Background()
+	dbDir := filepath.Dir(fx.file)
+	id := fx.executing(fx.conv, "set_project_goal", `{"text":"Ship billing"}`)
+	other := exec(t, fx.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status) VALUES ('set_project_goal', '{}', 'asked', 'chat', ?, 'chat', '', 't1', 'executing')`, fx.conv+1000)
+
+	releaseTurn := holdLock(t, dbDir, turnLocksDirName, fx.conv)
+	n, err := SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Zero(t, n, "the turn is alive")
+	assert.Equal(t, "executing", fx.action(id).Status)
+	releaseTurn()
+
+	releaseApply := holdLock(t, dbDir, ApplyLocksDirName, fx.conv)
+	n, err = SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Zero(t, n, "an action is running")
+	assert.Equal(t, "executing", fx.action(id).Status)
+	releaseApply()
+
+	n, err = SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	row := fx.action(id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, InterruptedReason, row.Error)
+	n, err = SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Zero(t, n, "settled once")
+	assert.Equal(t, "executing", fx.action(other).Status)
+
+	// A new turn holding the turn lock settles its own conversation.
+	id = fx.executing(fx.conv, "set_project_goal", `{"text":"Ship billing"}`)
+	holdLock(t, dbDir, turnLocksDirName, fx.conv)
+	n, err = SettleConversation(ctx, fx.d, dbDir, fx.conv)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "failed", fx.action(id).Status)
+}
+
+// TestOrchestratorSettle_RunningConfirmIsNotSettled: a Confirm applying with
+// no turn holds the apply lock, so the sweep leaves its row, and the row
+// ends applied.
+func TestOrchestratorSettle_RunningConfirmIsNotSettled(t *testing.T) {
+	fx := newToolFx(t)
+	fx.setSetting("auto_merge", "off")
+	rc, err := fx.call("set_watchman_setting", map[string]any{"key": "auto_merge", "value": "umbrella"})
+	require.NoError(t, err)
+	require.Equal(t, "pending", rc.Status)
+	ok, err := fx.reg.Approve(context.Background(), rc.ActionID, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	inside, release := make(chan struct{}), make(chan struct{})
+	faultAt = func(step string) error {
+		if step == "undo.insert" {
+			close(inside)
+			<-release
+		}
+		return nil
+	}
+	t.Cleanup(func() { faultAt = nil })
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.reg.Apply(context.Background(), rc.ActionID)
+		done <- err
+	}()
+	<-inside
+	// The daemon's sweep is another process: its own handle.
+	sweeper, err := db.Open(fx.file)
+	require.NoError(t, err)
+	defer sweeper.Close()
+	var status string
+	require.NoError(t, sweeper.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, rc.ActionID).Scan(&status))
+	assert.Equal(t, "executing", status)
+	n, err := SettleInterrupted(context.Background(), sweeper, filepath.Dir(fx.file))
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	close(release)
+	require.NoError(t, <-done)
+	assert.Equal(t, "applied", fx.action(rc.ActionID).Status)
+	assert.Equal(t, "umbrella", fx.setting("auto_merge"))
+}
+
+// TestOrchestratorSettle_InterruptedStartShowsSessions: an interrupted start
+// names the sessions of its target started since it was asked.
+func TestOrchestratorSettle_InterruptedStartShowsSessions(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	other := newTarget(t, fx.d, fx.wb, "acme-web", "todo")
+	before := newSession(t, fx.d, fx.wb, "old", target)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = '2026-12-10T08:00:00Z' WHERE id = ?`, before)
+	require.NoError(t, err)
+	id := fx.executing(fx.conv, "start_project_session", fmt.Sprintf(`{"target_id":%d}`, target))
+	first, err := AfterInterrupted(context.Background(), fx.d, *fx.action(id))
+	require.NoError(t, err)
+	assert.Equal(t, "No session started since", first)
+
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	newSession(t, fx.d, fx.wb, "web", other)
+	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	entries, err := Feed(context.Background(), fx.d, fx.wb, time.Time{})
+	require.NoError(t, err)
+	var line string
+	for _, e := range entries {
+		if e.Action != nil && e.Action.ActionID == id {
+			line = e.Action.Interrupted
+		}
+	}
+	assert.Equal(t, fmt.Sprintf("Started since: #%d", s), line)
+}

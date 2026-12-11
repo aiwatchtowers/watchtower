@@ -32,6 +32,16 @@ type Deps struct {
 	Check func(tx *sql.Tx) error
 	// Git is the first hand-over's learning estimate (nil = watchman.ExecGit).
 	Git watchman.GitRunner
+	// Now is the clock of the arming writes, read inside the transaction
+	// (nil = time.Now): a take-back's TakenAt and the undo's time limit.
+	Now func() time.Time
+}
+
+func (deps Deps) now() time.Time {
+	if deps.Now == nil {
+		return time.Now()
+	}
+	return deps.Now()
 }
 
 // SyncResult is what the arming effects left behind: the rows are written
@@ -248,7 +258,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 	by := origins[r.Origin]
 	var res HandOverResult
 	res.Sync, err = deps.write(ctx, func(tx *sql.Tx) error {
-		now := time.Now()
+		now := deps.now()
 		s, err := readSession(tx, r.SessionID)
 		if err != nil {
 			return err
@@ -462,11 +472,35 @@ func setAutoMerge(tx *sql.Tx, workbench int64, value string, now time.Time) erro
 // in the same transaction, then runs the arming effects. The goal, the
 // criteria and the instruction stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
+	return takeBack(ctx, deps, sessionID, nil, origin)
+}
+
+// TakeBackIf is TakeBack only while the session's own arming row is the one
+// armed at armedAt, read in the same transaction: another armed_at (the
+// owner handed it over again since) is ErrStale, no own row ErrNotArmed;
+// either writes nothing. An undo of a hand-over takes back only its own.
+func TakeBackIf(ctx context.Context, deps Deps, sessionID int64, armedAt time.Time, origin string) (TakeBackResult, error) {
+	return takeBack(ctx, deps, sessionID, &armedAt, origin)
+}
+
+func takeBack(ctx context.Context, deps Deps, sessionID int64, armedAt *time.Time, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
 	}
 	var res TakeBackResult
 	sync, err := deps.write(ctx, func(tx *sql.Tx) error {
+		if armedAt != nil {
+			at, err := ownArmedAt(tx, sessionID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
+			}
+			if err != nil {
+				return err
+			}
+			if !at.Equal(*armedAt) {
+				return ErrStale
+			}
+		}
 		a, err := db.DeleteWatchmanArmingTx(tx, "session", sessionID)
 		if err != nil {
 			return err
@@ -481,7 +515,7 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 			}
 			return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
 		}
-		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: time.Now()}
+		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: deps.now()}
 		if res.CoveredBy, err = coveringTarget(ctx, tx, sessionID); err != nil {
 			return err
 		}
@@ -524,7 +558,7 @@ func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.
 		if b != nil && !takenAt.IsZero() && !b.TakenAt.Equal(takenAt) {
 			return ErrStale
 		}
-		now := time.Now()
+		now := deps.now()
 		if b == nil || now.Sub(b.TakenAt) > db.WatchmanTakebackKeep {
 			return ErrTooLateToUndo
 		}

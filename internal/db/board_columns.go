@@ -196,6 +196,24 @@ func normalizeHidden(in []string) []string {
 // violation refuses the whole input with a *BoardColumnsError and writes
 // nothing. Returns the stored definition.
 func (db *DB) ReplaceBoardColumns(projectID int64, in BoardColumns) (BoardColumns, error) {
+	if _, _, err := validateBoardColumns(in); err != nil {
+		return BoardColumns{}, err // refused before a transaction is opened
+	}
+	var out BoardColumns
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		out, err = ReplaceBoardColumnsTx(tx, projectID, in)
+		return err
+	})
+	if err != nil {
+		return BoardColumns{}, err
+	}
+	return out, nil
+}
+
+// ReplaceBoardColumnsTx is ReplaceBoardColumns inside the caller's
+// transaction, so an undo row can commit with the write.
+func ReplaceBoardColumnsTx(tx *sql.Tx, projectID int64, in BoardColumns) (BoardColumns, error) {
 	cols, hidden, err := validateBoardColumns(in)
 	if err != nil {
 		return BoardColumns{}, err
@@ -204,19 +222,16 @@ func (db *DB) ReplaceBoardColumns(projectID int64, in BoardColumns) (BoardColumn
 	if err != nil {
 		return BoardColumns{}, err
 	}
-	var out BoardColumns
-	err = db.WithTx(func(tx *sql.Tx) error {
-		stored, err := getBoardColumnsOn(tx, projectID)
-		if err != nil {
-			return err
-		}
-		out, err = replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON, false)
-		return err
-	})
+	stored, err := getBoardColumnsOn(tx, projectID)
 	if err != nil {
 		return BoardColumns{}, err
 	}
-	return out, nil
+	return replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON, false)
+}
+
+// BoardColumnsTx is GetBoardColumns read inside the caller's transaction.
+func BoardColumnsTx(tx *sql.Tx, projectID int64) (BoardColumns, error) {
+	return getBoardColumnsOn(tx, projectID)
 }
 
 // BoardColumnTargetsTx maps each column of workbench projectID to the ids of
@@ -266,7 +281,7 @@ func ReplaceBoardColumnsIf(tx *sql.Tx, projectID int64, before, in BoardColumns,
 	if err != nil {
 		return false, err
 	}
-	if !stored.sameAs(before) {
+	if !stored.SameAs(before) {
 		return false, nil
 	}
 	if _, err := replaceBoardColumnsTx(tx, projectID, stored, cols, hiddenJSON, true); err != nil {
@@ -287,8 +302,8 @@ func ReplaceBoardColumnsIf(tx *sql.Tx, projectID int64, before, in BoardColumns,
 	return true, nil
 }
 
-// sameAs reports whether b and o define the same columns and hidden statuses.
-func (b BoardColumns) sameAs(o BoardColumns) bool {
+// SameAs reports whether b and o define the same columns and hidden statuses.
+func (b BoardColumns) SameAs(o BoardColumns) bool {
 	return slices.Equal(b.Columns, o.Columns) && slices.Equal(normalizeHidden(b.Hidden), normalizeHidden(o.Hidden))
 }
 

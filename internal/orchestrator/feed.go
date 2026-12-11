@@ -83,6 +83,10 @@ type ActionEntry struct {
 	// into this (its chat moved here); 0 = this workbench.
 	MovedFrom int64       `json:"moved_from"`
 	Undo      *ActionUndo `json:"undo,omitempty"`
+	// Interrupted is what an action settled as InterruptedReason left
+	// (AfterInterrupted): the sessions it started, or the setup's value now
+	// and where to change it by hand; "" otherwise.
+	Interrupted string `json:"interrupted,omitempty"`
 }
 
 // ActionUndo is an action's undo row; UndoneAt "" = not undone yet.
@@ -252,6 +256,7 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 	}
 	defer rows.Close()
 	var out []Entry
+	var interrupted []db.AgentAction
 	for rows.Next() {
 		var a ActionEntry
 		var contextID, created string
@@ -267,6 +272,10 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 		if undoKind.Valid {
 			a.Undo = &ActionUndo{Kind: undoKind.String, UndoneAt: undoneAt.String}
 		}
+		if a.Status == "failed" && a.Error == InterruptedReason {
+			interrupted = append(interrupted, db.AgentAction{ID: a.ActionID, Tool: a.Tool, ArgsJSON: a.ArgsJSON,
+				ContextID: contextID, CreatedAt: created})
+		}
 		at, err := parseStamp(created)
 		if err != nil {
 			return nil, err
@@ -277,7 +286,22 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryAction, a.ActionID), Kind: EntryAction, At: at,
 			Action: &a, row: a.ActionID})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing orchestrator actions of workbench %d: %w", wb, err)
+	}
+	rows.Close() // AfterInterrupted reads on the same handle
+	byID := make(map[int64]*ActionEntry, len(out))
+	for _, e := range out {
+		byID[e.Action.ActionID] = e.Action
+	}
+	for _, a := range interrupted {
+		line, err := AfterInterrupted(ctx, d, a)
+		if err != nil {
+			return nil, err
+		}
+		byID[a.ID].Interrupted = line
+	}
+	return out, nil
 }
 
 // feedWatchman folds wb's twin items and twin decisions by session and local

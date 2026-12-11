@@ -726,3 +726,51 @@ func TestHandOver_CoverageLostWhilePreparingAsksForReviews(t *testing.T) {
 	_, err = HandOver(context.Background(), deps, r)
 	require.NoError(t, err)
 }
+
+// TestTakeBackIf_OnlyTheArmingItNames: TakeBackIf takes the session back
+// only while its own row is the arming it names; another armed_at (the owner
+// handed it over again) is ErrStale, no own row ErrNotArmed, and neither
+// writes anything nor runs the effects.
+func TestTakeBackIf_OnlyTheArmingItNames(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	arm(t, d, session, "orchestrator")
+	deps, syncs := fakeDeps(d)
+	ctx := context.Background()
+
+	before := written(t, d)
+	_, err := TakeBackIf(ctx, deps, session, testNow.Add(time.Second), "orchestrator")
+	require.ErrorIs(t, err, ErrStale)
+	assert.Equal(t, before, written(t, d))
+	assert.Zero(t, *syncs)
+
+	res, err := TakeBackIf(ctx, deps, session, testNow, "orchestrator")
+	require.NoError(t, err)
+	assert.True(t, res.Undoable)
+	assert.Equal(t, 1, *syncs)
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_arming`))
+
+	_, err = TakeBackIf(ctx, deps, session, testNow, "orchestrator")
+	require.ErrorIs(t, err, ErrNotArmed)
+}
+
+// TestTakeBack_ClockFromDeps: Deps.Now stamps a take-back and decides an
+// undo's time, so a fake clock moves both.
+func TestTakeBack_ClockFromDeps(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	arm(t, d, session, "desktop")
+	deps, _ := fakeDeps(d)
+	now := testNow.Add(time.Hour)
+	deps.Now = func() time.Time { return now }
+	ctx := context.Background()
+	res, err := TakeBack(ctx, deps, session, "orchestrator")
+	require.NoError(t, err)
+	assert.True(t, res.TakenAt.Equal(now))
+	now = now.Add(db.WatchmanTakebackKeep + time.Second)
+	_, err = UndoTakeBack(ctx, deps, session, res.TakenAt)
+	require.ErrorIs(t, err, ErrTooLateToUndo)
+	now = now.Add(-2 * time.Second)
+	_, err = UndoTakeBack(ctx, deps, session, res.TakenAt)
+	require.NoError(t, err)
+}

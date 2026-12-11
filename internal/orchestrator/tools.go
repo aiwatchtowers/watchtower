@@ -101,6 +101,13 @@ func WriteTools(deps ToolDeps) []*tools.Tool {
 		handOverTool(deps),
 		takeBackTool(deps),
 		setGoalTool(deps),
+		moveTargetTool(deps),
+		setInstructionsTool(deps),
+		setBoardColumnsTool(deps),
+		setWatchmanSettingTool(deps),
+		addHardLimitTool(deps),
+		setProjectGoalTool(deps),
+		undoTool(deps),
 	}
 }
 

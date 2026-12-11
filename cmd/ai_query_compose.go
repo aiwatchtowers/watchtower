@@ -216,6 +216,14 @@ func beginCompose(ctx context.Context, dbPath, text string) (*composedTurn, erro
 	if err != nil {
 		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
 	}
+	if aiFlagCompose == db.OrchestratorContextType {
+		// The previous turn's process is gone (this one holds its lock):
+		// its writes left executing are settled before the new turn reads
+		// the chat. A running Confirm holds the apply lock and is left.
+		if _, err := orchestrator.SettleConversation(ctx, database, filepath.Dir(filepath.Dir(lockPath)), aiFlagConversation); err != nil {
+			stderrLogf("compose: conversation %d: settling interrupted actions: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+		}
+	}
 	turn, err := composeLocked(ctx, database, kind, text)
 	if err != nil {
 		unlock()

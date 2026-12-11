@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/orchestrator"
 )
 
@@ -260,4 +263,57 @@ func TestOrchestratorDaemon_RetentionWallClock(t *testing.T) {
 	d.orchestratorPhases(context.Background(), now)
 	assert.Equal(t, now.Round(0), d.orchestratorRetain, "stored without the monotonic reading")
 	assert.NotContains(t, d.orchestratorRetain.String(), "m=")
+}
+
+// settleFx is an orchestrator daemon over a database file (the sweep locks
+// beside it) with one executing action of a Watchman chat.
+func settleFx(t *testing.T) (d *Daemon, database *db.DB, conv, id int64) {
+	t.Helper()
+	d, _, _, _ = newOrchestratorDaemon(t, newFakeConsent(consentPausedByOwner)) // mechanical: runs paused too
+	database, err := db.Open(filepath.Join(t.TempDir(), "w.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	d.SetDB(database)
+	wb, err := database.CreateWorkbench("acme-web", t.TempDir())
+	require.NoError(t, err)
+	res, err := database.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb, 10))
+	require.NoError(t, err)
+	conv, err = res.LastInsertId()
+	require.NoError(t, err)
+	res, err = database.Exec(`INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status) VALUES ('set_project_goal', '{"text":"Ship billing"}', 'asked', 'orchestrator', ?, ?, ?, 't1', 'executing')`,
+		conv, db.OrchestratorContextType, strconv.FormatInt(wb, 10))
+	require.NoError(t, err)
+	id, err = res.LastInsertId()
+	require.NoError(t, err)
+	return d, database, conv, id
+}
+
+func actionState(t *testing.T, database *db.DB, id int64) (status, reason string) {
+	t.Helper()
+	require.NoError(t, database.QueryRow(`SELECT status, error FROM agent_actions WHERE id = ?`, id).Scan(&status, &reason))
+	return status, reason
+}
+
+// The cycle settles an orchestrator action whose process went away; a live
+// turn holding its turn lock keeps it (the lock's path is held equal to
+// chatstore's by the orchestrator package's external test).
+func TestOrchestratorDaemon_SettlesInterrupted(t *testing.T) {
+	d, database, conv, id := settleFx(t)
+	dir, err := orchestrator.DatabaseDir(context.Background(), database)
+	require.NoError(t, err)
+	lock := filepath.Join(dir, "chat_turns", strconv.FormatInt(conv, 10)+".lock")
+	require.NoError(t, os.MkdirAll(filepath.Dir(lock), 0o700))
+	unlock, err := fsutil.LockFile(context.Background(), lock)
+	require.NoError(t, err)
+	d.orchestratorPhases(context.Background(), time.Now())
+	status, _ := actionState(t, database, id)
+	assert.Equal(t, "executing", status, "the turn is alive")
+	unlock()
+
+	d.orchestratorPhases(context.Background(), time.Now())
+	status, reason := actionState(t, database, id)
+	assert.Equal(t, "failed", status)
+	assert.Equal(t, orchestrator.InterruptedReason, reason)
 }

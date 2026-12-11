@@ -45,12 +45,13 @@ func (d *Daemon) SetOrchestratorNow(live orchestrator.Live) *orchestrator.NowRef
 }
 
 // orchestratorPhases are the cycle's orchestrator phases: the chat's
-// retention, mechanical, so it runs paused too, and first, so a hung model
-// cannot hold it up; then the Now sweep, a background model call behind
+// retention and the settling of interrupted actions, mechanical, so they run
+// paused too, and first, so a hung model cannot hold them up; then the Now sweep, a background model call behind
 // aiPhase (paused, nothing is rebuilt and the rows stay), bounded to
 // NowSweepMax builds of NowBuildTimeout each.
 func (d *Daemon) orchestratorPhases(ctx context.Context, now time.Time) {
 	d.phaseOrchestratorRetention(ctx, now)
+	d.phaseOrchestratorSettle(ctx)
 	if r := d.orchestratorNow; r != nil {
 		d.aiPhase(ctx, "orchestrator-now", func(ctx context.Context) {
 			if err := r.Sweep(ctx); err != nil && ctx.Err() == nil {
@@ -79,5 +80,26 @@ func (d *Daemon) phaseOrchestratorRetention(ctx context.Context, now time.Time) 
 	d.orchestratorRetain = now
 	if n > 0 {
 		d.logger.Printf("orchestrator: retention deleted %d messages older than 14 days", n)
+	}
+}
+
+// phaseOrchestratorSettle settles the orchestrator chat's actions whose
+// process went away mid-write (failed, interrupted — result unknown), so
+// none stays executing; a live turn or a running Confirm holds its locks and
+// is left alone. A failure is logged and tried next cycle.
+func (d *Daemon) phaseOrchestratorSettle(ctx context.Context) {
+	if d.db == nil {
+		return
+	}
+	dir, err := orchestrator.DatabaseDir(ctx, d.db)
+	if err == nil {
+		var n int
+		n, err = orchestrator.SettleInterrupted(ctx, d.db, dir)
+		if n > 0 {
+			d.logger.Printf("orchestrator: settled %d interrupted actions", n)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		d.logger.Printf("orchestrator: settling interrupted actions: %v", err)
 	}
 }
