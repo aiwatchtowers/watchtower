@@ -230,13 +230,39 @@ LIFE.wor=(()=>{const g=el('g',{},gLife);const z=Zp('wor');
      else if(c<1.35){tr.tx.textContent='✓';tr.tx.style.fill='#5be08a';tr.card.firstChild.setAttribute('stroke','#5be08a');const s=1+.5*Math.sin((c-1)/.35*Math.PI);const p=tr.path.getPointAtLength(tr.L);tr.card.setAttribute('transform',`translate(${p.x},${p.y}) scale(${s.toFixed(2)})`);}
      else{tr.ct=0;tr.card.firstChild.setAttribute('stroke','#ff9a4c');}}
    else if(tr.card){tr.card.setAttribute('opacity',(1-ds).toFixed(2));if(ds>=1){tr.card.remove();tr.card=null;}}});}};})();
+/* Center: chaos from all three zones, then one mechanism */
+LIFE.core=(()=>{const g=el('g',{},gLife);const N=84;const HEX={com:'#4c9bff',kno:'#b57bff',wor:'#ff9a4c'};
+ const loop=el('path',{fill:'none',stroke:'#ffffff','stroke-opacity':0,'stroke-width':1.2,'stroke-dasharray':'2 5'},g);
+ {let d='';for(let k=0;k<=240;k++){const th=k/240*2*Math.PI;const r=212+78*Math.cos(3*(th+Math.PI/6));d+=(k?'L':'M')+(CX+r*Math.cos(th)).toFixed(1)+','+(CY+r*Math.sin(th)).toFixed(1);}loop.setAttribute('d',d+'Z');}
+ const tang=[...Array(26)].map(()=>el('line',{stroke:'#ffffff','stroke-opacity':0,'stroke-width':.7},g));
+ const cap=el('text',{x:CX,y:CY+92,'text-anchor':'middle','font-size':11,'font-weight':700,opacity:0},g);cap.textContent='Communication → Knowledge → Work';cap.style.fill='#dfe6ff';
+ const zoneByAngle=th=>{let a=th*180/Math.PI;while(a<-210)a+=360;while(a>=150)a-=360;return a<-90?'com':a<30?'kno':'wor';};
+ const P=[...Array(N)].map((_,i)=>{const kind=['com','kno','wor'][i%3];return{kind,x:CX+rnd(-300,300),y:CY+rnd(-300,300),vx:rnd(-4,4),vy:rnd(-4,4),e:el('rect',{},g)};});
+ let start=null;
+ const shape=(p,kind,x,y,sc,op)=>{const w=kind==='com'?15:10,h=kind==='com'?11:10,rx=kind==='kno'?4:kind==='com'?3:1.2;p.e.setAttribute('x',(x-w*sc/2).toFixed(1));p.e.setAttribute('y',(y-h*sc/2).toFixed(1));p.e.setAttribute('width',(w*sc).toFixed(1));p.e.setAttribute('height',(h*sc).toFixed(1));p.e.setAttribute('rx',rx*sc);
+   p.e.setAttribute('fill',kind==='wor'?'#2a2116':kind==='com'?'#162238':HEX.kno);p.e.setAttribute('stroke',HEX[kind]);p.e.setAttribute('stroke-width',1.3);p.e.setAttribute('opacity',op.toFixed(3));};
+ return{g,reset(){start=null;},draw(gw,ds,now){if(start===null){start=now;P.forEach(p=>{const a=rnd(0,2*Math.PI),r=rnd(0,60);p.x=CX+r*Math.cos(a);p.y=CY+r*Math.sin(a);p.vx=rnd(-6,6);p.vy=rnd(-6,6);});}
+   const t=(now-start)/1000;const CH=1.6,CV=1.4;const conv=Math.max(0,Math.min(1,(t-CH)/CV));const ec=conv<.5?4*conv**3:1-Math.pow(-2*conv+2,3)/2;
+   P.forEach((p,i)=>{/* chaos: jittery brownian motion inside the disc */
+     p.vx+=rnd(-1.6,1.6);p.vy+=rnd(-1.6,1.6);p.vx*=.93;p.vy*=.93;p.x+=p.vx;p.y+=p.vy;const dx=p.x-CX,dy=p.y-CY,r=Math.hypot(dx,dy);if(r>R1){p.vx-=dx/r*2;p.vy-=dy/r*2;}
+     const th=-Math.PI/6*5+2*Math.PI*i/N+Math.max(0,t-CH)*0.55;const rr=212+78*Math.cos(3*(th+Math.PI/6));const ox=CX+rr*Math.cos(th),oy=CY+rr*Math.sin(th);
+     let x=p.x+(ox-p.x)*ec,y=p.y+(oy-p.y)*ec;
+     if(ds>0){const ddx=x-CX,ddy=y-CY,L=Math.hypot(ddx,ddy)||1;x+=ddx/L*ds*140+p.vx*ds*20;y+=ddy/L*ds*140+p.vy*ds*20;}
+     const kind=ec>.6?zoneByAngle(th):(Math.random()<.04*(1-ec)?['com','kno','wor'][Math.floor(Math.random()*3)]:p.kind);if(ec<=.6)p.kind=kind;
+     const grow=Math.min(1,t*3);shape(p,kind,x,y,grow*(1+(ec>.98?.25*Math.max(0,Math.sin((t*4-i*.35))):0)),Math.min(1,t*4)*(1-ds));p.cx=x;p.cy=y;});
+   /* tangled threads while it is chaos */
+   tang.forEach((l,k)=>{const a=P[(k*7)%N],b=P[(k*13+5)%N];l.setAttribute('x1',a.cx);l.setAttribute('y1',a.cy);l.setAttribute('x2',b.cx);l.setAttribute('y2',b.cy);l.setAttribute('stroke-opacity',(Math.min(1,t*3)*.35*(1-ec)*(1-ds)*(Math.random()<.85?1:.2)).toFixed(3));});
+   loop.setAttribute('stroke-opacity',(.45*ec*(1-ds)).toFixed(3));loop.style.strokeDashoffset=-(t*30);
+   cap.setAttribute('opacity',(Math.max(0,(conv-.7)/.3)*(1-ds)).toFixed(3));
+   const core=nodeEl('center')?.querySelector('.disc');if(core)core.setAttribute('r',(58+(ec>.98?4*Math.max(0,Math.sin(t*4)):0)).toFixed(1));
+   if(ds>=1)start=null;}};})();
 /* driver: grow while hovered (or while the zone is open), dissolve on leave */
-const ST={com:{gw:0,ds:0,on:false},kno:{gw:0,ds:0,on:false},wor:{gw:0,ds:0,on:false}};
+const ST={com:{gw:0,ds:0,on:false},kno:{gw:0,ds:0,on:false},wor:{gw:0,ds:0,on:false},core:{gw:0,ds:0,on:false}};
 let hoverZ=null;
-function zoneAt(e){const m=svg.getScreenCTM();if(!m)return null;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());const dx=p.x-CX,dy=p.y-CY,r=Math.hypot(dx,dy);if(r<R0-6||r>R1+50)return null;let a=Math.atan2(dy,dx)*180/Math.PI;return Z.find(z=>{let b=a;while(b<z.a0)b+=360;while(b>z.a0+360)b-=360;return b>=z.a0&&b<=z.a1;})?.id||null;}
+function zoneAt(e){const m=svg.getScreenCTM();if(!m)return null;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());const dx=p.x-CX,dy=p.y-CY,r=Math.hypot(dx,dy);if(r<R0-14)return 'core';if(r>R1+50)return null;let a=Math.atan2(dy,dx)*180/Math.PI;return Z.find(z=>{let b=a;while(b<z.a0)b+=360;while(b>z.a0+360)b-=360;return b>=z.a0&&b<=z.a1;})?.id||null;}
 svg.addEventListener('pointermove',e=>{hoverZ=zoneAt(e);});svg.addEventListener('pointerleave',()=>{hoverZ=null;});
 function lifeTick(now){Object.keys(ST).forEach(id=>{const s=ST[id];const want=!svg.classList.contains('focus')&&mode==='explore'&&(hoverZ===id||(cur.k==='zone'&&cur.z===id)||FORCE===id);
-   if(want){if(s.ds>0){s.ds=0;s.gw=0;}s.gw=Math.min(1,s.gw+(SHOT?1:.012));s.on=true;}
+   if(want){if(s.ds>0){s.ds=0;s.gw=0;LIFE[id].reset?.();}s.gw=Math.min(1,s.gw+(SHOT?1:.012));s.on=true;}
    else if(s.on){s.ds=Math.min(1,s.ds+.028);if(s.ds>=1){s.on=false;s.gw=0;}}
    LIFE[id].g.style.display=s.on||want?'':'none';if(s.on||want)LIFE[id].draw(s.gw,s.on&&!want?s.ds:0,now);
    if(!s.on&&!want){s.ds=0;}});requestAnimationFrame(lifeTick);}
@@ -406,7 +432,7 @@ function playFlow(fi){stopFlow();const f=CAT.flows[fi],run={stop:false};flowRun=
  setTimeout(go,1300);}
 
 /* ---------- start ---------- */
-const h=location.hash.slice(1).replace(/-shot$/,'');if(h.startsWith('life-'))FORCE=h.slice(5);if(SHOT&&FORCE){ST[FORCE].gw=1;ST[FORCE].on=true;for(let i=0;i<260;i++)LIFE[FORCE].draw(1,0,i*16.7);}
+const h=location.hash.slice(1).replace(/-shot$/,'');if(h.startsWith('life-'))FORCE=h.slice(5).replace('-chaos','');if(SHOT&&FORCE){ST[FORCE].gw=1;ST[FORCE].on=true;const n=FORCE==='core'?(location.hash.includes('chaos')?50:330):260;const T0=performance.now();for(let i=0;i<n;i++)LIFE[FORCE].draw(1,0,T0-(n-i)*16.7);}
 if(h==='flows')setMode('flows');else if(h.startsWith('zone-'))openZone(h.slice(5));else if(h.startsWith('mod-'))openModule(h.slice(4));else if(h.startsWith('flow-')){setMode('flows');playFlow(+h.slice(5));}else home();
 }
 </script>
