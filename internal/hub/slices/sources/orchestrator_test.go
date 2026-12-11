@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -578,13 +579,15 @@ func TestEncodeOrchestrator_CountsTheMarker(t *testing.T) {
 	}
 }
 
-// TestOrchestratorSlices_OneWorkbenchFailureSkipsIt: a workbench whose
-// record fails (a read error, or nothing left to cut) is logged and left
-// out; the other workbenches still publish.
-func TestOrchestratorSlices_OneWorkbenchFailureSkipsIt(t *testing.T) {
+// TestOrchestratorSlices_OneWorkbenchFailureKeepsItsRecord: a workbench
+// whose record fails (a read error, or nothing left to cut) keeps the
+// record it last published — not saved, not deleted, the kind retried —
+// while the other still publishes; the failure is logged once per reason,
+// without the error's text, and again after a recovery.
+func TestOrchestratorSlices_OneWorkbenchFailureKeepsItsRecord(t *testing.T) {
 	for name, broken := range map[string]func(context.Context, *db.DB, int64, time.Time) ([]orchestrator.Entry, error){
 		"a read error": func(context.Context, *db.DB, int64, time.Time) ([]orchestrator.Entry, error) {
-			return nil, errors.New("disk I/O error")
+			return nil, errors.New("disk I/O error at /tmp/acme-web")
 		},
 		"nothing left to cut": func(context.Context, *db.DB, int64, time.Time) ([]orchestrator.Entry, error) {
 			return []orchestrator.Entry{{ID: "w-1", Kind: orchestrator.EntryWatchman, At: orchNow, Watchman: &orchestrator.WatchmanEntry{
@@ -598,21 +601,82 @@ func TestOrchestratorSlices_OneWorkbenchFailureSkipsIt(t *testing.T) {
 			o := fx.opts(true)
 			o.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
 			src := OrchestratorFeed(fx.d, o).(*orchestratorSource)
-			read := src.feed
+			read, fail := src.feed, false
 			src.feed = func(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]orchestrator.Entry, error) {
-				if wb == fx.wb {
+				if fail && wb == fx.wb {
 					return broken(ctx, d, wb, since)
 				}
 				return read(ctx, d, wb, since)
 			}
-			items, err := src.Items(context.Background())
-			if err != nil || len(items) != 1 || items[0].ID != strconv.FormatInt(other, 10) {
+			st, _, publisher := orchPublisher(t, src)
+			ctx := context.Background()
+			if res, err := publisher().Cycle(ctx, nil); err != nil || res.Saved != 2 {
+				t.Fatalf("first cycle: saved %d, %v", res.Saved, err)
+			}
+			before, err := st.SliceHashes(string(hubslices.KindOrchestratorFeed))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			fail = true
+			items, err := src.Items(ctx)
+			if err != nil || len(items) != 2 {
 				t.Fatalf("items %v, %v", items, err)
 			}
-			if len(logged) != 1 || !strings.Contains(logged[0], fmt.Sprintf("workbench %d", fx.wb)) {
+			for _, it := range items {
+				if it.Keep != (it.ID == strconv.FormatInt(fx.wb, 10)) || (it.ID == strconv.FormatInt(other, 10) && it.Payload == nil) {
+					t.Fatalf("item %s keep %v", it.ID, it.Keep)
+				}
+			}
+			res, err := publisher().Cycle(ctx, nil)
+			if err != nil || res.Deleted != 0 || !slices.Contains(res.Unfinished, hubslices.KindOrchestratorFeed) {
+				t.Fatalf("failing cycle: deleted %d, unfinished %v, %v", res.Deleted, res.Unfinished, err)
+			}
+			after, err := st.SliceHashes(string(hubslices.KindOrchestratorFeed))
+			if err != nil || len(after) != 2 {
+				t.Fatalf("after the failure: %v, %v", after, err)
+			}
+			for name, rec := range before {
+				if after[name].Hash != rec.Hash {
+					t.Fatalf("%s changed: %v -> %v", name, rec, after[name])
+				}
+			}
+
+			if len(logged) != 1 || !strings.Contains(logged[0], fmt.Sprintf("workbench %d", fx.wb)) ||
+				strings.Contains(logged[0], "/tmp/") || strings.Contains(logged[0], "disk I/O") {
 				t.Fatalf("logged %q", logged)
 			}
+			fail = false
+			if _, err := src.Items(ctx); err != nil {
+				t.Fatal(err)
+			}
+			fail = true
+			if _, err := src.Items(ctx); err != nil || len(logged) != 2 {
+				t.Fatalf("after a recovery: logged %q, %v", logged, err)
+			}
 		})
+	}
+}
+
+// TestOrchestratorTurns_ProbeErrorIsAnError: a turn lock that cannot be
+// probed is an error, not a free lock, so the timer keeps the last state.
+func TestOrchestratorTurns_ProbeErrorIsAnError(t *testing.T) {
+	fx := newOrchFx(t)
+	o := fx.opts(true)
+	if sig, err := OrchestratorTurns(context.Background(), fx.d, o); err != nil || !strings.Contains(sig, fmt.Sprintf("%d:false", fx.conv)) {
+		t.Fatalf("signature %q, %v", sig, err)
+	}
+	o.LockPath = func(int64) (string, error) { return "", errors.New("no workspace") }
+	if _, err := OrchestratorTurns(context.Background(), fx.d, o); err == nil {
+		t.Fatal("a failed lock path read as free")
+	}
+	notDir := filepath.Join(fx.locks, "plain-file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.LockPath = func(int64) (string, error) { return filepath.Join(notDir, "x.lock"), nil }
+	if _, err := OrchestratorTurns(context.Background(), fx.d, o); err == nil {
+		t.Fatal("a failed probe read as free")
 	}
 }
 

@@ -84,6 +84,10 @@ type Item struct {
 	Notify    string
 	Asset     *secure.AssetDescriptor
 	AssetPath string
+	// Keep: the source could not build this record now (one of many failed
+	// to read). The published record stays as it is — neither saved nor
+	// deleted — and the kind is retried as unfinished. Payload is unused.
+	Keep bool
 }
 
 // Source computes one kind's whole current slice: a record missing from what
@@ -1041,6 +1045,12 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 			continue
 		}
 		seen[name] = true
+		if it.Keep {
+			if !slices.Contains(rep.Unfinished, k) {
+				rep.Unfinished = append(rep.Unfinished, k)
+			}
+			continue
+		}
 		hash := itemHash(it)
 		resig := resignal[it.ID]
 		if prev, ok := known[name]; ok && prev.Hash == hash && !resig {

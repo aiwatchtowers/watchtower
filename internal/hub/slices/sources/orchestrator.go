@@ -3,12 +3,15 @@ package sources
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"watchtower/internal/chatengine"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/hub/logreason"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/orchestrator"
@@ -59,6 +62,10 @@ type orchestratorSource struct {
 	what orchestratorRecord
 	// feed is orchestrator.Feed; a test swaps it.
 	feed func(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]orchestrator.Entry, error)
+
+	mu sync.Mutex
+	// failed is each failing workbench's last logged reason.
+	failed map[int64]string
 }
 
 // OrchestratorFeed is the orchestrator_feed source: per workbench, the
@@ -87,7 +94,7 @@ func newOrchestratorSource(d *db.DB, o OrchestratorOptions, what orchestratorRec
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	return &orchestratorSource{d: d, o: o, what: what, feed: orchestrator.Feed}
+	return &orchestratorSource{d: d, o: o, what: what, feed: orchestrator.Feed, failed: map[int64]string{}}
 }
 
 func (s *orchestratorSource) Kind() hubslices.Kind {
@@ -126,14 +133,45 @@ func (s *orchestratorSource) Items(ctx context.Context) ([]hubslices.Item, error
 	for _, r := range refs {
 		b, err := s.record(ctx, r.id)
 		if err != nil {
-			// One workbench's failure leaves its record out, not the kind:
-			// the others still publish.
-			s.o.Logf("hub slices: %s of workbench %d: %v", s.Kind(), r.id, err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err() //nolint:wrapcheck // the stop itself
+			}
+			// One workbench's failure keeps its last record as published
+			// (Keep: neither saved nor deleted, the kind retried); the
+			// others still publish.
+			s.noteFailure(r.id, err)
+			items = append(items, hubslices.Item{ID: fmt.Sprint(r.id), Keep: true})
 			continue
 		}
+		s.noteFailure(r.id, nil)
 		items = append(items, hubslices.Item{ID: fmt.Sprint(r.id), Payload: b})
 	}
 	return items, nil
+}
+
+// errNothingToCut: a record over the cap with nothing left to drop or cut.
+var errNothingToCut = errors.New("nothing left to cut")
+
+// noteFailure logs workbench wb's failure, without the error's text (it
+// may carry a path), only when its reason changed since the last one; a
+// success (err nil) clears it.
+func (s *orchestratorSource) noteFailure(wb int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.failed, wb)
+		return
+	}
+	class := "read"
+	if errors.Is(err, errNothingToCut) {
+		class = "oversize"
+	}
+	why := logreason.With(class, err)
+	if s.failed[wb] == why {
+		return
+	}
+	s.failed[wb] = why
+	s.o.Logf("hub slices: %s of workbench %d not rebuilt (%s); the last record stays", s.Kind(), wb, why)
 }
 
 func (s *orchestratorSource) record(ctx context.Context, wb int64) ([]byte, error) {
@@ -210,40 +248,44 @@ func boundSetup(rec orchestrator.SetupRecord) orchestratorSetup {
 
 // OrchestratorTurns is what moves an orchestrator_chat record with no
 // commit, for the chat timer: each orchestrator conversation with its turn
-// lock's state (a failed probe reads as free: a turn killed with kill -9
-// frees its lock and writes nothing) and the Paused value. A failed read is
-// "".
-func OrchestratorTurns(ctx context.Context, d *db.DB, o OrchestratorOptions) string {
+// lock's state (a turn killed with kill -9 frees its lock and writes
+// nothing) and the Paused value. A failed read or probe is an error: the
+// timer keeps the last state it saw and tries again on its next tick.
+func OrchestratorTurns(ctx context.Context, d *db.DB, o OrchestratorOptions) (string, error) {
 	paused := o.Paused != nil && o.Paused()
 	var convs []int64
 	if err := readTx(ctx, d, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM chat_conversations WHERE context_type = ? ORDER BY id`, db.OrchestratorContextType)
 		if err != nil {
-			return err //nolint:wrapcheck // logged by nobody: "" is no change
+			return fmt.Errorf("listing the orchestrator chats: %w", err)
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
-				return err //nolint:wrapcheck // as above
+				return fmt.Errorf("reading an orchestrator chat: %w", err)
 			}
 			convs = append(convs, id)
 		}
-		return rows.Err() //nolint:wrapcheck // as above
+		return rows.Err() //nolint:wrapcheck // the rows' own error
 	}); err != nil {
-		return ""
+		return "", err
 	}
 	out := make([]string, len(convs))
 	for i, conv := range convs {
 		held := false
 		if o.LockPath != nil {
-			if path, err := o.LockPath(conv); err == nil {
-				held, _ = fsutil.ProbeLockFile(path)
+			path, err := o.LockPath(conv)
+			if err != nil {
+				return "", err
+			}
+			if held, err = fsutil.ProbeLockFile(path); err != nil {
+				return "", err //nolint:wrapcheck // names the file
 			}
 		}
 		out[i] = fmt.Sprintf("%d:%t", conv, held)
 	}
-	return fmt.Sprint(paused, out)
+	return fmt.Sprint(paused, out), nil
 }
 
 // chatFields fills the chat record's conversation, running turn and Now card.
@@ -358,7 +400,7 @@ func encodeOrchestrator(p orchestratorPayload, kind hubslices.Kind) ([]byte, err
 			return nil, err
 		}
 		if !cut {
-			return nil, fmt.Errorf("the %s record of workbench %d is %d bytes with nothing left to cut", kind, p.WorkbenchID, len(b))
+			return nil, fmt.Errorf("the %s record of workbench %d is %d bytes: %w", kind, p.WorkbenchID, len(b), errNothingToCut)
 		}
 	}
 }

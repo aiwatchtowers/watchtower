@@ -152,8 +152,11 @@ type chatTimer struct {
 	fresh     func(nowMS int64) ([]int64, error)
 	grant     func() (bool, error)
 	available func() (bool, string)
-	// orch (nil = no orchestrator slices) is sources.OrchestratorTurns.
-	orch    func() string
+	// orch (nil = no orchestrator slices) is sources.OrchestratorTurns; a
+	// failed read keeps the last state seen.
+	orch func(ctx context.Context) (string, error)
+	// ctx is run's: a stop ends a read the timer waits on.
+	ctx     context.Context
 	now     func() time.Time
 	publish func(kinds ...hubslices.Kind)
 
@@ -184,9 +187,15 @@ func (c *chatTimer) check() {
 		c.tuneLocks(now))
 	on, reason := c.available()
 	capSig := fmt.Sprint(on, reason)
-	orch := ""
+	orch := c.lastOrch
 	if c.orch != nil {
-		orch = c.orch()
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background() // a test's check without run
+		}
+		if s, err := c.orch(ctx); err == nil {
+			orch = s
+		}
 	}
 	if c.primed {
 		if orch != c.lastOrch {
@@ -219,6 +228,7 @@ func (c *chatTimer) tuneLocks(now time.Time) string {
 
 // run checks every chatTickEvery until ctx ends.
 func (c *chatTimer) run(ctx context.Context) {
+	c.ctx = ctx
 	t := time.NewTicker(chatTickEvery)
 	defer t.Stop()
 	c.check()

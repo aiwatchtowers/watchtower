@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -305,4 +306,49 @@ func TestChatTimer_OrchestratorTurnAndPause(t *testing.T) {
 	moved("the background AI paused")
 	allowed = true
 	moved("the background AI resumed")
+}
+
+// TestChatTimer_OrchestratorProbeErrorKeepsLastState: a failed read of
+// the orchestrator turns is no change (not a free lock): nothing publishes,
+// and the next good read is compared with the last good one. The read runs
+// under run's context, so a hub stop ends it.
+func TestChatTimer_OrchestratorProbeErrorKeepsLastState(t *testing.T) {
+	r := newChatRig(t, policy.MobileAllowed, transport.KindRelay)
+	tm := r.w.chatTimer
+	sig, fail := "false [5:true]", false
+	tm.orch = func(context.Context) (string, error) {
+		if fail {
+			return "", errors.New("probe failed")
+		}
+		return sig, nil
+	}
+	orchPublished := func() bool {
+		return slices.ContainsFunc(r.published, func(ks []hubslices.Kind) bool { return slices.Contains(ks, hubslices.KindOrchestratorChat) })
+	}
+	tm.check()
+	r.published = nil
+	fail = true
+	tm.check()
+	if orchPublished() {
+		t.Fatal("a failed probe published")
+	}
+	fail = false
+	tm.check()
+	if orchPublished() {
+		t.Fatal("the same state after a failed probe published")
+	}
+	sig = "false [5:false]"
+	tm.check()
+	if !orchPublished() {
+		t.Fatal("the lock freed: no publish")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	read, stopped := false, false
+	tm.orch = func(c context.Context) (string, error) { read, stopped = true, c.Err() != nil; return sig, nil }
+	tm.run(ctx)
+	if !read || !stopped {
+		t.Fatal("the turns read does not run under the timer's context")
+	}
 }
