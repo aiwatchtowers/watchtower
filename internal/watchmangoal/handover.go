@@ -500,40 +500,11 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 }
 
 // coveringTarget is the oldest-armed target that still lets Watchman act for
-// sessionID, 0 = none. Each piece of work counts through its own rule: a live
-// session through its target and the ancestors; an open merge (it outlives
-// its session) through its own and its session's target, as
-// db.WatchmanItemArmed; an open hand-over through its destination only (the
-// item's target), as db.WatchmanStartArmed, so an armed source target never
-// counts for it. It reads no timestamp, so a bad row elsewhere does not stop
-// a Take back.
+// sessionID, 0 = none: db.WatchmanCoveringTargetTx, which runs the twin's
+// own lease, live-session and start rules over each armed target alone.
+// Read after the session's own row is deleted.
 func coveringTarget(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, error) {
-	var id int64
-	err := tx.QueryRowContext(ctx, `
-		WITH RECURSIVE base(id) AS (
-			SELECT ts.target_id FROM terminal_sessions ts
-			WHERE ts.id = ? AND ts.target_id IS NOT NULL AND ts.`+db.NotDeletingSQL+`
-			  AND (ts.finished_at IS NULL OR EXISTS (SELECT 1 FROM watchman_items wi
-				WHERE wi.session_id = ts.id AND wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix')))
-			UNION
-			SELECT wi.target_id FROM watchman_items wi
-			WHERE wi.session_id = ? AND wi.target_id IS NOT NULL
-			  AND ((wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
-			    OR (wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?)))))
-		), up(id) AS (
-			SELECT id FROM base
-			UNION
-			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
-		)
-		SELECT ref_id FROM watchman_arming WHERE scope = 'target' AND ref_id IN (SELECT id FROM up)
-		ORDER BY armed_at, ref_id LIMIT 1`, sessionID, sessionID, db.WatchmanStartPending, db.WatchmanStartClaimed).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("reading the targets that cover session %d: %w", sessionID, err)
-	}
-	return id, nil
+	return db.WatchmanCoveringTargetTx(ctx, tx, sessionID) //nolint:wrapcheck // wrapped in db
 }
 
 // UndoTakeBack puts the arming row of the session's last Take back back,

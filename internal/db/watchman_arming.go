@@ -165,17 +165,21 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 
 // armedSessionsFrom selects live (not finished, not being deleted) sessions
 // armed directly, or whose ticket sits in the subtree of an armed target.
-const armedSessionsFrom = `
+var armedSessionsFrom = armedSessionsOn(watchmanArmingTable)
+
+func armedSessionsOn(arming string) string {
+	return `
 	WITH RECURSIVE sub(id) AS (
-		SELECT ref_id FROM watchman_arming WHERE scope = 'target'
+		SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
 		UNION
 		SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
 	)
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
 	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'
-	  AND (EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)
+	  AND (EXISTS (SELECT 1 FROM ` + arming + ` a WHERE a.scope = 'session' AND a.ref_id = ts.id)
 	       OR ts.target_id IN (SELECT id FROM sub))`
+}
 
 // WatchmanLiveSessions lists the live workbench agent sessions — the ones
 // that can be armed — by id.

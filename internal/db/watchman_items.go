@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -849,36 +850,56 @@ const (
 	WatchmanStartClaimed = "next session starting"
 )
 
-// watchmanArmedTargets is every target an armed target covers (its subtree).
-const watchmanArmedTargets = `WITH RECURSIVE sub(id) AS (
-			SELECT ref_id FROM watchman_arming WHERE scope = 'target'
+// watchmanArmingTable is the arming relation the twin's rules read. The
+// rules are built over a relation name (…On) so WatchmanCoveringTargetTx can
+// run the very same rules over one target's arming alone.
+const watchmanArmingTable = "watchman_arming"
+
+// watchmanArmedTargetsOn is every target an armed target in arming covers
+// (its subtree).
+func watchmanArmedTargetsOn(arming string) string {
+	return `WITH RECURSIVE sub(id) AS (
+			SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
 			UNION
 			SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
 		) SELECT id FROM sub`
+}
 
 // watchmanHandoverArmed is a watchman_items row's arming as a handover
 // reads it, finished session or not: its session's own arming row, or an
 // armed target covering the item's target or its session's target. It is
 // never NULL: a NULL session or target (none, or a session gone) is not
 // armed, so NOT of it holds too (CloseStaleWatchmanHandovers).
-const watchmanHandoverArmed = `COALESCE(watchman_items.session_id IN (SELECT ref_id FROM watchman_arming WHERE scope = 'session')
-	OR watchman_items.target_id IN (` + watchmanArmedTargets + `)
+var watchmanHandoverArmed = watchmanHandoverArmedOn(watchmanArmingTable)
+
+func watchmanHandoverArmedOn(arming string) string {
+	return `COALESCE(watchman_items.session_id IN (SELECT ref_id FROM ` + arming + ` WHERE scope = 'session')
+	OR watchman_items.target_id IN (` + watchmanArmedTargetsOn(arming) + `)
 	OR (SELECT ts.target_id FROM terminal_sessions ts WHERE ts.id = watchman_items.session_id AND ts.` + NotDeletingSQL + `)
-		IN (` + watchmanArmedTargets + `), 0)`
+		IN (` + watchmanArmedTargetsOn(arming) + `), 0)`
+}
 
 // watchmanItemArmedSQL is the lease's arming rule on a watchman_items row
 // (unaliased): a handover and a merge outlive their session (finish_session
 // ends it before the PR's CI is through), so they are armed by the session's
 // arming row or a target (watchmanHandoverArmed); every other kind needs a
 // live armed session.
-const watchmanItemArmedSQL = `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmed + `
-	ELSE watchman_items.session_id IN (SELECT id FROM (` + armedSessionsFrom + `)) END)`
+var watchmanItemArmedSQL = watchmanItemArmedOn(watchmanArmingTable)
+
+func watchmanItemArmedOn(arming string) string {
+	return `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmedOn(arming) + `
+	ELSE watchman_items.session_id IN (SELECT id FROM (` + armedSessionsOn(arming) + `)) END)`
+}
 
 // watchmanStartArmed authorises starting a handover's next session on the
 // item's target (its destination): the session's own arming row, or an armed
 // target covering that destination — never the source session's target.
-const watchmanStartArmed = `(watchman_items.session_id IN (SELECT ref_id FROM watchman_arming WHERE scope = 'session')
-	OR watchman_items.target_id IN (` + watchmanArmedTargets + `))`
+var watchmanStartArmed = watchmanStartArmedOn(watchmanArmingTable)
+
+func watchmanStartArmedOn(arming string) string {
+	return `(watchman_items.session_id IN (SELECT ref_id FROM ` + arming + ` WHERE scope = 'session')
+	OR watchman_items.target_id IN (` + watchmanArmedTargetsOn(arming) + `))`
+}
 
 // WatchmanStartArmed reports whether the twin may start the next session of
 // a handover of session on target (its destination): the session armed
@@ -898,6 +919,75 @@ func (db *DB) WatchmanStartArmed(sessionID, targetID int64) (bool, error) {
 		return false, fmt.Errorf("checking watchman start arming of session %d / target %d: %w", sessionID, targetID, err)
 	}
 	return n > 0, nil
+}
+
+// watchmanItemOpenSQL is a watchman_items row (unaliased) the twin still
+// acts on as the lease scans it: queued, waiting_fix or deciding (a held
+// handover only waits for the finish). An ask-bound item counts only while
+// its ask is the twin's to answer (twin handle): open, or — for a handover —
+// answered by the twin as a question (watchmanAskWaitsSQL); one the owner
+// answered or withdrew, or that is gone, closes with no decision.
+const watchmanItemOpenSQL = `watchman_items.state IN ('queued', 'waiting_fix', 'deciding')
+	AND (watchman_items.ref_kind <> 'ask' OR EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id
+		AND (a.status = 'open' OR (watchman_items.kind = 'handover' AND ` + watchmanAskWaitsSQL + `))))`
+
+// watchmanSessionActsOn is true when the arming in relation arming lets the
+// twin act for session ?1, by the rules it acts under: a live session it
+// decides for (armedSessionsFrom), an open item it leases
+// (watchmanItemArmedSQL) or a handover's owed start it claims
+// (watchmanStartArmed).
+func watchmanSessionActsOn(arming string) string {
+	return `EXISTS (SELECT 1 FROM (` + armedSessionsOn(arming) + ` AND ts.id = ?1))
+	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.session_id = ?1
+		AND ` + watchmanItemOpenSQL + ` AND ` + watchmanItemArmedOn(arming) + `)
+	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.session_id = ?1
+		AND watchman_items.kind = 'handover' AND watchman_items.state = 'done' AND watchman_items.error IN (?2, ?3)
+		AND ` + watchmanStartArmedOn(arming) + `)`
+}
+
+// WatchmanCoveringTargetTx is the oldest-armed target whose arming alone
+// still lets the twin act for sessionID (0 = none), read in tx: each armed
+// target is run through the twin's own rules (watchmanSessionActsOn) as the
+// only arming row, so the answer cannot drift from what the twin does.
+// Call it after the session's own row is gone. It parses no timestamp, so a
+// bad row elsewhere does not stop a Take back.
+func WatchmanCoveringTargetTx(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, error) {
+	targets, err := watchmanArmedTargetIDsTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	q := `WITH one_arming(scope, ref_id) AS (SELECT 'target', ?4) SELECT ` + watchmanSessionActsOn("one_arming")
+	for _, id := range targets {
+		var acts bool
+		if err := tx.QueryRowContext(ctx, q, sessionID, WatchmanStartPending, WatchmanStartClaimed, id).Scan(&acts); err != nil {
+			return 0, fmt.Errorf("reading whether target %d covers session %d: %w", id, sessionID, err)
+		}
+		if acts {
+			return id, nil
+		}
+	}
+	return 0, nil
+}
+
+// watchmanArmedTargetIDsTx lists the armed targets, oldest-armed first.
+func watchmanArmedTargetIDsTx(ctx context.Context, tx *sql.Tx) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT ref_id FROM watchman_arming WHERE scope = 'target' ORDER BY armed_at, ref_id`)
+	if err != nil {
+		return nil, fmt.Errorf("listing armed targets: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("listing armed targets: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing armed targets: %w", err)
+	}
+	return out, nil
 }
 
 // WatchmanItemArmed reports whether the twin may still act for an item of

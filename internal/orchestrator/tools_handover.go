@@ -213,7 +213,7 @@ func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchman
 	}
 	defer func() { _ = tx.Rollback() }()
 	var target sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ?`, session).Scan(&target); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, session).Scan(&target); err != nil {
 		return 0, watchmangoal.Goal{}, fmt.Errorf("reading #%d: %w", session, err)
 	}
 	if !target.Valid {

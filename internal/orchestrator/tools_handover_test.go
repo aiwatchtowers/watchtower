@@ -722,16 +722,38 @@ func TestOrchestratorSetGoal_CancelledWritesNothing(t *testing.T) {
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, target))
 }
 
-// openItem stores a queued item of kind on session and target.
+// openItem stores a queued autofinish item of kind on session and target
+// (ref_kind 'target', as the merge gate files it).
 func openItem(t *testing.T, fx *toolFx, session, target int64, kind string) {
 	t.Helper()
 	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, created_at)
 		VALUES (?, ?, ?, ?, 'target', ?, 'queued', '2026-12-10T09:00:00Z')`, fx.wb, session, target, kind, target)
 }
 
+// handoverItem stores session's hand-over to dest as the twin files it:
+// bound to an ask (ref_kind 'ask') of askStatus, in state with errText (a
+// done one with db.WatchmanStartPending owes its next session's start).
+func handoverItem(t *testing.T, fx *toolFx, session, dest int64, askStatus, state, errText string) (item, ask int64) {
+	t.Helper()
+	answer := ""
+	if askStatus == "answered" {
+		answer = "{}"
+	}
+	ask = exec(t, fx.d, `INSERT INTO owner_asks (project_id, session_id, kind, title, status, answer) VALUES (?, ?, 'question', 'next?', ?, ?)`,
+		fx.wb, session, askStatus, answer)
+	outcome := ""
+	if state == "done" {
+		outcome = "answered"
+	}
+	item = exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (?, ?, ?, 'handover', 'ask', ?, ?, ?, ?, '2026-12-10T09:00:00Z')`, fx.wb, session, dest, ask, state, outcome, errText)
+	return item, ask
+}
+
 // finishedWithHandover is a finished session on an armed source target with
-// its own arming row and, as its only work left, a hand-over to dest.
-func finishedWithHandover(t *testing.T, fx *toolFx) (s, source, dest int64) {
+// its own arming row and, as its only work left, a hand-over to dest (a
+// target outside the source's subtree) in state with errText.
+func finishedWithHandover(t *testing.T, fx *toolFx, askStatus, state, errText string) (s, source, dest, ask int64) {
 	t.Helper()
 	source = newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
 	dest = newTarget(t, fx.d, fx.wb, "feature/billing-ui", "todo")
@@ -739,31 +761,71 @@ func finishedWithHandover(t *testing.T, fx *toolFx) (s, source, dest int64) {
 	arm(t, fx.d, "target", source)
 	arm(t, fx.d, "session", s)
 	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
-	openItem(t, fx, s, dest, "handover")
-	return s, source, dest
+	_, ask = handoverItem(t, fx, s, dest, askStatus, state, errText)
+	return s, source, dest, ask
 }
 
-// TestOrchestratorTakeBack_HandoverSourceDoesNotCover: the next session of a
-// hand-over starts only under its destination's arming, so an armed source
-// target is not named.
-func TestOrchestratorTakeBack_HandoverSourceDoesNotCover(t *testing.T) {
-	fx := newToolFx(t)
-	s, _, _ := finishedWithHandover(t, fx)
+func takeBackLine(t *testing.T, fx *toolFx, s int64) string {
+	t.Helper()
 	rc, err := fx.call("take_back", map[string]any{"session_id": s})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
-	assert.Equal(t, fmt.Sprintf("Took #%d back from the Watchman", s), handOverOf(t, rc).Line)
+	return handOverOf(t, rc).Line
+}
+
+func coveredLine(s, target int64) string {
+	return fmt.Sprintf("Took #%d's own hand-over back; target #%d still hands it to the Watchman — take the target back on its panel", s, target)
+}
+
+// TestOrchestratorTakeBack_HandoverSourceDoesNotCover: once a hand-over owes
+// its next session's start, only the destination's arming lets it start, so
+// an armed source target is not named.
+func TestOrchestratorTakeBack_HandoverSourceDoesNotCover(t *testing.T) {
+	fx := newToolFx(t)
+	s, _, _, _ := finishedWithHandover(t, fx, "answered", "done", db.WatchmanStartPending)
+	assert.Equal(t, fmt.Sprintf("Took #%d back from the Watchman", s), takeBackLine(t, fx, s))
 }
 
 // TestOrchestratorTakeBack_HandoverDestinationCovers: an armed destination
-// keeps the hand-over going, so it is the target named.
+// lets the owed start go ahead, so it is the target named.
 func TestOrchestratorTakeBack_HandoverDestinationCovers(t *testing.T) {
 	fx := newToolFx(t)
-	s, _, dest := finishedWithHandover(t, fx)
+	s, _, dest, _ := finishedWithHandover(t, fx, "answered", "done", db.WatchmanStartPending)
 	arm(t, fx.d, "target", dest)
-	rc, err := fx.call("take_back", map[string]any{"session_id": s})
-	require.NoError(t, err)
-	require.Equal(t, "applied", rc.Status, rc.Error)
-	assert.Equal(t, fmt.Sprintf("Took #%d's own hand-over back; target #%d still hands it to the Watchman — take the target back on its panel", s, dest),
-		handOverOf(t, rc).Line)
+	assert.Equal(t, coveredLine(s, dest), takeBackLine(t, fx, s))
+}
+
+// TestOrchestratorTakeBack_UndecidedHandoverSourceCovers: a hand-over not
+// decided yet is leased through the session's own target too, so an armed
+// source still lets the twin answer its ask even with the destination moved
+// out of its subtree, and is named.
+func TestOrchestratorTakeBack_UndecidedHandoverSourceCovers(t *testing.T) {
+	for _, state := range []string{"queued", "deciding"} {
+		t.Run(state, func(t *testing.T) {
+			fx := newToolFx(t)
+			s, source, _, _ := finishedWithHandover(t, fx, "open", state, "")
+			assert.Equal(t, coveredLine(s, source), takeBackLine(t, fx, s))
+		})
+	}
+}
+
+// TestOrchestratorTakeBack_OwnerAnsweredHandoverNotCovered: a hand-over
+// whose ask the owner answered before the twin took it closes owner-first,
+// so neither the armed source nor the armed destination lets the twin do
+// anything and neither is named; one
+// whose ask the twin answered earlier as a question is still decided, so the
+// destination is.
+func TestOrchestratorTakeBack_OwnerAnsweredHandoverNotCovered(t *testing.T) {
+	fx := newToolFx(t)
+	s, _, dest, _ := finishedWithHandover(t, fx, "answered", "queued", "")
+	arm(t, fx.d, "target", dest)
+	assert.Equal(t, fmt.Sprintf("Took #%d back from the Watchman", s), takeBackLine(t, fx, s))
+
+	fx = newToolFx(t)
+	s, source, dest, ask := finishedWithHandover(t, fx, "answered", "queued", "")
+	exec(t, fx.d, `DELETE FROM watchman_arming WHERE scope = 'target' AND ref_id = ?`, source)
+	arm(t, fx.d, "target", dest)
+	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
+		VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', '2026-12-10T08:00:00Z')`, fx.wb, s, ask)
+	assert.Equal(t, coveredLine(s, dest), takeBackLine(t, fx, s))
 }
