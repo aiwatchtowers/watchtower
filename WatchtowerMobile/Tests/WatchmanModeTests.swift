@@ -41,11 +41,12 @@ private final class WatchmanHub {
     }
 
     /// The tower's refusal of a row, with its own sentence.
-    func refuse(_ row: PendingAction, reason: ActionReason?, message: String) async throws {
+    func refuse(_ row: PendingAction, reason: ActionReason?, message: String, code: String? = nil) async throws {
         var echo = row.action
         echo.status = .failed
         echo.reason = reason
         echo.errorMessage = message
+        echo.result = code.map { ["code": .string($0)] }
         _ = try await outbox.applyEcho(echo)
         try refresh()
     }
@@ -55,14 +56,26 @@ private final class WatchmanHub {
         goal: Bool = false,
         reachedAt: Date? = nil,
         merging: WatchmanSession.Merging = .stored(.umbrella),
+        reviews: [WatchmanReviewer?]? = nil,
         items: [WatchmanProgress.Item] = []
     ) -> WatchmanSession {
         WatchmanSession(
             sessionID: sessionID, targetID: targetID, armed: armed, since: armed ? Date() : nil,
             goal: goal ? .init(targetID: targetID, text: "Export settings", revision: 1, reachedAt: reachedAt,
                                criteria: [.init(id: 7, text: "Tests pass", verdict: .open)]) : nil,
-            merging: merging,
+            merging: merging, reviews: reviews.map(Self.reviews),
             progress: armed ? WatchmanProgress(met: 0, total: 1, merged: 0, tasks: items.count, items: items) : nil)
+    }
+}
+
+extension WatchmanHub {
+    /// Who approves on the project: a nil one is unset, shown pre-filled Me, Me, Watchman.
+    static func reviews(_ stored: [WatchmanReviewer?]) -> WatchmanReviews {
+        let preFill: [WatchmanReviewer] = [.me, .me, .watchman]
+        func review(_ index: Int) -> WatchmanReview {
+            WatchmanReview(value: stored[index] ?? .watchman, isProjectValue: stored[index] != nil, preFill: preFill[index])
+        }
+        return WatchmanReviews(design: review(0), spec: review(1), plan: review(2), hint: "As last saved")
     }
 }
 
@@ -124,6 +137,51 @@ final class WatchmanSheetTests: XCTestCase {
         XCTAssertEqual(form.mergingLine, WatchmanText.mergingUnknown)
         hub.model.submit()
         XCTAssertNil(try hub.row(.watchmanHandOver), "nothing goes out")
+    }
+
+    /// Who approves (watchman-checkpoints mockup 5): only the unset ones are asked, pre-filled, and only they go out.
+    func testUnsetReviewsAskAndSendThePicks() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(reviews: [nil, .me, nil]))
+        let form = try filled(hub)
+        XCTAssertEqual(form.reviewRows, [.design, .plan])
+        XCTAssertNil(form.approvalsLine)
+        XCTAssertTrue(form.canSubmit, "the pre-fill is a choice")
+        form.pickReview(.design, .watchman)
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        let params = try WatchmanHandOverParams(wireParams: XCTUnwrap(try hub.row(.watchmanHandOver)).action.params)
+        XCTAssertEqual(params.reviews?.byDoc, [.design: .watchman, .plan: .watchman])
+    }
+
+    /// All three stored: one read-only line, nothing sent for them.
+    func testStoredReviewsAreOneLineAndNotSent() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(reviews: [.me, .me, .watchman]))
+        let form = try filled(hub)
+        XCTAssertEqual(form.reviewRows, [])
+        XCTAssertEqual(form.approvalsLine, "Approvals on this project: design and spec are yours; Watchman approves plans.")
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        XCTAssertNil(try WatchmanHandOverParams(wireParams: XCTUnwrap(try hub.row(.watchmanHandOver)).action.params).reviews)
+    }
+
+    /// `reviews_unset` from the hub: its sentence in the sheet, the typed goal kept, Hand over back once the record
+    /// carries other choices.
+    func testReviewsRefusalWaitsForTheRecordAndKeepsTheGoal() async throws {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record())
+        let form = try filled(hub)
+        hub.model.submit()
+        try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
+        try await hub.refuse(XCTUnwrap(try hub.row(.watchmanHandOver)), reason: .conflict, message: "unset", code: "reviews_unset")
+        XCTAssertEqual(form.problem, WatchmanText.reviewsToChoose)
+        XCTAssertEqual(form.goal, "Export settings")
+        XCTAssertFalse(form.canSubmit)
+        try hub.publish(WatchmanHub.record(reviews: [nil, nil, nil]))
+        XCTAssertEqual(form.reviewRows, [.design, .spec, .plan])
+        XCTAssertTrue(form.canSubmit)
+        XCTAssertEqual(form.goal, "Export settings")
     }
 
     private func filled(_ hub: WatchmanHub) throws -> WatchmanGoalForm {

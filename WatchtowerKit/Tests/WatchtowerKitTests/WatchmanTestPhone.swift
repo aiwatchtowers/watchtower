@@ -114,7 +114,8 @@ final class WatchmanTestPhone {
             for (doc, stored) in zip(["design", "spec", "plan"], reviews) {
                 settings += #","review_\#(doc)":{"value":"\#(stored ?? "watchman")","source":"\#(stored == nil ? "default" : "project")"}"#
             }
-            preFills = #","review_pre_fill":{"design":"\#(reviewPreFill[0])","spec":"\#(reviewPreFill[1])","plan":"\#(reviewPreFill[2])","hint":"\#(reviewHint)"}"#
+            preFills = #","review_pre_fill":{"design":"\#(reviewPreFill[0])","spec":"\#(reviewPreFill[1])","#
+                + #""plan":"\#(reviewPreFill[2])","hint":"\#(reviewHint)"}"#
         }
         return Data("""
         {"workbench_id":7,"instructions":"","procedure":null,"columns":[],"goal":"\(goal)","watchman":{

@@ -1,8 +1,8 @@
 import SwiftUI
 import WatchtowerKit
 
-/// The Watchman section behind the gear (watchman-settings mockup 4): who merges and the goal save on the edit;
-/// limits and learning are read-only here.
+/// The Watchman section behind the gear (watchman-settings mockup 4): who approves, who merges and the goal save on
+/// the edit; limits and learning are read-only here.
 struct WatchmanSettingsView: View {
     let model: WatchmanSettingsModel
 
@@ -10,6 +10,13 @@ struct WatchmanSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 if model.record != nil {
+                    if model.showsReviews {
+                        WatchmanSectionLabel(text: WatchmanText.whoApproves)
+                        WatchmanCaption(text: WatchmanText.whoApprovesCaption)
+                        WatchmanReviewRows(docs: WatchmanReviewDoc.allCases, selection: model.review, isEnabled: model.canEdit) {
+                            model.setReview($0, $1)
+                        }
+                    }
                     WatchmanMergePicker(selection: model.autoMerge, isEnabled: model.canEdit) { model.setAutoMerge($0) }
                     WatchmanGoalField(model: model, submit: { model.saveGoal() }, leave: { model.leaveGoal() })
                     WatchmanSaveStatus(model: model)

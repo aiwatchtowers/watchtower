@@ -104,6 +104,19 @@ struct WatchmanGoalSheet: View {
                 Text(WatchmanText.needsGoal)
             }
         }
+        if !form.reviewRows.isEmpty {
+            Section {
+                WatchmanReviewRows(docs: form.reviewRows, selection: form.reviewPick, isEnabled: !form.isReadOnly) {
+                    form.pickReview($0, $1)
+                }
+            } header: {
+                Text(WatchmanText.reviewsBlockTitle)
+            } footer: {
+                if let hint = form.reviewHint { Text(hint) }
+            }
+        } else if let line = form.approvalsLine {
+            Section { Text(line).font(.footnote).foregroundStyle(.secondary) }
+        }
         if form.asksMerging {
             Section(WatchmanText.mergingQuestion) {
                 Picker(WatchmanText.mergingQuestion, selection: $form.mergePick) {

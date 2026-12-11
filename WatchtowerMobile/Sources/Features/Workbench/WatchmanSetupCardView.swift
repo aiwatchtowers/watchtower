@@ -2,8 +2,9 @@ import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 
-/// The first-run card over the Watchman feed (watchman-settings mockup 4): who merges and an optional goal, saved
-/// together. It draws nothing once the project has its own value, and before the first record.
+/// The first-run card over the Watchman feed (watchman-settings mockup 4, watchman-checkpoints mockup 5): who approves
+/// the documents the project has not stored, who merges and an optional goal, saved together. It draws nothing once
+/// the project has its own merge choice, and before the first record.
 struct WatchmanSetupCardView: View {
     let model: WatchmanSettingsModel
     let workbenchName: String
@@ -13,7 +14,16 @@ struct WatchmanSetupCardView: View {
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 HStack(spacing: Spacing.compact) {
                     Circle().fill(PhoneTone.purple.color).frame(width: 8, height: 8).accessibilityHidden(true)
-                    Text(WatchmanSettingsText.title(workbenchName)).font(TypeScale.rowEmphasis).accessibilityAddTraits(.isHeader)
+                    Text(WatchmanSettingsText.title(workbenchName, asksReviews: !model.cardReviewDocs.isEmpty))
+                        .font(TypeScale.rowEmphasis).accessibilityAddTraits(.isHeader)
+                }
+                if !model.cardReviewDocs.isEmpty {
+                    WatchmanSectionLabel(text: WatchmanText.reviewsQuestion)
+                    WatchmanCaption(text: WatchmanText.reviewsCardCaption)
+                    WatchmanReviewRows(docs: model.cardReviewDocs, selection: model.reviewChoice, isEnabled: model.canEdit) {
+                        model.pickReview($0, $1)
+                    }
+                    if let hint = model.reviewHint { WatchmanCaption(text: hint) }
                 }
                 WatchmanMergePicker(selection: model.choice, isEnabled: model.canEdit) { model.pick($0) }
                 if let hint = model.armedHint {
@@ -44,7 +54,9 @@ enum WatchmanSettingsText {
     static let learning = "Learning"
     static let save = "Save"
 
-    static func title(_ workbench: String) -> String { "Two things for \(workbench)" }
+    static func title(_ workbench: String, asksReviews: Bool) -> String {
+        "\(asksReviews ? "Three" : "Two") things for \(workbench)"
+    }
 
     static func segment(_ value: WatchmanAutoMerge) -> String {
         switch value {
@@ -63,6 +75,14 @@ struct WatchmanSectionLabel: View {
     }
 }
 
+struct WatchmanCaption: View {
+    let text: String
+
+    var body: some View {
+        Text(text).font(TypeScale.meta).foregroundStyle(.secondary)
+    }
+}
+
 struct WatchmanMergePicker: View {
     let selection: WatchmanAutoMerge?
     let isEnabled: Bool
@@ -71,7 +91,10 @@ struct WatchmanMergePicker: View {
 
     var body: some View {
         WatchmanSectionLabel(text: WatchmanSettingsText.whoMerges)
-        WatchmanMergeSegments(selection: selection, taps: taps) { value in
+        WatchmanSegments(
+            values: WatchmanAutoMerge.allCases, title: WatchmanSettingsText.segment, label: WatchmanSettingsText.whoMerges,
+            selection: selection, taps: taps
+        ) { value in
             taps += 1
             select(value)
         }
@@ -79,21 +102,24 @@ struct WatchmanMergePicker: View {
     }
 }
 
-/// The segments as a UIKit control: SwiftUI's segmented picker makes them equally wide, which cuts "Tasks: Watchman"
-/// on every iPhone. Here each is as wide as its text needs.
-struct WatchmanMergeSegments: UIViewRepresentable {
-    let selection: WatchmanAutoMerge?
+/// Segments as a UIKit control: SwiftUI's segmented picker makes them equally wide, which cuts "Tasks: Watchman" on
+/// every iPhone. Here each is as wide as its text needs.
+struct WatchmanSegments<Value: Hashable>: UIViewRepresentable {
+    let values: [Value]
+    let title: (Value) -> String
+    let label: String
+    let selection: Value?
     /// Changes with every tap, so each one ends in `updateUIView`. UIKit moves the segment itself, and a save that
     /// fails before the next render leaves `selection` as it was: without this the control would keep the failed pick.
     let taps: Int
-    let select: (WatchmanAutoMerge) -> Void
+    let select: (Value) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(values: values) }
 
     func makeUIView(context: Context) -> UISegmentedControl {
-        let control = UISegmentedControl(items: WatchmanAutoMerge.allCases.map(WatchmanSettingsText.segment))
+        let control = UISegmentedControl(items: values.map(title))
         control.apportionsSegmentWidthsByContent = true
-        control.accessibilityLabel = WatchmanSettingsText.whoMerges
+        control.accessibilityLabel = label
         control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
         return control
     }
@@ -101,8 +127,7 @@ struct WatchmanMergeSegments: UIViewRepresentable {
     func updateUIView(_ control: UISegmentedControl, context: Context) {
         context.coordinator.select = select
         control.isEnabled = context.environment.isEnabled
-        control.selectedSegmentIndex = selection.flatMap { WatchmanAutoMerge.allCases.firstIndex(of: $0) }
-            ?? UISegmentedControl.noSegment
+        control.selectedSegmentIndex = selection.flatMap { values.firstIndex(of: $0) } ?? UISegmentedControl.noSegment
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISegmentedControl, context: Context) -> CGSize? {
@@ -113,11 +138,14 @@ struct WatchmanMergeSegments: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject {
-        var select: (WatchmanAutoMerge) -> Void = { _ in }
+        let values: [Value]
+        var select: (Value) -> Void = { _ in }
+
+        init(values: [Value]) { self.values = values }
 
         @objc func changed(_ control: UISegmentedControl) {
-            guard WatchmanAutoMerge.allCases.indices.contains(control.selectedSegmentIndex) else { return }
-            select(WatchmanAutoMerge.allCases[control.selectedSegmentIndex])
+            guard values.indices.contains(control.selectedSegmentIndex) else { return }
+            select(values[control.selectedSegmentIndex])
         }
     }
 }

@@ -273,6 +273,7 @@
 		9A88BEFCB57E922B98D52ED4 /* ChatSendCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 023F050C1BCA4B70E85EEEE9 /* ChatSendCoordinator.swift */; };
 		9B2C55BBC339510EE6F57B89 /* InboxTuneSheetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7875082813F2529884217ED /* InboxTuneSheetTests.swift */; };
 		9BE46824C76328CE009F8E27 /* WorkbenchListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BDF7C4C729D997505169333 /* WorkbenchListView.swift */; };
+		9C2E936682BCFA1D312B0747 /* WatchmanReviewRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A77BE4A4770AA32C088E80A3 /* WatchmanReviewRows.swift */; };
 		9C53524DCE6BE567C1061D3D /* Parts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B85A2B36DAACBD5D32F41F6 /* Parts.swift */; };
 		9C610711EE9CC1868303C95B /* RecordingsListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9493F3FE3EDF5AADD9EE4298 /* RecordingsListView.swift */; };
 		9CFADFF306242E96A50A2144 /* FileProtection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 030693C1BC5C1FF96BA914A7 /* FileProtection.swift */; };
@@ -771,6 +772,7 @@
 		A6283CE039E23035A2749FC9 /* SideMailboxWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SideMailboxWiringTests.swift; sourceTree = "<group>"; };
 		A6E4EA3D2A7BAFFCDB7ADE84 /* RelayKeychainDeviceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayKeychainDeviceTests.swift; sourceTree = "<group>"; };
 		A726D48C0E150B13F9CC3511 /* BoardWriteWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardWriteWiringTests.swift; sourceTree = "<group>"; };
+		A77BE4A4770AA32C088E80A3 /* WatchmanReviewRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanReviewRows.swift; sourceTree = "<group>"; };
 		A7EAF16DACB4176FE3005721 /* NotificationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationViewController.swift; sourceTree = "<group>"; };
 		A820B1A89DE510D37F5A947F /* RelaySlotsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelaySlotsModel.swift; sourceTree = "<group>"; };
 		A823E1CEA4B6D46AB737DB8D /* BatteryReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryReport.swift; sourceTree = "<group>"; };
@@ -1344,6 +1346,7 @@
 				8D32DD2E12439637BC13F46C /* SheetFields.swift */,
 				BB2B9F86CF3089D68AE6D92D /* StartSessionFormModel.swift */,
 				AB2EA3DB88312AF8F548C2C0 /* StartSessionSheet.swift */,
+				A77BE4A4770AA32C088E80A3 /* WatchmanReviewRows.swift */,
 				E322FB7ED1B74AE23516C4E9 /* WatchmanSettingsCenter.swift */,
 				6BF82F08DCD922A761999316 /* WatchmanSettingsView.swift */,
 				866C5D16ABD1BA19FC96BBBB /* WatchmanSetupCardView.swift */,
@@ -2037,6 +2040,7 @@
 				2EC7A53CEAF745A3B70C3E90 /* WatchmanGoalSheet.swift in Sources */,
 				FB88AF03B5CB3EAF1E427651 /* WatchmanLines.swift in Sources */,
 				8DD78596EBDFBABB3F1E6BDC /* WatchmanPhoneText.swift in Sources */,
+				9C2E936682BCFA1D312B0747 /* WatchmanReviewRows.swift in Sources */,
 				0AD643F33E7C0805429558B4 /* WatchmanSessionCenter.swift in Sources */,
 				44F0511FB7798DC7731C81A3 /* WatchmanSettingsCenter.swift in Sources */,
 				474A2981742CB79D599F03C2 /* WatchmanSettingsView.swift in Sources */,

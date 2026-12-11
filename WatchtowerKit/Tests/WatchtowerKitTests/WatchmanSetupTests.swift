@@ -64,8 +64,9 @@ final class WatchmanSetupTests: XCTestCase {
         let older = try WatchmanSession.decode(payload: Data(
             #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"}}"#.utf8))
         XCTAssertNil(older.reviews)
-        let partial = try WatchmanSession.decode(payload: Data(
-            #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"reviews":{"design":{"value":"me","source":"project","pre_fill":"me"}}}"#.utf8))
+        let partial = try WatchmanSession.decode(payload: Data((
+            #"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"},"#
+                + #""reviews":{"design":{"value":"me","source":"project","pre_fill":"me"}}}"#).utf8))
         XCTAssertNil(partial.reviews, "a record missing one of the three tells nothing reliable")
     }
 

@@ -56,6 +56,20 @@ extension ScreenshotTourTests {
         unset.openHandOver(targetText: "")
         try await host.captureThree(
             "watchman-mode-6b-who-merges", WatchmanGoalSheet(model: unset, form: try XCTUnwrap(unset.form), sessionID: 10))
+        let review = { (doc: WatchmanReviewDoc, stored: WatchmanReviewer?) in
+            WatchmanReview(value: stored ?? .watchman, isProjectValue: stored != nil, preFill: doc == .plan ? .watchman : .me)
+        }
+        let firstHandOver = Self.model(Self.record(now: now, armed: false, merging: .notSet, reviews: WatchmanReviews(
+            design: review(.design, nil), spec: review(.spec, nil), plan: review(.plan, nil), hint: "As on your other projects")))
+        firstHandOver.openHandOver(targetText: "")
+        try await host.captureThree(
+            "watchman-mode-6c-who-approves",
+            WatchmanGoalSheet(model: firstHandOver, form: try XCTUnwrap(firstHandOver.form), sessionID: 10))
+        let later = Self.model(Self.record(now: now, armed: false, reviews: WatchmanReviews(
+            design: review(.design, .me), spec: review(.spec, .me), plan: review(.plan, .watchman), hint: "")))
+        later.openHandOver(targetText: "")
+        try await host.captureThree(
+            "watchman-mode-6d-approvals-line", WatchmanGoalSheet(model: later, form: try XCTUnwrap(later.form), sessionID: 10))
 
         let reached = Self.model(Self.record(now: now, armed: false, reachedAt: now))
         try await host.captureThree("watchman-mode-7-reached", screen(reached))
@@ -72,7 +86,11 @@ extension ScreenshotTourTests {
     }
 
     private static func record(
-        now: Date, armed: Bool, merging: WatchmanSession.Merging = .stored(.umbrella), reachedAt: Date? = nil
+        now: Date,
+        armed: Bool,
+        merging: WatchmanSession.Merging = .stored(.umbrella),
+        reviews: WatchmanReviews? = nil,
+        reachedAt: Date? = nil
     ) -> WatchmanSession {
         let at = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
         let verdicts: [(String, WatchmanSession.Verdict, String)] = [
@@ -106,7 +124,7 @@ extension ScreenshotTourTests {
             sessionID: 10, targetID: 430, armed: armed, since: armed ? at(385) : nil,
             goal: .init(targetID: 430, text: "Users can export and re-import all app settings as one file", revision: 3,
                         reachedAt: reachedAt, criteria: criteria),
-            merging: merging,
+            merging: merging, reviews: reviews,
             progress: WatchmanProgress(
                 met: criteria.filter { $0.verdict == .met }.count, total: criteria.count, merged: reachedAt == nil ? 1 : 4,
                 tasks: items.count, items: items, timeline: timeline),
