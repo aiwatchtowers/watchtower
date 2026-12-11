@@ -1,8 +1,11 @@
 package db
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -606,6 +609,39 @@ func mediaLocators(t *testing.T, d *DB) []string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// A dropped link or "url:" image leaves a debug line with the parent and
+// the count, so a discovery that still finds links is visible in a debug log.
+func TestRecordMedia_LogsDroppedLinksAtDebug(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	ctx := context.Background()
+	d := openTestDB(t)
+	mediaFixtures(t, d)
+	start, err := d.MediaStartAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := slackParent(start.Add(time.Minute))
+	if _, err := RecordMedia(ctx, d, p, []MediaFound{{Kind: "image", Locator: "F9", MediaType: "image/png"}}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("a batch with no link logged: %s", buf.String())
+	}
+	if _, err := RecordMedia(ctx, d, p, []MediaFound{
+		{Kind: "link", Locator: "url:example.com/a"},
+		{Kind: "image", Locator: "url:example.com/pic.png"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); !strings.Contains(out, "level=DEBUG") || !strings.Contains(out, "dropped=2") ||
+		!strings.Contains(out, p.Key()) || strings.Contains(out, "example.com") {
+		t.Fatalf("debug line = %q, want the parent and dropped=2, no URL", out)
+	}
 }
 
 // KB-04: Watchtower never opens a link from synced content, so no link row
