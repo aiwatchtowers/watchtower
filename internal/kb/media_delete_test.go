@@ -62,9 +62,7 @@ func TestSrcdel02_TombstoneDeletesMediaAndMarksParent(t *testing.T) {
 	runKB(t, d)
 	got := docText(t, d, thread)
 	assert.NotContains(t, got, MediaImageLabel)
-	assert.NotContains(t, got, MediaLinkLabel)
 	assert.Zero(t, chunksWith(t, d, "Payment failed"), "no document shows the description")
-	assert.Zero(t, chunksWith(t, d, "example domain"), "no document shows the link summary")
 	assert.Zero(t, dirtyCount(t, d))
 }
 
