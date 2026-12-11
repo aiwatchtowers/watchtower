@@ -912,6 +912,23 @@ extension WorkbenchesViewModel {
         }
     }
 
+    /// The file tab's refused closes the header shows: only while the page
+    /// is on the root they were refused in, so the dialog never sits over
+    /// another root's files. They wait meanwhile and show again on return.
+    func pendingFileCloseRefusals(project: Workbench) -> FileCloseRefusals? {
+        guard let pending = fileCloseRefusals[project.id], pending.root == activeCodeRoot(project: project) else {
+            return nil
+        }
+        return pending
+    }
+
+    /// The header dialog's Close and Discard Edits: the refused tabs close
+    /// unsaved, in the root they were refused in.
+    func discardFileCloseRefusals(project: Workbench) {
+        guard let pending = fileCloseRefusals.removeValue(forKey: project.id) else { return }
+        codeFiles.discardAndClose(pending.refusals.map(\.path), root: pending.root)
+    }
+
     /// Files leaves the page with its last open file (#2731 §4.1): a split
     /// keeps the other pane, a lone Files pane gives its place back to the
     /// pane it replaced (`filesReplacedPanes`; a session's only while the

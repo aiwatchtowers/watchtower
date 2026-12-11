@@ -79,7 +79,7 @@ struct CodeFilesPaneView: View {
         .task(id: tabs.active) {
             if let active = tabs.active { files.buffer(for: root, relPath: active).loadIfNeeded() }
         }
-        .codeCloseRefusals($refusals, files: files, root: root)
+        .codeCloseRefusals($refusals) { files.discardAndClose($0, root: root) }
     }
 
     private var inspectorShown: Binding<Bool> {
@@ -143,10 +143,10 @@ struct CodeFilesPaneView: View {
 
 extension View {
     /// Tabs whose save was refused on close (the Files pane's tab ✕, the
-    /// header's file tab ✕): their reasons, then Close and Discard Edits or
-    /// Cancel. Either clears `refusals`.
+    /// header's file tab ✕): their reasons, then Close and Discard Edits
+    /// (`discard` gets their paths) or Cancel. Either clears `refusals`.
     func codeCloseRefusals(
-        _ refusals: Binding<[CodeFilesCenter.Refusal]>, files: CodeFilesCenter, root: CodeRoot
+        _ refusals: Binding<[CodeFilesCenter.Refusal]>, discard: @escaping ([String]) -> Void
     ) -> some View {
         let list = refusals.wrappedValue
         return confirmationDialog(
@@ -156,7 +156,7 @@ extension View {
             titleVisibility: .visible
         ) {
             Button("Close and Discard Edits", role: .destructive) {
-                files.discardAndClose(list.map(\.path), root: root)
+                discard(list.map(\.path))
                 refusals.wrappedValue = []
             }
             Button("Cancel", role: .cancel) { refusals.wrappedValue = [] }

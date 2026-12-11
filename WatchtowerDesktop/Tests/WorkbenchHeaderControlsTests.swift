@@ -705,8 +705,9 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertTrue(vm.layout(projectID: p).isShowing(.files))
         XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, ["Makefile"])
 
-        // The page moves to another root before Discard: the refusal keeps
-        // its own, so Discard never reaches the other root's edits.
+        // The page moves to another root: the dialog waits (it never sits
+        // over another root's files), and its Discard — the action the
+        // header's button calls — closes only the refused root's tab.
         let otherDir = folder.appendingPathComponent("other", isDirectory: true)
         try FileManager.default.createDirectory(at: otherDir, withIntermediateDirectories: true)
         let otherPath = otherDir.path
@@ -719,8 +720,12 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(vm.activeCodeRoot(project: s.project), otherRoot)
         try "x\n".write(to: otherDir.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
         vm.codeFiles.open("Makefile", root: otherRoot, preview: false)
-        let stored = try XCTUnwrap(vm.fileCloseRefusals[p])
-        vm.codeFiles.discardAndClose(stored.refusals.map(\.path), root: stored.root)
+        XCTAssertNil(vm.pendingFileCloseRefusals(project: s.project), "no dialog over the other root")
+        vm.selectedFilesRoot[p] = nil
+        XCTAssertEqual(vm.pendingFileCloseRefusals(project: s.project)?.root, root, "back on its root, it shows again")
+        vm.selectedFilesRoot[p] = FilesRootSelection(root: otherRoot, sessionID: vm.pageSessionID(projectID: p))
+        vm.discardFileCloseRefusals(project: s.project)
+        XCTAssertNil(vm.fileCloseRefusals[p])
         XCTAssertEqual(vm.codeFiles.tabs(for: root).paths, [], "the refused root's tab closed")
         XCTAssertEqual(vm.codeFiles.tabs(for: otherRoot).paths, ["Makefile"], "the other root's tab is untouched")
     }

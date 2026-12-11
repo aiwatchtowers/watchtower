@@ -110,8 +110,7 @@ struct WorkbenchHeaderControls: View {
     /// Files, its ✕ closes every open file. A file whose save is refused
     /// stays open, on screen, with the Files pane's refusal dialog.
     @ViewBuilder private func fileTab(isOn: Bool) -> some View {
-        let root = vm.activeCodeRoot(project: project)
-        let tabs = vm.codeFiles.tabs(for: root)
+        let tabs = vm.codeFiles.tabs(for: vm.activeCodeRoot(project: project))
         if let path = tabs.active ?? tabs.paths.last {
             HStack(spacing: 0) {
                 viewTab(.files, title: Self.fileTabTitle(path), systemImage: "doc.text", isOn: isOn, help: path)
@@ -125,14 +124,13 @@ struct WorkbenchHeaderControls: View {
                 .help("Close the open files")
                 .accessibilityLabel("Close the open files")
             }
-            .codeCloseRefusals(fileCloseRefusals, files: vm.codeFiles,
-                               root: vm.fileCloseRefusals[project.id]?.root ?? root)
+            .codeCloseRefusals(fileCloseRefusals) { _ in vm.discardFileCloseRefusals(project: project) }
         }
     }
 
     private var fileCloseRefusals: Binding<[CodeFilesCenter.Refusal]> {
         let id = project.id
-        return Binding(get: { vm.fileCloseRefusals[id]?.refusals ?? [] },
+        return Binding(get: { vm.pendingFileCloseRefusals(project: project)?.refusals ?? [] },
                        set: { if $0.isEmpty { vm.fileCloseRefusals[id] = nil } else { vm.fileCloseRefusals[id]?.refusals = $0 } })
     }
 
