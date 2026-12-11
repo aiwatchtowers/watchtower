@@ -474,10 +474,6 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// appended to its system prompt below, once, as for every embedded
 	// chat. Its turn lock is held to the process's end, after the persisted
 	// turn's final write (defers run in reverse).
-	// sentPrompt is the text the caller sent, before a composed turn's
-	// prompt replaces it: a console Retry keeps its turn's access only when
-	// it sends that turn's owner message again (beginQueryPersist).
-	sentPrompt := prompt
 	if aiFlagCompose != "" {
 		composeLive = func(ctx context.Context) (map[int64]bool, error) { return hostRuns(ctx, cfg) }
 		ignoreSIGPIPE()
@@ -542,7 +538,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	if aiFlagPersist {
 		// The owner's row and the reply's placeholder are on disk before the
 		// provider runs; a failed write sends nothing.
-		if persisted, err = beginQueryPersist(ctx, cfg, dbPath, sentPrompt, os.Stdout); err != nil {
+		if persisted, err = beginQueryPersist(ctx, cfg, dbPath, os.Stdout); err != nil {
 			if aiFlagCompose != "" {
 				// Deleted between compose and the start commit: not_found.
 				emitComposeError(enc, composeNotFound(err))

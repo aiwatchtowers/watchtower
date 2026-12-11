@@ -684,7 +684,7 @@ func TestQueryCompose_RememberOutcomeBeforeStarted(t *testing.T) {
 	})
 	aiFlagConversation, aiFlagTurn, aiQueryOwnerText, aiFlagCompose = conv, "t1", &text, inboxtune.ContextType
 	probe := &startedProbe{t: t, d: d}
-	q, err := beginQueryPersist(context.Background(), &config.Config{}, dbPath, text, probe)
+	q, err := beginQueryPersist(context.Background(), &config.Config{}, dbPath, probe)
 	require.NoError(t, err)
 	q.close()
 	require.True(t, probe.seen, probe.buf.String())

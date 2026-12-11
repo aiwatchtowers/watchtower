@@ -75,7 +75,7 @@ func TestOrchestratorTurn_KeyOutlivesClear(t *testing.T) {
 	access := db.OrchestratorTurnAccess{Origin: "phone", Grants: `{"typing":true}`, SentAt: "2026-12-10T11:58:00Z"}
 
 	text := "stop the billing session"
-	et, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, OrchestratorRetry{})
+	et, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, 0)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "hub-k1")
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestOrchestratorTurn_KeyOutlivesClear(t *testing.T) {
 	assert.True(t, found, "Clear keeps the key")
 
 	other := newEmbeddedConversation(t, d)
-	_, err = s.BeginOrchestratorTurn(context.Background(), other, &text, "hub-k2", "", access, OrchestratorRetry{})
+	_, err = s.BeginOrchestratorTurn(context.Background(), other, &text, "hub-k2", "", access, 0)
 	require.ErrorIs(t, err, ErrNotConsole)
 	assert.Equal(t, [][]any{{1.0}}, rowsOf(t, d, `SELECT COUNT(*) FROM orchestrator_turns`), "only console chats record keys")
 }
@@ -120,12 +120,12 @@ func TestOrchestratorTurn_RetryCopiesItsOriginal(t *testing.T) {
 	conv := newConsole(t, d)
 	access := db.OrchestratorTurnAccess{Origin: "phone", Grants: `{"typing":true}`, SentAt: "2026-12-10T11:58:00Z"}
 	text := "stop the billing session"
-	first, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, OrchestratorRetry{})
+	first, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, 0)
 	require.NoError(t, err)
 	require.NoError(t, first.Finalize("error", nil))
 
 	_, err = s.BeginOrchestratorTurn(context.Background(), conv, nil, "retry-1", "", db.OrchestratorTurnAccess{Origin: "mac"},
-		OrchestratorRetry{Reply: first.MessageID, Prompt: text})
+		first.MessageID)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "retry-1")
 	require.NoError(t, err)
@@ -139,7 +139,7 @@ func TestOrchestratorTurn_RetryCopiesItsOriginal(t *testing.T) {
 	_, err = d.Exec(`DELETE FROM orchestrator_turns`)
 	require.NoError(t, err)
 	_, err = s.BeginOrchestratorTurn(context.Background(), conv, nil, "retry-2", "", access,
-		OrchestratorRetry{Reply: first.MessageID, Prompt: text})
+		first.MessageID)
 	require.NoError(t, err)
 	_, found, err = db.OrchestratorTurn(d, conv, "retry-2")
 	require.NoError(t, err)
@@ -155,20 +155,17 @@ func TestOrchestratorTurn_RetryNeverBorrowsNewerGrants(t *testing.T) {
 	mac := db.OrchestratorTurnAccess{Origin: "mac"}
 	for _, c := range []struct {
 		name   string
-		retry  func(macReply int64) OrchestratorRetry
+		retry  func(macReply int64) int64
 		access db.OrchestratorTurnAccess
 	}{
-		{"no --expect-reply, the older prompt", func(int64) OrchestratorRetry {
-			return OrchestratorRetry{Prompt: "what is running?"}
+		{"no --expect-reply", func(int64) int64 {
+			return 0
 		}, db.OrchestratorTurnAccess{}},
-		{"no --expect-reply, even the newest prompt", func(int64) OrchestratorRetry {
-			return OrchestratorRetry{Prompt: "stop the billing session"}
+		{"an unknown reply named", func(r int64) int64 {
+			return r + 1000
 		}, db.OrchestratorTurnAccess{}},
-		{"the Mac reply named, the older prompt sent", func(r int64) OrchestratorRetry {
-			return OrchestratorRetry{Reply: r, Prompt: "what is running?"}
-		}, db.OrchestratorTurnAccess{}},
-		{"the Mac reply named, its prompt sent", func(r int64) OrchestratorRetry {
-			return OrchestratorRetry{Reply: r, Prompt: "stop the billing session"}
+		{"the Mac reply named, its prompt sent", func(r int64) int64 {
+			return r
 		}, mac},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -176,11 +173,11 @@ func TestOrchestratorTurn_RetryNeverBorrowsNewerGrants(t *testing.T) {
 			conv := newConsole(t, d)
 			older := "what is running?"
 			first, err := s.BeginOrchestratorTurn(ctx, conv, &older, "phone-1", "",
-				db.OrchestratorTurnAccess{Origin: "stale"}, OrchestratorRetry{})
+				db.OrchestratorTurnAccess{Origin: "stale"}, 0)
 			require.NoError(t, err)
 			require.NoError(t, first.Finalize("complete", nil))
 			newer := "stop the billing session"
-			second, err := s.BeginOrchestratorTurn(ctx, conv, &newer, "mac-1", "", mac, OrchestratorRetry{})
+			second, err := s.BeginOrchestratorTurn(ctx, conv, &newer, "mac-1", "", mac, 0)
 			require.NoError(t, err)
 			require.NoError(t, second.Finalize("error", nil))
 
@@ -192,4 +189,26 @@ func TestOrchestratorTurn_RetryNeverBorrowsNewerGrants(t *testing.T) {
 			assert.Equal(t, c.access, rec.Access)
 		})
 	}
+}
+
+// TestOrchestratorTurn_RetryWithFollowUpsKeepsItsAccess: a Retry that names
+// its reply (--expect-reply) keeps that turn's access even when the text it
+// sends is not the owner message — the owner's queued follow-ups ride along
+// (coordinator ruling, fix round 3): the reply pins the turn.
+func TestOrchestratorTurn_RetryWithFollowUpsKeepsItsAccess(t *testing.T) {
+	d, s, _ := newStore(t)
+	conv := newConsole(t, d)
+	mac := db.OrchestratorTurnAccess{Origin: "mac"}
+	text := "stop the billing session"
+	first, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "mac-1", "", mac, 0)
+	require.NoError(t, err)
+	require.NoError(t, first.Finalize("error", nil))
+
+	_, err = s.BeginOrchestratorTurn(context.Background(), conv, nil, "retry-1", "", db.OrchestratorTurnAccess{},
+		first.MessageID)
+	require.NoError(t, err)
+	rec, found, err := db.OrchestratorTurn(d, conv, "retry-1")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, db.OrchestratorTurnRecord{OwnerMessageID: first.OwnerID, Access: mac}, rec)
 }

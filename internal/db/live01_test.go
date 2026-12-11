@@ -257,7 +257,7 @@ var displayOnlyReadersAt = map[string]string{
 	// The console chat's turn (#2731), like the Watchman chat's.
 	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
 	"chatstore/embedded.go:isConsoleTx":              "reads the turn's conversation context_type to tell a console chat; no text",
-	"chatstore/embedded.go:retriedTurnTx":            "a console Retry reads the named (or newest) reply's turn_id and that turn's console owner message, to compare it with the Retry's own text; no reply text",
+	"chatstore/embedded.go:retriedTurnTx":            "a console Retry reads the named (or newest) reply's turn_id; ids only, no text",
 	"orchestrator/compose.go:ContextID":              "reads a console chat's context_type and context_id (its workbench); no text",
 	"orchestrator/compose.go:history":                "a console turn's own conversation rows replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
