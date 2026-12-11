@@ -203,6 +203,36 @@ func TestBuildInputs_SourcesAsksTargetComments(t *testing.T) {
 	assert.Contains(t, user, "decisions_section: absent")
 }
 
+// A decision document of the session (a review with questions, doc_type
+// other) answered without a verdict is a source like any answered ask, not a
+// bad row left out.
+func TestInputsKeepAVerdictlessReviewAsk(t *testing.T) {
+	f := newFixture(t)
+	var did int64
+	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		did, _, err = f.d.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: f.wb, SessionID: sql.NullInt64{Int64: f.session, Valid: true},
+			Kind: "review", Title: "Pick a store", DocPath: "docs/decision.md", DocType: "other",
+			Payload: `{"questions":[{"id":"q1","question":"Where?","options":[{"label":"SQLite"},{"label":"Files"}]}]}`})
+		return err
+	}))
+	_, err := f.d.Exec(`UPDATE owner_asks SET status = 'answered', answer = ? WHERE id = ?`,
+		`{"answers":[{"id":"q1","labels":["SQLite"],"other":""}],"checklist":[],"comments":[],"note":"keep it local","verdict":""}`, did)
+	require.NoError(t, err)
+	a := f.ask(t, "spec", "# Spec\n\n## Goals\n\nMute.\n")
+
+	src, _, notes, err := BuildInputs(context.Background(), f.deps(nil), a, f.folder)
+	require.NoError(t, err)
+	key := fmt.Sprintf("ask:%d", did)
+	require.Contains(t, src.Asks, key)
+	assert.Contains(t, src.Asks[key], "Where? → SQLite")
+	assert.Contains(t, src.Asks[key], "Note: keep it local")
+	assert.NotContains(t, src.Asks[key], "Verdict:")
+	for _, n := range notes {
+		assert.NotContains(t, n, fmt.Sprintf("ask #%d left out", did))
+	}
+}
+
 // F3/F4: a spec is told whether it has a Decisions section ("## Decisions
 // (owner's)" counts); a plan, which keeps none, is never asked about one.
 func TestBuildInputs_DecisionsSectionOnlyForSpecs(t *testing.T) {

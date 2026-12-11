@@ -1,0 +1,28 @@
+{
+  "kind": "review",
+  "doc_type": "other",
+  "payload": {
+    "focus": [],
+    "questions": [
+      {"id": "1", "question": "Which storage do we take?",
+       "options": [{"label": "Option A", "recommended": true}, {"label": "Option B"}]},
+      {"id": "2", "question": "Which platforms ship first?", "multi": true,
+       "options": [{"label": "Mac"}, {"label": "Phone"}]}
+    ],
+    "checklist": []
+  },
+  "answer": {
+    "answers": [
+      {"id": "1", "labels": ["Option A"], "other": ""},
+      {"id": "2", "labels": ["Mac", "Phone"], "other": ""}
+    ],
+    "checklist": [],
+    "comments": [
+      {"quote": "costs half as much", "prefix": "Option B ", "suffix": ".", "heading": "Options",
+       "body": "The cost of option B is wrong."}
+    ],
+    "note": "",
+    "verdict": ""
+  },
+  "canonical": "{\"answers\":[{\"id\":\"1\",\"labels\":[\"Option A\"],\"other\":\"\"},{\"id\":\"2\",\"labels\":[\"Mac\",\"Phone\"],\"other\":\"\"}],\"checklist\":[],\"comments\":[{\"body\":\"The cost of option B is wrong.\",\"heading\":\"Options\",\"prefix\":\"Option B \",\"quote\":\"costs half as much\",\"suffix\":\".\"}],\"note\":\"\",\"verdict\":\"\"}"
+}

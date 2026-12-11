@@ -664,7 +664,7 @@ func readAsk(d *db.DB, workbenchID, id int64, deliver bool) (*askView, error) {
 	}
 	answer, err := asks.ParseAnswer([]byte(a.Answer))
 	if err == nil {
-		err = asks.ValidateAnswer(a.Kind, payload, answer)
+		err = asks.ValidateAnswer(a.Kind, a.DocType, payload, answer)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ask %d: stored answer: %w", id, err)

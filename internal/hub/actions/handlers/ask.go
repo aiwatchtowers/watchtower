@@ -98,7 +98,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 		return writeFailed("ask_answer: reading the spec review's comments", err, "Your tower could not read the spec review's comments — try again")
 	}
 	answer = normalizeAnswer(answer, payload)
-	if problem := answerProblem(ask.Kind, payload, answer); problem != nil {
+	if problem := answerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
 		return failed(reasonInvalidAnswer, problem.Error())
 	}
 	res, err := h.d.Answerer.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer})
@@ -301,9 +301,9 @@ func nonNilAnswers(in []asks.QuestionAnswer) []asks.QuestionAnswer {
 }
 
 // answerProblem is the first rule Go's reader would refuse a to an ask of
-// kind with p for (asks.ParseAnswer then asks.ValidateAnswer): an answer with
+// kind and stored docType with p for (asks.ParseAnswer then asks.ValidateAnswer): an answer with
 // a problem is never written, or get_ask would fail on it for good.
-func answerProblem(kind string, p asks.Payload, a asks.Answer) error {
+func answerProblem(kind, docType string, p asks.Payload, a asks.Answer) error {
 	if kind == db.AskKindFolder {
 		// A folder suggestion's answer acts on the Mac (put the folder on
 		// the bench, quiet, decline); a bare note from the phone would close
@@ -318,5 +318,5 @@ func answerProblem(kind string, p asks.Payload, a asks.Answer) error {
 	if err != nil {
 		return err
 	}
-	return asks.ValidateAnswer(kind, p, parsed)
+	return asks.ValidateAnswer(kind, docType, p, parsed)
 }

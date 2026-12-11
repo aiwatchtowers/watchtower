@@ -399,6 +399,31 @@ func TestGetAsk_AnInvalidStoredAnswerIsAnErrorAndStaysAnswered(t *testing.T) {
 	assert.Equal(t, "answered", storedAsk(t, fx.d, fx.a, id).Status)
 }
 
+// A review with questions and doc_type other answered without a verdict
+// reads as its picks and comments, with no Verdict line.
+func TestGetAskReadsAVerdictlessReviewAnswer(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	writeWorkbenchFile(t, fx.d, fx.a, "docs/decision.md", "# Pick a store\n")
+	reg := askRegistry(t, fx.d, "")
+	id := askID(t, mustApply(t, reg, fx.a, "ask_owner", `{"kind":"review","title":"Pick a store","doc_path":"docs/decision.md",`+
+		`"doc_type":"other","questions":[{"question":"Where?","options":[{"label":"SQLite"},{"label":"Files"}]},`+
+		`{"question":"When?","options":[{"label":"Now"},{"label":"Later"}]}],"reason":"r"}`))
+	answerAsk(t, fx.d, id, `{"answers":[{"id":"1","labels":["SQLite"]},{"id":"2","labels":["Later"]}],`+
+		`"comments":[{"quote":"q","body":"the cost is wrong"}],"verdict":""}`)
+
+	got := callReadIn(t, reg, fx.a, "get_ask", fmt.Sprintf(`{"ask_id":%d}`, id))
+	var view map[string]any
+	require.NoError(t, json.Unmarshal([]byte(got), &view))
+	answer, ok := view["answer"].(map[string]any)
+	require.True(t, ok, "answer is structured JSON: %s", got)
+	assert.Equal(t, "", answer["verdict"])
+	text, _ := view["answer_text"].(string)
+	assert.Contains(t, text, "Where? → SQLite")
+	assert.Contains(t, text, "When? → Later")
+	assert.Contains(t, text, "the cost is wrong")
+	assert.NotContains(t, text, "Verdict:")
+}
+
 func TestListAsks_DefaultOrderAndFilters(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	mine := seedTerminalSession(t, fx.d, fx.a)
