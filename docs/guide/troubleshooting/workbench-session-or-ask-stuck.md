@@ -14,6 +14,8 @@ A highlighted line over the terminal after you answered an ask:
 
 Or on the session row: only a green dot with no caption, an orange install icon next to the workbench name, or **Working** that never changes.
 
+An agent says it can't read your answer (`verdict: required for a review`) → the session started before Watchtower updated; relaunch it (or run `/mcp` to reconnect). Your answer is kept.
+
 ## Why
 
 Watchtower saves your answer first, then types one line into that session's terminal. It will not type into a permission prompt or over text you have half-typed, and it cannot type into a session that is not running. The state captions come from the agent's own hooks, which exist only for sessions started in Watchtower's terminal and only when the folder install is complete.
