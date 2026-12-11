@@ -241,18 +241,21 @@ extension WorkbenchesViewModel {
     /// one offers Resume), never another session in its place. The row is
     /// read every time, a cached one too (another process may have deleted
     /// it); a failed read is `.unread`, not `.gone`. The switch ticket is
-    /// taken at entry, so a later click that lands during the read wins.
+    /// taken at entry, so a later click that lands during the read wins; a
+    /// workbench the owner left meanwhile gets the pane but is not reselected.
     func revealSessionOnly(projectID: Int64, sessionID: Int64) async -> SessionReveal {
         let ticket = beginSwitch(projectID: projectID)
+        let selected = selectedWorkbenchID
         if pendingDeletes.ids.contains(sessionID) { return .gone }
         guard await loadSessions(projectID: projectID) else { return .unread }
         guard !pendingDeletes.ids.contains(sessionID),
               terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return .gone }
         guard isLatestSwitch(ticket, projectID: projectID) else { return .superseded }
-        drill(into: projectID)
         var updated = layout(projectID: projectID)
         updated.show(updated.pane(forSession: sessionID))
         setLayout(updated, projectID: projectID)
+        guard selectedWorkbenchID == selected else { return .superseded }
+        drill(into: projectID)
         return .shown
     }
 

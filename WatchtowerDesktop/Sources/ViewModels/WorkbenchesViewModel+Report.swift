@@ -197,30 +197,35 @@ extension WorkbenchesViewModel {
     }
 
     /// A merge card's PR page (#2731): the repository of the folder its
-    /// session works in, never the workbench's home one — PR numbers are per
-    /// repository, and an attached folder's #N is another PR there. Nil
-    /// (no Open PR) while that folder is unknown or unread, or off GitHub.
-    func pullRequestURL(projectID: Int64, sessionID: Int64, number: Int) -> URL? {
-        guard let folder = sessionFolder(projectID: projectID, sessionID: sessionID),
+    /// item was queued for (its session's, a final item's target's, else the
+    /// home folder), never a guess — PR numbers are per repository. Nil (no
+    /// Open PR) while that folder is unread, or off GitHub.
+    func pullRequestURL(mergeItemID: Int64, number: Int) -> URL? {
+        guard let folder = mergeFolders[mergeItemID], !folder.isEmpty,
               case let repository?? = folderGitHubRepositories[folder] else { return nil }
         return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
     }
 
-    /// Reads the `origin` of each listed session's folder, once per folder.
-    func loadGitHubRepositories(projectID: Int64, sessionIDs: [Int64]) async {
-        for sessionID in sessionIDs {
-            guard let folder = sessionFolder(projectID: projectID, sessionID: sessionID),
-                  folderGitHubRepositories[folder] == nil,
+    /// Reads each merge item's folder once, then that folder's `origin` once:
+    /// a tick with every item known reads nothing.
+    func loadMergeRepositories(projectID: Int64, itemIDs: [Int64]) async {
+        for itemID in itemIDs {
+            if mergeFolders[itemID] == nil {
+                do {
+                    mergeFolders[itemID] = try await dbPool.read {
+                        try OrchestratorFeedQueries.mergeFolder($0, workbenchID: projectID, itemID: itemID)
+                    } ?? ""
+                } catch {
+                    // Unread, not missing: the next tick asks again.
+                    NSLog("Workbenches: reading merge item %lld's folder failed: %@", itemID, "\(error)")
+                    continue
+                }
+            }
+            guard let folder = mergeFolders[itemID], !folder.isEmpty, folderGitHubRepositories[folder] == nil,
                   folderGitHubRepositoryReads.insert(folder).inserted else { continue }
             let remote = await readOriginRemote(URL(fileURLWithPath: folder, isDirectory: true))
             folderGitHubRepositoryReads.remove(folder)
             folderGitHubRepositories[folder] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))
         }
-    }
-
-    private func sessionFolder(projectID: Int64, sessionID: Int64) -> String? {
-        guard let session = terminalSessions[projectID]?.first(where: { $0.id == sessionID }),
-              !session.folderPath.isEmpty else { return nil }
-        return session.folderPath
     }
 }

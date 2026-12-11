@@ -107,6 +107,20 @@ package enum OrchestratorFeedQueries {
             """, arguments: [contextType, workbenchID])
     }
 
+    /// A merge item's repository folder, pinned when it was queued
+    /// (`watchman_items.workbench_folder_id`: its session's folder, a final
+    /// item's target's; NULL = the home folder). Nil: no such merge item of
+    /// this workbench.
+    package static func mergeFolder(_ db: Database, workbenchID: Int64, itemID: Int64) throws -> String? {
+        try String.fetchOne(db, sql: """
+            SELECT COALESCE(f.folder_path, p.folder_path)
+            FROM watchman_items w
+            JOIN projects p ON p.id = w.workbench_id
+            LEFT JOIN workbench_folders f ON f.id = w.workbench_folder_id
+            WHERE w.id = ? AND w.workbench_id = ? AND w.kind = 'merge'
+            """, arguments: [itemID, workbenchID])
+    }
+
     /// The Now paragraph; nil = never built.
     package static func now(_ db: Database, workbenchID: Int64) throws -> OrchestratorNowRow? {
         guard let row = try Row.fetchOne(db, sql: """

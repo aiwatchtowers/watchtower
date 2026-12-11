@@ -435,7 +435,10 @@ final class WatchmanJournalViewModel {
     // MARK: - Feedback
 
     /// OK: the twin's decision stands and becomes a precedent (WATCHMAN-03).
-    func ok(_ itemID: Int64) async {
+    /// Returns this press's failure (nil = saved), for a caller that shows
+    /// it under the item: `actionError` is the last press's, whichever item.
+    @discardableResult
+    func ok(_ itemID: Int64) async -> String? {
         await save(.ok(itemID))
     }
 
@@ -453,14 +456,17 @@ final class WatchmanJournalViewModel {
     /// action line (`undoNothing`); the reload then drops its Undo.
     /// A second Undo on an item whose Undo is still under way is ignored:
     /// sent again, it would find its own reopen and say there was nothing to undo.
-    func undo(_ itemID: Int64) async {
-        guard !undoing.contains(itemID), let item = item(itemID) else { return }
+    /// Returns this press's failure or "nothing reopened" line, like `ok`.
+    @discardableResult
+    func undo(_ itemID: Int64) async -> String? {
+        guard !undoing.contains(itemID), let item = item(itemID) else { return nil }
         setUndo(itemID, clearsFrom: .max)
         let undo = actions.undo
-        let landed = await save(notWritten: WatchmanJournalCopy.undoNothing,
-                                beforeReread: { setUndo(itemID, clearsFrom: readToken + 1) },
-                                { try await undo(item) })
-        if !landed { setUndo(itemID, clearsFrom: nil) }
+        let saved = await save(notWritten: WatchmanJournalCopy.undoNothing,
+                               beforeReread: { setUndo(itemID, clearsFrom: readToken + 1) },
+                               { try await undo(item) })
+        if !saved.landed { setUndo(itemID, clearsFrom: nil) }
+        return saved.error
     }
 
     private func setUndo(_ itemID: Int64, clearsFrom token: Int?) {
@@ -538,37 +544,46 @@ final class WatchmanJournalViewModel {
         if correcting?.id == draft.id { correcting = draft }
     }
 
-    private func save(_ change: WatchmanFeedbackWrite) async {
+    @discardableResult
+    private func save(_ change: WatchmanFeedbackWrite) async -> String? {
         let write = actions.write
-        await save { try await write(change) }
+        return await save { try await write(change) }.error
     }
 
     /// Runs one write, then rereads; a failure is the action line, and so is
     /// `notWritten` when the write wrote nothing. `beforeReread` runs once
-    /// the write answered. False: the write failed (no reread).
+    /// the write answered. `landed` false: the write failed (no reread);
+    /// `error` is this write's line (nil = none).
     @discardableResult
     private func save(
         notWritten: String? = nil, beforeReread: () -> Void = {}, _ write: () async throws -> Bool
-    ) async -> Bool {
+    ) async -> (landed: Bool, error: String?) {
         actionError = nil
+        var line: String?
         do {
-            if try await write() == false, let notWritten { actionError = notWritten }
+            if try await write() == false, let notWritten { line = notWritten }
         } catch {
             NSLog("WatchmanJournal: saving feedback: %@", error.localizedDescription)
-            actionError = WatchmanJournalCopy.saveFailed(Self.reason(error))
-            return false
+            line = WatchmanJournalCopy.saveFailed(Self.reason(error))
+            actionError = line
+            return (false, line)
         }
+        if let line { actionError = line }
         beforeReread()
         await load()
-        return true
+        return (true, line)
     }
 
     /// Sends the stored correction; the caller has set `.sending`.
     private func deliver(_ item: WatchmanItem, text: String) async {
         let line = WatchmanJournalCopy.correctionLine(item, text: text)
         if item.sessionID > 0 {
-            let delivery = await actions.deliver(line, item.id, item.sessionID) { [weak self] event in
-                self?.heldLineTried(event, item: item)
+            // The held line may go after this journal is gone (its console
+            // closed): the app's store and the write are held, not the journal.
+            let store = correctionSends
+            let write = actions.write
+            let delivery = await actions.deliver(line, item.id, item.sessionID) { event in
+                Self.heldLineTried(event, item: item, store: store, write: write)
             }
             if let sent = Self.sentText(delivery, sessionID: item.sessionID) {
                 sends[item.id] = .done(sent)
@@ -593,22 +608,35 @@ final class WatchmanJournalViewModel {
     /// call it Not sent. A failed write is logged; this run still shows
     /// where it went.
     private func markSent(_ itemID: Int64) async {
+        await Self.markSent(itemID, write: actions.write)
+    }
+
+    private static func markSent(
+        _ itemID: Int64, write: @Sendable (WatchmanFeedbackWrite) async throws -> Bool
+    ) async {
         do {
-            _ = try await actions.write(.correctionSent(itemID))
+            _ = try await write(.correctionSent(itemID))
         } catch {
             NSLog("WatchmanJournal: storing that the correction of item %lld was sent: %@", itemID,
                   error.localizedDescription)
         }
     }
 
-    /// A held correction was tried again.
-    private func heldLineTried(_ event: SessionLineDelivery.HeldEvent, item: WatchmanItem) {
+    /// A held correction was tried again — into the app's store, so a
+    /// journal opened later reads Sent (or Not sent with Retry), never a
+    /// Held left over from a console that closed.
+    private static func heldLineTried(
+        _ event: SessionLineDelivery.HeldEvent,
+        item: WatchmanItem,
+        store: WatchmanCorrectionSends,
+        write: @escaping @Sendable (WatchmanFeedbackWrite) async throws -> Bool
+    ) {
         guard case let .tried(delivery) = event else { return }
-        if let sent = Self.sentText(delivery, sessionID: item.sessionID) {
-            sends[item.id] = .done(sent)
-            if Self.reachedSession(delivery) { Task { await markSent(item.id) } }
+        if let sent = sentText(delivery, sessionID: item.sessionID) {
+            store.states[item.id] = .done(sent)
+            if reachedSession(delivery) { Task { await markSent(item.id, write: write) } }
         } else {
-            sends[item.id] = .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.sessionStopped))
+            store.states[item.id] = .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.sessionStopped))
         }
     }
 

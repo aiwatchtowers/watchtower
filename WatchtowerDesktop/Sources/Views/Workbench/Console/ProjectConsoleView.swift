@@ -66,19 +66,16 @@ struct ProjectConsoleView: View {
         model.stop()
     }
 
-    /// A merge card's Open PR needs its session folder's GitHub remote
-    /// (read once per folder; a cached one costs nothing per tick).
+    /// A merge card's Open PR needs its item's folder's GitHub remote (each
+    /// read once; a tick with every item known reads nothing).
     private func readMergeRepositories(_ model: OrchestratorFeedViewModel) async {
-        let sessions = model.snapshot.entries.compactMap { $0.merge?.sessionID }
-        guard !sessions.isEmpty else { return }
-        if !sessions.allSatisfy({ id in vm.terminalSessions[project.id]?.contains { $0.id == id } == true }) {
-            _ = await vm.loadSessions(projectID: project.id)
-        }
-        await vm.loadGitHubRepositories(projectID: project.id, sessionIDs: sessions)
+        let items = model.snapshot.entries.compactMap { $0.merge?.itemID }
+        guard !items.isEmpty else { return }
+        await vm.loadMergeRepositories(projectID: project.id, itemIDs: items)
     }
 
     private func pullRequestURL(_ merge: OrchestratorMergeEntry, _ number: Int) -> URL? {
-        vm.pullRequestURL(projectID: project.id, sessionID: merge.sessionID, number: number)
+        vm.pullRequestURL(mergeItemID: merge.itemID, number: number)
     }
 
     static let maxWidth: CGFloat = 760

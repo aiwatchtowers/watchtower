@@ -176,6 +176,13 @@ final class OrchestratorFeedViewModel {
     /// D16 / §6.4.
     static let pausedLine = "paused — Refresh to update"
     /// Derived (the spec names the case, §4.2, not its words).
+    /// A feed event Now is rebuilt for (§6.4): twin work, a merge, the
+    /// coach. The chat's messages and actions are not — a turn never makes
+    /// the summary stale.
+    static func movesNow(_ entry: OrchestratorFeedEntry) -> Bool {
+        entry.kind != .message && entry.kind != .action
+    }
+
     static func staleLine(_ time: String) -> String {
         "Summary from \(time) — the feed below has newer events. Refresh to update."
     }
@@ -205,8 +212,9 @@ final class OrchestratorFeedViewModel {
     private(set) var notice: String?
     private(set) var undoing: Set<Int64> = []
     private(set) var undoNotes: [Int64: String] = [:]
-    /// The twin item whose OK / Undo the journal ran last (its one `actionError`).
-    private var journalActionItem: Int64?
+    /// An OK / Undo failure (or Undo's "nothing reopened"), by twin item:
+    /// each press's own result, so overlapping presses never swap lines.
+    private(set) var itemErrors: [Int64: String] = [:]
     private(set) var mergeErrors: [Int64: String] = [:]
     private(set) var coachErrors: [Int64: String] = [:]
     /// Coach cards a decision settled, hidden before the reread drops them.
@@ -447,8 +455,10 @@ final class OrchestratorFeedViewModel {
                 : "Summary from \(time) — could not refresh (\(error)). The feed below is live."
         } else if deps.backgroundPaused() {
             banner = Self.pausedLine
-        } else if let built = row?.builtAt, let newest = snapshot.entries.map(\.at).max(), newest > built {
-            // Stale by age (§4.2): the feed moved on since the paragraph was built.
+        } else if let built = row?.builtAt,
+                  let newest = snapshot.entries.filter(Self.movesNow).map(\.at).max(), newest > built {
+            // Stale by age (§4.2): the feed moved on since the paragraph was
+            // built — by what rebuilds Now (§6.4), never by a chat turn.
             banner = Self.staleLine(time)
         } else {
             banner = nil
@@ -590,8 +600,8 @@ final class OrchestratorFeedViewModel {
 
     /// OK: WATCHMAN-03's feedback write, through the journal.
     func ok(_ itemID: Int64) async {
-        journalActionItem = itemID
-        await journal.ok(itemID)
+        itemErrors[itemID] = nil
+        itemErrors[itemID] = await journal.ok(itemID)
         await journal.load()
     }
 
@@ -608,14 +618,13 @@ final class OrchestratorFeedViewModel {
 
     /// Undo on a relevance close (the journal's Undo).
     func undoItem(_ itemID: Int64) async {
-        journalActionItem = itemID
-        await journal.undo(itemID)
+        itemErrors[itemID] = nil
+        itemErrors[itemID] = await journal.undo(itemID)
     }
 
-    /// The journal's last OK / Undo failure (or Undo's "nothing reopened"),
-    /// under the item it was pressed on.
+    /// The item's last OK / Undo failure (or Undo's "nothing reopened").
     func itemError(_ itemID: Int64) -> String? {
-        journalActionItem == itemID ? journal.actionError : nil
+        itemErrors[itemID]
     }
 
     // MARK: - Session groups
@@ -627,8 +636,11 @@ final class OrchestratorFeedViewModel {
                 id: "\(item.source)-\(item.id)", item: item, parkedLine: Self.parkedLine(item),
                 state: item.source == "item" ? journal.feedState(item.id) : nil)
         }
+        // A twin item it settled, or a decision it logged (session_decisions
+        // rows carry no state: logging one is the decision).
         let decided = group.items.filter {
-            WatchmanFeedbackQueries.isTwinDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
+            $0.source == "decision"
+                || WatchmanFeedbackQueries.isTwinDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
         }.count
         let unsure = items.filter { $0.state?.unsure == true }.count
         var parts: [String] = []

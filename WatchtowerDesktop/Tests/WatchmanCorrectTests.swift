@@ -779,6 +779,56 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(reopened.page?.decided.first?.sendLine, "Started session 42 with your correction")
     }
 
+    /// #2731: a held correction that goes after its console closed lands in
+    /// the app's store — the journal opened next reads Sent (or Not sent
+    /// with Retry), never a Held left behind — and its send is stored.
+    func testHeldCorrectionFinishesAfterTheConsoleCloses() async {
+        for (event, line) in [(SessionLineDelivery.Delivery.submitted, "Sent to session 3"),
+                              (.noSession, "Not sent — the session stopped before it went")] {
+            let recorder = Recorder()
+            let store = WatchmanCorrectionSends()
+            let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item()])
+            var first: WatchmanJournalViewModel? = journal(night, recorder: recorder, store: store)
+            if let first { await correct(first) }
+            XCTAssertEqual(first?.page?.decided.first?.sendLine,
+                           "Waiting to go into session 3 — it is on a permission prompt")
+            weak var gone = first
+            first = nil
+            XCTAssertNil(gone, "the console's journal is gone")
+            recorder.heldCallback?(.tried(event))
+            for _ in 0..<100 where recorder.writes.count < 2 && event == .submitted { await Task.yield() }
+
+            let reopened = journal(night, recorder: recorder, store: store)
+            XCTAssertEqual(reopened.page?.decided.first?.sendLine, line)
+            if event == .submitted {
+                XCTAssertEqual(recorder.writes.last, .correctionSent(1826), "the send is stored")
+            } else {
+                XCTAssertEqual(reopened.page?.decided.first?.sendFailed, true, "Retry is offered")
+            }
+        }
+    }
+
+    private func journal(
+        _ night: WatchmanNight,
+        recorder: Recorder,
+        store: WatchmanCorrectionSends
+    ) -> WatchmanJournalViewModel {
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { change in
+            recorder.writes.append(change)
+            return true
+        }
+        actions.isLive = { _ in true }
+        actions.deliver = { _, _, _, onHeld in
+            recorder.heldCallback = onHeld
+            return .held
+        }
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                          correctionSends: store)
+        vm.apply(.success(.init(nights: [night], deciding: [])))
+        return vm
+    }
+
     /// Fix 5: Cancel does nothing while the correction is being saved.
     func testCancelIsOffWhileSaving() {
         let vm = model([item()], recorder: Recorder())

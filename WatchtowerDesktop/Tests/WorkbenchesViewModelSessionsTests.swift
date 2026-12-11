@@ -2047,7 +2047,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     }
 
     /// Bounded: a regression that never reaches the gate fails, not hangs.
-    private func yieldUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    func yieldUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(5)
         while !condition() {
             guard Date() < deadline else {
