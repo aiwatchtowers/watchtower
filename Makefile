@@ -276,7 +276,7 @@ SHOTS_DIR ?= build/mobile-shots
 # SHOTS_ONLY=spec-review only the Sessions tab with a session in Spec review (board #1945).
 # SHOTS_ONLY=inbox-approval only the Inbox approval card's mockups (inbox-approval-*, mobile Inbox spec §12).
 # SHOTS_ONLY=workchat-agents only the session chat's agents sheet mockups (#2065, P1–P4).
-# SHOTS_ONLY=watchman only the Watchman setup card and section (watchman-*, watchman-settings mockup 4).
+# SHOTS_ONLY=watchman only the Watchman frames (watchman-*: watchman-settings mockup 4, watchman-orchestrator "4 · iPhone").
 SHOTS_ONLY ?=
 mobile-shots: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true

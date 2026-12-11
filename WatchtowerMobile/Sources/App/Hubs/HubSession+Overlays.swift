@@ -38,9 +38,11 @@ extension HubSession {
         chats: ChatsCenter? = nil,
         inbox: InboxCenter? = nil,
         watchmanSettings watchman: WatchmanSettingsCenter? = nil,
+        watchmanChat: WatchmanChatClient? = nil,
         overlays: OverlayBook? = nil
     ) -> @Sendable (ActionRequestPayload) -> Void {
-        { [weak askAnswerer, weak sessionStarts, weak sessionInputs, weak boardWriter, weak chats, weak inbox, weak watchman, weak overlays] action in
+        // swiftlint:disable:next line_length
+        { [weak askAnswerer, weak sessionStarts, weak sessionInputs, weak boardWriter, weak chats, weak inbox, weak watchman, weak watchmanChat, weak overlays] action in
             let arrived = Date()
             Task { @MainActor in
                 askAnswerer?.receiveApplied(action)
@@ -50,6 +52,7 @@ extension HubSession {
                 chats?.receiveApplied(action)
                 inbox?.receiveApplied(action)
                 watchman?.receiveApplied(action)
+                watchmanChat?.receiveApplied(action)
                 overlays?.receiveEcho(action, now: arrived)
             }
         }

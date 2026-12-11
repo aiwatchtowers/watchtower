@@ -8,26 +8,35 @@ struct WatchmanSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.regular) {
-                if model.record != nil {
-                    WatchmanMergePicker(selection: model.autoMerge, isEnabled: model.canEdit) { model.setAutoMerge($0) }
-                    WatchmanGoalField(model: model, submit: { model.saveGoal() }, leave: { model.leaveGoal() })
-                    WatchmanSaveStatus(model: model)
-                    WatchmanSectionLabel(text: WatchmanSettingsText.limits)
-                    limits
-                    WatchmanSectionLabel(text: WatchmanSettingsText.learning)
-                    Text(model.learningLine).font(.subheadline).watchmanWell()
-                } else {
-                    Text(model.problem ?? BoardWriteText.waitingForMac).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .card(.watchman)
-            .padding(Spacing.large)
+            WatchmanSettingsSection(model: model)
+                .padding(Spacing.large)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemBackground))
         .navigationTitle(WatchmanSettingsText.sectionTitle)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// The section itself, for a page that scrolls on its own (Project setup).
+struct WatchmanSettingsSection: View {
+    let model: WatchmanSettingsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            if model.record != nil {
+                WatchmanMergePicker(selection: model.autoMerge, isEnabled: model.canEdit) { model.setAutoMerge($0) }
+                WatchmanGoalField(model: model, submit: { model.saveGoal() }, leave: { model.leaveGoal() })
+                WatchmanSaveStatus(model: model)
+                WatchmanSectionLabel(text: WatchmanSettingsText.limits)
+                limits
+                WatchmanSectionLabel(text: WatchmanSettingsText.learning)
+                Text(model.learningLine).font(.subheadline).watchmanWell()
+            } else {
+                Text(model.problem ?? BoardWriteText.waitingForMac).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .card(.watchman)
         .onDisappear { model.forgetSeenFailure() }
     }
 

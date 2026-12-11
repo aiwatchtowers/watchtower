@@ -23,7 +23,7 @@ final class SliceKindTests: XCTestCase {
                 "owner_ask", "session_report", "session_timeline", "ask_alert", "permission_request",
                 "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
                 "inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed",
-                "watchman_session"
+                "watchman_session", "orchestrator_feed", "orchestrator_setup", "orchestrator_chat"
             ]
         )
     }

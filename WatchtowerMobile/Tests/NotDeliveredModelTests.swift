@@ -79,6 +79,13 @@ final class NotDeliveredModelTests: XCTestCase {
             (.watchmanAct, nil, watchman(999), "Save Watchman settings for a workbench"),
             (.watchmanAct, nil, ["command": .string("watchman.merged")], "Tell Watchman a merge is done"),
             (.watchmanAct, nil, [:], "A Watchman action"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.undo")], "Undo a Watchman action"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.confirm")], "Answer a Watchman confirmation"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.clear")], "Clear the Watchman chat"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.now_refresh")], "Refresh the Watchman's Now"),
+            (.tuneTurn, nil, OrchestratorTurnParams(workbenchID: 7, text: "stop #59", clientKey: "k1").wireParams(),
+             "Send “stop #59” to the Watchman"),
+            (.tuneTurn, nil, ["context_type": .string("session")], "An action from this iPhone"),
             (.boardTargetPriority, "workbench_target-415", [:], "An action from this iPhone")
         ]
         for (kind, entity, params, expected) in cases {
