@@ -500,7 +500,12 @@ func setProjectGoalTool(deps ToolDeps) *tools.Tool {
 	return writeTool("set_project_goal",
 		"Replace this project's Watchman goal (what the Watchman steers every session of the project toward) with the whole new text.",
 		deps,
-		func(a *projectGoalArgs) error { return needReason(&a.Reason) },
+		func(a *projectGoalArgs) error {
+			if err := db.ValidWatchmanInstruction(a.Text); err != nil {
+				return err //nolint:wrapcheck // says what is wrong with the text
+			}
+			return needReason(&a.Reason)
+		},
 		func(context.Context, *db.DB, projectGoalArgs, int64) error { return nil },
 		func(ctx context.Context, d *db.DB, _ ToolDeps, a projectGoalArgs, call tools.Call) (any, error) {
 			wb := call.Binding.WorkbenchID
@@ -622,7 +627,7 @@ func SettingDiff(kind, beforeJSON, afterJSON string) string {
 		if json.Unmarshal([]byte(beforeJSON), &b) != nil || json.Unmarshal([]byte(afterJSON), &a) != nil {
 			return ""
 		}
-		return "Board columns: " + clipLine(columnsLine(b.Columns)) + " → " + clipLine(columnsLine(a.Columns))
+		return "Board columns: " + boardDiff(b.Columns, a.Columns)
 	case "move_target":
 		var b, a place
 		if json.Unmarshal([]byte(beforeJSON), &b) != nil || json.Unmarshal([]byte(afterJSON), &a) != nil {
@@ -648,6 +653,23 @@ func textDiff(before, after string) string {
 		return clipLine(strings.TrimSpace(al[i]))
 	}
 	return "removed " + clipLine(strings.TrimSpace(bl[i]))
+}
+
+// boardDiff is the board's titles before → after; when the titles read
+// the same, the first column whose description changed.
+func boardDiff(before, after db.BoardColumns) string {
+	b, a := columnsLine(before), columnsLine(after)
+	if b != a {
+		return clipLine(b) + " → " + clipLine(a)
+	}
+	for _, c := range after.Columns {
+		for _, o := range before.Columns {
+			if o.ID == c.ID && o.Description != c.Description {
+				return c.Title + "'s description: " + textDiff(o.Description, c.Description)
+			}
+		}
+	}
+	return clipLine(a)
 }
 
 func columnsLine(c db.BoardColumns) string {

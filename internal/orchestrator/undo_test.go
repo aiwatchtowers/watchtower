@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -458,3 +459,111 @@ func TestOrchestratorUndo_CrashBeforeUndoRowKeepsChange(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+// TestOrchestratorUndo_BoardColumnReplacedPutsCardsBack: a chat edit that
+// deletes the newest column (whose cards drop to the status's first
+// column) and adds another never gives the new column the deleted one's
+// id, so its undo brings the column back with its cards.
+func TestOrchestratorUndo_BoardColumnReplacedPutsCardsBack(t *testing.T) {
+	fx := newToolFx(t)
+	_, err := fx.d.ReplaceBoardColumns(fx.wb, db.BoardColumns{Columns: []db.BoardColumn{
+		{Status: "todo", Title: "Backlog"}, {Status: "todo", Title: "Ready"}}})
+	require.NoError(t, err)
+	cols, err := fx.d.GetBoardColumns(fx.wb)
+	require.NoError(t, err)
+	ready := cols.Columns[1].ID
+	card := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	exec(t, fx.d, `UPDATE targets SET board_column_id = ? WHERE id = ?`, ready, card)
+
+	id := fx.applied("set_board_columns", map[string]any{"columns": []map[string]any{
+		{"id": cols.Columns[0].ID, "status": "todo", "title": "Backlog"},
+		{"status": "in_review", "title": "Checks"}}})
+	after, err := fx.d.GetBoardColumns(fx.wb)
+	require.NoError(t, err)
+	for _, c := range after.Columns {
+		assert.NotEqual(t, ready, c.ID, "the deleted column's id is not reused")
+	}
+	res, err := fx.undo(id)
+	require.NoError(t, err)
+	require.True(t, res.Applied, res.Text)
+	var col int64
+	require.NoError(t, fx.d.QueryRow(`SELECT COALESCE(board_column_id, 0) FROM targets WHERE id = ?`, card).Scan(&col))
+	assert.Equal(t, ready, col, "the card is back in Ready")
+}
+
+// TestOrchestratorTools_BoardDescriptionDiff: an edit of a column's
+// description (or nothing but its status' layout) names what changed, not
+// "Backlog → Backlog".
+func TestOrchestratorTools_BoardDescriptionDiff(t *testing.T) {
+	fx := newToolFx(t)
+	_, err := fx.d.ReplaceBoardColumns(fx.wb, db.BoardColumns{Columns: []db.BoardColumn{{Status: "todo", Title: "Backlog"}}})
+	require.NoError(t, err)
+	cols, err := fx.d.GetBoardColumns(fx.wb)
+	require.NoError(t, err)
+	rc, err := fx.call("set_board_columns", map[string]any{"columns": []map[string]any{
+		{"id": cols.Columns[0].ID, "status": "todo", "title": "Backlog", "description": "Ideas the owner has not approved"}}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, "Board columns: Backlog's description: Ideas the owner has not approved", setupOf(t, rc).Diff)
+}
+
+// TestOrchestratorTools_ProjectGoalChecked: the project goal is checked as
+// a Watchman instruction (no NUL, size) before it is stored.
+func TestOrchestratorTools_ProjectGoalChecked(t *testing.T) {
+	fx := newToolFx(t)
+	_, err := fx.call("set_project_goal", map[string]any{"text": "ship\x00it"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "NUL")
+	_, err = fx.call("set_project_goal", map[string]any{"text": strings.Repeat("x", db.WatchmanInstructionMaxBytes+1)})
+	require.Error(t, err)
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM agent_actions WHERE tool = 'set_project_goal'`))
+	id := fx.applied("set_project_goal", map[string]any{"text": ""})
+	assert.NotZero(t, id, "empty still clears")
+}
+
+// TestOrchestratorUndo_FirstGoalCleared: the undo of a target's first goal
+// takes the goal and its criteria away while it is still at the revision
+// the action left; a second undo answers already undone.
+func TestOrchestratorUndo_FirstGoalCleared(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+	res, err := fx.undo(id)
+	require.NoError(t, err)
+	assert.True(t, res.Applied, res.Text)
+	_, err = watchmangoal.Get(context.Background(), fx.d, target)
+	require.ErrorIs(t, err, sql.ErrNoRows, "no goal again")
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_criteria WHERE target_id = ?`, target))
+}
+
+// TestOrchestratorUndo_FirstGoalChangedKept: an owner edit after the
+// action's first goal keeps that goal; the undo answers changed since.
+func TestOrchestratorUndo_FirstGoalChangedKept(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+	fx.ownerGoal(target, "Ship billing v2", "tests pass")
+	res, err := fx.undo(id)
+	require.NoError(t, err)
+	assert.False(t, res.Applied)
+	assert.Equal(t, "Ship billing v2", fx.goal(target).Goal)
+}
+
+// TestOrchestratorUndo_GoalTargetMovedRefused: a target moved to another
+// workbench between the undo's read and its write is not written.
+func TestOrchestratorUndo_GoalTargetMovedRefused(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	fx.ownerGoal(target, "Ship billing", "tests pass")
+	id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing fast", "criteria": []string{"tests pass"}})
+	other, err := fx.d.CreateWorkbench("acme-api", t.TempDir())
+	require.NoError(t, err)
+	fx.fake.beforeWrite = func() error {
+		_, err := fx.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, target)
+		return err
+	}
+	_, err = fx.undo(id)
+	require.Error(t, err)
+	assert.Equal(t, "Ship billing fast", fx.goal(target).Goal, "nothing written")
+	assert.Empty(t, fx.undoneAt(id))
+}

@@ -119,6 +119,15 @@ func TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP(t *testing.T) {
 		names, _ := localToolNames(t, database, opts)
 		check(t, names)
 	})
+	// An automation run's server (--surface automation) and the automation
+	// editor's chat list from the same registry: none of these tools.
+	t.Run("automations", func(t *testing.T) {
+		database := openMCPTestDB(t)
+		reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+		for _, surface := range []string{tools.AutomationSurface, "automation_editor"} {
+			check(t, surfaceToolNames(reg, surface))
+		}
+	})
 }
 
 // TestAgent07_OrchestratorConfirmAndTrustOwnerOnly: under an agent marker the

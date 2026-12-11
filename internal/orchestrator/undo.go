@@ -102,7 +102,7 @@ func Undo(ctx context.Context, d *db.DB, deps ToolDeps, wb, action int64) (UndoR
 	case "take_back":
 		out, text, err = undoTakeBack(ctx, d, deps, wb, u)
 	case "set_goal":
-		out, text, err = undoGoal(ctx, d, deps, u)
+		out, err = undoGoal(ctx, d, deps, wb, u)
 	case "add_hard_limit":
 		out, err = undoLimit(ctx, d, deps, u)
 	default:
@@ -379,48 +379,71 @@ type goalAfter struct {
 }
 
 // undoGoal sets the goal back while it is still at the revision the action
-// left (SetTx refuses another as ErrStale).
-func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, u db.OrchestratorUndo) (undoOutcome, string, error) {
+// left (SetTx refuses another as ErrStale); a first goal is taken away, its
+// criteria with it (their events are the daemon upkeep's to prune). The
+// target is read again under the write lock: still of workbench wb.
+func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.OrchestratorUndo) (undoOutcome, error) {
 	var b goalBefore
 	var a goalAfter
 	if err := decodeUndo(u, &b, &a); err != nil {
-		return 0, "", err
+		return 0, err
 	}
 	g, err := watchmangoal.Get(ctx, d, a.TargetID)
-	if err != nil {
-		return 0, "", err //nolint:wrapcheck // names the target
+	switch {
+	case errors.Is(err, sql.ErrNoRows) && b.Goal == "":
+		return undoAlreadyBack, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return undoChanged, nil
+	case err != nil:
+		return 0, err //nolint:wrapcheck // names the target
 	}
 	if g.Revision != a.Revision {
 		if g.Goal == b.Goal && slices.Equal(criteriaTexts(g), b.Criteria) {
-			return undoAlreadyBack, "", nil
+			return undoAlreadyBack, nil
 		}
-		return undoChanged, "", nil
-	}
-	if b.Goal == "" {
-		return 0, fmt.Sprintf("#%d had no goal before; clear it on the target's panel", a.TargetID), nil
+		return undoChanged, nil
 	}
 	if deps.HandOver.BeforeWrite != nil {
 		if err := deps.HandOver.BeforeWrite(); err != nil {
-			return 0, "", err
+			return 0, err
 		}
 	}
 	err = withTxContext(ctx, d, func(tx *sql.Tx) error {
+		if err := targetIn(ctx, tx, wb, a.TargetID); err != nil {
+			return err
+		}
 		if deps.HandOver.InWrite != nil {
 			if err := deps.HandOver.InWrite(); err != nil {
 				return err
 			}
+		}
+		if b.Goal == "" {
+			return clearGoalTx(ctx, tx, a.TargetID, a.Revision)
 		}
 		_, err := watchmangoal.SetTx(tx, watchmangoal.SetRequest{TargetID: a.TargetID, Goal: b.Goal, Criteria: b.Criteria,
 			By: "orchestrator", Revision: a.Revision}, deps.now())
 		return err //nolint:wrapcheck // worded for the owner
 	})
 	if errors.Is(err, watchmangoal.ErrStale) {
-		return undoChanged, "", nil
+		return undoChanged, nil
 	}
 	if err != nil {
-		return 0, "", err
+		return 0, err
 	}
-	return undoApplied, "", nil
+	return undoApplied, nil
+}
+
+// clearGoalTx deletes the target's goal (its criteria cascade) while it is
+// at revision; ErrStale when it is not, or gone.
+func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) error {
+	res, err := tx.ExecContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ?`, target, revision)
+	if err != nil {
+		return fmt.Errorf("clearing the goal of #%d: %w", target, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return watchmangoal.ErrStale
+	}
+	return nil
 }
 
 func criteriaTexts(g watchmangoal.Goal) []string {

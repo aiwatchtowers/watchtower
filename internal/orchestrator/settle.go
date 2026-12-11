@@ -48,6 +48,9 @@ func DatabaseDir(ctx context.Context, d *db.DB) (string, error) {
 // itself. dbDir is the database file's directory. It returns how many rows
 // it settled. Called by the daemon's sweep.
 func SettleInterrupted(ctx context.Context, d *db.DB, dbDir string) (int, error) {
+	if !filepath.IsAbs(dbDir) {
+		return 0, fmt.Errorf("settling interrupted actions: %q is not an absolute directory", dbDir)
+	}
 	convs, err := queryIDs(ctx, d, `SELECT DISTINCT conversation_id FROM agent_actions
 		WHERE status = 'executing' AND context_type = ? AND conversation_id <> 0`, db.OrchestratorContextType)
 	if err != nil {
@@ -71,6 +74,10 @@ func SettleConversation(ctx context.Context, d *db.DB, dbDir string, conv int64)
 }
 
 func settle(ctx context.Context, d *db.DB, dbDir string, conv int64, probeTurn bool) (int, error) {
+	// No lock file for no conversation, or under the working directory.
+	if conv <= 0 || !filepath.IsAbs(dbDir) {
+		return 0, fmt.Errorf("settling conversation %d in %q: needs a conversation and an absolute directory", conv, dbDir)
+	}
 	turn := filepath.Join(dbDir, turnLocksDirName, strconv.FormatInt(conv, 10)+".lock")
 	if probeTurn {
 		if held, err := fsutil.ProbeLockFile(turn); err != nil || held {
@@ -138,6 +145,8 @@ func AfterInterrupted(ctx context.Context, d *db.DB, a db.AgentAction) (string, 
 	switch a.Tool {
 	case "start_project_session":
 		return startedSince(ctx, d, wb, t.TargetID, a.CreatedAt)
+	case "restart_session":
+		return restartedSince(ctx, d, wb, t.SessionID, a.CreatedAt)
 	case "hand_over", "take_back":
 		armed, err := withWatchman(ctx, d, t.SessionID)
 		if err != nil {
@@ -150,7 +159,7 @@ func AfterInterrupted(ctx context.Context, d *db.DB, a db.AgentAction) (string, 
 		return fmt.Sprintf("#%d %s with the Watchman now — change it with the session's Watchman switch", t.SessionID, state), nil
 	case "set_goal":
 		g, err := watchmangoal.Get(ctx, d, t.TargetID)
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) { // no row: the target never had a goal
 			return "", err //nolint:wrapcheck // names the target
 		}
 		goal := "no goal"
@@ -225,32 +234,61 @@ func firstLine(s string) string {
 // startedSince lists the sessions of target (of wb when target is 0)
 // created at or after since.
 func startedSince(ctx context.Context, d *db.DB, wb, target int64, since string) (string, error) {
+	ids, err := sessionsSince(ctx, d, wb, target, since)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) == 0 {
+		return "No session started since", nil
+	}
+	return "Started since: " + strings.Join(ids, ", "), nil
+}
+
+// restartedSince is what an interrupted restart left: whether the old
+// session finished, and the sessions started on its target since.
+func restartedSince(ctx context.Context, d *db.DB, wb, session int64, since string) (string, error) {
+	var target int64
+	var finished bool
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0), finished_at IS NOT NULL FROM terminal_sessions
+		WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL, session, wb).Scan(&target, &finished)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && target == 0) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading session #%d: %w", session, err)
+	}
+	ids, err := sessionsSince(ctx, d, wb, target, since)
+	if err != nil {
+		return "", err
+	}
+	state := "is not finished"
+	if finished {
+		state = "is finished"
+	}
+	if len(ids) == 0 {
+		return fmt.Sprintf("#%d %s; no session started on #%d since", session, state, target), nil
+	}
+	return fmt.Sprintf("#%d %s; started on #%d since: %s", session, state, target, strings.Join(ids, ", ")), nil
+}
+
+// sessionsSince is "#id" of the sessions of target (of wb when target is
+// 0) created at or after since.
+func sessionsSince(ctx context.Context, d *db.DB, wb, target int64, since string) ([]string, error) {
 	q := `SELECT id FROM terminal_sessions WHERE project_id = ? AND created_at >= ? AND ` + db.NotDeletingSQL
 	args := []any{wb, since}
 	if target != 0 {
 		q += ` AND target_id = ?`
 		args = append(args, target)
 	}
-	rows, err := d.QueryContext(ctx, q+` ORDER BY id`, args...)
+	ids, err := queryIDs(ctx, d, q+` ORDER BY id`, args...)
 	if err != nil {
-		return "", fmt.Errorf("listing sessions started since %s: %w", since, err)
+		return nil, fmt.Errorf("listing sessions started since %s: %w", since, err)
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return "", fmt.Errorf("listing sessions started since %s: %w", since, err)
-		}
-		ids = append(ids, "#"+strconv.FormatInt(id, 10))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, "#"+strconv.FormatInt(id, 10))
 	}
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("listing sessions started since %s: %w", since, err)
-	}
-	if len(ids) == 0 {
-		return "No session started since", nil
-	}
-	return "Started since: " + strings.Join(ids, ", "), nil
+	return out, nil
 }
 
 // withWatchman: the session's own arming, or an armed target covering it.

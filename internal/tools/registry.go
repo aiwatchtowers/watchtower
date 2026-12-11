@@ -265,6 +265,12 @@ type Tool struct {
 	// says, so a write toward less control waits for the owner's tap.
 	// Optional.
 	AskFirst func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (bool, error)
+	// ApplyLock, when set, is taken by Apply before it claims the row
+	// executing and let go once the outcome is recorded: whoever settles
+	// the tool's executing rows under the same lock never meets one whose
+	// apply is alive. An error claims nothing (the row stays approved).
+	// Optional.
+	ApplyLock func(ctx context.Context, d *db.DB, row *db.AgentAction) (unlock func(), err error)
 
 	// ValidateBinding runs the argument checks that depend on where the call
 	// comes from (create_target's parent_id, accepted on the inbox surface
@@ -1349,6 +1355,13 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 		if err := known.deliverable(); err != nil {
 			return nil, fmt.Errorf("#%d: %w", id, err)
 		}
+	}
+	if known, ok := r.Get(row.Tool); ok && known.ApplyLock != nil {
+		unlock, err := known.ApplyLock(ctx, r.db, row)
+		if err != nil {
+			return nil, fmt.Errorf("#%d: %w", id, err)
+		}
+		defer unlock()
 	}
 	if r.beforeClaim != nil {
 		r.beforeClaim(id)

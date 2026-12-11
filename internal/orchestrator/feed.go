@@ -297,7 +297,9 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, since string) ([
 	for _, a := range interrupted {
 		line, err := AfterInterrupted(ctx, d, a)
 		if err != nil {
-			return nil, err
+			// What it left is a detail: a read that fails says so and
+			// keeps the feed.
+			line = "What it left could not be read"
 		}
 		byID[a.ID].Interrupted = line
 	}

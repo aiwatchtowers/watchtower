@@ -131,44 +131,32 @@ func ApplyLockPath(dbFile string, conv int64) (string, error) {
 	return filepath.Join(filepath.Dir(resolved), ApplyLocksDirName, strconv.FormatInt(conv, 10)+".lock"), nil
 }
 
-// errSettled is an action that left executing before its lock was taken.
-func errSettled(id int64) error {
-	return fmt.Errorf("action #%d was settled meanwhile; nothing ran", id)
-}
-
-// withApplyLock runs run under conversation conv's apply lock: whoever
+// lockApply takes conversation conv's apply lock (Tool.ApplyLock): whoever
 // applies a write of this chat (the chat child inline, the Desktop's CLI,
-// the daemon), the writes of one conversation run one after another. Under
-// the lock the action row is read again: one no longer executing (a sweep
-// settled it meanwhile) runs nothing. A wait cut by ctx runs nothing.
-func withApplyLock(ctx context.Context, d *db.DB, conv, actionID int64, run func() error) error {
-	if conv == 0 || actionID == 0 {
-		return errors.New("an orchestrator write needs its conversation and its action row")
+// the daemon), the writes of one conversation run one after another, and
+// the lock is held from the row's claim to its recorded outcome, so the
+// sweep (settle) never settles a write that is still running. A wait cut
+// by ctx takes nothing.
+func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
+	if conv == 0 {
+		return nil, errors.New("an orchestrator write needs its conversation")
 	}
 	var file string
 	if err := d.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
-		return fmt.Errorf("reading the database file: %w", err)
+		return nil, fmt.Errorf("reading the database file: %w", err)
 	}
 	path, err := ApplyLockPath(file, conv)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("creating the apply lock directory: %w", err)
+		return nil, fmt.Errorf("creating the apply lock directory: %w", err)
 	}
 	unlock, err := fsutil.LockFile(ctx, path)
 	if err != nil {
-		return fmt.Errorf("waiting for this chat's previous action: %w", err)
+		return nil, fmt.Errorf("waiting for this chat's previous action: %w", err)
 	}
-	defer unlock()
-	var status string
-	if err := d.QueryRowContext(ctx, `SELECT status FROM agent_actions WHERE id = ?`, actionID).Scan(&status); err != nil {
-		return fmt.Errorf("re-reading action #%d: %w", actionID, err)
-	}
-	if status != "executing" {
-		return errSettled(actionID)
-	}
-	return run()
+	return unlock, nil
 }
 
 // writeTool builds one orchestrator write: decode reads the args strictly
@@ -196,6 +184,9 @@ func writeTool[T any](name, description string, deps ToolDeps, check func(*T) er
 	return &tools.Tool{
 		Name: name, Description: description, InputSchema: schema,
 		Access: tools.AccessWrite, NoRetry: true, Surfaces: []string{tools.SurfaceOrchestrator},
+		ApplyLock: func(ctx context.Context, d *db.DB, row *db.AgentAction) (func(), error) {
+			return lockApply(ctx, d, row.ConversationID)
+		},
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			_, err := decode(raw)
 			return err
@@ -235,18 +226,13 @@ func writeTool[T any](name, description string, deps ToolDeps, check func(*T) er
 			if call.Binding.WorkbenchID == 0 {
 				return nil, errors.New("this chat has no project")
 			}
-			var out any
-			err = withApplyLock(ctx, d, call.Binding.ConversationID, call.ActionID, func() error {
-				// The scope again under the lock: what was true at the
-				// proposal may have moved while it waited.
-				if err := scope(ctx, d, in, call.Binding.WorkbenchID); err != nil {
-					return err
-				}
-				var err error
-				out, err = run(ctx, d, deps, in, call)
-				return err
-			})
-			return out, err
+			// Apply holds the apply lock (ApplyLock) around this run. The
+			// scope again under it: what was true at the proposal may have
+			// moved while it waited.
+			if err := scope(ctx, d, in, call.Binding.WorkbenchID); err != nil {
+				return nil, err
+			}
+			return run(ctx, d, deps, in, call)
 		},
 	}
 }

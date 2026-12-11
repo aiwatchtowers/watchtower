@@ -160,3 +160,65 @@ func TestOrchestratorSettle_InterruptedStartShowsSessions(t *testing.T) {
 	}
 	assert.Equal(t, fmt.Sprintf("Started since: #%d", s), line)
 }
+
+// TestOrchestratorSettle_InterruptedFirstGoalKeepsTheFeed: a set_goal
+// interrupted on a target that never had a goal reads "no goal"; it does
+// not hide the feed.
+func TestOrchestratorSettle_InterruptedFirstGoalKeepsTheFeed(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	id := fx.executing(fx.conv, "set_goal", fmt.Sprintf(`{"target_id":%d}`, target))
+	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	entries, err := Feed(context.Background(), fx.d, fx.wb, time.Time{})
+	require.NoError(t, err)
+	var line string
+	for _, e := range entries {
+		if e.Action != nil && e.Action.ActionID == id {
+			line = e.Action.Interrupted
+		}
+	}
+	assert.Equal(t, fmt.Sprintf("#%d's goal now: no goal — change it in the target's goal", target), line)
+}
+
+// TestOrchestratorSettle_InterruptedRestartShowsSessions: an interrupted
+// restart_session names the old session's state and the sessions started
+// on its target since, so asking again does not start a second agent in
+// the same worktree unseen.
+func TestOrchestratorSettle_InterruptedRestartShowsSessions(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	old := newSession(t, fx.d, fx.wb, "billing", target)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = '2026-12-10T08:00:00Z' WHERE id = ?`, old)
+	require.NoError(t, err)
+	id := fx.executing(fx.conv, "restart_session", fmt.Sprintf(`{"session_id":%d}`, old))
+	line, err := AfterInterrupted(context.Background(), fx.d, *fx.action(id))
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("#%d is not finished; no session started on #%d since", old, target), line)
+
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:01Z' WHERE id = ?`, old)
+	require.NoError(t, err)
+	s := newSession(t, fx.d, fx.wb, "billing again", target)
+	line, err = AfterInterrupted(context.Background(), fx.d, *fx.action(id))
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("#%d is finished; started on #%d since: #%d", old, target, s), line)
+}
+
+// TestOrchestratorSettle_RefusesNoConversationOrRelativeDir: no lock file
+// is made for conversation 0 or under the working directory.
+func TestOrchestratorSettle_RefusesNoConversationOrRelativeDir(t *testing.T) {
+	fx := newToolFx(t)
+	dir := filepath.Dir(fx.file)
+	_, err := SettleConversation(context.Background(), fx.d, dir, 0)
+	require.Error(t, err)
+	t.Chdir(t.TempDir())
+	_, err = SettleConversation(context.Background(), fx.d, ".", fx.conv)
+	require.Error(t, err)
+	_, err = SettleInterrupted(context.Background(), fx.d, "rel")
+	require.Error(t, err)
+	_, statErr := os.Stat(filepath.Join(dir, ApplyLocksDirName, "0.lock"))
+	assert.True(t, os.IsNotExist(statErr))
+	_, statErr = os.Stat(ApplyLocksDirName)
+	assert.True(t, os.IsNotExist(statErr))
+}

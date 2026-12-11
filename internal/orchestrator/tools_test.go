@@ -379,22 +379,26 @@ func TestOrchestratorTools_ApplyLock(t *testing.T) {
 		assert.True(t, held[where], "%s ran without the lock", where)
 	}
 
-	ran := false
-	settled := newAction(t, fx.d, fx.conv, fx.wb, "stop_session", "t1", time.Now())
-	err = withApplyLock(context.Background(), fx.d, fx.conv, settled, func() error { ran = true; return nil })
-	require.ErrorContains(t, err, "settled meanwhile")
-	assert.False(t, ran)
-
+	// The lock spans the claim and the outcome (Tool.ApplyLock): a row
+	// waiting on it is still approved, so the sweep never settles it, and
+	// a wait cut by its context claims and runs nothing.
+	for _, tl := range WriteTools(ToolDeps{}) {
+		assert.NotNil(t, tl.ApplyLock, tl.Name)
+	}
 	unlock, ok, err := fsutil.TryLockFile(path)
 	require.NoError(t, err)
 	require.True(t, ok)
 	defer unlock()
-	exec(t, fx.d, `UPDATE agent_actions SET status = 'executing' WHERE id = ?`, settled)
+	pending := newAction(t, fx.d, fx.conv, fx.wb, "stop_session", "t1", time.Now())
+	exec(t, fx.d, `UPDATE agent_actions SET status = 'approved', args_json = ? WHERE id = ?`,
+		fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, s), pending)
+	stops := len(fx.fake.stops)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = withApplyLock(ctx, fx.d, fx.conv, settled, func() error { ran = true; return nil })
+	_, err = fx.reg.Apply(ctx, pending)
 	require.ErrorIs(t, err, context.Canceled)
-	assert.False(t, ran)
+	assert.Equal(t, "approved", fx.action(pending).Status)
+	assert.Len(t, fx.fake.stops, stops, "nothing ran")
 }
 
 // TestOrchestratorRestart_StartFailureIsSaid: a restart whose start fails

@@ -438,14 +438,10 @@ func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn, 
 		}
 		keep[c.ID] = true
 	}
-	for _, c := range stored {
-		if keep[c.ID] {
-			continue
-		}
-		if _, err := tx.Exec(`DELETE FROM workbench_board_columns WHERE id = ?`, c.ID); err != nil {
-			return fmt.Errorf("deleting board column %d: %w", c.ID, err)
-		}
-	}
+	// New columns are inserted before the deleted ones go: an INTEGER
+	// PRIMARY KEY hands out max+1, so a column added here never takes the id
+	// of one deleted here, and an undo that brings the deleted one back by
+	// its id (ReplaceBoardColumnsIf) finds it free and puts its cards back.
 	for _, c := range cols {
 		if _, isStored := storedStatus[c.ID]; c.ID != 0 && !isStored {
 			if _, err := tx.Exec(`INSERT INTO workbench_board_columns (id, project_id, status, title, description, position, created_at)
@@ -466,6 +462,14 @@ func writeBoardColumns(tx *sql.Tx, projectID int64, stored, cols []BoardColumn, 
 			VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
 			projectID, c.Status, c.Title, c.Description, c.Position); err != nil {
 			return fmt.Errorf("creating board column %q: %w", c.Title, err)
+		}
+	}
+	for _, c := range stored {
+		if keep[c.ID] {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM workbench_board_columns WHERE id = ?`, c.ID); err != nil {
+			return fmt.Errorf("deleting board column %d: %w", c.ID, err)
 		}
 	}
 	return nil
