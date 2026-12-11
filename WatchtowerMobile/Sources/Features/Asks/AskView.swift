@@ -68,10 +68,27 @@ struct AskView: View {
         env.activeHubID.map { .ask(hubID: $0, askID: model.askID) }
     }
 
+    /// The scroll anchor at the top of the form: the header with the page
+    /// counter, the question right under it.
+    private static let formTop = "ask-form-top"
+
     private func content(_ form: AskFormModel, ask: OwnerAsk) -> some View {
+        ScrollViewReader { proxy in
+            scrollingForm(form, ask: ask)
+                // Next question and Previous sit in the pinned bar; on a long
+                // review the owner may be far down the document, so a page
+                // change brings the new question into view (#1260).
+                .onChange(of: model.page) {
+                    withAnimation { proxy.scrollTo(Self.formTop, anchor: .top) }
+                }
+        }
+    }
+
+    private func scrollingForm(_ form: AskFormModel, ask: OwnerAsk) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.large) {
                 AskHeaderView(form: form)
+                    .id(Self.formTop)
                 if let context = form.agentContext {
                     // A new round or a new message starts folded.
                     AskAgentContextView(context: context)
