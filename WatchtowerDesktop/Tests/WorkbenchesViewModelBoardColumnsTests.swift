@@ -140,16 +140,6 @@ final class WorkbenchesViewModelBoardColumnsTests: XCTestCase {
         XCTAssertNil(vm.columnDeleteNotice(code))
     }
 
-    func testEditColumnsOnTheKanbanShowsTheBoardAndAsksForKanbanOnce() {
-        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
-
-        vm.editColumnsOnKanban(projectID: 7)
-
-        XCTAssertTrue(vm.layout(projectID: 7).isShowing(.board))
-        XCTAssertTrue(vm.takeKanbanRequest(projectID: 7))
-        XCTAssertFalse(vm.takeKanbanRequest(projectID: 7))
-    }
-
     func testARefusedSaveShowsGosMessage() async {
         let runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "status todo: at most 6 columns\n"))
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults)

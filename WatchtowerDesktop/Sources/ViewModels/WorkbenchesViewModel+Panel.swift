@@ -297,16 +297,22 @@ extension WorkbenchesViewModel {
     /// Terminal keeps the view on screen beside it in a split: a session
     /// already in a slot (or the live one) comes back as is; otherwise the
     /// most recent open session is resumed, or a new one starts.
+    /// The pane of a view with no session of its own.
+    private static func workbenchPane(_ view: WorkspaceView) -> WorkspacePane {
+        switch view {
+        case .files: .files
+        case .analytics: .analytics
+        case .console: .console
+        default: .board
+        }
+    }
+
     func showView(_ view: WorkspaceView, project: Workbench) async {
         var updated = layout(projectID: project.id)
         guard !updated.isShowing(view) else { return }
         switch view {
-        case .board:
-            updated.showWorkbenchView(.board)
-        case .files:
-            updated.showWorkbenchView(.files)
-        case .analytics:
-            updated.showWorkbenchView(.analytics)
+        case .board, .files, .analytics, .console:
+            updated.showWorkbenchView(Self.workbenchPane(view))
         case .chat where !updated.isSplit:
             // The twin switch's Workchat half: the session's Workchat in
             // place of the pane on screen, its mode recorded (#711).
@@ -879,5 +885,32 @@ extension WorkbenchesViewModel {
     func showStandalone(_ id: Int64) {
         selectedWorkbenchID = nil
         selectedStandaloneID = id
+    }
+}
+
+extension WorkbenchesViewModel {
+    /// The file tab's ✕ (#2731 §4.1): every open file closes, each saved
+    /// first; one whose save is refused stays open and on screen. The last
+    /// one closed, Files gives its place back (`settleFilesPane`).
+    func closeOpenFiles(project: Workbench) async {
+        let root = activeCodeRoot(project: project)
+        let refused = await codeFiles.close(codeFiles.tabs(for: root).paths, root: root)
+        if refused.isEmpty {
+            settleFilesPane(project: project)
+        } else {
+            await showView(.files, project: project)
+        }
+    }
+
+    /// Files leaves the page with its last open file (#2731 §4.1): a split
+    /// keeps the other pane, a lone Files pane gives its place to the
+    /// session the Session tab would show, the Board without one.
+    func settleFilesPane(project: Workbench) {
+        guard codeFiles.tabs(for: activeCodeRoot(project: project)).paths.isEmpty else { return }
+        var updated = layout(projectID: project.id)
+        guard updated.primary == .files || updated.secondary == .files else { return }
+        let fallback = sessionViewTarget(projectID: project.id).map { updated.pane(forSession: $0) } ?? .board
+        updated.closeFiles(fallback: fallback)
+        setLayout(updated, projectID: project.id)
     }
 }

@@ -2,15 +2,16 @@ import AppKit
 import SwiftUI
 import WatchtowerCore
 
-/// The header menu's "Agent Settings…" (board #266, spec 2026-10-15 §8): the
-/// workbench's methodology preset, ask guard and finish check — each "From
-/// folder file" or the owner's own value — the folder's workflow.md and the
-/// owner's instructions for this workbench. A page screen over the
-/// workspace since board #1150 (the sheet no longer fit), closed by the
-/// title row's **Agent Settings ✕** like the Clean Up screen. Every change
-/// runs `watchtower workbench methodology` or `instructions`; the screen
-/// writes nothing itself.
-struct AgentSettingsScreen: View {
+/// Project setup (#2731 §4.3), behind the Watchman tab's gear, the ⋯ menu's
+/// Project Setup… and the Board's Columns…: a page screen over the
+/// workspace under the lit Watchman tab, with its own strip and ✕ Back to
+/// the feed. Three sections: Workflow — what Agent Settings was (board #266,
+/// #1150): the methodology preset, ask guard and finish check, the
+/// automations, the owner's instructions for this workbench and the
+/// folder's workflow.md; Board — the column editor that left the kanban;
+/// Watchman — #2730's section as is. Every change runs a `watchtower`
+/// command; the screen writes nothing itself.
+struct ProjectSetupScreen: View {
     @Bindable var vm: WorkbenchesViewModel
     let project: Workbench
     @Environment(AppState.self) private var appState
@@ -31,22 +32,36 @@ struct AgentSettingsScreen: View {
         _automations = State(initialValue: automations ?? FolderAutomationsViewModel(cli: vm.cli))
     }
 
-    static let title = "Agent settings"
-    static let subtitle = "How this workbench's agents work: their methodology, the ask guard, the finish check, "
+    static let workflowSubtitle = "How this project's agents work: their methodology, the ask guard, the finish check, "
         + "your instructions and where its automations live."
+    static let maxWidth: CGFloat = 680
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.wide) {
-                header
-                methodologySection
-                automationsSection
-                instructionsSection
+        VStack(spacing: 0) {
+            strip
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Spacing.wide) {
+                        sectionHeading(.workflow)
+                        methodologySection
+                        automationsSection
+                        instructionsSection
+                        sectionHeading(.board)
+                        ProjectSetupBoardSection(vm: vm, projectID: project.id)
+                        WatchmanProjectSettingsSection(workbenchID: project.id)
+                            .id(ProjectSetupSection.watchman)
+                    }
+                    .frame(maxWidth: Self.maxWidth, alignment: .leading)
+                    .padding(.horizontal, Spacing.page)
+                    .padding(.vertical, Spacing.large)
+                    .frame(maxWidth: .infinity)
+                }
+                .task(id: vm.projectSetupSections[project.id]) {
+                    guard let section = vm.takeProjectSetupSection(projectID: project.id) else { return }
+                    proxy.scrollTo(section, anchor: .top)
+                }
             }
-            .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
-            .padding(.horizontal, Spacing.page)
-            .padding(.vertical, Spacing.large)
-            .frame(maxWidth: .infinity)
         }
         .background(Surface.detail)
         // Keys go to the screen, not to the hidden terminal behind it; Esc closes.
@@ -54,7 +69,7 @@ struct AgentSettingsScreen: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
-        .onExitCommand { vm.closePageScreen(projectID: project.id) }
+        .onExitCommand { vm.backToTheFeed(projectID: project.id) }
         .task(id: project.id) {
             async let methodology: Void = vm.loadMethodology(projectID: project.id)
             async let instructions: Void = vm.loadInstructions(projectID: project.id)
@@ -68,14 +83,34 @@ struct AgentSettingsScreen: View {
         .sheet(isPresented: $showPreview) { InstructionsPreviewSheet(workbenchID: project.id) }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            Text(Self.title).font(.headline)
-            Text(Self.subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    /// The screen's strip, at the panes' height and look: its title and the
+    /// way back to the Watchman tab.
+    private var strip: some View {
+        KitPaneStrip {
+            Text("Project setup").font(.callout.weight(.semibold))
+        } trailing: {
+            Button {
+                vm.backToTheFeed(projectID: project.id)
+            } label: {
+                Label("Back to the feed", systemImage: "xmark")
+            }
+            .buttonStyle(.kitStrip(width: StripButton.width + Spacing.hero))
+            .help("Close Project setup and show the Watchman tab (Esc)")
         }
+    }
+
+    /// Workflow's and Board's headings; Watchman's section has its own.
+    private func sectionHeading(_ section: ProjectSetupSection) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text(section.title).font(.title3.weight(.semibold))
+            if section == .workflow {
+                Text(Self.workflowSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .id(section)
     }
 
     // MARK: Methodology
@@ -252,6 +287,58 @@ struct AgentSettingsScreen: View {
         Task {
             await work()
             busy = false
+        }
+    }
+}
+
+/// Project setup's Board section (#2731 §4.3): the board's columns, one row
+/// each, edited as the kanban's headers were (#713 AI-14 §1) — rename,
+/// description, move, delete, hide — then Add a column and a refused edit.
+struct ProjectSetupBoardSection: View {
+    let vm: WorkbenchesViewModel
+    let projectID: Int64
+    @Environment(AppState.self) private var appState
+    @State private var board: WorkbenchBoardViewModel?
+
+    var body: some View {
+        Group {
+            if let board {
+                ProjectSetupBoardColumns(board: board)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task(id: projectID) {
+            let model = WorkbenchBoardViewModel(dbPool: vm.dbPool, projectID: projectID, tower: appState.screenTower)
+            model.saveColumns = { [weak vm, projectID] def in
+                guard let vm else { throw WorkbenchBoardColumnsError.cliUnavailable }
+                return try await vm.saveBoardColumns(def, projectID: projectID)
+            }
+            model.load()
+            board = model
+        }
+    }
+}
+
+/// The Board section over a loaded board, so the design shots draw it.
+struct ProjectSetupBoardColumns: View {
+    let board: WorkbenchBoardViewModel
+
+    var body: some View {
+        SettingsSection(
+            title: "Columns",
+            footer: "Each column belongs to a status; cards move between columns on the Board."
+        ) {
+            ForEach(board.kanban.columns) { column in
+                WorkbenchBoardColumnHeader(column: column, count: nil, vm: board)
+            }
+            HStack(spacing: Spacing.small) {
+                WorkbenchBoardAddColumnMenu(vm: board)
+                Text("Add a column").font(.caption).foregroundStyle(.secondary)
+            }
+            if let message = board.columnsError {
+                WorkbenchBoardColumnsRefusal(message: message) { board.columnsError = nil }
+            }
         }
     }
 }

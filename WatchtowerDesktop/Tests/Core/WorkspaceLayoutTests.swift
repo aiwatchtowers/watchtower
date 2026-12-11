@@ -134,10 +134,55 @@ final class WorkspaceLayoutTests: XCTestCase {
     }
 
     func testTheHeaderViewsAreTerminalSessionBoardFilesAnalyticsChangesAndChat() {
-        XCTAssertEqual(WorkspaceView.allCases, [.terminal, .report, .board, .files, .analytics, .changes, .chat, .watchman])
+        XCTAssertEqual(WorkspaceView.allCases,
+                       [.terminal, .report, .board, .files, .analytics, .changes, .chat, .watchman, .console])
         XCTAssertEqual(WorkspaceView(.sessionReport(4)), .report)
         XCTAssertEqual(WorkspaceView(.sessionChat(4)), .chat)
         XCTAssertEqual(WorkspaceView(.sessionWatchman(4)), .watchman)
+    }
+
+    /// The Watchman tab (#2731): a project-wide pane like the Board — no
+    /// session, shown, hidden in a split, expanded, saved and read back.
+    func testWatchmanPane() throws {
+        XCTAssertEqual(WorkspaceView(.console), .console)
+        XCTAssertNil(WorkspaceLayout.sessionID(ofAny: .console))
+        XCTAssertNil(WorkspaceLayout.sessionID(of: .console))
+
+        var l = WorkspaceLayout.default
+        l.showWorkbenchView(.console)
+        XCTAssertEqual(l.visiblePanes, [.console])
+        XCTAssertTrue(l.isShowing(.console))
+        XCTAssertFalse(l.isShowingSessionView)
+
+        var split = split()
+        split.showWorkbenchView(.console)
+        XCTAssertEqual(split.visiblePanes, [.console, .session(1)], "the session stays beside it")
+        split.toggleExpand(.console)
+        XCTAssertEqual(split.visiblePanes, [.console])
+        split.toggleExpand(.console)
+        XCTAssertEqual(WorkspaceLayout.decode(try JSONEncoder().encode(split)), split)
+        split.hide(.console)
+        XCTAssertEqual(split.visiblePanes, [.session(1)])
+    }
+
+    /// Files leaves the tabs (#2731 §4.1): its pane closes with the last
+    /// open file — a split keeps the other pane, a single Files pane gives
+    /// its place to `fallback`, an expansion on it goes; a layout without
+    /// Files is left alone.
+    func testFilesTabOnlyWithOpenFile() throws {
+        var none = split()
+        none.closeFiles(fallback: .session(1))
+        XCTAssertEqual(none, split(), "no Files pane: nothing moves")
+
+        var beside = WorkspaceLayout(primary: .files, secondary: .session(1), expanded: .files, dividerFraction: 0.5)
+        beside.closeFiles(fallback: .board)
+        XCTAssertEqual(beside.visiblePanes, [.session(1)], "the last file closed while shown")
+        XCTAssertNil(beside.expanded)
+
+        var stored = WorkspaceLayout.decode(try JSONEncoder().encode(
+            WorkspaceLayout(primary: .files, secondary: nil, expanded: nil, dividerFraction: 0.5)))
+        stored.closeFiles(fallback: .session(4))
+        XCTAssertEqual(stored.visiblePanes, [.session(4)], "a stored Files layout with no file opens Session")
     }
 
     func testTheChatPaneRoundTripsThroughPersistence() throws {

@@ -7,8 +7,8 @@ import WatchtowerCore
 /// selects it (the detail pane is shared with the list mode); dragging a card
 /// to another column sets its status (and, on a defined board column, its
 /// column — board #267) through the same writer the status menu uses. The
-/// menu stays the keyboard/accessibility path. The column headers edit the
-/// columns in place (#713 AI-14 §1).
+/// menu stays the keyboard/accessibility path. The columns are edited in
+/// Project setup (#2731 §4.3); the headers here only read them.
 struct WorkbenchBoardKanbanView: View {
     let board: WorkbenchBoardKanban
     /// For the cards' context menu (copy the number, Move to…) and the
@@ -33,9 +33,6 @@ struct WorkbenchBoardKanbanView: View {
 
     private var columns: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if vm.columnsError != nil {
-                columnsRefusal.padding(.top, Spacing.regular)
-            }
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: WorkbenchBoardKanbanLayout.spacing) {
                     ForEach(board.columns) { column in
@@ -49,8 +46,6 @@ struct WorkbenchBoardKanbanView: View {
                             board.showsCard(id) && onMove(id, column)
                         }
                     }
-                    WorkbenchBoardAddColumnMenu(vm: vm)
-                        .padding(.vertical, Spacing.regular)
                 }
                 .padding(Spacing.cozy)
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -108,45 +103,35 @@ struct WorkbenchBoardKanbanView: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: WorkbenchBoardKanbanLayout.spacing) {
                 ForEach(board.columns) { column in
-                    WorkbenchBoardKanbanColumnHeader(column: column, count: board.totals[column.key] ?? 0, vm: vm)
+                    WorkbenchBoardColumnHeader(column: column, count: board.totals[column.key] ?? 0, vm: vm)
                         .padding(.horizontal, Spacing.cozy)
                         .frame(width: WorkbenchBoardKanbanLayout.columnWidth)
                 }
-                WorkbenchBoardAddColumnMenu(vm: vm)
             }
-            columnsRefusal
         }
         .padding(.vertical, Spacing.compact)
         .background(Color(nsColor: .windowBackgroundColor))
     }
-
-    /// A refused column edit, under the header row.
-    @ViewBuilder
-    private var columnsRefusal: some View {
-        if let message = vm.columnsError {
-            WorkbenchBoardColumnsRefusal(message: message) { vm.columnsError = nil }
-                .padding(.horizontal, Spacing.cozy)
-        }
-    }
 }
 
-/// A column's header: its title and count; a defined column named apart
-/// from its status carries the status's label under it, and its
-/// description as the tooltip (board #267). The columns are edited here
-/// (#713 AI-14 §1): its menu on right-click and on the hover `…`, the title
-/// as an inline field in rename mode.
-private struct WorkbenchBoardKanbanColumnHeader: View {
+/// A column's header: its title and, on the kanban, its count; a defined
+/// column named apart from its status carries the status's label under it,
+/// and its description as the tooltip (board #267). Without a count it is
+/// a row of Project setup's Board section, where the columns are edited
+/// (#2731 §4.3, #713 AI-14 §1): its menu on right-click and on the `…`, the
+/// title as an inline field in rename mode.
+struct WorkbenchBoardColumnHeader: View {
     let column: WorkbenchBoardKanban.Column
-    let count: Int
+    /// nil: the editing row of Project setup.
+    let count: Int?
     let vm: WorkbenchBoardViewModel
 
-    @State private var hovering = false
     @State private var editsDescription = false
     /// Delete Column on a column with cards: its id and "N cards move to …".
     @State private var pendingDelete: (id: Int64, notice: String)?
 
     var body: some View {
-        let editable = WorkbenchBoardColumnMenu.isEditable(column)
+        let editable = count == nil && WorkbenchBoardColumnMenu.isEditable(column)
         VStack(alignment: .leading, spacing: 1) {
             HStack {
                 if editable, vm.renamingColumnKey == column.key {
@@ -156,9 +141,11 @@ private struct WorkbenchBoardKanbanColumnHeader: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                 }
-                Text("\(count)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let count {
+                    Text("\(count)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 if editable {
                     Menu { menu } label: { Image(systemName: "ellipsis") }
@@ -166,7 +153,6 @@ private struct WorkbenchBoardKanbanColumnHeader: View {
                         .buttonStyle(.kitQuiet)
                         .menuIndicator(.hidden)
                         .fixedSize()
-                        .opacity(hovering ? 1 : 0)
                         .help("Edit this column")
                         .accessibilityLabel("Edit column \(column.title)")
                 }
@@ -179,7 +165,6 @@ private struct WorkbenchBoardKanbanColumnHeader: View {
         }
         .help(column.description)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
         .contextMenu { if editable { menu } }
         .popover(isPresented: $editsDescription, arrowEdge: .bottom) {
             WorkbenchBoardColumnDescriptionEditor(column: column, vm: vm) { editsDescription = false }
@@ -447,7 +432,7 @@ private struct WorkbenchBoardKanbanColumnView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            WorkbenchBoardKanbanColumnHeader(column: column, count: column.cards.count + column.hiddenCount, vm: vm)
+            WorkbenchBoardColumnHeader(column: column, count: column.cards.count + column.hiddenCount, vm: vm)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             ScrollView(.vertical) {

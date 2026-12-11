@@ -143,22 +143,22 @@ final class CleanupScreenViewTests: XCTestCase {
         let layout = vm.layout(projectID: projectID)
         XCTAssertNil(vm.pageScreen(projectID: projectID))
 
-        vm.openAgentSettingsScreen(projectID: projectID)
-        XCTAssertEqual(vm.pageScreen(projectID: projectID), .agentSettings)
+        vm.openProjectSetup(projectID: projectID)
+        XCTAssertEqual(vm.pageScreen(projectID: projectID), .projectSetup)
         XCTAssertTrue(vm.isObscured(sessionID: first.id, projectID: projectID))
         XCTAssertEqual(vm.layout(projectID: projectID), layout, "the screen is not a layout value")
 
         await vm.openCleanupScreen(projectID: projectID).value
         XCTAssertEqual(vm.pageScreen(projectID: projectID), .cleanUp, "Clean Up takes its place")
-        vm.openAgentSettingsScreen(projectID: projectID)
-        XCTAssertEqual(vm.pageScreen(projectID: projectID), .agentSettings, "and gives it back")
+        vm.openProjectSetup(projectID: projectID)
+        XCTAssertEqual(vm.pageScreen(projectID: projectID), .projectSetup, "and gives it back")
         XCTAssertFalse(vm.cleanupScreenOpen(projectID: projectID))
 
         await vm.showSession(id: second.id)
         XCTAssertNil(vm.pageScreen(projectID: projectID))
         XCTAssertFalse(vm.isObscured(sessionID: second.id, projectID: projectID))
 
-        vm.openAgentSettingsScreen(projectID: projectID)
+        vm.openProjectSetup(projectID: projectID)
         vm.closePageScreen(projectID: projectID)
         XCTAssertNil(vm.pageScreen(projectID: projectID))
     }
@@ -173,7 +173,7 @@ final class CleanupScreenViewTests: XCTestCase {
         let projectID = projectID
         let other = try await pool.write { try TestDatabase.insertWorkbench($0, name: "gizmo", folder: "/tmp/example-gizmo") }
         await vm.reload()
-        vm.openAgentSettingsScreen(projectID: projectID)
+        vm.openProjectSetup(projectID: projectID)
         vm.agentSettingsDrafts[projectID, default: [:]][.session] = "Use make"
 
         await vm.switchTo(workbenchID: other)
@@ -181,7 +181,7 @@ final class CleanupScreenViewTests: XCTestCase {
         XCTAssertNil(vm.agentSettingsDrafts[other]?[.session], "the draft is not the other workbench's")
         await vm.switchTo(workbenchID: projectID)
 
-        XCTAssertEqual(vm.pageScreen(projectID: projectID), .agentSettings, "the screen is still open")
+        XCTAssertEqual(vm.pageScreen(projectID: projectID), .projectSetup, "the screen is still open")
         XCTAssertTrue(vm.isObscured(sessionID: session.id, projectID: projectID))
         XCTAssertEqual(vm.agentSettingsDrafts[projectID]?[.session], "Use make")
         vm.closePageScreen(projectID: projectID)
