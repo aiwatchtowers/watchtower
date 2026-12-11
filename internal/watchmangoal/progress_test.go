@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -610,3 +611,97 @@ func TestProgress_ReadsOnlyTheSubtree(t *testing.T) {
 		assert.NotContains(t, plan, "SCAN h", name)
 	}
 }
+
+// review plants a review round of session s taken at head.
+func review(t *testing.T, d *db.DB, wb, s int64, head string) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO review_rounds (project_id, session_id, folder_root, base_sha, tree_sha, status, head_sha)
+		VALUES (?, ?, '/tmp/acme', 'b', 't', 'sent', ?)`, wb, s, head)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// A task serves the criteria whose evidence (now or in the judge's past
+// events) names it, its review round or the commit a round was taken at.
+func TestProgress_ServesFromTheJudgesEvidence(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", root)
+	byTarget := moves(t, d, wb, root, "by target")
+	byReview := moves(t, d, wb, root, "by review")
+	byCommit := moves(t, d, wb, root, "by commit")
+	none := moves(t, d, wb, root, "none")
+	round := review(t, d, wb, newSession(t, d, wb, "codex", byReview), "")
+	review(t, d, wb, newSession(t, d, wb, "codex", byCommit), "abcdef0123456789")
+	g := mustSet(t, d, root, 0, "first", "second", "third")
+	c := func(i int) int64 { return g.Criteria[i].ID }
+	exec(t, d, `UPDATE watchman_criteria SET verdict = 'met', evidence = ? WHERE id = ?`,
+		`[{"kind":"target","ref":"#`+itoa(byTarget)+`","label":"x"},{"kind":"review","ref":"`+itoa(round)+`","label":"r"}]`, c(2))
+	exec(t, d, `UPDATE watchman_criteria SET evidence = 'not json' WHERE id = ?`, c(1))
+	exec(t, d, `INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, evidence, by) VALUES (?, ?, '2026-12-10T08:00:00Z', 'met', ?, 'judge')`,
+		root, c(0), `[{"kind":"commit","ref":"ABCDEF0","label":"c"},{"kind":"target","ref":"`+itoa(byTarget)+`","label":"x"},{"kind":"commit","ref":"abc","label":"short"}]`)
+	exec(t, d, `INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, evidence, by) VALUES (?, ?, '2026-12-10T08:00:00Z', 'open', ?, 'owner_edit')`,
+		root, c(1), `[{"kind":"target","ref":"`+itoa(none)+`","label":"drafted"}]`)
+
+	serves := map[int64][]int64{}
+	for _, it := range progress(t, d, wb, s, testNow).Items {
+		serves[it.TargetID] = it.Serves
+	}
+	assert.Equal(t, []int64{c(0), c(2)}, serves[byTarget], "in the goal's order, once each")
+	assert.Equal(t, []int64{c(2)}, serves[byReview])
+	assert.Equal(t, []int64{c(0)}, serves[byCommit])
+	assert.Empty(t, serves[none], "the owner's edit is no evidence")
+}
+
+// Changes: the PR cache's row for the task's PR (its own folder first) or
+// branch, and the heads of its review rounds, newest first.
+func TestProgress_ChangesFromThePRCacheAndRounds(t *testing.T) {
+	d, wb := board(t)
+	db.SeedTestHomeFolders(t, d)
+	var home int64
+	require.NoError(t, d.QueryRow(`SELECT id FROM workbench_folders WHERE workbench_id = ? ORDER BY id LIMIT 1`, wb).Scan(&home))
+	exec(t, d, `INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, wb)
+	var other int64
+	require.NoError(t, d.QueryRow(`SELECT MAX(id) FROM workbench_folders`).Scan(&other))
+	root := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", root)
+	withPR := moves(t, d, wb, root, "pr")
+	exec(t, d, `UPDATE targets SET pr = 'https://example.com/acme/x/pull/42', workbench_folder_id = ? WHERE id = ?`, other, withPR)
+	withBranch := moves(t, d, wb, root, "branch")
+	exec(t, d, `UPDATE targets SET branch = 'wt/feature' WHERE id = ?`, withBranch)
+	unchecked := moves(t, d, wb, root, "unchecked")
+	exec(t, d, `UPDATE targets SET pr = '#7' WHERE id = ?`, unchecked)
+	bare := moves(t, d, wb, root, "bare")
+	for _, r := range []struct {
+		folder     int64
+		ref, state string
+		pr         any
+		at         string
+	}{
+		{home, "pr:42", "open", 42, "2026-12-10T09:00:00Z"},
+		{other, "pr:42", "merged", 42, "2026-12-10T08:00:00Z"},
+		{home, "branch:wt/feature", "open", 9, "2026-12-10T08:00:00Z"},
+	} {
+		exec(t, d, `INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, pr_number, additions, deletions, checked_at)
+			VALUES (?, ?, ?, ?, ?, 120, 30, ?)`, wb, r.folder, r.ref, r.state, r.pr, r.at)
+	}
+	worker := newSession(t, d, wb, "codex", withPR)
+	for _, head := range []string{"c1", "", "c2", "c1", "c3", "c4", "c5", "c6"} {
+		review(t, d, wb, worker, head)
+	}
+
+	got := map[int64]TaskChanges{}
+	for _, it := range progress(t, d, wb, s, testNow).Items {
+		got[it.TargetID] = it.Changes
+	}
+	n := func(v int64) *int64 { return &v }
+	assert.Equal(t, TaskChanges{PR: 42, PRState: "merged", Additions: n(120), Deletions: n(30), Commits: []string{"c6", "c5", "c4", "c3", "c1"}},
+		got[withPR], "the row of the task's own folder; five newest heads, once each")
+	assert.Equal(t, TaskChanges{PR: 9, PRState: "open", Branch: "wt/feature", Additions: n(120), Deletions: n(30)}, got[withBranch])
+	assert.Equal(t, TaskChanges{PR: 7}, got[unchecked], "a PR the cache never checked")
+	assert.Equal(t, TaskChanges{}, got[bare])
+}
+
+func itoa(v int64) string { return strconv.FormatInt(v, 10) }

@@ -68,7 +68,9 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 	var items, timeline []map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw.Progress["items"], &items))
 	require.NoError(t, json.Unmarshal(raw.Progress["timeline"], &timeline))
-	assert.Equal(t, []string{"blocked", "now", "rounds", "session_id", "since_change_ns", "stage", "target_id", "title"}, mapKeys(items[0]))
+	assert.Equal(t, []string{"blocked", "changes", "now", "rounds", "session_id", "since_change_ns", "stage", "target_id", "title"}, mapKeys(items[0]),
+		"serves and the commits are left out while empty")
+	assert.JSONEq(t, `{}`, string(items[0]["changes"]))
 	assert.JSONEq(t, `[{"start":"2026-12-10T08:00:00Z","end":"2026-12-10T08:00:00Z","sent_back":true}]`, string(items[0]["rounds"]))
 	require.NotEmpty(t, timeline)
 	assert.Equal(t, []string{"at", "kind", "ref", "text"}, mapKeys(timeline[0]))

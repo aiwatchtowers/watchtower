@@ -190,6 +190,8 @@ func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, er
 		AutoMerge   *string  `json:"auto_merge"`
 		Revision    int      `json:"revision"`
 		OnlyArmed   bool     `json:"only_armed"`
+		// DraftedFrom: the target whose draft filled the sheet, 0 = typed.
+		DraftedFrom int64 `json:"drafted_from"`
 
 		Reviews map[string]string `json:"reviews"`
 	}
@@ -201,7 +203,7 @@ func readWatchmanHandOver(cmd *cobra.Command) (*watchmangoal.HandOverRequest, er
 	}
 	r := &watchmangoal.HandOverRequest{SessionID: watchmanArmFlagSession, TargetID: *f.TargetID, Goal: f.Goal, Criteria: f.Criteria,
 		Instruction: f.Instruction, AutoMerge: f.AutoMerge, Origin: "cli", Revision: f.Revision, OnlyArmed: f.OnlyArmed,
-		Reviews: f.Reviews}
+		Reviews: f.Reviews, DraftedFrom: f.DraftedFrom}
 	return r, r.Validate()
 }
 

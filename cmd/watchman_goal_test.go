@@ -107,6 +107,7 @@ func TestWatchmanArm_HandOverFile(t *testing.T) {
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "reviews": {"code": "me"}}`:                 `unknown document type "code"`,
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "reviews": {"spec": "acme"}}`:               "review_spec",
 		`{"target_id": 0, "goal": "ship it", "done_when": ["a"]}`:                                           "done_when",
+		`{"target_id": 0, "goal": "ship it", "criteria": ["a"], "drafted_from": -1}`:                        "drafted_from -1",
 		`{"goal": "ship it", "criteria": ["a"], "revision": 0}`:                                             "target_id",
 		`{"target_id": 0, "goal": "ship it", "criteria": ["a"]}{"goal": "or not"}`:                          "hand-over file",
 		`not json`: "hand-over file",

@@ -4168,7 +4168,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     error         TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
     decided_at    TEXT,
-    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- written by the Desktop only
+    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- the owner's: the Desktop's journal, or the phone (db.WatchmanItemFeedback, same predicate)
     feedback_text TEXT NOT NULL DEFAULT '',
     feedback_at   TEXT,
     check_done_at TEXT,

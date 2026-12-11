@@ -12,7 +12,8 @@ import (
 
 // The twin's work items (00202, spec §6): one row per wait point, queued by
 // the writers of the wait, leased by the twin worker, finished in the same
-// transaction as the answer. Go never writes the feedback columns (Desktop only).
+// transaction as the answer. Nothing here writes the feedback columns: only the
+// owner does, from the Desktop's journal or the phone (WatchmanItemFeedback).
 
 // WatchmanItem is one wait point and the twin's handling of it.
 type WatchmanItem struct {

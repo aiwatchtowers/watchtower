@@ -90,6 +90,11 @@ type SetRequest struct {
 	Criteria []string
 	By       string // Goal.UpdatedBy
 	Revision int
+	// DraftedFrom is the target whose draft filled the sheet, 0 = typed. A
+	// new goal (Revision 0) drafted from its own target notes it on the
+	// owner_edit events of its criteria (DraftedFromEvidence); anything else
+	// is ignored.
+	DraftedFrom int64
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -240,7 +245,11 @@ func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	if err := setGoal(tx, r, goal, now); err != nil {
 		return Goal{}, err
 	}
-	if err := setCriteria(tx, r.TargetID, criteria, now); err != nil {
+	opened := "[]"
+	if r.Revision == 0 && r.DraftedFrom != 0 && r.DraftedFrom == r.TargetID {
+		opened = draftedFromEvidence(r.TargetID)
+	}
+	if err := setCriteria(tx, r.TargetID, criteria, opened, now); err != nil {
 		return Goal{}, fmt.Errorf("setting the criteria of target %d: %w", r.TargetID, err)
 	}
 	if err := MarkJudgeDue(tx, r.TargetID, now); err != nil {
@@ -273,7 +282,9 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 	return nil
 }
 
-func setCriteria(tx *sql.Tx, targetID int64, criteria []string, now time.Time) error {
+// setCriteria replaces the list; a new criterion's owner_edit event carries
+// evidence (JSON) opened.
+func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened string, now time.Time) error {
 	// Out of the way of UNIQUE (target_id, pos); what stays negative is gone
 	// from the list.
 	if _, err := tx.Exec(`UPDATE watchman_criteria SET pos = -1 - pos WHERE target_id = ?`, targetID); err != nil {
@@ -300,8 +311,8 @@ func setCriteria(tx *sql.Tx, targetID int64, criteria []string, now time.Time) e
 			RETURNING id`, targetID, pos, text).Scan(&id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, by)
-			VALUES (?, ?, ?, 'open', 'owner_edit')`, targetID, id, stamp(now)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, evidence, by)
+			VALUES (?, ?, ?, 'open', ?, 'owner_edit')`, targetID, id, stamp(now), opened); err != nil {
 			return err
 		}
 	}
