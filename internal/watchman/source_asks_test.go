@@ -156,3 +156,25 @@ func TestAVerdictlessReviewIsAQuestionPrecedent(t *testing.T) {
 	require.True(t, *p.IsDecision)
 	require.True(t, *p.Parked)
 }
+
+// A review with no verdict that is not verdict-optional (no questions, or a
+// spec/plan review with questions) cannot be read: skipped and counted.
+func TestAsksSource_ReviewWithoutVerdictSkippedUnlessVerdictOptional(t *testing.T) {
+	d := openSourceDB(t)
+	noVerdict := `{"answers":[],"checklist":[],"comments":[],"note":"later","verdict":""}`
+	noQuestions := seedAsk(t, d, askSeed{kind: "review", title: "Review the importer notes", docPath: "docs/notes/importer.md",
+		payload: `{"focus":[],"questions":[],"checklist":[]}`, answer: noVerdict, answeredAt: srcT0})
+	spec := seedAsk(t, d, askSeed{kind: "review", title: "Review the importer spec", docPath: "docs/specs/importer.md",
+		payload: twoQuestionPayload, answer: twoQuestionAnswer(0), answeredAt: srcT0.Add(time.Minute)})
+	for id, docType := range map[int64]string{noQuestions: "other", spec: "spec"} {
+		_, err := d.Exec(`UPDATE owner_asks SET doc_type = ? WHERE id = ?`, docType, id)
+		require.NoError(t, err)
+	}
+
+	src := &asksSource{}
+	ps, _, done, err := src.Next(context.Background(), d, 1, "", 10)
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Empty(t, ps)
+	require.Equal(t, 2, src.Skipped())
+}

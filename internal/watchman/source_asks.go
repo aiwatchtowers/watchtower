@@ -3,6 +3,7 @@ package watchman
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -13,9 +14,12 @@ import (
 // asksSource learns from answered owner asks. A review ask is a review_doc
 // decision (its verdict, its comments as the owner's words); a question or
 // check ask is left unlabelled (Category "") for the runner's labeller. A
-// dismissed ask is no decision and is left out; a row that cannot be read
-// (payload or answer JSON, a review with no verdict, no answered_at) is
-// skipped, logged by id and counted (SkipCounter). The cursor moves past both.
+// verdict-optional review answered without a verdict (asks.VerdictOptional)
+// is a question precedent flagged parked: retrieval sees it, the backtest
+// never scores it. A dismissed ask is no decision and is left out; a row
+// that cannot be read (payload or answer JSON, any other review with no
+// verdict, no answered_at) is skipped, logged by id and counted
+// (SkipCounter). The cursor moves past both.
 //
 // Handover asks (finish_session's handover_ask_id) carry no mark in the
 // database: the id is only checked and echoed by finish_session, and the ask
@@ -87,6 +91,9 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 			doc += " (" + r.DocType + ")"
 		}
 		if answer.Verdict == "" {
+			if !asks.VerdictOptional(r.Kind, r.DocType, payload) {
+				return db.WatchmanPrecedent{}, false, errors.New("review answer has no verdict")
+			}
 			reviewQuestionPrecedent(&p, r, doc, payload, answer)
 			break
 		}
