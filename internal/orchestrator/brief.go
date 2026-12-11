@@ -247,13 +247,15 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 		}
 		isLive := running[id]
 		if liveErr == nil {
+			// finished first: finish_session leaves the terminal open with
+			// the agent idle, and a 'working' write clears finished_at.
 			switch {
+			case finished:
+				parts = append(parts, "finished")
 			case isLive && agentState != "":
 				parts = append(parts, agentState)
 			case isLive:
 				parts = append(parts, "starting")
-			case finished:
-				parts = append(parts, "finished")
 			default:
 				parts = append(parts, "stopped")
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,4 +193,68 @@ func TestOrchestratorDaemon_RetentionRetriesAfterFailure(t *testing.T) {
 	require.NoError(t, err)
 	d.orchestratorPhases(context.Background(), now.Add(time.Hour))
 	assert.Zero(t, turns(), "the next cycle runs it again")
+}
+
+// An owner's Refresh binds the routing current at its click, like the
+// daemon's other on-demand model calls, so a provider change made after
+// the daemon started reaches it.
+func TestOrchestratorNow_RefreshBindsCurrentRouting(t *testing.T) {
+	d, database, gen, r := newOrchestratorDaemon(t, newFakeConsent(consentAllowed))
+	wb := orchestratorWorkbench(t, database)
+	var generation atomic.Int32
+	d.routingJob = func(ctx, fetchCtx context.Context) (context.Context, context.Context) {
+		g := generation.Load()
+		return context.WithValue(ctx, routingGenKey{}, g), context.WithValue(fetchCtx, routingGenKey{}, g)
+	}
+
+	gen.entered = make(chan struct{})
+	entered := gen.entered
+
+	generation.Store(2) // a routing reload after the start
+	require.True(t, r.Refresh(wb))
+	<-entered
+	r.Close()
+	calls := gen.calls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, int32(2), calls[0].Value(routingGenKey{}), "the Refresh ran under the routing current at the click")
+}
+
+// A hung model call in the Now sweep does not hold up retention: retention
+// runs first, and is done while the model still hangs.
+func TestOrchestratorDaemon_HungModelDoesNotBlockRetention(t *testing.T) {
+	d, database, gen, _ := newOrchestratorDaemon(t, newFakeConsent(consentAllowed))
+	wb := orchestratorWorkbench(t, database)
+	res, err := database.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb, 10))
+	require.NoError(t, err)
+	conv, err := res.LastInsertId()
+	require.NoError(t, err)
+	now := time.Now()
+	_, err = database.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, 'user', 'older', ?)`,
+		conv, float64(now.Add(-15*24*time.Hour).Unix()))
+	require.NoError(t, err)
+	gen.hold, gen.entered = make(chan struct{}), make(chan struct{})
+	hold, entered := gen.hold, gen.entered
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.orchestratorPhases(context.Background(), now)
+	}()
+	<-entered // the model hangs
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM chat_messages`).Scan(&n))
+	assert.Zero(t, n, "retention ran before the hung build")
+	close(hold)
+	<-done
+}
+
+// The retention clock is wall time: a monotonic reading stops while the Mac
+// sleeps, so a day measured on it can last several.
+func TestOrchestratorDaemon_RetentionWallClock(t *testing.T) {
+	d, _, _, _ := newOrchestratorDaemon(t, newFakeConsent(consentPausedByOwner))
+	now := time.Now() // carries a monotonic reading
+	d.orchestratorPhases(context.Background(), now)
+	assert.Equal(t, now.Round(0), d.orchestratorRetain, "stored without the monotonic reading")
+	assert.NotContains(t, d.orchestratorRetain.String(), "m=")
 }

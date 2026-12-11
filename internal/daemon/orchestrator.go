@@ -31,14 +31,26 @@ func (d *Daemon) SetOrchestratorNow(live orchestrator.Live) *orchestrator.NowRef
 			return out, err
 		},
 		Now: time.Now,
+		// The routing current at the owner's click, as the daemon's other
+		// on-demand model calls bind it (read at the call: SetRoutingJob may
+		// come after this).
+		Job: func(ctx context.Context) context.Context {
+			if d.routingJob != nil {
+				ctx, _ = d.routingJob(ctx, ctx)
+			}
+			return ctx
+		},
 	}, d.logger.Printf)
 	return d.orchestratorNow
 }
 
-// orchestratorPhases are the cycle's orchestrator phases: the Now sweep, a
-// background model call behind aiPhase (paused, nothing is rebuilt and the
-// rows stay), and the chat's retention, mechanical, so it runs paused too.
+// orchestratorPhases are the cycle's orchestrator phases: the chat's
+// retention, mechanical, so it runs paused too, and first, so a hung model
+// cannot hold it up; then the Now sweep, a background model call behind
+// aiPhase (paused, nothing is rebuilt and the rows stay), bounded to
+// NowSweepMax builds of NowBuildTimeout each.
 func (d *Daemon) orchestratorPhases(ctx context.Context, now time.Time) {
+	d.phaseOrchestratorRetention(ctx, now)
 	if r := d.orchestratorNow; r != nil {
 		d.aiPhase(ctx, "orchestrator-now", func(ctx context.Context) {
 			if err := r.Sweep(ctx); err != nil && ctx.Err() == nil {
@@ -46,13 +58,14 @@ func (d *Daemon) orchestratorPhases(ctx context.Context, now time.Time) {
 			}
 		})
 	}
-	d.phaseOrchestratorRetention(ctx, now)
 }
 
 // phaseOrchestratorRetention deletes the orchestrator chat older than 14 days
 // once a day. The last run is kept in memory: a restart runs it again, which
-// the idempotent delete absorbs; a failed run is tried next cycle.
+// the idempotent delete absorbs; a failed run is tried next cycle. The day is
+// wall time: a monotonic reading stops while the Mac sleeps.
 func (d *Daemon) phaseOrchestratorRetention(ctx context.Context, now time.Time) {
+	now = now.Round(0)
 	if d.db == nil || (!d.orchestratorRetain.IsZero() && now.Sub(d.orchestratorRetain) < orchestratorRetentionEvery) {
 		return
 	}

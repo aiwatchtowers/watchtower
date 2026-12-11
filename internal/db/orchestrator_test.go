@@ -232,8 +232,9 @@ func TestOrchestratorNow_FailKeepsBody(t *testing.T) {
 	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "ask_answered", "timeout", at.Add(2*time.Minute)))
 	n, _, err = d.GetOrchestratorNow(ctx, wb)
 	require.NoError(t, err)
-	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "ask_answered",
-		BuiltAt: "2026-12-10T12:01:00Z", Error: "timeout", ErrorAt: "2026-12-10T12:02:00Z"}, n, "body and built_at stay")
+	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "session_started",
+		BuiltAt: "2026-12-10T12:01:00Z", Error: "timeout", ErrorAt: "2026-12-10T12:02:00Z"}, n,
+		"body, built_at and the trigger of the good build stay: the card never names an event its body does not cover")
 }
 
 func insertAction(t *testing.T, d *DB, tool, contextType, contextID, status string) int64 {

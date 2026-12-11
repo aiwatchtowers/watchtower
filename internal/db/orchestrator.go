@@ -57,14 +57,14 @@ func (db *DB) SaveOrchestratorNow(ctx context.Context, wb int64, body, trigger s
 	return nil
 }
 
-// FailOrchestratorNow records a failed build: body and built_at stay; with no
-// row yet both are "". Like SaveOrchestratorNow it writes nothing for a gone
-// workbench.
+// FailOrchestratorNow records a failed build: body, built_at and trigger
+// stay, so the card never names an event its body does not cover; with no
+// row yet body and built_at are "" and the trigger is the failed build's.
+// Like SaveOrchestratorNow it writes nothing for a gone workbench.
 func (db *DB) FailOrchestratorNow(ctx context.Context, wb int64, trigger, msg string, at time.Time) error {
 	_, err := db.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, error, error_at)
 		SELECT ?, '', ?, '', ?, ? WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)
-		ON CONFLICT(workbench_id) DO UPDATE SET trigger = excluded.trigger,
-			error = excluded.error, error_at = excluded.error_at`,
+		ON CONFLICT(workbench_id) DO UPDATE SET error = excluded.error, error_at = excluded.error_at`,
 		wb, trigger, msg, orchestratorTime(at), wb)
 	if err != nil {
 		return fmt.Errorf("recording the failed Now build of workbench %d: %w", wb, err)

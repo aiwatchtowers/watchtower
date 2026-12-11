@@ -31,6 +31,14 @@ const (
 	nowFirstWindow = 24 * time.Hour
 	// NowRefreshTrigger is the trigger of an owner's Refresh.
 	NowRefreshTrigger = "Refresh"
+	// NowBuildTimeout bounds one build's model call, well inside the sync
+	// cycle the sweep runs in (the daemon's own per-call bound is 10
+	// minutes); a timed-out build is a failed one, so the floor holds.
+	NowBuildTimeout = 2 * time.Minute
+	// NowSweepMax is how many builds one sweep runs; a workbench left over
+	// stays due and the next cycle takes it. With NowBuildTimeout it bounds
+	// how long a hung model holds the cycle up.
+	NowSweepMax = 3
 )
 
 // NowDeps is what a Now build reads and calls.
@@ -39,16 +47,29 @@ type NowDeps struct {
 	Live     Live
 	Generate func(ctx context.Context, system, prompt string) (string, error)
 	Now      func() time.Time
+	// Job binds an owner's Refresh to the host's current job inputs (the
+	// daemon's routing snapshot); nil leaves the ctx as is. The sweep runs
+	// on its cycle's ctx, already bound.
+	Job func(context.Context) context.Context
+	// Logf takes what a build logs and goes on past (a broken stored
+	// prompt); nil drops it.
+	Logf func(string, ...any)
 }
 
 // nowEvents is every event of spec §6.4 of workbench ?, one row each:
 // kind, the id it names, the target's new status, and its time (in the
-// table's own text format; julianday reads them all). Shell sessions do not
+// table's own text format; julianday reads them all). A resume keeps
+// created_at and touches last_active_at (Go's reopen and the Desktop's
+// resume alike, its only writers), so a later last_active_at is a session
+// started again. Shell sessions do not
 // count, nor a session being deleted: the brief lists live agent sessions
 // only.
 const nowEvents = `
 	SELECT 'started' AS kind, id AS ref, '' AS status, created_at AS at FROM terminal_sessions
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND ` + db.NotDeletingSQL + `
+	UNION ALL SELECT 'resumed', id, '', last_active_at FROM terminal_sessions
+		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND julianday(last_active_at) > julianday(created_at)
+			AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'finished', id, '', finished_at FROM terminal_sessions
 		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'ask_opened', id, '', created_at FROM owner_asks WHERE project_id = :wb
@@ -98,7 +119,7 @@ func NowDue(ctx context.Context, d *db.DB, wb int64, now time.Time) (trigger str
 // nowTrigger names an event the way the card reads it after "after ".
 func nowTrigger(kind string, ref int64, status string) string {
 	switch kind {
-	case "started", "finished":
+	case "started", "resumed", "finished":
 		return fmt.Sprintf("#%d %s", ref, kind)
 	case "ask_opened":
 		return fmt.Sprintf("ask #%d opened", ref)
@@ -122,8 +143,9 @@ func parseNowTime(s string) time.Time {
 
 // BuildNow rebuilds workbench wb's Now: it reads the brief, asks the light
 // tier for the paragraph and saves it with built_at = when the brief was
-// read. A failed or empty answer keeps the body and records the error; a
-// cancelled ctx (the host closing) writes nothing, so the event is still
+// read. A failed, empty or timed-out (NowBuildTimeout) answer keeps the
+// body and its trigger and records the error; a cancelled ctx (the host
+// closing) writes nothing, so the event is still
 // newer than built_at and the next start rebuilds. No transaction is held
 // across the model call: the save is one upsert, and it writes nothing for
 // a workbench deleted meanwhile.
@@ -147,9 +169,13 @@ func nowBody(ctx context.Context, deps NowDeps, wb int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Resolve logs a broken stored template and falls back to the default.
-	tmpl, _, _ := prompts.Resolve(prompts.New(deps.DB, nil), prompts.OrchestratorNow, "")
-	out, err := deps.Generate(digest.WithSource(ctx, prompts.OrchestratorNow), tmpl, "=== DATA ===\n"+brief)
+	tmpl, _, perr := prompts.Resolve(prompts.New(deps.DB, nil), prompts.OrchestratorNow, "")
+	if perr != nil && deps.Logf != nil {
+		deps.Logf("orchestrator: Now of workbench %d: %v — using the built-in default", wb, perr)
+	}
+	gctx, cancel := context.WithTimeout(ctx, NowBuildTimeout)
+	defer cancel()
+	out, err := deps.Generate(digest.WithSource(gctx, prompts.OrchestratorNow), tmpl, "=== DATA ===\n"+brief)
 	if err != nil {
 		return "", fmt.Errorf("writing the Now paragraph: %w", err)
 	}
@@ -201,6 +227,9 @@ type NowRefresher struct {
 // NewNowRefresher returns a refresher over deps; logf takes the failures of
 // background builds. Close it when the host stops.
 func NewNowRefresher(deps NowDeps, logf func(string, ...any)) *NowRefresher {
+	if deps.Logf == nil {
+		deps.Logf = logf
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &NowRefresher{deps: deps, logf: logf, ctx: ctx, cancel: cancel, running: map[int64]bool{}}
 }
@@ -224,49 +253,72 @@ func (r *NowRefresher) release(wb int64) {
 }
 
 // Refresh starts a rebuild of wb's Now in the background, as the owner's
-// gesture: no floor and no consent gate. false when a build of wb already
-// runs or the refresher is closed.
+// gesture: no floor and no consent gate, under the job inputs current at the
+// click (deps.Job). false when a build of wb already runs or the refresher
+// is closed.
 func (r *NowRefresher) Refresh(wb int64) (started bool) {
 	if !r.claim(wb) {
 		return false
 	}
+	ctx := r.ctx
+	if r.deps.Job != nil {
+		ctx = r.deps.Job(ctx)
+	}
 	go func() {
 		defer r.release(wb)
-		if err := BuildNow(aiconsent.WithOwnerStarted(r.ctx), r.deps, wb, NowRefreshTrigger); err != nil && r.ctx.Err() == nil {
+		if err := BuildNow(aiconsent.WithOwnerStarted(ctx), r.deps, wb, NowRefreshTrigger); err != nil && r.ctx.Err() == nil {
 			r.logf("orchestrator: refreshing workbench %d's Now: %v", wb, err)
 		}
 	}()
 	return true
 }
 
-// Sweep rebuilds every workbench whose Now is due, one at a time, on ctx (the
-// daemon's background phase); a workbench a Refresh is building is skipped.
-// A workbench's failure is logged and the sweep goes on; it returns only
-// when it cannot list the workbenches or ctx ends.
+// Sweep rebuilds the workbenches whose Now is due, one at a time and at
+// most NowSweepMax of them, on ctx (the daemon's background phase); a
+// workbench a Refresh is building is skipped. A workbench's failure is
+// logged and the sweep goes on; it returns only when it cannot list the
+// workbenches or ctx ends.
 func (r *NowRefresher) Sweep(ctx context.Context) error {
 	ids, err := r.deps.DB.WorkbenchIDs(ctx)
 	if err != nil {
 		return err
 	}
+	built := 0
 	for _, wb := range ids {
+		if built >= NowSweepMax {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		trigger, due, err := NowDue(ctx, r.deps.DB, wb, r.deps.Now())
-		if err != nil {
-			r.logf("orchestrator: workbench %d's Now: %v", wb, err)
-			continue
-		}
-		if !due || !r.claim(wb) {
-			continue
-		}
-		err = BuildNow(ctx, r.deps, wb, trigger)
-		r.release(wb)
-		if err != nil && ctx.Err() == nil {
-			r.logf("orchestrator: building workbench %d's Now: %v", wb, err)
+		if r.sweepOne(ctx, wb) {
+			built++
 		}
 	}
 	return ctx.Err()
+}
+
+// sweepOne builds wb's Now when it is due and no Refresh holds it. The due
+// check runs under the claim, so a Refresh that finishes between the check
+// and the build cannot let a second build in inside the floor. built is
+// whether a build ran.
+func (r *NowRefresher) sweepOne(ctx context.Context, wb int64) (built bool) {
+	if !r.claim(wb) {
+		return false
+	}
+	defer r.release(wb)
+	trigger, due, err := NowDue(ctx, r.deps.DB, wb, r.deps.Now())
+	if err != nil {
+		r.logf("orchestrator: workbench %d's Now: %v", wb, err)
+		return false
+	}
+	if !due {
+		return false
+	}
+	if err := BuildNow(ctx, r.deps, wb, trigger); err != nil && ctx.Err() == nil {
+		r.logf("orchestrator: building workbench %d's Now: %v", wb, err)
+	}
+	return true
 }
 
 // Close stops the builds and waits for them; later calls start nothing.

@@ -103,6 +103,13 @@ func TestOrchestratorNow_RebuildsOnEvent(t *testing.T) {
 				after.Add(789*time.Millisecond).Format("2006-01-02T15:04:05.000Z"), id)
 			return fmt.Sprintf("#%d finished", id)
 		}},
+		{"session resumed", func(t *testing.T, d *db.DB, wb int64) string {
+			// Resume touches last_active_at (Go's reopen and the Desktop's
+			// resume alike); created_at stays the first start.
+			id := sessionAt(t, d, wb, before)
+			exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, stamp(after), id)
+			return fmt.Sprintf("#%d resumed", id)
+		}},
 		{"ask opened", func(t *testing.T, d *db.DB, wb int64) string {
 			return fmt.Sprintf("ask #%d opened", askAt(t, d, wb, after))
 		}},
@@ -248,6 +255,7 @@ func TestOrchestratorNow_FailureKeepsBody(t *testing.T) {
 			row := nowRow(t, d, wb)
 			assert.Equal(t, "old", row.Body, "a failed build keeps the body")
 			assert.Equal(t, stamp(nowT0), row.BuiltAt)
+			assert.Equal(t, "Refresh", row.Trigger, "the card keeps the trigger of the body it shows")
 			assert.NotEmpty(t, row.Error)
 			assert.Equal(t, stamp(clock.Now()), row.ErrorAt)
 
@@ -350,4 +358,88 @@ func TestOrchestratorNow_SweepSkipsRunningRefresh(t *testing.T) {
 	r.Close()
 	assert.False(t, r.Refresh(wb), "closed: no new build")
 	assert.Equal(t, "Refresh", nowRow(t, d, wb).Trigger)
+}
+
+// The sweep checks a workbench's due state only while it holds the
+// workbench: a Refresh landing between the check and the build cannot slip
+// a second build inside the floor.
+func TestOrchestratorNow_SweepChecksDueUnderClaim(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	gen := &fakeGen{reply: "Billing moves on."}
+	var r *NowRefresher
+	var refreshed []bool
+	deps := nowDeps(d, &nowClock{at: nowT0}, gen.Generate)
+	deps.Now = func() time.Time {
+		if len(refreshed) == 0 {
+			refreshed = append(refreshed, r.Refresh(wb)) // the owner's click as the sweep reads the clock
+		}
+		return nowT0
+	}
+	r = NewNowRefresher(deps, t.Logf)
+	t.Cleanup(r.Close)
+
+	require.NoError(t, r.Sweep(context.Background()))
+	r.wg.Wait()
+	assert.Equal(t, []bool{false}, refreshed, "the sweep held the workbench while it read the due state")
+	assert.Equal(t, 1, gen.count(), "one build")
+}
+
+// A build whose model call outruns NowBuildTimeout fails like any model
+// error: the body stays, the error is recorded and the floor holds.
+func TestOrchestratorNow_BuildTimeout(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	require.NoError(t, d.SaveOrchestratorNow(context.Background(), wb, "old", "Refresh", nowT0))
+	sessionAt(t, d, wb, nowT0.Add(time.Minute))
+	var deadline time.Duration
+	var hasDeadline bool
+	gen := func(ctx context.Context, _, _ string) (string, error) {
+		dl, ok := ctx.Deadline()
+		hasDeadline, deadline = ok, time.Until(dl)
+		return "", context.DeadlineExceeded // what the timed-out call returns
+	}
+	clock := &nowClock{at: nowT0.Add(6 * time.Minute)}
+	sweep(t, nowDeps(d, clock, gen))
+
+	require.True(t, hasDeadline, "the model call runs under a deadline")
+	assert.LessOrEqual(t, deadline, NowBuildTimeout)
+	assert.Positive(t, deadline)
+	row := nowRow(t, d, wb)
+	assert.Equal(t, "old", row.Body)
+	assert.Contains(t, row.Error, "deadline exceeded", "the parent ctx is alive: a timeout is a recorded failure")
+	assert.Equal(t, stamp(clock.Now()), row.ErrorAt)
+}
+
+// One sweep builds at most NowSweepMax workbenches; the rest stay due and
+// the next cycle takes them.
+func TestOrchestratorNow_SweepCap(t *testing.T) {
+	d := db.OpenTestDB(t)
+	for range NowSweepMax + 1 {
+		sessionAt(t, d, newWorkbench(t, d), nowT0.Add(-time.Minute))
+	}
+	gen := &fakeGen{reply: "Billing moves on."}
+	deps := nowDeps(d, &nowClock{at: nowT0}, gen.Generate)
+	sweep(t, deps)
+	assert.Equal(t, NowSweepMax, gen.count())
+	sweep(t, deps)
+	assert.Equal(t, NowSweepMax+1, gen.count(), "the next sweep takes the one left")
+}
+
+// A broken stored template is logged and the build goes on with the default.
+func TestOrchestratorNow_BrokenStoredPromptLogged(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	sessionAt(t, d, wb, nowT0.Add(-time.Minute))
+	exec(t, d, `INSERT INTO prompts (id, template) VALUES (?, '')`, prompts.OrchestratorNow)
+	gen := &fakeGen{reply: "Billing moves on."}
+	var logs []string
+	deps := nowDeps(d, &nowClock{at: nowT0}, gen.Generate)
+	deps.Logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+
+	require.NoError(t, BuildNow(context.Background(), deps, wb, "x"))
+	assert.Equal(t, prompts.Defaults[prompts.OrchestratorNow], gen.system, "the default stands in")
+	require.Len(t, logs, 1)
+	assert.Contains(t, logs[0], "orchestrator.now")
 }

@@ -115,6 +115,23 @@ func TestOrchestratorBrief_Sections(t *testing.T) {
 	assert.NotContains(t, brief, "Elsewhere")
 }
 
+// finish_session leaves the terminal open (the agent idles at "waiting"):
+// the brief says finished, not the live state, until a 'working' write clears
+// finished_at. The session stays among the live ones.
+func TestOrchestratorBrief_FinishedWithOpenTerminal(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := newSession(t, d, wb, "Build billing", 0)
+	old := newSession(t, d, wb, "Old work", 0)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = '2026-12-10T12:00:00.000Z',
+		finished_at = '2026-12-10T12:00:00.000Z' WHERE id = ?`, s)
+
+	brief, err := Brief(context.Background(), d, liveOf(s), wb)
+	require.NoError(t, err)
+	assert.Contains(t, brief, fmt.Sprintf(`- #%d "Build billing" · finished`+"\n", s))
+	assert.Less(t, strings.Index(brief, `"Build billing"`), strings.Index(brief, fmt.Sprintf("#%d ", old)), "still among the live sessions")
+}
+
 func TestOrchestratorBrief_LiveFailed(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)
