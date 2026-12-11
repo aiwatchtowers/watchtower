@@ -154,6 +154,21 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 	}
 	hd := deps.HandOver
 	hd.DB = d
+	// Read again under the write lock: the session is still this project's,
+	// and the review choices are still saved, even for a session an armed
+	// target covers (HandOver asks for them only for a new hand-over). A
+	// removed auto_merge is written back from merge.
+	hd.Check = func(tx *sql.Tx) error {
+		if err := sessionInTx(ctx, tx, wb, session); err != nil {
+			return err
+		}
+		_, err := handOverReady(tx, wb)
+		var r *Refusal
+		if errors.As(err, &r) && r.Code == RefusedMergeUnset {
+			return nil
+		}
+		return err
+	}
 	res, err := watchmangoal.HandOver(ctx, hd, watchmangoal.HandOverRequest{
 		SessionID: session, TargetID: target, Goal: goal, Criteria: criteria,
 		AutoMerge: &merge, Origin: "orchestrator", Revision: stored.Revision,
@@ -177,14 +192,15 @@ func handOverSession(ctx context.Context, d *db.DB, deps ToolDeps, call tools.Ca
 	var line strings.Builder
 	if err := writeUndo(d, call.ActionID, "hand_over",
 		map[string]any{"session_id": session, "target_id": target, "revision": stored.Revision},
-		map[string]any{"session_id": session, "target_id": res.TargetID, "revision": res.Goal.Revision}); err != nil {
+		map[string]any{"session_id": session, "target_id": res.TargetID, "revision": res.Goal.Revision,
+			"arming_inserted": res.ArmingInserted, "armed_at": res.ArmedAt.UTC()}); err != nil {
 		fmt.Fprintf(&line, ". It cannot be undone from the chat: %v", err)
 	}
 	if res.TurnedOn.Watchman {
 		wake(deps.WakeLearner)
 	}
 	line.WriteString(turnOnLine(ctx, d, hd.Git, wb, res.TurnedOn))
-	line.WriteString(syncLine(res.Sync))
+	line.WriteString(syncLine(res.Sync, session))
 	return line.String(), nil
 }
 
@@ -240,12 +256,17 @@ func turnOnLine(ctx context.Context, d *db.DB, git watchman.GitRunner, wb int64,
 }
 
 // syncLine is what the arming effects could not do; the hand-over stands.
-func syncLine(r watchmangoal.SyncResult) string {
+// armed is the session just handed over (0 = none): its folder without the
+// git guard, or the guard's state unread, is said too.
+func syncLine(r watchmangoal.SyncResult, armed int64) string {
 	var s string
 	for _, w := range []string{r.SidecarError, r.HooksWarning} {
 		if w = strings.TrimSpace(w); w != "" {
 			s += ". " + w
 		}
+	}
+	if armed != 0 && (r.HooksUnknown || r.Hooks[armed] == watchmangoal.HooksFailed) {
+		s += fmt.Sprintf(". Watchman's git guard is not set up in #%d's folder yet — the daemon tries again at its next cycle", armed)
 	}
 	return s
 }
@@ -271,19 +292,39 @@ func takeBackTool(deps ToolDeps) *tools.Tool {
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
 			hd := deps.HandOver
 			hd.DB = d
+			wb := call.Binding.WorkbenchID
+			hd.Check = func(tx *sql.Tx) error { return sessionInTx(ctx, tx, wb, a.SessionID) }
 			res, err := watchmangoal.TakeBack(ctx, hd, a.SessionID, "orchestrator")
+			if errors.Is(err, watchmangoal.ErrNotArmed) {
+				// Only a session's own row is this tool's to take back.
+				if armings, rerr := db.WatchmanSessionArmings(ctx, d); rerr == nil && armings[a.SessionID].TargetID != 0 {
+					return nil, fmt.Errorf("#%d is handed to the Watchman through target #%d — take the target back on its panel",
+						a.SessionID, armings[a.SessionID].TargetID)
+				}
+			}
 			if err != nil {
 				return nil, err //nolint:wrapcheck // TakeBack names the session
 			}
 			taken := res.TakenAt.UTC()
-			until := taken.Add(db.WatchmanTakebackKeep)
 			line := fmt.Sprintf("Took #%d back from the Watchman", a.SessionID)
-			if err := writeUndo(d, call.ActionID, "take_back",
-				map[string]any{"session_id": a.SessionID, "scope": res.Scope, "ref_id": res.RefID, "armed_by": res.ArmedBy},
-				map[string]any{"session_id": a.SessionID, "taken_at": taken}); err != nil {
-				line += fmt.Sprintf(". It cannot be undone from the chat: %v", err)
+			if res.CoveredBy != 0 {
+				line = fmt.Sprintf("Took #%d's own hand-over back; target #%d still hands it to the Watchman — take the target back on its panel",
+					a.SessionID, res.CoveredBy)
 			}
-			return handOverResult{Line: line + syncLine(res.Sync), SessionID: a.SessionID, TakenAt: &taken, UndoUntil: &until}, nil
+			out := handOverResult{SessionID: a.SessionID, TakenAt: &taken}
+			// A finished session cannot be armed again: no undo then.
+			if res.Undoable {
+				if err := writeUndo(d, call.ActionID, "take_back",
+					map[string]any{"session_id": a.SessionID, "scope": res.Scope, "ref_id": res.RefID, "armed_by": res.ArmedBy},
+					map[string]any{"session_id": a.SessionID, "taken_at": taken}); err != nil {
+					line += fmt.Sprintf(". It cannot be undone from the chat: %v", err)
+				} else {
+					until := taken.Add(db.WatchmanTakebackKeep)
+					out.UndoUntil = &until
+				}
+			}
+			out.Line = line + syncLine(res.Sync, 0)
+			return out, nil
 		})
 }
 
@@ -327,8 +368,17 @@ func runSetGoal(ctx context.Context, d *db.DB, deps ToolDeps, a setGoalArgs, cal
 				return nil, err
 			}
 		}
-		g, err := watchmangoal.Set(ctx, d, watchmangoal.SetRequest{TargetID: a.TargetID, Goal: a.Goal, Criteria: a.Criteria,
-			By: "orchestrator", Revision: before.Revision})
+		var g watchmangoal.Goal
+		err = d.WithTx(func(tx *sql.Tx) error {
+			// Read again under the write lock: still this project's target.
+			if err := targetIn(ctx, tx, call.Binding.WorkbenchID, a.TargetID); err != nil {
+				return err
+			}
+			var err error
+			g, err = watchmangoal.SetTx(tx, watchmangoal.SetRequest{TargetID: a.TargetID, Goal: a.Goal, Criteria: a.Criteria,
+				By: "orchestrator", Revision: before.Revision}, time.Now())
+			return err
+		})
 		if errors.Is(err, watchmangoal.ErrStale) {
 			if attempt == 0 {
 				continue

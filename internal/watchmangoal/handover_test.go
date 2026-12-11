@@ -324,7 +324,7 @@ func TestTakeBack_StoresCopyInSameTx(t *testing.T) {
 	res, err := TakeBack(context.Background(), deps, session, "owner_ui")
 	require.NoError(t, err)
 	assert.Equal(t, 2, *syncs)
-	assert.Equal(t, TakeBackResult{Scope: "session", RefID: session, ArmedBy: "phone", TakenAt: res.TakenAt, Sync: res.Sync}, res)
+	assert.Equal(t, TakeBackResult{Scope: "session", RefID: session, ArmedBy: "phone", TakenAt: res.TakenAt, Undoable: true, Sync: res.Sync}, res)
 	assert.Empty(t, armedBy(t, d, session))
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks
 		WHERE session_id = ?1 AND scope = 'session' AND ref_id = ?1 AND armed_by = 'phone'`, session))

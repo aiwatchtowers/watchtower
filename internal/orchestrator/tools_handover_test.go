@@ -262,6 +262,7 @@ func TestOrchestratorHandOver_TurnOnErrorArmsNothing(t *testing.T) {
 	rc, err = fx.reg.Propose(ctx, "start_project_session", raw, fx.binding(OriginMac, ""))
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "the Watchman could not be turned on; nothing started")
 	assert.Empty(t, fx.fake.starts)
 	assert.Equal(t, [2]int{0, 0}, fx.switches(fx.wb))
 }
@@ -470,4 +471,199 @@ func TestWATCHMAN04_OrchestratorTurnsOnOnlyByHandOver(t *testing.T) {
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	assert.Equal(t, [2]int{1, 1}, fx.switches(fx.wb), "a take-back turns nothing off")
 	assert.Equal(t, [2]int{0, 0}, fx.switches(other))
+	rc, err = fx.call("set_goal", map[string]any{"target_id": target, "goal": "The invoices page ships", "criteria": []string{"the invoice tests pass"}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, [2]int{1, 1}, fx.switches(fx.wb), "a goal edit turns nothing off")
+	rc, err = fx.call("hand_over", handOverCall(newSession(t, fx.d, fx.wb, "docs", 0)))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, [2]int{1, 1}, fx.switches(fx.wb), "a later hand-over turns nothing off")
+	assert.Equal(t, [2]int{0, 0}, fx.switches(other))
+}
+
+// TestOrchestratorTakeBack_TargetStillCovers: a session armed both on its
+// own and through its target loses only its own row, and the line says the
+// target still hands it to the Watchman; one covered only through its target
+// is refused with that target named, and stays armed.
+func TestOrchestratorTakeBack_TargetStillCovers(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	arm(t, fx.d, "target", target)
+	arm(t, fx.d, "session", s)
+	rc, err := fx.call("take_back", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, fmt.Sprintf("Took #%d's own hand-over back; target #%d still hands it to the Watchman — take the target back on its panel", s, target),
+		handOverOf(t, rc).Line)
+	assert.False(t, fx.armed(s))
+
+	rc, err = fx.call("take_back", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, fmt.Sprintf("#%d is handed to the Watchman through target #%d — take the target back on its panel", s, target), rc.Error)
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM watchman_arming WHERE scope = 'target' AND ref_id = ?`, target))
+}
+
+// TestOrchestratorTakeBack_FinishedHasNoUndo: a finished session is taken
+// back without an undo window, since UndoTakeBack refuses it.
+func TestOrchestratorTakeBack_FinishedHasNoUndo(t *testing.T) {
+	fx := newToolFx(t)
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	arm(t, fx.d, "session", s)
+	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T09:00:00Z' WHERE id = ?`, s)
+	rc, err := fx.call("take_back", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	res := handOverOf(t, rc)
+	assert.Nil(t, res.UndoUntil)
+	assert.False(t, fx.armed(s))
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM orchestrator_undo WHERE action_id = ?`, rc.ActionID))
+}
+
+// TestOrchestratorWrites_ProjectCheckedInTheWrite: a session or a target
+// moved to another project between the tool's check and its write is not
+// written: hand_over arms nothing, take_back leaves the arming, set_goal
+// leaves the goal.
+func TestOrchestratorWrites_ProjectCheckedInTheWrite(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	other, err := fx.d.CreateWorkbench("acme-api", t.TempDir())
+	require.NoError(t, err)
+	move := func(table string, id int64) func() error {
+		return func() error {
+			_, err := fx.d.Exec(`UPDATE `+table+` SET project_id = ? WHERE id = ?`, other, id)
+			return err
+		}
+	}
+
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	fx.fake.beforeWrite = move("terminal_sessions", s)
+	rc, err := fx.call("hand_over", handOverCall(s))
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, fmt.Sprintf("there is no session #%d in this project", s), rc.Error)
+	assert.False(t, fx.armed(s))
+
+	armedOne := newSession(t, fx.d, fx.wb, "web", 0)
+	arm(t, fx.d, "session", armedOne)
+	fx.fake.beforeWrite = move("terminal_sessions", armedOne)
+	rc, err = fx.call("take_back", map[string]any{"session_id": armedOne})
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, fmt.Sprintf("there is no session #%d in this project", armedOne), rc.Error)
+	assert.True(t, fx.armed(armedOne))
+
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	fx.fake.beforeWrite = move("targets", target)
+	rc, err = fx.call("set_goal", map[string]any{"target_id": target, "goal": "The billing page ships", "criteria": []string{"the billing tests pass"}})
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, fmt.Sprintf("there is no target #%d in this project", target), rc.Error)
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = ?`, target))
+}
+
+// TestOrchestratorHandOver_ReviewRemovedUnderTargetArmsNothing: a session
+// covered through its armed target, whose review choice is removed after the
+// check, gets no arming row of its own.
+func TestOrchestratorHandOver_ReviewRemovedUnderTargetArmsNothing(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	arm(t, fx.d, "target", target)
+	fx.fake.beforeWrite = func() error {
+		_, err := fx.d.Exec(`DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = 'review_spec'`, fx.wb)
+		return err
+	}
+	rc, err := fx.call("hand_over", handOverCall(s))
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, RefusedReviewsUnset, refusalOf(t, rc).Code)
+	assert.Equal(t, db.ErrReviewsUnset.Error(), rc.Error)
+	assert.False(t, fx.armed(s))
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))
+}
+
+// TestOrchestratorHandOver_UndoRecordsTheArming: the undo row says whether
+// this hand-over made the session's arming row, and its armed_at, so an
+// undo never removes a row another hand-over made.
+func TestOrchestratorHandOver_UndoRecordsTheArming(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	after := func(action int64) map[string]any {
+		var raw string
+		require.NoError(t, fx.d.QueryRow(`SELECT after_json FROM orchestrator_undo WHERE action_id = ?`, action).Scan(&raw))
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &m))
+		return m
+	}
+	armedAt := func(s int64) time.Time {
+		var at string
+		require.NoError(t, fx.d.QueryRow(`SELECT armed_at FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, s).Scan(&at))
+		ts, err := time.Parse(time.RFC3339Nano, at)
+		require.NoError(t, err)
+		return ts
+	}
+
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	rc, err := fx.call("hand_over", handOverCall(s))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	a := after(rc.ActionID)
+	assert.Equal(t, true, a["arming_inserted"])
+	at, err := time.Parse(time.RFC3339Nano, a["armed_at"].(string))
+	require.NoError(t, err)
+	assert.True(t, at.Equal(armedAt(s)))
+
+	rc, err = fx.call("hand_over", handOverCall(s))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	a = after(rc.ActionID)
+	assert.Equal(t, false, a["arming_inserted"], "the row was there before")
+	at, err = time.Parse(time.RFC3339Nano, a["armed_at"].(string))
+	require.NoError(t, err)
+	assert.True(t, at.Equal(armedAt(s)), "a re-arm keeps armed_at")
+}
+
+// TestOrchestratorHandOver_HooksMissingShown: a session left without the git
+// guard, or arming whose guard state could not be read, says so on the line.
+func TestOrchestratorHandOver_HooksMissingShown(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	fx.fake.syncRes = watchmangoal.SyncResult{Hooks: map[int64]watchmangoal.HookProblem{s: watchmangoal.HooksFailed}}
+	rc, err := fx.call("hand_over", handOverCall(s))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Contains(t, handOverOf(t, rc).Line, fmt.Sprintf("Watchman's git guard is not set up in #%d's folder yet", s))
+
+	s2 := newSession(t, fx.d, fx.wb, "web", 0)
+	fx.fake.syncRes = watchmangoal.SyncResult{HooksUnknown: true}
+	rc, err = fx.call("hand_over", handOverCall(s2))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Contains(t, handOverOf(t, rc).Line, fmt.Sprintf("Watchman's git guard is not set up in #%d's folder yet", s2))
+}
+
+// TestOrchestratorStart_TurnOnWriteFailsKeepsSession: a start with
+// `watchman` whose learning or analytics write fails in the hand-over keeps
+// the started session, says why on one line, and arms and turns on nothing.
+func TestOrchestratorStart_TurnOnWriteFailsKeepsSession(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	exec(t, fx.d, `CREATE TRIGGER analytics_fails BEFORE UPDATE OF agent_analytics ON projects
+		BEGIN SELECT RAISE(ABORT, 'the analytics write failed'); END`)
+	rc, err := fx.call("start_project_session", map[string]any{"prompt": "fix the billing page",
+		"watchman": map[string]any{"goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	res := resultOf(t, rc)
+	require.Positive(t, res.SessionID)
+	assert.Regexp(t, fmt.Sprintf(`^#%d started, not handed over: .*the analytics write failed$`, res.SessionID), res.Line)
+	assert.False(t, fx.armed(res.SessionID))
+	assert.Equal(t, [2]int{0, 0}, fx.switches(fx.wb))
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))
+	assert.Zero(t, fx.fake.learnerWakes)
 }

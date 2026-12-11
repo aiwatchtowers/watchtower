@@ -65,11 +65,52 @@ func armedSession(t *testing.T, d *db.DB, session int64) bool {
 	return n > 0
 }
 
+// nothingOn asserts that session has no arming of its own and that wb has
+// neither Watchman learning nor Agent analytics on.
+func nothingOn(t *testing.T, d *db.DB, wb, session int64, row string) {
+	t.Helper()
+	assert.False(t, armedSession(t, d, session), row)
+	var learning, analytics int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM watchman_workbenches WHERE workbench_id = ?`, wb).Scan(&learning))
+	require.NoError(t, d.QueryRow(`SELECT agent_analytics FROM projects WHERE id = ?`, wb).Scan(&analytics))
+	assert.Equal(t, [2]int{0, 0}, [2]int{learning, analytics}, row)
+}
+
 // TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn: hand_over arms a session
-// only in the console chat's owner turn; on any other surface the registry
-// refuses it before a row, and nothing is armed or turned on.
+// only in the console chat's owner turn. The server is not mounted with no
+// conversation, for another context type, or when the turn's last message is
+// not the owner's; on any other surface, and on the orchestrator surface
+// without a turn gate, the registry refuses it before a row. In each case
+// nothing is armed or turned on.
 func TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn(t *testing.T) {
+	// The turn's last message is the assistant's: no server.
+	{
+		fx, _, cfg, session := handOverFx(t)
+		fx.turn(t, "t-bot", "assistant")
+		t.Setenv(orchestrator.TurnEnv, "t-bot")
+		_, err := mcpModeOptions(cfg, fx.d, "t-bot", nil)
+		require.ErrorContains(t, err, "has no owner message")
+		nothingOn(t, fx.d, fx.wb, session, "last message not the owner's")
+	}
+
 	fx, ls, cfg, session := handOverFx(t)
+	other := insertChat(t, fx.d, "inbox_tuning", "3")
+	fx.holdLock(t, other)
+	for _, c := range []struct {
+		row, contextType, contextID string
+		conv                        int64
+		want                        string
+	}{
+		{"no conversation", db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10), 0, "--conversation"},
+		{"another context type", "inbox_tuning", "3", other, "orchestrator"},
+	} {
+		mcpFlagConversation, mcpFlagContextType, mcpFlagContextID = c.conv, c.contextType, c.contextID
+		_, err := mcpModeOptions(cfg, fx.d, "t2", nil)
+		require.ErrorContains(t, err, c.want, c.row)
+		nothingOn(t, fx.d, fx.wb, session, c.row)
+	}
+	mcpFlagConversation, mcpFlagContextType, mcpFlagContextID = fx.conv, db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10)
+
 	wakes := 0
 	prevWake, prevNudge := watchmanLearnerWake, watchmanArmingNudge
 	watchmanLearnerWake = func(_ *cobra.Command, _ *config.Config) { wakes++ }
@@ -82,7 +123,14 @@ func TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn(t *testing.T) {
 		_, err := reg.Propose(context.Background(), "hand_over", args,
 			tools.Binding{Surface: surface, ConversationID: fx.conv, WorkbenchID: fx.wb})
 		assert.ErrorContains(t, err, "is not available on the "+surface+" surface", surface)
+		nothingOn(t, fx.d, fx.wb, session, surface)
 	}
+	// The orchestrator surface without the gate checkOrchestratorBinding
+	// sets: the turn's origin is unknown, so it only reads.
+	_, err := reg.Propose(context.Background(), "hand_over", args,
+		tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: fx.conv, WorkbenchID: fx.wb})
+	assert.ErrorContains(t, err, "this turn's origin is unknown")
+	nothingOn(t, fx.d, fx.wb, session, "no turn gate")
 	var rows int
 	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
 	assert.Zero(t, rows)
