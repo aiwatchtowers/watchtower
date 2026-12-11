@@ -123,3 +123,40 @@ func TestAsksSource_CorruptPayloadSkippedAndCounted(t *testing.T) {
 	}
 	require.NotContains(t, logs.String(), "codename", "logs carry ids and fingerprints only")
 }
+
+// TestWATCHMAN03_OrchestratorAnswerIsNotASource pins D7 of the orchestrator
+// spec: an ask the project's Watchman chat answered (an applied — or still
+// executing — answer_ask row on the orchestrator surface) is left out of the
+// ask source; one with only a failed row, a row of another surface, or the
+// owner's own answer stays.
+func TestWATCHMAN03_OrchestratorAnswerIsNotASource(t *testing.T) {
+	d := openSourceDB(t)
+	byChat := seedAsk(t, d, askSeed{answeredAt: srcT0})
+	inFlight := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(time.Minute)})
+	failed := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(2 * time.Minute)})
+	owner := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(3 * time.Minute)})
+	otherSurface := seedAsk(t, d, askSeed{answeredAt: srcT0.Add(4 * time.Minute)})
+	action := func(ask int64, surface, status string) {
+		_, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id, status)
+			VALUES ('answer_ask', ?, 'asked', ?, 1, 'orchestrator', '1', ?)`,
+			`{"ask_id":`+strconv.FormatInt(ask, 10)+`,"answer":{},"reason":"asked"}`, surface, status)
+		require.NoError(t, err)
+	}
+	action(byChat, "orchestrator", "applied")
+	action(inFlight, "orchestrator", "executing")
+	action(failed, "orchestrator", "failed")
+	action(otherSurface, "main", "applied")
+
+	ps, _, _, err := (&asksSource{}).Next(context.Background(), d, 1, "", 10)
+	require.NoError(t, err)
+	got := keys(ps)
+	for _, id := range []int64{failed, owner, otherSurface} {
+		require.Contains(t, got, strconv.FormatInt(id, 10))
+	}
+	for _, id := range []int64{byChat, inFlight} {
+		require.NotContains(t, got, strconv.FormatInt(id, 10), "the chat's answer is not the owner's precedent")
+	}
+	counts, err := d.WatchmanCounts(1)
+	require.NoError(t, err)
+	require.Equal(t, 3, counts.Asks, "the estimate counts the same rows")
+}

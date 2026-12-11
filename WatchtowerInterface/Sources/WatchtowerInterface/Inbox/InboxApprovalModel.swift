@@ -66,9 +66,11 @@ public struct InboxApprovalModel: Equatable, Sendable {
     /// a failed row of these tools offers no Retry and the tower refuses one; it offers Dismiss with "Ask Tune to
     /// propose it again." (propose_inbox_route, FOLDER-02). builtin_tool_call (a chat's built-in call, #2595) is
     /// never re-run either: the chat that held it is gone.
-    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat.
+    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the project Watchman chat's
+    /// five session and ask writes (`internal/orchestrator`) are asked again in that chat.
     public static let noRetryTools: Set<String> = [
-        "builtin_tool_call", "propose_inbox_route", "watchman_agent_line", "watchman_goal_set",
+        "answer_ask", "builtin_tool_call", "message_session", "propose_inbox_route", "restart_session",
+        "start_project_session", "stop_session", "watchman_agent_line", "watchman_goal_set",
         "watchman_instruction_set"
     ]
 

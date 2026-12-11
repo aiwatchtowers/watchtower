@@ -1,6 +1,11 @@
 [
+  "answer_ask",
   "builtin_tool_call",
+  "message_session",
   "propose_inbox_route",
+  "restart_session",
+  "start_project_session",
+  "stop_session",
   "watchman_agent_line",
   "watchman_goal_set",
   "watchman_instruction_set"

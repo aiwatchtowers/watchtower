@@ -433,6 +433,18 @@ func wmTwinAnswered(a string) string {
 		AND (w.outcome IN ` + wmTwinWrote + ` OR (w.outcome IN ('parked','handed') AND ` + wmTwinNoteAnswer(a) + `)))`
 }
 
+// wmOrchestratorAnswered is true for ask a (alias) the project's Watchman
+// chat answered (answer_ask on the orchestrator surface, D7): the answer is
+// the chat's wording, not the owner's own, so it is no source to learn
+// from. An `executing` row counts too: the Answerer commits the answer before
+// the row turns applied, so a crash in between leaves it executing. A failed
+// row stored nothing (the owner's later answer stays a source).
+func wmOrchestratorAnswered(a string) string {
+	return `EXISTS (SELECT 1 FROM agent_actions x WHERE x.tool = 'answer_ask' AND x.surface = 'orchestrator'
+		AND x.status IN ('applied','executing') AND json_valid(x.args_json)
+		AND json_extract(x.args_json, '$.ask_id') = ` + a + `.id)`
+}
+
 // wmTwinNoteAnswer is true when ask a's answer is a park or hand-back text
 // where the twin writes one (watchmanact.textAnswer): it starts the note of
 // a check or of another kind's ask without questions, or the first
@@ -484,7 +496,8 @@ var (
 		WHERE a.project_id = ? AND a.status IN ('answered','delivered')
 			AND a.automation_run_id IS NULL AND s.automation_run_id IS NULL
 			AND (s.id IS NULL OR s.` + NotDeletingSQL + `)
-			AND NOT ` + wmTwinAnswered("a") + ``
+			AND NOT ` + wmTwinAnswered("a") + `
+			AND NOT ` + wmOrchestratorAnswered("a") + ``
 	wmReviewSQL = `
 		SELECT COALESCE(strftime(` + wmAtFormat + `, r.sent_at), '') AS wm_at, c.id*4 AS wm_id, '' AS wm_sub, 'comment' AS kind, c.id AS rid,
 			COALESCE(c.path, '') AS path, c.quote, c.lens, c.body, r.outcome, '' AS header, '' AS patch, '' AS lstatus,

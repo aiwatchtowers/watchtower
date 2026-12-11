@@ -135,7 +135,7 @@ func TestARerunWithNoKeptDeliveryIsAppliedWithoutOne(t *testing.T) {
 	s := e.seedAsk(asks.KindQuestion, questions)
 	e.port.start(s.session)
 	a := asks.Answer{Answers: []asks.QuestionAnswer{{ID: "a", Labels: []string{"Yes"}}}}
-	encoded, err := askanswer.EncodeAnswer(normalizeAnswer(a, asks.Payload{}))
+	encoded, err := askanswer.EncodeAnswer(askanswer.NormalizeAnswer(a, asks.Payload{}))
 	if err != nil {
 		t.Fatal(err)
 	}
