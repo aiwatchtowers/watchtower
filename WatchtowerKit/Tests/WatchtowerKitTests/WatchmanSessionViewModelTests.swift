@@ -432,6 +432,25 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertTrue(form.canSubmit)
     }
 
+    /// A hand-over whose criteria the draft wrote says so ("drafted from #N"); criteria the owner typed do not.
+    func testHandOverCarriesTheDraftedTarget() async throws {
+        for typed in [false, true] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record())
+            phone.model.openHandOver(targetText: "Export")
+            await phone.model.sending?.value
+            let form = try XCTUnwrap(phone.model.form)
+            if typed { form.criteria = [.init(text: "Mine")] }
+            phone.model.receiveApplied(phone.action(result: [
+                "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A")])
+            ]))
+            XCTAssertEqual(form.draftedFrom, typed ? nil : 318)
+            await phone.submit()
+            XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+            XCTAssertEqual(phone.last.params["drafted_from"], typed ? nil : .integer(318), "typed: \(typed)")
+        }
+    }
+
     func testDraftForAnotherTargetOrLateIsDropped() async throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record())

@@ -53,7 +53,7 @@ final class RelayPayloadTests: XCTestCase {
                 "tune_start", "tune_turn", "tune_cancel", "tune_feed_request",
                 "watchman_hand_over", "watchman_take_back", "watchman_undo_take_back", "watchman_goal_set",
                 "watchman_goal_edit", "watchman_instruction_edit",
-                "watchman_goal_draft", "watchman_chat_start"
+                "watchman_goal_draft", "watchman_chat_start", "watchman_feedback"
             ]
         )
     }

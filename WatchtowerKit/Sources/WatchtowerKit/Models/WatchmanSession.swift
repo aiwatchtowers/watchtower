@@ -23,18 +23,120 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         /// Set from the goal's end until its next edit.
         public let reachedAt: Date?
         public let criteria: [Criterion]
+        /// The target its criteria were drafted from; 0 = typed (or an older tower, which does not say).
+        public let draftedFrom: Int64
+        /// The goal's newest decision lines, newest first; empty from an older tower.
+        public let decisions: [Decision]
 
-        public init(targetID: Int64, text: String, revision: Int, reachedAt: Date? = nil, criteria: [Criterion]) {
+        public init(
+            targetID: Int64,
+            text: String,
+            revision: Int,
+            reachedAt: Date? = nil,
+            criteria: [Criterion],
+            draftedFrom: Int64 = 0,
+            decisions: [Decision] = []
+        ) {
             self.targetID = targetID
             self.text = text
             self.revision = revision
             self.reachedAt = reachedAt
             self.criteria = criteria
+            self.draftedFrom = draftedFrom
+            self.decisions = decisions
         }
 
         enum CodingKeys: String, CodingKey {
             case targetID = "targetId"
-            case text, revision, reachedAt, criteria
+            case text, revision, reachedAt, criteria, draftedFrom, decisions
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            targetID = try values.decode(Int64.self, forKey: .targetID)
+            text = try values.decode(String.self, forKey: .text)
+            revision = try values.decode(Int.self, forKey: .revision)
+            reachedAt = try values.decodeIfPresent(Date.self, forKey: .reachedAt)
+            criteria = try values.decode([Criterion].self, forKey: .criteria)
+            draftedFrom = try values.decodeIfPresent(Int64.self, forKey: .draftedFrom) ?? 0
+            decisions = try values.decodeIfPresent([Decision].self, forKey: .decisions) ?? []
+        }
+
+        /// The decision a chat message tells of.
+        public func decision(messageID: Int64) -> Decision? {
+            decisions.first { $0.messageID == messageID }
+        }
+    }
+
+    /// One of Watchman's decisions on the goal, as its chat line tells it, with the owner's judgement of it.
+    public struct Decision: Decodable, Hashable, Identifiable, Sendable {
+        public let itemID: Int64
+        /// The chat line that tells of it.
+        public let messageID: Int64
+        public let sessionID: Int64
+        public let kind: String
+        /// answered, approved, changes, parked, handed, …
+        public let outcome: String
+        public let question: String
+        public let choice: String
+        public let decidedAt: Date?
+        /// "" = not judged yet, "ok" or "corrected".
+        public let feedback: String
+        /// The owner's correction.
+        public let feedbackText: String
+        /// A finished twin decision: only such a one takes OK or Correct….
+        public let judgeable: Bool
+
+        public var id: Int64 { itemID }
+        /// Still waits for the owner's OK or correction.
+        public var isNew: Bool { judgeable && feedback.isEmpty }
+
+        public init(
+            itemID: Int64,
+            messageID: Int64,
+            sessionID: Int64 = 0,
+            kind: String = "ask",
+            outcome: String = "answered",
+            question: String = "",
+            choice: String = "",
+            decidedAt: Date? = nil,
+            feedback: String = "",
+            feedbackText: String = "",
+            judgeable: Bool = true
+        ) {
+            self.itemID = itemID
+            self.messageID = messageID
+            self.sessionID = sessionID
+            self.kind = kind
+            self.outcome = outcome
+            self.question = question
+            self.choice = choice
+            self.decidedAt = decidedAt
+            self.feedback = feedback
+            self.feedbackText = feedbackText
+            self.judgeable = judgeable
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case itemID = "itemId"
+            case messageID = "messageId"
+            case sessionID = "sessionId"
+            case kind, outcome, question, choice, decidedAt, feedback, feedbackText, judgeable
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            itemID = try values.decode(Int64.self, forKey: .itemID)
+            messageID = try values.decode(Int64.self, forKey: .messageID)
+            sessionID = try values.decodeIfPresent(Int64.self, forKey: .sessionID) ?? 0
+            kind = try values.decodeIfPresent(String.self, forKey: .kind) ?? ""
+            outcome = try values.decodeIfPresent(String.self, forKey: .outcome) ?? ""
+            question = try values.decodeIfPresent(String.self, forKey: .question) ?? ""
+            choice = try values.decodeIfPresent(String.self, forKey: .choice) ?? ""
+            decidedAt = try values.decodeIfPresent(Date.self, forKey: .decidedAt)
+            feedback = try values.decodeIfPresent(String.self, forKey: .feedback) ?? ""
+            feedbackText = try values.decodeIfPresent(String.self, forKey: .feedbackText) ?? ""
+            judgeable = try values.decodeIfPresent(Bool.self, forKey: .judgeable) ?? false
         }
     }
 
@@ -54,13 +156,64 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         public let verdict: Verdict
         public let why: String
         public let evidence: [Evidence]
+        /// Oldest first; empty from an older tower.
+        public let history: [HistoryEvent]
 
-        public init(id: Int64, text: String, verdict: Verdict, why: String = "", evidence: [Evidence] = []) {
+        public init(
+            id: Int64, text: String, verdict: Verdict, why: String = "", evidence: [Evidence] = [], history: [HistoryEvent] = []
+        ) {
             self.id = id
             self.text = text
             self.verdict = verdict
             self.why = why
             self.evidence = evidence
+            self.history = history
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, text, verdict, why, evidence, history
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(Int64.self, forKey: .id)
+            text = try values.decode(String.self, forKey: .text)
+            verdict = try values.decode(Verdict.self, forKey: .verdict)
+            why = try values.decodeIfPresent(String.self, forKey: .why) ?? ""
+            evidence = try values.decodeIfPresent([Evidence].self, forKey: .evidence) ?? []
+            history = try values.decodeIfPresent([HistoryEvent].self, forKey: .history) ?? []
+        }
+    }
+
+    /// One row of a criterion's history: the judge's verdict, or the owner's edit that wrote it.
+    public struct HistoryEvent: Decodable, Hashable, Sendable {
+        public let at: Date
+        public let verdict: Verdict
+        public let why: String
+        /// judge or owner_edit.
+        public let by: String
+        /// The target the criterion was drafted from; 0 = none.
+        public let draftedFrom: Int64
+
+        public init(at: Date, verdict: Verdict, why: String = "", by: String, draftedFrom: Int64 = 0) {
+            self.at = at
+            self.verdict = verdict
+            self.why = why
+            self.by = by
+            self.draftedFrom = draftedFrom
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case at, verdict, why, by, draftedFrom
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            at = try values.decode(Date.self, forKey: .at)
+            verdict = try values.decode(Verdict.self, forKey: .verdict)
+            why = try values.decodeIfPresent(String.self, forKey: .why) ?? ""
+            by = try values.decodeIfPresent(String.self, forKey: .by) ?? ""
+            draftedFrom = try values.decodeIfPresent(Int64.self, forKey: .draftedFrom) ?? 0
         }
     }
 
@@ -250,6 +403,9 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         public let sessionID: Int64
         /// Oldest first.
         public let rounds: [Round]
+        /// The criteria it serves, by id, in the goal's order: those whose judge cited its PR, branch or commits.
+        public let serves: [Int64]
+        public let changes: Changes
 
         public var id: Int64 { targetID }
 
@@ -262,7 +418,9 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             now: String = "",
             changedAt: Date? = nil,
             sessionID: Int64 = 0,
-            rounds: [Round] = []
+            rounds: [Round] = [],
+            serves: [Int64] = [],
+            changes: Changes = Changes()
         ) {
             self.targetID = targetID
             self.title = title
@@ -273,13 +431,76 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             self.changedAt = changedAt
             self.sessionID = sessionID
             self.rounds = rounds
+            self.serves = serves
+            self.changes = changes
         }
 
         enum CodingKeys: String, CodingKey {
             case targetID = "targetId"
             case title, stage, blocked, snoozedUntil, now, changedAt
             case sessionID = "sessionId"
-            case rounds
+            case rounds, serves, changes
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            targetID = try values.decode(Int64.self, forKey: .targetID)
+            title = try values.decode(String.self, forKey: .title)
+            stage = try values.decode(Stage.self, forKey: .stage)
+            blocked = try values.decodeIfPresent(Bool.self, forKey: .blocked) ?? false
+            snoozedUntil = try values.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+            now = try values.decodeIfPresent(String.self, forKey: .now) ?? ""
+            changedAt = try values.decodeIfPresent(Date.self, forKey: .changedAt)
+            sessionID = try values.decodeIfPresent(Int64.self, forKey: .sessionID) ?? 0
+            rounds = try values.decodeIfPresent([Round].self, forKey: .rounds) ?? []
+            serves = try values.decodeIfPresent([Int64].self, forKey: .serves) ?? []
+            changes = try values.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
+        }
+    }
+
+    /// A task's changes as the tower has them stored: its PR as the session report last saw it, and the heads its
+    /// review rounds looked at. File counts and test results are not stored.
+    public struct Changes: Decodable, Hashable, Sendable {
+        /// 0 = no PR known.
+        public let pr: Int64
+        /// OPEN, MERGED, CLOSED; "" = unknown.
+        public let prState: String
+        public let branch: String
+        public let additions: Int64?
+        public let deletions: Int64?
+        /// Short hashes, newest first.
+        public let commits: [String]
+
+        public var isEmpty: Bool { pr == 0 && branch.isEmpty && additions == nil && deletions == nil && commits.isEmpty }
+
+        public init(
+            pr: Int64 = 0,
+            prState: String = "",
+            branch: String = "",
+            additions: Int64? = nil,
+            deletions: Int64? = nil,
+            commits: [String] = []
+        ) {
+            self.pr = pr
+            self.prState = prState
+            self.branch = branch
+            self.additions = additions
+            self.deletions = deletions
+            self.commits = commits
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case pr, prState, branch, additions, deletions, commits
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            pr = try values.decodeIfPresent(Int64.self, forKey: .pr) ?? 0
+            prState = try values.decodeIfPresent(String.self, forKey: .prState) ?? ""
+            branch = try values.decodeIfPresent(String.self, forKey: .branch) ?? ""
+            additions = try values.decodeIfPresent(Int64.self, forKey: .additions)
+            deletions = try values.decodeIfPresent(Int64.self, forKey: .deletions)
+            commits = try values.decodeIfPresent([String].self, forKey: .commits) ?? []
         }
     }
 

@@ -129,6 +129,10 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// Entity: the session; params `target_id` (as the slice gave it). The target's Watchman chat in
     /// `result.conversation_id`; its turns, Stop and feed are the `tune_*` kinds. Needs the `chat` grant.
     case watchmanChatStart = "watchman_chat_start"
+    /// Entity: the Watchman item a decision line tells of (`WatchmanSession.Decision.itemID`); params `verdict` ("ok" or
+    /// "corrected") and `text` (the correction). The first judgement wins, the Mac's or the phone's: the same one again
+    /// is applied, another is `judged`, an item that is no twin decision `not_judgeable`. Needs the `permissions` grant.
+    case watchmanFeedback = "watchman_feedback"
 }
 
 /// Wire status of one action record (spec §5.2). Only the Mac moves a record

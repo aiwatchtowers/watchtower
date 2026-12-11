@@ -1,0 +1,206 @@
+import Foundation
+import Observation
+import WatchtowerSync
+
+/// The owner's OK and Correct… on Watchman's decisions, from the phone: one instance per hub, keyed by the decision's
+/// Watchman item.
+///
+/// The tower's record is the truth. The Mac's journal and this phone judge the same decision on one predicate: the
+/// first judgement wins, and a later different one is refused with the tower's sentence ("You already judged this
+/// decision"); the same judgement sent again is applied again. A judgement waits in the outbox while the Mac sleeps
+/// ("Sent — waits for your Mac") and survives a relaunch there.
+@MainActor
+@Observable
+public final class WatchmanFeedbackModel {
+    /// What the app does for the model.
+    public struct Link {
+        /// Queues the action under `id`.
+        let send: @MainActor (_ id: String, _ kind: ActionKind, _ entity: String, _ params: [String: JSONValue]) async throws -> Void
+        /// Removes a failed row from the outbox.
+        let dismiss: @MainActor (_ id: String) -> Void
+        /// The sentence for a `send` that threw.
+        let sendError: @MainActor (Error) -> String
+        /// The sentence for an action the tower never got.
+        let undelivered: @MainActor () -> String
+
+        public init(
+            send: @escaping @MainActor (_ id: String, _ kind: ActionKind, _ entity: String, _ params: [String: JSONValue]) async throws -> Void,
+            dismiss: @escaping @MainActor (_ id: String) -> Void,
+            sendError: @escaping @MainActor (Error) -> String,
+            undelivered: @escaping @MainActor () -> String
+        ) {
+            self.send = send
+            self.dismiss = dismiss
+            self.sendError = sendError
+            self.undelivered = undelivered
+        }
+    }
+
+    /// Where one decision's judgement from here stands.
+    public enum State: Equatable, Sendable {
+        /// Tapped; the outbox does not have it yet.
+        case sending(WatchmanFeedbackParams.Verdict, String)
+        /// In the outbox: the tower has not answered.
+        case waits(WatchmanFeedbackParams.Verdict, String)
+        /// The tower stored it; shown until the record does.
+        case applied(WatchmanFeedbackParams.Verdict, String)
+        /// Not stored, and why.
+        case failed(String)
+    }
+
+    private struct Entry {
+        let id: String
+        var state: State
+        /// A row of the outbox, which Dismiss removes; a throw of `send` has none.
+        var isRow: Bool
+    }
+
+    public static let kinds: Set<ActionKind> = [.watchmanFeedback]
+
+    private var entries: [Int64: Entry] = [:]
+    @ObservationIgnored private var echoed: Set<String> = []
+    @ObservationIgnored private var dismissedRows: Set<String> = []
+    @ObservationIgnored private let link: Link
+    @ObservationIgnored private(set) var sending: Task<Void, Never>?
+
+    public init(link: Link) {
+        self.link = link
+    }
+
+    public func state(of itemID: Int64) -> State? { entries[itemID]?.state }
+
+    /// The judgement shown on a decision: the record's, else one from here on its way or applied.
+    public func judgement(of decision: WatchmanSession.Decision) -> (verdict: String, text: String)? {
+        if !decision.feedback.isEmpty { return (decision.feedback, decision.feedbackText) }
+        switch entries[decision.itemID]?.state {
+        case let .sending(verdict, text)?, let .waits(verdict, text)?, let .applied(verdict, text)?: return (verdict.rawValue, text)
+        default: return nil
+        }
+    }
+
+    /// OK and Correct… are offered on a twin's decision nobody judged, with nothing from here on its way.
+    public func canJudge(_ decision: WatchmanSession.Decision) -> Bool {
+        guard decision.isNew else { return false }
+        if case .failed? = entries[decision.itemID]?.state { return true }
+        return entries[decision.itemID] == nil
+    }
+
+    public func approve(_ decision: WatchmanSession.Decision) {
+        send(decision, WatchmanFeedbackParams(verdict: .ok))
+    }
+
+    /// A blank correction is not sent.
+    public func correct(_ decision: WatchmanSession.Decision, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        send(decision, WatchmanFeedbackParams(verdict: .corrected, text: trimmed))
+    }
+
+    /// Hides a failure; its row leaves the outbox.
+    public func dismissProblem(_ itemID: Int64) {
+        guard let entry = entries[itemID], case .failed = entry.state else { return }
+        entries[itemID] = nil
+        guard entry.isRow else { return }
+        dismissedRows.insert(entry.id)
+        link.dismiss(entry.id)
+    }
+
+    // MARK: - What arrives
+
+    /// The outbox's rows, in full, on every change.
+    public func receive(rows: [PendingAction]) {
+        let mine = rows.filter { Self.kinds.contains($0.action.kind) && !echoed.contains($0.id) }.sorted { $0.createdAt < $1.createdAt }
+        var ids: Set<String> = []
+        for row in mine {
+            guard let itemID = row.action.entityID.flatMap(Int64.init) else { continue }
+            ids.insert(row.id)
+            if row.state == .failed {
+                receiveFailed(row, itemID: itemID)
+                continue
+            }
+            if let entry = entries[itemID], entry.id == row.id {
+                if case let .sending(verdict, text) = entry.state { entries[itemID]?.state = .waits(verdict, text) }
+                entries[itemID]?.isRow = true
+            } else if let sent = try? WatchmanFeedbackParams(wireParams: row.action.params) {
+                // From before a relaunch, or sent again from the Not delivered list.
+                entries[itemID] = Entry(id: row.id, state: .waits(sent.verdict, sent.text), isRow: true)
+            }
+        }
+        // A waiting row leaves the outbox only when the tower applied it; a failed one when it was dismissed or sent again.
+        for (itemID, entry) in entries where entry.isRow && !ids.contains(entry.id) {
+            switch entry.state {
+            case let .waits(verdict, text): entries[itemID]?.state = .applied(verdict, text)
+            case .failed: entries[itemID] = nil
+            default: break
+            }
+        }
+    }
+
+    /// An `applied` echo of any action.
+    public func receiveApplied(_ action: ActionRequestPayload) {
+        guard Self.kinds.contains(action.kind), echoed.insert(action.id).inserted,
+              let itemID = action.entityID.flatMap(Int64.init), entries[itemID]?.id == action.id else { return }
+        // The tower's result is what it stored: this one, or the same one sent before.
+        let verdict: WatchmanFeedbackParams.Verdict? = if case let .string(value)? = action.result?["feedback"] {
+            .init(rawValue: value)
+        } else { nil }
+        let text: String = if case let .string(value)? = action.result?["feedback_text"] { value } else { "" }
+        if let verdict {
+            entries[itemID]?.state = .applied(verdict, text)
+        } else if case let .waits(sent, sentText)? = entries[itemID]?.state {
+            entries[itemID]?.state = .applied(sent, sentText)
+        } else if case let .sending(sent, sentText)? = entries[itemID]?.state {
+            entries[itemID]?.state = .applied(sent, sentText)
+        }
+    }
+
+    /// The records, on every change: a judgement the record shows needs nothing from here any more.
+    public func receive(records: [WatchmanSession]) {
+        for record in records {
+            for decision in record.goal?.decisions ?? [] where !decision.feedback.isEmpty {
+                guard let entry = entries[decision.itemID] else { continue }
+                if case .failed = entry.state { continue }
+                entries[decision.itemID] = nil
+            }
+        }
+    }
+
+    // MARK: - Sending
+
+    private func send(_ decision: WatchmanSession.Decision, _ params: WatchmanFeedbackParams) {
+        guard canJudge(decision) else { return }
+        // A new judgement replaces the refused one.
+        dismissProblem(decision.itemID)
+        let wire: [String: JSONValue]
+        do {
+            wire = try params.wireParams()
+        } catch {
+            entries[decision.itemID] = Entry(id: UUID().uuidString, state: .failed(link.sendError(error)), isRow: false)
+            return
+        }
+        let id = UUID().uuidString
+        let itemID = decision.itemID
+        entries[itemID] = Entry(id: id, state: .sending(params.verdict, params.text), isRow: false)
+        sending = Task { [link] in
+            do {
+                try await link.send(id, .watchmanFeedback, WatchmanFeedbackParams.recordName(itemID: itemID), wire)
+            } catch {
+                // A row in the outbox reports for itself.
+                guard let entry = entries[itemID], entry.id == id, case .sending = entry.state else { return }
+                entries[itemID] = Entry(id: id, state: .failed(link.sendError(error)), isRow: false)
+            }
+        }
+    }
+
+    private func receiveFailed(_ row: PendingAction, itemID: Int64) {
+        if dismissedRows.contains(row.id) {
+            link.dismiss(row.id)
+            return
+        }
+        // A judgement still on its way here is newer than any row; rows arrive oldest first.
+        if let entry = entries[itemID], entry.id != row.id, !entry.isRow { return }
+        let undelivered = row.delivery == .undelivered || row.undeliveredReason != nil
+        let text = undelivered ? link.undelivered() : row.failureText(fallback: WatchmanText.notDone)
+        entries[itemID] = Entry(id: row.id, state: .failed(text), isRow: true)
+    }
+}
