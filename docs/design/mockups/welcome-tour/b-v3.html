@@ -182,22 +182,42 @@ const inZone=(zid,p,pad=0)=>{const z=Zp(zid);const dx=p[0]-CX,dy=p[1]-CY,r=Math.
 const clearOfNodes=(p,d)=>Object.entries(POS).every(([k,q])=>k==='center'||Math.hypot(q[0]-p[0],q[1]-p[1])>(k==='people-memory'?62:d));
 const LIFE={};
 /* Knowledge: a graph grows out of the modules, and dissolves */
-LIFE.kno=(()=>{const g=el('g',{},gLife);const seeds=Zp('kno').mods;const N=[];let tries=0;
- while(N.length<34&&tries<4000){tries++;const a=rnd(Zp('kno').a0,Zp('kno').a1),r=rnd(R0+20,R1-14);const p=pt(r,a);if(!inZone('kno',p)||!clearOfNodes(p,46)||N.some(q=>Math.hypot(q.x-p[0],q.y-p[1])<30))continue;N.push({x:p[0],y:p[1]});}
- /* grow as a tree: each node hangs off the nearest already-placed node or module */
- const placed=seeds.map(id=>({x:POS[id][0],y:POS[id][1],seed:true}));const order=[];const rest=N.slice();
+LIFE.kno=(()=>{const g=el('g',{},gLife);const z=Zp('kno');const seeds=z.mods;
+ /* substrate: dark tissue */
+ const cp=document.createElementNS(NS,'clipPath');cp.id='clip-kno';const cpp=document.createElementNS(NS,'path');cpp.setAttribute('d',arc(R0,R1,z.a0+1.5,z.a1-1.5));cp.appendChild(cpp);defs.appendChild(cp);
+ const tissue=el('g',{'clip-path':'url(#clip-kno)'},g);const sub=el('path',{d:arc(R0,R1,z.a0+1.5,z.a1-1.5),fill:'#140b24'},tissue);
+ const fib=el('g',{},tissue);for(let k=0;k<26;k++){const[x1,y1]=pt(rnd(R0,R1),rnd(z.a0,z.a1));const[x2,y2]=pt(rnd(R0,R1),rnd(z.a0,z.a1));const[cx,cy]=pt(rnd(R0,R1),rnd(z.a0,z.a1));el('path',{d:`M${x1},${y1}Q${cx},${cy} ${x2},${y2}`,fill:'none',stroke:'#b57bff','stroke-opacity':.07,'stroke-width':rnd(.6,1.6)},fib);}
+ /* neurons */
+ const N=[];let tries=0;while(N.length<46&&tries<6000){tries++;const p=pt(rnd(R0+16,R1-12),rnd(z.a0+2,z.a1-2));if(!inZone('kno',p)||!clearOfNodes(p,44)||N.some(q=>Math.hypot(q.x-p[0],q.y-p[1])<26))continue;N.push({x:p[0],y:p[1],adj:[]});}
+ const S=seeds.map(id=>({x:POS[id][0],y:POS[id][1],seed:id,adj:[]}));
+ const placed=S.slice();const order=[];const rest=N.slice();
  while(rest.length){let best=null;rest.forEach((n,i)=>placed.forEach(p=>{const d=Math.hypot(n.x-p.x,n.y-p.y);if(!best||d<best.d)best={i,p,d};}));const n=rest.splice(best.i,1)[0];n.parent=best.p;order.push(n);placed.push(n);}
- const COL=['#b57bff','#4c9bff','#ff9a4c','#ffd166','#e6e6f0'];
- order.forEach((n,i)=>{n.t0=i/order.length*.8;n.line=el('line',{stroke:'#c9a6ff','stroke-width':1.1,'stroke-opacity':.55},g);n.dot=el('circle',{r:0,fill:COL[i%5]},g);n.rr=rnd(2.4,4.6);n.vx=rnd(-1,1);n.vy=rnd(-1,1);});
- /* a few cross links make it a graph, not a tree */
- const X=[];order.forEach((n,i)=>{if(i%4)return;const m=order.filter(o=>o!==n&&o!==n.parent).sort((a,b)=>Math.hypot(a.x-n.x,a.y-n.y)-Math.hypot(b.x-n.x,b.y-n.y))[1];if(m)X.push({a:n,b:m,l:el('line',{stroke:'#c9a6ff','stroke-width':.8,'stroke-opacity':0,'stroke-dasharray':'3 3'},g)});});
- return{g,draw(gw,ds){order.forEach(n=>{const k=Math.max(0,Math.min(1,(gw-n.t0)/.2));const px=n.parent.x,py=n.parent.y;
-     const off=INWARD?0:ds*60;const pull=INWARD?ds:0;const x=n.x+(n.parent.x-n.x)*pull+n.vx*off,y=n.y+(n.parent.y-n.y)*pull+n.vy*off;const ppx=n.parent.seed?px:n.parent.x+n.parent.vx*off,ppy=n.parent.seed?py:n.parent.y+n.parent.vy*off;
-     const e=Math.min(1,k*1.6);n.line.setAttribute('x1',ppx);n.line.setAttribute('y1',ppy);n.line.setAttribute('x2',ppx+(x-ppx)*e);n.line.setAttribute('y2',ppy+(y-ppy)*e);
-     n.line.setAttribute('stroke-opacity',(.55*(1-ds)).toFixed(3));
-     const pop=k<.6?0:Math.min(1,(k-.6)/.4);const over=pop<1?1+.6*Math.sin(pop*Math.PI):1;
-     n.dot.setAttribute('cx',x);n.dot.setAttribute('cy',y);n.dot.setAttribute('r',(n.rr*pop*over*(1-ds*.6)).toFixed(2));n.dot.setAttribute('opacity',(1-ds).toFixed(3));});
-   X.forEach(x=>{const k=Math.max(0,(gw-.85)/.15);x.l.setAttribute('x1',x.a.x);x.l.setAttribute('y1',x.a.y);x.l.setAttribute('x2',x.b.x);x.l.setAttribute('y2',x.b.y);x.l.setAttribute('stroke-opacity',(k*.45*(1-ds)).toFixed(3));});}};})();
+ const E=[];
+ const edge=(a,b,t0,main)=>{const mx=(a.x+b.x)/2,my=(a.y+b.y)/2,dx=b.x-a.x,dy=b.y-a.y,l=Math.hypot(dx,dy)||1,bend=rnd(-.28,.28)*l;const cx=mx-dy/l*bend,cy=my+dx/l*bend;
+   const st=a.seed?[a.x+(GR(a.seed)+1)*(cx-a.x)/Math.hypot(cx-a.x,cy-a.y),a.y+(GR(a.seed)+1)*(cy-a.y)/Math.hypot(cx-a.x,cy-a.y)]:[a.x,a.y];
+   const d=`M${st[0].toFixed(1)},${st[1].toFixed(1)}Q${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`,dr=`M${b.x.toFixed(1)},${b.y.toFixed(1)}Q${cx.toFixed(1)},${cy.toFixed(1)} ${st[0].toFixed(1)},${st[1].toFixed(1)}`;
+   const wide=el('path',{d,fill:'none',stroke:'#9b5cff','stroke-width':main?3.2:2,'stroke-opacity':0,'stroke-linecap':'round'},g);
+   const path=el('path',{d,fill:'none',stroke:'#d6b8ff','stroke-width':main?1.3:.8,'stroke-opacity':.7,'stroke-linecap':'round'},g);const L=path.getTotalLength();[wide,path].forEach(e=>{e.style.strokeDasharray=L;e.style.strokeDashoffset=L;});
+   const e={a,b,d,dr,wide,path,L,t0};a.adj.push(e);b.adj.push(e);E.push(e);return e;};
+ order.forEach((n,i)=>{n.t0=i/order.length*.7;edge(n.parent,n,n.t0,!!n.parent.seed);});
+ /* synapses: each neuron also reaches its nearest non-parent neighbours */
+ order.forEach(n=>{const m=order.filter(o=>o!==n&&o!==n.parent&&o.parent!==n&&!n.adj.some(e=>e.a===o||e.b===o)).sort((a,b)=>Math.hypot(a.x-n.x,a.y-n.y)-Math.hypot(b.x-n.x,b.y-n.y))[0];if(m&&Math.hypot(m.x-n.x,m.y-n.y)<70&&Math.random()<.6)edge(n,m,.6+rnd(0,.2),false);});
+ /* somas with dendrite twigs */
+ order.forEach(n=>{n.g=el('g',{},g);const tw=2+Math.floor(Math.random()*3);for(let k=0;k<tw;k++){const a=rnd(0,2*Math.PI),l=rnd(6,12),b=a+rnd(-.6,.6);el('path',{d:`M0,0Q${(Math.cos(a)*l*.6).toFixed(1)},${(Math.sin(a)*l*.6).toFixed(1)} ${(Math.cos(b)*l).toFixed(1)},${(Math.sin(b)*l).toFixed(1)}`,fill:'none',stroke:'#c9a6ff','stroke-opacity':.5,'stroke-width':.8,'stroke-linecap':'round'},n.g);}
+   n.c=el('circle',{r:rnd(2.6,4.2),fill:'#b57bff'},n.g);n.core=el('circle',{r:1.3,fill:'#f3e8ff'},n.g);n.fire=0;n.g.setAttribute('transform',`translate(${n.x},${n.y}) scale(0)`);});
+ /* impulses: fire from modules, cascade through the network */
+ const I=[];let last=0;
+ const fire=(node,from)=>{const outs=node.adj.filter(e=>e!==from);if(!outs.length)return;const k=node.seed?2:(Math.random()<.35?2:1);outs.sort(()=>Math.random()-.5).slice(0,k).forEach(e=>{if(I.length>46)return;const fwd=e.a===node;
+   const tr=el('path',{d:fwd?e.d:e.dr,fill:'none',stroke:'#fff4c2','stroke-width':2.2,'stroke-linecap':'round',filter:'url(#glow)','stroke-dasharray':`14 ${e.L+14}`},g);I.push({e,tr,to:fwd?e.b:e.a,t:0,sp:rnd(1.6,2.6)/e.L*16});});};
+ return{g,draw(gw,ds,now){const on=1-ds;const ret=INWARD?ds:ds;
+   sub.setAttribute('fill-opacity',(.85*Math.min(1,gw*2.2)*on).toFixed(3));fib.setAttribute('opacity',(Math.min(1,gw*2)*on).toFixed(3));
+   E.forEach(e=>{const k=Math.max(0,Math.min(1,(gw-e.t0)/.22));const v=k*(1-ret);e.path.style.strokeDashoffset=e.L*(1-v);e.wide.style.strokeDashoffset=e.L*(1-v);e.path.setAttribute('stroke-opacity',(.7*on).toFixed(2));e.wide.setAttribute('stroke-opacity',(.12*on).toFixed(3));});
+   order.forEach(n=>{const k=Math.max(0,Math.min(1,(gw-n.t0-.12)/.15));const over=k<1?1+.7*Math.sin(k*Math.PI):1;n.fire=Math.max(0,n.fire-.05);const sc=k*over*(1+n.fire*.9)*(1-ds*.8);
+     n.g.setAttribute('transform',`translate(${n.x},${n.y}) scale(${sc.toFixed(3)})`);n.c.setAttribute('fill',n.fire>.1?'#fff1b8':'#b57bff');n.g.setAttribute('opacity',(on*(ds>0&&Math.random()<.3?.3:1)).toFixed(2));});
+   if(gw>=1&&ds===0&&now-last>420){last=now;const s0=S[Math.floor(Math.random()*S.length)];fire(s0,null);const d=nodeEl(s0.seed)?.querySelector('.disc');if(d){d.setAttribute('stroke-width',4);setTimeout(()=>d.setAttribute('stroke-width',id2w(s0.seed)),160);}}
+   for(let i=I.length-1;i>=0;i--){const p=I[i];p.t+=p.sp;const L=p.e.L;p.tr.style.strokeDashoffset=(14-p.t*L).toFixed(1);p.tr.setAttribute('stroke-opacity',on.toFixed(2));
+     if(p.t>=1||ds>0){p.tr.remove();I.splice(i,1);if(ds===0){if(p.to.seed){const d=nodeEl(p.to.seed)?.querySelector('.disc');if(d){d.setAttribute('stroke-width',4);setTimeout(()=>d.setAttribute('stroke-width',id2w(p.to.seed)),160);}}else{p.to.fire=1;fire(p.to,p.e);}}}}}};})();
+const id2w=id=>id==='people-memory'?2.5:1.5;
 /* Communication: messages fly in from outside and get sorted into modules */
 LIFE.com=(()=>{const g=el('g',{},gLife);const z=Zp('com');const P=[];let last=0;
  /* substrate: the zone becomes a switchboard of channels — night-blue board, fibres from the rim into every module */
