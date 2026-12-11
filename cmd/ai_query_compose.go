@@ -79,18 +79,42 @@ func orchestratorTurnAccess() db.OrchestratorTurnAccess {
 // the session states are unknown.
 var composeLive orchestrator.Live
 
-// composeOrchestrator composes a console turn; a phone turn sent over ten
-// minutes ago (--turn-sent-at) reads only, and its prompt says so with the
-// send time (orchestrator.StaleNote), so the reply asks the owner to say it
-// again.
-func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
+// orchestratorTurnClock is the one clock reading a console turn's age is
+// judged on: composeOrchestrator takes it (whole seconds, as the turn row
+// stores it), the turn's row records it as created_at (beginQueryPersist),
+// and the MCP child judges the stored access at that time. The prompt's
+// stale note and the write gate therefore never disagree. Zero until a
+// console turn is composed.
+var orchestratorTurnClock time.Time
+
+// orchestratorTurnNow is the clock orchestratorTurnClock is read from (a
+// test sets it to stand for a compose that took minutes).
+var orchestratorTurnNow = time.Now
+
+// composeOrchestrator composes a console turn. The access judged is the one
+// the turn's row will hold — the flags for a new turn, the retried turn's
+// stored access for a Retry (copyRetriedTurnTx) — and a phone turn sent over
+// ten minutes before orchestratorTurnClock reads only: its prompt says so
+// with the send time (orchestrator.StaleNote), so the reply asks the owner
+// to say it again.
+func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	_ func(string, ...any)) (system, prompt string, err error) {
 	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
-	if err == nil && aiFlagTurnOrigin == orchestrator.OriginPhone &&
-		orchestrator.TurnOrigin(aiFlagTurnOrigin, aiFlagTurnSentAt, time.Now()) == orchestrator.OriginStale {
-		prompt += "\n\n" + orchestrator.StaleNote(aiFlagTurnSentAt)
+	if err != nil {
+		return system, prompt, err
 	}
-	return system, prompt, err
+	access := orchestratorTurnAccess()
+	if !ownerRow {
+		if access, err = chatstore.RetriedTurnAccess(ctx, d, conv, aiFlagExpectReply); err != nil {
+			return "", "", err
+		}
+	}
+	orchestratorTurnClock = orchestratorTurnNow().UTC().Truncate(time.Second)
+	if access.Origin == orchestrator.OriginPhone &&
+		orchestrator.TurnOrigin(access.Origin, access.SentAt, orchestratorTurnClock) == orchestrator.OriginStale {
+		prompt += "\n\n" + orchestrator.StaleNote(access.SentAt)
+	}
+	return system, prompt, nil
 }
 
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,

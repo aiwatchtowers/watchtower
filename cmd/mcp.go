@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -289,9 +288,14 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			return tools.Binding{}, err
 		}
 		// What this turn may write: the access stored with its key (a phone
-		// turn's grants; a phone turn sent over ten minutes ago reads
-		// only), never the environment.
-		binding.TurnGate = orchestrator.ParseAccess(orchestrator.TurnOrigin(access.Origin, access.SentAt, time.Now()), access.Grants).Allows
+		// turn's grants; a phone turn sent over ten minutes before its turn
+		// was composed reads only — the clock its prompt's stale note was
+		// decided on), never the environment. An unreadable time reads only.
+		origin := ""
+		if at, found, err := db.OrchestratorTurnRecordedAt(database, binding.ConversationID, turn); err == nil && found {
+			origin = orchestrator.TurnOrigin(access.Origin, access.SentAt, at)
+		}
+		binding.TurnGate = orchestrator.ParseAccess(origin, access.Grants).Allows
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil

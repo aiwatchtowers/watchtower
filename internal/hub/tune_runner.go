@@ -82,32 +82,37 @@ type deviceReader interface {
 
 // turnGrants are the grants a phone turn of the orchestrator chat carries,
 // as orchestrator.ParseAccess names, read from the device record at the
-// spawn: "none" for a device that holds none or is no longer linked, "" when
-// the record cannot be read (no --turn-grants: the turn reads only).
-func turnGrants(devices deviceReader, id string) string {
+// spawn (a grant revoked while the turn waited is gone): "none" for a
+// device that holds none, "" when the record cannot be read (no
+// --turn-grants: the turn reads only). A device no longer linked, or whose
+// Chat is now off, is refused (handlers.ErrTuneNotAllowed): no child.
+func turnGrants(devices deviceReader, id string) (string, error) {
 	if devices == nil {
-		return ""
+		return "", nil
 	}
 	d, linked, err := devices.Device(id)
 	if err != nil {
 		log.Printf("hub tune: reading the grants of a phone turn failed (%s)", errClass(err))
-		return ""
+		return "", nil
+	}
+	if !linked || !d.ChatAllowed {
+		return "", handlers.ErrTuneNotAllowed
 	}
 	var grants []string
-	if linked && d.TypingAllowed {
+	if d.TypingAllowed {
 		grants = append(grants, orchestrator.GrantTyping)
 	}
 	// As session_start: the owner's grant, the device's allow and typing.
-	if linked && d.StartSessionsGranted && d.StartSessionsAllowed && d.TypingAllowed {
+	if d.StartSessionsGranted && d.StartSessionsAllowed && d.TypingAllowed {
 		grants = append(grants, orchestrator.GrantStartSessions)
 	}
-	if linked && d.PermissionsAllowed {
+	if d.PermissionsAllowed {
 		grants = append(grants, orchestrator.GrantPermissions)
 	}
 	if len(grants) == 0 {
-		return "none"
+		return "none", nil
 	}
-	return strings.Join(grants, ",")
+	return strings.Join(grants, ","), nil
 }
 
 // tuneRunner is the hub's handlers.TuneRunner and the tune_feed source's
@@ -231,8 +236,11 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 // child records its model call's usage itself (`ai query`).
 func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
 	withTools := r.c.Provider != nil && providers.RunsChild(r.c.Provider())
+	var err error
 	if t.ContextType == db.OrchestratorContextType {
-		t.Grants = turnGrants(r.c.Devices, t.Device)
+		if t.Grants, err = turnGrants(r.c.Devices, t.Device); err != nil {
+			return nil, nil, err
+		}
 	}
 	text := t.Text
 	stdin, err := json.Marshal(struct {

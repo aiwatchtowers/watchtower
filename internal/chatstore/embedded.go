@@ -171,6 +171,26 @@ func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retryReply int64, 
 	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, access, at)
 }
 
+// RetriedTurnAccess is the access a console Retry of retryReply will record
+// (copyRetriedTurnTx's rule, read before its start commit): the named
+// reply's turn's stored access, else none (reads only).
+func RetriedTurnAccess(ctx context.Context, d *db.DB, conv, retryReply int64) (access db.OrchestratorTurnAccess, err error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return access, fmt.Errorf("reading the retried turn: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	of, named, err := retriedTurnTx(tx, conv, retryReply)
+	if err != nil || of == "" || !named {
+		return access, err
+	}
+	rec, found, err := db.OrchestratorTurn(tx, conv, of)
+	if err != nil || !found {
+		return access, err
+	}
+	return rec.Access, nil
+}
+
 // retriedTurnTx is the turn a Retry anchors to: reply's turn when reply is
 // this chat's reply with a turn key (named), else the newest reply's turn.
 func retriedTurnTx(tx *sql.Tx, conv, reply int64) (turn string, named bool, err error) {

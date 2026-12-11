@@ -431,12 +431,41 @@ func TestOrchestratorTurn_ResendAfterClear(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "no model call")
 }
 
+// turnGate is the write gate the MCP child of e's turn would get: the reply
+// put back in flight and the turn lock held, as while the turn runs.
+func (e *composeEnv) turnGate(t *testing.T, turn string) func(string, json.RawMessage) error {
+	t.Helper()
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	_, err := e.d.Exec(`UPDATE chat_messages SET status = 'partial' WHERE conversation_id = ? AND turn_id = ? AND role = 'assistant'`,
+		e.conv, turn)
+	require.NoError(t, err)
+	fx := &orchestratorFx{d: e.d, dbPath: e.dbPath, conv: e.conv}
+	unlock := fx.holdLock(t, e.conv)
+	defer unlock()
+	var wb string
+	require.NoError(t, e.d.QueryRow(`SELECT context_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&wb))
+	t.Setenv(orchestrator.TurnEnv, turn)
+	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceOrchestrator, e.conv
+	mcpFlagContextType, mcpFlagContextID = db.OrchestratorContextType, wb
+	b, err := checkedChatBinding(e.d, turn, nil)
+	require.NoError(t, err)
+	require.NotNil(t, b.TurnGate)
+	return b.TurnGate
+}
+
+// phoneTurnArgs are a phone turn's access flags with every grant, sent at sent.
+func phoneTurnArgs(sent string) []string {
+	return []string{"--turn-origin", orchestrator.OriginPhone, "--turn-grants", "typing,start_sessions,permissions", "--turn-sent-at", sent}
+}
+
 // TestOrchestratorTurn_StaleQueuedTurnIsReadOnly: a phone turn that reached
 // the Mac over ten minutes after it was sent composes with the stale note
-// (its send time, "say it again to act") and its stored row's gate only
+// (its send time, "say it again to act") and its MCP child's gate only
 // reads; one within the window, or dated ahead of the Mac's clock, composes
 // without the note and keeps its grants.
 func TestOrchestratorTurn_StaleQueuedTurnIsReadOnly(t *testing.T) {
+	clearAgentMarkers(t)
 	for _, c := range []struct {
 		name  string
 		age   time.Duration
@@ -449,19 +478,12 @@ func TestOrchestratorTurn_StaleQueuedTurnIsReadOnly(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			e := newOrchestratorComposeEnv(t, "")
 			sent := time.Now().Add(-c.age).UTC().Format(time.RFC3339)
-			evs := runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""), e.orchestratorArgs("hub-k1",
-				"--turn-origin", orchestrator.OriginPhone, "--turn-grants", "typing,start_sessions,permissions", "--turn-sent-at", sent)...)
+			evs := runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""), e.orchestratorArgs("hub-k1", phoneTurnArgs(sent)...)...)
 			require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 			prompt := e.captured(t, "prompt.txt")
 			assert.Equal(t, c.stale, strings.Contains(prompt, orchestrator.StaleNote(sent)), "prompt %q", prompt)
 			assert.Equal(t, c.stale, strings.Contains(prompt, "say it again to act"), "prompt %q", prompt)
-
-			rec, ok, err := db.OrchestratorTurn(e.d, e.conv, "hub-k1")
-			require.NoError(t, err)
-			require.True(t, ok, "the turn row is stored")
-			assert.Equal(t, orchestrator.OriginPhone, rec.Access.Origin)
-			gate := orchestrator.ParseAccess(orchestrator.TurnOrigin(rec.Access.Origin, rec.Access.SentAt, time.Now()), rec.Access.Grants)
-			err = gate.Allows("stop_session", json.RawMessage(`{"session":1}`))
+			err := e.turnGate(t, "hub-k1")("stop_session", json.RawMessage(`{"session":1}`))
 			if c.stale {
 				require.ErrorContains(t, err, "only reads")
 			} else {
@@ -469,4 +491,52 @@ func TestOrchestratorTurn_StaleQueuedTurnIsReadOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+// orchestratorTurnNowEnv fixes the CLI child's orchestratorTurnNow (RFC
+// 3339; see TestMain).
+const orchestratorTurnNowEnv = "WATCHTOWER_TEST_ORCHESTRATOR_TURN_NOW"
+
+// TestOrchestratorTurn_GateJudgesOnTheComposeClock: the turn's row records
+// the clock its compose judged the turn's age on (created_at), and the MCP
+// child judges it there, not at its own start: a phone turn nine minutes old
+// at a compose that read the clock three minutes ago (a slow compose) is
+// twelve minutes old now, yet its prompt has no stale note and its gate
+// keeps its grants — the two never disagree.
+func TestOrchestratorTurn_GateJudgesOnTheComposeClock(t *testing.T) {
+	clearAgentMarkers(t)
+	e := newOrchestratorComposeEnv(t, "")
+	composed := time.Now().Add(-3 * time.Minute).UTC().Truncate(time.Second)
+	t.Setenv(orchestratorTurnNowEnv, composed.Format(time.RFC3339))
+	sent := composed.Add(-9 * time.Minute).UTC().Format(time.RFC3339)
+	runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""), e.orchestratorArgs("hub-k1", phoneTurnArgs(sent)...)...)
+	require.NotContains(t, e.captured(t, "prompt.txt"), "say it again to act")
+	var created string
+	require.NoError(t, e.d.QueryRow(`SELECT created_at FROM orchestrator_turns WHERE turn_id = 'hub-k1'`).Scan(&created))
+	assert.Equal(t, composed.Format(time.RFC3339), created)
+	require.NoError(t, e.turnGate(t, "hub-k1")("stop_session", json.RawMessage(`{"session":1}`)))
+}
+
+// TestOrchestratorTurn_RetryOfAgedPhoneTurnIsStale: a Retry composes with
+// the retried turn's stored access, not its own flags, so a Retry of a phone
+// turn now over ten minutes old gets the stale note with the original send
+// time, and its gate only reads.
+func TestOrchestratorTurn_RetryOfAgedPhoneTurnIsStale(t *testing.T) {
+	clearAgentMarkers(t)
+	e := newOrchestratorComposeEnv(t, "")
+	sent := time.Now().Add(-9 * time.Minute).UTC().Format(time.RFC3339)
+	runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""), e.orchestratorArgs("hub-k1", phoneTurnArgs(sent)...)...)
+	require.NotContains(t, e.captured(t, "prompt.txt"), "say it again to act")
+	older := time.Now().Add(-14 * time.Minute).UTC().Format(time.RFC3339)
+	_, err := e.d.Exec(`UPDATE orchestrator_turns SET sent_at = ? WHERE turn_id = 'hub-k1'`, older)
+	require.NoError(t, err)
+	var reply int64
+	require.NoError(t, e.d.QueryRow(`SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = 'hub-k1' AND role = 'assistant'`,
+		e.conv).Scan(&reply))
+
+	evs := runQuery(t, query(t, "Stop session 1", nil, ""), e.orchestratorArgs("r1", "--turn-origin", orchestrator.OriginMac,
+		"--expect-reply", strconv.FormatInt(reply, 10))...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	assert.Contains(t, e.captured(t, "prompt.txt"), orchestrator.StaleNote(older))
+	require.ErrorContains(t, e.turnGate(t, "r1")("stop_session", json.RawMessage(`{"session":1}`)), "only reads")
 }

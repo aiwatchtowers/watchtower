@@ -63,8 +63,10 @@ func (c *chatEnv) startWrites() {
 
 // TestOrchestratorTurn_FirstUseCreatesOneChat: the context form opens the
 // workbench's one console chat on first use, also for two first turns at
-// once; any other context type, or a workbench that does not exist, is
-// refused before a chat or a child.
+// once; any other context type, a workbench that does not exist, or a bad
+// id is refused before a chat or a child — the tower's refusal by its own
+// code's reason (refusalReason: a gone workbench not_found, a bad id
+// not_supported).
 func TestOrchestratorTurn_FirstUseCreatesOneChat(t *testing.T) {
 	c := newChatEnv(t, true)
 	wb := c.orchestratorWorkbench()
@@ -103,7 +105,7 @@ func TestOrchestratorTurn_FirstUseCreatesOneChat(t *testing.T) {
 		"watchman context":     {map[string]any{"context_type": db.WatchmanGoalContextType, "context_id": "3", "text": "hi", "client_key": "k9"}, reasonInvalidParams},
 		"both forms":           {map[string]any{"conversation_id": 1, "context_type": db.OrchestratorContextType, "context_id": "1", "text": "hi", "client_key": "k9"}, reasonInvalidParams},
 		"unknown workbench":    {orchestratorTurnParams(wb+40, "k9"), reasonNotFound},
-		"bad workbench id":     {map[string]any{"context_type": db.OrchestratorContextType, "context_id": "acme", "text": "hi", "client_key": "k9"}, reasonNotFound},
+		"bad workbench id":     {map[string]any{"context_type": db.OrchestratorContextType, "context_id": "acme", "text": "hi", "client_key": "k9"}, reasonNotSupported},
 	} {
 		wantOutcomeNamed(t, name, c.runTune("tune_turn", tc.params), wire.StatusFailed, tc.reason)
 	}
@@ -255,4 +257,80 @@ func TestOrchestratorPolicy_QueuedTurnRefused(t *testing.T) {
 	}
 	tune := c.tuneChat("3")
 	wantOutcome(t, c.runTune("tune_turn", map[string]any{"conversation_id": tune, "text": "hi", "client_key": "k5"}), wire.StatusApplied, "")
+}
+
+// TestOrchestratorTurn_NotAllowedAtSpawn: a phone the runner finds unlinked,
+// or with Chat off, at the spawn (handlers.ErrTuneNotAllowed: the grant was
+// revoked while the turn waited) is answered device_not_allowed with the
+// step that turns it back on, never a write failure.
+func TestOrchestratorTurn_NotAllowedAtSpawn(t *testing.T) {
+	c := newChatEnv(t, true)
+	wb := c.orchestratorWorkbench()
+	c.tune.start = func(TuneTurn) (TuneStart, error) { return TuneStart{}, ErrTuneNotAllowed }
+	out := c.runTune("tune_turn", orchestratorTurnParams(wb, "k1"))
+	wantOutcome(t, out, wire.StatusFailed, reasonDeviceNotAllowed)
+	if out.Message == "" || out.Message == tuneStartFailed {
+		t.Fatalf("message %q", out.Message)
+	}
+}
+
+// TestOrchestratorTurn_ResendAfterMergeMovedTheChat: the tower's ledger
+// answers a resend of the key with the chat its first chat.new made; a
+// workbench merge that moved that chat to another workbench in between
+// makes the resend not_found (the workbench is gone), with no child in the
+// other workbench's chat.
+func TestOrchestratorTurn_ResendAfterMergeMovedTheChat(t *testing.T) {
+	c := newChatEnv(t, true)
+	wb := c.orchestratorWorkbench()
+	other := c.orchestratorWorkbench()
+	c.tune.start = func(TuneTurn) (TuneStart, error) { return TuneStart{}, ErrTuneFull }
+	wantOutcome(t, c.runTune("tune_turn", orchestratorTurnParams(wb, "k1")), wire.StatusFailed, reasonConversationBusy)
+	if _, err := c.db.Exec(`UPDATE chat_conversations SET context_id = ? WHERE context_type = ?`,
+		strconv.FormatInt(other, 10), db.OrchestratorContextType); err != nil {
+		t.Fatal(err)
+	}
+	c.tune.start = nil
+	out := c.runTune("tune_turn", orchestratorTurnParams(wb, "k1"))
+	wantOutcome(t, out, wire.StatusFailed, reasonNotFound)
+	if out.Message != orchestratorWorkbenchGone || c.tune.startCount() != 1 {
+		t.Fatalf("%+v, %d starts", out, c.tune.startCount())
+	}
+}
+
+// TestOrchestratorPolicy_WinsOverChatGate: the policy's sentence is read
+// before chatGate, so a console turn under workbench_only gets it also from
+// a hub with chat off (no ChatDeps, as after a restart before chat is wired)
+// or without a Tune runner — by context and by id. An Inbox Tune turn there
+// still gets the hub's own refusal.
+func TestOrchestratorPolicy_WinsOverChatGate(t *testing.T) {
+	for _, hub := range []string{"no chat", "no runner"} {
+		t.Run(hub, func(t *testing.T) {
+			c := newChatEnv(t, true)
+			wb := c.orchestratorWorkbench()
+			first := c.runTune("tune_turn", orchestratorTurnParams(wb, "k1"))
+			wantOutcome(t, first, wire.StatusApplied, "")
+			conv := resultInt(t, first, "conversation_id")
+			if hub == "no chat" {
+				c.h.d.Chat = nil
+			} else {
+				c.h.d.Chat.Tune = nil
+			}
+			c.h.d.Policy = func() string { return policy.MobileWorkbenchOnly }
+			for name, params := range map[string]map[string]any{
+				"context": orchestratorTurnParams(wb, "k2"),
+				"id":      {"conversation_id": conv, "text": "hi", "client_key": "k3"},
+			} {
+				out := c.runTune("tune_turn", params)
+				wantOutcome(t, out, wire.StatusFailed, reasonNotSupported)
+				if out.Message != orchestratorPolicyMsg {
+					t.Fatalf("%s: %q", name, out.Message)
+				}
+			}
+			tune := c.tuneChat("3")
+			out := c.runTune("tune_turn", map[string]any{"conversation_id": tune, "text": "hi", "client_key": "k5"})
+			if out.Message == orchestratorPolicyMsg || out.Status != wire.StatusFailed {
+				t.Fatalf("an Inbox Tune turn: %+v", out)
+			}
+		})
+	}
 }

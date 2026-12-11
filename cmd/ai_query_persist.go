@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
@@ -67,7 +68,14 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	if err != nil {
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
 	}
-	store := chatstore.New(database, db.ChatLeaseDesktop, "")
+	var opts []chatstore.Option
+	if aiFlagCompose == db.OrchestratorContextType && !orchestratorTurnClock.IsZero() {
+		// The turn row records the clock its compose judged the turn's age
+		// on, where the MCP child judges it again.
+		at := orchestratorTurnClock
+		opts = append(opts, chatstore.WithClock(func() time.Time { return at }))
+	}
+	store := chatstore.New(database, db.ChatLeaseDesktop, "", opts...)
 	var et *chatstore.EmbeddedTurn
 	if aiFlagCompose == db.OrchestratorContextType {
 		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,

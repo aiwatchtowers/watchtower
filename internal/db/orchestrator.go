@@ -169,6 +169,28 @@ func OrchestratorTurn(q Querier, conv int64, turnID string) (OrchestratorTurnRec
 	return r, true, nil
 }
 
+// OrchestratorTurnRecordedAt is when turn turnID of conversation conv was
+// recorded: the moment its `ai query` composed it, so the turn's MCP child
+// judges a phone turn's age (orchestrator.TurnOrigin) on the same clock
+// reading as the prompt's stale note. found is false without the row; an
+// unreadable time is an error.
+func OrchestratorTurnRecordedAt(q Querier, conv int64, turnID string) (at time.Time, found bool, err error) {
+	var raw string
+	err = q.QueryRowContext(context.Background(), `SELECT created_at FROM orchestrator_turns
+		WHERE conversation_id = ? AND turn_id = ?`, conv, turnID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("reading orchestrator turn %q: %w", turnID, err)
+	}
+	at, err = time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, true, fmt.Errorf("reading orchestrator turn %q: created_at: %w", turnID, err)
+	}
+	return at, true, nil
+}
+
 // NewestOrchestratorTurn is the turn id of conversation conv's newest turn
 // row ("" = none): the one a running turn's MCP child must be.
 func NewestOrchestratorTurn(q Querier, conv int64) (string, error) {
