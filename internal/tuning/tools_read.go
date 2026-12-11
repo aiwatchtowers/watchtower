@@ -176,7 +176,9 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 }
 
 // workbenchOf is the named workbench, else the one the session is bound to,
-// checked to exist.
+// checked to exist. On the orchestrator chat surface id is always 0 (the
+// registry refuses a workbench_id there), so get_agent_session reads the
+// chat's own workbench.
 func workbenchOf(d *db.DB, b tools.Binding, id int64) (int64, error) {
 	if id == 0 {
 		id = b.WorkbenchID

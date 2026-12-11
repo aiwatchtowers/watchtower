@@ -136,6 +136,11 @@ type Binding struct {
 	// child's gate). ProposeSessionCall requires it and stores it on the row;
 	// only that token claims, finishes or cancels the row. Unused elsewhere.
 	SessionToken string
+	// TurnGate, when set, is asked before any write call is admitted: nil
+	// lets it through, an error refuses it and writes nothing. The
+	// orchestrator chat sets it from its turn's origin and grants (spec
+	// 2026-12-09-watchman-orchestrator-design §6.6); reads never pass it.
+	TurnGate func(tool string, args json.RawMessage) error
 }
 
 // live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
@@ -496,6 +501,17 @@ func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 			chat.InputSchema = t.chatSchema
 		}
 		out[i] = &chat
+	}
+	if b.Surface == SurfaceOrchestrator {
+		// The console chat's tools work on its own workbench: none offers
+		// workbench_id (orchestratorWorkbench refuses it).
+		for i, t := range out {
+			if s := withoutWorkbenchArg(t.InputSchema); s != t.InputSchema {
+				c := *t
+				c.InputSchema = s
+				out[i] = &c
+			}
+		}
 	}
 	return out, err
 }
@@ -878,6 +894,15 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err != nil {
 		return nil, b, err
 	}
+	if b.TurnGate != nil {
+		if err := b.TurnGate(t.Name, args); err != nil {
+			return nil, b, &ValidationError{Msg: err.Error()}
+		}
+	} else if b.Surface == SurfaceOrchestrator {
+		// The console chat writes only inside an owner's turn whose origin
+		// was read (cmd's checkOrchestratorBinding sets the gate).
+		return nil, b, &ValidationError{Msg: "this turn's origin is unknown, so it only reads"}
+	}
 	if t.ValidateBinding != nil {
 		if err := t.ValidateBinding(b, args); err != nil {
 			return nil, b, err
@@ -893,7 +918,7 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err := t.scope(ctx, r.db, args, b); err != nil {
 		return nil, b, err
 	}
-	if t.AcceptsWorkbenchArg && KnownChatSurface(b.Surface) {
+	if t.AcceptsWorkbenchArg && KnownChatSurface(b.Surface) && b.Surface != SurfaceOrchestrator {
 		// A chat row keeps the chat's context, not the workbench's
 		// (newProposalRow): the resolved workbench rides in its args.
 		if args, err = pinWorkbenchArg(args, b.WorkbenchID); err != nil {
@@ -1108,6 +1133,10 @@ func bindingOf(row *db.AgentAction) Binding {
 	switch row.ContextType {
 	case WorkbenchContextType:
 		// A malformed id leaves WorkbenchID 0, which every workbench tool refuses.
+		b.WorkbenchID, _ = strconv.ParseInt(row.ContextID, 10, 64)
+	case db.OrchestratorContextType:
+		// The console chat's row keeps its context, the workbench id: its
+		// args never name one (orchestratorWorkbench).
 		b.WorkbenchID, _ = strconv.ParseInt(row.ContextID, 10, 64)
 	case AutomationContextType:
 		// A malformed id leaves AutomationRunID 0: no run, so no grant.

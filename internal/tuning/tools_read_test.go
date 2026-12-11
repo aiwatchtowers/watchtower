@@ -205,6 +205,23 @@ func TestGetAgentSession(t *testing.T) {
 	require.ErrorContains(t, err, "workbench 99 not found")
 }
 
+// TestGetAgentSession_OrchestratorChat: the project console chat reads a
+// session of its own workbench without naming one (spec
+// 2026-12-09-watchman-orchestrator-design §6.2), and cannot name another.
+func TestGetAgentSession_OrchestratorChat(t *testing.T) {
+	f := newFixture(t)
+	b := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 1, ContextType: db.OrchestratorContextType,
+		ContextID: fmt.Sprint(f.wb), WorkbenchID: f.wb}
+	res, err := f.reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(`{"session":"s-1"}`), b)
+	require.NoError(t, err)
+	raw, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"uuid":"s-1"`)
+
+	_, err = f.reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(`{"session":"s-1","workbench_id":99}`), b)
+	require.ErrorContains(t, err, "leave workbench_id out")
+}
+
 func TestGetLLMUsage_Period(t *testing.T) {
 	f := newFixture(t)
 	got, err := f.call(t, "get_llm_usage", `{"period":"7d"}`)

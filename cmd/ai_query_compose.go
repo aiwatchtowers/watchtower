@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 
@@ -55,6 +56,59 @@ var composeKinds = map[string]composeKind{
 		NotThisKind: inboxtune.ErrNotATuneChat, Compose: inboxtune.Compose},
 	db.WatchmanGoalContextType: {Surface: watchmangoal.ChatSurface, ContextID: watchmanChatTarget,
 		NotThisKind: watchmangoal.ErrNotAGoalChat, Compose: composeWatchmanGoal},
+	db.OrchestratorContextType: {Surface: tools.SurfaceOrchestrator, ContextID: orchestratorContextID,
+		NotThisKind: orchestrator.ErrNotOrchestratorChat, Compose: composeOrchestrator},
+}
+
+func orchestratorContextID(ctx context.Context, d *db.DB, conv int64) (string, error) {
+	return orchestrator.ContextID(ctx, d, conv)
+}
+
+// The origin of a console turn (--turn-origin, --turn-grants,
+// --turn-sent-at): what its tools may write (orchestrator.ParseAccess).
+var aiFlagTurnOrigin, aiFlagTurnGrants, aiFlagTurnSentAt string
+
+// phoneTurnMaxAge is how old a phone turn may be and still act: an older one
+// (a queued send that arrives late) reads only.
+const phoneTurnMaxAge = 10 * time.Minute
+
+// orchestratorTurnOrigin is the origin the turn's tools get: a phone turn
+// sent more than phoneTurnMaxAge before now, or with no readable sent time,
+// is stale.
+func orchestratorTurnOrigin(now time.Time) string {
+	if aiFlagTurnOrigin != orchestrator.OriginPhone {
+		return aiFlagTurnOrigin
+	}
+	sent, err := time.Parse(time.RFC3339, aiFlagTurnSentAt)
+	if err != nil || now.Sub(sent) > phoneTurnMaxAge {
+		return orchestrator.OriginStale
+	}
+	return orchestrator.OriginPhone
+}
+
+// setOrchestratorTurnEnv hands the console turn's id and origin to its MCP
+// child (with transport.Options.MCPEnvVars).
+func setOrchestratorTurnEnv(now time.Time) error {
+	for name, value := range map[string]string{
+		orchestrator.TurnEnv:   aiFlagTurn,
+		orchestrator.OriginEnv: orchestratorTurnOrigin(now),
+		orchestrator.GrantsEnv: aiFlagTurnGrants,
+	} {
+		if err := os.Setenv(name, value); err != nil {
+			return fmt.Errorf("setting %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// composeLive is the session host's view a console turn's brief reads
+// (hostRuns on the run's config); runAIQuery sets it. nil: the brief says
+// the session states are unknown.
+var composeLive orchestrator.Live
+
+func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
+	_ func(string, ...any)) (system, prompt string, err error) {
+	return orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
 }
 
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
@@ -104,6 +158,9 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		if cmd.Flags().Changed("expect-reply") {
 			return errors.New("--expect-reply needs --compose")
 		}
+		if cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at") {
+			return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
+		}
 		return nil
 	}
 	kind, known := composeKinds[aiFlagCompose]
@@ -118,6 +175,9 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		return fmt.Errorf("--compose %s mounts only --tools chat --surface %s", aiFlagCompose, kind.Surface)
 	case aiFlagContextType != "" && aiFlagContextType != aiFlagCompose:
 		return fmt.Errorf("--compose %s needs --context-type %s, got %q", aiFlagCompose, aiFlagCompose, aiFlagContextType)
+	case aiFlagCompose != db.OrchestratorContextType &&
+		(cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at")):
+		return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
 	case cmd.Flags().Changed("read-folder") || cmd.Flags().Changed("read-folder-ask") || cmd.Flags().Changed("read-folder-round"):
 		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", aiFlagCompose)
 	}
@@ -199,6 +259,14 @@ func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text 
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
+	}
+	if !exists && aiFlagCompose == db.OrchestratorContextType {
+		// A console chat's turn key outlives Clear (orchestrator_turns), so
+		// a resend after Clear is found too.
+		_, exists, err = db.OrchestratorTurn(database, aiFlagConversation, aiFlagTurn)
+		if err != nil {
+			return nil, fmt.Errorf("--compose: %w", err)
+		}
 	}
 	if exists {
 		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,

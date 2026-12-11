@@ -67,6 +67,9 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
 			return nil, err
 		}
+		if err := recordOrchestratorTurnTx(tx, conv, turnID, et.OwnerID, s.now()); err != nil {
+			return nil, err
+		}
 	}
 	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, provider)
 		VALUES (?, 'assistant', '', ?, ?, 'partial', ?)`, conv, now, turnID, sql.NullString{String: provider, Valid: provider != ""})
@@ -80,6 +83,20 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, fmt.Errorf("starting embedded chat turn: %w", err)
 	}
 	return et, nil
+}
+
+// recordOrchestratorTurnTx keeps a console chat turn's key beside its owner
+// message (spec 2026-12-09-watchman-orchestrator-design §6.6): Clear deletes
+// the messages, the key stays, so a resend of the turn is still found.
+func recordOrchestratorTurnTx(tx *sql.Tx, conv int64, turnID string, ownerID int64, at time.Time) error {
+	var contextType sql.NullString
+	if err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, conv).Scan(&contextType); err != nil {
+		return fmt.Errorf("reading chat conversation %d: %w", conv, err)
+	}
+	if contextType.String != db.OrchestratorContextType || turnID == "" {
+		return nil
+	}
+	return db.InsertOrchestratorTurnTx(tx, turnID, conv, ownerID, at)
 }
 
 // Done reports whether the turn's end is on disk.
