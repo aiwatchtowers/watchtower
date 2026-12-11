@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"math/rand"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,11 +44,25 @@ func (g *mediaTestGen) GenerateWithImage(context.Context, string, string, string
 	return `{"title":"Chart","description":"The image shows a chart.","text":"","keys":[]}`, &digest.Usage{Tokens: llmusage.Tokens{Input: 4, Output: 2}}, nil
 }
 
-// mediaTestOpener serves one noise PNG for every item.
-type mediaTestOpener struct{ opens atomic.Int32 }
+// mediaTestOpener serves one noise PNG for every item and records the
+// locators it was handed.
+type mediaTestOpener struct {
+	opens    atomic.Int32
+	mu       sync.Mutex
+	locators []string
+}
 
-func (o *mediaTestOpener) Open(context.Context, db.MediaItem, int64) (io.ReadCloser, string, error) {
+func (o *mediaTestOpener) opened() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.locators...)
+}
+
+func (o *mediaTestOpener) Open(_ context.Context, it db.MediaItem, _ int64) (io.ReadCloser, string, error) {
 	o.opens.Add(1)
+	o.mu.Lock()
+	o.locators = append(o.locators, it.Locator)
+	o.mu.Unlock()
 	rng := rand.New(rand.NewSource(1))
 	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
 	for i := range img.Pix {
@@ -60,26 +75,74 @@ func (o *mediaTestOpener) Open(context.Context, db.MediaItem, int64) (io.ReadClo
 	return io.NopCloser(&b), "image/png", nil
 }
 
-// seedPendingMedia records one pending image and one pending link on a
-// Slack message and returns their ids.
-func seedPendingMedia(t *testing.T, database *db.DB) (imageID, linkID int64) {
+// mediaTestParent is the Slack message every seeded media row hangs on.
+var mediaTestParent = db.MediaParent{Kind: "slack", SlackChannelID: "1:CM", SlackTS: "1758000000.000100"}
+
+// seedMediaParent opens media recording and inserts the Slack message the
+// rows hang on.
+func seedMediaParent(t *testing.T, database *db.DB) {
 	t.Helper()
 	require.NoError(t, database.SetMediaStartAt(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)))
 	_, err := database.Exec(`INSERT INTO channels (id, name, type) VALUES ('1:CM', 'media', 'public')`)
 	require.NoError(t, err)
 	_, err = database.Exec(`INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:CM', '1758000000.000100', '1:U1', 'look')`)
 	require.NoError(t, err)
-	p := db.MediaParent{Kind: "slack", SlackChannelID: "1:CM", SlackTS: "1758000000.000100", ContentAt: time.Now()}
-	_, err = db.RecordMedia(context.Background(), database, p, []db.MediaFound{
+}
+
+// seedPendingMedia records one pending Slack-file image and returns its id.
+func seedPendingMedia(t *testing.T, database *db.DB) (imageID int64) {
+	t.Helper()
+	seedMediaParent(t, database)
+	p := mediaTestParent
+	p.ContentAt = time.Now()
+	_, err := db.RecordMedia(context.Background(), database, p, []db.MediaFound{
 		{Kind: "image", Locator: "F1", MediaType: "image/png"},
-		// A synced host: the fetcher's check refuses it before any DNS
-		// lookup or socket, so no test touches the network.
-		{Kind: "link", Locator: "url:https://linear.app/a", FetchURL: "https://linear.app/a", ContentKey: "url:https://linear.app/a"},
 	})
 	require.NoError(t, err)
 	require.NoError(t, database.QueryRow(`SELECT id FROM media_items WHERE kind = 'image'`).Scan(&imageID))
-	require.NoError(t, database.QueryRow(`SELECT id FROM media_items WHERE kind = 'link'`).Scan(&linkID))
-	return imageID, linkID
+	return imageID
+}
+
+// insertStrayLinkMedia inserts by direct SQL, as an older binary would have
+// recorded them (RecordMedia refuses both), a pending link row and a pending
+// external "url:" image row on the seeded message, and returns their ids.
+func insertStrayLinkMedia(t *testing.T, database *db.DB) (linkID, urlImageID int64) {
+	t.Helper()
+	p := mediaTestParent
+	insert := func(kind, u string) int64 {
+		res, err := database.Exec(`INSERT INTO media_items (slack_channel_id, slack_ts, parent_kind, parent_key, scope,
+				content_at, kind, locator, fetch_url, content_key, status)
+			VALUES (?, ?, 'slack', ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+			p.SlackChannelID, p.SlackTS, p.Key(), p.Scope(), time.Now().UTC().Format(time.RFC3339),
+			kind, "url:"+u, u, "url:"+u)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	return insert("link", "https://example.com/a"), insert("image", "https://example.com/pic.png")
+}
+
+func mediaRowExists(t *testing.T, database *db.DB, id int64) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT count(*) FROM media_items WHERE id = ?`, id).Scan(&n))
+	return n > 0
+}
+
+func pipelineRunErrors(t *testing.T, database *db.DB, pipeline string) []string {
+	t.Helper()
+	rows, err := database.Query(`SELECT COALESCE(error_msg, '') FROM pipeline_runs WHERE pipeline = ? ORDER BY id`, pipeline)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	require.NoError(t, rows.Err())
+	return out
 }
 
 func newMediaTestPipeline(d *Daemon, database *db.DB, gen digest.Generator, op media.Opener) {
@@ -106,7 +169,7 @@ func assertMediaUntouched(t *testing.T, database *db.DB, ids ...int64) {
 func TestPhaseMediaDescribe_KnowledgeOffWritesNothing(t *testing.T) {
 	d, database := newKnowledgeTestDaemon(t)
 	d.config.Knowledge.Enabled = false
-	img, link := seedPendingMedia(t, database)
+	img := seedPendingMedia(t, database)
 	gen, op := &mediaTestGen{}, &mediaTestOpener{}
 	newMediaTestPipeline(d, database, gen, op)
 
@@ -114,14 +177,14 @@ func TestPhaseMediaDescribe_KnowledgeOffWritesNothing(t *testing.T) {
 
 	assert.Zero(t, gen.calls.Load(), "no model call")
 	assert.Zero(t, op.opens.Load(), "no download")
-	assertMediaUntouched(t, database, img, link)
+	assertMediaUntouched(t, database, img)
 	assert.Zero(t, countPipelineRuns(t, database, "media-describe"))
 }
 
 func TestPhaseMediaDescribe_NoPlanGate(t *testing.T) {
 	d, database := newKnowledgeTestDaemon(t)
 	d.config.Knowledge.Enabled = true
-	img, _ := seedPendingMedia(t, database)
+	img := seedPendingMedia(t, database)
 	gen, op := &mediaTestGen{}, &mediaTestOpener{}
 	newMediaTestPipeline(d, database, gen, op)
 	require.NoError(t, database.UpsertPlanUsageStatus(db.PlanUsageStatus{State: "ok", UpdatedAt: time.Now(),
@@ -137,7 +200,7 @@ func TestPhaseMediaDescribe_NoPlanGate(t *testing.T) {
 func TestPhaseMediaDescribe_ErrorDoesNotStopKnowledgeIndex(t *testing.T) {
 	d, database := newKnowledgeTestDaemon(t)
 	d.config.Knowledge.Enabled = true
-	img, _ := seedPendingMedia(t, database)
+	img := seedPendingMedia(t, database)
 	gen := &mediaTestGen{fail: true}
 	newMediaTestPipeline(d, database, gen, &mediaTestOpener{})
 
@@ -166,18 +229,84 @@ func TestPhaseMediaDescribe_IdleCycleWritesNoRun(t *testing.T) {
 	assert.Zero(t, gen.calls.Load())
 }
 
-func TestPhaseMediaDescribe_RefusedLinkNeverFetched(t *testing.T) {
+// An idle cycle (no image to describe) still sweeps the link rows and
+// external "url:" image rows an older binary left: both are deleted, none
+// is opened, and the clean idle cycle writes no pipeline_runs row.
+func TestPhaseMediaDescribe_IdleCycleSweepsLinkRows(t *testing.T) {
 	d, database := newKnowledgeTestDaemon(t)
 	d.config.Knowledge.Enabled = true
-	_, link := seedPendingMedia(t, database)
-	newMediaTestPipeline(d, database, &mediaTestGen{}, &mediaTestOpener{})
+	seedMediaParent(t, database)
+	link, urlImg := insertStrayLinkMedia(t, database)
+	gen, op := &mediaTestGen{}, &mediaTestOpener{}
+	newMediaTestPipeline(d, database, gen, op)
 
 	d.phaseMediaDescribe(context.Background())
 
-	var status, class string
-	require.NoError(t, database.QueryRow(`SELECT status, error FROM media_items WHERE id = ?`, link).Scan(&status, &class))
-	assert.Equal(t, "unreachable", status)
-	assert.Equal(t, "refused", class)
+	assert.False(t, mediaRowExists(t, database, link), "the link row is swept")
+	assert.False(t, mediaRowExists(t, database, urlImg), "the url: image row is swept")
+	assert.Zero(t, op.opens.Load(), "nothing is opened")
+	assert.Zero(t, gen.calls.Load())
+	assert.Zero(t, countPipelineRuns(t, database, "media-describe"), "a clean idle cycle writes no run row")
+}
+
+// With images to describe, the cycle sweeps the stray link rows first and
+// describes the file images; no link row reaches an opener.
+func TestPhaseMediaDescribe_SweepsLinksAndDescribesImages(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	img := seedPendingMedia(t, database)
+	link, urlImg := insertStrayLinkMedia(t, database)
+	gen, op := &mediaTestGen{}, &mediaTestOpener{}
+	newMediaTestPipeline(d, database, gen, op)
+
+	d.phaseMediaDescribe(context.Background())
+
+	assert.False(t, mediaRowExists(t, database, link))
+	assert.False(t, mediaRowExists(t, database, urlImg))
+	assert.Equal(t, []string{"F1"}, op.opened(), "only the file image is opened")
+	var status string
+	require.NoError(t, database.QueryRow(`SELECT status FROM media_items WHERE id = ?`, img).Scan(&status))
+	assert.Equal(t, "ok", status)
+	assert.Equal(t, []string{""}, pipelineRunErrors(t, database, "media-describe"))
+}
+
+// A sweep that fails is not an idle cycle: it is logged and one
+// media-describe run row carries the error, even with nothing to describe.
+func TestPhaseMediaDescribe_SweepErrorOnIdleCycleWritesRun(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	gen, op := &mediaTestGen{}, &mediaTestOpener{}
+	newMediaTestPipeline(d, database, gen, op)
+	d.sweepLinkMedia = func(context.Context) (int64, error) { return 0, errors.New("sweep broke") }
+
+	d.phaseMediaDescribe(context.Background())
+
+	runs := pipelineRunErrors(t, database, "media-describe")
+	require.Len(t, runs, 1)
+	assert.Contains(t, runs[0], "sweep broke")
+	assert.Zero(t, op.opens.Load())
+	assert.Zero(t, gen.calls.Load())
+}
+
+// With pending images a failing sweep is carried on the cycle's run row and
+// the images are still described.
+func TestPhaseMediaDescribe_SweepErrorWithPendingStillDescribes(t *testing.T) {
+	d, database := newKnowledgeTestDaemon(t)
+	d.config.Knowledge.Enabled = true
+	img := seedPendingMedia(t, database)
+	gen, op := &mediaTestGen{}, &mediaTestOpener{}
+	newMediaTestPipeline(d, database, gen, op)
+	d.sweepLinkMedia = func(context.Context) (int64, error) { return 0, errors.New("sweep broke") }
+
+	d.phaseMediaDescribe(context.Background())
+
+	runs := pipelineRunErrors(t, database, "media-describe")
+	require.Len(t, runs, 1)
+	assert.Contains(t, runs[0], "sweep broke")
+	var status string
+	require.NoError(t, database.QueryRow(`SELECT status FROM media_items WHERE id = ?`, img).Scan(&status))
+	assert.Equal(t, "ok", status, "the describe work goes on")
+	assert.Equal(t, []string{"F1"}, op.opened())
 }
 
 // offOpener answers every item with its source off: the row only waits.
@@ -191,7 +320,7 @@ func (o *offOpener) Open(context.Context, db.MediaItem, int64) (io.ReadCloser, s
 func TestPhaseMediaDescribe_OnlyWaitingRowsIsIdle(t *testing.T) {
 	d, database := newKnowledgeTestDaemon(t)
 	d.config.Knowledge.Enabled = true
-	img, _ := seedPendingMedia(t, database)
+	img := seedPendingMedia(t, database)
 	op := &offOpener{}
 	newMediaTestPipeline(d, database, &mediaTestGen{}, op)
 
