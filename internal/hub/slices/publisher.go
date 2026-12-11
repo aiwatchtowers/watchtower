@@ -198,6 +198,9 @@ type CycleReport struct {
 	// Joined is the kinds a PublishNow brought into the cycle after it
 	// began (not among the kinds it was asked for).
 	Joined []Kind
+	// pastRetryStarted is each kind the cycle started (read its source)
+	// with the past-retry mark it held then: Run clears those marks only.
+	pastRetryStarted map[Kind]uint64
 }
 
 // Publisher is the slice publisher. PublishSoon is safe from any goroutine;
@@ -362,16 +365,31 @@ func (p *Publisher) pastRetryMarks() map[Kind]uint64 {
 	return maps.Clone(p.pastRetry)
 }
 
-// clearPastRetry clears the marks of seen that a cycle tried, unless a
-// PublishPastRetry marked the kind again since seen was read.
-func (p *Publisher) clearPastRetry(seen map[Kind]uint64, tried []Kind) {
-	if len(seen) == 0 {
+// startPastRetry notes, as a cycle starts kind k, the past-retry mark k
+// holds (none: nothing to note).
+func (p *Publisher) startPastRetry(k Kind, rep *CycleReport) {
+	p.mu.Lock()
+	seq, ok := p.pastRetry[k]
+	p.mu.Unlock()
+	if !ok {
+		return
+	}
+	if rep.pastRetryStarted == nil {
+		rep.pastRetryStarted = map[Kind]uint64{}
+	}
+	rep.pastRetryStarted[k] = seq
+}
+
+// clearPastRetry clears the marks a cycle started, unless a
+// PublishPastRetry marked the kind again since it started.
+func (p *Publisher) clearPastRetry(started map[Kind]uint64) {
+	if len(started) == 0 {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, k := range tried {
-		if seq, ok := seen[k]; ok && p.pastRetry[k] == seq {
+	for k, seq := range started {
+		if p.pastRetry[k] == seq {
 			delete(p.pastRetry, k)
 		}
 	}
@@ -706,10 +724,12 @@ func (p *Publisher) Run(ctx context.Context) error {
 				retryOn = k
 			}
 		}
-		// A past-retry mark drops the kind's own backoff, never the relay's
-		// retry_after_s; the marked kind goes once nothing holds it.
+		// A past-retry mark drops the kind's own backoff and retry hold,
+		// never the relay's retry_after_s; the marked kind goes once nothing
+		// holds it.
 		marks := p.pastRetryMarks()
 		for k := range marks {
+			delete(backoff, k)
 			if retrying[k] && !rateLimited[k] {
 				delete(held, k)
 				delete(retrying, k)
@@ -786,16 +806,12 @@ func (p *Publisher) Run(ctx context.Context) error {
 				tried = p.sourceKinds()
 			}
 			tried = append(slices.Clone(tried), rep.Joined...)
-			var spent []Kind
 			for _, k := range tried {
-				if _, deferred := rep.Deferred[k]; !deferred {
-					spent = append(spent, k)
-					if !slices.Contains(rep.Unfinished, k) {
-						delete(backoff, k)
-					}
+				if _, deferred := rep.Deferred[k]; !deferred && !slices.Contains(rep.Unfinished, k) {
+					delete(backoff, k)
 				}
 			}
-			p.clearPastRetry(marks, spent)
+			p.clearPastRetry(rep.pastRetryStarted)
 			for _, k := range rep.Unfinished {
 				b := backoff[k]
 				kerr := rep.retryErr(k, err)
@@ -897,6 +913,14 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 			todo = append(todo, k)
 		}
 	}
+	// A kind asked for that this cycle cannot publish (no source, no
+	// linked phone) is settled: its past-retry mark goes, or Run would ask
+	// for it again at once.
+	for _, k := range kinds {
+		if !slices.Contains(todo, k) {
+			p.startPastRetry(k, &rep)
+		}
+	}
 	var (
 		errs             []error
 		tried, published int
@@ -923,6 +947,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		}
 		tried++
 		skipped := len(rep.Skipped)
+		p.startPastRetry(k, &rep)
 		wrote, err := p.publishKind(ctx, k, srcs, &rep)
 		if err == nil && !slices.Contains(rep.Failed, k) {
 			p.kindPublished(k)

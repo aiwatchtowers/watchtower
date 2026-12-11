@@ -169,3 +169,142 @@ func TestPublishPastRetryKeepsTheRelaysRetryAfter(t *testing.T) {
 		t.Fatalf("read %d times when retry_after_s ran out, want 3", n)
 	}
 }
+
+// runFakeHook is runFake with Run's past-retry hook set before Run starts.
+func (r *rig) runFakeHook(hook func(*Publisher), sources ...Source) *runner {
+	r.t.Helper()
+	ft := newFakeTime()
+	p := r.publisherWith(Config{Clock: ft.Now}, sources...)
+	p.pastRetryHook = func() { hook(p) }
+	ft.drive(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Run(ctx) }()
+	r.t.Cleanup(func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			r.t.Errorf("Run = %v", err)
+		}
+	})
+	ru := &runner{t: r.t, ft: ft, p: p}
+	ru.settle(0)
+	return ru
+}
+
+// An epoch rotation that stops the cycle before a marked kind's turn
+// keeps that kind's past-retry mark: it goes at once after the abort, not
+// after the abort's backoff.
+func TestPastRetryMarkSurvivesAnEpochAbortBeforeItsTurn(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	target, workbench := &fakeSource{kind: "target"}, &fakeSource{kind: "workbench"}
+	target.set(item("1", `{"v":0}`))
+	workbench.set(item("1", `{"v":0}`))
+	var armed atomic.Bool
+	ru := r.runFakeHook(func(p *Publisher) {
+		if armed.CompareAndSwap(true, false) {
+			p.PublishNow("target") // the same cycle as the marked workbench
+		}
+	}, target, workbench)
+	ru.step(RelaySpacing)
+	target.set(item("1", `{"v":1}`))
+	target.during = func() {
+		target.mu.Lock()
+		target.during = nil
+		target.mu.Unlock()
+		if err := r.kr.Rotate(identity.ReasonManual); err != nil {
+			t.Error(err)
+		}
+	}
+	workbench.set(item("1", `{"v":1}`))
+	armed.Store(true)
+	n := ru.ft.armedCount()
+	ru.p.PublishPastRetry("workbench")
+	ru.settle(n)
+	if n := len(target.readTimes()); n != 2 {
+		t.Fatalf("target read %d times, want 2 (start + the aborted cycle)", n)
+	}
+	if n := len(workbench.readTimes()); n != 2 {
+		t.Fatalf("the marked kind the abort never started read %d times, want 2 (start + at once after the abort)", n)
+	}
+}
+
+// A past-retry mark set after Run read the marks, for a kind the cycle
+// then joined, is spent by that cycle (no extra read); one set while the
+// kind's own read runs survives it (the kind goes again).
+func TestPastRetryMarkClearsOnlyWhatTheCycleStarted(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	target, track, workbench := &fakeSource{kind: "target"}, &fakeSource{kind: "track"}, &fakeSource{kind: "workbench"}
+	target.set(item("1", `{"v":0}`))
+	track.set(item("1", `{"v":0}`))
+	workbench.set(item("1", `{"v":0}`))
+	ru := r.runFake(target, track, workbench)
+	ru.step(RelaySpacing)
+	target.during = func() {
+		target.mu.Lock()
+		target.during = nil
+		target.mu.Unlock()
+		ru.p.PublishPastRetry("workbench") // joins this cycle before track
+	}
+	n := ru.ft.armedCount()
+	ru.p.PublishNow("target", "track")
+	ru.settle(n)
+	if n := len(track.readTimes()); n != 2 {
+		t.Fatalf("track read %d times, want 2", n)
+	}
+	if n := len(workbench.readTimes()); n != 2 {
+		t.Fatalf("the joined kind read %d times, want 2", n)
+	}
+	n = ru.ft.armedCount()
+	ru.p.poke()
+	ru.settle(n)
+	if n := len(workbench.readTimes()); n != 2 {
+		t.Fatalf("the joined kind's mark outlived the cycle that read it: %d reads, want 2", n)
+	}
+
+	workbench.during = func() {
+		workbench.mu.Lock()
+		workbench.during = nil
+		workbench.mu.Unlock()
+		ru.p.PublishPastRetry("workbench") // a newer mark, mid-read
+	}
+	ru.publishNow("workbench")
+	if n := len(workbench.readTimes()); n != 4 {
+		t.Fatalf("a mark set during the kind's own read: %d reads, want 4 (it goes again)", n)
+	}
+}
+
+// PublishPastRetry keeps the relay's RATE_LIMITED hold but resets the
+// publisher's own backoff: a failure after the relay's time retries after
+// RetryFirst, not after the doubled backoff from before.
+func TestPublishPastRetryResetsTheOwnBackoffUnderARateLimit(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	src.set(item("1", `{"v":0}`))
+	ru := r.runFake(src)
+	ru.step(RelaySpacing)
+	r.tr.FailNext("save", transport.ErrUnavailable)
+	r.tr.FailNext("save", transport.ErrUnavailable)
+	r.tr.FailNext("save", rateLimited(30))
+	r.tr.FailNext("save", transport.ErrUnavailable)
+	src.set(item("1", `{"v":1}`))
+	ru.publishNow("target") // fails: backoff 1 s
+	ru.step(RetryFirst)     // fails: backoff 2 s
+	ru.step(2 * RetryFirst) // RATE_LIMITED: held 30 s
+	if n := len(src.readTimes()); n != 4 {
+		t.Fatalf("read %d times, want 4 (start + three failed saves)", n)
+	}
+	n := ru.ft.armedCount()
+	ru.p.PublishPastRetry("target")
+	ru.settle(n)
+	if n := len(src.readTimes()); n != 4 {
+		t.Fatalf("PublishPastRetry went past the relay's retry_after_s: %d reads", n)
+	}
+	ru.step(30 * time.Second) // fails again: the reset backoff waits RetryFirst
+	if n := len(src.readTimes()); n != 5 {
+		t.Fatalf("read %d times when retry_after_s ran out, want 5", n)
+	}
+	ru.step(RetryFirst)
+	if n := len(src.readTimes()); n != 6 {
+		t.Fatalf("read %d times RetryFirst after the failure, want 6 (the own backoff was reset)", n)
+	}
+}
