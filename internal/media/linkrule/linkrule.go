@@ -1,7 +1,9 @@
-// Package linkrule normalizes host names the way a company bundle's
-// link_deny_hosts are checked (companybundle). Watchtower never opens a
-// link from synced content (KB-04), so no URL rule lives here any more. It
-// is a leaf (the standard library and golang.org/x/net/idna only).
+// Package linkrule normalizes host names. No production code calls it:
+// Watchtower never opens a link from synced content (KB-04), so no URL rule
+// lives here any more. It is kept so companybundle's tests can check that
+// the link_deny_hosts a bundle accepts are already in normalized form. It
+// is a leaf (the standard library and golang.org/x/net/idna only;
+// TestLinkrule_IsLeaf).
 package linkrule
 
 import (
