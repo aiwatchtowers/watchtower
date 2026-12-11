@@ -308,3 +308,72 @@ func TestPublishPastRetryResetsTheOwnBackoffUnderARateLimit(t *testing.T) {
 		t.Fatalf("read %d times RetryFirst after the failure, want 6 (the own backoff was reset)", n)
 	}
 }
+
+// A link-state read that keeps failing while a past-retry mark waits backs
+// off like any failure: the mark drops the kind's retry hold once, not the
+// new hold every failed cycle installs (no hot loop), and it stays until a
+// cycle actually starts the kind.
+func TestPastRetryMarkBacksOffOnALinkedError(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	src.set(kept("1"))
+	ft := newFakeTime()
+	p := r.publisherWith(Config{Clock: ft.Now}, src)
+	var failing, calls atomic.Int32
+	p.c.Linked = func() (bool, error) {
+		calls.Add(1)
+		if failing.Load() > 0 {
+			failing.Add(-1)
+			return false, errors.New("hubstate.db: disk I/O error")
+		}
+		return true, nil
+	}
+	ft.drive(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run = %v", err)
+		}
+	})
+	ru := &runner{t: t, ft: ft, p: p}
+	ru.settle(0) // the kept record: retried in RetryFirst
+	src.set()
+	failing.Store(3)
+	base := calls.Load()
+	n := ft.armedCount()
+	p.PublishPastRetry("target")
+	ru.settle(n)
+	if got := calls.Load() - base; got != 1 {
+		t.Fatalf("link state read %d times before the first wait, want 1 (no hot loop)", got)
+	}
+	// Each later failure waits its backoff too: one link-state read per
+	// step (the heartbeat kind's own retries share the reads).
+	for range 2 {
+		before := calls.Load()
+		ru.step(RetryFirst)
+		if got := calls.Load() - before; got > 1 {
+			t.Fatalf("link state read %d times in one RetryFirst step, want at most 1", got)
+		}
+	}
+	if n := len(src.readTimes()); n != 1 {
+		t.Fatalf("source read %d times while the link state failed, want 1", n)
+	}
+	for range 8 {
+		if failing.Load() == 0 && len(src.readTimes()) == 2 {
+			break
+		}
+		ru.step(RetryFirst)
+	}
+	if n := len(src.readTimes()); n != 2 {
+		t.Fatalf("source read %d times once the link state read, want 2 (the kind went once the link state read)", n)
+	}
+	n = ft.armedCount()
+	p.poke()
+	ru.settle(n)
+	if n := len(src.readTimes()); n != 2 {
+		t.Fatalf("the mark outlived the cycle that started the kind: %d reads, want 2", n)
+	}
+}

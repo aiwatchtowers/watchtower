@@ -690,6 +690,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 	backoff := map[Kind]time.Duration{} // each failing kind's own backoff
 	retrying := map[Kind]bool{}         // kinds whose held time is a retry, not their spacing
 	rateLimited := map[Kind]bool{}      // of retrying, those the relay's RATE_LIMITED holds
+	applied := map[Kind]uint64{}        // the past-retry mark each kind's holds were dropped for
 	var retryOn transport.Kind          // the transport the retries above failed on
 	nextFull := p.mono()
 	for {
@@ -726,9 +727,20 @@ func (p *Publisher) Run(ctx context.Context) error {
 		}
 		// A past-retry mark drops the kind's own backoff and retry hold,
 		// never the relay's retry_after_s; the marked kind goes once nothing
-		// holds it.
+		// holds it. Each mark drops them once: a cycle that fails before it
+		// starts the kind (the link state unreadable) keeps the mark and
+		// backs off like any failure, rather than going again at once.
 		marks := p.pastRetryMarks()
-		for k := range marks {
+		for k := range applied {
+			if _, ok := marks[k]; !ok {
+				delete(applied, k)
+			}
+		}
+		for k, seq := range marks {
+			if applied[k] == seq {
+				continue
+			}
+			applied[k] = seq
 			delete(backoff, k)
 			if retrying[k] && !rateLimited[k] {
 				delete(held, k)
@@ -812,6 +824,14 @@ func (p *Publisher) Run(ctx context.Context) error {
 				}
 			}
 			p.clearPastRetry(rep.pastRetryStarted)
+			if rep.Aborted {
+				// An epoch abort is no failure of the kinds it never
+				// started: their marks drop the abort's hold again, so they
+				// go at once.
+				for _, k := range rep.Unfinished {
+					delete(applied, k)
+				}
+			}
 			for _, k := range rep.Unfinished {
 				b := backoff[k]
 				kerr := rep.retryErr(k, err)
