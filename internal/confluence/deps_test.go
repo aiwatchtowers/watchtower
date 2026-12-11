@@ -39,10 +39,11 @@ func moduleImports(t *testing.T, dir string) []string {
 }
 
 // TestConfluence_DoesNotImportMediaPipeline pins Ruling 13: the connector
-// reads the link rules from the leaf internal/media/linkrule only. Importing
-// internal/media (or any other media package) pulls the describe pipeline,
-// the model clients and the knowledge index into every Confluence build.
-// The walk is transitive over the module's own packages.
+// imports no media package. Importing internal/media (or any other media
+// package) pulls the describe pipeline, the model clients and the knowledge
+// index into every Confluence build; since the converter names no link
+// (KB-04) it needs not even the leaf internal/media/linkrule. The walk is
+// transitive over the module's own packages.
 func TestConfluence_DoesNotImportMediaPipeline(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -70,17 +71,13 @@ func TestConfluence_DoesNotImportMediaPipeline(t *testing.T) {
 		}
 	}
 	for imp, from := range seen {
-		if (imp == "watchtower/internal/media" || strings.HasPrefix(imp, "watchtower/internal/media/")) &&
-			imp != "watchtower/internal/media/linkrule" {
-			t.Errorf("internal/confluence depends on %s (imported by %s); use internal/media/linkrule", imp, from)
+		if imp == "watchtower/internal/media" || strings.HasPrefix(imp, "watchtower/internal/media/") {
+			t.Errorf("internal/confluence depends on %s (imported by %s)", imp, from)
 		}
 		for _, f := range forbidden {
 			if imp == f {
 				t.Errorf("internal/confluence depends on %s (imported by %s)", imp, from)
 			}
 		}
-	}
-	if _, ok := seen["watchtower/internal/media/linkrule"]; !ok {
-		t.Error("expected internal/confluence to use internal/media/linkrule; update this guard if the link rules moved")
 	}
 }

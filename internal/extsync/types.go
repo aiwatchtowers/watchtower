@@ -63,7 +63,7 @@ type Item struct {
 	MediaType        string
 	Size             int64
 	MentionedUserIDs []string // author ids referenced in the body (for the users cache)
-	// Media lists the images and links a page or blog post body names
+	// Media lists the attachment images a page or blog post body names
 	// (pages only; an attachment's own image is the engine's to record).
 	Media []MediaRef
 	// MediaUnread: the body could not be parsed for media (a fallback
@@ -72,16 +72,16 @@ type Item struct {
 	MediaUnread bool
 }
 
-// MediaRef is one image or link an item names, handed to the
-// MediaRecorder. Kind is "image" or "link"; Locator identifies it on the
-// item; URL is what a web fetch would GET (external images and links).
+// MediaRef is one image an item names, handed to the MediaRecorder. Kind
+// is "image" (a link is never media: KB-04); Locator identifies it on the
+// item.
 type MediaRef struct {
-	Kind, Locator, URL, Name, Anchor string
+	Kind, Locator, Name, Anchor string
 }
 
 // MediaRecorder records the media of one stored document, replacing
 // whatever it recorded for that document before (the RelinkFunc
-// precedent): refs are the page's images and links, or an image
+// precedent): refs are the page's attachment images, or an image
 // attachment's one image; contentAt is when that content was made. It runs
 // inside the item's write transaction, so its failure rolls the item back.
 // cmd wires the media package's recorder; the engine stays free of it.

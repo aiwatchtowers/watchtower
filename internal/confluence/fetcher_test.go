@@ -966,8 +966,7 @@ func TestPageItemFillsMedia(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []extsync.MediaRef{
 		{Kind: "image", Locator: "att:s.png", Name: "s.png", Anchor: "Shots"},
-		{Kind: "link", Locator: "url:https://example.com/x", URL: "https://example.com/x", Anchor: "Shots"},
-	}, it.Media)
+	}, it.Media, "the page's link is not media")
 }
 
 // A body only the fallback strip could read is marked MediaUnread, so the

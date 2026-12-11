@@ -26,7 +26,7 @@ func dbRecorder(calls *[]mediaCall) MediaRecorder {
 		*calls = append(*calls, mediaCall{extID, refs, contentAt})
 		found := make([]db.MediaFound, 0, len(refs))
 		for _, r := range refs {
-			found = append(found, db.MediaFound{Kind: r.Kind, Locator: r.Locator, FetchURL: r.URL, Name: r.Name, Anchor: r.Anchor})
+			found = append(found, db.MediaFound{Kind: r.Kind, Locator: r.Locator, Name: r.Name, Anchor: r.Anchor})
 		}
 		_, err := db.RecordMedia(ctx, q, db.MediaParent{Kind: "confluence", ExtSourceID: sourceID, ExtID: extID, ContentAt: contentAt},
 			found, "image", "link")
@@ -154,7 +154,7 @@ func TestEngine_PageEditReplacesImagesAndDropsLinks(t *testing.T) {
 	f := newFake()
 	f.addPage("p1", 1, t0)
 	f.find("p1").item.Media = []MediaRef{
-		{Kind: "link", Locator: "url:https://example.com/a", URL: "https://example.com/a"},
+		{Kind: "link", Locator: "url:https://example.com/a"},
 		{Kind: "image", Locator: "att:a.png", Name: "a.png"},
 		{Kind: "image", Locator: "att:b.png", Name: "b.png"},
 	}
@@ -176,7 +176,7 @@ func TestEngine_PageEditReplacesImagesAndDropsLinks(t *testing.T) {
 	f.find("p1").item.Media = []MediaRef{
 		{Kind: "image", Locator: "att:b.png", Name: "b.png"},
 		{Kind: "image", Locator: "att:c.png", Name: "c.png"},
-		{Kind: "link", Locator: "url:https://example.com/c", URL: "https://example.com/c"},
+		{Kind: "link", Locator: "url:https://example.com/c"},
 	}
 	_, err = e.Run(context.Background())
 	require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestStoredTexts_IncludesOKImageMediaOnly(t *testing.T) {
 	f.find("p1").item.Media = []MediaRef{
 		{Kind: "image", Locator: "att:a.png", Name: "a.png"},
 		{Kind: "image", Locator: "att:b.png", Name: "b.png"},
-		{Kind: "link", Locator: "url:https://example.com/a", URL: "https://example.com/a"},
+		{Kind: "link", Locator: "url:https://example.com/a"},
 	}
 	var calls []mediaCall
 	e := New(d, Options{Media: dbRecorder(&calls)})
