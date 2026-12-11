@@ -89,7 +89,13 @@ struct WatchmanGoalSheet: View {
                 Text(WatchmanText.draftFailed).font(.footnote).foregroundStyle(.secondary)
             }
         } header: {
-            Text(WatchmanPhoneText.goal)
+            HStack(spacing: Spacing.small) {
+                Text(WatchmanPhoneText.goal)
+                // The criteria came from the target's draft; the tower notes it on the new goal (task 10b).
+                if let target = form.draftedFrom {
+                    Pill(text: WatchmanPhoneText.draftedFrom(target), tone: .blue).textCase(nil)
+                }
+            }
         } footer: {
             problemText(form.goalProblem)
         }

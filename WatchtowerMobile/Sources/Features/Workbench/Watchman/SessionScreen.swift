@@ -8,6 +8,8 @@ enum WatchmanRoute: Hashable {
     case progress, journal
     case item(Int64)
     case criterion(Int64)
+    /// One of the goal's decisions, by its Watchman item.
+    case decision(Int64)
 }
 
 /// One session as the phone opens it: the Watchman chat while Watchman has the session with a goal, else the
@@ -45,7 +47,7 @@ struct SessionScreenContent: View {
                     replica: replica, sessionID: sessionID, store: store, requester: requester,
                     handOver: model.canHandOver ? { model.openHandOver(targetText: targetText) } : nil)
             case .watchman:
-                WatchmanChatView(model: model, replica: replica) { route = $0 }
+                WatchmanChatView(model: model, feedback: env.watchmanSessions.feedback, replica: replica) { route = $0 }
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -62,7 +64,10 @@ struct SessionScreenContent: View {
             }
         }
         .navigationDestination(item: $route) { route in
-            WatchmanDetailView(model: model, route: route) { self.route = $0 }
+            WatchmanDetailView(
+                model: model, feedback: env.watchmanSessions.feedback, route: route,
+                inChat: model.screen == .watchman ? { self.route = nil } : nil
+            ) { self.route = $0 }
         }
         .sheet(item: Binding(get: { model.form }, set: { if $0 == nil { model.closeForm() } })) { form in
             WatchmanGoalSheet(model: model, form: form, sessionID: sessionID)
