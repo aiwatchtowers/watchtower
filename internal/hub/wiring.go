@@ -324,12 +324,12 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		}
 		w.chatTimer = &chatTimer{
 			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
-			available: h.chatAvailable, now: clock, publish: h.publishSoon,
+			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
 		}
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
-		w.chatTimer.orch = func(ctx context.Context) (string, error) { return sources.OrchestratorTurns(ctx, o.DB, *orch) }
+		w.chatTimer.orch = sources.NewOrchestratorTurnWatch(o.DB, *orch).Read
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}

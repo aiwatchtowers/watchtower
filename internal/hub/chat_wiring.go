@@ -152,13 +152,17 @@ type chatTimer struct {
 	fresh     func(nowMS int64) ([]int64, error)
 	grant     func() (bool, error)
 	available func() (bool, string)
-	// orch (nil = no orchestrator slices) is sources.OrchestratorTurns; a
-	// failed read keeps the last state seen.
+	// orch (nil = no orchestrator slices) is an OrchestratorTurnWatch's
+	// Read; a failed read keeps the last state seen.
 	orch func(ctx context.Context) (string, error)
 	// ctx is run's: a stop ends a read the timer waits on.
 	ctx     context.Context
 	now     func() time.Time
 	publish func(kinds ...hubslices.Kind)
+	// grantMoved (nil = publish) takes the chat kinds when the grant moved
+	// without a control op (the last chat phone removed): past a kind's
+	// failure backoff, as OpAllow does.
+	grantMoved func(kinds ...hubslices.Kind)
 
 	primed                bool
 	lastChat, lastCap     string
@@ -180,10 +184,11 @@ func (c *chatTimer) check() {
 	if fresh, err := c.fresh(now.UnixMilli()); err == nil {
 		c.lastLeases = fmt.Sprint(fresh)
 	}
+	grant := c.lastGrant
 	if g, err := c.grant(); err == nil {
-		c.lastGrant = fmt.Sprint(g)
+		grant = fmt.Sprint(g)
 	}
-	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, c.lastGrant,
+	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, grant,
 		c.tuneLocks(now))
 	on, reason := c.available()
 	capSig := fmt.Sprint(on, reason)
@@ -201,14 +206,17 @@ func (c *chatTimer) check() {
 		if orch != c.lastOrch {
 			c.publish(hubslices.KindOrchestratorChat)
 		}
-		if chat != c.lastChat {
+		switch {
+		case grant != c.lastGrant && c.grantMoved != nil:
+			c.grantMoved(chatKinds...)
+		case chat != c.lastChat:
 			c.publish(chatKinds...)
 		}
 		if capSig != c.lastCap {
 			c.publish(hubslices.KindHeartbeat, hubslices.KindTuneFeed)
 		}
 	}
-	c.primed, c.lastChat, c.lastCap, c.lastOrch = true, chat, capSig, orch
+	c.primed, c.lastChat, c.lastCap, c.lastOrch, c.lastGrant = true, chat, capSig, orch, grant
 }
 
 // tuneLocks is each watched Tune chat with its turn lock's state (a failed

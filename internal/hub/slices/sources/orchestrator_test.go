@@ -658,25 +658,65 @@ func TestOrchestratorSlices_OneWorkbenchFailureKeepsItsRecord(t *testing.T) {
 	}
 }
 
-// TestOrchestratorTurns_ProbeErrorIsAnError: a turn lock that cannot be
-// probed is an error, not a free lock, so the timer keeps the last state.
-func TestOrchestratorTurns_ProbeErrorIsAnError(t *testing.T) {
+// TestOrchestratorTurnWatch_ProbeErrorKeepsThatConversation: a turn lock
+// that cannot be probed keeps its conversation's last state, not a free
+// lock, and the other conversation's lock still moves the signature; a
+// failed conversation list is an error.
+func TestOrchestratorTurnWatch_ProbeErrorKeepsThatConversation(t *testing.T) {
 	fx := newOrchFx(t)
+	wb2 := insertWorkbench(t, fx.d, "acme-api", "/tmp/acme-api")
+	conv2 := lastID(t, exec(t, fx.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb2, 10)))
 	o := fx.opts(true)
-	if sig, err := OrchestratorTurns(context.Background(), fx.d, o); err != nil || !strings.Contains(sig, fmt.Sprintf("%d:false", fx.conv)) {
-		t.Fatalf("signature %q, %v", sig, err)
-	}
-	o.LockPath = func(int64) (string, error) { return "", errors.New("no workspace") }
-	if _, err := OrchestratorTurns(context.Background(), fx.d, o); err == nil {
-		t.Fatal("a failed lock path read as free")
-	}
+	broken := false
 	notDir := filepath.Join(fx.locks, "plain-file")
 	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o.LockPath = func(int64) (string, error) { return filepath.Join(notDir, "x.lock"), nil }
-	if _, err := OrchestratorTurns(context.Background(), fx.d, o); err == nil {
-		t.Fatal("a failed probe read as free")
+	o.LockPath = func(conv int64) (string, error) {
+		if broken && conv == fx.conv {
+			return filepath.Join(notDir, "x.lock"), nil // ENOTDIR
+		}
+		return fx.lockPath(conv)
+	}
+	w := NewOrchestratorTurnWatch(fx.d, o)
+	lock := func(conv int64) func() {
+		path, _ := fx.lockPath(conv)
+		unlock, err := fsutil.LockFile(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return unlock
+	}
+	read := func() string {
+		t.Helper()
+		sig, err := w.Read(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	unlock1 := lock(fx.conv)
+	if sig := read(); !strings.Contains(sig, fmt.Sprintf("%d:true", fx.conv)) || !strings.Contains(sig, fmt.Sprintf("%d:false", conv2)) {
+		t.Fatalf("held turn: %q", sig)
+	}
+	unlock1()
+	broken = true
+	unlock2 := lock(conv2)
+	defer unlock2()
+	if sig := read(); !strings.Contains(sig, fmt.Sprintf("%d:true", fx.conv)) || !strings.Contains(sig, fmt.Sprintf("%d:true", conv2)) {
+		t.Fatalf("a failed probe: want the first conversation's last state and the second's new lock, got %q", sig)
+	}
+	broken = false
+	if sig := read(); !strings.Contains(sig, fmt.Sprintf("%d:false", fx.conv)) {
+		t.Fatalf("after the probe recovers: %q", sig)
+	}
+
+	if err := fx.d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Read(context.Background()); err == nil {
+		t.Fatal("a failed conversation list read as a signature")
 	}
 }
 

@@ -617,6 +617,18 @@ func backgroundAIValue(s aiconsent.State) string {
 	}
 }
 
+// publishPastRetry is publishSoon for a change that must not wait out a
+// kind's failure backoff (a grant change: a revoked grant's records go at
+// once). See Publisher.PublishPastRetry.
+func (h *hubRuntime) publishPastRetry(kinds ...slices.Kind) {
+	if h.sup != nil && h.sup.o.published != nil {
+		h.sup.o.published(kinds)
+	}
+	if h.pub != nil {
+		h.pub.PublishPastRetry(kinds...)
+	}
+}
+
 // publishSoon marks kinds dirty on the publisher (none before it is built).
 func (h *hubRuntime) publishSoon(kinds ...slices.Kind) {
 	if h.sup != nil && h.sup.o.published != nil {

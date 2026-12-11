@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatstore"
@@ -161,6 +162,50 @@ func TestOrchestratorChatGrant_RevokeDeletesRecords(t *testing.T) {
 			t.Fatalf("grant: %+v, %v", a, err)
 		}
 		eventually(t, "the chat published again", func() bool { return h.live(hubslices.KindOrchestratorChat) })
+	})
+}
+
+// TestOrchestratorChatGrant_RevokeSkipsTheRetryBackoff: a chat record the
+// source keeps (its turn lock cannot be probed) holds orchestrator_chat in
+// a failure backoff; the owner revoking the chat grant still deletes the
+// record on the next cycle, not after the backoff (a privacy path).
+func TestOrchestratorChatGrant_RevokeSkipsTheRetryBackoff(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		h := newOrchHub(t)
+		had := h.names(hubslices.KindOrchestratorChat)
+		dbPath, err := mainFile(context.Background(), h.o.DB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		locks := filepath.Dir(chatstore.TurnLockPath(filepath.Dir(dbPath), 1))
+		if err := os.RemoveAll(locks); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(locks, nil, 0o600); err != nil { // every probe: ENOTDIR
+			t.Fatal(err)
+		}
+		var wb int64
+		if err := h.o.DB.QueryRow(`SELECT id FROM projects ORDER BY id LIMIT 1`).Scan(&wb); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.o.DB.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 0, 0)`,
+			db.OrchestratorContextType, strconv.FormatInt(wb, 10)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Second) // the kept record's retries back off to RetryMax
+		if !h.live(hubslices.KindOrchestratorChat) {
+			t.Fatal("the kept chat record was deleted")
+		}
+		c := h.r.dial()
+		defer func() { _ = c.Close() }()
+		start := time.Now()
+		if a, err := c.Do(ControlRequest{Op: OpAllow, Device: h.phone, Grant: string(link.GrantChat), On: false}); err != nil || !a.OK {
+			t.Fatalf("revoke: %+v, %v", a, err)
+		}
+		eventually(t, "the chat records deleted", func() bool { return h.gone(hubslices.KindOrchestratorChat, had) })
+		if waited := time.Since(start); waited >= hubslices.RetryFirst {
+			t.Fatalf("the revoked chat records went after %v: the retry backoff held them", waited)
+		}
 	})
 }
 

@@ -246,15 +246,29 @@ func boundSetup(rec orchestrator.SetupRecord) orchestratorSetup {
 	return out
 }
 
-// OrchestratorTurns is what moves an orchestrator_chat record with no
+// OrchestratorTurnWatch is what moves an orchestrator_chat record with no
 // commit, for the chat timer: each orchestrator conversation with its turn
 // lock's state (a turn killed with kill -9 frees its lock and writes
-// nothing) and the Paused value. A failed read or probe is an error: the
-// timer keeps the last state it saw and tries again on its next tick.
-func OrchestratorTurns(ctx context.Context, d *db.DB, o OrchestratorOptions) (string, error) {
-	paused := o.Paused != nil && o.Paused()
+// nothing) and the Paused value. A lock that cannot be probed keeps the
+// state last seen for its conversation (free for one never seen); the other
+// conversations still move. The chat timer alone reads it.
+type OrchestratorTurnWatch struct {
+	d    *db.DB
+	o    OrchestratorOptions
+	held map[int64]bool
+}
+
+// NewOrchestratorTurnWatch watches the orchestrator conversations of d.
+func NewOrchestratorTurnWatch(d *db.DB, o OrchestratorOptions) *OrchestratorTurnWatch {
+	return &OrchestratorTurnWatch{d: d, o: o}
+}
+
+// Read is the signature now. A failed conversation list is an error: the
+// timer keeps the last signature and tries again on its next tick.
+func (w *OrchestratorTurnWatch) Read(ctx context.Context) (string, error) {
+	paused := w.o.Paused != nil && w.o.Paused()
 	var convs []int64
-	if err := readTx(ctx, d, func(tx *sql.Tx) error {
+	if err := readTx(ctx, w.d, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM chat_conversations WHERE context_type = ? ORDER BY id`, db.OrchestratorContextType)
 		if err != nil {
 			return fmt.Errorf("listing the orchestrator chats: %w", err)
@@ -271,21 +285,30 @@ func OrchestratorTurns(ctx context.Context, d *db.DB, o OrchestratorOptions) (st
 	}); err != nil {
 		return "", err
 	}
+	held := make(map[int64]bool, len(convs))
 	out := make([]string, len(convs))
 	for i, conv := range convs {
-		held := false
-		if o.LockPath != nil {
-			path, err := o.LockPath(conv)
-			if err != nil {
-				return "", err
-			}
-			if held, err = fsutil.ProbeLockFile(path); err != nil {
-				return "", err //nolint:wrapcheck // names the file
-			}
+		h, err := w.probe(conv)
+		if err != nil {
+			h = w.held[conv]
 		}
-		out[i] = fmt.Sprintf("%d:%t", conv, held)
+		held[conv] = h
+		out[i] = fmt.Sprintf("%d:%t", conv, h)
 	}
+	w.held = held
 	return fmt.Sprint(paused, out), nil
+}
+
+// probe reads conv's turn lock (free with no LockPath).
+func (w *OrchestratorTurnWatch) probe(conv int64) (bool, error) {
+	if w.o.LockPath == nil {
+		return false, nil
+	}
+	path, err := w.o.LockPath(conv)
+	if err != nil {
+		return false, err
+	}
+	return fsutil.ProbeLockFile(path) //nolint:wrapcheck // names the file
 }
 
 // chatFields fills the chat record's conversation, running turn and Now card.

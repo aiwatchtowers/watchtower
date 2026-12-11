@@ -86,7 +86,9 @@ type Item struct {
 	AssetPath string
 	// Keep: the source could not build this record now (one of many failed
 	// to read). The published record stays as it is — neither saved nor
-	// deleted — and the kind is retried as unfinished. Payload is unused.
+	// deleted — and the kind counts as a failed source (CycleReport.Failed:
+	// retried, its stuck_since runs, a key rotation waits for it) until the
+	// record is rebuilt or gone. Payload is unused.
 	Keep bool
 }
 
@@ -173,7 +175,8 @@ type handledKind struct {
 // unsealable, refused by the transport, an invalid id), and records whose
 // delete the transport refused (still known, so retried too). Deferred holds the
 // kinds the spacing rule kept back, with the time they may be written.
-// Failed lists the kinds whose source failed. Aborted is true when an epoch
+// Failed lists the kinds whose source failed, or kept a record it could not
+// rebuild (Item.Keep). Aborted is true when an epoch
 // rotation stopped the cycle. Unfinished lists the kinds the cycle was given
 // and did not finish — a failed source, a kind whose save or state write
 // failed (the kinds after it still go, unless the failure is cycle-wide —
@@ -239,6 +242,7 @@ type Publisher struct {
 	firstDirty time.Time       // monotonic, first PublishSoon of the dirty set
 	lastDirty  time.Time       // monotonic, latest PublishSoon
 	nowDirty   map[Kind]bool   // PublishNow's kinds, due at once
+	pastRetry  map[Kind]bool   // PublishPastRetry's kinds: Run drops their retry hold
 	// runHeld is Run's held map (monotonic time each deferred or retried
 	// kind may go) while it runs a cycle: Cycle's mid-cycle take of a
 	// PublishNow honours it. Nil unless Run is in, or waiting for, a cycle.
@@ -321,6 +325,34 @@ func (p *Publisher) DirtyForTest(k Kind) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.dirty[k] || p.nowDirty[k]
+}
+
+// PublishPastRetry is PublishNow for a change that must reach the phone
+// even while a kind waits out a failure's retry (a revoked grant: the
+// records it covered go on the next cycle): Run drops the kinds' retry
+// holds and backoffs. Spacing holds stay.
+func (p *Publisher) PublishPastRetry(kinds ...Kind) {
+	if len(kinds) == 0 {
+		return
+	}
+	p.mu.Lock()
+	if p.pastRetry == nil {
+		p.pastRetry = map[Kind]bool{}
+	}
+	for _, k := range kinds {
+		p.pastRetry[k] = true
+	}
+	p.mu.Unlock()
+	p.PublishNow(kinds...)
+}
+
+// takePastRetry takes PublishPastRetry's kinds.
+func (p *Publisher) takePastRetry() map[Kind]bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := p.pastRetry
+	p.pastRetry = nil
+	return out
 }
 
 // PublishNow marks kinds dirty for an applied phone action: they are due at
@@ -651,6 +683,13 @@ func (p *Publisher) Run(ctx context.Context) error {
 				retryOn = k
 			}
 		}
+		for k := range p.takePastRetry() {
+			if retrying[k] {
+				delete(held, k)
+				delete(retrying, k)
+				delete(backoff, k)
+			}
+		}
 		var (
 			kinds []Kind
 			full  = !now.Before(nextFull)
@@ -875,7 +914,9 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		// mid-way, the bridge gone, the zone's quota, rate limiting) ends
 		// the cycle: every later kind would fail the same way, so they wait
 		// for the retry.
-		rep.Unfinished = append(rep.Unfinished, k)
+		if !slices.Contains(rep.Unfinished, k) { // a kept record already left it unfinished
+			rep.Unfinished = append(rep.Unfinished, k)
+		}
 		if rep.Errors == nil {
 			rep.Errors = map[Kind]error{}
 		}
@@ -1046,7 +1087,8 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 		}
 		seen[name] = true
 		if it.Keep {
-			if !slices.Contains(rep.Unfinished, k) {
+			if !slices.Contains(rep.Failed, k) {
+				rep.Failed = append(rep.Failed, k)
 				rep.Unfinished = append(rep.Unfinished, k)
 			}
 			continue
