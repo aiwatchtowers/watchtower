@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"watchtower/internal/db"
@@ -50,6 +51,8 @@ const (
 	sentenceNeedsSeenArgs   = "Watchtower couldn't apply this: the request has no args_sha256. Update the app."
 	sentenceBadDecision     = "Watchtower couldn't apply this: the decision is neither approve nor reject. Update the app."
 	sentenceBadSince        = "Watchtower couldn't read this request: since is not an RFC 3339 time."
+	sentenceArgsChanged     = "This card changed since you saw it. Look at it again."
+	sentenceChatMoved       = "This chat moved to another project meanwhile. Nothing was cleared."
 	undoOwnerReason         = "the owner pressed undo"
 )
 
@@ -66,7 +69,9 @@ func RegisterCommands(r *tower.Registry, d CommandDeps) {
 	tower.Register(r, "orchestrator.setup", commandSetup, tower.Spec{Read: true,
 		ChangeTables: []string{"projects", "workbench_board_columns", "watchman_project_settings",
 			"watchman_instructions", "watchman_extra_limits", "watchman_arming"}})
-	tower.Register(r, "orchestrator.now_refresh", d.nowRefresh, tower.Spec{Idempotent: true, Grant: commandGrantChat})
+	// Not idempotent: a begun row commits before the build starts, so a
+	// resend never starts a second one.
+	tower.Register(r, "orchestrator.now_refresh", d.nowRefresh, tower.Spec{Grant: commandGrantChat})
 	tower.Register(r, "orchestrator.undo", d.undo, tower.Spec{Grant: commandGrantPermissions,
 		ChangeTables: []string{"agent_actions", "orchestrator_undo"}})
 	tower.Register(r, "orchestrator.clear", d.clear, tower.Spec{Idempotent: true, Grant: commandGrantChat,
@@ -211,8 +216,10 @@ func (d CommandDeps) approveOwnUndo(ctx context.Context, id int64) error {
 	if !ok {
 		return nil // decided elsewhere meanwhile: its row tells
 	}
+	// A tool failure lands on the row; an error here means the run never
+	// started (the apply lock, the claim), so the row is still approved.
 	if _, err := d.Registry.Apply(ctx, id); err != nil {
-		log.Printf("orchestrator.undo: undo #%d approved, its run failed: %v", id, err)
+		return fmt.Errorf("running approved undo #%d: %w", id, err)
 	}
 	return nil
 }
@@ -229,8 +236,11 @@ func undoAnswer(row *db.AgentAction) api.OrchestratorUndoResult {
 			return api.OrchestratorUndoResult{Text: r.Line}
 		}
 		return api.OrchestratorUndoResult{Text: "not undone: " + row.Error}
+	case "rejected":
+		return api.OrchestratorUndoResult{Text: undoNotDoneText}
 	}
-	return api.OrchestratorUndoResult{Text: "undo is " + row.Status}
+	// pending, approved or executing: decided or running elsewhere.
+	return api.OrchestratorUndoResult{Text: undoRunningText}
 }
 
 // clear deletes every message of the workbench's chat while no turn runs:
@@ -250,7 +260,7 @@ func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.Orchestrator
 		if err != nil {
 			return api.OrchestratorDone{}, err
 		}
-		path := filepath.Join(dir, turnLocksDirName, strconv.FormatInt(conv, 10)+".lock")
+		path := turnLockPath(dir, conv)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return api.OrchestratorDone{}, fmt.Errorf("creating the turn lock directory: %w", err)
 		}
@@ -263,9 +273,22 @@ func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.Orchestrator
 		}
 		defer unlock()
 	}
+	if clearLocked != nil {
+		clearLocked()
+	}
 	_, err = c.Write(ctx, func(tx *sql.Tx) (any, error) {
 		if conv == 0 {
 			return api.OrchestratorDone{}, nil
+		}
+		// A workbench merge may have moved the chat since the lookup.
+		var owner string
+		err := tx.QueryRowContext(ctx, `SELECT context_id FROM chat_conversations WHERE id = ? AND context_type = ?`,
+			conv, db.OrchestratorContextType).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != strconv.FormatInt(q.WorkbenchID, 10)) {
+			return nil, tower.Refuse(api.CodeChanged, sentenceChatMoved)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading chat %d: %w", conv, err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE conversation_id = ?`, conv); err != nil {
 			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
@@ -305,9 +328,19 @@ func (d CommandDeps) confirm(ctx context.Context, c *tower.Ctx, q api.Orchestrat
 	if row.Status != "pending" {
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeChanged, sentenceActionDecided)
 	}
+	// The chat is still there and still the action's: chat.delete leaves
+	// action rows behind, and a stale card must not act.
+	var live int
+	if err := c.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND context_type = ? AND context_id = ?`,
+		row.ConversationID, db.OrchestratorContextType, row.ContextID).Scan(&live); err != nil {
+		return api.OrchestratorDone{}, fmt.Errorf("reading the chat of action #%d: %w", row.ID, err)
+	}
+	if live == 0 {
+		return api.OrchestratorDone{}, tower.Refuse(api.CodeNotFound, sentenceActionGone)
+	}
 	if q.Decision == "reject" {
-		if tools.ArgsSHA256(row.ArgsJSON) != q.ArgsSHA256 {
-			return api.OrchestratorDone{}, tower.Refuse(api.CodeArgsChanged, "")
+		if !strings.EqualFold(tools.ArgsSHA256(row.ArgsJSON), q.ArgsSHA256) {
+			return api.OrchestratorDone{}, tower.Refuse(api.CodeArgsChanged, sentenceArgsChanged)
 		}
 		ok, err := d.Registry.Reject(row.ID)
 		if err != nil {
@@ -323,7 +356,7 @@ func (d CommandDeps) confirm(ctx context.Context, c *tower.Ctx, q api.Orchestrat
 	var verr *tools.ValidationError
 	switch {
 	case errors.Is(err, tools.ErrArgsChanged):
-		return api.OrchestratorDone{}, tower.Refuse(api.CodeArgsChanged, "")
+		return api.OrchestratorDone{}, tower.Refuse(api.CodeArgsChanged, sentenceArgsChanged)
 	case errors.Is(err, tools.ErrNotFound):
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeNotFound, sentenceActionGone)
 	case errors.Is(err, tools.ErrBadTransition):
@@ -335,11 +368,22 @@ func (d CommandDeps) confirm(ctx context.Context, c *tower.Ctx, q api.Orchestrat
 	case !ok:
 		return api.OrchestratorDone{}, tower.Refuse(api.CodeChanged, sentenceActionDecided)
 	}
-	// Approved: run it here, as the Mac's card runs its approval. Its
-	// outcome lands on the row (the feed shows it); a failed run is not
-	// this call's failure.
+	// Approved: run it here, as the Mac's card runs its approval. A tool's
+	// failure lands on the row (the feed shows it); an error here means the
+	// run never started and the row is still approved, so the call fails
+	// (the tower answers unknown) instead of reporting done.
 	if _, err := d.Registry.Apply(runCtx, row.ID); err != nil {
-		log.Printf("orchestrator.confirm: action #%d approved, its run failed: %v", row.ID, err)
+		return api.OrchestratorDone{}, fmt.Errorf("running approved action #%d: %w", row.ID, err)
 	}
 	return api.OrchestratorDone{}, nil
 }
+
+// The undo link's lines when the undo row did not settle here.
+const (
+	undoNotDoneText = "Not undone"
+	undoRunningText = "Undo is still running; the feed shows its result"
+)
+
+// clearLocked, when set (tests), runs after Clear took the turn lock and
+// before its write: the window a workbench merge can fall into.
+var clearLocked func()

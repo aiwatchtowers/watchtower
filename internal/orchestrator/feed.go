@@ -146,6 +146,9 @@ type CoachEntry struct {
 // Open state — merges waiting for the owner, open coach proposals — shows
 // whatever its age.
 func Feed(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]Entry, error) {
+	// Action and twin stamps are whole seconds: every source cuts at the
+	// same second, so one instant is never split across two pages.
+	since = since.Truncate(time.Second)
 	sinceText := since.UTC().Format(time.RFC3339)
 	conv, err := orchestratorChat(ctx, d, wb)
 	if err != nil {

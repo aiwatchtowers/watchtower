@@ -24,6 +24,11 @@ const InterruptedReason = "interrupted — result unknown"
 // package; a cmd test holds the two equal).
 const turnLocksDirName = "chat_turns"
 
+// turnLockPath is the compose turn lock of conversation conv.
+func turnLockPath(dbDir string, conv int64) string {
+	return filepath.Join(dbDir, turnLocksDirName, strconv.FormatInt(conv, 10)+".lock")
+}
+
 // DatabaseDir is the directory of d's database file, symlinks resolved as
 // ApplyLockPath and chatstore.TurnLockPathFor resolve them, so the sweep
 // names the same lock files as the turns and the writes.
@@ -78,7 +83,7 @@ func settle(ctx context.Context, d *db.DB, dbDir string, conv int64, probeTurn b
 	if conv <= 0 || !filepath.IsAbs(dbDir) {
 		return 0, fmt.Errorf("settling conversation %d in %q: needs a conversation and an absolute directory", conv, dbDir)
 	}
-	turn := filepath.Join(dbDir, turnLocksDirName, strconv.FormatInt(conv, 10)+".lock")
+	turn := turnLockPath(dbDir, conv)
 	if probeTurn {
 		if held, err := fsutil.ProbeLockFile(turn); err != nil || held {
 			return 0, err //nolint:wrapcheck // names the file

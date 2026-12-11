@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +76,7 @@ func requireRefusedWith(t *testing.T, resp api.Response, code api.RefusalCode) {
 	require.Equal(t, api.StatusRefused, resp.Status, string(resp.Result))
 	require.NotNil(t, resp.Refusal)
 	assert.Equal(t, code, resp.Refusal.Code, resp.Refusal.Sentence)
+	assert.NotEmpty(t, resp.Refusal.Sentence, "worded for the owner")
 	assert.NotEqual(t, tower.FaultSentence, resp.Refusal.Sentence, "worded for the owner")
 }
 
@@ -134,6 +137,7 @@ func TestOrchestratorClear_KeepsActions(t *testing.T) {
 	undos := fx.count(`SELECT COUNT(*) FROM orchestrator_undo`)
 	turns := fx.count(`SELECT COUNT(*) FROM orchestrator_turns`)
 	require.Equal(t, 1, undos)
+	require.Positive(t, turns)
 
 	requireOK(t, fx.do(cmdPhone("chat"), "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
 	assert.Equal(t, 0, fx.messages())
@@ -387,4 +391,112 @@ func TestOrchestratorCommands_MirrorCoversEveryField(t *testing.T) {
 		Surprise string `json:"surprise"`
 	}
 	require.Error(t, mirror(extra{Entry: full, Surprise: "x"}, &e), "a field the api lacks fails")
+}
+
+// TestOrchestratorClear_RecheckedInsideWrite: a merge that moves the chat to
+// another workbench between Clear's lookup and its write deletes nothing.
+func TestOrchestratorClear_RecheckedInsideWrite(t *testing.T) {
+	fx := newCmdFx(t)
+	before := fx.messages()
+	require.Positive(t, before)
+	survivor := newWorkbench(t, fx.d)
+	clearLocked = func() {
+		exec(t, fx.d, `UPDATE chat_conversations SET context_id = ? WHERE id = ?`, fmt.Sprint(survivor), fx.conv)
+	}
+	t.Cleanup(func() { clearLocked = nil })
+
+	requireRefusedWith(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}), api.CodeChanged)
+	assert.Equal(t, before, fx.messages(), "the survivor's chat keeps its messages")
+}
+
+// TestOrchestratorNowRefresh_ReplayNeverBuildsTwice: a resend of a request
+// whose done row never committed does not start a second build.
+func TestOrchestratorNowRefresh_ReplayNeverBuildsTwice(t *testing.T) {
+	fx := newCmdFx(t)
+	params := map[string]any{"workbench_id": fx.wb, "request_id": "same"}
+	raw, err := json.Marshal(params)
+	require.NoError(t, err)
+	call := func() api.Response {
+		return fx.tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: "orchestrator.now_refresh", Params: raw}, cmdDesktop)
+	}
+	requireOK(t, call())
+	require.Len(t, fx.refreshs, 1)
+	// The done row's commit failed: only a begun row would be left.
+	res, err := fx.d.Exec(`UPDATE tower_requests SET state = 'begun', result_json = '' WHERE request_id = 'same'`)
+	require.NoError(t, err)
+	n, err := res.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+
+	assert.NotEqual(t, api.StatusOK, call().Status)
+	assert.Len(t, fx.refreshs, 1, "no second build")
+}
+
+// TestOrchestratorConfirm_DeletedChatRefused: an action of a chat deleted
+// since stays undecided; nothing is written.
+func TestOrchestratorConfirm_DeletedChatRefused(t *testing.T) {
+	fx := newCmdFx(t)
+	row := fx.pendingLoosening()
+	_, err := fx.d.Exec(`PRAGMA foreign_keys = OFF`)
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, fx.conv)
+	require.NoError(t, err)
+	require.Equal(t, "pending", fx.action(row.ID).Status, "the action row outlives its chat")
+
+	requireRefusedWith(t, fx.confirm(cmdPhone("permissions"), row.ID, "approve", tools.ArgsSHA256(row.ArgsJSON)), api.CodeNotFound)
+	assert.Equal(t, "pending", fx.action(row.ID).Status)
+	assert.Equal(t, "off", fx.setting("auto_merge"))
+}
+
+// TestOrchestratorConfirm_ApplyFailureSurfaces: an approval whose run cannot
+// start (the apply lock cannot be taken) is not answered ok.
+func TestOrchestratorConfirm_ApplyFailureSurfaces(t *testing.T) {
+	fx := newCmdFx(t)
+	row := fx.pendingLoosening()
+	lock, err := ApplyLockPath(fx.file, fx.conv)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(filepath.Dir(lock)))
+	require.NoError(t, os.WriteFile(filepath.Dir(lock), nil, 0o600)) // no directory can be made there
+
+	resp := fx.confirm(cmdPhone("permissions"), row.ID, "approve", tools.ArgsSHA256(row.ArgsJSON))
+	assert.NotEqual(t, api.StatusOK, resp.Status, "a run that never started is not ok")
+	assert.Equal(t, "off", fx.setting("auto_merge"))
+}
+
+// TestOrchestratorConfirm_RejectHashAnyCase: reject reads the hash as
+// ApproveSeen does, case aside.
+func TestOrchestratorConfirm_RejectHashAnyCase(t *testing.T) {
+	fx := newCmdFx(t)
+	row := fx.pendingLoosening()
+	requireOK(t, fx.confirm(cmdPhone("permissions"), row.ID, "reject", strings.ToUpper(tools.ArgsSHA256(row.ArgsJSON))))
+	assert.Equal(t, "rejected", fx.action(row.ID).Status)
+}
+
+// TestOrchestratorFeed_SinceSamePrecision: since cuts messages, actions and
+// twin items at the same second, so a page never keeps one and drops another
+// of the same instant.
+func TestOrchestratorFeed_SinceSamePrecision(t *testing.T) {
+	fx := newCmdFx(t)
+	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	msg := newMessage(t, fx.d, fx.conv, "assistant", "same second", "t9", base.Add(200*time.Millisecond))
+	act := newAction(t, fx.d, fx.conv, fx.wb, "set_project_goal", "t9", base)
+	entries, err := Feed(context.Background(), fx.d, fx.wb, base.Add(500*time.Millisecond))
+	require.NoError(t, err)
+	var gotMsg, gotAct bool
+	for _, e := range entries {
+		gotMsg = gotMsg || (e.Message != nil && e.Message.MessageID == msg)
+		gotAct = gotAct || (e.Action != nil && e.Action.ActionID == act)
+	}
+	assert.True(t, gotAct)
+	assert.Equal(t, gotAct, gotMsg, "the same precision for both")
+}
+
+// TestOrchestratorUndo_AnswerWorded: an undo left pending or running reads
+// as a sentence, not a raw status.
+func TestOrchestratorUndo_AnswerWorded(t *testing.T) {
+	for _, st := range []string{"pending", "approved", "executing", "rejected"} {
+		got := undoAnswer(&db.AgentAction{Status: st}).Text
+		assert.NotContains(t, got, st)
+		assert.NotEmpty(t, got)
+	}
 }
