@@ -8,7 +8,7 @@ You remember a thing was discussed, but not where. Ask the assistant "what did w
 
 ## How it works
 
-**Knowledge search** is a full-text index that the daemon keeps up to date on every cycle. The index itself uses no AI; images and links do (below). It covers:
+**Knowledge search** is a full-text index that the daemon keeps up to date on every cycle. The index itself uses no AI; image descriptions do (below). It covers:
 
 - the pages of this user guide, from the app itself (the assistant's help answers use them);
 - Slack threads and channel days, Gmail and IMAP threads, Jira and Linear issues with their comments;
@@ -19,7 +19,7 @@ You remember a thing was discussed, but not where. Ask the assistant "what did w
 
 Memory is not part of this index; the assistant reads it separately. A deleted source row leaves the index within one cycle, a Slack message deleted today within a sync cycle or two, an older one when the day-by-day check reaches its day (see [Privacy](../concepts/privacy.md#when-something-is-deleted-at-the-source)).
 
-### Images and links
+### Images
 <!-- learn
 id: knowledge-images
 title: Find a screenshot by what it shows
@@ -31,26 +31,11 @@ since: 0.25.0
 requires: feature:knowledge-search
 -->
 
-<!-- learn
-id: knowledge-links
-title: Search inside shared links
-text: Public links posted in Slack and Confluence are opened and summarized, so a question finds the page behind them.
-area: assistant
-level: power
-kind: feature
-since: 0.25.0
-requires: feature:knowledge-search
--->
-
 **Images.** New images in Slack messages, Confluence pages and attachments, mail, and the images you attach in **Chats** or to a workbench target get an AI description: what it shows, the text on it, and keys like `PROJ-123`. It joins the message, page or mail as a section labelled "Image (AI description of an attached image)", so a screenshot is found by what it shows, and a key on it links the thread to that issue. Tiny images, tracking pixels and repeated mail logos are skipped. Chat images feed Ideas & Decisions; target images reach the agent with the target.
 
-**Links.** New links in Slack and Confluence are opened and summarized: "Link (AI summary of a fetched public page)". Never opened: links in mail, links whose address carries a token, key or signature or reads like `/reset`, `/invite` or `/login`, addresses on your Mac or local network, Slack, Atlassian, Linear, Gmail and Google Calendar links (already synced), Google Docs and Drive links, and addresses with a port other than the usual web ones. Login pages are not summarized.
+**Links are never opened.** Watchtower does not visit a link posted in Slack, Confluence or mail, so no site learns that you read the message and nothing from the page behind it reaches the index. An image in a Confluence page that points to an outside address is not fetched either. The message or page that carries the link stays searchable by its own words.
 
-Only images and links that arrive while Knowledge search is on are processed, never older ones. Images need Claude or Codex as the provider (with Ollama they wait).
-
-- Opening a link fetches the page from your Mac like a browser visit: the site sees your Mac's address and the time, and a tracking link can tell its author the link was opened.
-- Text read off a screenshot is stored and searchable as it is, passwords and tokens included.
-- Links to your own company: the domains of the work addresses you connected (Gmail, mail, Jira, Linear; not public mail like gmail.com) and their subdomains are never opened. Hosts listed under `knowledge.link_fetch_deny_hosts` in `config.yaml` are never opened either.
+Only images that arrive while Knowledge search is on are described, never older ones. Images need Claude or Codex as the provider (with Ollama they wait). Text read off a screenshot is stored and searchable as it is, passwords and tokens included.
 
 **Confluence in search** uses your Jira sign-in. It is read-only: Watchtower never writes to Confluence from the index. Nothing is fetched until you select a space; after that each cycle loads a bounded amount (about 90 seconds of work), so a big space takes several cycles to arrive.
 
@@ -87,14 +72,15 @@ done_when: confluence.connected
 2. In that site's **Confluence** section, press **Grant Confluence access** if it says Watchtower can't read Confluence yet, and approve in the browser.
 3. Pick spaces; **Search spaces** filters a long list. Selecting a space starts its sync, and deselecting one removes its pages from the index.
 
-**Turn it off.** **Settings** → **Features** has **Knowledge search** and **Confluence in search**. Both are on by default. Turned off, nothing new is indexed or described and the old index stays readable. Turned back on, the index catches up, but images and links from the time it was off are never described. The guide is the exception: it stays indexed with **Knowledge search** off, so help keeps working.
+**Turn it off.** **Settings** → **Features** has **Knowledge search** and **Confluence in search**. Both are on by default. Turned off, nothing new is indexed or described and the old index stays readable. Turned back on, the index catches up, but images from the time it was off are never described. The guide is the exception: it stays indexed with **Knowledge search** off, so help keeps working.
 
 ## When it's empty or wrong
 
 - **The chat doesn't find something recent.** The index trails the sync by one daemon cycle. For Slack, results may say "NN% indexed" during a first big load.
 - **"Confluence sync is turned off."** Press **Enable** in the Confluence section; it restarts the background sync.
 - **"No Confluence spaces found on this site."** Your Atlassian account sees no spaces, or the grant does not cover Confluence. Press **Grant Confluence access** or sign in again.
-- **A screenshot or link isn't found.** It is processed in the next cycle or two. With Ollama images wait, and anything from before Knowledge search was on is never processed.
+- **A screenshot isn't found.** It is processed in the next cycle or two. With Ollama images wait, and anything from before Knowledge search was on is never processed.
+- **A question about a linked page finds nothing.** Watchtower never opens links, so only the words around the link are in the index. Ask about the message, or paste the page's text into the chat.
 - **A workbench file is missing.** Files that `.gitignore` excludes are not indexed, and other workbenches never see them.
 
 ## Related

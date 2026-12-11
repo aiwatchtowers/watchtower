@@ -1,13 +1,13 @@
 # Privacy
 
-Watchtower has no account, no cloud service and no analytics of its own. Three things leave your Mac: requests to the sources you connect (and to the public pages their links point to), the text sent to your AI provider, and, only if you turn it on, encrypted data for your iPhone through your own iCloud. This page answers each in turn.
+Watchtower has no account, no cloud service and no analytics of its own. Three things leave your Mac: requests to the sources you connect (never to the pages their links point to), the text sent to your AI provider, and, only if you turn it on, encrypted data for your iPhone through your own iCloud. This page answers each in turn.
 
 ## What stays on your Mac
 
 - **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
 - **Sign-ins.** OAuth tokens for Slack, Google, Jira and Linear, and Atlassian API tokens, are stored as separate files in that folder, readable only by your user. Quick Connection secrets are the same, and so are [company setups](../start/company-setup.md) (folder `company/`), which hold your company's app ids and the Google and Atlassian app secrets but no one's sign-in.
 - **Meeting transcription.** Audio is captured and transcribed on the Mac. The speech models are downloaded once, on first use, then run locally. Recording audio is deleted after 30 days (**Settings → Meetings → Delete audio after N days**); transcript text is kept.
-- **Knowledge search.** The index is local; only its image descriptions and link summaries use AI (below).
+- **Knowledge search.** The index is local; only its image descriptions use AI (below).
 - **Mechanical features.** Attention detection and Subscription plan limits make no AI calls.
 
 Removing an account deletes its sign-in file. **Delete an account's data when its access ends** (**Settings → System**, under **Privacy**) is off by default. Turned on, a revoked account's synced data is deleted after a notice (72 hours unless your organization sets another), and so is a removed Slack workspace's. Turned off, synced data stays on this Mac until you delete it with **Reset All Data…**. Either way, briefings, recaps, ideas, memory, chats and meeting transcripts are kept: they mix several sources. See [Revoked access deletes an account's data](revoked-access.md).
@@ -60,7 +60,7 @@ Every AI feature sends the relevant text to the provider you chose in [AI provid
 - **Chats:** your question plus whatever the assistant reads to answer it, such as messages, mail, tickets or memory notes. It reads them through Watchtower's local tools, and what a tool returns is sent to the provider. With [Live Slack](sources-and-accounts.md#live-slack-through-your-claude-or-chatgpt-account) on, the assistant can also read Slack through your Claude or ChatGPT account's own Slack connector; what it reads that way stays in that chat and is not kept anywhere else.
 - **Asking with ⌘/:** the same as Chats, plus a short note on the tab you are on, its empty-state status line and the selected item's title. The note is sent with that message only and is not stored.
 - **Automations:** a confirmed automation sends data to the provider on its own schedule whenever its recipe calls `llm()` or `agent()`.
-- **Knowledge search:** new images (strong model) and the text of public pages that synced Slack or Confluence links point to (light model). See [Images and links](../features/search-and-knowledge.md#images-and-links).
+- **Knowledge search:** new images (strong model). Links are never opened, so no page behind a link is sent. See [Images](../features/search-and-knowledge.md#images).
 - **Agent coach:** the numbers from a workbench's **Analytics**, your Watchtower prompts, skills, instruction files and allow rules, your spec and code review findings and comments, and the lines you sent to agents and chats.
 - **Tuning session:** a workbench session, so the **Workbench sessions** entry below covers it.
 - **Workbench sessions:** run by Claude Code or Codex in your folder, so they go to that agent's provider. Anything that agent reads or writes is its provider's concern.
@@ -71,7 +71,7 @@ With **Ollama / Local** on a server on your own machine, the text never leaves i
 
 Slack is read-only. The assistant sends or edits something only after you approve it, unless you gave a confirmed automation an automatic grant for that action. A Quick Connection (an outside tool server you add) receives what the assistant sends it when you use it in chat, and what a confirmed automation sends it through `mcp()` on its schedule.
 
-Other network traffic: calls to each source's own service, Knowledge search opening public links like a browser visit (the site sees your Mac's address; a tracking link can tell its author), a version check against GitHub every 6 hours, a read of your Claude plan limits from Anthropic using Claude Code's sign-in, and a read of your Codex limits through the Codex tool's own sign-in.
+Other network traffic: calls to each source's own service (Watchtower never opens a link found in your messages or pages), a version check against GitHub every 6 hours, a read of your Claude plan limits from Anthropic using Claude Code's sign-in, and a read of your Codex limits through the Codex tool's own sign-in.
 
 ## What goes to iCloud
 <!-- learn

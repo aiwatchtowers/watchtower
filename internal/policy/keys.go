@@ -41,7 +41,7 @@ var keyDocs = map[string]KeyDoc{
 	KeySlackApps: {Type: "array of dictionaries", Default: "not set: none",
 		Effect: "The company's own Slack apps, one entry per workspace with team_id (T…) and client_id. Connections → Slack offers a one-press Connect for each; it never connects anyone. A malformed or duplicate entry is dropped."},
 	KeyCompanyBundle: {Type: "string", Default: "not set: no company",
-		Effect: "The company bundle (the same code a company link carries): the company's app for every connector and its link deny list. Shows Connect all without a link; wins over a stored bundle of the same company and never deletes accounts."},
+		Effect: "The company bundle (the same code a company link carries): the company's app for every connector. Shows Connect all without a link; wins over a stored bundle of the same company and never deletes accounts."},
 	KeyAllowAtlassianAPIToken: {Type: "boolean", Default: "true",
 		Effect: "Whether Jira may be connected with an Atlassian API token. false hides the option; token accounts stop syncing and keep their data."},
 	KeyAllowOwnGoogleProject: {Type: "boolean", Default: "true",
