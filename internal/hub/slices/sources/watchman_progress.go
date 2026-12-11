@@ -60,6 +60,21 @@ type watchmanTask struct {
 	ChangedAt *wire.Time      `json:"changed_at,omitempty"`
 	SessionID int64           `json:"session_id"` // 0 = none
 	Rounds    []watchmanRound `json:"rounds"`     // oldest first
+	// Serves is the ids of the goal's criteria the task serves, in the
+	// goal's order.
+	Serves  []int64         `json:"serves"`
+	Changes watchmanChanges `json:"changes"`
+}
+
+// watchmanChanges is watchmangoal.TaskChanges: what the PR cache saw of the
+// task's PR or branch, and its review rounds' heads, newest first.
+type watchmanChanges struct {
+	PR        int64    `json:"pr,omitempty"`
+	PRState   string   `json:"pr_state,omitempty"`
+	Branch    string   `json:"branch,omitempty"`
+	Additions *int64   `json:"additions,omitempty"`
+	Deletions *int64   `json:"deletions,omitempty"`
+	Commits   []string `json:"commits"`
 }
 
 type watchmanRound struct {
@@ -198,8 +213,11 @@ func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 	})
 	p.Items, _ = clipList(p.Items, watchmanTasksMax)
 	for _, it := range p.Items {
-		t := watchmanTask{TargetID: it.TargetID, Stage: it.Stage, Blocked: it.Blocked, Now: it.Now, SessionID: it.SessionID, Rounds: []watchmanRound{}}
+		t := watchmanTask{TargetID: it.TargetID, Stage: it.Stage, Blocked: it.Blocked, Now: it.Now, SessionID: it.SessionID, Rounds: []watchmanRound{},
+			Serves: append([]int64{}, it.Serves...), Changes: watchmanChanges{PR: it.Changes.PR, PRState: it.Changes.PRState,
+				Additions: it.Changes.Additions, Deletions: it.Changes.Deletions, Commits: append([]string{}, it.Changes.Commits...)}}
 		t.Title, _ = clipText(it.Title, watchmanEvidenceLimit)
+		t.Changes.Branch, _ = clipText(it.Changes.Branch, watchmanEvidenceLimit)
 		if it.SnoozedUntil != nil {
 			t.SnoozedUntil = &wire.Time{Time: *it.SnoozedUntil}
 		}

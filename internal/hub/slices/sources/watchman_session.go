@@ -20,6 +20,9 @@ const (
 	watchmanWhyLimit      = 600
 	watchmanEvidenceMax   = 12
 	watchmanEvidenceLimit = 300
+	// watchmanDecisionsMax is how many of the goal's newest decision lines
+	// carry their item's state (the chat shows the lines from tune_feed).
+	watchmanDecisionsMax = 40
 )
 
 type watchmanSessionSource struct {
@@ -102,6 +105,10 @@ type watchmanGoal struct {
 	// ReachedAt is set from the goal's end until the next edit of the goal.
 	ReachedAt *wire.Time          `json:"reached_at,omitempty"`
 	Criteria  []watchmanCriterion `json:"criteria"`
+	// DraftedFrom is the target the goal was drafted from, absent when typed.
+	DraftedFrom int64 `json:"drafted_from,omitempty"`
+	// Decisions are the goal's newest decision lines, newest first.
+	Decisions []watchmanDecision `json:"decisions"`
 }
 
 type watchmanCriterion struct {
@@ -110,6 +117,33 @@ type watchmanCriterion struct {
 	Verdict  string                  `json:"verdict"`
 	Why      string                  `json:"why"`
 	Evidence []watchmangoal.Evidence `json:"evidence"`
+	// History is the criterion's rows, oldest first (watchmangoal.HistoryTx).
+	History []watchmanCriterionEvent `json:"history"`
+}
+
+type watchmanCriterionEvent struct {
+	At          wire.Time `json:"at"`
+	Verdict     string    `json:"verdict"`
+	Why         string    `json:"why"`
+	By          string    `json:"by"` // judge | owner_edit
+	DraftedFrom int64     `json:"drafted_from,omitempty"`
+}
+
+// watchmanDecision is a decision line of the goal's chat and its item's
+// state: Feedback "" (new), "ok" or "corrected"; Judgeable says OK and
+// Correct… apply (watchman_feedback).
+type watchmanDecision struct {
+	ItemID       int64     `json:"item_id"`
+	MessageID    int64     `json:"message_id"`
+	SessionID    int64     `json:"session_id"`
+	Kind         string    `json:"kind"`
+	Outcome      string    `json:"outcome"`
+	Question     string    `json:"question"`
+	Choice       string    `json:"choice"`
+	DecidedAt    wire.Time `json:"decided_at"`
+	Feedback     string    `json:"feedback"`
+	FeedbackText string    `json:"feedback_text"`
+	Judgeable    bool      `json:"judgeable"`
 }
 
 // watchmanMerging is the project's auto_merge: Source is "project" for its
@@ -215,9 +249,26 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 	if err != nil {
 		return nil, err
 	}
-	out := &watchmanGoal{TargetID: target, Text: g.Goal, Revision: g.Revision, Criteria: make([]watchmanCriterion, 0, len(g.Criteria))}
+	history, drafted, err := watchmangoal.HistoryTx(ctx, tx, target)
+	if err != nil {
+		return nil, err
+	}
+	decisions, err := watchmangoal.DecisionsTx(ctx, tx, target, watchmanDecisionsMax)
+	if err != nil {
+		return nil, err
+	}
+	out := &watchmanGoal{TargetID: target, Text: g.Goal, Revision: g.Revision, Criteria: make([]watchmanCriterion, 0, len(g.Criteria)),
+		DraftedFrom: drafted, Decisions: make([]watchmanDecision, 0, len(decisions))}
 	if g.ReachedAt != nil {
 		out.ReachedAt = &wire.Time{Time: *g.ReachedAt}
+	}
+	for _, d := range decisions {
+		w := watchmanDecision{ItemID: d.ItemID, MessageID: d.MessageID, SessionID: d.SessionID, Kind: d.Kind, Outcome: d.Outcome,
+			DecidedAt: wire.Time{Time: d.DecidedAt}, Feedback: d.Feedback, Judgeable: d.Judgeable}
+		w.Question, _ = clipText(d.Question, watchmanEvidenceLimit)
+		w.Choice, _ = clipText(d.Choice, watchmanEvidenceLimit)
+		w.FeedbackText, _ = clipText(d.Text, watchmanWhyLimit)
+		out.Decisions = append(out.Decisions, w)
 	}
 	for _, c := range g.Criteria {
 		why, _ := clipText(c.Why, watchmanWhyLimit)
@@ -228,7 +279,14 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 			e.Label, _ = clipText(e.Label, watchmanEvidenceLimit)
 			evidence = append(evidence, e)
 		}
-		out.Criteria = append(out.Criteria, watchmanCriterion{ID: c.ID, Text: c.Text, Verdict: c.Verdict, Why: why, Evidence: evidence})
+		events := make([]watchmanCriterionEvent, 0, len(history[c.ID]))
+		for _, e := range history[c.ID] {
+			ev := watchmanCriterionEvent{At: wire.Time{Time: e.At}, Verdict: e.Verdict, By: e.By, DraftedFrom: e.DraftedFrom}
+			ev.Why, _ = clipText(e.Why, watchmanWhyLimit)
+			events = append(events, ev)
+		}
+		out.Criteria = append(out.Criteria, watchmanCriterion{ID: c.ID, Text: c.Text, Verdict: c.Verdict, Why: why, Evidence: evidence,
+			History: events})
 	}
 	return out, nil
 }
