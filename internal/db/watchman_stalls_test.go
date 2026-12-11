@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/fsutil"
 )
 
 func TestWatchmanStall_RoundTrip(t *testing.T) {
@@ -874,18 +876,37 @@ func TestSettleWatchmanHandovers_OldSessionCannotReleaseACarriedAsk(t *testing.T
 	assert.True(t, released, "the replacement's own finish releases it")
 }
 
-// HandOverSessionWorktree moves the stopped session's worktree to the one
-// started in its place; a row the new session recorded itself wins, and a
-// new session gone (or its folder changed) writes nothing — the stopped
-// one keeps it, as before the restart.
+// linkedWorkTree makes a linked worktree of a repository under base, as git
+// lays it out (the admin dir under the common dir, a .git file pointing at
+// it), on branch; it returns the worktree's root.
+func linkedWorkTree(t *testing.T, base, branch string) string {
+	t.Helper()
+	if r, err := filepath.EvalSymlinks(base); err == nil {
+		base = r
+	}
+	common := filepath.Join(base, "repo", ".git")
+	admin := filepath.Join(common, "worktrees", "wt")
+	root := filepath.Join(base, "wt")
+	require.NoError(t, os.MkdirAll(admin, 0o755))
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(admin, "commondir"), []byte("../..\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(admin, "HEAD"), []byte("ref: refs/heads/"+branch+"\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: "+admin+"\n"), 0o644))
+	return root
+}
+
+// HandOverSessionWorktree hands the stopped session's worktree to the one
+// started in its place, only while it is still the stopped one's:
+//   - its placement moves while the worktree is on the branch it placed; a
+//     checkout recreated at that path on another branch moves to no one;
+//   - its ledger row moves (a row the new session recorded itself wins), and
+//     a linked worktree born after the stopped session started becomes the
+//     new one's placement, so the new session's cleanup owns it; one born
+//     before stays ledger-only;
+//   - a new session gone writes nothing: the stopped one keeps it.
 func TestHandOverSessionWorktree(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	wt := t.TempDir()
-	if r, err := filepath.EvalSymlinks(wt); err == nil {
-		wt = r
-	}
-	require.NoError(t, os.MkdirAll(filepath.Join(wt, ".git"), 0o755))
 	at := AgentStateStamp(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	owned := func(s int64) (branch sql.NullString, rows int) {
 		t.Helper()
@@ -893,37 +914,77 @@ func TestHandOverSessionWorktree(t *testing.T) {
 		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM terminal_session_worktrees WHERE session_id = ?`, s).Scan(&rows))
 		return branch, rows
 	}
-	place := func(s int64, branch any) {
+	session := func(dir string, branch any, created time.Time) int64 {
 		t.Helper()
-		_, err := d.Exec(`UPDATE terminal_sessions SET folder_path = ?, worktree_branch = ?, worktree_base = 'abc123' WHERE id = ?`, wt, branch, s)
+		s := newTestSession(t, d, wb)
+		_, err := d.Exec(`UPDATE terminal_sessions SET folder_path = ?, worktree_branch = ?, worktree_base = CASE WHEN ? IS NULL THEN NULL ELSE 'abc123' END,
+			created_at = ? WHERE id = ?`, dir, branch, branch, created.UTC().Format(time.RFC3339), s)
+		require.NoError(t, err)
+		return s
+	}
+	ledger := func(s int64, root, branch string) {
+		t.Helper()
+		_, err := d.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, ?, ?)`, s, root, branch, at)
 		require.NoError(t, err)
 	}
-	ledger := func(s int64, branch string) {
-		t.Helper()
-		_, err := d.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, ?, ?)`, s, wt, branch, at)
+	now := time.Now()
+	earlier, later := now.Add(-time.Hour), now.Add(time.Hour)
+
+	t.Run("placed, still on its branch", func(t *testing.T) {
+		wt := linkedWorkTree(t, t.TempDir(), "wt/billing")
+		oldID, newID := session(wt, "wt/billing", earlier), session(wt, nil, now)
+		ledger(oldID, wt, "wt/billing")
+		ledger(newID, wt, "wt/billing") // the new session recorded the same row itself
+		require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
+		branch, rows := owned(newID)
+		assert.Equal(t, "wt/billing", branch.String)
+		assert.Equal(t, 1, rows)
+		branch, rows = owned(oldID)
+		assert.False(t, branch.Valid)
+		assert.Zero(t, rows)
+	})
+	t.Run("placed, checkout recreated on another branch", func(t *testing.T) {
+		wt := linkedWorkTree(t, t.TempDir(), "owner/rework")
+		oldID, newID := session(wt, "wt/billing", later), session(wt, nil, later)
+		require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
+		branch, _ := owned(newID)
+		assert.False(t, branch.Valid, "a recreated checkout is no one's placement")
+		branch, _ = owned(oldID)
+		assert.Equal(t, "wt/billing", branch.String, "the record stays as it was")
+	})
+	t.Run("ledger-owned linked worktree becomes the new one's placement", func(t *testing.T) {
+		wt := linkedWorkTree(t, t.TempDir(), "wt2")
+		oldID, newID := session("/tmp/acme", nil, earlier), session(wt, nil, now)
+		ledger(oldID, wt, "wt2")
+		require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
+		branch, rows := owned(newID)
+		if _, known := fsutil.BirthTime(filepath.Join(filepath.Dir(wt), "repo", ".git", "worktrees", "wt")); known {
+			assert.Equal(t, "wt2", branch.String)
+		} else {
+			assert.False(t, branch.Valid, "an unknown birth places nothing")
+		}
+		assert.Equal(t, 1, rows)
+		_, rows = owned(oldID)
+		assert.Zero(t, rows)
+	})
+	t.Run("a worktree older than the stopped session stays ledger-only", func(t *testing.T) {
+		wt := linkedWorkTree(t, t.TempDir(), "owner/feature")
+		oldID, newID := session("/tmp/acme", nil, later), session(wt, nil, later)
+		ledger(oldID, wt, "owner/feature")
+		require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
+		branch, rows := owned(newID)
+		assert.False(t, branch.Valid, "the owner's own worktree is placed for no one")
+		assert.Equal(t, 1, rows)
+	})
+	t.Run("the new session is gone", func(t *testing.T) {
+		wt := linkedWorkTree(t, t.TempDir(), "wt/other")
+		keeper, gone := session(wt, "wt/other", earlier), session(wt, nil, now)
+		ledger(keeper, wt, "wt/other")
+		_, err := d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, gone)
 		require.NoError(t, err)
-	}
-
-	oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
-	place(oldID, "wt/billing")
-	place(newID, nil)
-	ledger(oldID, "wt/billing")
-	ledger(newID, "wt/billing") // the new session recorded the same row itself
-	require.NoError(t, d.HandOverSessionWorktree(oldID, newID))
-	branch, rows := owned(newID)
-	assert.Equal(t, "wt/billing", branch.String)
-	assert.Equal(t, 1, rows)
-	branch, rows = owned(oldID)
-	assert.False(t, branch.Valid)
-	assert.Zero(t, rows)
-
-	gone, keeper := newTestSession(t, d, wb), newTestSession(t, d, wb)
-	place(keeper, "wt/other")
-	ledger(keeper, "wt/other")
-	_, err := d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, gone)
-	require.NoError(t, err)
-	require.ErrorContains(t, d.HandOverSessionWorktree(keeper, gone), "is gone")
-	branch, rows = owned(keeper)
-	assert.Equal(t, "wt/other", branch.String)
-	assert.Equal(t, 1, rows)
+		require.ErrorContains(t, d.HandOverSessionWorktree(keeper, gone), "is gone")
+		branch, rows := owned(keeper)
+		assert.Equal(t, "wt/other", branch.String)
+		assert.Equal(t, 1, rows)
+	})
 }

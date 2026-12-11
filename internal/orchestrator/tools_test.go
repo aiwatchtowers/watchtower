@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"strconv"
@@ -367,7 +366,10 @@ func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
 // TestOrchestratorRestart_InTheAgentsWorktree: the new session starts where
 // the agent works — the worktree Watchtower placed the session in, or the
 // linked worktree the agent moved to — and takes over what the stopped one
-// owned there, so the stopped one's cleanup leaves the worktree alone.
+// owned there, so the stopped one's cleanup leaves the worktree alone: the
+// placement while the worktree is on the branch it placed, and for a linked
+// worktree born after the stopped session started (its by the ledger) a
+// placement of its own, since the new session is born after the worktree.
 func TestOrchestratorRestart_InTheAgentsWorktree(t *testing.T) {
 	gitOK(t)
 	home := realDir(t, t.TempDir())
@@ -376,21 +378,28 @@ func TestOrchestratorRestart_InTheAgentsWorktree(t *testing.T) {
 	moved := filepath.Join(filepath.Dir(home), filepath.Base(home)+"-wt2")
 	gitRun(t, home, "worktree", "add", "-q", "-b", "wt2", moved)
 	moved = realDir(t, moved)
-	placed := realDir(t, t.TempDir())
-	require.NoError(t, os.MkdirAll(filepath.Join(placed, ".git"), 0o755))
+	placed := filepath.Join(filepath.Dir(home), filepath.Base(home)+"-billing")
+	gitRun(t, home, "worktree", "add", "-q", "-b", "wt/billing", placed)
+	placed = realDir(t, placed)
+	movedBranch := "wt2" // the moved-to worktree becomes the new session's placement
+	if _, known := fsutil.BirthTime(filepath.Join(home, ".git", "worktrees", filepath.Base(moved))); !known {
+		movedBranch = "" // no birth to prove it the stopped session's: placed for no one
+	}
 
 	for _, c := range []struct {
-		name, folder, cwd, want, branch string
+		name, folder, cwd, want, branch, newBranch string
 	}{
-		{"placed by Watchtower", placed, "", placed, "wt/billing"},
-		{"the agent moved", home, moved, moved, ""},
+		{"placed by Watchtower", placed, "", placed, "wt/billing", "wt/billing"},
+		{"the agent moved", home, moved, moved, "", movedBranch},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fx := newToolFx(t)
 			exec(t, fx.d, `UPDATE projects SET folder_path = ? WHERE id = ?`, home, fx.wb)
 			target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
 			s := newSession(t, fx.d, fx.wb, "billing", target)
-			exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, c.folder, s)
+			// The stopped session started before either worktree was made.
+			exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ?, created_at = ? WHERE id = ?`,
+				c.folder, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), s)
 			if c.cwd != "" {
 				exec(t, fx.d, `UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ? WHERE id = ?`, c.cwd, db.AgentStateStamp(time.Now()), s)
 			}
@@ -418,7 +427,7 @@ func TestOrchestratorRestart_InTheAgentsWorktree(t *testing.T) {
 			require.NoError(t, fx.d.QueryRow(`SELECT worktree_branch FROM terminal_sessions WHERE id = ?`, s).Scan(&oldBranch))
 			require.NoError(t, fx.d.QueryRow(`SELECT worktree_branch FROM terminal_sessions WHERE id = ?`, res.SessionID).Scan(&newBranch))
 			assert.False(t, oldBranch.Valid)
-			assert.Equal(t, c.branch, newBranch.String)
+			assert.Equal(t, c.newBranch, newBranch.String)
 		})
 	}
 }

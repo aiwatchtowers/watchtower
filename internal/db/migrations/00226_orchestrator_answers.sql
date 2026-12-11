@@ -11,5 +11,18 @@ CREATE TABLE orchestrator_answers (
     answered_at TEXT NOT NULL
 );
 
+-- The chat's answers made before this table: an applied answer_ask action
+-- of the orchestrator surface stored its answer (a lost compare-and-set
+-- fails the action), so each becomes the row the sources read; the first
+-- one per ask, its ask still there.
+INSERT OR IGNORE INTO orchestrator_answers (ask_id, action_id, answered_at)
+SELECT json_extract(x.args_json, '$.ask_id'), MIN(x.id),
+       COALESCE(NULLIF(MIN(x.applied_at), ''), MIN(x.created_at))
+FROM agent_actions x
+WHERE x.tool = 'answer_ask' AND x.surface = 'orchestrator' AND x.status = 'applied'
+  AND json_valid(x.args_json)
+  AND json_extract(x.args_json, '$.ask_id') IN (SELECT id FROM owner_asks)
+GROUP BY json_extract(x.args_json, '$.ask_id');
+
 -- +goose Down
 DROP TABLE IF EXISTS orchestrator_answers;
