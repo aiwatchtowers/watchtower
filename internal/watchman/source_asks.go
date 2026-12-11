@@ -93,8 +93,11 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 		}
 		// A verdict-optional review maps as a question precedent whether or
 		// not the owner also gave a verdict (Request changes, or Approve from
-		// an older client): the twin parks every such review, so none of
-		// them may become a backtest candidate (#1260).
+		// an older client): the twin parks every such review, so a precedent
+		// learned from now on never becomes a backtest candidate (#1260).
+		// Rows learned before #1260 keep their old mapping (the source
+		// cursor is past them, there is no relearn) and leave the backtest
+		// only by ageing out of its newest-30 window.
 		if asks.VerdictOptional(r.Kind, r.DocType, payload) {
 			reviewQuestionPrecedent(&p, r, doc, payload, answer)
 			break
