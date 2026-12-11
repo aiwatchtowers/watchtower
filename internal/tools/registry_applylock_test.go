@@ -87,6 +87,10 @@ func TestPropose_TrustedApplyLockFailureSurfaces(t *testing.T) {
 	rc, err := reg.Propose(context.Background(), "locked", json.RawMessage(`{"text":"hi","reason":"r"}`), Binding{Surface: "main"})
 	require.NoError(t, err)
 	assert.NotZero(t, rc.ActionID)
-	assert.Contains(t, rc.Error, "cut")
+	// The row is approved, not failed: the reason rides in the message, and
+	// Error stays for a failed status as receiptFor has it.
+	assert.Equal(t, "approved", rc.Status)
+	assert.Empty(t, rc.Error)
+	assert.Contains(t, rc.Message, "cut")
 	assert.Contains(t, rc.Message, fmt.Sprintf("#%d", rc.ActionID))
 }

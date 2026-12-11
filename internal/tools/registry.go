@@ -1250,8 +1250,8 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 			rc := receiptFor(row)
 			if row.Status == "approved" {
 				// Never claimed (an ApplyLock not taken): nothing ran, and
-				// the model learns why, not a bare "approved".
-				rc.Error = err.Error()
+				// the model learns why, not a bare "approved". Error stays
+				// empty: it belongs to a failed status (receiptFor).
 				rc.Message = fmt.Sprintf("Action #%d is approved but did not run: %v", id, err)
 			}
 			return rc, nil

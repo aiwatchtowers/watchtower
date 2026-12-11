@@ -427,7 +427,11 @@ func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.Orche
 	if errors.Is(err, watchmangoal.ErrStale) {
 		return undoChanged, "", nil
 	}
-	if errors.Is(err, errGoalArmed) {
+	if armed := (goalArmedError{}); errors.As(err, &armed) {
+		if armed.session != 0 {
+			return 0, fmt.Sprintf("session #%d is with the Watchman now and needs #%d's goal; take it back first",
+				armed.session, a.TargetID), nil
+		}
 		return 0, fmt.Sprintf("#%d is with the Watchman now and needs its goal; take it back first", a.TargetID), nil
 	}
 	if err != nil {
@@ -436,22 +440,39 @@ func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.Orche
 	return undoApplied, "", nil
 }
 
-// errGoalArmed: the target, or a live session on it, is handed to the
-// Watchman, which runs on the goal a clear would take away.
-var errGoalArmed = errors.New("handed to the Watchman")
+// goalArmedError: the target (session 0), or live session #session on it,
+// is handed to the Watchman, which runs on the goal a clear would take away.
+type goalArmedError struct{ session int64 }
 
-// clearGoalTx takes a first goal away (watchmangoal.ClearTx) unless the
-// Watchman has the target or a session on it: arming does not bump the
-// revision, so the compare-and-set alone would leave it without a goal.
+func (e goalArmedError) Error() string { return "handed to the Watchman" }
+
+// clearGoalTx takes a first goal away (watchmangoal.ClearTx). The revision
+// is compared first, so a hand-over that rewrote the goal reads as changed;
+// then the Watchman must not have the target or a live session on it (the
+// rule PruneWatchmanArming keeps): arming does not bump the revision.
 func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) error {
-	var armed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE
-		(scope = 'target' AND ref_id = ?1) OR (scope = 'session' AND ref_id IN
-			(SELECT id FROM terminal_sessions WHERE target_id = ?1 AND `+db.NotDeletingSQL+`)))`, target).Scan(&armed); err != nil {
+	var stored int
+	err := tx.QueryRowContext(ctx, `SELECT revision FROM watchman_goals WHERE target_id = ?`, target).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && stored != revision) {
+		return watchmangoal.ErrStale
+	}
+	if err != nil {
+		return fmt.Errorf("reading the goal of #%d: %w", target, err)
+	}
+	var armedTarget bool
+	var session int64
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?1),
+		COALESCE((SELECT MIN(a.ref_id) FROM watchman_arming a JOIN terminal_sessions ts ON ts.id = a.ref_id
+			WHERE a.scope = 'session' AND ts.target_id = ?1 AND ts.finished_at IS NULL AND ts.`+db.NotDeletingSQL+`), 0)`,
+		target).Scan(&armedTarget, &session); err != nil {
 		return fmt.Errorf("reading whether #%d is with the Watchman: %w", target, err)
 	}
-	if armed {
-		return errGoalArmed
+	if armedTarget {
+		return goalArmedError{}
+	}
+	if session != 0 {
+		return goalArmedError{session: session}
 	}
 	return watchmangoal.ClearTx(ctx, tx, target, revision) //nolint:wrapcheck // names the target
 }

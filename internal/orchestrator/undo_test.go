@@ -605,6 +605,11 @@ func TestOrchestratorUndo_FirstGoalArmedRefused(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, res.Applied)
 			assert.Contains(t, res.Text, "Watchman")
+			named := fmt.Sprintf("#%d is with", target)
+			if scope == "session" {
+				named = fmt.Sprintf("session #%d is with", ref)
+			}
+			assert.Contains(t, res.Text, named, "names what to take back")
 			assert.Equal(t, "Ship billing", fx.goal(target).Goal)
 			assert.Empty(t, fx.undoneAt(id))
 		})
@@ -636,4 +641,41 @@ func TestOrchestratorUndo_BoardColumnIDTakenRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), "another board")
 	assert.Empty(t, fx.undoneAt(id))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM workbench_board_columns WHERE project_id = ?`, fx.wb))
+}
+
+// TestOrchestratorUndo_FirstGoalFinishedArmingIgnored: an arming row left
+// by a finished session (upkeep has not pruned it yet) does not hold the
+// goal: the twin decides for live sessions only.
+func TestOrchestratorUndo_FirstGoalFinishedArmingIgnored(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+	_, err := fx.d.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: s, ArmedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), ArmedBy: "desktop"})
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-10T09:05:00Z' WHERE id = ?`, s)
+	require.NoError(t, err)
+	res, err := fx.undo(id)
+	require.NoError(t, err)
+	assert.True(t, res.Applied, res.Text)
+}
+
+// TestOrchestratorUndo_FirstGoalHandOverRaceIsChanged: a hand-over that
+// rewrites the goal and arms the target between the undo's read and its
+// write is "changed since", not "take it back first".
+func TestOrchestratorUndo_FirstGoalHandOverRaceIsChanged(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+	fx.fake.beforeWrite = func() error {
+		fx.fake.beforeWrite = nil
+		fx.ownerGoal(target, "Ship billing v2", "tests pass")
+		_, err := fx.d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), ArmedBy: "desktop"})
+		return err
+	}
+	res, err := fx.undo(id)
+	require.NoError(t, err)
+	assert.False(t, res.Applied)
+	assert.Equal(t, undoChangedText, res.Text)
+	assert.Equal(t, "Ship billing v2", fx.goal(target).Goal)
 }
