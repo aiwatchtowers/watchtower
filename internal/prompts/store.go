@@ -65,7 +65,6 @@ const (
 	InstructionSuggestions     = "instructions.suggest"
 	CoachPropose               = "coach.propose"
 	MediaDescribe              = "media.describe"
-	MediaSummarizeLink         = "media.summarize_link"
 	WatchmanDecide             = "watchman.decide"
 	WatchmanJudge              = "watchman.judge"
 	WatchmanLabel              = "watchman.label"

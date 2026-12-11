@@ -119,8 +119,8 @@ func resetInlineImage(ctx context.Context, q extsync.Queryer, sourceID int64, at
 // external sync uses, so its client and token refresh are shared — after
 // re-reading the attachment's metadata (gone or no longer visible is
 // ErrGone, above limit is ErrTooLarge). An inline "att:" image is resolved
-// by ConfluenceResolver and an external "url:" image fetched by the pass's
-// web fetcher; neither reaches an opener, and anything else is ErrGone.
+// by ConfluenceResolver and never reaches an opener; anything else (an
+// external "url:" image included, which is never opened: KB-04) is ErrGone.
 type ConfluenceOpener struct {
 	DB       *db.DB
 	Fetchers map[int64]extsync.Fetcher // by jira_accounts.id
@@ -256,8 +256,8 @@ func (r ConfluenceResolver) waiting(it db.MediaItem) bool {
 // once an image of a page or attachment is described, the document's links
 // are re-recorded from its stored text, which now carries the image's
 // text and keys (extsync.RelinkDocument: never the model's own title or
-// description), in one short write transaction. Link rows never feed the
-// links — a fetched page's summary is not the document's content.
+// description), in one short write transaction. A link row an older binary
+// left never feeds the links.
 func ConfluenceRelinkHook(d *db.DB, relink extsync.RelinkFunc) func(ctx context.Context, it db.MediaItem) error {
 	return func(ctx context.Context, it db.MediaItem) error {
 		if it.ParentKind != "confluence" || it.Kind != "image" || relink == nil {

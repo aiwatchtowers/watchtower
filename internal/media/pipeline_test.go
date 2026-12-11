@@ -15,11 +15,7 @@ import (
 	"io"
 	"log"
 	"math/rand"
-	"mime"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,27 +31,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/kb"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/media/linkrule"
-	"watchtower/internal/media/webfetch"
 )
 
 // --- fixtures ---------------------------------------------------------------
 
 // pipeGen is a vision-capable generator: GenerateWithImage runs describe
-// (default: a fixed description), Generate answers a link summary.
+// (default: a fixed description); Generate only counts (the pass makes no
+// text call).
 type pipeGen struct {
-	mu          sync.Mutex
-	imageCalls  int
-	textCalls   int
-	describe    func(ctx context.Context, path, mediaType string) (string, error)
-	mediaTypes  []string
-	afterCall   func()
-	summaryJSON string
+	mu         sync.Mutex
+	imageCalls int
+	textCalls  int
+	describe   func(ctx context.Context, path, mediaType string) (string, error)
+	mediaTypes []string
+	afterCall  func()
 }
 
 func (g *pipeGen) GenerateWithImage(ctx context.Context, _, _, path, mediaType string) (string, *digest.Usage, error) {
@@ -78,12 +71,8 @@ func (g *pipeGen) GenerateWithImage(ctx context.Context, _, _, path, mediaType s
 func (g *pipeGen) Generate(context.Context, string, string, string) (string, *digest.Usage, string, error) {
 	g.mu.Lock()
 	g.textCalls++
-	out := g.summaryJSON
 	g.mu.Unlock()
-	if out == "" {
-		out = `{"title":"Example page","summary":"The page describes the example."}`
-	}
-	return out, &digest.Usage{Tokens: llmusage.Tokens{Input: 7, Output: 3}}, "", nil
+	return "", nil, "", errors.New("pipeGen: the pass makes no text call")
 }
 
 func (g *pipeGen) calls() (img, text int) {
@@ -195,13 +184,6 @@ func (e *env) image(ch, ts, locator string, data []byte) int64 {
 	return e.add(ch, ts, db.MediaFound{Kind: "image", Locator: locator, MediaType: "image/png"}, false)
 }
 
-func (e *env) link(ch, ts, raw string) int64 {
-	e.t.Helper()
-	norm, ok := linkrule.NormalizeURL(raw)
-	require.True(e.t, ok)
-	return e.add(ch, ts, db.MediaFound{Kind: "link", Locator: "url:" + norm, FetchURL: raw, ContentKey: "url:" + norm}, false)
-}
-
 func (e *env) run() Stats {
 	e.t.Helper()
 	st, err := e.p.Run(context.Background(), time.Minute)
@@ -299,78 +281,6 @@ func readLog(t *testing.T, path string) string {
 	return string(b)
 }
 
-// testWeb is the run's web fetcher in tests: real HTTP to httptest servers
-// named by host (any port), with the pass's check run on the first URL and
-// on every redirect hop, as webfetch.Fetcher does.
-type testWeb struct {
-	check   func(string) bool
-	hosts   map[string]*httptest.Server
-	timeout time.Duration
-	gets    *[]string // "<timeout> <url>" per Get
-	mu      *sync.Mutex
-}
-
-func (w *testWeb) Get(ctx context.Context, raw string, maxBytes int64) (*webfetch.Response, error) {
-	w.mu.Lock()
-	*w.gets = append(*w.gets, w.timeout.String()+" "+raw)
-	w.mu.Unlock()
-	if !w.check(raw) {
-		return nil, webfetch.ErrRefused
-	}
-	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, _, _ := net.SplitHostPort(addr)
-		srv := w.hosts[host]
-		if srv == nil {
-			return nil, fmt.Errorf("no test server for %s", host)
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
-	}}
-	client := &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, _ []*http.Request) error {
-		if !w.check(req.URL.String()) {
-			return webfetch.ErrRefused
-		}
-		return nil
-	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
-	if err != nil {
-		return nil, webfetch.ErrRefused
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return nil, err
-	}
-	if resp.StatusCode/100 != 2 {
-		_ = resp.Body.Close()
-		return nil, webfetch.ErrNotFound
-	}
-	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	return &webfetch.Response{FinalURL: resp.Request.URL.String(), MediaType: mt, Body: resp.Body}, nil
-}
-
-// web serves the run's fetches from hosts and returns the log of Gets.
-func (e *env) web(hosts map[string]*httptest.Server) func() []string {
-	var gets []string
-	var mu sync.Mutex
-	e.p.newWeb = func(check func(string) bool, timeout time.Duration) webGetter {
-		return &testWeb{check: check, hosts: hosts, timeout: timeout, gets: &gets, mu: &mu}
-	}
-	return func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), gets...)
-	}
-}
-
-func page(text string) string {
-	return "<html><head><title>Example page</title></head><body><p>" + text + "</p></body></html>"
-}
-
-var longText = strings.Repeat("The example page explains how the example domain is used in documents. ", 6)
-
 // --- the pass ---------------------------------------------------------------
 
 func TestPipeline_DescribesImageAndCopiesDuplicate(t *testing.T) {
@@ -399,159 +309,6 @@ func TestPipeline_DescribesImageAndCopiesDuplicate(t *testing.T) {
 	}
 	assert.NotEqual(t, e.row(a).KBRef, e.row(b).KBRef, "the copy computes its own parent's document")
 	assert.Empty(t, e.tempEntries())
-}
-
-func TestPipeline_LinkDedupeBeforeFetch(t *testing.T) {
-	e := newEnv(t)
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, page(longText))
-	}))
-	t.Cleanup(srv.Close)
-	e.web(map[string]*httptest.Server{"public.example": srv})
-	a := e.link("1:C1", "1758000000.000100", "http://public.example/a")
-	b := e.link("1:C1", "1758000000.000200", "http://public.example/a")
-
-	st := e.run()
-
-	assert.Equal(t, int32(1), hits.Load(), "the second link copies before any fetch")
-	_, text := e.gen.calls()
-	assert.Equal(t, 1, text)
-	assert.Equal(t, 1, st.Described)
-	assert.Equal(t, 1, st.Copied)
-	for _, id := range []int64{a, b} {
-		r := e.row(id)
-		assert.Equal(t, "ok", r.Status)
-		assert.Equal(t, "link", r.Kind)
-		assert.Equal(t, "Example page", r.Title)
-		assert.Equal(t, "The page describes the example.", r.Body)
-		assert.NotEmpty(t, r.KBRef)
-	}
-}
-
-func TestPipeline_LinkToImageDescribedAsImage(t *testing.T) {
-	e := newEnv(t)
-	img := noisePNG(t, 64, 64, 2)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(img)
-	}))
-	t.Cleanup(srv.Close)
-	gets := e.web(map[string]*httptest.Server{"public.example": srv})
-	id := e.link("1:C1", "1758000000.000100", "http://public.example/chart.png")
-	urlImg := e.add("1:C1", "1758000000.000200", db.MediaFound{Kind: "image", Locator: "url:http://public.example/inline.png",
-		FetchURL: "http://public.example/inline.png"}, false)
-
-	e.run()
-
-	assert.Equal(t, []string{
-		"1m0s http://public.example/chart.png", "1m0s http://public.example/inline.png",
-	}, gets(), "each URL is requested once, under the 60 s download timeout")
-	assert.Equal(t, "ok", e.row(urlImg).Status)
-
-	r := e.row(id)
-	assert.Equal(t, "ok", r.Status)
-	assert.Equal(t, "image", r.Kind)
-	assert.True(t, strings.HasPrefix(r.ContentKey, "sha256:"))
-	img1, text := e.gen.calls()
-	assert.Equal(t, 1, img1, "the same bytes are described once")
-	assert.Zero(t, text)
-}
-
-// manualTimer stands in for a link's page timer: it fires when the test says
-// so, never on a clock.
-type manualTimer struct {
-	mu             sync.Mutex
-	f              func()
-	stopped, fired bool
-	stoppedCh      chan struct{}
-}
-
-func (m *manualTimer) Stop() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.stopped || m.fired {
-		return false
-	}
-	m.stopped = true
-	close(m.stoppedCh)
-	return true
-}
-
-func (m *manualTimer) fire() {
-	m.mu.Lock()
-	if m.stopped || m.fired {
-		m.mu.Unlock()
-		return
-	}
-	m.fired = true
-	m.mu.Unlock()
-	m.f()
-}
-
-// A link is requested once: an image answer is read under the download
-// timeout (past the link timeout), while a page is still cut at the link
-// timeout. The page timer is fired by the server mid-body: links are
-// fetched one at a time, so each request takes the timer made for it.
-func TestPipeline_LinkRequestedOnceImageOutlivesPageTimeout(t *testing.T) {
-	timers := make(chan *manualTimer, 4)
-	var armed []time.Duration // under armedMu: each page timer's duration
-	var armedMu sync.Mutex
-	prev := pageTimer
-	pageTimer = func(d time.Duration, f func()) interface{ Stop() bool } {
-		armedMu.Lock()
-		armed = append(armed, d)
-		armedMu.Unlock()
-		m := &manualTimer{f: f, stoppedCh: make(chan struct{})}
-		timers <- m
-		return m
-	}
-	t.Cleanup(func() { pageTimer = prev })
-	e := newEnv(t)
-	img := noisePNG(t, 64, 64, 3)
-	var imageHits, pageHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cut := <-timers
-		if r.URL.Path == "/slow.png" {
-			imageHits.Add(1)
-			w.Header().Set("Content-Type", "image/png")
-		} else {
-			pageHits.Add(1)
-			w.Header().Set("Content-Type", "text/html")
-		}
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		if r.URL.Path == "/slow.png" {
-			// The headers said image: the pipeline stops the page timer, and
-			// the link timeout passing now cuts nothing.
-			<-cut.stoppedCh
-			cut.fire()
-			_, _ = w.Write(img)
-			return
-		}
-		cut.fire() // the link timeout passes while the page body is pending
-		<-r.Context().Done()
-	}))
-	t.Cleanup(srv.Close)
-	e.web(map[string]*httptest.Server{"public.example": srv})
-	imgID := e.link("1:C1", "1758000000.000100", "http://public.example/slow.png")
-	pageID := e.link("1:C1", "1758000000.000200", "http://public.example/slow-page")
-
-	e.run()
-
-	assert.EqualValues(t, 1, imageHits.Load(), "the image URL is requested exactly once")
-	r := e.row(imgID)
-	assert.Equal(t, "ok", r.Status)
-	assert.Equal(t, "image", r.Kind)
-	assert.EqualValues(t, 1, pageHits.Load())
-	p := e.row(pageID)
-	assert.Equal(t, "pending", p.Status, "a timed-out page waits for its next attempt")
-	assert.Equal(t, "timeout", p.Error)
-	armedMu.Lock()
-	defer armedMu.Unlock()
-	assert.Equal(t, []time.Duration{linkFetchTimeout, linkFetchTimeout}, armed, "each link's page timer is the link timeout")
 }
 
 func TestPipeline_NoVisionMarksUnavailableWithoutOpening(t *testing.T) {
@@ -812,31 +569,6 @@ func TestPipeline_OwnerItemsFirst(t *testing.T) {
 	assert.Equal(t, "pending", e.row(other).Status)
 }
 
-func TestPipeline_LoginPageUnreachable(t *testing.T) {
-	e := newEnv(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, `<html><head><title>Sign in</title></head><body><p>`+longText+
-			`</p><form><input name="u"><input TYPE=" Password " name="p"></form></body></html>`)
-	}))
-	t.Cleanup(srv.Close)
-	short := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, page("Too short to summarize."))
-	}))
-	t.Cleanup(short.Close)
-	e.web(map[string]*httptest.Server{"login.example": srv, "short.example": short})
-	login := e.link("1:C1", "1758000000.000100", "http://login.example/")
-	tiny := e.link("1:C1", "1758000000.000200", "http://short.example/")
-
-	e.run()
-
-	assert.Equal(t, "unreachable", e.row(login).Status)
-	assert.Equal(t, "unreachable", e.row(tiny).Status)
-	_, text := e.gen.calls()
-	assert.Zero(t, text, "a login page or a near-empty page is never sent to the model")
-}
-
 func TestPipeline_BelowStartMarkNeverTouched(t *testing.T) {
 	e := newEnv(t)
 	id := e.image("1:C1", "1758000000.000100", "F1", noisePNG(t, 64, 64, 1))
@@ -878,7 +610,7 @@ func TestPipeline_StoresOnlyErrorClass(t *testing.T) {
 	e.run()
 
 	r := e.row(id)
-	assert.Contains(t, []string{"refused", "other"}, r.Error)
+	assert.Equal(t, "other", r.Error)
 	rows, err := e.d.Query(`SELECT * FROM media_items WHERE id = ?`, id)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -899,35 +631,6 @@ func TestPipeline_StoresOnlyErrorClass(t *testing.T) {
 	}
 	assert.NotContains(t, e.log.String(), "s3cret", "the log cuts the query")
 	assert.Contains(t, e.log.String(), "https://x.example/")
-}
-
-// TestPipeline_DenyHostRefusedOnRedirect is a unit test of the composition:
-// the pass's check holds the deny list and refuses a redirect hop to a denied
-// host. The test fetcher runs that check the way webfetch.Fetcher does
-// (Task 3's tests pin the fetcher's own redirect re-check).
-func TestPipeline_DenyHostRefusedOnRedirect(t *testing.T) {
-	e := newEnv(t)
-	e.p.DenyHosts = func() []string { return []string{"Denied.Example"} }
-	var deniedHits atomic.Int32
-	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		deniedHits.Add(1)
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, page(longText))
-	}))
-	t.Cleanup(denied.Close)
-	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://wiki.denied.example/secret", http.StatusFound)
-	}))
-	t.Cleanup(public.Close)
-	e.web(map[string]*httptest.Server{"public.example": public, "wiki.denied.example": denied})
-	id := e.link("1:C1", "1758000000.000100", "http://public.example/go")
-
-	e.run()
-
-	r := e.row(id)
-	assert.Equal(t, "unreachable", r.Status)
-	assert.Equal(t, "refused", r.Error)
-	assert.Zero(t, deniedHits.Load(), "the denied host is never contacted")
 }
 
 func TestPipeline_ShutdownSpendsNoAttempt(t *testing.T) {
@@ -1241,19 +944,6 @@ func TestSniff_Types(t *testing.T) {
 	assert.Equal(t, []int{100, 50}, []int{w, h})
 }
 
-func TestDenyHosts_ConfigList(t *testing.T) {
-	withList := &config.Config{Knowledge: config.KnowledgeConfig{LinkFetchDenyHosts: []string{" corp.example ", "", "tenant.example", " extra.example "}}}
-	assert.Equal(t, []string{"corp.example", "tenant.example", "extra.example"}, DenyHosts(withList, nil))
-	assert.Empty(t, DenyHosts(&config.Config{}, nil))
-	assert.Empty(t, DenyHosts(nil, nil))
-
-	set := linkrule.NormalizeHostSet(DenyHosts(withList, nil))
-	for _, raw := range []string{"https://corp.example/x", "https://wiki.tenant.example/", "https://EXTRA.example./a"} {
-		_, ok := linkrule.Fetchable(raw, set)
-		assert.False(t, ok, raw)
-	}
-}
-
 func TestClassifyError(t *testing.T) {
 	for _, c := range []struct {
 		err  error
@@ -1261,11 +951,8 @@ func TestClassifyError(t *testing.T) {
 	}{
 		{context.DeadlineExceeded, "timeout"},
 		{fmt.Errorf("x: %w", context.Canceled), "canceled"},
-		{webfetch.ErrRefused, "refused"},
-		{webfetch.ErrNotFound, "not_found"},
 		{ErrGone, "not_found"},
-		{webfetch.ErrTooLarge, "too_large"},
-		{webfetch.ErrUnsupported, "unsupported"},
+		{ErrTooLarge, "too_large"},
 		{modelError{ErrBadOutput}, "bad_output"},
 		{modelError{errors.New("exit 1")}, "model_error"},
 		{modelError{context.DeadlineExceeded}, "timeout"},
