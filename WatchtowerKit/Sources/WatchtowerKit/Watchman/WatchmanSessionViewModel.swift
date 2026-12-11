@@ -408,6 +408,8 @@ public final class WatchmanSessionViewModel {
         case ("taken_back", .watchmanGoalEdit), ("taken_back", .watchmanGoalSet):
             record?.targetID == 0 ? WatchmanText.goalTakenBackNoTarget : WatchmanText.goalTakenBack
         case ("taken_back", _): WatchmanText.handOverTakenBack
+        case ("reviews_unset", _): WatchmanText.reviewsToChoose
+        case ("reviews_changed", _): WatchmanText.reviewsSetElsewhere
         default: nil
         }
     }
@@ -448,7 +450,7 @@ public final class WatchmanSessionViewModel {
         case .watchmanHandOver:
             typed = (try? WatchmanHandOverParams(wireParams: params)).map {
                 .init(targetID: $0.targetID, revision: $0.revision, goal: $0.goal, criteria: $0.criteria,
-                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)))
+                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)), reviewPicks: $0.reviews?.byDoc ?? [:])
             }
         case .watchmanGoalEdit:
             typed = (try? WatchmanGoalEditParams(wireParams: params)).map {

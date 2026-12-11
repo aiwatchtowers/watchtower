@@ -38,6 +38,14 @@ public final class WatchmanGoalForm: Identifiable {
         let goal: String
         let criteria: [String]
         var mergePick: WatchmanAutoMerge?
+        var reviewPicks: [WatchmanReviewDoc: WatchmanReviewer] = [:]
+        var reviewsCheck: ReviewsCheck?
+    }
+
+    /// A hand-over refused for who approves: the sheet waits for a record whose choices differ from those it sent
+    /// with, since the same ones would be refused again.
+    struct ReviewsCheck: Equatable {
+        let base: WatchmanReviews?
     }
 
     static let maxGoal = 500
@@ -67,6 +75,13 @@ public final class WatchmanGoalForm: Identifiable {
     @ObservationIgnored private(set) var refusedID: String?
 
     private var merging: WatchmanSession.Merging
+    /// Who approves on the project, as the record has it; nil = the record does not carry it (an older Mac).
+    private var reviews: WatchmanReviews?
+    /// The owner's choices for the rows the sheet asks.
+    private var reviewPicked: [WatchmanReviewDoc: WatchmanReviewer] = [:]
+    /// What `reviews` was when the action on its way was sent.
+    private var sentReviews: WatchmanReviews?
+    private var reviewsCheck: ReviewsCheck?
     private var filledGoal: String
     private var filledCriteria: [String]
     private var filledInstruction: String
@@ -76,6 +91,7 @@ public final class WatchmanGoalForm: Identifiable {
         targetID = Self.goalTarget(of: record, purpose: purpose)
         revision = record.goal?.revision ?? 0
         merging = record.merging
+        reviews = record.reviews
         let goal = record.goal?.text ?? targetText.trimmingCharacters(in: .whitespacesAndNewlines)
         let criteria = record.goal?.criteria.map(\.text) ?? []
         filledGoal = goal
@@ -120,6 +136,35 @@ public final class WatchmanGoalForm: Identifiable {
         }
     }
 
+    /// The documents the sheet asks who approves: only a hand-over asks, and only those the project has not stored.
+    /// A goal of a session Watchman already has never asks.
+    public var reviewRows: [WatchmanReviewDoc] { purpose == .handOver ? reviews?.unset ?? [] : [] }
+
+    /// A row's selection: the owner's pick, else the pre-fill.
+    public func reviewPick(_ doc: WatchmanReviewDoc) -> WatchmanReviewer {
+        reviewPicked[doc] ?? reviews?[doc].preFill ?? .me
+    }
+
+    public func pickReview(_ doc: WatchmanReviewDoc, _ value: WatchmanReviewer) {
+        guard !isReadOnly else { return }
+        reviewPicked[doc] = value
+    }
+
+    /// Where the rows' pre-fill comes from, while there are rows.
+    public var reviewHint: String? {
+        guard !reviewRows.isEmpty, let hint = reviews?.hint, !hint.isEmpty else { return nil }
+        return hint
+    }
+
+    /// Who approves, read-only, once the project has all three stored; nil while it asks, and without the setting.
+    public var approvalsLine: String? {
+        guard purpose == .handOver, let reviews, reviews.unset.isEmpty else { return nil }
+        return WatchmanText.approvalsLine(reviews.values)
+    }
+
+    /// Hand over waits for a fresh record of who approves.
+    public var waitsForReviews: Bool { reviewsCheck != nil }
+
     public var limitsLine: String {
         let mergesMain = merging == .stored(.all) || (merging == .notSet && mergePick == .all)
         return "Watchman answers for you until you take it back. "
@@ -152,7 +197,7 @@ public final class WatchmanGoalForm: Identifiable {
     }
 
     public var canSubmit: Bool {
-        guard !isStale, !isSending, offersSubmit, !asksMerging || mergePick != nil else { return false }
+        guard !isStale, !isSending, offersSubmit, !asksMerging || mergePick != nil, reviewsCheck == nil else { return false }
         if purpose == .instruction { return instructionProblem == nil }
         return isFilled && goalProblem == nil && criteriaProblem == nil
     }
@@ -166,7 +211,13 @@ public final class WatchmanGoalForm: Identifiable {
     var handOverParams: WatchmanHandOverParams {
         WatchmanHandOverParams(
             targetID: targetID, goal: trimmedGoal, criteria: trimmedCriteria, revision: revision,
-            autoMerge: asksMerging ? mergePick?.rawValue : nil)
+            autoMerge: asksMerging ? mergePick?.rawValue : nil,
+            reviews: reviewRows.isEmpty ? nil : WatchmanReviewChoices(sentReviewPicks))
+    }
+
+    /// What a hand-over sends for the rows: every asked one, picked or pre-filled.
+    private var sentReviewPicks: [WatchmanReviewDoc: WatchmanReviewer] {
+        Dictionary(uniqueKeysWithValues: reviewRows.map { ($0, reviewPick($0)) })
     }
 
     var goalEditParams: WatchmanGoalEditParams {
@@ -220,6 +271,7 @@ public final class WatchmanGoalForm: Identifiable {
 
     func begin(writeID id: String) {
         writeID = id
+        sentReviews = reviews
         refusedID = nil
         problem = nil
     }
@@ -230,6 +282,7 @@ public final class WatchmanGoalForm: Identifiable {
         refusedID = id
         problem = text
         isStale = code == "stale" || (code == "taken_back" && purpose != .handOver)
+        if code == "reviews_unset" || code == "reviews_changed" { reviewsCheck = ReviewsCheck(base: sentReviews) }
     }
 
     /// The record as it is now. Who merges always follows it; a sheet nobody typed in follows the goal too.
@@ -238,6 +291,12 @@ public final class WatchmanGoalForm: Identifiable {
             merging = record.merging
             mergePick = nil
         }
+        if reviews != record.reviews {
+            reviews = record.reviews
+            // A stored one shows the record's value: its pick goes.
+            if let unset = reviews?.unset { reviewPicked = reviewPicked.filter { unset.contains($0.key) } }
+        }
+        liftReviewsCheck()
         guard !isSending, hasMoved(record) else { return }
         if isTakenBack(record) {
             isStale = true
@@ -269,7 +328,8 @@ public final class WatchmanGoalForm: Identifiable {
         guard purpose != .instruction, isGoalTyped || areCriteriaTyped || isSending || refusedID != nil else { return nil }
         return Typed(
             targetID: targetID, revision: revision, goal: trimmedGoal, criteria: trimmedCriteria,
-            mergePick: asksMerging ? mergePick : nil)
+            mergePick: asksMerging ? mergePick : nil,
+            reviewPicks: reviewPicked.filter { reviewRows.contains($0.key) }, reviewsCheck: reviewsCheck)
     }
 
     var typedInstruction: String? {
@@ -281,6 +341,9 @@ public final class WatchmanGoalForm: Identifiable {
         goal = typed.goal
         criteria = typed.criteria.map { Criterion(text: $0) }
         if asksMerging { mergePick = typed.mergePick }
+        reviewPicked = typed.reviewPicks.filter { reviewRows.contains($0.key) }
+        reviewsCheck = typed.reviewsCheck
+        liftReviewsCheck()
         if revision > 0, (typed.targetID, typed.revision) != (targetID, revision), isTyped {
             savedElsewhere = (filledGoal, filledCriteria)
         }
@@ -290,6 +353,12 @@ public final class WatchmanGoalForm: Identifiable {
     private var areCriteriaTyped: Bool { trimmedCriteria != filledCriteria }
     private var isTyped: Bool {
         purpose == .instruction ? instruction != filledInstruction : isGoalTyped || areCriteriaTyped
+    }
+
+    /// A record whose choices differ from those the refused hand-over went with: the owner sees them, and Hand over
+    /// is back.
+    private func liftReviewsCheck() {
+        if let reviewsCheck, reviews != nil, reviews != reviewsCheck.base { self.reviewsCheck = nil }
     }
 
     private func reloadedPurpose(_ record: WatchmanSession) -> Purpose? {

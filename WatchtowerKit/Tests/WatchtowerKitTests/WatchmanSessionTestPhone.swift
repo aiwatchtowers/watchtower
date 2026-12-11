@@ -55,6 +55,7 @@ final class WatchmanSessionTestPhone {
         criteria: [String] = ["Tests pass"],
         reachedAt: Date? = nil,
         merging: WatchmanSession.Merging = .stored(.umbrella),
+        reviews: WatchmanReviews? = nil,
         progress: WatchmanProgress? = nil,
         goalTargetID: Int64? = nil
     ) -> WatchmanSession {
@@ -66,7 +67,19 @@ final class WatchmanSessionTestPhone {
                     targetID: goalTargetID ?? targetID, text: goal, revision: revision, reachedAt: reachedAt,
                     criteria: criteria.enumerated().map { .init(id: Int64($0.offset + 1), text: $0.element, verdict: .open) })
             },
-            merging: merging, progress: progress)
+            merging: merging, reviews: reviews, progress: progress)
+    }
+
+    /// Who approves: a nil one is unset (the default `watchman` in force), shown with its pre-fill.
+    nonisolated static func reviews(
+        _ stored: [WatchmanReviewer?],
+        preFill: [WatchmanReviewer] = [.me, .me, .watchman],
+        hint: String = "As last saved"
+    ) -> WatchmanReviews {
+        func review(_ index: Int) -> WatchmanReview {
+            WatchmanReview(value: stored[index] ?? .watchman, isProjectValue: stored[index] != nil, preFill: preFill[index])
+        }
+        return WatchmanReviews(design: review(0), spec: review(1), plan: review(2), hint: stored.contains(nil) ? hint : "")
     }
 
     /// Opens the hand-over sheet on a record without a goal, with the draft failed and both fields typed.
