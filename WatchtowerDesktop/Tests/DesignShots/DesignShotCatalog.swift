@@ -779,6 +779,7 @@ enum DesignShotCatalog {
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
+            + ReviewQuestionsShotFixtures.shots // Send answer on a review with questions (#1260, spec 2026-12-11 §5.1).
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
             + CoachSignalsShotFixtures.shots // Coach v2 Accepted edits: signal, context, not measured (#2594).
@@ -868,6 +869,7 @@ enum DesignShotFixtures {
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
+        ReviewQuestionsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WorkbenchShellShotFixtures.cleanUp()
         WorkbenchStripChipShotFixtures.cleanUp()

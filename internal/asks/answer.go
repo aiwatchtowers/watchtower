@@ -108,11 +108,22 @@ func ParseAnswer(raw []byte) (Answer, error) {
 	return a, nil
 }
 
+// VerdictOptional reports whether an answer to the ask may carry no verdict:
+// a review whose payload has at least one question and whose stored
+// doc_type is neither spec nor plan (other, or empty on a row filed before
+// doc_type existed). Its questions are the decision; a spec or plan review
+// always needs a verdict, because the spec review loop and the Watchman
+// twin read it. The Swift OwnerAsk.isVerdictOptional is its twin.
+func VerdictOptional(kind, docType string, p Payload) bool {
+	return kind == KindReview && len(p.Questions) > 0 && docType != "spec" && docType != "plan"
+}
+
 // ValidateAnswer checks a parsed answer against the ask it answers: a
-// verdict exactly on a review, comments only there, one non-empty answer
-// per question with known labels, and every check item marked once. A
-// dismissal carries none of them, whatever the kind.
-func ValidateAnswer(kind string, p Payload, a Answer) error {
+// verdict exactly on a review (optional on a verdict-optional one, see
+// VerdictOptional), comments only there, one non-empty answer per question
+// with known labels, and every check item marked once. A dismissal carries
+// none of them, whatever the kind. docType is the ask's stored doc_type.
+func ValidateAnswer(kind, docType string, p Payload, a Answer) error {
 	if a.Dismissed {
 		if a.Verdict != "" || len(a.Answers) > 0 || len(a.Checklist) > 0 || len(a.Comments) > 0 {
 			return fmt.Errorf("dismissed: a dismissal carries no answer")
@@ -120,7 +131,7 @@ func ValidateAnswer(kind string, p Payload, a Answer) error {
 		return nil
 	}
 	switch {
-	case kind == KindReview && a.Verdict == "":
+	case kind == KindReview && a.Verdict == "" && !VerdictOptional(kind, docType, p):
 		return fmt.Errorf("verdict: required for a review")
 	case kind != KindReview && a.Verdict != "":
 		return fmt.Errorf("verdict: only a review has a verdict")

@@ -3,8 +3,9 @@ import WatchtowerCore
 
 /// The drawer's footer (spec 2026-10-03 Part 8). An open ask: Dismiss
 /// (closes the ask unanswered, board #223 — it replaced Later; the drawer's
-/// × still closes it with the draft kept) and the kind's answer buttons — Request
-/// changes / Approve, Send ("N not checked" above it), Answer — enabled per
+/// × still closes it with the draft kept) and the ask's answer buttons — Request
+/// changes / Approve (Send answer on a verdict-optional review, board #1260),
+/// Send ("N not checked" above it), Answer — enabled per
 /// `OwnerAskPresentation.canAnswer`, with the reason when they are not;
 /// their keys (⌘↩, a review's Request changes ⌘⇧↩) in their help.
 /// A closed ask: what became of it, and Discard draft while a draft is kept
@@ -22,7 +23,7 @@ struct OwnerAskAnswerBar: View {
     var body: some View {
         let draft = asks.drafts.askDraft(for: ask.id)
         let answering = asks.isAnswering(ask.id)
-        let actions = OwnerAskPresentation.answerActions(for: ask.kind)
+        let actions = OwnerAskPresentation.answerActions(for: ask)
         VStack(alignment: .leading, spacing: 6) {
             if let error = asks.answerErrors[ask.id] {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

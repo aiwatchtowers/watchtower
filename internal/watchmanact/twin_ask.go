@@ -430,9 +430,11 @@ func providerRefused(f *providers.Failure) bool {
 // prompt: denies it, decided by watchman) and finishes the item parked; a
 // review — of a document (its ask takes no text answer) or of a diff (no
 // ask) — keeps waiting for the owner, the item finished parked all the same
-// and the session told (finishParked). A document review whose author loop
-// reopened meanwhile is released instead (loopReopened), decided again once
-// the loop ends.
+// and the session told (finishParked). A document review whose spec review
+// is busy (queued, running or its author loop open: a loop that reopened
+// meanwhile, or a spec or plan review with questions, which parks before
+// decideReviewDoc's busy check) is released instead (loopReopened), every
+// ReleaseBackoff, and decided again once the loop ends.
 func (j *job) park(ctx context.Context, reason string) {
 	if j.it.Kind == "review_doc" && j.loopReopened() {
 		j.release()

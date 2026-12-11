@@ -7,7 +7,8 @@ import (
 )
 
 // Render is get_ask's answer_text: the answer as the agent reads it, in the
-// ask's own order — the verdict, each question `→ labels / Other: text`,
+// ask's own order — the verdict (left out on a review answered without
+// one, see VerdictOptional), each question `→ labels / Other: text`,
 // each check item `→ Works / Doesn't work / Didn't check` with its note
 // after a colon (the Desktop's labels, so the agent reads what the owner
 // pressed), each comment as `> quote`, its
@@ -23,7 +24,7 @@ func Render(kind string, p Payload, a Answer) string {
 		}
 		return strings.Join(sections, "\n\n")
 	}
-	if kind == KindReview {
+	if kind == KindReview && a.Verdict != "" {
 		sections = append(sections, "Verdict: "+verdictText(a.Verdict))
 	}
 	if len(p.Questions) > 0 {
@@ -151,16 +152,16 @@ func indent(s, prefix string) string {
 }
 
 // RenderStored is Render over an ask's stored payload and answer JSON: the
-// answer is parsed and checked against its ask first, so a bad row is an
-// error, never a partial text.
-func RenderStored(kind, payloadJSON, answerJSON string) (string, Answer, error) {
+// answer is parsed and checked against its ask (of kind and stored doc_type)
+// first, so a bad row is an error, never a partial text.
+func RenderStored(kind, docType, payloadJSON, answerJSON string) (string, Answer, error) {
 	var p Payload
 	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
 		return "", Answer{}, fmt.Errorf("stored payload: %w", err)
 	}
 	a, err := ParseAnswer([]byte(answerJSON))
 	if err == nil {
-		err = ValidateAnswer(kind, p, a)
+		err = ValidateAnswer(kind, docType, p, a)
 	}
 	if err != nil {
 		return "", Answer{}, fmt.Errorf("stored answer: %w", err)

@@ -384,6 +384,7 @@
 		DD8F80E350908E58D8DC7135 /* SessionInputWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 491131329A6A04AA4B8908F4 /* SessionInputWiringTests.swift */; };
 		DE1904A97495CEA25039C059 /* ChatFakes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02FDCC4B6B738F0B3B9F9EA4 /* ChatFakes.swift */; };
 		DE42EF4CA9E17BE3B02908AE /* PendingOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B9E50CC046843A2E4AC8F54 /* PendingOverlay.swift */; };
+		DF841B9D31B0ABEBC48A4A09 /* ScreenshotTourTests+ReviewQuestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5546B4E65F705E5E0D869E0 /* ScreenshotTourTests+ReviewQuestions.swift */; };
 		E1577C0AD9B8355AB7E9D8B9 /* FakeHostedRelay+Accounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D2370704A87D66AE207DCF /* FakeHostedRelay+Accounts.swift */; };
 		E2BC56DBA6B64FF67E457924 /* SessionCadence.swift in Sources */ = {isa = PBXBuildFile; fileRef = D96D0077F8ACB0F0D4E700EC /* SessionCadence.swift */; };
 		E2BF8ACACDAA82ACCEC89745 /* WorkbenchImageStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69EC58A552D9D39078009DC1 /* WorkbenchImageStrip.swift */; };
@@ -863,6 +864,7 @@
 		E34FE8AB2E6D5D3AE4DF1B07 /* WorkchatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkchatView.swift; sourceTree = "<group>"; };
 		E47D1A9669AB8F3C0C3B66E6 /* HubSession+LoadProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HubSession+LoadProgress.swift"; sourceTree = "<group>"; };
 		E4E25A38357841D623051CAD /* RelayAccountFakes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayAccountFakes.swift; sourceTree = "<group>"; };
+		E5546B4E65F705E5E0D869E0 /* ScreenshotTourTests+ReviewQuestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenshotTourTests+ReviewQuestions.swift"; sourceTree = "<group>"; };
 		E581BCFF42446B16B62F53A7 /* ScreenshotTourTests+WorkchatAgents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenshotTourTests+WorkchatAgents.swift"; sourceTree = "<group>"; };
 		E5938883927F0CCDE98C0790 /* DemoSeed+ChatConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DemoSeed+ChatConversation.swift"; sourceTree = "<group>"; };
 		E611833D1EE5DEA324AC249F /* InboxTuneSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxTuneSheet.swift; sourceTree = "<group>"; };
@@ -1144,6 +1146,7 @@
 				BEDADC4689182E2C4442544B /* ScreenshotTourTests.swift */,
 				948BA0EF595CF6DDDCE935ED /* ScreenshotTourTests+Freshness.swift */,
 				44C37CA6EDEB002A1CD8235C /* ScreenshotTourTests+Inbox.swift */,
+				E5546B4E65F705E5E0D869E0 /* ScreenshotTourTests+ReviewQuestions.swift */,
 				2579FDC9CD7750401D759A28 /* ScreenshotTourTests+ThreeTabs.swift */,
 				E581BCFF42446B16B62F53A7 /* ScreenshotTourTests+WorkchatAgents.swift */,
 				22CB8F24CBEB8229B4577AF1 /* SessionChatTimingTests.swift */,
@@ -1747,9 +1750,9 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				6C8FC1410A60203BF6A3E37F /* NotifyContent */,
-				6621334D5B9A491914D4916B /* NotifyService */,
 				29B2C64EE70EB083FCF14A74 /* WatchtowerMobile */,
+				6621334D5B9A491914D4916B /* NotifyService */,
+				6C8FC1410A60203BF6A3E37F /* NotifyContent */,
 				36F4F1051A4270361351E3CC /* WatchtowerMobileTests */,
 			);
 		};
@@ -2167,6 +2170,7 @@
 				E63A4444EF067CDCA69793F2 /* ScreenshotHost.swift in Sources */,
 				D5E6A17E897B26E8417CEEFF /* ScreenshotTourTests+Freshness.swift in Sources */,
 				166B0665DF185B926AAC9771 /* ScreenshotTourTests+Inbox.swift in Sources */,
+				DF841B9D31B0ABEBC48A4A09 /* ScreenshotTourTests+ReviewQuestions.swift in Sources */,
 				EB407FE69E6F715E65B8FC96 /* ScreenshotTourTests+ThreeTabs.swift in Sources */,
 				3574DB58772E55BE88CF0937 /* ScreenshotTourTests+WorkchatAgents.swift in Sources */,
 				134678525F19FCE89171B6C6 /* ScreenshotTourTests.swift in Sources */,

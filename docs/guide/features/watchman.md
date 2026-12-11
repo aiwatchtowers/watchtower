@@ -17,11 +17,11 @@ kind: feature
 since: 0.29.0
 -->
 
-Watchman reads your own decisions in one workbench: asks you answered, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your own lines to agents (needs **Agent analytics** on, and Start Learning turns it on), and your own commits (made with the folder's git email) and merged pull requests in the workbench folder. Automations, dismissed asks and others' commits are left out. Secrets are blanked.
+Watchman reads your own decisions in one workbench: asks you answered, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your own lines to agents (needs **Agent analytics**; Start Learning turns it on), and your own commits (made with the folder's git email) and merged pull requests in the workbench folder. Automations, dismissed asks and others' commits are left out. Secrets are blanked.
 
 Each decision is filed under one of eight categories: design, scope, UX text, tests, code review, document review, permission and finish. Where a source does not say which, a light AI model labels it, so learning costs tokens; one it cannot place is not stored.
 
-Once a week the daemon turns each category's recent decisions into a short list of rules and works out your sleep window, the usual quiet stretch between 20:00 and 12:00 from your activity in the last 28 days (it needs seven active days).
+Once a week the daemon turns each category's recent decisions into a short list of rules and works out your sleep window, the usual quiet stretch between 20:00 and 12:00 from your activity in the last 28 days (seven active days needed).
 
 Only real decisions are tested: a line that answers nothing, and anything Watchman never does alone (merging, releasing, messaging people), stay examples. Earlier decisions are sorted once first; while that runs Settings shows "Sorting earlier decisions: N left" and **Run Backtest Now** is off.
 
@@ -68,13 +68,13 @@ replaces: [watchman-hand-over]
 changed: Each hand-over takes an instruction, learning runs first, and a stopped agent is nudged.
 -->
 
-**Hand to Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under the target, also later ones; **Hand all running sessions to Watchman** in the menu bar, every running agent session. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first).
+**Hand to Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under the target, also later ones; **Hand all running sessions to Watchman** in the menu bar, every running agent session. Until you press **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first).
 
 Each hand-over takes an optional instruction, followed within its limits; **Instruction…** by the chip edits it.
 
 A stopped agent is nudged after 3 minutes. If it stays stopped 3 minutes after the third nudge, with no new ask or commit, a session under an armed target is restarted once; it waits for you if that fails, the replacement stalls, or a nudge sits unsent 9 minutes. A nudge held by your draft is retried.
 
-**Take back** stops new decisions; one already under way still finishes. On a session also handed over through its target, Take back on the strip removes only the direct hand-over.
+**Take back** stops new decisions; one already under way still finishes. On a session also handed over through its target, Take back on the strip removes only the direct one.
 
 Handing over the first session on a workbench starts its learning like **Start Learning**; the sheet shows the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them, and a guard stops the agent doing them itself. It merges approved pull requests itself ([how](watchman-finish.md)). Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), and commands hidden from the guard.
 
@@ -89,9 +89,9 @@ kind: feature
 since: 0.29.0
 -->
 
-All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home shows last night as one line like "Night: 14 decisions · 2 unsure", which opens the journal.
+All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home's line for last night ("Night: 14 decisions · 2 unsure") opens the journal.
 
-- **WAITING FOR YOU**: what Watchman parked for you (a hard limit, a failure, a stopped agent) or handed back because it needs your hands.
+- **WAITING FOR YOU**: what Watchman parked for you (a hard limit, a failure, a stopped agent, a review with questions) or handed back because it needs your hands.
 - **Decided**: each decision with what it chose, why, the earlier decisions it leaned on and its confidence (**Unsure** in this version).
 - **Checks nobody ran**: checks a session asked for that Watchman passed on.
 
@@ -112,7 +112,7 @@ since: 0.29.0
 
 ## When it's empty or wrong
 
-- **No night yet** in the journal: no session was handed to Watchman yet.
+- **No night yet** in the journal: nothing was handed to Watchman yet.
 - **Not measured** on a category: too few decisions yet.
 - Finish looks thin: handover asks count as ordinary questions. An agent's commit without `Co-Authored-By` can count as yours.
 

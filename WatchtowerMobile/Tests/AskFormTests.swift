@@ -527,6 +527,140 @@ final class AskFormTests: XCTestCase {
         ], "the blank comment is dropped, the other anchored as Core anchors it")
     }
 
+    // MARK: - A review with questions, no verdict (#1260)
+
+    /// A review the hub marks verdict-optional: a document plus two
+    /// questions; without the `verdict_optional` key it is the same ask from
+    /// an older hub.
+    private static func reviewWithQuestions(_ extra: [String: Any] = [:]) -> [String: Any] {
+        let ask: [String: Any] = [
+            "kind": "review", "title": "Session cache: pick A, B or C", "doc_path": "docs/decisions/session-cache.md",
+            "doc_snapshot": "# Session cache: three options\n\nThe login redirect reads the session three times.\n",
+            "payload": ["questions": [
+                ["id": "1", "question": "Which cache backend?", "options": [["label": "A: Redis"], ["label": "B: SQLite table"]]],
+                ["id": "2", "question": "Ship behind a flag?", "options": [["label": "Yes"], ["label": "No"]]]
+            ]]
+        ]
+        return ask.merging(extra) { _, new in new }
+    }
+
+    private static func answeredDraft(_ questions: [String: String]) -> AskDraft {
+        var draft = AskDraft()
+        for (id, label) in questions { draft.picks[id] = AskQuestionPick(labels: [label]) }
+        return draft
+    }
+
+    func testVerdictOptionalReviewIsAnswerableWithoutAVerdict() throws {
+        let ask = try makeAsk(170, Self.reviewWithQuestions(["verdict_optional": true]))
+        XCTAssertTrue(Self.answeredDraft(["1": "B: SQLite table", "2": "Yes"]).isAnswerable(for: ask))
+        XCTAssertFalse(Self.answeredDraft(["1": "B: SQLite table"]).isAnswerable(for: ask), "a question is still open")
+    }
+
+    func testAnAskWithoutVerdictOptionalNeedsAVerdict() async throws {
+        let fixture = try await makeFixture()
+        let ask = try makeAsk(171, Self.reviewWithQuestions())
+        XCTAssertFalse(Self.answeredDraft(["1": "B: SQLite table", "2": "Yes"]).isAnswerable(for: ask))
+
+        fixture.drafts.update(171) { $0 = Self.answeredDraft(["1": "B: SQLite table", "2": "Yes"]) }
+        let model = AskViewModel(askID: 171, drafts: fixture.drafts, answerer: fixture.answerer)
+        let form = try formOf(model, try replica([ask]))
+        XCTAssertFalse(form.isVerdictOptional)
+        XCTAssertEqual(form.reviewPrimaryTitle, "Approve")
+        XCTAssertFalse(form.canSend)
+        XCTAssertTrue(form.canSendReviewPrimary, "Approve gives the verdict")
+    }
+
+    func testVerdictOptionalReviewBarOffersSendAnswer() async throws {
+        let fixture = try await makeFixture()
+        let ask = try makeAsk(172, Self.reviewWithQuestions(["verdict_optional": true]))
+        let snapshot = try replica([ask])
+        let model = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
+        var form = try formOf(model, snapshot)
+        XCTAssertTrue(form.isVerdictOptional)
+        XCTAssertEqual(form.reviewPrimaryTitle, "Send answer")
+        XCTAssertFalse(form.canSend)
+        XCTAssertFalse(form.canSendReviewPrimary, "the questions are open")
+
+        fixture.drafts.update(172) { $0 = Self.answeredDraft(["1": "B: SQLite table", "2": "Yes"]) }
+        form = try formOf(model, snapshot)
+        XCTAssertTrue(form.canSend)
+        XCTAssertTrue(form.canSendReviewPrimary)
+        XCTAssertFalse(form.canRequestChanges)
+        XCTAssertEqual(form.requestChangesHint, AskText.requestChangesNeedsWords)
+
+        model.setNote("None of these, rewrite it")
+        XCTAssertTrue(try formOf(model, snapshot).canRequestChanges)
+    }
+
+    /// A review with two questions pages like a question ask: Next from the
+    /// first page, Previous from the second, and Send answer only once both
+    /// are answered. Also on a review that needs a verdict.
+    func testAReviewWithTwoQuestionsPagesToItsSecondQuestion() async throws {
+        let fixture = try await makeFixture()
+        for (id, extra) in [(Int64(175), ["verdict_optional": true]), (176, [:])] as [(Int64, [String: Any])] {
+            let snapshot = try replica([try makeAsk(id, Self.reviewWithQuestions(extra))])
+            let model = AskViewModel(askID: id, drafts: fixture.drafts, answerer: fixture.answerer)
+            var form = try formOf(model, snapshot)
+            XCTAssertNotNil(form.review)
+            XCTAssertEqual(form.pageText, "1 of 2")
+            XCTAssertTrue(form.hasNextQuestion, "#\(id): Next leads to the second question")
+            XCTAssertFalse(form.hasPreviousQuestion)
+
+            model.pick("B: SQLite table", in: try XCTUnwrap(form.question))
+            XCTAssertFalse(try formOf(model, snapshot).canSendReviewPrimary, "the second question is open")
+            model.next(of: try XCTUnwrap(form.question).count)
+            form = try formOf(model, snapshot)
+            XCTAssertEqual(form.pageText, "2 of 2")
+            XCTAssertEqual(form.question?.questionID, "2")
+            XCTAssertFalse(form.hasNextQuestion)
+            XCTAssertTrue(form.hasPreviousQuestion)
+            XCTAssertFalse(form.canSendReviewPrimary)
+
+            model.pick("Yes", in: try XCTUnwrap(form.question))
+            form = try formOf(model, snapshot)
+            XCTAssertTrue(form.canSendReviewPrimary, "#\(id): both questions answered")
+            XCTAssertEqual(form.canSend, id == 175, "only the verdict-optional review sends without a verdict")
+        }
+    }
+
+    func testAReviewWithoutQuestionsHasNoPager() async throws {
+        let fixture = try await makeFixture()
+        let model = AskViewModel(askID: 130, drafts: fixture.drafts, answerer: fixture.answerer)
+        let form = try formOf(model, try replica([try makeAsk(130, Self.review)]))
+        XCTAssertFalse(form.hasNextQuestion)
+        XCTAssertFalse(form.hasPreviousQuestion)
+    }
+
+    /// A clipped verdict-optional review has no questions on the phone, so
+    /// nothing in it is sendable: the owner answers it at the Mac.
+    func testAClippedVerdictOptionalReviewStaysUnsendable() async throws {
+        let fixture = try await makeFixture()
+        let ask = try makeAsk(173, [
+            "kind": "review", "title": "Session cache", "doc_path": "docs/decisions/session-cache.md",
+            "payload_clipped": true, "verdict_optional": true
+        ])
+        let form = try formOf(AskViewModel(askID: 173, drafts: fixture.drafts, answerer: fixture.answerer), try replica([ask]))
+        XCTAssertTrue(form.isVerdictOptional)
+        XCTAssertFalse(form.canSend)
+        XCTAssertFalse(form.canSendReviewPrimary)
+        XCTAssertFalse(form.canRequestChanges)
+    }
+
+    func testSendAnswerAfterRequestChangesSendsNoVerdict() async throws {
+        let fixture = try await makeFixture()
+        let ask = try makeAsk(174, Self.reviewWithQuestions(["verdict_optional": true]))
+        fixture.drafts.update(174) { draft in
+            draft = Self.answeredDraft(["1": "B: SQLite table", "2": "Yes"])
+            draft.verdict = .changes
+        }
+        let model = AskViewModel(askID: 174, drafts: fixture.drafts, answerer: fixture.answerer)
+
+        await model.review(nil, ask)
+        let answer = try AskAnswerParams(wireParams: try XCTUnwrap(try fixture.store.pendingActions().first).action.params).answer
+        XCTAssertNil(answer.verdict)
+        XCTAssertEqual(answer.answers.map(\.labels), [["B: SQLite table"], ["Yes"]])
+    }
+
     /// Typing rebuilds the form on every keystroke: the snapshot is
     /// rendered once per ask and snapshot, not once per build.
     func testTheSnapshotRendersOncePerAskAndSnapshot() async throws {
