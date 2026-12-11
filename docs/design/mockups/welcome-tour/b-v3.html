@@ -31,10 +31,13 @@ svg text{fill:var(--ink);font-family:inherit}
 .back{position:absolute;left:12px;top:12px;background:#262830cc;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .3s}
 .back.show{opacity:1;pointer-events:auto}
 .hint{position:absolute;right:12px;bottom:10px;color:var(--dim);font-size:11px}
-.node{cursor:pointer}
+.node{cursor:pointer;transition:transform .9s cubic-bezier(.2,.9,.2,1),opacity .5s}
+.zl{opacity:0;transition:opacity .4s}.node.partner .zl{opacity:1}
+.rel{opacity:0;transition:opacity .5s .5s}.rel.show{opacity:1}
 .node .disc{transition:r .5s cubic-bezier(.3,1.5,.5,1),stroke-width .3s,fill .3s}
 .node:hover .disc{stroke-width:3}
 .node.faded{opacity:.12}
+.focus .node.faded{opacity:0;pointer-events:none}.focus .sector.faded{opacity:.12}
 .node, .sector, .petal, .flowcap{transition:opacity .45s}
 .sector{cursor:pointer}
 .sector path{transition:fill-opacity .4s,stroke-opacity .4s}
@@ -168,17 +171,18 @@ Z.forEach(z=>{const g=el('g',{class:'sector','data-z':z.id},gSec);
  const t=el('text',{x:lx,y:ly,'text-anchor':'middle','font-size':17,'font-weight':700,fill:z.hex},g);t.textContent=z.n;t.style.fill=z.hex;
  g.onclick=e=>{if(e.target.closest('.node'))return;openZone(z.id);};});
 /* center */
-const core=el('g',{class:'node','data-id':'center'},gNodes);
-el('circle',{cx:CX,cy:CY,r:58,fill:'url(#core)',stroke:'#7aa2ff','stroke-width':1.5,filter:'url(#glow)',class:'disc'},core);
-const ct=el('text',{x:CX,y:CY-4,'text-anchor':'middle','font-size':15,'font-weight':700},core);ct.textContent='Watchtower';
-const cs=el('text',{x:CX,y:CY+14,'text-anchor':'middle','font-size':10.5,fill:'#b9c4e6'},core);cs.textContent='agents + your Mac';cs.style.fill='#b9c4e6';
+const core=el('g',{class:'node','data-id':'center'},gNodes);core.style.transform=`translate(${CX}px,${CY}px)`;
+el('circle',{cx:0,cy:0,r:58,fill:'url(#core)',stroke:'#7aa2ff','stroke-width':1.5,filter:'url(#glow)',class:'disc'},core);
+const ct=el('text',{x:0,y:-4,'text-anchor':'middle','font-size':15,'font-weight':700},core);ct.textContent='Watchtower';
+const cs=el('text',{x:0,y:14,'text-anchor':'middle','font-size':10.5,fill:'#b9c4e6'},core);cs.textContent='agents + your Mac';cs.style.fill='#b9c4e6';
 core.onclick=()=>home();
 /* module nodes */
 Object.keys(POS).filter(k=>k!=='center').forEach(id=>{const z=zoneOf(id),[x,y]=POS[id],m=MOD[id];
- const g=el('g',{class:'node','data-id':id},gNodes);
- el('circle',{cx:x,cy:y,r:34,fill:'#20232c',stroke:z.hex,'stroke-width':1.5,class:'disc'},g);
+ const g=el('g',{class:'node','data-id':id},gNodes);g.style.transform=`translate(${x}px,${y}px)`;
+ const zl=el('text',{x:0,y:56,'text-anchor':'middle','font-size':10,'font-weight':700,class:'zl'},g);zl.textContent=z.n.toUpperCase();zl.style.fill=z.hex;
+ el('circle',{cx:0,cy:0,r:34,fill:'#20232c',stroke:z.hex,'stroke-width':1.5,class:'disc'},g);
  const words=(SHORT[id]||m.name).split('\n');
- words.forEach((w,k)=>{const t=el('text',{x,y:y+4+(k-(words.length-1)/2)*12,'text-anchor':'middle','font-size':10.5,'font-weight':600},g);t.textContent=w;});
+ words.forEach((w,k)=>{const t=el('text',{x:0,y:4+(k-(words.length-1)/2)*12,'text-anchor':'middle','font-size':10.5,'font-weight':600},g);t.textContent=w;});
  g.onclick=e=>{e.stopPropagation();openModule(id);};});
 
 /* ---------- camera ---------- */
@@ -193,6 +197,12 @@ function nodeBox(id){const[x,y]=POS[id];const w=540,h=w*760/900;return[x-w/2,y-h
 
 /* ---------- state rendering ---------- */
 let mode='explore',cur={k:'home'},flowRun=null;
+const nodeEl=id=>gNodes.querySelector(`[data-id="${id}"]`);
+function moveTo(id,x,y){nodeEl(id).style.transform=`translate(${x}px,${y}px)`;}
+function baseLayout(){svg.classList.remove('focus');Object.keys(POS).forEach(id=>{moveTo(id,...POS[id]);nodeEl(id).classList.remove('partner');});}
+/* relation text between two modules, from the stories */
+function relation(a,b){for(const f of CAT.flows){const ids=f.steps.map(s=>at(s.at));for(let i=1;i<ids.length;i++){if(ids[i-1]===a&&ids[i]===b)return f.steps[i].text;if(ids[i-1]===b&&ids[i]===a)return f.steps[i].text;}}
+ for(const f of CAT.flows){const ids=f.steps.map(s=>at(s.at));const j=ids.indexOf(b);if(j>=0&&ids.includes(a))return f.steps[j].text;}return '';}
 function fade(zid,mid){
  svg.querySelectorAll('.sector').forEach(s=>s.classList.toggle('faded',!!zid&&s.dataset.z!==zid));
  const keep=new Set(mid?[mid,...(PART[mid]||[])]:[]);
@@ -201,24 +211,41 @@ function fade(zid,mid){
    n.classList.toggle('faded',f);
    n.querySelector('.disc').setAttribute('r',id==='center'?58:(id===mid?44:34));});}
 function clearPetals(){gPet.innerHTML='';gLinks.innerHTML='';}
-function petals(id){clearPetals();const m=MOD[id],z=zoneOf(id),[x,y]=POS[id];
- /* cross-zone links */
- (PART[id]||[]).forEach(p=>{const[px,py]=POS[p];const mx=(x+px)/2+(CY-(y+py)/2)*.25,my=(y+py)/2+((x+px)/2-CX)*.25;
-   el('path',{d:`M${x},${y}Q${mx},${my} ${px},${py}`,fill:'none',stroke:zoneOf(p).hex,'stroke-width':1.6,opacity:.75,class:'link-anim'},gLinks);});
- const n=m.features.length,dirA=Math.atan2(y-CY,x-CX);
- m.features.forEach((f,i)=>{const a=dirA+2*Math.PI*i/n+Math.PI/n;const r=i%2?150:118;
-   const fx=x+r*Math.cos(a),fy=y+r*Math.sin(a);
+function petals(id){clearPetals();const m=MOD[id],z=zoneOf(id);const [fx,fy]=[CX,CY];
+ const part=[...(PART[id]||[])];
+ /* everything else steps back */
+ svg.querySelectorAll('.sector').forEach(e=>e.classList.add('faded'));
+ Object.keys(POS).forEach(k=>{const n=nodeEl(k);n.classList.toggle('faded',k!==id&&!part.includes(k));n.classList.toggle('partner',part.includes(k));});
+ moveTo('center',...POS.center);nodeEl('center').classList.add('faded');
+ moveTo(id,fx,fy);nodeEl(id).querySelector('.disc').setAttribute('r',62);
+ /* partners on an outer orbit */
+ const RP=292;part.forEach((p,i)=>{const a=-Math.PI/2+2*Math.PI*(i+.5)/part.length;const px=fx+RP*Math.cos(a),py=fy+RP*Math.sin(a)*.86;
+   moveTo(p,px,py);nodeEl(p).querySelector('.disc').setAttribute('r',40);
+   const pz=zoneOf(p).hex;
+   const path=el('path',{d:`M${fx},${fy}L${px},${py}`,fill:'none',stroke:pz,'stroke-width':2.2,opacity:.9,'marker-end':''},gLinks);
+   const L=Math.hypot(px-fx,py-fy);path.style.strokeDasharray=L;path.style.strokeDashoffset=L;path.style.transition='stroke-dashoffset .9s .35s ease-out';requestAnimationFrame(()=>requestAnimationFrame(()=>path.style.strokeDashoffset=0));
+   for(let k=0;k<3;k++){const c=el('circle',{r:3.2,fill:pz,filter:'url(#glow)'},gLinks);const am=document.createElementNS(NS,'animateMotion');am.setAttribute('dur','2.4s');am.setAttribute('repeatCount','indefinite');am.setAttribute('begin',`${1+k*.8}s`);am.setAttribute('path',`M${fx},${fy}L${px},${py}`);c.appendChild(am);}
+   const txt=relation(id,p);if(txt){const words=txt.split(' ');const lines=[''];words.forEach(w=>{if((lines.at(-1)+' '+w).trim().length>30&&lines.length<3)lines.push(w);else lines[lines.length-1]=(lines.at(-1)+' '+w).trim();});
+     if(lines.length===3&&lines[2].length>30)lines[2]=lines[2].slice(0,29)+'…';
+     const below=py>fy;const ly=below?py+66:py-66-lines.length*13;const g=el('g',{class:'rel'},gLinks);
+     const w=Math.max(...lines.map(l=>l.length))*5.6+20;el('rect',{x:px-w/2,y:ly-12,width:w,height:lines.length*13+10,rx:8,fill:'#14161ce6',stroke:pz,'stroke-opacity':.5},g);
+     lines.forEach((l,k)=>{const tt=el('text',{x:px,y:ly+1+k*13,'text-anchor':'middle','font-size':10},g);tt.textContent=l;});
+     requestAnimationFrame(()=>requestAnimationFrame(()=>g.classList.add('show')));if(SHOT)g.classList.add('show');}
+ });
+ /* features orbit the module */
+ const n=m.features.length;m.features.forEach((f,i)=>{const a=-Math.PI/2+2*Math.PI*i/n+(part.length?Math.PI/n:0);const r=i%2?168:138;
+   const x=fx+r*Math.cos(a),y=fy+r*Math.sin(a)*.82;
    const g=el('g',{class:'petal','data-i':i},gPet);
-   el('line',{x1:x,y1:y,x2:fx,y2:fy,stroke:z.hex,'stroke-opacity':.5},g);
-   const label=f.name.length>26?f.name.slice(0,25)+'…':f.name;const w=label.length*6.1+20;
-   el('rect',{x:fx-w/2,y:fy-11,width:w,height:22,rx:11,fill:'#262a36',stroke:z.hex,'stroke-width':1},g);
-   const t=el('text',{x:fx,y:fy+3.5,'text-anchor':'middle','font-size':10.5},g);t.textContent=label;
+   el('line',{x1:fx,y1:fy,x2:x,y2:y,stroke:z.hex,'stroke-opacity':.35},g);
+   const label=f.name.length>26?f.name.slice(0,25)+'…':f.name;const w=label.length*6.1+22;
+   el('rect',{x:x-w/2,y:y-12,width:w,height:24,rx:12,fill:'#262a36',stroke:z.hex,'stroke-width':1.2},g);
+   const t=el('text',{x,y:y+4,'text-anchor':'middle','font-size':11},g);t.textContent=label;
    g.onmouseenter=()=>side.querySelectorAll('.feat').forEach((e,k)=>e.classList.toggle('hi',k===i));
    g.onclick=()=>{const e=side.querySelectorAll('.feat')[i];e?.scrollIntoView({behavior:'smooth',block:'center'});e?.classList.add('hi');};
-   if(SHOT)g.classList.add('show');else setTimeout(()=>g.classList.add('show'),90+i*70);});
- gNodes.querySelector(`[data-id="${id}"]`).parentNode.appendChild(gNodes.querySelector(`[data-id="${id}"]`));}
+   if(SHOT)g.classList.add('show');else setTimeout(()=>g.classList.add('show'),450+i*80);});
+ gNodes.appendChild(nodeEl(id));}
 
-function home(){cur={k:'home'};stopFlow();clearPetals();fade(null,null);camera([0,0,900,760]);
+function home(){cur={k:'home'};stopFlow();clearPetals();baseLayout();fade(null,null);camera([0,0,900,760]);
  document.getElementById('back').classList.remove('show');hint('Click a zone to zoom in');
  side.innerHTML=`<span class="tag" style="background:#2c3550;color:#9db7ff">What is an IAE?</span>
  <h2>One environment for all of your work</h2>
@@ -229,14 +256,14 @@ function home(){cur={k:'home'};stopFlow();clearPetals();fade(null,null);camera([
  <div class="row"><button class="btn p" id="goFlows">See it work together →</button></div>`;
  side.querySelectorAll('.zone').forEach(e=>e.onclick=()=>openZone(e.dataset.z));
  side.querySelector('#goFlows').onclick=()=>setMode('flows');}
-function openZone(zid){if(mode!=='explore')setMode('explore',true);const z=Z.find(z=>z.id===zid);cur={k:'zone',z:zid};clearPetals();fade(zid,null);camera(zoneBox(z));
+function openZone(zid){if(mode!=='explore')setMode('explore',true);const z=Z.find(z=>z.id===zid);cur={k:'zone',z:zid};clearPetals();baseLayout();fade(zid,null);camera(zoneBox(z));
  document.getElementById('back').classList.add('show');hint('Click a module to see its features');
  side.innerHTML=`<span class="tag" style="background:${z.hex}22;color:${z.hex}">Zone</span><h2 style="color:${z.hex}">${z.n}</h2>
  <p class="hook">${esc(z.line)}</p><p class="lead">${esc(z.more)}</p>
  <div class="k">MODULES</div><div class="cards">${z.mods.map(id=>`<div class="card" data-m="${id}" style="border-left:3px solid ${z.hex}"><b>${esc(MOD[id].name)}</b><span>${esc(MOD[id].hook)}</span></div>`).join('')}</div>`;
  side.querySelectorAll('.card').forEach(e=>{e.onclick=()=>openModule(e.dataset.m);});}
-function openModule(id){if(mode!=='explore')setMode('explore',true);const m=MOD[id],z=zoneOf(id);cur={k:'mod',id};fade(z.id,id);petals(id);camera(nodeBox(id));
- document.getElementById('back').classList.add('show');hint('Hover a petal · dashed lines go to other zones');
+function openModule(id){if(mode!=='explore')setMode('explore',true);const m=MOD[id],z=zoneOf(id);cur={k:'mod',id};baseLayout();fade(z.id,id);svg.classList.add('focus');petals(id);camera([CX-410,CY-350,820,692]);
+ document.getElementById('back').classList.add('show');hint('Petals: what it can do · lines: what it hands to other zones');
  const part=[...(PART[id]||[])];
  side.innerHTML=`<span class="tag" style="background:${z.hex}22;color:${z.hex}">${z.n}</span><h2>${esc(m.name)}</h2>
  <p class="hook">${esc(m.hook)}</p><p class="lead">${esc(m.what)}</p>
@@ -254,7 +281,7 @@ document.getElementById('back').onclick=()=>cur.k==='mod'?openZone(zoneOf(cur.id
 /* ---------- flows ---------- */
 function stopFlow(){if(flowRun){flowRun.stop=true;flowRun=null;}gFlow.innerHTML='';}
 function setMode(m,silent){mode=m;document.getElementById('mExplore').classList.toggle('on',m==='explore');document.getElementById('mFlows').classList.toggle('on',m==='flows');
- if(m==='flows'){clearPetals();fade(null,null);camera([0,0,900,760]);document.getElementById('back').classList.remove('show');flowList();}
+ if(m==='flows'){clearPetals();baseLayout();fade(null,null);camera([0,0,900,760]);document.getElementById('back').classList.remove('show');flowList();}
  else{stopFlow();if(!silent)home();}}
 document.getElementById('mExplore').onclick=()=>setMode('explore');
 document.getElementById('mFlows').onclick=()=>setMode('flows');
