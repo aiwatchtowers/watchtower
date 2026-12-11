@@ -4,13 +4,15 @@ import XCTest
 @testable import WatchtowerMobile
 
 /// Board #1260's frames of the tour (spec 2026-12-11 §5.3, mockups P1/P2): a review with questions the hub marks
-/// verdict-optional, open with every question answered, and the same review closed without a verdict.
+/// verdict-optional, open on its first question with Next question in the bar, open with every question answered, and
+/// the same review closed without a verdict.
 extension ScreenshotTourTests {
     /// `SHOTS_ONLY=review-questions` runs `testTheReviewQuestionsShots` alone.
     static let onlyReviewQuestions = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_ONLY"] == "review-questions"
 
-    /// P1: the open review on its second question, both picked, its bar Request changes · Send answer. P2: the same review
-    /// delivered with no verdict (`make mobile-shots SHOTS_ONLY=review-questions`).
+    /// P1 page 1: the open review on its first question ("1 of 2"), picked, Next question in its bar. P1: the same review on
+    /// its second question, both picked, its bar Request changes · Send answer. P2: the same review delivered with no
+    /// verdict (`make mobile-shots SHOTS_ONLY=review-questions`).
     func testTheReviewQuestionsShots() async throws {
         guard let path = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_DIR"], Self.onlyReviewQuestions else {
             throw XCTSkip("Only with make mobile-shots SHOTS_ONLY=review-questions")
@@ -32,17 +34,21 @@ extension ScreenshotTourTests {
         let walked = AskViewModel(askID: 412, drafts: env.askDrafts, answerer: env.askAnswerer)
         let first = try XCTUnwrap(walked.form(snapshot: env.workbenchReplica.snapshot, now: now)?.question)
         walked.pick("B: SQLite table", in: first)
+        XCTAssertEqual(walked.form(snapshot: env.workbenchReplica.snapshot, now: now)?.hasNextQuestion, true)
+        let host = ScreenshotHost(directory: dir, env: env, linking: root.linking)
+        try await host.capture("review-questions-P1a-page-one", NavigationStack {
+            AskView(replica: env.workbenchReplica, model: walked)
+        })
         walked.next(of: first.count)
         walked.pick("Yes", in: try XCTUnwrap(walked.form(snapshot: env.workbenchReplica.snapshot, now: now)?.question))
         XCTAssertEqual(walked.form(snapshot: env.workbenchReplica.snapshot, now: now)?.canSendReviewPrimary, true)
-        let host = ScreenshotHost(directory: dir, env: env, linking: root.linking)
         try await host.capture("review-questions-P1-open-answered", NavigationStack {
             AskView(replica: env.workbenchReplica, model: walked)
         })
         try await host.capture("review-questions-P2-closed", NavigationStack {
             AskView(replica: env.workbenchReplica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: 413)
         })
-        let frames = 2
+        let frames = 3
         let written = try FileManager.default.contentsOfDirectory(atPath: path).filter { $0.hasPrefix("review-questions-") }
         XCTAssertEqual(written.count, 2 * frames)
     }
