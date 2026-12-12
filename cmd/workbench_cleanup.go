@@ -119,7 +119,12 @@ func waitCleanupLock(ctx context.Context, path string, notice io.Writer, wait ti
 	defer cancel()
 	unlock, err = fsutil.LockFile(wctx, path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errCleanupBusy, err)
+		// Busy only when the wait itself ran out with the caller still
+		// waiting; a failed lock call or a caller that gave up is itself.
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, fmt.Errorf("%w: %w", errCleanupBusy, err)
+		}
+		return nil, fmt.Errorf("waiting for the cleanup lock: %w", err)
 	}
 	return unlock, nil
 }

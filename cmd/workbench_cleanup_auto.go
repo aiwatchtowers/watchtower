@@ -62,9 +62,9 @@ const sessionCloseTimeout = 10 * time.Minute
 // repository lock taken through lock (the daemon's closeCleanupLock waits
 // for another cleanup of the same repository, at most cleanupLockWait, as
 // the CLI does). What it keeps comes back by reason; a clean result is no
-// kept item. A failure is logged here in full (paths and git's words stay
-// in the daemon's log) and goes back unwrapped for the handler to class; a
-// lock that never came free is handlers.ErrCloseRepositoryBusy.
+// kept item. A failure is logged here by its class only (closeErrorClass,
+// FILES-01) and goes back unwrapped for the handler to class; a lock that
+// never came free is handlers.ErrCloseRepositoryBusy.
 func daemonSessionClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error)) func(context.Context, handlers.CloseRequest) (handlers.CloseResult, error) {
 	return func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error) {
 		ctx, cancel := context.WithTimeout(ctx, sessionCloseTimeout)
@@ -74,7 +74,7 @@ func daemonSessionClose(database *db.DB, logger *log.Logger, lock func(context.C
 		req := sessioncleanup.Request{WorkbenchID: r.WorkbenchID, SessionID: r.SessionID, LiveSessions: r.Live}
 		res, err := sessioncleanup.ApplyClose(ctx, d, req, r.LiveNow)
 		if err != nil {
-			logger.Printf("session close: cleaning up session %d: %v", r.SessionID, err)
+			logger.Printf("session close: cleaning up session %d failed (%s)", r.SessionID, closeErrorClass(err))
 			if errors.Is(err, errCleanupBusy) {
 				return handlers.CloseResult{}, fmt.Errorf("%w: %w", handlers.ErrCloseRepositoryBusy, err)
 			}
@@ -89,11 +89,31 @@ func daemonSessionClose(database *db.DB, logger *log.Logger, lock func(context.C
 	}
 }
 
+// closeErrorClass is a failed phone close's class for the daemon log
+// (FILES-01: the error's text carries git's stderr and absolute paths, so
+// it never reaches the log).
+func closeErrorClass(err error) string {
+	switch {
+	case errors.Is(err, errCleanupBusy):
+		return "repository busy"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	return fmt.Sprintf("error %T", err)
+}
+
 // closeCleanupLock is a phone close's repository lock: the CLI's wait for
 // another cleanup of the same repository (at most wait), keyed by dbPath,
 // with no notice line (nobody reads the daemon's stderr).
 func closeCleanupLock(dbPath string, wait time.Duration) func(context.Context, string) (func(), error) {
 	return func(ctx context.Context, repo string) (func(), error) {
-		return waitCleanupLock(ctx, sessioncleanup.LockPath(dbPath, repo), io.Discard, wait)
+		return waitCleanupLock(ctx, sessioncleanup.LockPath(dbPath, repo), closeLockNotice, wait)
 	}
 }
+
+// closeLockNotice receives waitCleanupLock's notice when a phone close has
+// to wait: nobody reads it in the daemon; a test watches it to see the
+// wait begin.
+var closeLockNotice io.Writer = io.Discard

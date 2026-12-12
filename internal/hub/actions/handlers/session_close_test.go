@@ -658,7 +658,7 @@ func TestSessionClose_ClearFailsSaysTheRowMayStayHidden(t *testing.T) {
 	}
 }
 
-// A host that stalls before the mark ends at the stop budget: nothing
+// A host that stalls before the mark ends at its call bound: nothing
 // marked, nothing cleaned.
 func TestSessionClose_StalledHostBeforeTheMark(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -671,8 +671,8 @@ func TestSessionClose_StalledHostBeforeTheMark(t *testing.T) {
 
 		wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
 		wantMessage(t, got, sessionHostUnreachableMessage)
-		if waited := time.Since(start); waited != closeStopWait {
-			t.Fatalf("gave up after %v, want the stop budget %v", waited, closeStopWait)
+		if waited := time.Since(start); waited != closeHostCallTimeout {
+			t.Fatalf("gave up after %v, want the host call bound %v", waited, closeHostCallTimeout)
 		}
 		ce.wantRowUnmarked(sid)
 		if n := len(ce.cleanups()); n != 0 {
@@ -681,7 +681,7 @@ func TestSessionClose_StalledHostBeforeTheMark(t *testing.T) {
 	})
 }
 
-// A stop the host never answers ends within the stop budget.
+// A stop the host never answers ends at its call bound.
 func TestSessionClose_StalledStopIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ce := newCloseEnv(t)
@@ -693,8 +693,8 @@ func TestSessionClose_StalledStopIsBounded(t *testing.T) {
 
 		wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
 		wantMessage(t, got, closeStopFailedMessage)
-		if waited := time.Since(start); waited > closeStopWait {
-			t.Fatalf("waited %v past the stop budget", waited)
+		if waited := time.Since(start); waited != closeHostCallTimeout {
+			t.Fatalf("gave up after %v, want the host call bound %v", waited, closeHostCallTimeout)
 		}
 		ce.wantRowUnmarked(sid)
 	})
@@ -723,5 +723,77 @@ func TestSessionClose_StalledRecheckKeepsTheRow(t *testing.T) {
 			t.Fatalf("re-check gave up after %v, want %v", waited, closeHostCallTimeout)
 		}
 		ce.wantRowUnmarked(sid)
+	})
+}
+
+// The exit wait's 15 s start once the stop was accepted: host calls that
+// took 13 s before it do not eat into it (spec: "within 15 s of the stop").
+func TestSessionClose_StopBudgetStartsAtTheStop(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.liveSession()
+	ce.lp.duringLive = func() { ce.clock.advance(7 * time.Second) }
+	ce.lp.duringStop = func() error {
+		ce.clock.advance(6 * time.Second)
+		return nil
+	}
+	polls := 0
+	ce.onPoll = func() {
+		if polls++; time.Duration(polls)*closeStopPoll >= 3*time.Second {
+			ce.exit(sid)
+		}
+	}
+
+	wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+	ce.wantRowGone(sid)
+}
+
+// A panic past the mark never leaves the row hidden: the mark is taken
+// back and the answer says the close failed.
+func TestSessionClose_PanicAfterTheMarkClearsIt(t *testing.T) {
+	t.Run("cleanup", func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.agentSession("claude")
+		ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) { panic("boom") }
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonFailed)
+		wantMessage(t, got, closeInternalMessage)
+		ce.wantRowUnmarked(sid)
+	})
+	t.Run("delete", func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.agentSession("claude")
+		var cleaned atomic.Bool
+		ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+			cleaned.Store(true)
+			return CloseResult{Kept: []CloseItem{}}, nil
+		}
+		ce.lp.stallLive = func() bool {
+			if cleaned.Load() {
+				panic("boom")
+			}
+			return false
+		}
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonFailed)
+		wantMessage(t, got, closeInternalMessage)
+		ce.wantRowUnmarked(sid)
+		if ev := ce.closedEvents(); len(ev) != 0 {
+			t.Fatalf("events %v", ev)
+		}
+	})
+	t.Run("clear fails too", func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.agentSession("claude")
+		ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) { panic("boom") }
+		ce.trigger("no_clear", `BEFORE UPDATE OF delete_requested_at ON terminal_sessions WHEN NEW.delete_requested_at IS NULL`)
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonFailed)
+		wantMessage(t, got, closeHiddenMessage)
 	})
 }

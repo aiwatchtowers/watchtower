@@ -95,9 +95,10 @@ func TestCloseOutcome_KeptListsKeptOnPurposeAndCouldNot(t *testing.T) {
 	}}}
 	clean, kept := CloseOutcome(res)
 	want := []KeptItem{
-		{Kind: "worktree", Name: "/w/dirty", Reason: ReasonUncommittedChanges, Detail: "2 files"},
-		{Kind: "branch", Name: "feat/x", Reason: ReasonGitRefused, Detail: "branch is locked"},
-		{Kind: "branch", Name: "feat/y", Detail: "config section stayed"},
+		// Free-form detail and errors stay on the tower (phoneDetail).
+		{Kind: "worktree", Name: "/w/dirty", Reason: ReasonUncommittedChanges},
+		{Kind: "branch", Name: "feat/x", Reason: ReasonGitRefused},
+		{Kind: "branch", Name: "feat/y"},
 		{Kind: "worktree", Name: "/w/pending"},
 	}
 	if clean || !slices.Equal(kept, want) {
@@ -231,5 +232,30 @@ func TestApplyClose_PrunesKeptWorktreesBuild(t *testing.T) {
 	}
 	if !exists(filepath.Join(root, "notes.txt")) {
 		t.Fatal("the kept work went")
+	}
+}
+
+// A kept item's detail reaches the phone only as a fixed tag: a process's
+// executable path, a catch's error text and an item's Error never do.
+func TestCloseOutcome_DetailIsOnlyAFixedTag(t *testing.T) {
+	const exe = "/Users/someone/repo/.build/debug/App" // leak-check:allow
+	res := Result{Plan: Plan{Items: []Item{
+		{Kind: KindProcess, Name: "App", Detail: exe, Action: ActionRemove, Error: "exec: \"kill\": executable file not found in $PATH"},
+		{Kind: KindWorktree, Name: "wt", Action: ActionKeep, Reason: ReasonCheckFailed,
+			Detail: "exit status 128: fatal: not a git repository: " + exe},
+		{Kind: KindLeftover, Name: "notes", Action: ActionKeep, Reason: ReasonCheckFailed, Detail: detailLeftoverReplaced},
+		{Kind: KindLeftover, Name: "old", Action: ActionKeep, Reason: ReasonCheckFailed, Detail: leftoverDir},
+	}}}
+
+	_, kept := CloseOutcome(res)
+
+	want := []string{"", "", detailLeftoverReplaced, leftoverDir}
+	if len(kept) != len(want) {
+		t.Fatalf("kept %+v", kept)
+	}
+	for i, k := range kept {
+		if k.Detail != want[i] {
+			t.Errorf("item %d detail %q, want %q", i, k.Detail, want[i])
+		}
 	}
 }

@@ -110,13 +110,22 @@ func CloseOutcome(res Result) (clean bool, kept []KeptItem) {
 		if g == GroupNotOurs {
 			continue
 		}
-		detail := it.Detail
-		if detail == "" {
-			detail = it.Error
-		}
-		kept = append(kept, KeptItem{Kind: string(it.Kind), Name: it.Name, Reason: it.Reason, Detail: detail})
+		kept = append(kept, KeptItem{Kind: string(it.Kind), Name: it.Name, Reason: it.Reason, Detail: phoneDetail(it.Detail)})
 	}
 	return len(kept) == 0, kept
+}
+
+// phoneDetail is the part of an item's Detail that may leave the tower:
+// one of the fixed tags (a leftover's entry kind, a replaced leftover).
+// Everything else — a process's executable path, a bundle path, a catch's
+// error text, the item's Error — is dropped: it can carry absolute paths
+// and git's or the OS's words, and the phone words the reason code itself.
+func phoneDetail(detail string) string {
+	switch detail {
+	case leftoverDir, leftoverFile, leftoverLink, leftoverFormer, leftoverInterrupted, detailLeftoverReplaced:
+		return detail
+	}
+	return ""
 }
 
 // ApplyClose is the close's apply: r as the Desktop delete asks it (no

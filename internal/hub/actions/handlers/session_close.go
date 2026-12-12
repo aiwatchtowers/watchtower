@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -24,8 +25,9 @@ const (
 	// hub's Clock; closeStopPoll is how often Live is read meanwhile.
 	closeStopWait = 15 * time.Second
 	closeStopPoll = 250 * time.Millisecond
-	// closeHostCallTimeout bounds each session-host read after the mark (the
-	// live re-check before the DELETE): the host client honours only a
+	// closeHostCallTimeout bounds each session-host call outside the exit
+	// wait (the first Live, StopLaunch, a re-read after a replaced launch,
+	// the live re-check before the DELETE): the host client honours only a
 	// context deadline, and a stalled host must not leave the row hidden.
 	closeHostCallTimeout = 10 * time.Second
 	// closeClearTimeout bounds each try of taking the mark back.
@@ -36,6 +38,7 @@ const (
 	closeGoneMessage       = "That session no longer exists."
 	closeFailedFormat      = "Could not clean up: %s. Nothing was removed."
 	closeLockedMessage     = "Another cleanup of this repository is still running. Nothing was removed."
+	closeInternalMessage   = "Your tower hit an internal error closing this session — check it there"
 	closeHiddenMessage     = "Your tower could not finish closing this session. It may stay hidden until the Mac app next starts."
 	// The phone-safe descriptions of a failed cleanup (closeFailedFormat):
 	// never the error's text, which can carry paths or SQLite's words.
@@ -124,6 +127,29 @@ func (h *Handlers) closeSession(ctx context.Context, r actions.Request) actions.
 		// A Desktop delete marked it first: that delete owns the row.
 		return failed(reasonNotFound, closeGoneMessage)
 	}
+	return h.closeMarked(ctx, workbenchID, sessionID, stamp)
+}
+
+// closeMarked is the close past its mark: cleanup, decide, tell the
+// Desktop. A panic here never leaves the row hidden behind the mark: it is
+// recovered here (not re-panicked, so await's generic words never claim
+// less than happened), the mark taken back (only this close's stamp, so a
+// row already deleted stays deleted), and the answer says whether the row
+// is visible again.
+func (h *Handlers) closeMarked(ctx context.Context, workbenchID, sessionID int64, stamp string) (o actions.Outcome) {
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		// The value's type and the stack, never the value (FILES-01).
+		log.Printf("hub handlers: session_close panicked after the mark (%T)\n%s", p, debug.Stack())
+		if !h.clearCloseMark(sessionID, stamp) {
+			o = failed(reasonFailed, closeHiddenMessage)
+			return
+		}
+		o = failed(reasonFailed, closeInternalMessage)
+	}()
 	res, err := h.d.SessionClose(ctx, CloseRequest{WorkbenchID: workbenchID, SessionID: sessionID})
 	if err != nil {
 		log.Printf("hub handlers: %s", failureClass("session_close: cleaning up", err))
@@ -192,16 +218,17 @@ func (h *Handlers) endClosing(sessionID int64) {
 	delete(h.closing, sessionID)
 }
 
-// closeStop stops the session's run and waits for it to exit, all within
-// closeStopWait on the hub's Clock: every host call gets what is left of
-// that budget as its deadline (a stalled host ends there, nothing marked).
-// A launch replaced before the stop reached it is stopped once more; a
-// third one is the owner's (the conflict refusal). stopped false carries
-// the refusal; nothing was marked.
+// closeStop stops the session's run and waits for it to exit. Each host
+// call before the stop is bounded on its own (closeHostCallTimeout); the
+// exit wait gets closeStopWait on the hub's Clock from the moment the stop
+// was accepted (spec: "within 15 s of the stop"), its polls what is left of
+// that. A stalled host ends at its bound, nothing marked. A launch
+// replaced before the stop reached it is stopped once more; a third one is
+// the owner's (the conflict refusal). stopped false carries the refusal;
+// nothing was marked.
 func (h *Handlers) closeStop(ctx context.Context, sessionID int64) (refused actions.Outcome, stopped bool) {
-	deadline := h.d.Clock().Add(closeStopWait)
 	_, hostless := h.d.Sessions.(Hostless)
-	live, running, err := h.closeLive(ctx, sessionID, deadline)
+	live, running, err := h.closeHostLive(ctx, sessionID)
 	if err != nil {
 		return writeFailed("session_close: reaching the session host", err, sessionHostUnreachableMessage), false
 	}
@@ -212,7 +239,7 @@ func (h *Handlers) closeStop(ctx context.Context, sessionID int64) (refused acti
 		return failed(reasonSessionNotRunning, notRunningMessage), false
 	}
 	for attempt := 0; ; attempt++ {
-		sctx, cancel := context.WithTimeout(ctx, deadline.Sub(h.d.Clock()))
+		sctx, cancel := context.WithTimeout(ctx, closeHostCallTimeout)
 		err = h.d.Sessions.StopLaunch(sctx, sessionID, live.Run)
 		cancel()
 		if err == nil {
@@ -221,7 +248,7 @@ func (h *Handlers) closeStop(ctx context.Context, sessionID int64) (refused acti
 		if !errors.Is(err, ErrRunChanged) {
 			return writeFailed("session_close: stopping the session", err, closeStopFailedMessage), false
 		}
-		live, running, err = h.closeLive(ctx, sessionID, deadline)
+		live, running, err = h.closeHostLive(ctx, sessionID)
 		if err != nil {
 			return writeFailed("session_close: reaching the session host", err, sessionHostUnreachableMessage), false
 		}
@@ -232,7 +259,14 @@ func (h *Handlers) closeStop(ctx context.Context, sessionID int64) (refused acti
 			return failed(reasonConflict, closeNotStoppedMessage), false
 		}
 	}
-	return h.closeWaitExit(ctx, sessionID, deadline)
+	return h.closeWaitExit(ctx, sessionID, h.d.Clock().Add(closeStopWait))
+}
+
+// closeHostLive is Live bounded by closeHostCallTimeout.
+func (h *Handlers) closeHostLive(ctx context.Context, sessionID int64) (LiveRun, bool, error) {
+	lctx, cancel := context.WithTimeout(ctx, closeHostCallTimeout)
+	defer cancel()
+	return h.d.Sessions.Live(lctx, sessionID) //nolint:wrapcheck // the caller names the step
 }
 
 // closeLive is Live with what is left until deadline as its deadline.
@@ -267,9 +301,7 @@ func (h *Handlers) closeWaitExit(ctx context.Context, sessionID int64, deadline 
 // close's (a Mac Resume cleared or replaced it) keeps the row, named by the
 // returned item.
 func (h *Handlers) closeDelete(ctx context.Context, sessionID int64, stamp string) []CloseItem {
-	lctx, cancel := context.WithTimeout(ctx, closeHostCallTimeout)
-	live, running, err := h.d.Sessions.Live(lctx, sessionID)
-	cancel()
+	live, running, err := h.closeHostLive(ctx, sessionID)
 	if err != nil {
 		log.Printf("hub handlers: %s", failureClass("session_close: re-reading the session host", err))
 		return []CloseItem{{Kind: "process", Name: "agent", Reason: closeReasonProcessUnknown}}
