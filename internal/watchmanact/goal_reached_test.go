@@ -290,6 +290,22 @@ func TestGoalReached_ArmedAboveReportsItStays(t *testing.T) {
 	assert.Contains(t, e.reports()[0], "still handed to me")
 }
 
+// Handed over only through a target above: the report's start is that
+// target's arming, which reaching the goal leaves in place.
+func TestGoalReached_KeyCarriesTheCoveringAncestorsStart(t *testing.T) {
+	e := newJudgeEnv(t)
+	above := e.otherTarget()
+	e.exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, above, e.target)
+	e.disarm()
+	armed := time.Date(2026, 12, 10, 5, 35, 0, 0, time.UTC)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: above, ArmedAt: armed, ArmedBy: "cli"}))
+	e.task("done")
+	require.True(t, e.reached())
+	var key string
+	e.must(e.db.QueryRow(`SELECT client_key FROM chat_messages WHERE client_key LIKE 'watchman:reached:%'`).Scan(&key))
+	assert.Regexp(t, `^watchman:reached:\d+:\d+:`+strconv.FormatInt(armed.Unix(), 10)+`$`, key)
+}
+
 func TestGoalReached_DisarmsTargetScopeRow(t *testing.T) {
 	e := newJudgeEnv(t)
 	e.armRow("target", e.target)

@@ -288,8 +288,18 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	}
 	// The hand-over's start rides in the key: the arming rows that held it
 	// are gone now, and the Desktop's report card shows how long it lasted.
-	key := fmt.Sprintf("%sreached:%d:%d:%d", db.WatchmanChatKeyPrefix, r.goal.Revision, r.started.UnixNano(),
-		handedSince(end.plan.arming))
+	// Handed over only through a target above: that target's arming.
+	since := handedSince(end.plan.arming)
+	if since == 0 {
+		above, err := db.WatchmanArmedAncestorSince(ctx, tx, r.goal.TargetID)
+		if err != nil {
+			return false, err
+		}
+		if !above.IsZero() {
+			since = above.Unix()
+		}
+	}
+	key := fmt.Sprintf("%sreached:%d:%d:%d", db.WatchmanChatKeyPrefix, r.goal.Revision, r.started.UnixNano(), since)
 	return true, insertChatNote(tx, conv, end.report+"\n\n"+last, key)
 }
 

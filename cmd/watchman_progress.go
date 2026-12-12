@@ -156,9 +156,9 @@ func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {
 	if watchmanProgressFlagTarget != 0 {
 		// The goal a session sees can be an ancestor's (spec §4): its subtree,
 		// with the session counted as running when it works under it.
-		key := watchmangoal.ProgressKey{Workbench: watchmanProgressFlagWorkbench, Target: watchmanProgressFlagTarget,
-			Session: watchmanProgressFlagSession}
-		p, err = watchmangoal.LoadProgressOf(cmd.Context(), database, key, watchmanProgressClock(), activity)
+		// Only the session's own target or one above it: a stale or foreign id is refused.
+		p, err = watchmangoal.LoadProgressUnder(cmd.Context(), database, watchmanProgressFlagWorkbench, watchmanProgressFlagSession,
+			watchmanProgressFlagTarget, watchmanProgressClock(), activity)
 	} else {
 		p, err = watchmangoal.LoadProgress(cmd.Context(), database, watchmanProgressFlagWorkbench, watchmanProgressFlagSession,
 			watchmanProgressClock(), activity)

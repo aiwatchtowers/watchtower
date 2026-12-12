@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 func progressCLI(t *testing.T, args ...string) (string, error) {
@@ -206,6 +208,35 @@ func TestWatchmanProgress_TargetAndRootNow(t *testing.T) {
 	assert.Equal(t, 1, p.Tasks, "the root is no task")
 	require.Len(t, p.Items, 1)
 	assert.Equal(t, task, p.Items[0].TargetID)
+}
+
+// --target is read only for a live session of the workbench, and only for its
+// own target or one of that target's ancestors on the same workbench.
+func TestWatchmanProgress_TargetIsTheSessionsOwnOrAnAncestor(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	goal, child, unrelated := plainTarget(t, fx.wb), plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, goal, child)
+	require.NoError(t, err)
+	lead, _ := armSession(t, fx.wb, "claude", child, false)
+	otherWB, err := fx.database.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	foreign := plainTarget(t, otherWB)
+	read := func(session, target int64) error {
+		t.Helper()
+		_, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(session, 10),
+			"--target", strconv.FormatInt(target, 10), "--json")
+		return err
+	}
+	require.NoError(t, read(lead, goal), "an ancestor")
+	require.NoError(t, read(lead, child), "its own target")
+	for name, target := range map[string]int64{"unrelated": unrelated, "another workbench": foreign} {
+		err := read(lead, target)
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "is not the target of session", name)
+	}
+	_, err = fx.database.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, lead)
+	require.NoError(t, err)
+	require.ErrorIs(t, read(lead, goal), db.ErrTerminalSessionNotFound, "a deleted session")
 }
 
 // The text output shows no activity, so it reads no transcript.
