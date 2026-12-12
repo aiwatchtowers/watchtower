@@ -433,6 +433,7 @@ func (s *Store) Status(dir string) Status {
 	switch {
 	case err == nil:
 		st.Kind, st.KeyID, st.CreatedAt, ownID = string(sc.Kind), sc.KeyID, sc.CreatedAt, sc.KeyID
+		st.RestoredAt = sc.RestoredAt
 		key, kerr := s.keyFor(dir, sc)
 		clear(key)
 		st.Keychain = keychainState(kerr)
@@ -446,6 +447,7 @@ func (s *Store) Status(dir string) Status {
 		st.Keychain = keychainState(err)
 	}
 	st.OtherKeys = s.otherKeys(dir, ownID)
+	st.Recovery, st.RecoveryCreatedAt = recoveryState(dir, st.KeyID)
 	return st
 }
 

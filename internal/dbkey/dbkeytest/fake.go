@@ -5,7 +5,11 @@ package dbkeytest
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 	"sync"
 
@@ -34,6 +38,85 @@ type FakeKeychain struct {
 	failNext map[string]error
 	fail     map[string]error
 	calls    []string
+	// path, when set, holds nextSE, seKeys and items as JSON, read before
+	// and written after every call (NewFileFakeKeychain).
+	path string
+}
+
+// fileState is a file-backed fake's state on disk.
+type fileState struct {
+	NextSE uint64            `json:"next_se"`
+	SEKeys map[string]uint64 `json:"se_keys"`
+	Items  map[string][]byte `json:"items"`
+}
+
+// NewFileFakeKeychain is NewFakeKeychain with its SE keys and items kept in
+// the JSON file at path, so several processes share one Keychain. It does no
+// locking of its own: callers serialize through their own lock (dbkey.lock).
+// Calls and injected failures stay per process.
+func NewFileFakeKeychain(path, group string) *FakeKeychain {
+	f := NewFakeKeychain(group)
+	f.path = path
+	return f
+}
+
+// load reads the file-backed state; a missing file is an empty Keychain.
+// The caller holds f.mu.
+func (f *FakeKeychain) load() error {
+	if f.path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(f.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		f.nextSE, f.seKeys, f.items = 0, map[string]uint64{}, map[string][]byte{}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("dbkeytest: read %s: %w", f.path, err)
+	}
+	var st fileState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return fmt.Errorf("dbkeytest: parse %s: %w", f.path, err)
+	}
+	f.nextSE, f.seKeys, f.items = st.NextSE, st.SEKeys, st.Items
+	if f.seKeys == nil {
+		f.seKeys = map[string]uint64{}
+	}
+	if f.items == nil {
+		f.items = map[string][]byte{}
+	}
+	return nil
+}
+
+// save writes the file-backed state through a temporary file and a rename.
+// The caller holds f.mu.
+func (f *FakeKeychain) save() error {
+	if f.path == "" {
+		return nil
+	}
+	data, err := json.Marshal(fileState{NextSE: f.nextSE, SEKeys: f.seKeys, Items: f.items})
+	if err != nil {
+		return err
+	}
+	tmp := f.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return fmt.Errorf("dbkeytest: write %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, f.path); err != nil {
+		return fmt.Errorf("dbkeytest: rename %s: %w", tmp, err)
+	}
+	return nil
+}
+
+// SECreated is how many SE keys this Keychain ever created (across
+// processes for a file-backed fake).
+func (f *FakeKeychain) SECreated() (uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.load(); err != nil {
+		return 0, err
+	}
+	return f.nextSE, nil
 }
 
 // NewFakeKeychain returns an empty fake whose AccessGroup is group.
@@ -72,8 +155,14 @@ func (f *FakeKeychain) Calls() []string {
 func (f *FakeKeychain) Wipe() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.load(); err != nil {
+		panic(err)
+	}
 	f.seKeys = map[string]uint64{}
 	f.items = map[string][]byte{}
+	if err := f.save(); err != nil {
+		panic(err)
+	}
 }
 
 // begin records a call and returns its injected failure, if any. The caller
@@ -88,7 +177,10 @@ func (f *FakeKeychain) begin(op, arg string) error {
 		delete(f.failNext, op)
 		return err
 	}
-	return f.fail[op]
+	if err := f.fail[op]; err != nil {
+		return err
+	}
+	return f.load()
 }
 
 // inGroup: items of another group are not visible.
@@ -122,7 +214,7 @@ func (f *FakeKeychain) CreateSEKey(group, tag string) error {
 	}
 	f.nextSE++
 	f.seKeys[tag] = f.nextSE
-	return nil
+	return f.save()
 }
 
 func (f *FakeKeychain) DeleteSEKey(group, tag string) error {
@@ -138,7 +230,7 @@ func (f *FakeKeychain) DeleteSEKey(group, tag string) error {
 		return fmt.Errorf("%w: SE key %s", dbkey.ErrKeyMissing, tag)
 	}
 	delete(f.seKeys, tag)
-	return nil
+	return f.save()
 }
 
 func (f *FakeKeychain) Wrap(group, tag string, plain []byte) ([]byte, error) {
@@ -210,7 +302,7 @@ func (f *FakeKeychain) AddWrapped(group, account string, blob []byte) error {
 		return &dbkey.OSStatusError{Op: "AddWrapped", Status: statusDuplicateItem}
 	}
 	f.items[account] = slices.Clone(blob)
-	return nil
+	return f.save()
 }
 
 func (f *FakeKeychain) GetWrapped(group, account string) ([]byte, error) {
@@ -242,7 +334,7 @@ func (f *FakeKeychain) DeleteWrapped(group, account string) error {
 		return fmt.Errorf("%w: item %s", dbkey.ErrKeyMissing, account)
 	}
 	delete(f.items, account)
-	return nil
+	return f.save()
 }
 
 func (f *FakeKeychain) ListWrapped(group string) ([]string, error) {

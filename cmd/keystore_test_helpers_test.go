@@ -151,6 +151,12 @@ func (w keyWorkspace) macWorkspace(t *testing.T) *dbkeytest.FakeKeychain {
 // run set on cmds and the root is reset afterwards.
 func execKeyCLI(t *testing.T, cmds []*cobra.Command, stdin string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return execKeyCLIIn(t, cmds, strings.NewReader(stdin), args...)
+}
+
+// execKeyCLIIn is execKeyCLI reading stdin from in.
+func execKeyCLIIn(t *testing.T, cmds []*cobra.Command, in io.Reader, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	outR, outW, err := os.Pipe()
 	require.NoError(t, err)
 	errR, errW, err := os.Pipe()
@@ -176,7 +182,7 @@ func execKeyCLI(t *testing.T, cmds []*cobra.Command, stdin string, args ...strin
 	outCh, errCh := drain(outR), drain(errR)
 
 	var cmdOut, cmdErr bytes.Buffer
-	rootCmd.SetIn(strings.NewReader(stdin))
+	rootCmd.SetIn(in)
 	rootCmd.SetOut(&cmdOut)
 	rootCmd.SetErr(&cmdErr)
 	cfgPath, ws := flagConfig, flagWorkspace

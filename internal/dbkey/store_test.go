@@ -44,6 +44,12 @@ func TestMain(m *testing.M) {
 	if dir := os.Getenv(helperDirEnv); dir != "" {
 		os.Exit(runHelper(dir))
 	}
+	// The recovery tests run on a cheap derivation; TestRecoveryFixture
+	// and TestRecovery_RealKDFRoundTrip put the real one back.
+	dbkey.UseFastKDF()
+	if dir := os.Getenv(unlockHelperDirEnv); dir != "" {
+		os.Exit(runUnlockHelper(dir))
+	}
 	os.Exit(m.Run())
 }
 

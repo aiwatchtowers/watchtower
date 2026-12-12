@@ -2,10 +2,15 @@ package dbkey
 
 import (
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// update regenerates the Go↔Swift fixtures (testdata/ecies_fixture.json on
+// a Mac, testdata/recovery_fixture.json anywhere).
+var update = flag.Bool("update", false, "regenerate the fixtures in testdata")
 
 // fixturePath is the Go↔Swift ECIES contract: Go writes it (go test
 // ./internal/dbkey -run TestECIESFixture -update, on a Mac), the Swift
