@@ -29,6 +29,9 @@ var (
 	// ErrReviewsUnset and ErrReviewsChanged: a new hand-over on a project
 	// whose review choices are missing, or are not the ones given.
 	ErrReviewsUnset, ErrReviewsChanged = db.ErrReviewsUnset, db.ErrReviewsChanged
+	// ErrAutoMergeUnset: a new hand-over on a project that has not chosen
+	// who merges, without AutoMerge.
+	ErrAutoMergeUnset = db.ErrAutoMergeUnset
 )
 
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing

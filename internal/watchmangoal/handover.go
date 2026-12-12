@@ -63,7 +63,10 @@ type HandOverRequest struct {
 	Goal                string
 	Criteria            []string
 	Instruction         *string // nil = keep the stored one
-	AutoMerge           *string // written only while the project has no setting of its own
+	// AutoMerge is written only while the project has no setting of its own;
+	// a new hand-over on a project without one and without AutoMerge is
+	// ErrAutoMergeUnset (checked before the review choices).
+	AutoMerge *string
 	// Reviews is who approves ("me" or "watchman") by document type ("design",
 	// "spec", "plan"), any subset: a new hand-over stores the ones the project
 	// has no choice for. One still missing is ErrReviewsUnset, one that
@@ -279,6 +282,10 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 			}
 		}
 		if !covered && !r.OnlyArmed {
+			// Who merges first: the orchestrator's sheet asks it first.
+			if err := mergeChosen(tx, s.workbench); err != nil {
+				return err
+			}
 			if err := db.StoreWatchmanReviews(tx, s.workbench, reviews, now); err != nil {
 				return err
 			}
@@ -420,6 +427,28 @@ func WithoutGoal(q Querier, rows []db.WatchmanArming) ([]int64, error) {
 // on a workbench without all three review choices. What Watchman already has
 // (the row itself, or a session under an armed target) asks for none.
 func WithoutReviews(ctx context.Context, q db.Querier, rows []db.WatchmanArming) ([]int64, error) {
+	return newHandOversWhere(ctx, q, rows, func(workbench int64) (bool, error) {
+		missing, err := db.MissingWatchmanReviews(q, workbench)
+		return len(missing) > 0, err
+	})
+}
+
+// WithoutMergeChoice is the ids of the arming rows that would be new
+// hand-overs on a workbench that has not chosen who merges (no auto_merge row
+// of its own), as WithoutReviews.
+func WithoutMergeChoice(ctx context.Context, q db.Querier, rows []db.WatchmanArming) ([]int64, error) {
+	return newHandOversWhere(ctx, q, rows, func(workbench int64) (bool, error) {
+		if workbench == 0 {
+			return true, nil // without a workbench nobody chose
+		}
+		settings, err := db.WatchmanEffectiveSettings(q, workbench)
+		return settings.Values["auto_merge"].Source != "project", err
+	})
+}
+
+// newHandOversWhere is the ids of the rows that would be new hand-overs on a
+// workbench (0 = none) lacking says lacks a choice.
+func newHandOversWhere(ctx context.Context, q db.Querier, rows []db.WatchmanArming, lacking func(workbench int64) (bool, error)) ([]int64, error) {
 	armed, err := db.WatchmanSessionArmings(ctx, q)
 	if err != nil {
 		return nil, err
@@ -441,11 +470,11 @@ func WithoutReviews(ctx context.Context, q db.Querier, rows []db.WatchmanArming)
 		if has {
 			continue
 		}
-		missing, err := db.MissingWatchmanReviews(q, workbench.Int64)
+		lacks, err := lacking(workbench.Int64)
 		if err != nil {
 			return nil, err
 		}
-		if len(missing) > 0 {
+		if lacks {
 			ids = append(ids, r.RefID)
 		}
 	}
@@ -462,6 +491,21 @@ func setAutoMerge(tx *sql.Tx, workbench int64, value string, now time.Time) erro
 	}
 	_, err = db.SetWatchmanProjectSetting(tx, workbench, "auto_merge", value, now)
 	return err
+}
+
+// mergeChosen is ErrAutoMergeUnset when workbench has no auto_merge row of its
+// own, read in tx after the request's AutoMerge was written: a new hand-over
+// never arms on the default. A row removed after the caller read it counts as
+// missing.
+func mergeChosen(tx *sql.Tx, workbench int64) error {
+	settings, err := db.WatchmanEffectiveSettings(tx, workbench)
+	if err != nil {
+		return err
+	}
+	if settings.Values["auto_merge"].Source != "project" {
+		return ErrAutoMergeUnset
+	}
+	return nil
 }
 
 // TakeBack removes sessionID's arming row and keeps a copy for UndoTakeBack

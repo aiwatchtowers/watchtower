@@ -69,6 +69,7 @@ func plainTarget(t *testing.T, wb int64) int64 {
 func goalTarget(t *testing.T, wb int64) int64 {
 	t.Helper()
 	chooseReviews(t, wb)
+	chooseMerge(t, wb)
 	id := plainTarget(t, wb)
 	var path string
 	_, err := watchmangoal.Set(context.Background(), openAgentsTestMain(t, &path),

@@ -37,9 +37,12 @@ func fakeDeps(d *db.DB) (Deps, *int) {
 		}}, syncs
 }
 
+// request is a new hand-over that chooses who merges and who approves, as
+// the sheet sends it on a project without either.
 func request(session int64) HandOverRequest {
+	merge := "all"
 	return HandOverRequest{SessionID: session, Goal: " ship it ", Criteria: []string{"a"}, Origin: "owner_ui",
-		Reviews: map[string]string{"design": "me", "spec": "me", "plan": "watchman"}}
+		AutoMerge: &merge, Reviews: map[string]string{"design": "me", "spec": "me", "plan": "watchman"}}
 }
 
 // storeReviews plants workbench wb's review choices by key, saved at testNow.
@@ -49,6 +52,13 @@ func storeReviews(t *testing.T, d *db.DB, wb int64, values map[string]string) {
 		_, err := db.SetWatchmanProjectSetting(d, wb, key, value, testNow)
 		require.NoError(t, err)
 	}
+}
+
+// storeMerge plants workbench wb's own choice of who merges, saved at testNow.
+func storeMerge(t *testing.T, d *db.DB, wb int64, value string) {
+	t.Helper()
+	_, err := db.SetWatchmanProjectSetting(d, wb, "auto_merge", value, testNow)
+	require.NoError(t, err)
 }
 
 // written counts every row a hand-over or a take back can write.
@@ -286,12 +296,81 @@ func TestHandOver_AutoMergeOnlyWhenNotSet(t *testing.T) {
 		require.NoError(t, err)
 	}
 	off, all := "off", "all"
-	handOver(nil)
+	r := request(newSession(t, d, wb, "claude", 0))
+	r.AutoMerge = nil
+	_, err := HandOver(context.Background(), deps, r)
+	require.ErrorIs(t, err, ErrAutoMergeUnset, "a new hand-over chooses who merges")
 	assert.Equal(t, "default", setting().Source)
 	handOver(&off)
 	assert.Equal(t, db.WatchmanSetting{Value: "off", Source: "project"}, setting())
 	handOver(&all)
 	assert.Equal(t, db.WatchmanSetting{Value: "off", Source: "project"}, setting(), "a project's own setting is left alone")
+	handOver(nil)
+	assert.Equal(t, db.WatchmanSetting{Value: "off", Source: "project"}, setting(), "the project's own choice is enough")
+}
+
+// A new hand-over on a project that has not chosen who merges, without a
+// choice of its own, is refused before anything is written, whoever asks.
+func TestHandOver_WithoutMergeChoice(t *testing.T) {
+	for origin := range origins {
+		t.Run(origin, func(t *testing.T) {
+			d, wb := board(t)
+			session := newSession(t, d, wb, "claude", 0)
+			deps, syncs := fakeDeps(d)
+			before := written(t, d)
+			r := request(session)
+			r.Origin, r.AutoMerge = origin, nil
+			_, err := HandOver(context.Background(), deps, r)
+			require.ErrorIs(t, err, ErrAutoMergeUnset)
+			assert.Equal(t, before, written(t, d), "no target, goal, setting or arming row")
+			assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM targets`))
+			assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_goals`))
+			assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_arming`))
+			assert.Zero(t, *syncs)
+
+			storeMerge(t, d, wb, "umbrella")
+			_, err = HandOver(context.Background(), deps, r)
+			require.NoError(t, err, "the project's own choice")
+			assert.Equal(t, origins[origin].armedBy, armedBy(t, d, session))
+		})
+	}
+}
+
+// Both choices missing: who merges is reported first, as the sheet asks it
+// first.
+func TestHandOver_MergeChoiceBeforeReviews(t *testing.T) {
+	d, wb := board(t)
+	r := request(newSession(t, d, wb, "claude", 0))
+	r.AutoMerge, r.Reviews = nil, nil
+	deps, _ := fakeDeps(d)
+	_, err := HandOver(context.Background(), deps, r)
+	require.ErrorIs(t, err, ErrAutoMergeUnset)
+
+	merge := "off" // chosen with the hand-over: the reviews are next
+	r.AutoMerge = &merge
+	_, err = HandOver(context.Background(), deps, r)
+	require.ErrorIs(t, err, ErrReviewsUnset)
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_project_settings`), "the refusal takes the merge choice back")
+}
+
+// The project's choice removed after the caller read it: the check runs in
+// the write, so the hand-over is refused and does not arm on the default.
+func TestHandOver_MergeChoiceRemovedWhilePreparing(t *testing.T) {
+	d, wb := board(t)
+	storeMerge(t, d, wb, "off")
+	session := newSession(t, d, wb, "claude", 0)
+	deps, syncs := fakeDeps(d)
+	deps.BeforeWrite = func() error {
+		_, err := db.SetWatchmanProjectSetting(d, wb, "auto_merge", "", testNow)
+		return err
+	}
+	r := request(session)
+	r.AutoMerge = nil
+	_, err := HandOver(context.Background(), deps, r)
+	require.ErrorIs(t, err, ErrAutoMergeUnset)
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_arming`))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_goals`))
+	assert.Zero(t, *syncs)
 }
 
 func TestHandOver_GoalForArmedGoallessSession(t *testing.T) {
@@ -671,7 +750,8 @@ func TestUndoTakeBack_WithoutReviews(t *testing.T) {
 	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_project_settings`))
 }
 
-// A goal for work Watchman already has is no new hand-over.
+// A goal for work Watchman already has is no new hand-over: it asks for
+// neither who approves nor who merges.
 func TestHandOver_ArmedSessionWithoutReviews(t *testing.T) {
 	for _, onlyArmed := range []bool{false, true} {
 		for _, scope := range []string{"session", "target"} {
@@ -687,7 +767,7 @@ func TestHandOver_ArmedSessionWithoutReviews(t *testing.T) {
 				require.NoError(t, err)
 				deps, _ := fakeDeps(d)
 				r := request(session)
-				r.TargetID, r.OnlyArmed, r.Reviews = target, onlyArmed, nil
+				r.TargetID, r.OnlyArmed, r.Reviews, r.AutoMerge = target, onlyArmed, nil, nil
 				res, err := HandOver(context.Background(), deps, r)
 				require.NoError(t, err)
 				assert.Equal(t, "ship it", res.Goal.Goal)
