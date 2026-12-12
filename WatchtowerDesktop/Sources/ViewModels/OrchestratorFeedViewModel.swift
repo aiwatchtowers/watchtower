@@ -687,12 +687,12 @@ final class OrchestratorFeedViewModel {
         // rows carry no state: logging one is the decision).
         let decided = group.items.filter {
             $0.source == "decision"
-                || WatchmanFeedbackQueries.isTwinDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
+                || WatchmanTwinDecision.isDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
         }.count
         // Every item is journalled unsure (D43), a park included: count it among the twin's decisions only.
         let unsure = items.filter {
             $0.state?.unsure == true
-                && WatchmanFeedbackQueries.isTwinDecision(state: $0.item.state, kind: $0.item.kind, outcome: $0.item.outcome)
+                && WatchmanTwinDecision.isDecision(state: $0.item.state, kind: $0.item.kind, outcome: $0.item.outcome)
         }.count
         var parts: [String] = []
         if decided > 0 { parts.append("Watchman decided \(decided)") }

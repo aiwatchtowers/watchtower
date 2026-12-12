@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import Observation
 import WatchtowerCore
+import WatchtowerInterface
 
 /// The Inbox's Watchman entry (spec §10): the list of nights and the
 /// selected night's journal — Waiting for you, Decided, Checks nobody ran,
@@ -1024,7 +1025,7 @@ final class WatchmanJournalViewModel {
         let card = decidedCard(item)
         return FeedState(
             canJudge: item.unsure && card.canJudge
-                && WatchmanFeedbackQueries.isTwinDecision(state: item.state, kind: item.kind, outcome: item.outcome),
+                && WatchmanTwinDecision.isDecision(state: item.state, kind: item.kind, outcome: item.outcome),
             unsure: item.unsure, feedbackLine: card.feedbackLine,
             sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing,
             canMarkDone: item.isCheckNobodyRan)

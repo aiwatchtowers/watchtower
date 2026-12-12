@@ -16,17 +16,9 @@ package enum WatchmanFeedbackQueries {
     /// check are not the twin's decisions.
     private static let undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"
 
-    /// `WatchmanItem.isJudgeable` in SQL, alias-free.
+    /// `WatchmanItem.isJudgeable` in SQL, alias-free; `WatchmanTwinDecision.isDecision` is the same rule in Swift
+    /// (shared with the phone) for what the screens offer.
     package static let judgeableSQL = "state = 'done' AND kind != 'check' AND outcome IN ('answered', 'approved', 'changes')"
-
-    /// The rule above in Swift (`WatchmanTwinDecision`, shared with the
-    /// phone), for what the screen offers: a finished twin decision (feedback
-    /// aside). A queued, deciding, parked or handed item and a check are not,
-    /// so they are neither counted as decided nor offered OK / Correct… a
-    /// write would refuse.
-    package static func isTwinDecision(state: String, kind: String, outcome: String) -> Bool {
-        WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome)
-    }
 
     /// OK: the twin's decision stands and becomes a precedent.
     @discardableResult
