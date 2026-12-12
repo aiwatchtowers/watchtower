@@ -42,7 +42,7 @@ Out of scope: per-push delivery receipts, changing what `accepted` means in `ale
 
 - **`transport/relay.controlOf`** maps `CONTROL_KIND_PUSH_HEALTH_CHANGED` to a new `transport.PushHealthChanged`. `PayingWatch.Observe` calls `Recheck` on it, the same path ENTITLEMENT_EXPIRED takes today. No new poll: the account state is already read at start, every `NeedsRelayPoll`, and on these kicks.
 - **The `onChange` handler** keeps the per-phone `push_failure` and `push_failure_at` from the last account state, beside the paying set it already keeps for `paying_phones`.
-- **`status.json` carries it**, because `hub phones` is a separate CLI process that sees only the status file (it reads `PayingPhones` and `MailboxFullPhones` from there today, `cmd/hub_link.go:354-391`). `Status` gains `apns_failures`: a map from phone device id to `{reason, at}`. `at` is RFC 3339, rounded down to the minute. Only phones with a failure appear. The map is `null` when unknown (no hub, relay not active, no account state yet), with the same meaning as `paying_phones`. `supervisor.refreshStatus` builds it like `paying_phones`, so `setStatus` writes it and fires the `status` watch event only when it changes. A restart rebuilds it from the first account read.
+- **`status.json` carries it**, because `hub phones` is a separate CLI process that sees only the status file (it reads `PayingPhones` and `MailboxFullPhones` from there today, `cmd/hub_link.go:354-391`). `Status` gains `apns_failures`: a map from phone device id to `{reason, at}`. `at` is RFC 3339, rounded down to the minute. Only phones with a failure appear. The map is `null` when unknown (no hub, relay not active, no account state yet), with the same meaning as `paying_phones`. `supervisor.refreshStatus` builds it like `paying_phones`, so `setStatus` writes it and fires the `status` watch event only when it changes. A restart rebuilds it from the first account read. **A dead hub clears it too:** `hub.ReadStatus` (`internal/hub/status.go`, the dead-process branch) already drops the runtime's live facts (`Relay`, `PayingPhones`, `MailboxFullPhones`) when the status was written by a process that is gone; `ApnsFailures` joins that list, so a crashed run's refusal never shows as current.
 - **`hub phones --json`** gains two keys per phone, read from that map: `apns_failure` (reason or `""`) and `apns_failure_at` (or `""`).
 - **`alert_pushes` is not changed.** `accepted` keeps its documented meaning ("the relay queued it"), and the ledger needs no migration.
 
@@ -53,7 +53,7 @@ Out of scope: per-push delivery receipts, changing what `accepted` means in `ale
   - `authorizationStatus` `.denied` → `true`. `.authorized`, `.provisional` and `.ephemeral` → `false`. `.notDetermined` → not sent (unknown): the app asks for permission at launch, so this state lasts only until the owner answers the iOS prompt, and a fresh install must not show "off" before that.
   - A value different from the last one written rewrites the device record at once, without waiting for the hourly `touchIfStale`.
 - **The hub** applies the field in `link/device_record.go` to a new `devices.notifications_off` column (hubstate migration 00021, `INTEGER NOT NULL DEFAULT 0` like 00014; absent in the record → 0). `hub phones --json` gains `notifications_off`.
-- **The phone's own line:** Settings shows "Notifications are off for Watchtower" with an "Open Settings" button (`UIApplication.openNotificationSettingsURLString`) while the value is `true`.
+- **The phone's own line:** Settings shows "Notifications are off for Watchtower in iOS Settings, so alerts can't show." with an "Open Settings" button (`UIApplication.openNotificationSettingsURLString`) while the value is `true`.
 
 ### 4. Desktop: the two lines
 
@@ -61,7 +61,7 @@ Out of scope: per-push delivery receipts, changing what `accepted` means in `ale
 
 1. `notifications_off` → "Notifications are off on this iPhone. Turn them on in iOS Settings → Watchtower."
 2. `apns_failure` ≠ "" → "Apple refuses alerts to this iPhone (<reason>) since <time>." (error tone). Reasons that mean the relay's key or topic (`BadEnvironmentKeyInToken`, `InvalidProviderToken`, `TopicDisallowed`, `BadTopic`, `provider_token_*`) add: "This is a relay setup problem, not your phone."
-3. Today's `no_token` / `accepted` line, unchanged, shown only when line 2 is absent: next to a refusal, "sent to relay" adds nothing.
+3. Today's `no_token` / `accepted` line, unchanged and always shown as today. Next to a refusal it still says what the hub knows ("sent to relay"); the refusal line above it says what happened after that.
 
 The model already re-reads `hub phones` on the `status` watch event. A hub-side change of these keys calls the existing `setStatus` notify, so no new watch is needed.
 
@@ -72,7 +72,7 @@ The model already re-reads `hub phones` on the `status` watch event. A hub-side 
 | DeviceDO `push_health` | the push queue consumer (several invocations at once) | newest `at` wins; an older write is dropped |
 | AccountDO slot `push_failure` | DeviceDO `notePushHealth` only | newest `at` wins |
 | Hub memory push failure | `PayingWatch.onChange` only (one goroutine) | the last account-state read wins; reads are sequential |
-| `status.json` `apns_failures` | `supervisor.refreshStatus` only (supervisor loop goroutine), written by `setStatus` | single writer; the file is replaced atomically, so the `hub phones` CLI reads the old or the new map, never half |
+| `status.json` `apns_failures` | `supervisor.refreshStatus` only (supervisor loop goroutine), written by `setStatus` | single writer; the file is replaced atomically, so the `hub phones` CLI reads the old or the new map, never half; a reader (`hub.ReadStatus`) drops it when the writer's PID is dead |
 | `devices.notifications_off` | `link/device_record.go` applying the phone's record (the phone is the only author) | the existing rule of the device record: a newer `updated_at` wins |
 
 ## Failure modes
@@ -92,6 +92,7 @@ The model already re-reads `hub phones` on the `status` watch event. A hub-side 
 | F11 | A later push succeeds | `failure` → `""` → change → control → the hub re-reads → the line is gone. | relay `pushHealthClearedByOk`, Go `TestPushFailureClearedOnRecheck` |
 | F12 | A silent push is refused or throttled while alerts go through | Silent outcomes do not write `push_health`, so no line appears. | relay `silentPushLeavesPushHealth` |
 | F13 | Fresh install, the iOS prompt not answered yet | `.notDetermined` sends nothing, so no "off" line appears before the owner answers. | phone `testNotDeterminedSendsNothing` |
+| F15 | The hub process dies (crash, kill) and nothing rewrites status | `ReadStatus` sees a dead PID and drops `apns_failures` with the other live facts, so `hub phones` and Desktop show no refusal line. | Go `TestReadStatusDeadProcessDropsApnsFailures` (next to the existing dead-process test) |
 | F14 | The `hub phones` CLI runs while the hub rewrites status | The status file is replaced atomically (existing `writeStatusRun`), so the CLI reads the old map or the new one. | covered by the existing status-write tests; `TestHubPhonesApnsFailure` reads through the real file |
 
 ## Guard tests touched
@@ -123,10 +124,10 @@ Found by grep over `*_test.go`, Swift tests and `docs/inventory/` (no inventory 
 | A failed notify is retried (F1) | T1 | `pushHealthNotifyRetriedOnNextOutcome` |
 | A success clears it (F11) | T1 | `pushHealthClearedByOk` |
 | The proto in this repo matches the relay | T2 | `make relay-proto` + the existing proto pin check |
-| The control triggers a re-read; the failure lands in `status.json` and `hub phones` | T3 | `TestPushHealthChangedRechecks`, `TestStatusApnsFailures`, `TestApnsFailuresNullBeforeAccountRead`, `TestHubPhonesApnsFailure`, `TestPushFailureReadAtStart`, `TestPushFailureAbsentInAccountState`, `TestPushFailureClearedOnRecheck` |
+| The control triggers a re-read; the failure lands in `status.json` and `hub phones` | T3 | `TestPushHealthChangedRechecks`, `TestStatusApnsFailures`, `TestApnsFailuresNullBeforeAccountRead`, `TestReadStatusDeadProcessDropsApnsFailures`, `TestHubPhonesApnsFailure`, `TestPushFailureReadAtStart`, `TestPushFailureAbsentInAccountState`, `TestPushFailureClearedOnRecheck` |
 | `notifications_off` travels phone → hub → `hub phones` | T4 (Go) + T5 (Kit/phone) | `TestDeviceRecordNotificationsOff`, `TestDeviceRecordWithoutNotificationsOff`, `TestDevicePayloadNotificationsOffUnknownToOlderHub`; Kit `DevicePayloadTests.testNotificationsOffRoundTrip`; phone `testNotificationsOffWrittenOnChange`, `testNotificationsOffRewrittenAfterFailedWrite`, `testNotDeterminedSendsNothing` |
 | The phone shows its own line with Open Settings | T5 | phone `testNotificationsOffBannerShown` + `make mobile-shots` |
-| Desktop shows each applicable line, notifications first, and drops "sent to relay" next to a refusal | T6 | `testNotificationsOffLine`, `testApnsFailureLine`, `testBothLinesShowTogether`, `testApnsFailureLineNamesRelayProblem` + `make desktop-shots` matched against the mockup |
+| Desktop shows each applicable line, notifications first, and keeps today's line under them | T6 | `testNotificationsOffLine`, `testApnsFailureLine`, `testBothLinesShowTogether`, `testAlertsLineKeptUnderRefusal`, `testApnsFailureLineNamesRelayProblem` + `make desktop-shots` matched against the mockup |
 | Docs: `go-hub.md`, `relay-client.md`, `mobile-companion.md`, user guide page for Mobile settings, F9 limit | T7 | `go test ./docs/guide` |
 
 Order: T1 → T2 → T3. T4 → T5. T6 after T3 and T4. T7 last. The relay deploy (staging, then prod) goes out before the umbrella PR merges. The hub works without it (F4).
