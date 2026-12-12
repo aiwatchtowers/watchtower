@@ -18,7 +18,7 @@ If something is left, the tower keeps it and the session stays, as an ordinary f
 <!-- learn
 id: iphone-close-session
 title: Close a session from your iPhone
-text: Choose **Close Session…** in **⋯**; its worktree and branch go only if it has no unsaved changes and its commits are merged or pushed.
+text: **⋯** → **Close Session…**; its worktree and branch go once nothing is unsaved and its commits are merged or pushed.
 area: iphone
 level: next
 kind: feature
