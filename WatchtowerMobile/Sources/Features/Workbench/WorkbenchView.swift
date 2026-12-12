@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchtowerSync
 
 /// The Workbench tab, level 2: a title switcher over the workbenches, New
 /// session (the start sheet with a target picker), the branch (the board counts
@@ -108,13 +109,33 @@ struct WorkbenchView: View {
         } message: {
             Text(sendError ?? "")
         }
-        .onChange(of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID), initial: true) { _, id in
-            guard let id else { return }
-            if Self.opensForClose(id, open: openSession, onScreen: env.navigation.sessionScreenOnTop) {
-                openSession = SessionRoute(id: id)
-            }
-            env.sessionStarts.opened(id)
+        .onChange(of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID), initial: true) {
+            openNextClose()
         }
+        // The next queued close result waits for the screen on top to go.
+        .onChange(of: openSession) { if openSession == nil { openNextClose() } }
+    }
+
+    private func openNextClose() {
+        if let route = Self.nextCloseOpen(
+            env.sessionStarts, pending: replica.snapshot.pending, workbenchID: workbenchID,
+            open: openSession, onScreen: env.navigation.sessionScreenOnTop
+        ) {
+            openSession = route
+        }
+    }
+
+    /// One step of the list's close opens: the session to push for the next close result `workbenchID`'s list sent,
+    /// marking it handled. While the list's own push shows another session, the next result stays queued (pushing it
+    /// would replace that screen and its card); the list asks again once that screen goes.
+    static func nextCloseOpen(
+        _ starter: SessionStarter, pending: [PendingAction], workbenchID: Int64, open: SessionRoute?, onScreen: AlertDestination?
+    ) -> SessionRoute? {
+        guard let id = starter.sessionToOpen(pending: pending, workbenchID: workbenchID) else { return nil }
+        if let open, open.id != id { return nil }
+        let pushes = opensForClose(id, open: open, onScreen: onScreen)
+        starter.opened(id)
+        return pushes ? SessionRoute(id: id) : nil
     }
 
     /// Whether the list pushes `sessionID` to show how its close ended (kept, refused): not when that session is

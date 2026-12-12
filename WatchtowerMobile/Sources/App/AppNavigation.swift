@@ -49,9 +49,11 @@ final class AppNavigation {
     private(set) var visibleAlertScreen: AlertDestination?
 
     /// The alert screen on top: the visible workchat or ask form, else the screen the last alert tap pushed while it
-    /// is still the top of the Workbench tab.
+    /// is still the top of the Workbench tab. A session screen on top that is not an alert screen (the Watchman chat,
+    /// no permission card) is not one, even when an alert tap pushed it.
     var alertOnScreen: AlertDestination? {
         if let visibleAlertScreen { return visibleAlertScreen }
+        guard visibleSessionScreen == nil else { return nil }
         guard tab == .workbench, let openedAlert, workbenchPath.count == openedAlert.depth else { return nil }
         return openedAlert.destination
     }

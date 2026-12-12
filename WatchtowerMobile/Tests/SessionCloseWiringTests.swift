@@ -389,6 +389,29 @@ final class SessionCloseWiringTests: XCTestCase {
         XCTAssertNil(starter.sessionToOpen(pending: [], workbenchID: 1), "and nothing is opened for it")
     }
 
+    /// Review round 4: two kept results on one workbench each get their card. The first opens; the second stays
+    /// queued while the first is on top (pushing it would replace that screen), and opens once it is dismissed.
+    func testSecondKeptResultWaitsForTheFirstScreen() async throws {
+        let box = StarterBox()
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        box.starter = starter
+        box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
+        try await starter.close(sessionID: 13, listWorkbenchID: 1)
+        box.echo = closeEcho("a2", outcome: "kept", sessionID: 11)
+        try await starter.close(sessionID: 11, listWorkbenchID: 1)
+        func step(_ open: SessionRoute?) -> SessionRoute? {
+            WorkbenchView.nextCloseOpen(starter, pending: [], workbenchID: 1, open: open, onScreen: nil)
+        }
+
+        let first = try XCTUnwrap(step(nil), "the first opens")
+        XCTAssertEqual(first, SessionRoute(id: 11))
+        XCTAssertNil(step(first), "nothing pushed over the first")
+        XCTAssertEqual(starter.keptToOpen, [13: 1], "the second is not consumed while the first is on top")
+        XCTAssertEqual(step(nil), SessionRoute(id: 13), "after the dismissal it opens")
+        XCTAssertTrue(starter.keptToOpen.isEmpty)
+        XCTAssertNil(step(nil))
+    }
+
     private func closeEcho(_ id: String, outcome: String, sessionID: Int64 = 13) -> ActionRequestPayload {
         var echo = ActionRequestPayload(id: id, kind: .sessionClose, entityID: String(sessionID), params: [:], createdAt: now)
         echo.status = .applied
