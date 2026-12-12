@@ -136,6 +136,7 @@ Order: T1 → T2 → T3. T4 → T5. T6 after T3 and T4. T7 last. The relay deplo
 
 - Fix the delivery first (new APNs key on relay-staging), then make the break visible — ask #2375 ("Ок, все 3").
 - The old Sandbox-only APNs key stays; it is not revoked — ask #2404.
+- The mockup (`docs/design/mockups/push-failure-visible/`) is approved as drawn — ask #2406.
 - Proposed, for the owner's approval in this review:
   - The ledger keeps `accepted` = "queued by the relay". The APNs outcome travels through the account state and `status.json`, not through `alert_pushes`. That means no ledger migration and no rewrite of settled rows. The board's wording for #2837 said "into `alert_pushes`".
   - The phone's notification permission travels in its existing device record, written at launch and on every foreground. The board's wording said "heartbeat", but the phone has no heartbeat to the hub: the device record is the phone → hub channel that exists.
