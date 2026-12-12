@@ -271,7 +271,7 @@ final class WorkchatWiringTests: XCTestCase {
         let actions = SessionActionsModel(
             session: live, snapshot: replica, inFlight: [], now: now, showsFinish: true, grant: grant(), typingRequested: true
         )
-        XCTAssertEqual(WorkchatModel.menu(actions: actions, targetID: 430), [.stop, .finish, .interrupt, .report, .openTarget(430)])
+        XCTAssertEqual(WorkchatModel.menu(actions: actions, targetID: 430), [.stop, .finish, .interrupt, .report, .openTarget(430), .close])
         XCTAssertEqual(WorkchatMenuItem.report.title, "Report and timeline")
 
         let stopped = try XCTUnwrap(replica.session(15))
