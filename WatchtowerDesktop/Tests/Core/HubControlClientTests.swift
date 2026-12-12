@@ -277,6 +277,22 @@ final class HubControlClientTests: XCTestCase {
         }
     }
 
+    /// The hub's `session_closed {workbench_id, session_id}` (a phone closed
+    /// a session); one without its ids is skipped as unknown.
+    func testSessionClosedEventDecodes() async throws {
+        server.answer = { request in
+            request["op"] as? String == "desktop_watch"
+                ? [#"{"op":"desktop_watch","ok":true,"state":"running"}"#] : []
+        }
+        var events = HubControlClient(socketPath: server.path).watch().makeAsyncIterator()
+        _ = try await events.next()
+        await server.untilWatchers(1)
+        server.push(#"{"event":"session_closed","ok":false,"workbench_id":3,"session_id":41}"#)
+        server.push(#"{"event":"session_closed","ok":false,"workbench_id":3}"#)
+        let rest = [try await events.next(), try await events.next()]
+        XCTAssertEqual(rest, [.sessionClosed(workbenchID: 3, sessionID: 41), .unknown])
+    }
+
     /// Cancelling the consumer shuts the socket down at once (no timer):
     /// the hub sees the connection closed and the stream's thread ends.
     func testCancellingTheWatchClosesItsSocket() async throws {

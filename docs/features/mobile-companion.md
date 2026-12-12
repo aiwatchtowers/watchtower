@@ -535,6 +535,21 @@ One phone links up to `HubRegistry.limit` = 4 Macs (multi-hub spec §5–§7, pl
 - Tests: `ActionOutboxTests` (`received` marks the row, applied still removes it, a received after a refusal changes nothing), `ReplicaTests` (the column is added in place), `StartSheetWiringTests` (phone).
 - Hub half: [Session start and stop from the phone, hub half (B14, B15)](#session-start-and-stop-from-the-phone-hub-half-b14-b15).
 
+### Session close, phone half and hub half (board #2826, ask #2372)
+
+Spec: `docs/superpowers/specs/2026-12-12-phone-session-close-design.md`. The owner closes any workbench session from the phone: stop the agent, run the PROJ-18 cleanup, remove the row.
+
+- **Action.** `session_close` (entity: the session, no params), needs `device.TypingAllowed` like Stop. `Kind.sessionClose` and `SessionCloseParams` in the Kit; the result decodes as `SessionCloseResult` (`outcome` `closed` or `kept`, `summary`, `kept[]` with kind, name and reason; an unknown outcome reads as `kept`).
+- **Hub steps** (`internal/hub/actions/handlers/session_close.go`, inside `withLateOutcome`): grant, row (`boardSession`, so a marked or missing row is `not_found`), one close per row in memory (a second gets "This session is already closing."), stop a live run (15 s bound on the hub clock, "The agent did not stop. Nothing was closed."), mark `delete_requested_at` with a unique stamp, `sessioncleanup.ApplyClose` under a 10-minute timeout and the CLI's 5-minute repository lock wait, then decide. Nothing kept and nothing that could not be removed, and no run that appeared since: the row is deleted (`closed`) and the hub sends the control event `session_closed` to the Desktop. Anything else: the mark is cleared and the outcome is `kept`. A cleanup error clears the mark and refuses ("Could not clean up: … Nothing was removed.").
+- **Outcome groups.** `closeOutcome` mirrors the Desktop's `SessionAutoCleanupOutcome.evaluate`; both read `internal/sessioncleanup/testdata/outcome_groups.json`, so a new reason code needs a group in both.
+- **Desktop.** `HubControlClient` decodes `session_closed`; `WorkbenchesViewModel.dropClosedElsewhere` removes the row, cancels its queued cleanup and closes its terminal view with no notice. Resume refuses a row the phone is closing. On a control reconnect after a drop the Desktop queues its marked rows again. PROJ-17 and PROJ-18 are amended (`docs/inventory/workbench.md`).
+- **Phone.** **Close Session…** is the last item of the session's **⋯** menu (workchat and Watchman chat) and of a session row's long press, shown while the phone may type. The confirmation reads "Close this session?" (**Close Session**) or, for a live session, "The agent is working. Stop it and close this session?" (**Stop and Close**), with the line about the worktree and branch. The feed shows `Close · Sending…`, **Waiting for your tower…** or **Closing on your tower…**. `closed` pops back to the workbench with a "Session closed" toast carrying the summary. `kept` shows the card **Not closed: work was kept**, one line per kept item, and the row stays. A refusal shows the hub's sentence with Dismiss; an older tower answers `unsupported_in_poc` and the phone says "Update Watchtower on your tower to close sessions from here." `outcome_unknown` reads "The tower stopped during the close. Check the session on your tower."
+- **Tests.** `session_close_test.go` (`TestSessionClose_*`), the Kit and phone wiring tests, `testHubReconnectRequeuesMarkedRows` and `testSessionClosedEventDropsTheRow` on the Desktop.
+- **Limits (v1).**
+  - A hub restarted through the Desktop's settings is not seen as a reconnect, so the Desktop does not re-check hub-marked rows then. They are re-checked at the next hub reconnect or app launch.
+  - A row a crashed hub marked while it sat in the Desktop's Undo window stays hidden until the next hub reconnect or app launch.
+  - When a phone close is not clean, the row stays and the phone shows the reasons. The mark is cleared, so it is an ordinary finished row (not **Not fully cleaned**); the rest is finished with **Clean Up…** on the Mac.
+
 ### Session input, phone half (B18)
 
 - **Overlay reason (Kit).** `ActionOutbox.applyEcho` records a `held` (or `received`) echo's `reason` with its `echo_status`, so a held line shows why; a later echo replaces it.

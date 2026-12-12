@@ -1355,7 +1355,8 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         _ = try await pool.write { try TerminalSessionQueries.delete($0, id: row.id) }
 
         await vm.open(row)
-        XCTAssertEqual(vm.sessionErrors[p], "Could not open the session: Terminal session \(row.id) no longer exists.")
+        // The phone's close is the usual reason (phone session close §5.3): the page says so.
+        XCTAssertEqual(vm.sessionErrors[p], "This session was closed from your iPhone.")
         XCTAssertFalse(vm.layout.sessionIDs.contains(row.id))
 
         vm.layout.show(.session(row.id))

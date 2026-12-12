@@ -37,15 +37,15 @@ Out of scope:
 - **Confirmation.**
   - Live session: "The agent is working. Stop it and close this session?" with the button **Stop and Close**.
   - Otherwise: "Close this session?" with the button **Close Session**.
-  - Both carry the second line "Its worktree and branch are removed only if nothing unsaved or unmerged is left."
-- **Progress.** The feed shows a row like Stop's today. It reads `Close · Sending…`, or `Waiting for your Mac…` while the tower is away. Once the tower has the request (received echo) it reads `Close · Closing on your tower…`. After 30 s the result is late but still comes (the `held` path of `withLateOutcome`).
+  - Both carry the second line "Its worktree and branch are removed only if the work is saved and merged or pushed."
+- **Progress.** The feed shows a row like Stop's today. It reads `Close · Sending…`, or `Waiting for your tower…` while the tower is away. Once the tower has the request (received echo) it reads `Close · Closing on your tower…`. After 30 s the result is late but still comes (the `held` path of `withLateOutcome`).
 - **Closed.**
   - From the session screen, the phone pops back to the workbench.
   - A toast shows "Session closed" and the cleanup's one-line summary.
   - The row leaves the list at the slice nudge (§5.1).
 - **Kept.**
   - The feed shows a card "Not closed: work was kept", with one line per kept item: kind, name and the reason in plain words.
-  - Below it: "The session stays. Commit or push the work, then close it again, or finish it in Clean Up on your Mac." and a Dismiss button.
+  - Below it: "The session stays. Commit or push the work, then close it again, or clean it up on your tower." and a Dismiss button.
   - A close started from the list opens the session to show the card.
 - **Failed.** A `FailedNotice` (red line + Dismiss) carries the hub's message. Nothing changed on the tower. The cases are not allowed, not found, agent did not stop, cleanup could not run, and outcome unknown.
 
@@ -172,9 +172,9 @@ The fixture `internal/sessioncleanup/testdata/outcome_groups.json` lists every c
 
 | Path | Failure | What happens | Test |
 |---|---|---|---|
-| Phone → hub | Tower away | The action waits in the relay queue: `Waiting for your Mac…`. The request max age is the session request age; when it expires the phone gets `expired` as for Stop. | Kit: `testCloseExpiredShowsFailure` |
+| Phone → hub | Tower away | The action waits in the relay queue: `Waiting for your tower…`. The request max age is the session request age; when it expires the phone gets `expired` as for Stop. | Kit: `testCloseExpiredShowsFailure` |
 | Hub, step 4 (stop) | Agent ignores the stop | Bounded 15 s wait on the hub Clock → conflict; nothing marked. | `TestSessionClose_AgentDoesNotStop` (fake port, fake clock) |
-| Hub, steps 5–7 | Hub process stops after the mark, before the decision | The claim answers `outcome_unknown` on the next connect. The phone shows "The tower stopped during the close. Your Mac finishes it." The mark stays, so the row is hidden. Recovery: the Desktop re-queue on hub reconnect, or at the next app launch. That is the Desktop delete path with its own Not fully cleaned outcome. The cleanup's pending file undoes a half-done removal (#2402). | `TestSessionClose_ReplayAfterStopIsOutcomeUnknown` (dispatcher with claim store); Swift `testHubReconnectRequeuesMarkedRows` |
+| Hub, steps 5–7 | Hub process stops after the mark, before the decision | The claim answers `outcome_unknown` on the next connect. The phone shows "The tower stopped during the close. Check the session on your tower." The mark stays, so the row is hidden. Recovery: the Desktop re-queue on hub reconnect, or at the next app launch. That is the Desktop delete path with its own Not fully cleaned outcome. The cleanup's pending file undoes a half-done removal (#2402). | `TestSessionClose_ReplayAfterStopIsOutcomeUnknown` (dispatcher with claim store); Swift `testHubReconnectRequeuesMarkedRows` |
 | Hub, step 6 | Repository lock held over 5 min | Error → mark cleared → "Could not clean up". The row is visible again. | `TestSessionClose_LockTimeoutClearsTheMark` |
 | Hub, step 6 | Apply fails part-way (git refused) | Item `couldNot` → `kept` with that reason; the mark is cleared. | `TestSessionClose_GitRefusedIsKept` |
 | Hub, step 7 | A run appears after the apply | Live re-check → `kept` (`process_running`); no DELETE. | `TestSessionClose_RunAppearsDuringCleanup` |
