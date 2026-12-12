@@ -1053,9 +1053,9 @@ func TestEncodeWatchmanSession_EncodesTheRecordAtMostTwice(t *testing.T) {
 		g.Decisions = append(g.Decisions, watchmanDecision{ItemID: int64(i + 1), Question: big, Choice: big, FeedbackText: big})
 	}
 	encodes := 0
-	real := marshalWatchmanRecord
-	marshalWatchmanRecord = func(r watchmanSessionPayload) ([]byte, error) { encodes++; return real(r) }
-	t.Cleanup(func() { marshalWatchmanRecord = real })
+	orig := marshalWatchmanRecord
+	marshalWatchmanRecord = func(r watchmanSessionPayload) ([]byte, error) { encodes++; return orig(r) }
+	t.Cleanup(func() { marshalWatchmanRecord = orig })
 	b, err := encodeWatchmanSession(watchmanSessionPayload{SessionID: 7, Goal: g,
 		Progress: &watchmanProgress{}, Journal: []watchmanEvent{{Text: big}}})
 	if err != nil {
