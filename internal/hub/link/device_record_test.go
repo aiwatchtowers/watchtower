@@ -502,3 +502,43 @@ func TestFILES01_DeviceRecordRelayIDLogsNoNames(t *testing.T) {
 		t.Error("a relay key or id reached the log")
 	}
 }
+
+// notificationsOffOf is p's stored notifications_off.
+func (r *rig) notificationsOffOf(p phone) bool {
+	r.t.Helper()
+	d, ok, err := r.st.Device(p.id.String())
+	if err != nil || !ok {
+		r.t.Fatalf("device %v %v", ok, err)
+	}
+	return d.NotificationsOff
+}
+
+func TestDeviceRecordNotificationsOff(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone()
+	on, off := true, false
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.NotificationsOff = &on })
+	if !r.notificationsOffOf(p) {
+		t.Fatal("true not stored")
+	}
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.NotificationsOff = &off })
+	if r.notificationsOffOf(p) {
+		t.Fatal("false did not clear it")
+	}
+}
+
+func TestDeviceRecordWithoutNotificationsOff(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone()
+	if r.notificationsOffOf(p) {
+		t.Fatal("a fresh link starts on")
+	}
+	on := true
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.NotificationsOff = &on })
+	// A record from a phone that predates the field (or whose permission is
+	// not known) clears the flag: the hub never keeps a stale "off".
+	r.rewriteRecord(p, nil)
+	if r.notificationsOffOf(p) {
+		t.Fatal("an absent key did not clear it")
+	}
+}

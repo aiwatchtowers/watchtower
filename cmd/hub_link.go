@@ -50,7 +50,10 @@ type hubPhoneJSON struct {
 	StartSessionsGranted bool   `json:"start_sessions_granted"`
 	// ChatAllowed is the owner's chat grant (on by default; the Desktop
 	// reads a missing key as on).
-	ChatAllowed          bool   `json:"chat_allowed"`
+	ChatAllowed bool `json:"chat_allowed"`
+	// NotificationsOff is the phone's notification permission being off, as its
+	// device record says (false when on, unknown or from an older phone).
+	NotificationsOff     bool   `json:"notifications_off"`
 	Ordered              bool   `json:"ordered"`
 	LastAppliedActionSeq uint64 `json:"last_applied_action_seq"`
 	Transport            string `json:"transport"`
@@ -425,7 +428,7 @@ func hubPhone(d state.Device, active string) hubPhoneJSON {
 		TypingAllowed: d.TypingAllowed, TypingRequested: d.TypingRequested,
 		PermissionsAllowed: d.PermissionsAllowed, PermissionsRequested: d.PermissionsRequested,
 		StartSessionsAllowed: d.StartSessionsAllowed, StartSessionsGranted: d.StartSessionsGranted,
-		ChatAllowed: d.ChatAllowed, Ordered: d.Ordered, LastAppliedActionSeq: d.LastAppliedActionSeq, Transport: tr,
+		NotificationsOff: d.NotificationsOff, ChatAllowed: d.ChatAllowed, Ordered: d.Ordered, LastAppliedActionSeq: d.LastAppliedActionSeq, Transport: tr,
 	}
 }
 

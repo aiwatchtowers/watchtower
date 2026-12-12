@@ -56,6 +56,9 @@ type Device struct {
 	// device record: the hub pushes it no alert. Read only: the device record's
 	// rewrite writes it, LinkDevice clears it.
 	WorkAlertsOff bool
+	// NotificationsOff is the phone's notification permission being off, from
+	// its device record (only the record's rewrite writes it; a re-link clears it).
+	NotificationsOff bool
 	// KXOffer is the phone's newest offered ephemeral X25519 public key (its
 	// epoch_ack's next_kx) and KXOfferEpoch that ack's epoch; nil and 0 when
 	// it has none. Read only: SetKXOffer writes them, ClearKXOffers and
@@ -103,7 +106,7 @@ const deviceColumns = `device_id, name, scope, linked_at, signing_key, agreement
 // stamp, which only MarkRelayAdmitted writes (a re-link clears it), the
 // switch only a device record's rewrite writes (a re-link clears it too), and
 // the relay key offer only SetKXOffer writes (a re-link clears it).
-const deviceRead = deviceColumns + `, relay_admitted_at, relay_lapsed_at, relay_skip_before, relay_skip_seq, work_alerts_off, resend_requested_at, kx_offer, kx_offer_epoch, chat_allowed`
+const deviceRead = deviceColumns + `, relay_admitted_at, relay_lapsed_at, relay_skip_before, relay_skip_seq, work_alerts_off, notifications_off, resend_requested_at, kx_offer, kx_offer_epoch, chat_allowed`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -123,7 +126,7 @@ func scanDevice(r rowScanner) (Device, error) {
 	err := r.Scan(&d.ID, &d.Name, &d.Scope, &linked, &d.SigningKey, &d.AgreementKey, &nonce,
 		&d.TypingAllowed, &d.TypingRequested, &d.PermissionsAllowed, &d.PermissionsRequested,
 		&d.StartSessionsAllowed, &d.StartSessionsGranted,
-		&lastApplied, &d.Ordered, &relayID, &resnd, &acked, &admitted, &lapsed, &skip, &skipSeq, &d.WorkAlertsOff, &resendAt, &d.KXOffer, &offerEpoch, &d.ChatAllowed)
+		&lastApplied, &d.Ordered, &relayID, &resnd, &acked, &admitted, &lapsed, &skip, &skipSeq, &d.WorkAlertsOff, &d.NotificationsOff, &resendAt, &d.KXOffer, &offerEpoch, &d.ChatAllowed)
 	if err != nil {
 		return Device{}, err
 	}

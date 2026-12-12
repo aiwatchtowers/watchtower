@@ -198,11 +198,12 @@ func (c *Center) rewrite(ctx context.Context, device string, r DeviceRecord) err
 		// setGrant does; a request alone decides nothing.
 		decided := revokeTyping || revokePerms || p.StartSessions != startAllowedNow
 		_, err = tx.Exec(`UPDATE devices SET name = ?, start_sessions_allowed = ?,
-			typing_requested = ?, permissions_requested = ?, work_alerts_off = ?,
+			typing_requested = ?, permissions_requested = ?, work_alerts_off = ?, notifications_off = ?,
 			typing_allowed = typing_allowed AND NOT ?, permissions_allowed = permissions_allowed AND NOT ?,
 			decided_at = CASE WHEN ? THEN ? ELSE decided_at END
 			WHERE device_id = ? COLLATE NOCASE`,
 			newName, p.StartSessions, p.TypingRequested, permsWanted, p.WorkAlertsOff != nil && *p.WorkAlertsOff,
+			p.NotificationsOff != nil && *p.NotificationsOff,
 			revokeTyping, revokePerms,
 			decided, secs(c.now()), device)
 		if err != nil {
