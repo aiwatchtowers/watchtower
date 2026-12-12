@@ -145,20 +145,26 @@ final class WatchmanSessionChatTests: XCTestCase {
     /// answer already shown does.
     func testAFailedNewerNotesReadKeepsTheOlderAnswer() async throws {
         let chat = try chat()
-        try await pool.write { db in
-            try db.execute(sql: """
-                INSERT INTO chat_messages (id, conversation_id, role, text, created_at, client_key)
-                VALUES (1, 1, 'assistant', 'note', '2026-12-10T09:00:00Z', 'watchman:item:7')
-                """)
+        let pool = self.pool
+        let note: @Sendable (Int64, String) async throws -> Void = { id, key in
+            try await pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO chat_messages (id, conversation_id, role, text, created_at, client_key)
+                    VALUES (?, 1, 'assistant', 'note', '2026-12-10T09:00:00Z', ?)
+                    """, arguments: [id, key])
+            }
         }
+        try await note(1, "watchman:item:7")
         chat.afterNotesRead = { [weak chat] in
-            // The first look's read is done; a second look starts and its read fails.
+            // The first look's read is done; a second look reads a newer note, then fails.
+            try? await note(2, "watchman:item:8")
             chat?.afterNotesRead = { throw CancellationError() }
             await chat?.follow()
             chat?.afterNotesRead = nil
         }
         await chat.follow()
         XCTAssertEqual(chat.message(ofItem: 7), 1, "the older read's answer is shown: nothing newer was")
+        XCTAssertNil(chat.message(ofItem: 8), "the failed read's note is never shown")
     }
 
     /// A turn that failed stays retryable when Watchman writes a note after it: the note is no reply, as in Go's
