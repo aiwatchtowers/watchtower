@@ -43,7 +43,8 @@ final class WatchmanSessionDecodingTests: XCTestCase {
             "history":[{"at":1765000000,"verdict":"open","by":"owner_edit","drafted_from":318},
                        {"at":1765000100,"verdict":"met","why":"All green","by":"judge"}]}],
           "decisions":[{"item_id":7,"message_id":91,"session_id":412,"kind":"ask","outcome":"answered","question":"Which cache?",
-            "choice":"SQLite","decided_at":1765000200,"feedback":"","feedback_text":"","judgeable":true},
+            "choice":"SQLite","decided_at":1765000200,"feedback":"corrected","feedback_text":"Redis","judgeable":true,
+            "correction_problem":"its session is not running on this Mac"},
             {"item_id":6,"message_id":80,"session_id":412,"kind":"permission","outcome":"answered","question":"Run tests?",
             "choice":"Allow","decided_at":1765000150,"feedback":"corrected","feedback_text":"Ask me first","judgeable":true,
             "correction_sent_at":1765000300}]},
@@ -55,10 +56,12 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(goal.draftedFrom, 318)
         XCTAssertEqual(goal.decisions.map(\.itemID), [7, 6])
         XCTAssertEqual(goal.decisions.first?.decidedAt, Date(timeIntervalSince1970: 1_765_000_200))
-        XCTAssertEqual(goal.decisions.map(\.isNew), [true, false])
+        XCTAssertEqual(goal.decisions.map(\.isNew), [false, false])
         XCTAssertEqual(goal.decision(messageID: 80)?.feedbackText, "Ask me first")
         XCTAssertEqual(goal.decision(messageID: 80)?.correctionSentAt, Date(timeIntervalSince1970: 1_765_000_300))
         XCTAssertNil(goal.decision(messageID: 91)?.correctionSentAt, "absent until the Mac sends it")
+        XCTAssertEqual(goal.decision(messageID: 91)?.correctionProblem, "its session is not running on this Mac")
+        XCTAssertEqual(goal.decision(messageID: 80)?.correctionProblem, "", "absent: nothing to say")
         XCTAssertNil(goal.decision(messageID: 1))
         XCTAssertEqual(goal.criteria.first?.history.map(\.by), ["owner_edit", "judge"])
         XCTAssertEqual(goal.criteria.first?.history.first?.draftedFrom, 318)

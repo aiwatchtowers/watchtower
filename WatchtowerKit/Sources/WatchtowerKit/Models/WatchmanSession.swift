@@ -89,6 +89,9 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         /// When the Mac sent the correction to a session (typed into it, or a new one started with it); nil until
         /// then, and from an older tower.
         public let correctionSentAt: Date?
+        /// Why the Mac's courier did not send the correction ("Not sent"); empty while it has not said, once sent,
+        /// and from an older Mac, which never reports it.
+        public let correctionProblem: String
 
         public var id: Int64 { itemID }
         /// Still waits for the owner's OK or correction.
@@ -106,7 +109,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             feedback: String = "",
             feedbackText: String = "",
             judgeable: Bool = true,
-            correctionSentAt: Date? = nil
+            correctionSentAt: Date? = nil,
+            correctionProblem: String = ""
         ) {
             self.itemID = itemID
             self.messageID = messageID
@@ -120,6 +124,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             self.feedbackText = feedbackText
             self.judgeable = judgeable
             self.correctionSentAt = correctionSentAt
+            self.correctionProblem = correctionProblem
         }
 
         enum CodingKeys: String, CodingKey {
@@ -127,6 +132,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             case messageID = "messageId"
             case sessionID = "sessionId"
             case kind, outcome, question, choice, decidedAt, feedback, feedbackText, judgeable, correctionSentAt
+            case correctionProblem
         }
 
         public init(from decoder: Decoder) throws {
@@ -143,6 +149,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             feedbackText = try values.decodeIfPresent(String.self, forKey: .feedbackText) ?? ""
             judgeable = try values.decodeIfPresent(Bool.self, forKey: .judgeable) ?? false
             correctionSentAt = try values.decodeIfPresent(Date.self, forKey: .correctionSentAt)
+            correctionProblem = try values.decodeIfPresent(String.self, forKey: .correctionProblem) ?? ""
         }
     }
 
