@@ -485,6 +485,28 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         }
     }
 
+    /// H6: a sheet closed and opened again keeps which criteria the draft wrote, not every criterion it kept: one
+    /// retyped before the close and one after leave none of the draft's, so nothing says it was drafted.
+    func testDraftedCriteriaSurviveCloseAndReopen() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        phone.model.openHandOver(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        phone.model.receiveApplied(phone.action(result: [
+            "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A"), .string("B")])
+        ]))
+        form.criteria = [.init(text: "Mine"), .init(text: "B")]
+        phone.model.closeForm()
+        phone.model.openHandOver(targetText: "Export")
+        let again = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(again.criteria.map(\.text), ["Mine", "B"])
+        XCTAssertEqual(again.draftedFrom, 318, "B is still the draft's")
+        again.criteria = [.init(text: "Mine"), .init(text: "Also mine")]
+        await phone.submit()
+        XCTAssertNil(phone.last.params["drafted_from"])
+    }
+
     func testDraftForAnotherTargetOrLateIsDropped() async throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record())

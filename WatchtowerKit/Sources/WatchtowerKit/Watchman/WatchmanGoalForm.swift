@@ -41,6 +41,8 @@ public final class WatchmanGoalForm: Identifiable {
         var reviewPicks: [WatchmanReviewDoc: WatchmanReviewer] = [:]
         var reviewsCheck: ReviewsCheck?
         var draftedFrom: Int64?
+        /// The criteria the draft wrote (trimmed), so a sheet opened again still tells them from the owner's.
+        var draftedCriteria: Set<String> = []
     }
 
     /// A hand-over refused for who approves. Hand over waits for Reload, which takes who approves from the record
@@ -388,7 +390,8 @@ public final class WatchmanGoalForm: Identifiable {
             targetID: targetID, revision: revision, goal: trimmedGoal, criteria: trimmedCriteria,
             mergePick: asksMerging ? mergePick : nil,
             reviewPicks: isSending ? sentReviews : reviewPicked.filter { reviewRows.contains($0.key) },
-            reviewsCheck: reviewsCheck, draftedFrom: sentDraftedFrom)
+            reviewsCheck: reviewsCheck, draftedFrom: sentDraftedFrom,
+            draftedCriteria: sentDraftedFrom == nil ? [] : draftedCriteria)
     }
 
     var typedInstruction: String? {
@@ -400,8 +403,8 @@ public final class WatchmanGoalForm: Identifiable {
         goal = typed.goal
         criteria = typed.criteria.map { Criterion(text: $0) }
         draftedFrom = typed.targetID == targetID ? typed.draftedFrom : nil
-        // What was kept said it came from the draft: its criteria are taken as the draft's.
-        draftedCriteria = draftedFrom == nil ? [] : Set(typed.criteria)
+        // Only the criteria the draft wrote count as the draft's (H6), not every one kept.
+        draftedCriteria = draftedFrom == nil ? [] : typed.draftedCriteria
         if asksMerging { mergePick = typed.mergePick }
         reviewPicked = typed.reviewPicks.filter { reviewRows.contains($0.key) }
         // Only a hand-over waits for it; a sheet that opens as a goal edit drops it (C7).
