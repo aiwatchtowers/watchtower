@@ -1220,7 +1220,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   read. Once the supervisor has stopped the grant cannot be read, and the action is `write_failed`.
 - **Refusals.** `conflict` names its cause in `result.code`: `stale` (the goal or the session's target changed since
   the phone read them, or the undo names an older Take back), `finished`, `not_agent`, `too_late`, `already_armed`,
-  `through_target`, `taken_back` (below), `reviews_unset` (a new hand-over while the project has not chosen who
+  `through_target`, `taken_back` (below), `merge_unset` (a new hand-over while the project has not chosen who
+  merges and the request brings no `auto_merge`), `reviews_unset` (a new hand-over while the project has not chosen who
   approves the design, the spec and the plan, and `reviews` does not bring the missing ones), `reviews_changed` (a
   choice sent differs from one stored since the phone read it: read again; WATCHMAN-09). A refused hand-over
   writes nothing, the first-time turn-on of Watchman included.

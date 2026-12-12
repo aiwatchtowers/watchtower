@@ -23,6 +23,9 @@ The line under the goal opens the whole picture: the counters, a table of tasks 
 ### Goal reached
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
 
+### On the iPhone
+A session handed over with a goal opens a Watchman chat on the phone, with the goal, Progress and the criteria one tap away. **Hand to Watchman** is in the session's **⋯** menu. **OK** and **Correct…** on a decision work there too: the phone sends your judgement, and the first one wins, wherever it was made. A correction is typed into the session only by your Mac, only into the live session, and only while the phone may type into it; until your Mac reports, the phone says "Saved. Your tower sends it to the session when it can."; if your Mac could not send it, the decision says "Not sent — …" with the reason, and you press **Retry** in the journal on your Mac. The automatic send never starts a new session and never touches the clipboard, and each time it tries to send a correction it checks again that the phone may still type into the session.
+
 ## Using it
 <!-- learn: none -->
 1. Hand a session over with a goal; its strip reads "Watchman · 2/5 · 6 h" and the view opens.

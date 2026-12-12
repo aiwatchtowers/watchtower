@@ -10,9 +10,9 @@
 > proposed change that would break a guard test or remove a contract must be
 > raised as a question before touching code.
 
-**Module:** `internal/watchman/` + `internal/watchmanact/` + `internal/askanswer/` (the answer write) + `internal/db/watchman*.go` + `internal/db/migrations/00198_watchman.sql` … `00211_watchman_instructions.sql`, `00212_watchman_stalls.sql`, `00215_watchman_autofinish.sql`, `00216_watchman_stall_restart.sql`, `00221_watchman_workbench_instruction.sql` + `internal/daemon/watchman*.go` + `cmd/watchman*.go` + `cmd/workbench_watchman_guard.go` + `internal/devpack/workbench_settings.go` (the guard's hook entry) + `internal/tools/workbench_watchman.go` (wait points, finish gate) + `internal/watchmanact/stall.go` (the stall watch) + `internal/watchmanact/{merge,relevance,drive,starts,stall_restart}.go` (autofinish)
+**Module:** `internal/watchman/` + `internal/watchmanact/` + `internal/watchmangoal/` + `internal/askanswer/` (the answer write) + `internal/db/watchman*.go` + `internal/db/migrations/00198_watchman.sql` … `00211_watchman_instructions.sql`, `00212_watchman_stalls.sql`, `00215_watchman_autofinish.sql`, `00216_watchman_stall_restart.sql`, `00221_watchman_workbench_instruction.sql`, `00224_watchman_goals.sql`, `00229_watchman_feedback_device.sql` + `internal/daemon/watchman*.go` + `cmd/watchman*.go` + `cmd/workbench_watchman_guard.go` + `internal/devpack/workbench_settings.go` (the guard's hook entry) + `internal/tools/workbench_watchman.go` (wait points, finish gate) + `internal/watchmanact/stall.go` (the stall watch) + `internal/watchmanact/{merge,relevance,drive,starts,stall_restart}.go` (autofinish)
 **Last full audit:** 2026-11-18 (phase 2: WATCHMAN-01, -02, -04, -05 added; -03 and -06 amended)
-**Owner approval:** reaches-the-goal spec `docs/superpowers/specs/2026-12-08-watchman-reaches-the-goal-design.md` (#2705; contract changes are the twin's, WATCHMAN-01 amended, ask #2196); autofinish spec `docs/superpowers/specs/2026-12-01-watchman-autofinish-design.md` (#2525; spec approved ask #2002, boundary ask #1998); tuning spec `docs/superpowers/specs/2026-11-21-watchman-tuning-design.md` (ask #1705; instructions, learning up front, the stall watch); spec `docs/superpowers/specs/2026-11-16-watchman-design.md` (ask #1385; contracts ask #1373; Sleep-only phase 2 ask #1578; D47 ask #1583, WATCHMAN-04 amendment ask #1591); plan `docs/superpowers/plans/2026-11-18-watchman-phase-2.md` (ask #1588); feature note `docs/features/watchman.md`.
+**Owner approval:** Watchman mode spec `docs/superpowers/specs/2026-12-09-watchman-mode-design.md` (#2732; WATCHMAN-07 and -08; mockups ask #2250) and checkpoints spec `docs/superpowers/specs/2026-12-10-watchman-checkpoints-design.md` (ask #2347); reaches-the-goal spec `docs/superpowers/specs/2026-12-08-watchman-reaches-the-goal-design.md` (#2705; contract changes are the twin's, WATCHMAN-01 amended, ask #2196); autofinish spec `docs/superpowers/specs/2026-12-01-watchman-autofinish-design.md` (#2525; spec approved ask #2002, boundary ask #1998); tuning spec `docs/superpowers/specs/2026-11-21-watchman-tuning-design.md` (ask #1705; instructions, learning up front, the stall watch); spec `docs/superpowers/specs/2026-11-16-watchman-design.md` (ask #1385; contracts ask #1373; Sleep-only phase 2 ask #1578; D47 ask #1583, WATCHMAN-04 amendment ask #1591); plan `docs/superpowers/plans/2026-11-18-watchman-phase-2.md` (ask #1588); feature note `docs/features/watchman.md`.
 
 ---
 
@@ -108,6 +108,33 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 
 **Locked since:** 2026-11-16
 
+## WATCHMAN-07 — a criterion's verdict is written only by the judge
+
+**Status:** Enforced (Go).
+
+**Observable:** The verdict, `why`, `evidence` and `judged_at` of a goal's criterion (`watchman_criteria`) are written only by the judge (`internal/watchmanact/judge.go`), by compare-and-set on the goal's revision. No owner write, chat tool, phone action or other code sets one. An owner's edit of a criterion's text resets it to `open` and logs an `owner_edit` event; an unchanged text keeps its verdict.
+
+**Why locked:** The verdicts decide when a goal is reached and the session is given back; a verdict anyone else could set would end the work without the evidence the judge checks.
+
+**Test guards:**
+- `internal/watchmanact/judge_test.go::TestWATCHMAN07_OnlyJudgeWritesVerdicts` (scans the non-test Go under `internal/` and `cmd/` for SQL that writes `verdict`: only `judge.go` writes a met or not_met, and the owner's edit only resets to open; it does not guard `why`, evidence or `judged_at`)
+- `internal/watchmangoal/goal_test.go::TestWATCHMAN07_EditResetsVerdict` (a changed text starts `open` with an `owner_edit` event)
+
+**Locked since:** 2026-12-12
+
+## WATCHMAN-08 — a reached goal gives the session back and does nothing else
+
+**Status:** Enforced (Go).
+
+**Observable:** When every criterion is met and the plan is finished, Watchman deletes the goal's own arming rows (compare-and-set on `armed_at`; coverage the session inherits from an armed target above stays, and the report says so), sets `reached_at`, posts the report and notifies the owner. It never merges and never closes or finishes a session; merging stays under WATCHMAN-01's gate.
+
+**Why locked:** Reaching a goal is a reading of the state, not a license to act; a merge or a finish from there would bypass the merge gate and the owner's finish.
+
+**Test guards:**
+- `internal/watchmanact/goal_reached_test.go::TestWATCHMAN08_GoalReachedDisarmsOnly`
+
+**Locked since:** 2026-12-12
+
 ## WATCHMAN-09 — the owner's reviews stay his, and nothing is handed over before he chose
 
 **Status:** Enforced (Go): the hand-over and the twin.
@@ -126,6 +153,11 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_SwitchDuringTheLabel` (switched to `me` during the label call: the verdict call never starts, parked)
 - supporting: `cmd/mcp_test.go::TestMCP_NoWatchmanSettingsWrite` (no tool writes the keys); `internal/workbenchfolders/merge_test.go::TestMerge_StricterReviews`, `::TestMerge_LoneWatchmanReviewIsDropped`; `internal/watchmanact/twin_review_owner_test.go` (`TestReviewDoc_OtherAndUnsetAreWatchmans`, `_LegacyTypeFromPath`, `_OwnersReviewWaitsForTheLoop`, `_SettingsUnread`, `_LeasedAgainReadsTheSetting`, `_ParkedStaysTheOwners`, `_OwnersReviewWhileLearning`, `_SettingsUnreadInTheAnswer`, `_LearningUnread`, `_LeaseReadsTheAskOnce`)
 
+**Added 2026-12-12 (decision 53, additive):** a new hand-over is also refused until the project has chosen who merges (`ErrAutoMergeUnset`, hub code `merge_unset`), under the same exceptions; guards:
+- `internal/watchmangoal/handover_test.go::TestHandOver_WithoutMergeChoice`
+- `internal/hub/actions/handlers/watchman_test.go::TestHubWatchmanHandOver_MergeUnset`
+- `cmd/watchman_reviews_test.go::TestWatchmanArm_NoHandOverBeforeWhoMerges`
+
 **Locked since:** 2026-12-10
 
 ---
@@ -133,6 +165,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 ## Changelog
 
 - 2026-12-12 — the orchestrator (#2731, spec `docs/superpowers/specs/2026-12-09-watchman-orchestrator-design.md` §8, approved in ask #2351, D9, D13, D23): **WATCHMAN-04 amended** — the project's orchestrator chat arms and takes back (`armed_by = 'orchestrator'`) only in an owner's composed turn of its own workbench's `orchestrator` conversation, never from a session's or an automation's MCP; its first hand-over turns learning and Agent analytics on inside `HandOver`'s arming transaction (the spec's separate `TurnOn` step was dropped, so a refused or crashed hand-over leaves both off). Guards added: `TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn`, `TestWATCHMAN04_OrchestratorTurnsOnOnlyByHandOver`, `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP`; `TestWATCHMAN04_NothingActsOnUnarmedSession` and `TestWatchmanArm_RefusedUnderAgent` unchanged. **WATCHMAN-01's text** — "Settings **Add a Limit…**" becomes "the orchestrator chat or `watchman limits add`" (#2730 moved the limits into Project setup → Watchman → Limits); no guard changed. No guard relaxed.
+- 2026-12-12 — Watchman mode (#2732, spec `docs/superpowers/specs/2026-12-09-watchman-mode-design.md`, mockups approved in ask #2250): **WATCHMAN-07 and WATCHMAN-08 added** with their guards; additive, no existing entry or guard changed. The module line gains migrations 00224 and 00229.
 - 2026-12-12 — owner feedback from the phone (#2732, Task 10b): additive, no guard relaxed — WATCHMAN-03's feedback gains a second writer, the hub action `watchman_feedback` (grant: permissions) through `db.WatchmanItemFeedback`, on the Desktop's predicate (a drift guard reads the Swift query); the first judgement wins, the other side gets `judged` or writes nothing. Guards added: `TestJournalSource_PhoneJudgementBecomesPrecedent`, `TestWatchmanItemFeedback_SamePredicateAsTheDesktop`; `TestWatchmanActGrant` extended to the eighth kind.
 - 2026-12-11 — the orchestrator chat's write tools (#2731, Task 5 review round 1): additive, no guard relaxed — `TestWATCHMAN03_OrchestratorAnswerIsNotASource` now reads the chat's answer provenance from `orchestrator_answers` (migration 00226, written only by the winning CAS) and gains the rows "the chat's action is in flight or failed after winning" (left out) and "the owner won while the chat's action was in flight" (kept); the session feed classes the chat's line (`[Message from the project's Watchman chat]`) as Watchtower's, so the turn source and `owner_quote` never read it as the owner's (`TestOwnerTurns_InlineDeliveryBesideDraftLeftOut` gains a row).
 - 2026-12-10 — the twin's half of WATCHMAN-09 (#2732, Task 12b): additive, no guard relaxed — the twin parks a design, spec or plan review the project leaves to the owner with no model call, also while learning, and re-reads the setting in the answer's transaction; guards `TestWATCHMAN09_OwnersReviewIsParked`, `TestWATCHMAN09_SwitchDuringTheDecision` and `TestWATCHMAN09_SwitchDuringTheLabel` added. The learning guards (`TestTwin_DoesNotLeaseWhileLearning`) are unchanged: their projects store no `me`.
@@ -159,3 +192,4 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - 2026-11-19 (phase 2 final review, codex 3): WATCHMAN-03 made exact — the `ask`, `spec`, `permission` and `review` sources leave out only what the twin wrote (`answered`, `approved`, `changes`, and a park or hand-back whose text stands in the ask's answer); the owner's later answer to a parked or handed item, owner-first and superseded items are read again. The guard is extended, not relaxed.
 - 2026-11-20 (0.29.0 release audit, security lens, **owner approved fixing before the tag in ask #1653**): WATCHMAN-01's `outward` row widened to broad rules — any non-GET or field/input `gh api` call and any `gh api graphql` mutation, tracker MCP servers (`atlassian`, `jira`, `confluence`, `linear`, `github`) with a write verb in the tool name, Slack canvases, Slack webhooks and `chat.*` writes by `curl`/`wget` (or a `$…WEBHOOK…` variable), `gh issue create`, close/reopen with a comment; guard rows added for each bypass the review found, with read-only rows that stay allowed. The one changed row (`gh issue create heredoc` in `TestParkedBy_HeredocIdiomAndMoreHiddenShapes`) now parks — stricter, not relaxed.
 - 2026-11-18 (phase 2, ask #1373): WATCHMAN-06 amended — the acting code is `internal/watchmanact`; the guard is unchanged.
+- 2026-12-12 — decision 53 (#2732): WATCHMAN-09 also covers who merges: a new hand-over is refused without a merging choice (three guards added). No existing line or guard changed.
