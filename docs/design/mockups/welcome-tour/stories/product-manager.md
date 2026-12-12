@@ -17,7 +17,7 @@ The minutes and the scoreboard lines are an illustration of a typical day, not a
 | 7 | 10:45 | Mac | Inbox | in: Slack | 10 min | You talk it over with the team in Slack; the replies join the same context. |
 | 8 | 11:15 | Mac | Chat | — | 40 min | In the chat you build a clickable prototype for the designer, from everything gathered so far. |
 | 9 | 11:45 | Mac | Workbench | out: Linear | 15 min | The plan goes onto your Workbench board as tasks, and on to Linear for the team. |
-| 10 | 18:30 | iPhone | Digests | — | 5 min | The recap on your iPhone: what changed today and what is still open. |
+| 10 | 12:00 | iPhone | Inbox | — | 5 min | Before lunch, Inbox tells you everyone is on it: the designer has the prototype, the team has the tasks. You go to lunch. |
 
 **Payoff:** From one customer call to a prototype and a planned set of tasks before lunch, with every decision linked to where it came from.
 
