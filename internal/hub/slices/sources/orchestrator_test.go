@@ -92,7 +92,7 @@ func (fx *orchFx) merge(session int64, since time.Time) {
 	exec(fx.t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state,
 		created_at, owner_merge_since, owner_merge_card) VALUES (?, ?, ?, 'merge', 'target', ?, 'queued', ?, ?, ?)`,
 		fx.wb, session, tgt, tgt, dbStamp(since), dbStamp(since),
-		`{"pr":12,"base":"main","branch":"feature/billing","title":"Billing","has_ci":true}`)
+		`{"pr":12,"pr_url":"https://github.com/acme/acme-web/pull/12","base":"main","branch":"feature/billing","title":"Billing","has_ci":true}`)
 	exec(fx.t, fx.d, `INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, ?, 'cli')`,
 		session, dbStamp(since))
 }
@@ -158,6 +158,24 @@ func TestOrchestratorFeedSlice_HasOnlyLogAndMerge(t *testing.T) {
 	chat.feed = src.feed
 	if _, p := record(t, chat); !slices.Equal(entryKinds(t, p), []string{"message", "action", "coach"}) {
 		t.Fatalf("chat entry kinds %v", entryKinds(t, p))
+	}
+}
+
+// TestOrchestratorFeedSlice_MergeCardCarriesPRURL: the merge card goes out
+// with the pull request's page the Mac's pass stamped, the phone's Open PR.
+func TestOrchestratorFeedSlice_MergeCardCarriesPRURL(t *testing.T) {
+	fx := newOrchFx(t)
+	fx.merge(fx.session(), orchNow.Add(-time.Hour))
+	_, p := record(t, OrchestratorFeed(fx.d, fx.opts(true)))
+	entries, _ := p["entries"].([]any)
+	var card map[string]any
+	for _, e := range entries {
+		if merge, ok := e.(map[string]any)["merge"].(map[string]any); ok {
+			card, _ = merge["card"].(map[string]any)
+		}
+	}
+	if card["pr_url"] != "https://github.com/acme/acme-web/pull/12" {
+		t.Fatalf("merge card %v", card)
 	}
 }
 

@@ -11,12 +11,7 @@ enum ProjectSetupText {
     static let board = "Board"
     static let watchman = "Watchman"
     static let none = "None"
-    static let readOnly = "Change it on the Mac or ask the Watchman in the chat."
-    static let readOnlyPolicy = "Change it on the Mac."
     static let footer = "Who merges, who approves and the goal change here; the rest is read-only."
-    static let truncated = "Part of this setup did not fit on the phone. The Mac shows all of it."
-
-    static func readOnlyLine(policyOff: Bool) -> String { policyOff ? readOnlyPolicy : readOnly }
 }
 
 /// The workflow part of `orchestrator_setup-<id>` for the page. A record that does not open keeps the last one.
@@ -44,16 +39,17 @@ struct ProjectSetupPage: View {
     let setup: OrchestratorSetup?
     let settings: WatchmanSettingsModel
     let policyOff: Bool
+    var host: TowerHost = .mac
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.large) {
                 if setup?.limitsTruncated == true {
-                    Text(ProjectSetupText.truncated).font(TypeScale.meta).foregroundStyle(.secondary)
+                    Text(WatchmanTowerText.truncated(host)).font(TypeScale.meta).foregroundStyle(.secondary)
                 }
                 section(ProjectSetupText.workflow) {
-                    field(ProjectSetupText.instructions, setup?.instructions)
-                    field(ProjectSetupText.procedure, setup?.procedure)
+                    ProjectSetupField(title: ProjectSetupText.instructions, text: setup?.instructions)
+                    ProjectSetupField(title: ProjectSetupText.procedure, text: setup?.procedure)
                     readOnlyLine
                 }
                 if let columns = setup?.columns, !columns.isEmpty {
@@ -86,7 +82,7 @@ struct ProjectSetupPage: View {
     }
 
     private var readOnlyLine: some View {
-        Text(ProjectSetupText.readOnlyLine(policyOff: policyOff)).font(TypeScale.meta).foregroundStyle(.secondary)
+        Text(WatchmanTowerText.readOnly(host, policyOff: policyOff)).font(TypeScale.meta).foregroundStyle(.secondary)
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
@@ -98,12 +94,19 @@ struct ProjectSetupPage: View {
         }
     }
 
-    private func field(_ title: String, _ text: String?) -> some View {
+}
+
+/// One read-only text of the setup, drawn whole: the owner reads all of the instructions and the procedure here.
+struct ProjectSetupField: View {
+    let title: String
+    let text: String?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             Text(title).font(TypeScale.kind).foregroundStyle(.secondary)
             Text(text.flatMap { $0.isEmpty ? nil : $0 } ?? ProjectSetupText.none)
                 .font(.subheadline)
-                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
     }
@@ -119,7 +122,8 @@ struct ProjectSetupScreen: View {
     var body: some View {
         ProjectSetupPage(
             setup: source?.setup, settings: env.watchmanSettings.model(workbenchID: workbenchID),
-            policyOff: WatchmanSegmentView.policyOff(replica.snapshot.heartbeat))
+            policyOff: WatchmanSegmentView.policyOff(replica.snapshot.heartbeat),
+            host: TowerHost(replica.snapshot.heartbeat, device: replica.snapshot.grant(for: env.linkedDevice?.deviceID)?.deviceID))
         .task(id: workbenchID) {
             if let reading = env.watchmanSettings.reading {
                 source = ProjectSetupSource(reading: reading, workbenchID: workbenchID)

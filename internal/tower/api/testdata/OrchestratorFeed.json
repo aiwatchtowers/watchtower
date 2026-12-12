@@ -76,6 +76,7 @@
         "since": "2026-12-10T11:00:00Z",
         "card": {
           "pr": 12,
+          "pr_url": "https://github.com/acme/acme-web/pull/12",
           "base": "main",
           "branch": "feature/billing",
           "title": "Billing page",

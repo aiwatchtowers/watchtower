@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import WatchtowerSync
 
 /// `orchestrator_setup-<workbench id>` as the Project setup page shows it (orchestrator spec §5, D14): the
@@ -73,15 +74,20 @@ public struct OrchestratorSetup: Equatable, Sendable {
     }
 }
 
+private let setupReaderLogger = Logger(subsystem: "WatchtowerKit", category: "OrchestratorSetupReader")
+
 /// Reads `orchestrator_setup-<workbench id>` from the replica for `WatchmanSettingsCenter` (its `reading`). The
 /// current record comes at once, each later one as it lands; a record that does not open (the phone locked, a
-/// garbled envelope) delivers nothing, so the screen keeps the last one it had.
+/// garbled envelope) delivers nothing, so the screen keeps the last one it had; that, and an observation that
+/// fails, goes to `report` (the log), never silently.
 @MainActor
 public final class OrchestratorSetupReader: WatchmanSetupReading {
     private let store: ReplicaStore
+    private let report: @Sendable (String) -> Void
 
-    public init(store: ReplicaStore) {
+    public init(store: ReplicaStore, report: (@Sendable (String) -> Void)? = nil) {
         self.store = store
+        self.report = report ?? { setupReaderLogger.error("\($0, privacy: .public)") }
     }
 
     public func observeSetup(workbenchID: Int64, onChange: @escaping @MainActor (Data?) -> Void) -> AnyObject {
@@ -92,19 +98,20 @@ public final class OrchestratorSetupReader: WatchmanSetupReading {
     public func observe(
         _ kind: SliceKind, workbenchID: Int64, onChange: @escaping @MainActor (Data?) -> Void
     ) -> AnyObject {
-        let store = store
+        let (store, report) = (store, report)
         let name = kind.recordName(id: String(workbenchID))
         let observation = ValueObservation.tracking { db -> Read in
             do {
                 return .record(try store.payload(forRecordName: name, from: db))
             } catch {
+                report("\(name) does not open: \(error)")
                 return .unreadable
             }
         }
         .removeDuplicates()
         let cancellable = observation.start(
             in: store.reader, scheduling: .immediate,
-            onError: { _ in },
+            onError: { report("watching \(name) stopped: \($0)") },
             onChange: { read in
                 if case let .record(payload) = read { onChange(payload) }
             }

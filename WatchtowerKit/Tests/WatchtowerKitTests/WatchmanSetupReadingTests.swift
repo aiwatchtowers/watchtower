@@ -115,6 +115,23 @@ final class WatchmanSetupReadingTests: XCTestCase {
         withExtendedLifetime(held) {}
     }
 
+    /// A record whose envelope does not open delivers nothing (the screen keeps the last one) and is logged.
+    func testUnopenableRecordIsLogged() throws {
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
+        try apply([record(goal: "Ship billing", seq: 1)], to: store)
+        try store.writer.write { db in
+            try db.execute(sql: "UPDATE slice_records SET payload = ?", arguments: [Data([0, 1, 2])])
+        }
+        let lines = Lines()
+        let seen = Seen()
+        let held = OrchestratorSetupReader(store: store) { line in lines.add(line) }
+            .observeSetup(workbenchID: 7) { seen.take($0) }
+        XCTAssertEqual(seen.all, [], "nothing delivered")
+        XCTAssertEqual(lines.all.count, 1)
+        XCTAssertTrue(lines.all.first?.hasPrefix("orchestrator_setup-7 does not open") == true, "\(lines.all)")
+        withExtendedLifetime(held) {}
+    }
+
     func testReleasedTokenStops() async throws {
         let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
         let reader = OrchestratorSetupReader(store: store)
@@ -168,4 +185,14 @@ final class WatchmanSetupReadingTests: XCTestCase {
             .object(["request_id": .string("r3"), "workbench_id": .integer(7), "action_id": .integer(4)])
         )
     }
+}
+
+/// Lines a reader reported, from any thread.
+private final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    var all: [String] { lock.withLock { lines } }
+
+    func add(_ line: String) { lock.withLock { lines.append(line) } }
 }

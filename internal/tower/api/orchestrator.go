@@ -105,9 +105,11 @@ type OrchestratorMergeEntry struct {
 }
 
 // OrchestratorMergeCard is the pull request as the last pass saw it; PR -1 =
-// unreadable.
+// unreadable. PRURL is the pull request's page ("" = none known: Open PR is
+// hidden).
 type OrchestratorMergeCard struct {
 	PR          int    `json:"pr"`
+	PRURL       string `json:"pr_url,omitempty"`
 	Base        string `json:"base"`
 	Branch      string `json:"branch"`
 	Title       string `json:"title"`

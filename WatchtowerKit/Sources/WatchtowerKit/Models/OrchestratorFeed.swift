@@ -427,11 +427,16 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
         public let branch: String
         public let title: String
         public let hasCI: Bool
+        /// The pull request's page as the tower's last pass saw it; nil hides Open PR.
+        public let prURL: URL?
         /// Set when Watchman looked for the merge and did not find it.
         public let notLandedAt: String
 
-        public init(pr: Int, base: String, branch: String, title: String, hasCI: Bool = true, notLandedAt: String = "") {
+        public init(
+            pr: Int, base: String, branch: String, title: String, hasCI: Bool = false, prURL: URL? = nil, notLandedAt: String = ""
+        ) {
             self.pr = pr
+            self.prURL = prURL
             self.base = base
             self.branch = branch
             self.title = title
@@ -442,6 +447,7 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case pr, base, branch, title
             case hasCI = "has_ci"
+            case prURL = "pr_url"
             case notLandedAt = "not_landed_at"
         }
 
@@ -452,7 +458,16 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
             hasCI = try c.decodeIfPresent(Bool.self, forKey: .hasCI) ?? false
+            prURL = Self.webURL(try c.decodeIfPresent(String.self, forKey: .prURL))
             notLandedAt = try c.decodeIfPresent(String.self, forKey: .notLandedAt) ?? ""
+        }
+
+        /// Only an http(s) page with a host opens: anything else in the record is no link.
+        static func webURL(_ text: String?) -> URL? {
+            guard let text, let url = URL(string: text), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.isEmpty == false
+            else { return nil }
+            return url
         }
     }
 
@@ -527,10 +542,18 @@ public enum OrchestratorFeed {
         return all.sorted(by: precedes)
     }
 
+    /// One total order, also when only some entries carry a key: the time first (the key's leading nanoseconds, else
+    /// `at`), then the key ("" first), then the id. With keys on both sides it is the hub's key order.
     static func precedes(_ a: OrchestratorEntry, _ b: OrchestratorEntry) -> Bool {
-        if !a.sortKey.isEmpty, !b.sortKey.isEmpty, a.sortKey != b.sortKey { return a.sortKey < b.sortKey }
-        if a.at != b.at { return a.at < b.at }
+        let (ta, tb) = (nanos(a), nanos(b))
+        if ta != tb { return ta < tb }
+        if a.sortKey != b.sortKey { return a.sortKey < b.sortKey }
         return a.id < b.id
+    }
+
+    private static func nanos(_ entry: OrchestratorEntry) -> Int64 {
+        if let head = entry.sortKey.split(separator: ".", maxSplits: 1).first, let ns = Int64(head) { return ns }
+        return Int64((entry.at.timeIntervalSince1970 * 1_000_000).rounded()) * 1000
     }
 }
 

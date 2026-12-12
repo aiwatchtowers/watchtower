@@ -45,26 +45,44 @@ struct WatchmanSegmentView: View {
     let openSession: (Int64) -> Void
     let openSetup: () -> Void
     @State private var source: WatchmanFeedSource?
+    /// A take-back's undo window that closed between the parent's minute ticks.
+    @State private var passedDeadline: Date?
 
     var body: some View {
+        let inputs = inputs
+        let state = WatchmanSegmentState(inputs)
         WatchmanSegmentContent(
-            state: WatchmanSegmentState(inputs),
+            state: state,
+            host: inputs.host,
             settings: env.watchmanSettings.model(workbenchID: workbenchID),
             workbenchID: workbenchID,
             workbenchName: workbenchName,
-            actions: actions
+            actions: actions,
+            draft: Binding(
+                get: { env.watchmanChat.draft(workbenchID: workbenchID) },
+                set: { env.watchmanChat.setDraft($0, workbenchID: workbenchID) })
         )
         .task(id: workbenchID) { source = WatchmanFeedSource(store: env.store, workbenchID: workbenchID) }
+        .task(id: state.nextUndoDeadline) {
+            guard let deadline = state.nextUndoDeadline else { return }
+            try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+            if !Task.isCancelled { passedDeadline = deadline }
+        }
     }
 
     private var inputs: WatchmanSegmentState.Inputs {
         let heartbeat = replica.snapshot.heartbeat
-        let grant = replica.snapshot.grant(for: env.linkedDevice?.deviceID)
+        let deviceID = env.linkedDevice?.deviceID
+        let grant = replica.snapshot.grant(for: deviceID)
+        let host = TowerHost(heartbeat, device: grant?.deviceID ?? deviceID)
+        let hubName = heartbeat?.macName ?? ""
         let client = env.watchmanChat
         return WatchmanSegmentState.Inputs(
-            workbenchID: workbenchID, log: source?.log, chat: source?.chat, chatAllowed: grant?.chatAllowed ?? true,
-            policyOff: Self.policyOff(heartbeat), mac: env.macReachability(now: now), hubName: heartbeat?.macName ?? "",
-            now: now, messages: client.messages(workbenchID: workbenchID), taps: client.taps)
+            workbenchID: workbenchID, log: source?.log, chat: source?.chat,
+            grant: WatchmanSegmentState.grant(grant, problem: replica.snapshot.grantProblem, hubName: hubName),
+            policyOff: Self.policyOff(heartbeat), towerChatOff: WatchmanSegmentState.towerChatOff(heartbeat, host: host),
+            mac: env.macReachability(now: now), host: host, hubName: hubName,
+            now: max(now, passedDeadline ?? now), messages: client.messages(workbenchID: workbenchID), taps: client.taps)
     }
 
     /// The organization's `workbench_only`: the heartbeat offers no chat, for policy.
@@ -97,13 +115,15 @@ struct WatchmanSegmentContent: View {
         var openSetup: () -> Void
     }
 
+    @Environment(\.openURL) private var openURL
     let state: WatchmanSegmentState
+    let host: TowerHost
     let settings: WatchmanSettingsModel
     let workbenchID: Int64
     let workbenchName: String
     let actions: Actions
+    @Binding var draft: String
     @State private var openDays: Set<String> = []
-    @State private var draft = ""
     @State private var askingClear = false
 
     var body: some View {
@@ -121,7 +141,7 @@ struct WatchmanSegmentContent: View {
                     WatchmanSetupCardView(model: settings, workbenchName: workbenchName).id(Self.setupCardID)
                     if let now = state.now { nowCard(now) }
                     if state.more {
-                        Text(WatchmanSegmentText.olderOnMac).font(TypeScale.meta).foregroundStyle(.secondary)
+                        Text(WatchmanTowerText.olderElsewhere(host)).font(TypeScale.meta).foregroundStyle(.secondary)
                     }
                     if state.isEmpty {
                         Text(WatchmanSegmentText.empty).font(.footnote).foregroundStyle(.secondary)
@@ -212,17 +232,19 @@ struct WatchmanSegmentContent: View {
 
     private func bubble(_ message: WatchmanSegmentState.MessageRow) -> some View {
         VStack(alignment: message.owner ? .trailing : .leading, spacing: Spacing.small) {
-            Text(message.text)
-                .font(.subheadline)
-                .padding(.horizontal, Spacing.medium)
-                .padding(.vertical, Spacing.compact)
-                .background(
-                    message.owner ? Fill.selected : Color(.secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: Radius.bubble))
-                .textSelection(.enabled)
+            if !message.text.isEmpty {
+                Text(message.text)
+                    .font(.subheadline)
+                    .padding(.horizontal, Spacing.medium)
+                    .padding(.vertical, Spacing.compact)
+                    .background(
+                        message.owner ? Fill.selected : Color(.secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: Radius.bubble))
+                    .textSelection(.enabled)
+            }
             if let status = message.status {
                 HStack(spacing: Spacing.compact) {
-                    Text(status).font(TypeScale.meta).foregroundStyle(message.resendID == nil ? Color.secondary : Color.red)
+                    Text(status).font(TypeScale.meta).foregroundStyle(message.failed ? Color.red : Color.secondary)
                     if let id = message.resendID {
                         Button(WatchmanSegmentText.resend) { actions.resend(id) }.font(TypeScale.meta)
                     }
@@ -243,6 +265,8 @@ struct WatchmanSegmentContent: View {
                 switch action.undo {
                 case .available:
                     Button(WatchmanSegmentText.undo) {
+                        // The window may have closed since the last redraw: the tower would refuse it.
+                        guard action.undoUntil.map({ Date() < $0 }) ?? true else { return }
                         actions.tap(.undo(requestID: UUID().uuidString, workbenchID: workbenchID, actionID: action.actionID))
                     }
                     .font(.subheadline)
@@ -258,11 +282,15 @@ struct WatchmanSegmentContent: View {
                 Text(diff).font(TypeScale.code).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             if let hash = action.confirm {
+                Text(action.change ?? WatchmanSegmentText.unreadableChange)
+                    .font(TypeScale.meta)
+                    .foregroundStyle(action.change == nil ? PhoneTone.waitingForYou.color : Color.secondary)
                 HStack(spacing: Spacing.regular) {
                     Button(WatchmanSegmentText.confirm) {
                         actions.tap(.confirm(requestID: UUID().uuidString, actionID: action.actionID, approve: true, argsSHA256: hash))
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(action.change == nil)
                     Button(WatchmanSegmentText.cancel) {
                         actions.tap(.confirm(requestID: UUID().uuidString, actionID: action.actionID, approve: false, argsSHA256: hash))
                     }
@@ -300,8 +328,8 @@ struct WatchmanSegmentContent: View {
             ForEach(group.items) { item in
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     Text(item.text).font(.footnote)
-                    if item.decideOnMac {
-                        Text(WatchmanSegmentText.decideOnMac).font(TypeScale.meta).foregroundStyle(.secondary)
+                    if item.decideElsewhere {
+                        Text(WatchmanTowerText.decideElsewhere(host)).font(TypeScale.meta).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -338,8 +366,7 @@ struct WatchmanSegmentContent: View {
     private func mergeButton(_ button: WatchmanSegmentState.MergeRow.Button, merge: WatchmanSegmentState.MergeRow) -> some View {
         switch button {
         case .openPR:
-            // The phone has no PR address: the session's report carries the PR line.
-            Button(WatchmanSegmentText.openPR) { actions.openSession(merge.sessionID) }.buttonStyle(.bordered)
+            Button(WatchmanSegmentText.openPR) { if let url = merge.prURL { openURL(url) } }.buttonStyle(.bordered)
         case .copy:
             Button(WatchmanSegmentText.copy) { UIPasteboard.general.string = merge.command }.buttonStyle(.bordered)
         case .merged, .checkAgain:
@@ -361,7 +388,7 @@ struct WatchmanSegmentContent: View {
             if !coach.why.isEmpty {
                 Text(coach.why).font(.footnote).foregroundStyle(.secondary)
             }
-            Text(WatchmanSegmentText.decideOnMac).font(TypeScale.meta).foregroundStyle(.secondary)
+            Text(WatchmanTowerText.decideElsewhere(host)).font(TypeScale.meta).foregroundStyle(.secondary)
         }
         .card(.plain)
     }

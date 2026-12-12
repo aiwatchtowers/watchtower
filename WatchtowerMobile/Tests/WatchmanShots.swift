@@ -69,9 +69,11 @@ extension ScreenshotTourTests {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, Spacing.large)
                 WatchmanSegmentContent(
-                    state: state, settings: settings, workbenchID: WatchmanFeedFixture.workbenchID, workbenchName: "acme-web",
+                    state: state, host: .mac, settings: settings, workbenchID: WatchmanFeedFixture.workbenchID,
+                    workbenchName: "acme-web",
                     actions: .init(send: { _ in }, resend: { _ in }, tap: { _ in }, forget: { _ in }, openSession: { _ in },
-                                   openSetup: {}))
+                                   openSetup: {}),
+                    draft: .constant(""))
             }
             .navigationTitle("acme-web")
             .navigationBarTitleDisplayMode(.inline)

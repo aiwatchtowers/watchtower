@@ -24,11 +24,16 @@ enum WatchmanFeedFixture {
         return OrchestratorRecord.decode(Data((head + #""entries":["# + entries.joined(separator: ",") + "]}").utf8))
     }
 
-    static func message(_ id: Int64, at: String, text: String, role: String = "user") -> String {
+    static func message(_ id: Int64, at: String, text: String, role: String = "user", status: String = "done") -> String {
         #"""
         {"id":"m\#(id)","at":"\#(at)","kind":"message","sort_key":"\#(at)",
-        "message":{"message_id":\#(id),"role":"\#(role)","text":"\#(text)","status":"done","turn_id":"t1"}}
+        "message":{"message_id":\#(id),"role":"\#(role)","text":"\#(text)","status":"\#(status)","turn_id":"t1"}}
         """#
+    }
+
+    /// `text` as a JSON string's content.
+    static func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
 
     static func action(
@@ -39,14 +44,15 @@ enum WatchmanFeedFixture {
         result: String = "",
         undo: String? = nil,
         sha: String = "",
-        interrupted: String = ""
+        interrupted: String = "",
+        args: String = "{}",
+        cleared: Bool = false
     ) -> String {
-        let escaped = result.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let undoJSON = undo.map { #","undo":{"kind":"\#(tool)","undone_at":"\#($0)"}"# } ?? ""
         return #"""
         {"id":"a\#(id)","at":"\#(at)","kind":"action","sort_key":"\#(at)",
-        "action":{"action_id":\#(id),"tool":"\#(tool)","args_json":"{}","reason":"","status":"\#(status)",
-        "result_json":"\#(escaped)","error":"","turn_id":"t1","cleared":false,"moved_from":0,
+        "action":{"action_id":\#(id),"tool":"\#(tool)","args_json":"\#(escaped(args))","reason":"","status":"\#(status)",
+        "result_json":"\#(escaped(result))","error":"","turn_id":"t1","cleared":\#(cleared),"moved_from":0,
         "args_sha256":"\#(sha)","interrupted":"\#(interrupted)"\#(undoJSON)}}
         """#
     }
@@ -60,22 +66,37 @@ enum WatchmanFeedFixture {
     }
 
     static func item(
-        _ id: Int64, outcome: String = "decided", state: String = "finished", question: String = "", decision: String = "", park: String = ""
+        _ id: Int64,
+        source: String = "item",
+        outcome: String = "decided",
+        state: String = "finished",
+        question: String = "",
+        decision: String = "",
+        park: String = ""
     ) -> String {
         #"""
-        {"id":\#(id),"source":"item","kind":"question","state":"\#(state)","outcome":"\#(outcome)",
+        {"id":\#(id),"source":"\#(source)","kind":"question","state":"\#(state)","outcome":"\#(outcome)",
         "question":"\#(question)","decision":"\#(decision)","park_reason":"\#(park)"}
         """#
     }
 
     static func merge(
-        _ item: Int64, at: String, pr: Int, base: String = "main", hasCI: Bool = true, notLanded: String = "", ask: String = ""
+        _ item: Int64,
+        at: String,
+        pr: Int,
+        base: String = "main",
+        branch: String = "feature/billing",
+        hasCI: Bool = true,
+        notLanded: String = "",
+        ask: String = "",
+        prURL: String? = nil
     ) -> String {
-        #"""
+        let url = prURL.map { #","pr_url":"\#($0)""# } ?? ""
+        return #"""
         {"id":"g\#(item)","at":"\#(at)","kind":"merge","sort_key":"\#(at)",
         "merge":{"item_id":\#(item),"session_id":57,"target_id":3,"since":"\#(at)",
-        "card":{"pr":\#(pr),"base":"\#(base)","branch":"feature/billing","title":"Billing","has_ci":\#(hasCI),
-        "not_landed_at":"\#(notLanded)"},"ask":"\#(ask)"}}
+        "card":{"pr":\#(pr),"base":"\#(base)","branch":"\#(branch)","title":"Billing","has_ci":\#(hasCI),
+        "not_landed_at":"\#(notLanded)"\#(url)},"ask":"\#(ask)"}}
         """#
     }
 
@@ -113,13 +134,15 @@ enum WatchmanFeedFixture {
         chat: OrchestratorRecord? = mockupChat,
         client: WatchmanChatClient? = nil,
         mac: MacReachability = .online,
-        chatAllowed: Bool = true,
+        grant: WatchmanSegmentState.Grant = .allowed,
         policyOff: Bool = false,
+        towerChatOff: String? = nil,
+        host: TowerHost = .mac,
         now: Date = now
     ) -> WatchmanSegmentState.Inputs {
         WatchmanSegmentState.Inputs(
-            workbenchID: workbenchID, log: log, chat: chat, chatAllowed: chatAllowed, policyOff: policyOff, mac: mac,
-            hubName: "MacBook", now: now, calendar: utc, messages: client?.messages ?? [], taps: client?.taps ?? [])
+            workbenchID: workbenchID, log: log, chat: chat, grant: grant, policyOff: policyOff, towerChatOff: towerChatOff,
+            mac: mac, host: host, hubName: "MacBook", now: now, calendar: utc, messages: client?.messages ?? [], taps: client?.taps ?? [])
     }
 }
 

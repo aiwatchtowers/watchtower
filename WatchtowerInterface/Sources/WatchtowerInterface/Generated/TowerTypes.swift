@@ -2318,6 +2318,7 @@ public struct OrchestratorFeedRequest: Codable, Hashable, Sendable {
 
 public struct OrchestratorMergeCard: Codable, Hashable, Sendable {
     public var pr: Int
+    public var prurl: String?
     public var base: String
     public var branch: String
     public var title: String
@@ -2326,6 +2327,7 @@ public struct OrchestratorMergeCard: Codable, Hashable, Sendable {
 
     public init(
         pr: Int,
+        prurl: String? = nil,
         base: String,
         branch: String,
         title: String,
@@ -2333,6 +2335,7 @@ public struct OrchestratorMergeCard: Codable, Hashable, Sendable {
         notLandedAt: String? = nil
     ) {
         self.pr = pr
+        self.prurl = prurl
         self.base = base
         self.branch = branch
         self.title = title
@@ -2342,6 +2345,7 @@ public struct OrchestratorMergeCard: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case pr
+        case prurl = "pr_url"
         case base
         case branch
         case title

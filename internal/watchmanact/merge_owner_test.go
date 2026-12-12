@@ -120,7 +120,7 @@ func TestOwnerMergeCard_PRWithCI(t *testing.T) {
 	e.gh.pr.Title = "Add export"
 	e.autoMerge("off")
 	e.run()
-	assert.Equal(t, db.OwnerMergeCard{PR: 7, Base: "main", Branch: "task/export", Title: "Add export", HasCI: true},
+	assert.Equal(t, db.OwnerMergeCard{PR: 7, PRURL: "https://github.com/acme/app/pull/7", Base: "main", Branch: "task/export", Title: "Add export", HasCI: true},
 		*e.wantAtGate().OwnerMergeCard)
 	assert.Empty(t, e.lines(), "the agent never merges a PR: no line")
 }
@@ -131,7 +131,7 @@ func TestOwnerMergeCard_PRWithoutCI(t *testing.T) {
 	e.autoMerge("off")
 	e.advance(mergeGrace)
 	e.run()
-	assert.Equal(t, db.OwnerMergeCard{PR: 7, Base: "main", Branch: "task/export", Title: "Add export"},
+	assert.Equal(t, db.OwnerMergeCard{PR: 7, PRURL: "https://github.com/acme/app/pull/7", Base: "main", Branch: "task/export", Title: "Add export"},
 		*e.wantAtGate().OwnerMergeCard)
 }
 

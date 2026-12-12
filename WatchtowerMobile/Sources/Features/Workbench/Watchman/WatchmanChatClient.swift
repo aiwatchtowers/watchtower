@@ -41,7 +41,6 @@ struct OrchestratorTurnParams: ActionParams {
 }
 
 enum WatchmanChatText {
-    static let waitingForMac = "Waiting for your Mac — sent when it wakes"
     static let sending = "Sending…"
     static let expiredTap = "Too old — nothing changed. Tap again."
     static let notSent = "Not sent"
@@ -103,6 +102,8 @@ final class WatchmanChatClient {
     @ObservationIgnored private var observation: ResilientObservation?
     /// Rows this client saw in the outbox: one that leaves without a failure was answered.
     @ObservationIgnored private var seenRows: Set<String> = []
+    /// Failed rows a resend is replacing: the outbox still holds them until the new row is stored.
+    @ObservationIgnored private var replacing: Set<String> = []
 
     init(link: Link, now: @escaping () -> Date = Date.init) {
         self.link = link
@@ -126,6 +127,13 @@ final class WatchmanChatClient {
     }
 
     // MARK: - Reading
+
+    /// The composer's unsent text, per workbench: switching projects never carries a draft into another one.
+    private(set) var drafts: [Int64: String] = [:]
+
+    func draft(workbenchID: Int64) -> String { drafts[workbenchID] ?? "" }
+
+    func setDraft(_ text: String, workbenchID: Int64) { drafts[workbenchID] = text.isEmpty ? nil : text }
 
     func messages(workbenchID: Int64) -> [Outgoing] { messages.filter { $0.workbenchID == workbenchID } }
     func taps(workbenchID: Int64) -> [Tap] { taps.filter { $0.workbenchID == workbenchID } }
@@ -151,14 +159,22 @@ final class WatchmanChatClient {
         await write(message)
     }
 
-    /// Sends a failed message again under its first `client_key`.
+    /// Sends a failed message again under its first `client_key`. The failed row stays until the new one is
+    /// stored: a write that fails, or an app killed in between, still has the message and its key on relaunch.
     func resend(_ id: String) async {
         guard let index = messages.firstIndex(where: { $0.id == id }), case .failed = messages[index].state else { return }
-        link.dismiss(id)
-        seenRows.remove(id)
-        messages[index].id = UUID().uuidString
+        let newID = UUID().uuidString
+        replacing.insert(id)
+        messages[index].id = newID
         messages[index].state = .sending
-        await write(messages[index])
+        defer { replacing.remove(id) }
+        if await write(messages[index]) {
+            seenRows.remove(id)
+            link.dismiss(id)
+        } else {
+            // Nothing new was stored: the message stays on its failed row, Send again tries once more.
+            update(message: newID) { $0.id = id }
+        }
     }
 
     /// Drops a failed message the owner gave up on.
@@ -213,8 +229,17 @@ final class WatchmanChatClient {
     /// The outbox's rows, in full, on every change.
     func receive(rows: [PendingAction]) {
         var present: Set<String> = []
+        // A resend killed before it cleared the failed row leaves two rows of one key: the live one stands.
+        let liveKeys = Set(rows.compactMap { row in
+            row.state == .failed ? nil : OrchestratorTurnParams(action: row.action)?.clientKey
+        })
         for row in rows {
             if let turn = OrchestratorTurnParams(action: row.action), let workbenchID = turn.workbenchID {
+                if replacing.contains(row.id) { continue }
+                if row.state == .failed, liveKeys.contains(turn.clientKey) {
+                    link.dismiss(row.id)
+                    continue
+                }
                 present.insert(row.id)
                 receive(row: row, turn: turn, workbenchID: workbenchID)
             } else if let act = OrchestratorActParams(action: row.action), act.kind != nil {
@@ -269,14 +294,18 @@ final class WatchmanChatClient {
         row.state == .failed ? .failed(row.failureText(fallback: WatchmanChatText.notSent)) : .queued
     }
 
-    private func write(_ message: Outgoing) async {
+    /// True when the outbox row was stored.
+    @discardableResult
+    private func write(_ message: Outgoing) async -> Bool {
         let params = OrchestratorTurnParams(workbenchID: message.workbenchID, text: message.text, clientKey: message.clientKey)
         do {
             try await link.enqueue(message.id, OrchestratorTurnParams.actionKind, try params.wireParams())
             update(message: message.id) { if $0.state == .sending { $0.state = .queued } }
+            return true
         } catch {
             let text = link.sendError(error)
             update(message: message.id) { $0.state = .failed(text) }
+            return false
         }
     }
 

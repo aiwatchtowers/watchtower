@@ -159,6 +159,8 @@ struct WorkbenchView: View {
                     replica: replica, workbenchID: menu.id,
                     workbenchName: replica.snapshot.workbench(menu.id)?.name ?? "", now: now,
                     openSession: { openSession = SessionRoute(id: $0) }, openSetup: { openSetup = true })
+                // One project's folds and dialogs never carry into another's.
+                .id(menu.id)
             case .automations: WorkbenchAutomationsView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
             }
         }

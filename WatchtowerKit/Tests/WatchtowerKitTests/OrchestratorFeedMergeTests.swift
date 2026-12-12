@@ -114,4 +114,42 @@ final class OrchestratorFeedMergeTests: XCTestCase {
         XCTAssertFalse(merge.card.hasCI)
         XCTAssertEqual(merge.card.notLandedAt, "2026-12-12T10:05:00Z")
     }
+
+    /// Only some entries carry the hub's key (an older tower): still one total order — time, then key ("" first),
+    /// then id — whatever order the entries come in. The old rule (key only when both have one, else time, then id)
+    /// made a cycle here: m1 < m2 by id, m2 < m3 by id, m3 < m1 by key.
+    func testMixedSortKeysAreOneOrder() {
+        let at = "2026-12-12T10:00:00Z"
+        let ns = "1797069600000000000"
+        let entries = [
+            Self.message(1, at: at, key: ns + ".1.00000000000000000001.m1"),
+            Self.message(2, at: at, key: ""),
+            Self.message(3, at: at, key: ns + ".0.00000000000000000003.m3")
+        ]
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1], [0, 2, 1], [1, 0, 2]] {
+            let chat = Self.record(order.map { entries[$0] }, chat: true)
+            XCTAssertEqual(OrchestratorFeed.merge(log: nil, chat: chat).map(\.id), ["m2", "m3", "m1"], "input order \(order)")
+        }
+    }
+
+    /// The merge card's Open PR link: an http(s) page opens; none, an empty one or another scheme is no link.
+    func testMergeCardPRURL() throws {
+        func card(_ extra: String) throws -> OrchestratorMerge.Card {
+            let json = #"{"pr":12,"base":"main","branch":"feature/billing","title":"B""# + extra + "}"
+            return try JSONDecoder().decode(OrchestratorMerge.Card.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try card(#","pr_url":"https://github.com/acme/acme-web/pull/12""#).prURL?.absoluteString,
+                       "https://github.com/acme/acme-web/pull/12")
+        XCTAssertNil(try card("").prURL)
+        XCTAssertNil(try card(#","pr_url":"""#).prURL)
+        XCTAssertNil(try card(#","pr_url":"javascript:alert(1)""#).prURL)
+    }
+
+    /// One default for a card without `has_ci`, decoded or built: no CI claimed.
+    func testHasCIDefaultIsOne() throws {
+        let decoded = try JSONDecoder().decode(OrchestratorMerge.Card.self, from: Data(#"{"pr":1,"base":"main","branch":"b","title":"t"}"#.utf8))
+        let built = OrchestratorMerge.Card(pr: 1, base: "main", branch: "b", title: "t")
+        XCTAssertEqual(decoded, built)
+        XCTAssertFalse(built.hasCI)
+    }
 }
