@@ -231,6 +231,8 @@ Spec `docs/superpowers/specs/2026-12-08-watchman-settings-design.md`. Each workb
 
 ### `auto_merge` (migration 00223)
 
+**Renumbered from 00222.** The umbrella shipped this table as `00222_watchman_project_settings`; main's `00222_drop_link_media` took 00222, so it became 00223 at the #2811 merge. goose keys `goose_db_version` by `version_id` alone, so a database that ran a pre-merge umbrella build already holds `222` (for the settings) and `224`+, and goose stops at open with "found 1 missing migrations before current version …: version 223". Repair: restore a copy taken before that build ran, or record 223 as applied (its table is there) — `INSERT INTO goose_db_version (version_id, is_applied) VALUES (223, 1);`. The 00222 link-media delete then never runs as a migration; the daemon's media sweep (`db.SweepLinkMedia`, every media cycle) runs the same delete. Deleting the `222` row instead does not help: goose would then report 222 and 223 missing.
+
 `watchman_project_settings` (`workbench_id`, `key`, `value`, `updated_at`) holds one key so far. The closed list is `db.WatchmanProjectSettingKeys`, strictest value first (`watchman.ProjectSettingKeys` is the same map):
 
 | Value | A task into its umbrella | The umbrella's PR, or a PR with no umbrella |
