@@ -436,9 +436,14 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         }
         let fallback = saved.primary ?? saved.secondary ?? saved.expanded ?? pane(forSession: id)
         let wasExpanded = expanded == view
-        if primary == view { primary = saved.primary ?? fallback }
-        if secondary == view { secondary = saved.secondary ?? fallback }
-        if wasExpanded { expanded = saved.expanded ?? fallback }
+        var back: WorkspacePane?
+        if primary == view { primary = saved.primary ?? fallback; back = primary }
+        if secondary == view { secondary = saved.secondary ?? fallback; back = back ?? secondary }
+        guard wasExpanded else { return }
+        // The expansion names a pane in a slot: the saved one when it came back into one, else the pane that
+        // replaced the Watchman view.
+        let slots = [primary, secondary].compactMap(\.self)
+        expanded = saved.expanded.flatMap { slots.contains($0) ? $0 : nil } ?? back
     }
 
     private func settled(_ pane: WorkspacePane) -> WorkspacePane {

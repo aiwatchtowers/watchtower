@@ -267,10 +267,17 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.route, .decision(oldest), "a reread keeps it open")
     }
 
-    /// Two older decisions opened one after the other: the first one's read comes back last and loses.
-    func testLateDecisionReadLosesToTheNewerOpen() async throws {
+    /// A session with more decisions than the panel lists; the two oldest are past the cap.
+    private struct PastTheCap {
+        let pool: DatabasePool
+        let path: String
+        let session: Int64
+        let first: Int64
+        let second: Int64
+    }
+
+    private func decisionsPastTheCap() async throws -> PastTheCap {
         let (pool, path) = try TestDatabase.createPool()
-        defer { TestDatabase.cleanup(path: path) }
         let (session, ids) = try await pool.write { db -> (Int64, [Int64]) in
             let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
             let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
@@ -292,7 +299,14 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             }
             return (session, ids)
         }
-        let (first, second) = (ids[0], ids[1])
+        return PastTheCap(pool: pool, path: path, session: session, first: ids[0], second: ids[1])
+    }
+
+    /// Two older decisions opened one after the other: the first one's read comes back last and loses.
+    func testLateDecisionReadLosesToTheNewerOpen() async throws {
+        let fixture = try await decisionsPastTheCap()
+        let (pool, session, first, second) = (fixture.pool, fixture.session, fixture.first, fixture.second)
+        defer { TestDatabase.cleanup(path: fixture.path) }
         let (released, release) = AsyncStream<Void>.makeStream()
         let model = model(pool, session: session, Recorder()) { id in
             guard id == first else { return }
@@ -308,6 +322,30 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.route, .decision(second), "the late read of the first one loses")
         XCTAssertEqual(model.decision(second)?.question, "Q1")
         XCTAssertNil(model.decision(first))
+    }
+
+    /// The periodic reread of the open decision A comes back after the owner opened B (read while the reread was
+    /// out): B stands.
+    func testLateRereadLosesToADecisionOpenedMeanwhile() async throws {
+        let fixture = try await decisionsPastTheCap()
+        let (pool, session, first, second) = (fixture.pool, fixture.session, fixture.first, fixture.second)
+        defer { TestDatabase.cleanup(path: fixture.path) }
+        let gate = RereadGate(first: first, second: second)
+        let model = model(pool, session: session, Recorder()) { await gate.pass($0) }
+        await model.watch()
+        await model.open(.decision(first))?.value
+        XCTAssertEqual(model.decision(first)?.question, "Q0")
+        await gate.holdNext()
+        let openSecond = model.open(.decision(second))
+        let reload = Task { await model.load() }
+        await gate.rereadStarted()
+        await gate.releaseSecond()
+        await openSecond?.value
+        XCTAssertEqual(model.route, .decision(second))
+        await gate.releaseFirst()
+        await reload.value
+        XCTAssertEqual(model.route, .decision(second))
+        XCTAssertEqual(model.decision(second)?.question, "Q1", "the reread of the first one does not replace it")
     }
 
     func testGoalLessSessionKeepsThePlainLook() async {
@@ -474,5 +512,46 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         let notReached = WatchmanFeed.messages(messages, marks: marks, reached: nil)
         XCTAssertEqual(notReached.map(\.role), ["assistant", ChatMessageRow.systemRole, "assistant", "assistant"],
                        "once the goal is written again the report is a note")
+    }
+}
+
+/// Holds the item reads of the reread test: the second decision's read, and the first one's reread once
+/// `holdNext` is called, each until released (a release that comes first lets the read through);
+/// `rereadStarted` returns once that reread is waiting.
+private actor RereadGate {
+    let first: Int64
+    let second: Int64
+    private var holding = false
+    private var released: Set<Int64> = []
+    private var waiting: [Int64: CheckedContinuation<Void, Never>] = [:]
+    private var started: CheckedContinuation<Void, Never>?
+
+    init(first: Int64, second: Int64) {
+        self.first = first
+        self.second = second
+    }
+
+    func holdNext() { holding = true }
+
+    func pass(_ id: Int64) async {
+        guard holding, id == first || id == second, !released.contains(id) else { return }
+        if id == first {
+            started?.resume()
+            started = nil
+        }
+        await withCheckedContinuation { waiting[id] = $0 }
+    }
+
+    func rereadStarted() async {
+        if waiting[first] != nil { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    func releaseSecond() { release(second) }
+    func releaseFirst() { release(first) }
+
+    private func release(_ id: Int64) {
+        released.insert(id)
+        waiting.removeValue(forKey: id)?.resume()
     }
 }

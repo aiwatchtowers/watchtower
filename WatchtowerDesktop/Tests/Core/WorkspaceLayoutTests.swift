@@ -730,6 +730,25 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(restored, before)
     }
 
+    /// The Workchat was expanded in a Terminal/Workchat split; Watchman's view, later split with the Board and
+    /// expanded, gives its expansion on Take back to the pane that replaces it — never to one in no slot.
+    func testTakeBackExpandsOnlyAPaneInASlot() {
+        var l = WorkspaceLayout.default
+        l.setMode(true, sessionID: 1)
+        l.show(.session(1))
+        l.split(with: .sessionChat(1))
+        l.toggleExpand(.sessionChat(1))
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)])
+        l.split(with: .board)
+        l.toggleExpand(.sessionWatchman(1))
+        l.reconcile(watchmanSessions: [])
+        XCTAssertEqual(l.primary, .session(1))
+        XCTAssertEqual(l.secondary, .board)
+        XCTAssertEqual(l.expanded, .session(1), "the expansion moves to the pane that replaced the Watchman view")
+        XCTAssertTrue([l.primary, l.secondary].contains(l.expanded))
+    }
+
     /// Goal reached (spec 2026-12-09-watchman-mode D12): the Watchman view
     /// on screen stays with its report, though the session is the owner's
     /// again; nowhere else does it open, and the mode switch leaves it for

@@ -968,15 +968,19 @@ final class WatchmanCenterTests: XCTestCase {
         await time.pass(WatchmanCenter.armingInterval)
         await untilObserved { vm.layout(projectID: project).visiblePanes == [.sessionWatchman(session)] }
 
+        // The restarted center sleeps on its own clock: a step of the first one's never wakes it.
         let restarted = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
-        let fresh = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) { try await time.sleep($0) }
+        let freshTime = StepSleep()
+        let fresh = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) {
+            try await freshTime.sleep($0)
+        }
         restarted.watchman = fresh
         fresh.observeArming(pool: pool)
         await untilObserved { fresh.armings != nil }
         XCTAssertEqual(restarted.layout(projectID: project).visiblePanes, [.sessionWatchman(session)])
 
         try await other.write { try $0.execute(sql: "DELETE FROM watchman_arming") }
-        await time.pass(WatchmanCenter.armingInterval)
+        await freshTime.pass(WatchmanCenter.armingInterval)
         await untilObserved { fresh.heldSessions?.isEmpty == true }
         let back = restarted.layout(projectID: project)
         XCTAssertEqual(back.visiblePanes, [.session(session), .sessionChat(session)])

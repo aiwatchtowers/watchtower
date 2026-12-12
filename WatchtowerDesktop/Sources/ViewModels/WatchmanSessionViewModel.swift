@@ -98,14 +98,16 @@ final class WatchmanSessionViewModel {
         reads += 1
         let number = reads
         let session = sessionID
-        let chosen = selection
         do {
             let read = try await deps.read(session)
-            let older = try await reread(opened)
+            // Taken together right before the reread: which decision it rereads and the navigation it belongs to.
+            let (held, chosen) = (opened, selection)
+            let older = try await reread(held)
             guard number == reads else { return }
             stale = false
-            // The owner opened another decision, or went back, while it was reread: theirs stands.
-            if chosen == selection { opened = older }
+            // The owner opened another decision, or went back, while it was reread — or a read of another one
+            // landed meanwhile: theirs stands.
+            if chosen == selection, opened?.id == held?.id { opened = older }
             apply(read)
         } catch {
             guard number == reads else { return }
