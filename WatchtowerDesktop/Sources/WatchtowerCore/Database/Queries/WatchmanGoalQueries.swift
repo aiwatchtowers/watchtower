@@ -144,13 +144,22 @@ package enum WatchmanGoalQueries {
     package static func reachedSessions(_ db: Database) throws -> Set<Int64> {
         guard try Bool.fetchOne(
             db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE reached_at IS NOT NULL)") == true else { return [] }
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT id, target_id FROM terminal_sessions
-            WHERE delete_requested_at IS NULL AND finished_at IS NULL AND kind <> 'shell' AND target_id IS NOT NULL
-            """)
-        return try Set(rows.compactMap { row -> Int64? in
-            try reachedGoal(db, from: row["target_id"]) == nil ? nil : row["id"]
-        })
+        // One walk up from every session's target at once (#2811: no query per session); a session's goal is the
+        // nearest one up, and it counts only when that one is reached.
+        return try Set(Int64.fetchAll(db, sql: """
+            WITH RECURSIVE up(session, id, depth) AS (
+              SELECT id, target_id, 0 FROM terminal_sessions
+              WHERE delete_requested_at IS NULL AND finished_at IS NULL AND kind <> 'shell' AND target_id IS NOT NULL
+              UNION ALL
+              SELECT up.session, t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+              WHERE t.parent_id IS NOT NULL AND up.depth < 64
+            ), nearest AS (
+              SELECT up.session, g.reached_at,
+                     ROW_NUMBER() OVER (PARTITION BY up.session ORDER BY up.depth) AS nth
+              FROM up JOIN watchman_goals g ON g.target_id = up.id
+            )
+            SELECT session FROM nearest WHERE nth = 1 AND reached_at IS NOT NULL
+            """))
     }
 
     /// The nearest goal from `target` up, when it is reached.
