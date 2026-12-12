@@ -128,12 +128,12 @@ public struct ComposerChips: Equatable, Sendable {
     /// The display for an expanded text the field did not write (§4.3). Overlapping matches resolve as `claims` says:
     /// a paste that holds an older chip's payload is restored whole, and on a partial overlap the earlier match wins;
     /// payloads with identical text (UTF-16, as the search) form a group whose k-th member takes the group's k-th
-    /// occurrence in `bound`. A group is chipped only when its occurrences are unambiguous: no more occurrences than members (a
-    /// text held more often than it was pasted stays text); with fewer, the first members take them. A payload whose
-    /// label then still shows in the plain text around the chips is dropped and the match is redone: that label is
-    /// typed text, and kept it would either expand into the payload or, chipped too, stop both copies expanding (a
-    /// label inside another chip's payload is hidden by that chip and does not count). A payload left without an
-    /// occurrence stays stored but not shown. `expand` of the result is `bound`.
+    /// occurrence in `bound`. A group is chipped only when its occurrences are unambiguous: no more occurrences than
+    /// members (a text held more often than it was pasted stays text); with fewer, the first members take them. A
+    /// payload whose label then still shows in the plain text around the chips is dropped and the match is redone:
+    /// that label is typed text, and kept it would either expand into the payload or, chipped too, stop both copies
+    /// expanding (a label inside another chip's payload is hidden by that chip and does not count). A payload left
+    /// without an occurrence stays stored but not shown. `expand` of the result is `bound`.
     public mutating func retokenize(_ bound: String) -> String {
         let source = bound as NSString
         var claimed = claims(in: source)
@@ -160,9 +160,8 @@ public struct ComposerChips: Equatable, Sendable {
     /// The ranges of `source` that `retokenize` turns into labels, with those labels. Every occurrence of every
     /// payload is a candidate; going by start (the longer first at one start), a candidate is kept unless it overlaps
     /// a kept one. So a longer payload beats only the matches inside it, and on a partial overlap the earlier match
-    /// wins. Occurrences of one payload may overlap each other as candidates. When groups are left with more kept
-    /// occurrences than members, the one with the largest surplus (then the lowest number) is text and the pass is
-    /// redone without it, so the others are judged again.
+    /// wins. When groups are left with more kept occurrences than members, the one with the largest surplus (then
+    /// the lowest number) is text and the pass is redone without it, so the others are judged again.
     private func claims(in source: NSString) -> [(range: NSRange, label: String)] {
         let numbers = payloads.keys.sorted()
         var groups: [(text: String, members: [Int])] = []
@@ -177,7 +176,7 @@ public struct ComposerChips: Equatable, Sendable {
         while true {
             var candidates: [(range: NSRange, group: Int)] = []
             for (index, group) in groups.enumerated() where !excluded.contains(index) {
-                candidates += Self.ranges(of: group.text, in: source, overlapping: true).map { ($0, index) }
+                candidates += Self.ranges(of: group.text, in: source).map { ($0, index) }
             }
             candidates.sort {
                 $0.range.location != $1.range.location
@@ -219,8 +218,8 @@ public struct ComposerChips: Equatable, Sendable {
         .sorted { $0.range.location < $1.range.location }
     }
 
-    /// Every occurrence of `needle` in `text`, as UTF-16 ranges: non-overlapping, or with `overlapping` every start.
-    private static func ranges(of needle: String, in text: NSString, overlapping: Bool = false) -> [NSRange] {
+    /// Every non-overlapping occurrence of `needle` in `text`, as UTF-16 ranges.
+    private static func ranges(of needle: String, in text: NSString) -> [NSRange] {
         var found: [NSRange] = []
         var searchStart = 0
         while searchStart < text.length {
@@ -228,7 +227,7 @@ public struct ComposerChips: Equatable, Sendable {
                                    range: NSRange(location: searchStart, length: text.length - searchStart))
             guard range.location != NSNotFound, range.length > 0 else { break }
             found.append(range)
-            searchStart = overlapping ? range.location + 1 : NSMaxRange(range)
+            searchStart = NSMaxRange(range)
         }
         return found
     }

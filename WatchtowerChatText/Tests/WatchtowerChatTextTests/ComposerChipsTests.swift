@@ -260,16 +260,6 @@ final class ComposerChipsTests: XCTestCase {
         XCTAssertEqual(c.expand(display), bound)
     }
 
-    func testRetokenizeSeesOverlappingOccurrencesOfOnePayload() {
-        var c = ComposerChips()
-        let first = c.add(.text("zero\nzero"))
-        let second = c.add(.text("zero\none\nzero"))
-        let bound = "zero\nzero\none\nzero\none\nzero"
-        let display = c.retokenize(bound)
-        XCTAssertEqual(display, "\(first)\none\n\(second)")
-        XCTAssertEqual(c.expand(display), bound)
-    }
-
     func testRetokenizeRestoresAPasteHoldingAnOlderChipsPayload() {
         var c = ComposerChips()
         let link = c.add(.link(url))
