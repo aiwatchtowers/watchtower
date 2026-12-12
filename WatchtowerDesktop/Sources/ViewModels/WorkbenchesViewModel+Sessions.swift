@@ -728,6 +728,8 @@ extension WorkbenchesViewModel {
         } catch let error as TargetStartError {
             switch error {
             case .closingElsewhere, .closedElsewhere:
+                // A standalone terminal keeps the page's own missing-row text.
+                if error == .closedElsewhere, session.projectID == nil { break }
                 reportStartError(error.localizedDescription, projectID: session.projectID, ticket: ticket)
             default:
                 break
@@ -785,12 +787,16 @@ extension WorkbenchesViewModel {
             return session
         }
         if let ticket { clearSwitchError(projectID: session.projectID, ticket: ticket) }
-        let row: TerminalSession
+        let opened: TerminalSession?
+        // The phone may have marked the row after the Resume's first read: a
+        // mark that is none of this Desktop's own refuses the open here.
+        let owned = knowsDeletingRow(session.id)
         do {
-            row = try await dbPool.write { db in
+            opened = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
+                if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
                 try TerminalSessionQueries.touch(db, id: session.id)
                 return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
             }
@@ -805,6 +811,7 @@ extension WorkbenchesViewModel {
                 await failed(session, "Could not open the session", error, ticket: ticket, background: ticket == nil)
             )
         }
+        guard let row = opened else { throw TargetStartError.closingElsewhere }
         resumeFailed.remove(row.id)
         let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket)
         if checkLaunch {

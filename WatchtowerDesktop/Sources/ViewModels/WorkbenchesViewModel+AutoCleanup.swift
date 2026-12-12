@@ -122,9 +122,16 @@ extension WorkbenchesViewModel {
     /// Whether this view model already owns row `id`'s delete: in the Undo
     /// batch or its write, queued, running, Not fully cleaned, or waiting
     /// for its terminal to end.
-    private func knowsDeletingRow(_ id: Int64) -> Bool {
+    func knowsDeletingRow(_ id: Int64) -> Bool {
         closedForCleanup.contains(id) || cleaningAgain.contains(id) || notFullyCleaned[id] != nil
             || deletingLiveAtLaunch[id] != nil || deletingSessionIDs.contains(id)
+    }
+
+    /// Whether this Desktop's own cleanup of row `id` is queued, running or
+    /// Not fully cleaned (not counting a delete still in its write).
+    func ownsDeletingRow(_ id: Int64) -> Bool {
+        closedForCleanup.contains(id) || cleaningAgain.contains(id) || notFullyCleaned[id] != nil
+            || autoCleanupRunning.values.contains(id) || deletingLiveAtLaunch[id] != nil
     }
 
     /// Whether row `id` still carries `mark`: the hub has not deleted it or

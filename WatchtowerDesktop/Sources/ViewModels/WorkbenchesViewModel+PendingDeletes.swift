@@ -82,6 +82,8 @@ extension WorkbenchesViewModel {
         guard !entries.isEmpty else { return }
         // Hidden until the write settles, whichever way (`deletingSessionIDs`).
         let ids = Set(entries.map(\.sessionID))
+        // Rows an earlier commit is still writing are this Desktop's own already.
+        let earlier = ids.intersection(committingDeletes)
         committingDeletes.formUnion(ids)
         let lists = Self.sessionLists(of: entries)
         let (rows, standalone) = Self.split(entries)
@@ -92,7 +94,12 @@ extension WorkbenchesViewModel {
             if !rows.isEmpty {
                 let marked = try await startDeleteRequests(rows.map(\.sessionID)).value
                 enqueueAutoCleanup(rows.filter { marked.contains($0.sessionID) })
-                markedElsewhere = rows.filter { !marked.contains($0.sessionID) }
+                // Not marked by this call: the hub's mark — unless the Desktop's own
+                // earlier delete of the row (in flight, queued, running or Not fully
+                // cleaned) holds it, which is left alone.
+                markedElsewhere = rows.filter {
+                    !marked.contains($0.sessionID) && !earlier.contains($0.sessionID) && !ownsDeletingRow($0.sessionID)
+                }
                 committed.formUnion(marked)
             }
             // A row the phone's close marked first is the hub's, not ours.
