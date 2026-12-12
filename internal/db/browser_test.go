@@ -124,6 +124,8 @@ func TestBrowserLogins_IDNADomains(t *testing.T) {
 
 	// Browsers accept hyphens in positions 3-4 and a full stop of another
 	// script as the trailing dot.
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "_\u00e9.example", StorageState: "{}", Source: "session", UpdatedAt: now}))
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "example.com.", StorageState: "{}", Source: "session", UpdatedAt: now}))
 	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "under_score.example", StorageState: "{}", Source: "session", UpdatedAt: now}))
 	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "r3---video.example.com", StorageState: "{}", Source: "session", UpdatedAt: now}))
 	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "example.com\u3002", StorageState: "{}", Source: "session", UpdatedAt: now}))
@@ -136,7 +138,8 @@ func TestBrowserLogins_IDNADomains(t *testing.T) {
 	assert.Equal(t, []string{"example.com", "r3---video.example.com"}, doms)
 
 	bad := "xn--zz.example" // punycode that does not decode
-	for _, dom := range []string{bad, "a\uFFFDb.example", "bad..example", "a..b", "", ".", "a b.example", "a%b.example", "a/b.example", "a:b.example", "a@b.example"} {
+	for _, dom := range []string{bad, "a\uFFFDb.example", "bad..example", "a..b", "", ".", "a b.example", "a%b.example", "a/b.example", "a:b.example", "a@b.example",
+		"example.com.xn--", "xn--_\u00e9-.example", "XN--_\u00e9-.example"} {
 		assert.Error(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: dom, StorageState: "{}", Source: "session", UpdatedAt: now}), "domain %q", dom)
 	}
 	got, err = d.BrowserLoginsFor(ctx, []string{bad})

@@ -33,19 +33,36 @@ func parseBrowserStamp(s string) (time.Time, error) {
 var browserIDNA = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.CheckJoiners(true),
 	idna.CheckHyphens(false), idna.StrictDomainName(false))
 
+// browserDots are the full stops UTS #46 maps to "." (ideographic,
+// fullwidth, halfwidth ideographic).
+var browserDots = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
+
 // browserDomain is a domain as stored and matched, keyed the way a browser
-// keys it: IDNA (browserIDNA, so "\u0130.example" is "xn--i-9bb.example"),
-// one trailing dot trimmed (after the mapping, so an ideographic full stop
-// counts), then lower case. An invalid domain (a disallowed rune, bad
-// punycode, an empty label, any byte outside [a-z0-9_.-] such as a space,
-// "%", "/", ":" or "@") is an error.
+// keys it: the full stops mapped and one trailing dot trimmed (decided
+// before IDNA, so no label IDNA empties can pass for the root), then IDNA
+// (browserIDNA, so "\u0130.example" is "xn--i-9bb.example"), then lower
+// case. An invalid domain is an error: a disallowed rune, bad punycode, an
+// empty label before or after IDNA, an "xn--" label that is not ASCII
+// (it would alias the Unicode label it encodes), or any byte of the key
+// outside [a-z0-9_.-] such as a space, "%", "/", ":" or "@".
 func browserDomain(d string) (string, error) {
-	a, err := browserIDNA.ToASCII(d)
+	m := strings.TrimSuffix(browserDots.Replace(d), ".")
+	labels := strings.Split(m, ".")
+	for _, l := range labels {
+		if l == "" {
+			return "", fmt.Errorf("invalid domain %q: empty label", d)
+		}
+		if len(l) >= 4 && strings.EqualFold(l[:4], "xn--") && strings.IndexFunc(l, isNonASCII) >= 0 {
+			return "", fmt.Errorf("invalid domain %q: non-ASCII punycode label", d)
+		}
+	}
+	a, err := browserIDNA.ToASCII(m)
 	if err != nil {
 		return "", fmt.Errorf("invalid domain %q: %w", d, err)
 	}
-	a = strings.ToLower(strings.TrimSuffix(a, "."))
-	if a == "" || slices.Contains(strings.Split(a, "."), "") {
+	a = strings.ToLower(a)
+	out := strings.Split(a, ".")
+	if len(out) != len(labels) || slices.Contains(out, "") {
 		return "", fmt.Errorf("invalid domain %q: empty label", d)
 	}
 	if i := strings.IndexFunc(a, notHostRune); i >= 0 {
@@ -53,6 +70,8 @@ func browserDomain(d string) (string, error) {
 	}
 	return a, nil
 }
+
+func isNonASCII(r rune) bool { return r >= 0x80 }
 
 // notHostRune is a rune a stored domain key never has: keys are [a-z0-9_.-]
 // (an underscore stays, browsers accept it).
