@@ -382,10 +382,10 @@ LIFE.core=(()=>{const g=el('g',{},gLife);const HUB=60;
      else{const bend=(zid==='kno'?.35:.18)*(k-1||.6);const cx=(sx+ex)/2-Math.sin(ang)*bend*30,cy=(sy+ey)/2+Math.cos(ang)*bend*30;
        mk=o=>`M${(sx+nx*o).toFixed(1)},${(sy+ny*o).toFixed(1)}Q${(cx+nx*o).toFixed(1)},${(cy+ny*o).toFixed(1)} ${(ex+nx*o*.5).toFixed(1)},${(ey+ny*o*.5).toFixed(1)}`;d=mk(0);var via=null;}
      const cap={fill:'none','stroke-linecap':'round','stroke-linejoin':'round'};
-     parts.push(el('path',{...cap,d,stroke:COL[0],'stroke-width':9,'stroke-opacity':.16},g));
-     [-5,5].forEach(o=>parts.push(el('path',{...cap,d:mk(o),stroke:COL[0],'stroke-width':1.1,'stroke-opacity':.7},g)));
-     parts.push(el('path',{...cap,d,stroke:COL[1],'stroke-width':2.8,'stroke-opacity':.95},g));
-     if(via){const v=el('g',{},g);el('circle',{cx:via[0],cy:via[1],r:5,fill:COL[0]},v);el('circle',{cx:via[0],cy:via[1],r:2,fill:'#1a0c06'},v);parts.push(v);}
+     parts.push(el('path',{...cap,d,stroke:COL[0],'stroke-width':5,'stroke-opacity':.13},g));
+     [-3.2,3.2].forEach(o=>parts.push(el('path',{...cap,d:mk(o),stroke:COL[0],'stroke-width':.7,'stroke-opacity':.55},g)));
+     parts.push(el('path',{...cap,d,stroke:COL[1],'stroke-width':1.7,'stroke-opacity':.92},g));
+     if(via){const v=el('g',{},g);el('circle',{cx:via[0],cy:via[1],r:3.8,fill:COL[0]},v);el('circle',{cx:via[0],cy:via[1],r:1.5,fill:'#1a0c06'},v);parts.push(v);}
      const ref=el('path',{d,fill:'none',stroke:'none'},g);const L=ref.getTotalLength();
      parts.forEach(pp=>{if(pp.tagName==='path'){const l=pp.getTotalLength();pp.style.strokeDasharray=l;pp.style.strokeDashoffset=l;pp._l=l;}else pp.style.opacity=0;});
      const br={zid,id,ref,L,parts,t0:zi*.35+k*.12};B[zid].push(br);ALL.push(br);});});
