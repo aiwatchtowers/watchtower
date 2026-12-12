@@ -159,6 +159,8 @@ func newTool(name, desc string, properties props, required []string, h handler) 
 				}
 			}
 			switch {
+			case cr != nil && cr.dialog:
+				return l.dialogError(cr.text)
 			case cr != nil:
 				return l.pageError(cr.text)
 			case pf != nil:
@@ -346,19 +348,28 @@ func (l *Layer) childFile(ctx context.Context, tool string, args map[string]any,
 	}
 	l.holdScratch(name)
 	defer func() {
-		_ = os.Remove(name)
+		// Release first: a file the child writes after the remove is then
+		// no longer held, so the next sweep (or Stop's) collects it.
 		l.holdScratch("")
+		_ = os.Remove(name)
 	}()
 	a := maps.Clone(args)
 	if a == nil {
 		a = map[string]any{}
 	}
 	a["filename"] = name
-	if _, err := l.call(ctx, tool, a); err != nil {
+	res, err := l.call(ctx, tool, a)
+	if err != nil {
 		return nil, 0, err
 	}
 	data, size, err := readChildFile(name, limit)
 	if errors.Is(err, fs.ErrNotExist) {
+		// A dialog that opened during the tool cut it short: the reply
+		// carries the dialog and no file was written.
+		if modal := resultSection(resultText(res), "Modal state"); modal != "" {
+			l.logf("%s cut short by a dialog (%d bytes)", tool, len(modal))
+			return nil, 0, &childRefusal{tool: tool, text: modal, dialog: true}
+		}
 		// The child writes no file for a value that is not a string and
 		// falsy (an undefined result, an absent body): no data.
 		return nil, 0, nil

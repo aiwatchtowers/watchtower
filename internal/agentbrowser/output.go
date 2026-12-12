@@ -59,8 +59,9 @@ func (e *pageFault) Error() string { return e.msg }
 // childRefusal is the child answering a call with isError; text is its
 // reply, which can quote the page.
 type childRefusal struct {
-	tool string
-	text string
+	tool   string
+	text   string
+	dialog bool // a dialog opened during the tool; text is its Modal state
 }
 
 func (e *childRefusal) Error() string {
@@ -78,6 +79,21 @@ func (l *Layer) pageResult(text, ext string) (*mcp.CallToolResult, error) {
 // the page: marked, and as long as a result may be.
 func (l *Layer) pageError(text string) (*mcp.CallToolResult, error) {
 	return l.pageText(strings.TrimSpace(text), "txt", true)
+}
+
+// dialogOpenLead heads the refusal of a read a dialog cut short.
+const dialogOpenLead = "A dialog is open on the page: it cut the read short, nothing was read.\n"
+
+// dialogError is the refusal of a read a dialog cut short: the layer's
+// lead, then the dialog's description, which quotes the page, marked.
+func (l *Layer) dialogError(modal string) (*mcp.CallToolResult, error) {
+	res, err := l.pageError(modal)
+	if err != nil {
+		return nil, err
+	}
+	tc := res.Content[0].(*mcp.TextContent)
+	tc.Text = dialogOpenLead + tc.Text
+	return res, nil
 }
 
 func (l *Layer) pageText(text, ext string, isErr bool) (*mcp.CallToolResult, error) {

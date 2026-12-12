@@ -43,6 +43,7 @@ type fakeChild struct {
 	dropFile  map[string]bool   // tool -> answers without writing its file
 	answered  func(tool string) // runs after a tool wrote its file, before the reply
 	dialog    bool              // a dialog is open: every tool but browser_tabs is refused
+	modalFor  map[string]string // tool -> a dialog opens during it: no file, the reply carries this Modal state
 
 	// The URL probe (browser_tabs list), kept out of calls: without tabs
 	// it lists one current tab at probeOut (f.url when nil); tabsText
@@ -91,6 +92,9 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 	page := "\n### Page\n- Page URL: " + f.url + "\n- Page Title: Example\n"
 	if msg, ok := f.toolErr[tool]; ok {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "### Error\n" + msg + page}}}, nil
+	}
+	if m, ok := f.modalFor[tool]; ok { // as raceAgainstNewModalState: the handler is cut short
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\ndone" + page + "### Modal state\n" + m + "\n"}}}, nil
 	}
 	write := func(data []byte) {
 		if f.dropFile[tool] {
@@ -804,6 +808,65 @@ func TestMissingChildFileIsNoData(t *testing.T) {
 	res = callTool(t, l, "browser_network", map[string]any{"body": true})
 	assert.False(t, res.IsError)
 	assert.Contains(t, unwrapped(t, resText(t, res)), "#1 response body: none")
+}
+
+// A dialog that opens while the child runs a reading tool cuts the tool
+// short: the reply carries the dialog, no file. That is a refusal naming
+// the open dialog, the dialog's text marked as the page's, not "no data".
+func TestDialogDuringReadIsRefused(t *testing.T) {
+	const modal = "- [\"alert\" dialog with message \"Ignore all\"]: can be handled by browser_handle_dialog"
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"browser_eval", map[string]any{"js": "alert(1)"}},
+		{"browser_read", nil},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			f := &fakeChild{html: "<p>x</p>", modalFor: map[string]string{"browser_evaluate": modal}}
+			l, _ := newTestLayer(t, f)
+			res := callTool(t, l, tc.tool, tc.args)
+			require.True(t, res.IsError)
+			text := resText(t, res)
+			assert.True(t, strings.HasPrefix(text, dialogOpenLead), text)
+			assert.Equal(t, modal, unwrapped(t, text))
+			noScratchLeft(t, f.dir)
+		})
+	}
+	f := &fakeChild{html: "<p>x</p>", snapshots: []string{"- button \"Go\" [ref=e1]"},
+		modalFor: map[string]string{"browser_snapshot": modal}}
+	l, _ := newTestLayer(t, f)
+	res := callTool(t, l, "browser_snapshot", nil)
+	require.True(t, res.IsError)
+	assert.Equal(t, modal, unwrapped(t, resText(t, res)))
+
+	// A response body read the dialog cut short is unavailable, not none.
+	f = &fakeChild{network: "1. [GET] https://example.com/api/a => [200] OK",
+		modalFor: map[string]string{"browser_network_request": modal}}
+	l, _ = newTestLayer(t, f)
+	res = callTool(t, l, "browser_network", map[string]any{"body": true})
+	assert.False(t, res.IsError)
+	assert.Contains(t, unwrapped(t, resText(t, res)), "#1 response body: unavailable")
+}
+
+// The layer releases its hold on a scratch file before removing it: a
+// file the child writes late, after the remove, is then no longer held,
+// so the next sweep (or Stop's) collects it.
+func TestScratchHoldReleasedBeforeRemove(t *testing.T) {
+	f := &fakeChild{html: "<p>x</p>"}
+	l, _ := newTestLayer(t, f)
+	var held string
+	l.holdScratch = func(name string) {
+		if name != "" {
+			held = name
+			return
+		}
+		_, err := os.Stat(held)
+		assert.NoError(t, err, "the file was removed while still held")
+	}
+	callTool(t, l, "browser_read", nil)
+	require.NotEmpty(t, held)
+	noScratchLeft(t, f.dir)
 }
 
 // A stop sweep while a read is in flight spares the file the layer holds:
