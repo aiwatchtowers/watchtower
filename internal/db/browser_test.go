@@ -105,6 +105,43 @@ func TestBrowserLogins_DomainCaseInsensitive(t *testing.T) {
 	assert.Equal(t, []string{"example.org"}, g.Domains)
 }
 
+// Domains go through IDNA (UTS #46 lookup) the way a browser keys them:
+// "İ.example" is stored as its punycode, found by either spelling; an
+// invalid domain is refused on write and matches nothing on read or delete.
+func TestBrowserLogins_IDNADomains(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	now := time.Now()
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "\u0130.example.", StorageState: "{}", Source: "session", UpdatedAt: now}))
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "i.example", StorageState: "{}", Source: "session", UpdatedAt: now}))
+	got, err := d.BrowserLoginsFor(ctx, []string{"xn--i-9bb.example"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "xn--i-9bb.example", got[0].Domain)
+	got, err = d.BrowserLoginsFor(ctx, []string{"\u0130.EXAMPLE", "bad_label..example"})
+	require.NoError(t, err)
+	require.Len(t, got, 1, "the invalid domain matches nothing, the valid one still does")
+
+	bad := "bad_label.example"
+	for _, dom := range []string{bad, "bad..example", "", "."} {
+		assert.Error(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: dom, StorageState: "{}", Source: "session", UpdatedAt: now}), "domain %q", dom)
+	}
+	got, err = d.BrowserLoginsFor(ctx, []string{bad})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	require.NoError(t, d.DeleteBrowserLogin(ctx, bad), "deleting an invalid domain is a no-op")
+
+	_, session, ask := newBrowserAsk(t, d)
+	assert.Error(t, d.WithTx(func(tx *sql.Tx) error {
+		return d.InsertBrowserGrantTx(tx, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com", bad}, CreatedAt: now})
+	}), "a grant with an invalid domain is refused")
+	insertTestGrant(t, d, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "inst-a", Domains: []string{"\u0130.example"}, CreatedAt: now})
+	g, ok, err := d.PendingBrowserGrant(ctx, "inst-a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, []string{"xn--i-9bb.example"}, g.Domains)
+}
+
 // A server instance sees only its own grant that has not ended.
 func TestBrowserGrants_PendingIsThisInstancesOpenRow(t *testing.T) {
 	d := openTestDB(t)

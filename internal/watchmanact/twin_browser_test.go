@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -93,5 +94,40 @@ func TestBROWSER04_OwnerAnswersBeforeGrantPark(t *testing.T) {
 	}
 	if e.decideCalls() != 0 || len(e.labelled) != 0 {
 		t.Fatalf("decide %d, label %d calls; want none", e.decideCalls(), len(e.labelled))
+	}
+}
+
+// A handover beside the twin's own earlier answer to a grant ask (answered
+// before its grant row existed): the ask is closed by the twin, not the
+// owner, so the handover parks for the grant without the open-ask recheck,
+// never journalled owner_first (WATCHMAN-02), and the twin's answer stays.
+func TestBROWSER04_HandoverBesideTwinAnswerParks(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.question("Open a browser on example.com?")
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	_, before := e.askAnswer(askID)
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		return e.db.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: askID, SessionID: e.session, ServerInstance: "inst-a",
+			Domains: []string{"example.com"}, CreatedAt: time.Now()})
+	}))
+	calls := e.decideCalls()
+	e.promoteHandover(askID, false)
+	h, err := e.db.WatchmanItemByRef("ask", askID, "handover")
+	e.must(err)
+	if h == nil {
+		t.Fatal("no handover row")
+	}
+	e.run()
+	got := e.item(h.ID)
+	wantOutcome(t, got, OutcomeParked)
+	if got.ParkReason != reasonBrowserGrant {
+		t.Fatalf("park reason = %q", got.ParkReason)
+	}
+	if _, after := e.askAnswer(askID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("ask answer = %+v, want the twin's earlier %+v", after, before)
+	}
+	if e.decideCalls() != calls {
+		t.Fatalf("decide calls = %d, want %d", e.decideCalls(), calls)
 	}
 }
