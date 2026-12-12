@@ -138,8 +138,25 @@ func (r *judgeRun) umbrellaLanded(ctx context.Context, p *planState, branch stri
 			items = append(items, m)
 		}
 	}
+	head, onGitHub, err := RemoteBranchHead(ctx, r.Run, dir, branch)
+	if err != nil {
+		return false, err
+	}
+	// The journal's landing holds only while the umbrella's head is the head
+	// that PR merged: workAfter sees merge items, not a commit pushed since.
 	if landed, workAfter := umbrellaLanding(items, merges, branch, p.def); landed != nil && !workAfter {
-		return true, nil
+		if !onGitHub {
+			return true, nil
+		}
+		if n, ok := mergedPRNumber(*landed); ok {
+			lpr, err := ReadPRNumber(ctx, r.Run, dir, n)
+			if err != nil {
+				return false, err
+			}
+			if lpr != nil && lpr.State == "MERGED" && lpr.HeadOID == head {
+				return true, nil
+			}
+		}
 	}
 	pr, err := ReadPR(ctx, r.Run, dir, branch)
 	if err != nil {
@@ -147,10 +164,6 @@ func (r *judgeRun) umbrellaLanded(ctx context.Context, p *planState, branch stri
 	}
 	if pr == nil || pr.State != "MERGED" || pr.BaseRef != p.def {
 		return false, nil
-	}
-	head, onGitHub, err := RemoteBranchHead(ctx, r.Run, dir, branch)
-	if err != nil {
-		return false, err
 	}
 	return !onGitHub || head == pr.HeadOID, nil
 }

@@ -436,3 +436,27 @@ func TestGoalReached_NotifiesAfterCommit(t *testing.T) {
 	require.NoError(t, RunDueJudges(context.Background(), deps, e.clock))
 	assert.Equal(t, 1, calls, "told once")
 }
+
+// The journal holds the umbrella's landing and no merge item since, yet a
+// commit was pushed to the umbrella after it: the goal is not reached until
+// the umbrella's head is the head the landing merged.
+func TestGoalReached_PushAfterJournalLandingHolds(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.autoMerge("all")
+	e.exec(`UPDATE targets SET branch = 'feature/export' WHERE id = ?`, e.target)
+	task := e.task("done")
+	id, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: task, Kind: "merge",
+		RefKind: "round", RefID: 1, Question: "feature/export"}, e.clock)
+	e.must(err)
+	require.True(t, ok)
+	e.exec(`UPDATE watchman_items SET state = 'done', outcome = ?, choice = 'PR #12 into main', decided_at = ? WHERE id = ?`,
+		OutcomeMerged, e.clock.UTC().Format(time.RFC3339), id)
+	landed := openPR("h0")
+	landed.Number, landed.State = 12, "MERGED"
+	e.gh.pr = landed
+	e.gh.byNumber = map[int]*prRaw{12: landed}
+	e.gh.remote = "h1" // pushed after the landing, no merge item for it
+	assert.False(t, e.reached(), "unlanded work sits on the umbrella")
+	e.gh.remote = "h0"
+	require.True(t, e.reached())
+}
