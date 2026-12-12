@@ -551,10 +551,13 @@ public enum OrchestratorFeed {
         return a.id < b.id
     }
 
-    /// Seconds and the nanoseconds within them: no product that can overflow for a far-off `at`.
+    /// Floored seconds and the non-negative nanoseconds within them, one split for both paths: no product that can
+    /// overflow for a far-off `at`.
     private static func time(_ entry: OrchestratorEntry) -> (Int64, Int64) {
         if let head = entry.sortKey.split(separator: ".", maxSplits: 1).first, let ns = Int64(head) {
-            return (ns / 1_000_000_000, ns % 1_000_000_000)
+            // Floored like the keyless path below: before 1970 the fraction stays non-negative.
+            let (seconds, fraction) = ns.quotientAndRemainder(dividingBy: 1_000_000_000)
+            return fraction < 0 ? (seconds - 1, fraction + 1_000_000_000) : (seconds, fraction)
         }
         let seconds = entry.at.timeIntervalSince1970.rounded(.down)
         let micros = ((entry.at.timeIntervalSince1970 - seconds) * 1_000_000).rounded()

@@ -533,7 +533,8 @@ type undoArgs struct {
 	// Setting is the setting change the undo makes, filled in by Watchtower
 	// (NormalizeBound) so the Confirm hash covers what a phone shows even
 	// after the undone row left its record window.
-	Setting *undoSetting `json:"setting,omitempty" jsonschema:"filled in by Watchtower; leave it empty"`
+	// Not in the model's schema (undoTool drops it).
+	Setting *undoSetting `json:"setting,omitempty"`
 }
 
 // undoSetting is a setting undo's change: From the value it leaves, Value the
@@ -586,14 +587,21 @@ func undoTool(deps ToolDeps) *tools.Tool {
 		}
 		return undoOfConversation(ctx, d, b, a.ActionID)
 	}
+	// The setting is the tower's to fill in: the model never sees it.
+	delete(t.InputSchema.Properties, "setting")
 	t.NormalizeBound = func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) (json.RawMessage, error) {
 		var a undoArgs
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return nil, err //nolint:wrapcheck // Normalize wrote it
 		}
 		a.Setting = nil // a setting the model sent is not taken
+		// An unread row refuses the proposal: a loosening undo is never saved
+		// without the change a phone shows.
 		u, _, err := undoRow(ctx, d, b.WorkbenchID, a.ActionID)
-		if err == nil && u.Kind == "set_watchman_setting" {
+		if err != nil {
+			return nil, err
+		}
+		if u.Kind == "set_watchman_setting" {
 			var before, after settingState
 			if err := decodeUndo(u, &before, &after); err != nil {
 				return nil, err

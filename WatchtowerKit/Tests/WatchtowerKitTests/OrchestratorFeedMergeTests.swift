@@ -142,6 +142,18 @@ final class OrchestratorFeedMergeTests: XCTestCase {
         XCTAssertEqual(OrchestratorFeed.merge(log: nil, chat: chat).map(\.id), ["m2", "m1"])
     }
 
+    /// Before 1970 a key's nanoseconds and a keyless `at` split into seconds the same way (floored, a fraction
+    /// never negative): -1.5 s keyed stands before -1.4 s keyless.
+    func testPre1970KeyedAndKeylessAgree() {
+        let entries = [
+            Self.message(1, at: "1969-12-31T23:59:58.600Z", key: ""),
+            Self.message(2, at: "1969-12-31T23:59:58.500Z", key: "-1500000000.0.00000000000000000002.m2")
+        ]
+        for order in [entries, entries.reversed()] {
+            XCTAssertEqual(OrchestratorFeed.merge(log: nil, chat: Self.record(order, chat: true)).map(\.id), ["m2", "m1"])
+        }
+    }
+
     /// The merge card's Open PR link: an http(s) page opens; none, an empty one or another scheme is no link.
     func testMergeCardPRURL() throws {
         func card(_ extra: String) throws -> OrchestratorMerge.Card {

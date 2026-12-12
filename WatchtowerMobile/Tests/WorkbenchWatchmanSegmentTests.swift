@@ -136,6 +136,8 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         XCTAssertFalse(state(Fixture.inputs(policyOff: true)).chatTaps)
         XCTAssertFalse(state(Fixture.inputs(grant: .off)).chatTaps)
         XCTAssertTrue(state(Fixture.inputs()).chatTaps)
+        XCTAssertFalse(state(Fixture.inputs(chat: nil)).chatTaps,
+                       "no chat record: a tower without the console's chat commands gets no Clear chat or Refresh")
     }
 
     /// The setup card stands over the feed until who merges is set on this project.
@@ -493,7 +495,7 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
             Fixture.message(2, at: "2026-12-12T13:58:05Z", text: "", role: "assistant", status: "error")
         ], chat: true)
         let answer = try XCTUnwrap(messages(state(Fixture.inputs(chat: chat))).last)
-        XCTAssertEqual(answer.status, "The Watchman could not answer. Check the actions above before you send it again",
+        XCTAssertEqual(answer.status, "The Watchman could not answer. Check what this turn did before you send it again",
                        "a turn can fail after a tool ran")
         XCTAssertTrue(answer.failed)
         XCTAssertFalse(try XCTUnwrap(messages(state(Fixture.inputs())).last).failed)

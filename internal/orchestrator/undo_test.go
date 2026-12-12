@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
@@ -784,4 +785,23 @@ func reasonOfArgs(t *testing.T, args string) string {
 	}
 	require.NoError(t, json.Unmarshal([]byte(args), &a))
 	return a.Reason
+}
+
+// TestOrchestratorUndo_NormalizeRefusesUnreadRow: an undo whose row cannot be
+// read is refused at proposal, so no pending undo is saved without the
+// setting change a phone must show.
+func TestOrchestratorUndo_NormalizeRefusesUnreadRow(t *testing.T) {
+	fx := newToolFx(t)
+	raw := json.RawMessage(`{"action_id":999,"reason":"back"}`)
+	_, err := undoTool(fx.fake.deps()).NormalizeBound(context.Background(), fx.d, raw, tools.Binding{WorkbenchID: fx.wb})
+	require.Error(t, err)
+}
+
+// TestOrchestratorUndo_SettingNotInSchema: the setting the tower fills in is
+// not part of the model's input schema.
+func TestOrchestratorUndo_SettingNotInSchema(t *testing.T) {
+	fx := newToolFx(t)
+	schema := undoTool(fx.fake.deps()).InputSchema
+	assert.Contains(t, schema.Properties, "action_id")
+	assert.NotContains(t, schema.Properties, "setting")
 }

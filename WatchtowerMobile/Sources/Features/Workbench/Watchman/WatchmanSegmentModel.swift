@@ -6,7 +6,7 @@ import WatchtowerSync
 enum WatchmanSegmentText {
     static let composerPlaceholder = "Message the Watchman…"
     static let policyOff = "Your organization turned the chat on iPhone off"
-    static let answerFailed = "The Watchman could not answer. Check the actions above before you send it again"
+    static let answerFailed = "The Watchman could not answer. Check what this turn did before you send it again"
     static let unreadableChange = "This change can't be shown here — Cancel it, or confirm it on the tower"
     static let earlierActions = "Earlier actions (chat cleared)"
     static let empty = "Nothing from the Watchman yet."
@@ -317,7 +317,7 @@ struct WatchmanSegmentState: Equatable {
     let banner: String?
     let now: NowCard?
     let composer: Composer
-    /// Clear chat and Refresh: taps, not turns.
+    /// Clear chat and Refresh: taps, not turns, shown while the chat shows and the tower publishes it.
     let chatTaps: Bool
     let days: [Day]
     let more: Bool
@@ -332,7 +332,8 @@ struct WatchmanSegmentState: Equatable {
     init(_ inputs: Inputs) {
         let chatShown = inputs.grant == .allowed && !inputs.policyOff
         let chat = chatShown ? inputs.chat : nil
-        chatTaps = chatShown
+        // A tower that publishes the Watchman chat record takes its taps (Clear chat, Refresh): an older one does not.
+        chatTaps = chatShown && inputs.chat != nil
         banner = WatchmanSegmentText.banner(inputs.mac, hubName: inputs.hubName, now: inputs.now)
         composer = if inputs.policyOff {
             .off(WatchmanSegmentText.policyOff)
