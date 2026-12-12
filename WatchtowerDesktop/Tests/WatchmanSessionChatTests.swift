@@ -141,6 +141,26 @@ final class WatchmanSessionChatTests: XCTestCase {
         XCTAssertEqual(chat.message(ofItem: 8), 2, "the older read's answer did not replace the newer one")
     }
 
+    /// #2732 fix round R1/R6: a newer look whose read fails does not hide an older look's good answer — only a newer
+    /// answer already shown does.
+    func testAFailedNewerNotesReadKeepsTheOlderAnswer() async throws {
+        let chat = try chat()
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO chat_messages (id, conversation_id, role, text, created_at, client_key)
+                VALUES (1, 1, 'assistant', 'note', '2026-12-10T09:00:00Z', 'watchman:item:7')
+                """)
+        }
+        chat.afterNotesRead = { [weak chat] in
+            // The first look's read is done; a second look starts and its read fails.
+            chat?.afterNotesRead = { throw CancellationError() }
+            await chat?.follow()
+            chat?.afterNotesRead = nil
+        }
+        await chat.follow()
+        XCTAssertEqual(chat.message(ofItem: 7), 1, "the older read's answer is shown: nothing newer was")
+    }
+
     /// A turn that failed stays retryable when Watchman writes a note after it: the note is no reply, as in Go's
     /// `NewestEmbeddedReply` (`--expect-reply`), so Retry and the feed's latest-reply actions stay on the failed reply.
     func testNoteAfterAFailedTurnKeepsItsRetry() async throws {
