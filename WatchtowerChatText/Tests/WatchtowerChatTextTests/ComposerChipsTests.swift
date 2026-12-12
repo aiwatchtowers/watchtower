@@ -193,7 +193,7 @@ final class ComposerChipsTests: XCTestCase {
         let second = c.add(.text(log(15) + "\n" + first))
         let display = "\(first) \(second)"
         let bound = c.expand(display)
-        let expanded = try XCTUnwrap(c.expandChip(2, in: display))
+        let expanded = try XCTUnwrap(c.expandChip(2, in: display)).display
         XCTAssertEqual(c.expand(expanded), bound, "expanding a chip never changes the expanded text")
         XCTAssertEqual(c.liveNumbers(in: expanded), [])
     }
@@ -204,7 +204,7 @@ final class ComposerChipsTests: XCTestCase {
         let holder = c.add(.text(log(15) + "\n" + gone))
         let display = "see \(holder)"
         let bound = c.expand(display)
-        let expanded = try XCTUnwrap(c.expandChip(2, in: display))
+        let expanded = try XCTUnwrap(c.expandChip(2, in: display)).display
         XCTAssertEqual(c.expand(expanded), bound)
         XCTAssertNil(c.payloads[1], "a stored chip whose label the expansion spells is forgotten")
         XCTAssertNotNil(c.payloads[2], "the expanded chip stays stored for undo (D11)")
@@ -213,9 +213,38 @@ final class ComposerChipsTests: XCTestCase {
     func testExpandChipOfAPlainChip() throws {
         var c = ComposerChips()
         let label = c.add(.link(url))
-        XCTAssertEqual(c.expandChip(1, in: "x \(label) y"), "x \(url) y")
+        XCTAssertEqual(c.expandChip(1, in: "x \(label) y")?.display, "x \(url) y")
+        XCTAssertEqual(c.expandChip(1, in: "x \(label) y")?.forgotten, [])
         XCTAssertNil(c.expandChip(1, in: "x \(label) \(label)"), "a dead chip has nothing to expand")
         XCTAssertNil(c.expandChip(7, in: "x"))
+    }
+
+    func testExpandChipUndoBringsTheForgottenChipBack() throws {
+        var c = ComposerChips()
+        let first = c.add(.text(log(20)))
+        let second = c.add(.text(log(15) + "\n" + first))
+        let display = "\(first) \(second)"
+        let bound = c.expand(display)
+        let step = try XCTUnwrap(c.expandChip(2, in: display))
+        XCTAssertEqual(step.forgotten.map(\.number), [1])
+        c.restore(step.forgotten)
+        XCTAssertEqual(c.liveNumbers(in: display), [1, 2], "the undo step brings chip 1 back (D11)")
+        XCTAssertEqual(c.expand(display), bound)
+    }
+
+    private func lines(_ range: ClosedRange<Int>) -> String {
+        range.map { "line \($0)" }.joined(separator: "\n")
+    }
+
+    func testRetokenizePartialOverlapKeepsTheEarlierMatch() {
+        var c = ComposerChips()
+        let first = c.add(.text(lines(1...30)))
+        let second = c.add(.text(lines(31...60)))
+        _ = c.add(.text(lines(6...55)))
+        let bound = "\(lines(1...30))\n\(lines(31...60))"
+        let display = c.retokenize(bound)
+        XCTAssertEqual(display, "\(first)\n\(second)", "a longer payload beats only the matches inside it")
+        XCTAssertEqual(c.expand(display), bound)
     }
 
     func testRetokenizeRestoresAPasteHoldingAnOlderChipsPayload() {

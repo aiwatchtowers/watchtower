@@ -14,6 +14,14 @@ public enum ComposerChip: Equatable, Sendable {
     }
 }
 
+/// A chip as stored: its number, payload and label. `ComposerChips.expandChip` hands back the ones it forgets so the
+/// field's undo can `restore` them.
+public struct ComposerChipEntry: Equatable, Sendable {
+    public let number: Int
+    public let chip: ComposerChip
+    public let label: String
+}
+
 /// The chips of one composer field (#2833 §4.1): each pasted payload under a numbered label in the display text
 /// (`[Pasted text #N +L lines]`, `[Link #N: example.com › pull/1169]`). A chip is live only while its exact label
 /// occurs exactly once in the display; a typed lookalike or a copied second label is plain text (the `PasteTokens`
@@ -71,11 +79,16 @@ public struct ComposerChips: Equatable, Sendable {
         return result as String
     }
 
-    /// The display after "Expand to text" on live chip `number`, nil when it is not live. `expand` of the result is
+    /// "Expand to text" on live chip `number` (D2), nil when it is not live. `expand` of the new display is
     /// `expand(display)`: when the payload spells another live chip's label, that chip would lose its liveness (two
-    /// copies), so it is expanded too and forgotten; a stored chip whose label the edit makes live is forgotten.
-    /// The expanded chip stays stored (D11) unless its own payload spells its label once.
-    public mutating func expandChip(_ number: Int, in display: String) -> String? {
+    /// copies), so it is expanded too and forgotten; a stored chip whose label the edit makes live is forgotten. The
+    /// expanded chip stays stored (D11) unless its own payload spells its label once.
+    ///
+    /// T2 contract: apply `display` through the text view and register ONE undo step that puts the old display back
+    /// and calls `restore(forgotten)`, so ⌘Z brings the forgotten chips back with their labels (D11). Redo runs
+    /// `expandChip` again on the restored display.
+    public mutating func expandChip(_ number: Int, in display: String)
+        -> (display: String, forgotten: [ComposerChipEntry])? {
         let before = live(in: display)
         guard before.contains(where: { $0.number == number }), payloads[number] != nil else { return nil }
         var opened: Set<Int> = [number]
@@ -92,16 +105,29 @@ public struct ComposerChips: Equatable, Sendable {
                 continue
             }
             let kept = Set(before.map(\.number)).subtracting(opened)
-            for dropped in after.subtracting(kept).union(opened.subtracting([number])) {
+            var forgotten: [ComposerChipEntry] = []
+            for dropped in after.subtracting(kept).union(opened.subtracting([number])).sorted() {
+                if let chip = payloads[dropped], let label = labels[dropped] {
+                    forgotten.append(ComposerChipEntry(number: dropped, chip: chip, label: label))
+                }
                 payloads[dropped] = nil
                 labels[dropped] = nil
             }
-            return result as String
+            return (result as String, forgotten)
         }
     }
 
-    /// The display for an expanded text the field did not write (§4.3). Payloads go longest first (then by number), so
-    /// a paste that holds an older chip's payload is restored whole instead of losing to the nested one; payloads with
+    /// Puts entries `expandChip` forgot back under their own numbers and labels (its undo step).
+    public mutating func restore(_ entries: [ComposerChipEntry]) {
+        for entry in entries {
+            payloads[entry.number] = entry.chip
+            labels[entry.number] = entry.label
+        }
+    }
+
+    /// The display for an expanded text the field did not write (§4.3). Overlapping matches resolve as `claims` says:
+    /// a paste that holds an older chip's payload is restored whole, and on a partial overlap the earlier match wins;
+    /// payloads with
     /// identical text (UTF-16, as the search) form a group whose k-th member takes the group's k-th occurrence in
     /// `bound`. A group is chipped only when its occurrences are unambiguous: no more occurrences than members (a
     /// text held more often than it was pasted stays text); with fewer, the first members take them. A payload whose
@@ -132,28 +158,48 @@ public struct ComposerChips: Equatable, Sendable {
         return result as String
     }
 
-    /// The ranges of `source` that `retokenize` turns into labels, with those labels.
+    /// The ranges of `source` that `retokenize` turns into labels, with those labels. Every occurrence of every
+    /// payload is a candidate; going by start (the longer first at one start), a candidate is kept unless it overlaps
+    /// a kept one. So a longer payload beats only the matches inside it, and on a partial overlap the earlier match
+    /// wins. A group left with more kept occurrences than members is text and the pass is redone without it.
     private func claims(in source: NSString) -> [(range: NSRange, label: String)] {
         let numbers = payloads.keys.sorted()
-        let length = { (number: Int) in payloads[number]?.payload.utf16.count ?? 0 }
-        let order = numbers.sorted { length($0) != length($1) ? length($0) > length($1) : $0 < $1 }
-        var claimed: [(range: NSRange, label: String)] = []
+        var groups: [(text: String, members: [Int])] = []
         var grouped = Set<Int>()
-        for number in order where !grouped.contains(number) {
+        for number in numbers where !grouped.contains(number) {
             guard let text = payloads[number]?.payload else { continue }
-            let group = numbers.filter { payloads[$0]?.payload.utf16.elementsEqual(text.utf16) == true }
-            grouped.formUnion(group)
-            guard !text.isEmpty else { continue }
-            let free = Self.ranges(of: text, in: source).filter { range in
-                !claimed.contains { NSIntersectionRange($0.range, range).length > 0 }
-            }
-            guard free.count <= group.count else { continue }
-            for (member, range) in zip(group, free) {
-                guard let label = labels[member] else { continue }
-                claimed.append((range, label))
-            }
+            let members = numbers.filter { payloads[$0]?.payload.utf16.elementsEqual(text.utf16) == true }
+            grouped.formUnion(members)
+            if !text.isEmpty { groups.append((text, members)) }
         }
-        return claimed
+        var excluded = Set<Int>()
+        while true {
+            var candidates: [(range: NSRange, group: Int)] = []
+            for (index, group) in groups.enumerated() where !excluded.contains(index) {
+                candidates += Self.ranges(of: group.text, in: source).map { ($0, index) }
+            }
+            candidates.sort {
+                $0.range.location != $1.range.location
+                    ? $0.range.location < $1.range.location : $0.range.length > $1.range.length
+            }
+            var kept: [(range: NSRange, group: Int)] = []
+            var end = 0
+            for candidate in candidates where candidate.range.location >= end {
+                kept.append(candidate)
+                end = NSMaxRange(candidate.range)
+            }
+            let crowded = groups.indices.filter { index in
+                !excluded.contains(index) && kept.filter { $0.group == index }.count > groups[index].members.count
+            }
+            if crowded.isEmpty {
+                return groups.indices.flatMap { index in
+                    zip(groups[index].members, kept.filter { $0.group == index }).compactMap { member, item in
+                        labels[member].map { (item.range, $0) }
+                    }
+                }
+            }
+            excluded.formUnion(crowded)
+        }
     }
 
     /// Drops every payload (the binding was cleared from outside). `lastNumber` stays: numbers are never reused
