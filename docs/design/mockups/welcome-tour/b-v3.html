@@ -407,7 +407,7 @@ if(!SHOT){const secs=[...gSec.querySelectorAll('.sector')];secs.forEach(g=>{g.st
  setTimeout(()=>{secs.forEach((g,i)=>{g.style.transition=`transform 1s cubic-bezier(.2,.8,.2,1) ${i*.18}s, opacity .7s ease ${i*.18}s`;g.style.transform='';g.style.opacity='';});
    mods.forEach(n=>{const z=zoneOf(n.dataset.id);const zi=Z.indexOf(z);n.style.transition=`opacity .5s ease ${.7+zi*.18+Math.random()*.25}s`;n.style.opacity='';});
    setTimeout(()=>secs.forEach(g=>{g.style.transition='';g.style.transformOrigin='';}),1800);setTimeout(()=>mods.forEach(n=>n.style.transition=''),2200);},350);}
-function lifeTick(now){beamTick(now);LBL.forEach(l=>l.t.style.opacity=l.sec.classList.contains('faded')?.12:1);
+function lifeTick(now){beamTick(now);LBL.forEach(l=>l.t.style.opacity=svg.classList.contains('focus')?0:l.sec.classList.contains('faded')?.12:1);
  const base=!svg.classList.contains('focus')&&mode==='explore';
  const cs=ST.core;const coreWant=base&&(hoverZ==='core'||FORCE==='core');
  if(coreWant){if(!cs.on||cs.ds>0){cs.t0=now;cs.ds=0;LIFE.core.reset();}cs.on=true;}else if(cs.on){cs.ds=Math.min(1,cs.ds+.03);if(cs.ds>=1){cs.on=false;}}
@@ -466,51 +466,39 @@ function fade(zid,mid){
    n.classList.toggle('faded',f);
    n.querySelector('.disc').setAttribute('r',id==='center'?58:(id===mid?GR(id)+10:GR(id)));});}
 function clearPetals(){gPet.innerHTML='';gLinks.innerHTML='';}
-function petals(id){clearPetals();const m=MOD[id],z=zoneOf(id);const [fx,fy]=[CX,CY];
- const part=[...(PART[id]||[])];
- /* everything else steps back */
+/* module view: where its data comes from (left) → the module → who uses it (right) */
+const IO={"inbox": {"in": [["slack", "mentions, DMs, replies"], ["mail", "mail to you"], ["jira", "assigned issues"], ["reactions", "actions to approve"], ["automations", "cards"]], "out": [["you", "one list to act on"], ["slack", "approved replies"], ["targets", "approved tasks"]]}, "your-day": {"in": [["digests", "channel highlights"], ["tracks", "updated tracks"], ["targets", "due targets"], ["calendar", "today's events"], ["people", "team pulse"]], "out": [["you", "morning brief, day plan"], ["inbox", "Your day card"], ["agents", "today's briefing"]]}, "catch-up": {"in": [["digests", "Slack and stream digests"], ["meetings", "recaps, transcripts"], ["ideas", "decisions"], ["inbox", "attention items"], ["tracks", "tracks"]], "out": [["you", "recap of a window"]]}, "tracks": {"in": [["digests", "channel digests"], ["reactions", "eyes-reaction tracks"], ["you", "watch instructions"]], "out": [["inbox", "Track my threads"], ["your-day", "updated tracks"], ["targets", "Make a Task"], ["catch-up", "tracks"], ["agents", "tracks via MCP"]]}, "reactions": {"in": [["slack", "emoji reactions"]], "out": [["inbox", "proposals to approve"], ["tracks", "new track"], ["ideas", "captured idea"], ["targets", "new target"], ["jira", "drafted issue"]]}, "meetings": {"in": [["meetings-audio", "mic + call audio"], ["calendar", "meeting schedule"]], "out": [["targets", "action items"], ["digests", "meeting recaps"], ["knowledge", "transcripts, recaps"], ["ideas", "ideas, decisions"], ["iphone", "recaps"]]}, "people-memory": {"in": [["slack", "channel history"], ["mail", "email threads"], ["calendar", "ended meetings"], ["jira", "issue episodes"], ["chat", "remember this: facts"]], "out": [["chat", "memory map"], ["your-day", "beliefs, open loops"], ["agents", "memory tools"]]}, "chat": {"in": [["knowledge", "search results"], ["people-memory", "memory map"], ["you", "questions, files"]], "out": [["you", "answers, documents"], ["slack", "approved messages"], ["targets", "approved tasks"], ["ideas", "chat-found ideas"], ["automations", "drafted recipes"]]}, "knowledge": {"in": [["slack", "threads"], ["mail", "threads"], ["jira", "issues, comments"], ["confluence", "chosen spaces"], ["meetings", "transcripts, recaps"]], "out": [["chat", "search results"], ["agents", "search_knowledge"], ["automations", "workbench folder text"]]}, "digests": {"in": [["slack", "channel messages"], ["mail", "new mail"], ["jira", "changed issues"], ["meetings", "meeting recaps"]], "out": [["tracks", "digests"], ["people", "observations"], ["your-day", "what happened"], ["ideas", "ideas, decisions"], ["catch-up", "digests"]]}, "ideas": {"in": [["digests", "pre-digested ideas"], ["meetings", "recaps"], ["chat", "quiet chats"], ["reactions", "bulb captures"]], "out": [["inbox", "Idea finder"], ["targets", "Make a Task"], ["digests", "Decisions journal"], ["knowledge", "ideas, decisions"], ["agents", "ideas via MCP"]]}, "people": {"in": [["digests", "7 days of digests"], ["jira", "issue expertise"], ["you", "org links"]], "out": [["you", "colleague cards"], ["your-day", "team pulse"], ["agents", "people, find_experts"]]}, "workbench": {"in": [["agent-sessions", "Claude Code/Codex sessions"], ["you", "board edits, answers"], ["targets", "board targets"]], "out": [["agents", "board, asks via MCP"], ["you", "asks"], ["iphone", "asks, boards, sessions"], ["your-day", "workbench activity"], ["agent-insights", "session history"]]}, "targets": {"in": [["you", "new targets"], ["tracks", "Make a Task"], ["ideas", "Make a Task"], ["meetings", "action items"], ["reactions", "checkmark reaction"]], "out": [["you", "Today list, next step"], ["your-day", "due targets"], ["catch-up", "targets"], ["agents", "targets via MCP"]]}, "watchman": {"in": [["workbench", "asks, reviews, prompts"], ["you", "your decisions, commits"], ["agent-insights", "your lines to agents"]], "out": [["workbench", "answers handed sessions"], ["you", "backtest verdict"]]}, "automations": {"in": [["slack", "new messages"], ["mail", "new mail"], ["jira", "issue changes"], ["calendar", "event changes"], ["you", "recipe in words"]], "out": [["inbox", "cards"], ["your-day", "briefing notes"], ["slack", "posts"], ["targets", "targets"]]}, "agent-insights": {"in": [["agent-sessions", "session transcripts"], ["workbench", "review marks"], ["you", "lines to agents"]], "out": [["you", "cost, coach suggestions"], ["agents", "edited instructions"], ["watchman", "your agent lines"]]}, "connections": {"in": [["slack", "messages"], ["mail", "mail"], ["calendar", "events"], ["jira", "issues"], ["linear", "issues"]], "out": [["digests", "synced data"], ["inbox", "attention items"], ["knowledge", "indexed sources"], ["automations", "event triggers"], ["people-memory", "episodes"]]}};
+const EXT={slack:['#','Slack','#45b4e6'],mail:['✉','Mail','#9fd0ff'],calendar:['▦','Calendar','#7ee0c3'],jira:['◆','Jira','#6aa6ff'],linear:['◢','Linear','#a3a8ff'],confluence:['▤','Confluence','#62b0ff'],
+ 'meetings-audio':['●','Meeting audio','#f07fb0'],'agent-sessions':['>_','Agent sessions','#f0923f'],agents:['>_','Coding agents','#f0923f'],you:['★','You','#ffa800'],iphone:['▯','iPhone','#cfc6dc']};
+const ioCol=k=>MOD[k]&&zoneOf(k)?zoneOf(k).hex:(EXT[k]||['','','#b3a6c0'])[2];
+const ioName=k=>MOD[k]?MOD[k].name:(EXT[k]||['',k])[1];
+function petals(id){clearPetals();const m=MOD[id],z=zoneOf(id);const fx=CX,fy=CY-20;const io=IO[id]||{in:[],out:[]};
+ const ins=io.in.filter(([k])=>k!==id),outs=io.out.filter(([k])=>k!==id);const used=new Set([...ins,...outs].map(([k])=>k).filter(k=>POS[k]));
  svg.querySelectorAll('.sector').forEach(e=>e.classList.add('faded'));
- Object.keys(POS).forEach(k=>{const n=nodeEl(k);n.classList.toggle('faded',k!==id&&!part.includes(k));n.classList.toggle('partner',part.includes(k));});
+ Object.keys(POS).forEach(k=>{const n=nodeEl(k);n.classList.toggle('faded',k!==id&&!used.has(k));n.classList.toggle('partner',used.has(k));});
  moveTo('center',...POS.center);nodeEl('center').classList.add('faded');
  moveTo(id,fx,fy);nodeEl(id).querySelector('.disc').setAttribute('r',62);
- /* partners on an outer orbit */
- const RP=CORE.has(id)?318:292;part.forEach((p,i)=>{const a=-Math.PI/2+2*Math.PI*(i+.5)/part.length;const px=fx+RP*Math.cos(a),py=fy+RP*Math.sin(a)*.86;
-   moveTo(p,px,py);nodeEl(p).querySelector('.disc').setAttribute('r',CORE.has(p)?56:44);
-   const pz=zoneOf(p).hex;
-   const path=el('path',{d:`M${fx},${fy}L${px},${py}`,fill:'none',stroke:pz,'stroke-width':2.2,opacity:.9,'marker-end':''},gLinks);
-   const L=Math.hypot(px-fx,py-fy);path.style.strokeDasharray=L;path.style.strokeDashoffset=L;path.style.transition='stroke-dashoffset .9s .35s ease-out';requestAnimationFrame(()=>requestAnimationFrame(()=>path.style.strokeDashoffset=0));
-   for(let k=0;k<3;k++){const c=el('circle',{r:3.2,fill:pz,filter:'url(#glow)'},gLinks);const am=document.createElementNS(NS,'animateMotion');am.setAttribute('dur','2.4s');am.setAttribute('repeatCount','indefinite');am.setAttribute('begin',`${1+k*.8}s`);am.setAttribute('path',`M${fx},${fy}L${px},${py}`);c.appendChild(am);}
-   const txt=relation(id,p);if(txt){const words=txt.split(' ');const lines=[''];words.forEach(w=>{if((lines.at(-1)+' '+w).trim().length>30&&lines.length<3)lines.push(w);else lines[lines.length-1]=(lines.at(-1)+' '+w).trim();});
-     if(lines.length===3&&lines[2].length>30)lines[2]=lines[2].slice(0,29)+'…';
-     const below=py>fy;const ly=below?py+66:py-66-lines.length*13;const g=el('g',{class:'rel'},gLinks);
-     const w=Math.max(...lines.map(l=>l.length))*5.6+20;el('rect',{x:px-w/2,y:ly-12,width:w,height:lines.length*13+10,rx:8,fill:'#14161ce6',stroke:pz,'stroke-opacity':.5},g);
-     lines.forEach((l,k)=>{const tt=el('text',{x:px,y:ly+1+k*13,'text-anchor':'middle','font-size':10},g);tt.textContent=l;});
-     requestAnimationFrame(()=>requestAnimationFrame(()=>g.classList.add('show')));if(SHOT)g.classList.add('show');}
- });
- /* features orbit the module */
- const n=m.features.length;m.features.forEach((f,i)=>{const a=-Math.PI/2+2*Math.PI*i/n+(part.length?Math.PI/n:0);const KG=CORE.has(id);const r=KG?(i%2?240:205):(i%2?210:168);
-   const x=fx+r*Math.cos(a)*1.08,y=fy+r*Math.sin(a)*(KG?.74:.8);
-   const g=el('g',{class:'petal','data-i':i},gPet);
-   el('line',{x1:fx,y1:fy,x2:x,y2:y,stroke:z.hex,'stroke-opacity':.35},g);
-   const label=f.name.length>26?f.name.slice(0,25)+'…':f.name;const w=label.length*7.2+26;
-   el('rect',{x:x-w/2,y:y-14,width:w,height:28,rx:14,fill:'#2a1b38',stroke:z.hex,'stroke-width':1.2},g);
-   const t=el('text',{x,y:y+4.5,'text-anchor':'middle','font-size':13,'font-weight':500},g);t.textContent=label;
-   g.onmouseenter=()=>side.querySelectorAll('.feat').forEach((e,k)=>e.classList.toggle('hi',k===i));
-   g.onclick=()=>{const e=side.querySelectorAll('.feat')[i];e?.scrollIntoView({behavior:'smooth',block:'center'});e?.classList.add('hi');};
-   if(SHOT)g.classList.add('show');else setTimeout(()=>g.classList.add('show'),450+i*80);});
- if(id==='people-memory'){/* a small live graph inside the orbit */
-   const T=[['person','Alice','#4c9bff'],['channel','#payments','#b57bff'],['episode','Rollout slipped a week','#e6e6f0'],['belief','Alice owns deploy · 0.8','#ffd166'],['project','Deploy pipeline','#ff9a4c'],['target','Ship v2','#ff9a4c']];
-   const P=T.map((t,i)=>{const a=-Math.PI/2+2*Math.PI*i/T.length;return[fx+122*Math.cos(a),fy+86*Math.sin(a)];});
-   const EG=[[0,3],[4,3],[1,2],[2,0],[2,4],[5,4],[1,0]];
-   const gm=el('g',{},gPet);
-   EG.forEach(([a,b],k)=>{const l=el('line',{x1:P[a][0],y1:P[a][1],x2:P[b][0],y2:P[b][1],stroke:'#d9c2ff','stroke-width':1.4,'stroke-opacity':.0},gm);setTimeout(()=>{l.style.transition='stroke-opacity .6s';l.setAttribute('stroke-opacity',.55);},SHOT?0:900+k*180);});
-   T.forEach(([kind,label,col],i)=>{const g=el('g',{class:'petal'},gm);const w=label.length*5.2+16;
-     el('rect',{x:P[i][0]-w/2,y:P[i][1]-14,width:w,height:28,rx:9,fill:'#17151f',stroke:col,'stroke-width':1.2},g);
-     const k=el('text',{x:P[i][0],y:P[i][1]-2,'text-anchor':'middle','font-size':7.5,'font-weight':700},g);k.textContent=kind.toUpperCase();k.style.fill=col;
-     const t=el('text',{x:P[i][0],y:P[i][1]+9,'text-anchor':'middle','font-size':9},g);t.textContent=label;
-     if(SHOT)g.classList.add('show');else setTimeout(()=>g.classList.add('show'),700+i*160);});
-   nodeEl(id).querySelector('.disc').setAttribute('r',40);
- }
+ const RD=64,COLX=300,GAP=Math.max(ins.length,outs.length)>4?98:108;
+ const lay=(list,dir)=>list.forEach(([k,label],i)=>{const iy=fy+(i-(list.length-1)/2)*GAP;const ix=fx+dir*COLX;const col=ioCol(k);let half;
+   if(POS[k]){moveTo(k,ix,iy);nodeEl(k).querySelector('.disc').setAttribute('r',32);half=32;}
+   else{const[ic,nm]=EXT[k]||['·',k];const w=nm.length*7+46;half=w/2;const g=el('g',{class:'petal'},gPet);
+     el('rect',{x:ix-w/2,y:iy-17,width:w,height:34,rx:k==='you'?17:9,fill:'#1d1129',stroke:col,'stroke-width':1.4},g);
+     const t1=el('text',{x:ix-w/2+16,y:iy+4.5,'text-anchor':'middle','font-size':12,'font-weight':800},g);t1.textContent=ic;t1.style.fill=col;
+     const t2=el('text',{x:ix-w/2+30,y:iy+4.5,'font-size':12.5,'font-weight':600},g);t2.textContent=nm;
+     if(SHOT)g.classList.add('show');else setTimeout(()=>g.classList.add('show'),350+i*90);}
+   /* a smooth wire between the item and the module's rim */
+   const sx=ix-dir*(half+4),sy=iy;const t=Math.max(-1.1,Math.min(1.1,((iy-fy)/(GAP*2))*1.0));const a=dir<0?Math.PI-t:t;const ex=fx+RD*Math.cos(a),ey=fy+RD*Math.sin(a);
+   const ox=ex+80*Math.cos(a),oy=ey+80*Math.sin(a);const d=dir<0?`M${sx},${sy}C${sx+110},${sy} ${ox},${oy} ${ex},${ey}`:`M${ex},${ey}C${ox},${oy} ${sx-110},${sy} ${sx},${sy}`;
+   const path=el('path',{d,fill:'none',stroke:col,'stroke-width':1.8,'stroke-opacity':.75,'stroke-linecap':'round'},gLinks);
+   const L=path.getTotalLength();path.style.strokeDasharray=L;path.style.strokeDashoffset=SHOT?0:L;path.style.transition='stroke-dashoffset .8s .3s ease-out';if(!SHOT)requestAnimationFrame(()=>requestAnimationFrame(()=>path.style.strokeDashoffset=0));
+   for(let k2=0;k2<2;k2++){const c=el('circle',{r:2.8,fill:col},gLinks);const am=document.createElementNS(NS,'animateMotion');am.setAttribute('dur',`${(L/70).toFixed(2)}s`);am.setAttribute('repeatCount','indefinite');am.setAttribute('begin',`${(1+k2*L/140+i*.37).toFixed(2)}s`);am.setAttribute('path',d);c.appendChild(am);}
+   /* what flows, written beside the item */
+   const lt=el('text',{x:dir<0?sx+10:sx-10,y:sy-8,'text-anchor':dir<0?'start':'end','font-size':10.5,class:'rel'},gLinks);lt.textContent=label;lt.style.fill='#b3a6c0';
+   if(SHOT)lt.classList.add('show');else requestAnimationFrame(()=>requestAnimationFrame(()=>lt.classList.add('show')));});
+ lay(ins,-1);lay(outs,1);
+ /* column captions */
+ [['WHERE ITS DATA COMES FROM',-1,ins.length],['WHO USES IT',1,outs.length]].forEach(([t,dir,n])=>{if(!n)return;const y=fy-((n-1)/2)*GAP-56;const tt=el('text',{x:fx+dir*COLX,y,'text-anchor':'middle','font-size':10.5,'font-weight':700,'letter-spacing':'1.2',class:'rel'},gLinks);tt.textContent=t;tt.style.fill='#8d7fa0';if(SHOT)tt.classList.add('show');else requestAnimationFrame(()=>requestAnimationFrame(()=>tt.classList.add('show')));});
+ LBL.forEach(l=>l.t.style.opacity=0);
  gNodes.appendChild(nodeEl(id));}
 
 function home(){cur={k:'home'};stopFlow();clearPetals();baseLayout();fade(null,null);camera([CX-450,CY-364,900,760]);
@@ -530,14 +518,14 @@ function openZone(zid){if(mode!=='explore')setMode('explore',true);const z=Z.fin
  <p class="hook">${esc(z.line)}</p><p class="lead">${esc(z.more)}</p>
  <div class="k">MODULES</div><div class="cards">${z.mods.map(id=>`<div class="card" data-m="${id}" style="border-left:3px solid ${z.hex}"><b>${esc(MOD[id].name)}</b><span>${esc(MOD[id].hook)}</span></div>`).join('')}</div>`;
  side.querySelectorAll('.card').forEach(e=>{e.onclick=()=>openModule(e.dataset.m);});}
-function openModule(id){if(mode!=='explore')setMode('explore',true);const m=MOD[id],z=zoneOf(id);cur={k:'mod',id};baseLayout();fade(z.id,id);svg.classList.add('focus');petals(id);camera(CORE.has(id)?[CX-440,CY-372,880,743]:[CX-410,CY-350,820,692]);
- document.getElementById('back').classList.add('show');hint('Petals: what it can do · lines: what it hands to other zones');
+function openModule(id){if(mode!=='explore')setMode('explore',true);const m=MOD[id],z=zoneOf(id);cur={k:'mod',id};baseLayout();fade(z.id,id);svg.classList.add('focus');petals(id);camera([CX-440,CY-372,880,743]);
+ document.getElementById('back').classList.add('show');hint('Left: where its data comes from · right: who uses it');
  const part=[...(PART[id]||[])];
  side.innerHTML=`<span class="tag" style="background:${z.hex}22;color:${z.hex}">${z.n}</span><h2>${esc(m.name)}</h2>
  <p class="hook">${esc(m.hook)}</p><p class="lead">${esc(m.what)}</p>
  <div class="k">FOR EXAMPLE</div><div class="ex" style="border-color:${z.hex}">${esc(m.example)}</div>
  <div class="k">WHAT IT CAN DO</div><div class="feats">${m.features.map(f=>`<div class="feat"><b>${esc(f.name)}</b><span>${esc(f.line)}</span></div>`).join('')}</div>
- ${part.length?`<div class="k">WORKS WITH, IN OTHER ZONES</div><div class="chips">${part.map(p=>`<button class="chip" data-m="${p}"><i style="background:${zoneOf(p).hex}"></i>${esc(MOD[p].name)}</button>`).join('')}</div>`:''}
+ ${(IO[id]||{}).in?.length?`<div class="k">DATA COMES FROM</div><div class="chips">${IO[id].in.map(([k])=>`<button class="chip" ${MOD[k]?`data-m="${k}"`:''}><i style="background:${ioCol(k)}"></i>${esc(ioName(k))}</button>`).join('')}</div>`:''}${(IO[id]||{}).out?.length?`<div class="k">USED BY</div><div class="chips">${IO[id].out.map(([k])=>`<button class="chip" ${MOD[k]?`data-m="${k}"`:''}><i style="background:${ioCol(k)}"></i>${esc(ioName(k))}</button>`).join('')}</div>`:''}
  <div class="k">UNDER THE HOOD</div><div class="tech">${esc(m.under_the_hood)}</div>
  <div class="k">NEEDS</div><div class="lead" style="font-size:12.5px">${esc(m.needs)}</div>
  <div class="row"><button class="btn p">Open ${esc(m.name.split(/[ ,&]/)[0])}</button><button class="btn" id="upZone">← ${z.n}</button></div>`;
