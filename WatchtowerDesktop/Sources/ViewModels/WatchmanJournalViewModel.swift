@@ -145,8 +145,9 @@ final class WatchmanJournalViewModel {
         /// hub device id); and its line into a live session — never the clipboard, never a new session, and a held
         /// line is not kept in the session's queue (the next sweep tries it again, after the grant is read again).
         /// `courierDeliver`'s `mayType` reads the grant again after the session's first state read; false types
-        /// nothing (#2811). What remains before the paste is the short local re-read of the state after it — accepted,
-        /// since reading the grant once more would reopen the prompt window.
+        /// nothing (#2811). What remains before the paste is the state re-read after it (for a hosted session up to the
+        /// host's list reply, `SessionHostClient.replyTimeout`, 2 s) and the hosted handoff — accepted, since reading
+        /// the grant once more would reopen the prompt window.
         var settled: @MainActor () -> Bool = { false }
         var typingDevices: @Sendable () async throws -> Set<String> = { [] }
         /// `.cutOff`: the line was cut off mid-way and may be in the prompt, so it is never counted sent (#2732 S2).

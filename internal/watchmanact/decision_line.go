@@ -34,6 +34,9 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 	if it.State != "done" || text == "" {
 		return nil
 	}
+	if it.TargetID == 0 && it.SessionID == 0 {
+		return nil // nothing to resolve: no write transaction for it
+	}
 	if err := d.WithTx(func(tx *sql.Tx) error {
 		// The session's binding and the goal are read in the write
 		// transaction: a session marked for deletion (PROJ-17) or a goal

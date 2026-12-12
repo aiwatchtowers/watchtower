@@ -306,7 +306,7 @@ final class SessionControlTests: XCTestCase {
     }
 
     /// #2732 fix round R1: a permission prompt shown during the grant read (a CLI call of up to 15 s) is seen — the
-    /// state is read again after the grant read, so the window left before the paste is that local re-read (PROJ-12).
+    /// state is read again after the grant read, so the window left before the paste is that re-read (PROJ-12).
     func testAPromptShownDuringTheGrantReadHoldsTheCourierLine() async throws {
         let session = try await liveSession()
         setState(session, .working)

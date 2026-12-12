@@ -152,9 +152,10 @@ extension AppState {
     /// in `center`, which a launch reattach fills even for a workbench never opened; none = the strict check). A held or
     /// queued line leaves the session's queue: the courier's next sweep tries it again, after it reads the phone's
     /// grant again. `mayType` reads that grant once more after the session's first state read, so a grant revoked
-    /// during it types nothing (#2811); the window left is the short local state re-read after the grant read
-    /// (accepted: reading the grant again would reopen the prompt window). A line cut off mid-way is `.cutOff`,
-    /// never sent (#2732 S2).
+    /// during it types nothing (#2811). The window left is the state re-read after the grant read — for a hosted
+    /// session that waits for the host's list reply (`SessionHostClient.replyTimeout`, 2 s) — plus the hosted
+    /// handoff before the paste (accepted: reading the grant again would reopen the prompt window). A line cut off
+    /// mid-way is `.cutOff`, never sent (#2732 S2).
     static func courierLine(
         _ line: String,
         itemID: Int64,
