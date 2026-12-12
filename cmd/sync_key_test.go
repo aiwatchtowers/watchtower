@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -146,4 +147,52 @@ func TestSyncDaemon_NoKeySourceExits1(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Equal(t, keySentenceNoKeySource+"\n", stderr)
 	assert.Empty(t, stdout)
+}
+
+// TestSyncDaemon_LockedSchemaUpgradeRetries: when the root's schema upgrade
+// (schema_format behind) meets a locked key, the daemon does not exit: the
+// upgrade waits in the same retry loop as the open, with one log line in
+// all, and then both run. Any other command still fails at once.
+func TestSyncDaemon_LockedSchemaUpgradeRetries(t *testing.T) {
+	w := newKeyWorkspace(t)
+	kc := w.macWorkspace(t)
+	behind := "active_workspace: " + keyWorkspaceName + "\ndb:\n  schema_format: 0\n"
+	require.NoError(t, os.WriteFile(w.cfgPath, []byte(behind), 0o600))
+	withTestKeyStore(t, dbkey.NewStore(kc))
+	setDaemonKeyRetry(t, time.Millisecond)
+	prevDaemon := syncFlagDaemon
+	t.Cleanup(func() {
+		syncFlagDaemon = prevDaemon
+		schemaUpgradeDeferred.Store(false)
+	})
+	schemaFormat := func() int {
+		cfg, err := config.Load(w.cfgPath)
+		require.NoError(t, err)
+		return cfg.DB.SchemaFormat
+	}
+
+	// Another command: the locked key fails the pre-run.
+	syncFlagDaemon = false
+	kc.FailNext("GetWrapped", dbkey.ErrLocked)
+	require.ErrorIs(t, ensureSchemaFormat(syncCmd, nil), dbkey.ErrLocked)
+	require.False(t, schemaUpgradeDeferred.Load())
+
+	// The daemon: deferred, nothing bumped yet.
+	syncFlagDaemon = true
+	kc.FailNext("GetWrapped", dbkey.ErrLocked)
+	require.NoError(t, ensureSchemaFormat(syncCmd, nil))
+	require.True(t, schemaUpgradeDeferred.Load())
+	require.Zero(t, schemaFormat())
+
+	kc.FailNext("GetWrapped", dbkey.ErrLocked)
+	var logBuf bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	database, err := openDaemonDatabase(ctx, w.dbPath, log.New(&logBuf, "", 0))
+	require.NoError(t, err)
+	defer database.Close()
+	assert.True(t, database.Keyed())
+	assert.Equal(t, db.CurrentSchemaFormat, schemaFormat(), "the deferred upgrade ran")
+	assert.False(t, schemaUpgradeDeferred.Load())
+	assert.Equal(t, 1, strings.Count(logBuf.String(), "\n"), "one log line: %q", logBuf.String())
 }

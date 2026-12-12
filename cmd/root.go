@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/ai"
@@ -48,7 +49,25 @@ var rootCmd = &cobra.Command{
 // one-shot RunSchemaUpgrade against the live DB (idempotent) and bumps
 // the flag in config. Skips silently when no config / no DB exists. It
 // also points the LLM call records at their spool first (wireLLMUsage).
-func ensureSchemaFormat(_ *cobra.Command, _ []string) error {
+//
+// The daemon (sync --daemon) whose upgrade meets a locked key does not exit:
+// it marks the upgrade deferred and runs it in its locked-key retry loop
+// (openDaemonDatabase).
+func ensureSchemaFormat(cmd *cobra.Command, _ []string) error {
+	err := upgradeSchemaFormat()
+	if err != nil && errors.Is(err, dbkey.ErrLocked) && cmd == syncCmd && syncFlagDaemon {
+		schemaUpgradeDeferred.Store(true)
+		return nil
+	}
+	return err
+}
+
+// schemaUpgradeDeferred: the daemon's schema upgrade met a locked key and
+// waits for it in openDaemonDatabase.
+var schemaUpgradeDeferred atomic.Bool
+
+// upgradeSchemaFormat is ensureSchemaFormat's work.
+func upgradeSchemaFormat() error {
 	if _, err := os.Stat(flagConfig); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			wireLLMUsage(nil)

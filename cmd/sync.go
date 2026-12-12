@@ -822,25 +822,51 @@ var daemonKeyRetry = 30 * time.Second
 // locked key, a clean exit.
 var errStoppedWaitingForKey = errors.New("stopped while waiting for the database key")
 
-// openDaemonDatabase opens the daemon's database. A locked key is retried
-// every daemonKeyRetry, with one log line, until ctx ends
-// (errStoppedWaitingForKey). Any other error — every other key failure,
-// db.ErrNoKeySource included — is returned at once and never retried: the
-// daemon exits 1 with its sentence (printFinalError) in daemon.log.
+// openDaemonDatabase opens the daemon's database, after the schema upgrade
+// the root's pre-run deferred on a locked key (schemaUpgradeDeferred). A
+// locked key is retried every daemonKeyRetry, with one log line in all,
+// until ctx ends (errStoppedWaitingForKey). Any other error — every other
+// key failure, db.ErrNoKeySource included — is returned at once and never
+// retried: the daemon exits 1 with its sentence (printFinalError) in
+// daemon.log.
 func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
-	logged := false
-	for {
-		database, err := db.Open(path)
-		if err == nil || !errors.Is(err, dbkey.ErrLocked) {
-			return database, err
+	w := keyWait{logger: logger}
+	if schemaUpgradeDeferred.Load() {
+		if err := w.retry(ctx, upgradeSchemaFormat); err != nil {
+			return nil, fmt.Errorf("schema upgrade: %w", err)
 		}
-		if !logged {
-			logger.Printf("%s Retrying every %s.", keySentenceLocked, daemonKeyRetry)
-			logged = true
+		schemaUpgradeDeferred.Store(false)
+	}
+	var database *db.DB
+	err := w.retry(ctx, func() (err error) {
+		database, err = db.Open(path)
+		return err
+	})
+	return database, err
+}
+
+// keyWait retries an operation while the database key is locked, logging
+// the wait once.
+type keyWait struct {
+	logger *log.Logger
+	logged bool
+}
+
+// retry runs op until it succeeds or fails with anything but a locked key;
+// ctx ending while it waits is errStoppedWaitingForKey.
+func (w *keyWait) retry(ctx context.Context, op func() error) error {
+	for {
+		err := op()
+		if err == nil || !errors.Is(err, dbkey.ErrLocked) {
+			return err
+		}
+		if !w.logged {
+			w.logger.Printf("%s Retrying every %s.", keySentenceLocked, daemonKeyRetry)
+			w.logged = true
 		}
 		select {
 		case <-ctx.Done():
-			return nil, errStoppedWaitingForKey
+			return errStoppedWaitingForKey
 		case <-time.After(daemonKeyRetry):
 		}
 	}
