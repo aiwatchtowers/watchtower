@@ -147,6 +147,10 @@ type Session struct {
 	// once the reply arrived, cleared before the call removes it. A
 	// child's stop sweep spares it.
 	exporting string
+	// scratch is the tool layer's file a read is in flight on, set by the
+	// layer (holdScratch) before its call and cleared after it removed
+	// the file. A child's stop sweep spares it.
+	scratch string
 }
 
 // child is one started @playwright/mcp process and its MCP session.
@@ -592,9 +596,21 @@ func (s *Session) close() {
 // files a cancelled call left there go.
 func (s *Session) sweepAfterExit() {
 	s.sweepExports()
-	if err := removeLeftovers(s.opts.OutputDir, scratchFilePrefix, ""); err != nil {
+	s.mu.Lock()
+	keep := s.scratch
+	s.mu.Unlock()
+	if err := removeLeftovers(s.opts.OutputDir, scratchFilePrefix, keep); err != nil {
 		s.logf("sweeping scratch leftovers: %v", err) // no path: counts and errno only
 	}
+}
+
+// holdScratch marks name as the scratch file a tool layer read is in
+// flight on ("" when none): the stop sweep spares it, and the layer
+// removes it itself.
+func (s *Session) holdScratch(name string) {
+	s.mu.Lock()
+	s.scratch = name
+	s.mu.Unlock()
 }
 
 // sweepExports removes export leftovers in OutputDir, sparing the export

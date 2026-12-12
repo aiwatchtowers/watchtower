@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,9 +59,13 @@ type Layer struct {
 	logger  *log.Logger
 	nonce   func() string
 	maxFile int64 // the most of a child's file read whole
+	// holdScratch tells the session which scratch file a read is in
+	// flight on ("" once removed), so its stop sweep spares it.
+	holdScratch func(name string)
 
 	mu       sync.Mutex // held for a whole handler
 	url      string
+	tabURLs  []string
 	touched  bool // the running handler reached the child since the last probe
 	outline  *outline
 	snapshot string
@@ -71,26 +76,39 @@ type Layer struct {
 // Make exactly one per Session: its scratch sweep takes every scratch
 // file in that dir, a second layer's in-flight file included.
 func NewLayer(s *Session) *Layer {
-	return newLayer(s, s.opts.OutputDir, s.opts.Logger)
+	l := newLayer(s, s.opts.OutputDir, s.opts.Logger)
+	l.holdScratch = s.holdScratch
+	return l
 }
 
 func newLayer(c caller, dir string, logger *log.Logger) *Layer {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile}
+	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}}
 }
 
-// PageURL is the browser's location.href, as the layer's own probe read
-// it after the latest tool that reached the child. "" means unknown:
-// before the first such tool, or when the probe failed, answered what is
-// not an absolute URL, or the session failed. The caller checks it
-// against the grant after every tool and treats "" as off the grant
-// (fail closed).
+// PageURL is the current tab's URL, as the browser itself reports it
+// (the child's tab list, page.url()) after the latest tool that reached
+// the child. "" means unknown: before the first such tool, or when the
+// list was refused, did not name exactly one current tab, or its line was
+// ambiguous or not an absolute URL, or the session failed or a handler
+// panicked. The caller checks it against the grant after every tool and
+// treats "" as off the grant (fail closed).
 func (l *Layer) PageURL() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.url
+}
+
+// TabURLs are every open tab's URL from the same list, in tab order, ""
+// for a tab whose URL is unknown; nil when the list is unknown. Popups and
+// new tabs show here: the caller checks each against the grant too, ""
+// as off the grant.
+func (l *Layer) TabURLs() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.tabURLs)
 }
 
 func (l *Layer) logf(format string, args ...any) {
@@ -120,13 +138,19 @@ func newTool(name, desc string, properties props, required []string, h handler) 
 		Handle: func(ctx context.Context, l *Layer, args map[string]any) (*mcp.CallToolResult, error) {
 			l.mu.Lock()
 			defer l.mu.Unlock()
+			defer func() {
+				if p := recover(); p != nil {
+					l.url, l.tabURLs = "", nil // the browser's place is unknown
+					panic(p)
+				}
+			}()
 			l.touched = false
 			res, err := h(l, ctx, args)
 			var cr *childRefusal
 			var pf *pageFault
 			refused := errors.As(err, &cr) || errors.As(err, &pf)
 			if err != nil && !refused {
-				l.url = "" // the session failed: the browser's place is unknown
+				l.url, l.tabURLs = "", nil // the session failed: the browser's place is unknown
 				return nil, err
 			}
 			if l.touched {
@@ -218,41 +242,79 @@ func (l *Layer) call(ctx context.Context, tool string, args map[string]any) (*mc
 	return res, nil
 }
 
-// urlProbeFunc is the probe's evaluate function: fixed, no model input.
-// location.href cannot be redefined by the page (Location's members are
-// unforgeable).
-const urlProbeFunc = "() => location.href"
-
-// maxProbeBytes bounds the probe's answer; a longer URL is unknown.
-const maxProbeBytes = 64 << 10
-
-// probeURL sets l.url to the browser's location.href, or to "" (unknown)
-// when the probe is refused or answers what is not an absolute URL. Only
-// a session error is returned (l.url is "" then too).
+// probeURL sets l.url and l.tabURLs from the child's tab list
+// (browser_tabs list): the browser's own page.url() per tab, which page
+// code cannot answer for, and which a dialog does not block. Unknown ("",
+// nil) when the list is refused or cannot be read. Only a session error
+// is returned (and leaves them unknown too).
 func (l *Layer) probeURL(ctx context.Context) error {
-	l.url = ""
-	data, size, err := l.childFile(ctx, "browser_evaluate",
-		map[string]any{"function": urlProbeFunc, "format": "string"}, ".txt", maxProbeBytes)
+	l.url, l.tabURLs = "", nil
+	res, err := l.call(ctx, "browser_tabs", map[string]any{"action": "list"})
 	l.touched = false
 	var cr *childRefusal
-	var pf *pageFault
-	switch {
-	case errors.As(err, &cr) || errors.As(err, &pf):
-		l.logf("url probe refused: URL unknown")
+	if errors.As(err, &cr) {
+		l.logf("tab list refused (%d bytes): URL unknown", len(cr.text))
 		return nil
-	case err != nil:
+	}
+	if err != nil {
 		return err
-	case size > maxProbeBytes:
-		l.logf("url probe answered %d bytes: URL unknown", size)
-		return nil
 	}
-	raw := strings.TrimSpace(string(data))
-	if !absoluteURL(raw) {
-		l.logf("url probe answered no absolute URL (%d bytes): URL unknown", len(raw))
-		return nil
+	l.url, l.tabURLs = parseTabs(resultText(res))
+	if l.url == "" {
+		l.logf("tab list named no single current tab with a URL (%d tabs): URL unknown", len(l.tabURLs))
 	}
-	l.url = raw
 	return nil
+}
+
+// tabLine is the head of one line of the child's tab list (its
+// renderTabsMarkdown): "- N:", " (current)" when it is, then " [".
+var tabLine = regexp.MustCompile(`^- \d+:( \(current\))? \[`)
+
+// parseTabs reads the child's tab list: the reply must open with its
+// Result section, whose "- N: [title](url)" lines are the tabs. The title
+// is the page's, so a line is read strictly and fails closed: a trailing
+// " [crashed]" is dropped, the line must end with ")", and it must hold
+// "](" exactly once (a title or URL with its own makes it ambiguous);
+// the URL must be absolute. urls has one entry per tab, "" when unknown;
+// current is the one current tab's URL, "" unless exactly one is marked.
+func parseTabs(text string) (current string, urls []string) {
+	body, ok := strings.CutPrefix(text, "### Result\n")
+	if !ok {
+		return "", nil
+	}
+	if i := strings.Index(body, "\n### "); i >= 0 {
+		body = body[:i]
+	}
+	currents := 0
+	for _, line := range strings.Split(body, "\n") {
+		m := tabLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		u := tabURL(strings.TrimSuffix(line, " [crashed]"))
+		urls = append(urls, u)
+		if m[1] != "" {
+			currents++
+			current = u
+		}
+	}
+	if currents != 1 {
+		current = ""
+	}
+	return current, urls
+}
+
+// tabURL is the URL of one tab line, "" when the line is ambiguous or the
+// URL not absolute.
+func tabURL(line string) string {
+	if !strings.HasSuffix(line, ")") || strings.Count(line, "](") != 1 {
+		return ""
+	}
+	u := line[strings.Index(line, "](")+2 : len(line)-1]
+	if !absoluteURL(u) {
+		return ""
+	}
+	return u
 }
 
 // absoluteURL reports whether s parses as an absolute URL.
@@ -282,7 +344,11 @@ func (l *Layer) childFile(ctx context.Context, tool string, args map[string]any,
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = os.Remove(name) }()
+	l.holdScratch(name)
+	defer func() {
+		_ = os.Remove(name)
+		l.holdScratch("")
+	}()
 	a := maps.Clone(args)
 	if a == nil {
 		a = map[string]any{}
@@ -293,10 +359,9 @@ func (l *Layer) childFile(ctx context.Context, tool string, args map[string]any,
 	}
 	data, size, err := readChildFile(name, limit)
 	if errors.Is(err, fs.ErrNotExist) {
-		// The child writes the file before it replies, "" included; gone
-		// now means a restart's sweep took it: the session's failure, not
-		// empty data.
-		return nil, 0, fmt.Errorf("%s: the browser's file is gone after its reply", tool)
+		// The child writes no file for a value that is not a string and
+		// falsy (an undefined result, an absent body): no data.
+		return nil, 0, nil
 	}
 	if err != nil {
 		return nil, 0, err
@@ -325,7 +390,7 @@ const hiddenSentinel = "hidden"
 // the whole document (selector "") or of the first element matching
 // selector: "" when none matches, hiddenSentinel when hidden: it or an
 // ancestor carries the hidden attribute, aria-hidden or
-// display:none, or it is itself visibility:hidden (visibility inherits,
+// display:none, or it is itself visibility:hidden or collapse (visibility inherits,
 // and a descendant may set it back to visible, so an ancestor's does not
 // count).
 // The selector goes in as a JSON string.
@@ -335,7 +400,7 @@ func outerHTMLFunc(selector string) string {
 	}
 	quoted, _ := json.Marshal(selector) // a string always marshals
 	return fmt.Sprintf(`() => { const el = document.querySelector(%s); if (!el) return ""; `+
-		`if (getComputedStyle(el).visibility === "hidden") return "%s"; `+
+		`const v = getComputedStyle(el).visibility; if (v === "hidden" || v === "collapse") return "%s"; `+
 		`for (let n = el; n; n = n.parentElement) { `+
 		`if (n.hidden || n.getAttribute("aria-hidden") === "true" || getComputedStyle(n).display === "none") return "%s"; } `+
 		`return el.outerHTML; }`, quoted, hiddenSentinel, hiddenSentinel)
@@ -727,6 +792,9 @@ func (l *Layer) eval(ctx context.Context, args map[string]any) (*mcp.CallToolRes
 	out, err := l.childData(ctx, "browser_evaluate", map[string]any{"function": js, "format": "json"}, ".json")
 	if err != nil {
 		return nil, err
+	}
+	if len(out) == 0 {
+		return l.pageResult("(no value)", "txt")
 	}
 	return l.pageResult(string(out), "json")
 }

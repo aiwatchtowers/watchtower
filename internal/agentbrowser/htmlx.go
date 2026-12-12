@@ -559,7 +559,10 @@ var tableNote = fmt.Sprintf("table cut at %d cells or %d bytes of text", maxTabl
 // covered from above, as browsers place them. Past b, the grid stops and
 // note says so.
 func tableRows(t *html.Node, b *tableBudget) (rows []tableRow, note string) {
-	for _, g := range rowGroups(t) {
+	if b.full {
+		return nil, tableNote
+	}
+	for _, g := range rowGroups(t, b) {
 		if b.full {
 			break
 		}
@@ -578,13 +581,14 @@ type rowGroup struct {
 
 // rowGroups are t's shown row groups in order; rows straight under t
 // (the parser puts them in a tbody, a fragment may not) make their own.
-func rowGroups(t *html.Node) []rowGroup {
+func rowGroups(t *html.Node, b *tableBudget) []rowGroup {
 	var groups []rowGroup
 	var loose []*html.Node
 	shown := func(c *html.Node, tag string) bool {
 		return c.Type == html.ElementNode && c.Data == tag && !skipped(c)
 	}
 	for c := t.FirstChild; c != nil; c = c.NextSibling {
+		b.steps++
 		switch {
 		case shown(c, "tr"):
 			loose = append(loose, c)

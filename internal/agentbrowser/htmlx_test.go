@@ -295,6 +295,13 @@ func TestTableBudgetIsShared(t *testing.T) {
 	rows, note = tableRows(firstTable(t, one), b)
 	assert.Len(t, rows, 5, "what is left of the budget")
 	assert.NotEmpty(t, note)
+
+	// Once spent, a later table is not even walked.
+	steps := b.steps
+	rows, note = tableRows(firstTable(t, one), b)
+	assert.Empty(t, rows)
+	assert.NotEmpty(t, note)
+	assert.Equal(t, steps, b.steps)
 }
 
 // A wide row followed by many empty rows costs per cell, not per row times

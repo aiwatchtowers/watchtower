@@ -41,13 +41,27 @@ type fakeChild struct {
 	callErr   error             // every call fails with it
 	onCall    func(tool string) // runs before each answer
 	dropFile  map[string]bool   // tool -> answers without writing its file
+	answered  func(tool string) // runs after a tool wrote its file, before the reply
+	dialog    bool              // a dialog is open: every tool but browser_tabs is refused
 
-	// The URL probe: kept out of calls, answered with probeOut (f.url
-	// when nil), refused with probeErr, failed with probeCallErr.
+	// The URL probe (browser_tabs list), kept out of calls: without tabs
+	// it lists one current tab at probeOut (f.url when nil); tabsText
+	// replaces its whole reply; probeErr refuses it, probeCallErr fails it.
 	probes       int
 	probeOut     *string
+	tabs         []fakeTab
+	tabsText     *string
 	probeErr     string
 	probeCallErr error
+}
+
+type fakeTab struct {
+	title, url       string
+	current, crashed bool
+}
+
+func isProbe(tool string, args map[string]any) bool {
+	return tool == "browser_tabs" && args["action"] == "list"
 }
 
 type fakeCall struct {
@@ -57,7 +71,7 @@ type fakeCall struct {
 
 func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
 	f.mu.Lock()
-	if fn, _ := args["function"].(string); tool != "browser_evaluate" || fn != urlProbeFunc {
+	if !isProbe(tool, args) {
 		f.calls = append(f.calls, fakeCall{tool, args})
 	}
 	f.mu.Unlock()
@@ -67,8 +81,12 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 	if f.callErr != nil {
 		return nil, f.callErr
 	}
-	if fn, _ := args["function"].(string); tool == "browser_evaluate" && fn == urlProbeFunc {
-		return f.probe(args)
+	if isProbe(tool, args) {
+		return f.probe()
+	}
+	if f.dialog { // as the child's tab tools answer under a modal state
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "### Error\nError: Tool \"" + tool +
+			"\" does not handle the modal state.\n### Modal state\n- [\"alert\" dialog with message \"Saved\"]: can be handled by browser_handle_dialog"}}}, nil
 	}
 	page := "\n### Page\n- Page URL: " + f.url + "\n- Page Title: Example\n"
 	if msg, ok := f.toolErr[tool]; ok {
@@ -126,11 +144,14 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 	case "browser_take_screenshot":
 		write(f.png)
 	}
+	if f.answered != nil {
+		f.answered(tool)
+	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\ndone" + page}}}, nil
 }
 
-// probe answers the layer's URL probe: its result into the call's file.
-func (f *fakeChild) probe(args map[string]any) (*mcp.CallToolResult, error) {
+// probe answers the layer's URL probe like the child's browser_tabs list.
+func (f *fakeChild) probe() (*mcp.CallToolResult, error) {
 	f.mu.Lock()
 	f.probes++
 	f.mu.Unlock()
@@ -140,15 +161,30 @@ func (f *fakeChild) probe(args map[string]any) (*mcp.CallToolResult, error) {
 	if f.probeErr != "" {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "### Error\n" + f.probeErr}}}, nil
 	}
-	assert.Equal(f.t, "string", args["format"])
-	out := f.url
-	if f.probeOut != nil {
-		out = *f.probeOut
+	if f.tabsText != nil {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: *f.tabsText}}}, nil
 	}
-	name, _ := args["filename"].(string)
-	require.Equal(f.t, f.dir, filepath.Dir(name))
-	require.NoError(f.t, os.WriteFile(name, []byte(out), 0o600))
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\ndone"}}}, nil
+	tabs := f.tabs
+	if tabs == nil {
+		u := f.url
+		if f.probeOut != nil {
+			u = *f.probeOut
+		}
+		tabs = []fakeTab{{title: "Example", url: u, current: true}}
+	}
+	var lines []string
+	for i, tab := range tabs {
+		line := fmt.Sprintf("- %d:", i)
+		if tab.current {
+			line += " (current)"
+		}
+		line += " [" + tab.title + "](" + tab.url + ")"
+		if tab.crashed {
+			line += " [crashed]"
+		}
+		lines = append(lines, line)
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\n" + strings.Join(lines, "\n")}}}, nil
 }
 
 // callList is the calls made, the URL probes left out.
@@ -330,7 +366,7 @@ func TestOuterHTMLFuncQuotesTheSelector(t *testing.T) {
 	}
 	// visibility is inherited and a descendant may set it back to visible,
 	// so only the element's own counts.
-	assert.Contains(t, fn, `getComputedStyle(el).visibility === "hidden"`)
+	assert.Contains(t, fn, `const v = getComputedStyle(el).visibility; if (v === "hidden" || v === "collapse") return "`+hiddenSentinel+`"`)
 	assert.NotContains(t, fn, `(n).visibility`)
 	assert.NotContains(t, fn, `s.visibility`)
 }
@@ -711,7 +747,7 @@ func TestPageURLUnknownWhenTheProbeFails(t *testing.T) {
 	assert.Equal(t, "", l.PageURL())
 
 	f.probeErr = ""
-	for _, bad := range []string{"", "not a url", "/relative/path", "https://example.com/" + strings.Repeat("a", maxProbeBytes)} {
+	for _, bad := range []string{"", "not a url", "/relative/path"} {
 		callTool(t, l, "browser_eval", map[string]any{"js": "1"})
 		require.NotEqual(t, "", l.PageURL())
 		f.probeOut = &bad
@@ -734,7 +770,7 @@ func TestProbeSessionErrorIsReturned(t *testing.T) {
 	f := &fakeChild{html: "<p>x</p>", evalOut: "1"}
 	l, _ := newTestLayer(t, f)
 	callTool(t, l, "browser_eval", map[string]any{"js": "1"})
-	f.probeCallErr = fmt.Errorf("calling browser_evaluate: %w", ErrRestarted)
+	f.probeCallErr = fmt.Errorf("calling browser_tabs: %w", ErrRestarted)
 	_, err := callToolErr(l, "browser_eval", map[string]any{"js": "1"})
 	require.ErrorIs(t, err, ErrRestarted)
 	assert.Equal(t, "", l.PageURL())
@@ -756,14 +792,130 @@ func TestNoProbeWithoutAChildCall(t *testing.T) {
 	assert.Zero(t, f.probes)
 }
 
-// The child always writes the file it is given; a file gone after its
-// reply was swept by a restart, a session error, never empty data.
-func TestVanishedChildFileIsASessionError(t *testing.T) {
-	f := &fakeChild{evalOut: "1", dropFile: map[string]bool{"browser_evaluate": true}}
+// The child writes nothing for a value that is not a string and falsy
+// (an absent body, an undefined result): a missing file is no data.
+func TestMissingChildFileIsNoData(t *testing.T) {
+	f := &fakeChild{dropFile: map[string]bool{"browser_evaluate": true, "browser_network_request": true},
+		network: "1. [GET] https://example.com/api/a => [200] OK"}
 	l, _ := newTestLayer(t, f)
-	_, err := callToolErr(l, "browser_eval", map[string]any{"js": "1"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "browser_evaluate: the browser's file is gone after its reply")
+	res := callTool(t, l, "browser_eval", map[string]any{"js": "undefined"})
+	assert.False(t, res.IsError)
+	assert.Equal(t, "(no value)", unwrapped(t, resText(t, res)))
+	res = callTool(t, l, "browser_network", map[string]any{"body": true})
+	assert.False(t, res.IsError)
+	assert.Contains(t, unwrapped(t, resText(t, res)), "#1 response body: none")
+}
+
+// A stop sweep while a read is in flight spares the file the layer holds:
+// the read gets what the child wrote, and the layer removes it after.
+func TestHeldScratchFileSurvivesTheStopSweep(t *testing.T) {
+	f := &fakeChild{html: "<p>Kept text</p>"}
+	l, _ := newTestLayer(t, f)
+	var held []string
+	l.holdScratch = func(name string) { held = append(held, name) }
+	f.answered = func(string) {
+		// What Session.sweepAfterExit does when the child exits now.
+		require.NoError(t, removeLeftovers(f.dir, scratchFilePrefix, held[len(held)-1]))
+	}
+	res := callTool(t, l, "browser_read", nil)
+	assert.Equal(t, "Kept text", unwrapped(t, resText(t, res)))
+	require.Len(t, held, 2)
+	assert.NotEmpty(t, held[0])
+	assert.Empty(t, held[1], "released once read")
+	noScratchLeft(t, f.dir)
+}
+
+// PageURL comes from the browser's own tab list (page.url()), never from
+// page-run code or a page-set title.
+func TestPageTitleCannotMoveTheURL(t *testing.T) {
+	f := &fakeChild{html: "<p>x</p>", tabs: []fakeTab{
+		{title: "x](https://good.example.com)", url: "https://evil.example.net/", current: true},
+	}}
+	l, _ := newTestLayer(t, f)
+	callTool(t, l, "browser_read", nil)
+	assert.Equal(t, "", l.PageURL(), "an ambiguous line is unknown")
+	assert.Equal(t, []string{""}, l.TabURLs())
+}
+
+func TestTabURLsListPopups(t *testing.T) {
+	f := &fakeChild{html: "<p>x</p>", tabs: []fakeTab{
+		{title: "Docs", url: "https://example.com/docs", current: true},
+		{title: "Popup", url: "https://elsewhere.example.org/p"},
+	}}
+	l, _ := newTestLayer(t, f)
+	callTool(t, l, "browser_click", map[string]any{"target": "e1"})
+	assert.Equal(t, "https://example.com/docs", l.PageURL())
+	assert.Equal(t, []string{"https://example.com/docs", "https://elsewhere.example.org/p"}, l.TabURLs())
+}
+
+// A click that opens a dialog stands; tab tools are refused under the
+// dialog but the tab list answers, so the URL stays known.
+func TestDialogKeepsTheURL(t *testing.T) {
+	f := &fakeChild{html: "<p>x</p>"}
+	l, _ := newTestLayer(t, f)
+	f.onCall = func(tool string) {
+		if tool == "browser_evaluate" { // the outline read after the click
+			f.dialog = true
+		}
+	}
+	res := callTool(t, l, "browser_click", map[string]any{"target": "e1"})
+	assert.False(t, res.IsError)
+	assert.Contains(t, unwrapped(t, resText(t, res)), "outline unavailable")
+	assert.Equal(t, "https://example.com/docs", l.PageURL())
+
+	res = callTool(t, l, "browser_eval", map[string]any{"js": "1"})
+	assert.True(t, res.IsError)
+	assert.Equal(t, "https://example.com/docs", l.PageURL())
+}
+
+// A handler that panics leaves the URL unknown.
+func TestPanicLeavesTheURLUnknown(t *testing.T) {
+	f := &fakeChild{html: "<p>x</p>"}
+	l, _ := newTestLayer(t, f)
+	callTool(t, l, "browser_read", nil)
+	require.NotEmpty(t, l.PageURL())
+	f.onCall = func(tool string) {
+		if tool == "browser_click" {
+			panic("boom")
+		}
+	}
+	assert.Panics(t, func() { _, _ = callToolErr(l, "browser_click", map[string]any{"target": "e1"}) })
+	assert.Equal(t, "", l.PageURL())
+	assert.Nil(t, l.TabURLs())
+}
+
+func TestParseTabs(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		current    string
+		urls       []string
+	}{
+		{"one tab", "### Result\n- 0: (current) [Docs](https://example.com/docs)",
+			"https://example.com/docs", []string{"https://example.com/docs"}},
+		{"popup", "### Result\n- 0: (current) [A](https://example.com/a)\n- 1: [P](https://elsewhere.example.org/p)",
+			"https://example.com/a", []string{"https://example.com/a", "https://elsewhere.example.org/p"}},
+		{"crashed", "### Result\n- 0: (current) [A](https://example.com/a) [crashed]",
+			"https://example.com/a", []string{"https://example.com/a"}},
+		{"url with parens", "### Result\n- 0: (current) [W](https://example.com/wiki/Go_(language))",
+			"https://example.com/wiki/Go_(language)", []string{"https://example.com/wiki/Go_(language)"}},
+		{"title planting a link", "### Result\n- 0: (current) [x](https://good.example.com)](https://evil.example.net/)",
+			"", []string{""}},
+		{"url with ](", "### Result\n- 0: (current) [x](https://example.com/a](b)",
+			"", []string{""}},
+		{"two current", "### Result\n- 0: (current) [A](https://example.com/a)\n- 1: (current) [B](https://example.com/b)",
+			"", []string{"https://example.com/a", "https://example.com/b"}},
+		{"no current", "### Result\n- 0: [A](https://example.com/a)", "", []string{"https://example.com/a"}},
+		{"isolated context", "### Result\n- 0: (current) [A](https://example.com/a) [isolatedContext: x]", "", []string{""}},
+		{"relative", "### Result\n- 0: (current) [A](/a)", "", []string{""}},
+		{"no tabs", "### Result\nNo open tabs. Navigate to a URL to create one.", "", nil},
+		{"not a result", "### Error\n- 0: (current) [A](https://example.com/a)", "", nil},
+		{"other sections ignored", "### Result\n- 0: (current) [A](https://example.com/a)\n### Page\n- 1: (current) [B](https://evil.example.net/)",
+			"https://example.com/a", []string{"https://example.com/a"}},
+	} {
+		cur, urls := parseTabs(c.text)
+		assert.Equal(t, c.current, cur, c.name)
+		assert.Equal(t, c.urls, urls, c.name)
+	}
 }
 
 // What the page causes is a refusal (IsError), never a Go error: Go errors

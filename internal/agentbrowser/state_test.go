@@ -259,6 +259,22 @@ func TestStop_SweepsScratchFiles(t *testing.T) {
 	require.FileExists(t, kept, "kept outputs are T4's to clear")
 }
 
+// A stop while the tool layer reads a scratch file spares that file.
+func TestStop_SparesTheHeldScratchFile(t *testing.T) {
+	st := newStub(t, nil)
+	s := st.start(t)
+	dir := st.opts.OutputDir
+	held := filepath.Join(dir, scratchFilePrefix+"held.html")
+	other := filepath.Join(dir, scratchFilePrefix+"other.html")
+	for _, p := range []string{held, other} {
+		require.NoError(t, os.WriteFile(p, []byte("<p>page</p>"), 0o600))
+	}
+	s.holdScratch(held)
+	s.Stop()
+	require.FileExists(t, held)
+	require.NoFileExists(t, other)
+}
+
 // Each sweep takes only its own prefix: the layer's scratch sweep spares
 // kept outputs and exports, the export sweep spares the layer's files.
 func TestSweepsSpareEachOthersFiles(t *testing.T) {
