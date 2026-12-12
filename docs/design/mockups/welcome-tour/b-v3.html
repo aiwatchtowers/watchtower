@@ -332,6 +332,9 @@ LIFE.wor=(()=>{const z=Zp('wor');const g=el('g',{},gLife);
 /* Center: the three zone lives start at once, then pour into the stories' chains */
 const CORE_MERGE=0.9; /* when the bridges start */
 LIFE.core=(()=>{const g=el('g',{},gLife);const HUB=60;
+ /* every path drawn as a zone's sector (fill, substrates, clips) — they close their gaps together */
+ const SEC=Z.map(z=>{const d0=arc(R0,R1,z.a0+1.5,z.a1-1.5);return{z,els:[...svg.querySelectorAll('path')].filter(e=>e.getAttribute('d')===d0)};});
+ let gapK=-1;const setGap=k=>{if(Math.abs(k-gapK)<.002)return;gapK=k;SEC.forEach(({z,els})=>{const gp=1.5*(1-k);const d=arc(R0-8*k,R1,z.a0+gp,z.a1-gp);els.forEach(e=>e.setAttribute('d',d));});};
  const STY={com:{col:'#4c9bff',n:3},kno:{col:'#b57bff',n:3},wor:{col:'#e0a45c',n:3}};
  const B={};const ALL=[];
  ['com','kno','wor'].forEach((zid,zi)=>{const z=Zp(zid);const mods=z.mods.slice().sort((a,b)=>Math.hypot(POS[a][0]-CX,POS[a][1]-CY)-Math.hypot(POS[b][0]-CX,POS[b][1]-CY)).slice(0,STY[zid].n);B[zid]=[];
@@ -356,7 +359,8 @@ LIFE.core=(()=>{const g=el('g',{},gLife);const HUB=60;
    else if(zid==='kno'){el('circle',{r:3,fill:'#f1e4ff'},gg);}else{el('rect',{x:-7,y:-5.5,width:14,height:11,rx:2,fill:'#1a1408',stroke:'#ffd08a','stroke-width':1.3},gg);const t=el('text',{x:0,y:3.5,'text-anchor':'middle','font-size':8,'font-weight':700},gg);t.textContent='▢';t.style.fill='#ffd08a';}};
  const spawn=()=>{const zid=['com','kno','wor'][Math.floor(Math.random()*3)];const a=B[zid][Math.floor(Math.random()*B[zid].length)];const nz=Math.random()<.75?NEXT[zid]:NEXT[NEXT[zid]];const b=B[nz][Math.floor(Math.random()*B[nz].length)];
    const gg=el('g',{},g);shape(gg,zid);T.push({gg,a,b,t:0,leg:0,sp:rnd(.011,.016),nz});};
- return{g,reset(){T.forEach(x=>x.gg.remove());T.length=0;},draw(gw,ds,now,t){if(t===undefined)return;const on=1-ds;
+ return{g,setGap,reset(){T.forEach(x=>x.gg.remove());T.length=0;},draw(gw,ds,now,t){if(t===undefined)return;const on=1-ds;
+   {const k=Math.max(0,Math.min(1,(t-.15)/.7));const e=k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;setGap(e*on);}
    ALL.forEach(br=>{const k=Math.max(0,Math.min(1,(t-CORE_MERGE-br.t0)/.6));const e=1-Math.pow(1-k,3);const v=ds>0?e*on:e;
      br.parts.forEach(pp=>{if(pp._l){pp.style.strokeDashoffset=pp._l*(1-v);}else pp.style.opacity=(k>.98?on:0).toFixed(2);});
      if(k>=1&&!br.landed){br.landed=1;hubFlash=1;}if(t<CORE_MERGE)br.landed=0;});
@@ -384,7 +388,7 @@ function lifeTick(now){LBL.forEach(l=>l.t.style.opacity=l.sec.classList.contains
    if(want){if(s.ds>0){s.ds=0;s.gw=0;}s.gw=Math.min(1,s.gw+(SHOT?1:.014));s.on=true;}
    else if(s.on){s.ds=Math.min(1,s.ds+(INWARD?.02:.028));if(s.ds>=1){s.on=false;s.gw=0;}}
    LIFE[id].g.style.display=s.on||want?'':'none';if(s.on||want)LIFE[id].draw(s.gw,s.on&&!want?s.ds:0,now);if(!s.on&&!want)s.ds=0;});
- LIFE.core.g.style.display=cs.on?'':'none';if(cs.on)LIFE.core.draw(1,coreWant?0:cs.ds,now,ct);
+ LIFE.core.g.style.display=cs.on?'':'none';if(!cs.on)LIFE.core.setGap(0);if(cs.on)LIFE.core.draw(1,coreWant?0:cs.ds,now,ct);
  requestAnimationFrame(lifeTick);}
 let INWARD=0;
 let FORCE=null;requestAnimationFrame(lifeTick);
