@@ -343,7 +343,7 @@ holds carries the key across.
   says it also helps if this Mac stops working and the folder is recovered from another copy.
 - The same action at any other time is the insurance use (b1): same button, same command.
 - **Creating again replaces** the file: new salt, new phrase, and the old phrase stops working.
-- **Forget recovery phrase** (Desktop button with a confirm alert; `watchtower db key recovery forget`)
+- **Forget Recovery Phrase…** (Desktop button with a confirm alert; `watchtower db key recovery forget`)
   deletes `dbkey.recovery`. Copies of the folder made earlier still hold the old file and still open with
   the old phrase; the alert says so.
 
@@ -365,7 +365,7 @@ holds carries the key across.
   deleting the file would remove the insurance without retiring the phrase. The success text suggests
   making a new phrase or forgetting it once the move is done.
 - **Failure exits** (each with a sentence, and a test):
-  - wrong phrase (or a damaged file that still parses): "That phrase doesn't open this recovery file."
+  - wrong phrase (or a damaged file that still parses): "That phrase doesn't open this recovery file. Check it and try again."
     Nothing is written; the owner can try again. There is no lockout: at 120 bits an online guessing
     rate is irrelevant;
   - not a phrase (bad characters or length): reported before any derivation;
@@ -477,7 +477,7 @@ A login password change does not lose it.
   - **recovery file present and matching the sidecar's `key_id`:** **Enter recovery phrase…** first
     (§5.8), then **Start fresh** and **Quit**. Body: "The key that opens it stays on the Mac that
     created it. Enter the recovery phrase you made on your old Mac.";
-  - **no recovery file:** **Start fresh**, **Check Again** and **Quit**. Body: "This folder has no
+  - **no recovery file:** **Start fresh**, **Check Again** and **Quit**. Body: "The key that opens it stays on the Mac that created it, and this folder has no
     recovery file. If your old Mac still works, open Watchtower there, choose Settings → System →
     Database → Prepare to move to a new Mac…, then move again or copy its `dbkey.recovery` into this
     workspace folder and choose Check Again. Otherwise, start fresh.";
@@ -502,7 +502,62 @@ A login password change does not lose it.
 
 **Mockups** of every screen in §5.8 and §8 (the key screen variants, Start fresh, Enter recovery phrase,
 Settings → System → Database, Prepare to move, Forget): [2026-12-12-db-encryption-mockups.html](2026-12-12-db-encryption-mockups.html);
-shots of the host screens: [assets/2026-12-12-db-encryption/](assets/2026-12-12-db-encryption/).
+shots of the host screens: [assets/2026-12-12-db-encryption/](assets/2026-12-12-db-encryption/). Settings → System has
+no shot: rendering it reads the live install, so the mockup draws its existing sections dimmed.
+
+### 8.1 UI text and layout (canonical)
+
+This list is the source for every string and layout choice of the new screens. The plan's tasks and the
+mockups follow it; where they differ, this list wins. Dates use the system's medium date style
+("Dec 14, 2026").
+
+- **Key screen** (main window, where `AmbiguousWorkspaceView` shows today; the app icon above the title
+  as there). Title: "Watchtower can't unlock its database on this Mac." Default button per variant:
+  recovery file ready → **Enter recovery phrase…**; no file, damaged, other database, wrong key →
+  **Check Again**; locked to the signed app → **Quit**; key not available yet and couldn't read its key →
+  **Try Again**.
+  - No recovery file, body: "The key that opens it stays on the Mac that created it, and this folder has
+    no recovery file. If your old Mac still works, open Watchtower there, choose Settings → System →
+    Database → Prepare to move to a new Mac…, then move again or copy its `dbkey.recovery` into this
+    workspace folder and choose Check Again. Otherwise, start fresh."
+  - Damaged: "This folder's recovery file is damaged and can't be used. If your old Mac still works, make
+    a new recovery phrase there and move again. Otherwise, start fresh." Other database: the same with
+    "belongs to a different Watchtower database" in place of "is damaged and can't be used".
+  - Locked to the signed app, the title is replaced by the §5.4 sentence; **Quit** only.
+  - Key not available yet, title: "Watchtower's database key is not available yet." **Try Again**, **Quit**.
+  - Couldn't read its key, title: "Watchtower couldn't read its database key."; secondary text
+    "OSStatus <n>"; **Try Again**, **Report a Problem…** (the app's existing item), **Quit**.
+- **Start fresh confirm** (alert over the key screen). Title "Start fresh?"; message "Your current
+  database is kept as an unreadable file and Watchtower starts empty. Accounts need to be connected
+  again."; **Start Fresh** (destructive, default) and **Cancel**.
+- **Enter recovery phrase sheet.** Title "Enter your recovery phrase"; a monospace field, hint "24
+  letters and digits, in six groups of four"; **Cancel**, **Unlock** (disabled until the input normalizes
+  to a phrase). Working: a spinner and "Unlocking…", the field disabled, Cancel and Unlock hidden. Wrong
+  phrase: "That phrase doesn't open this recovery file. Check it and try again." under the field, the
+  text kept. Done, title "Unlocked": "Your accounts keep working. Pair your iPhone again in Settings →
+  Mobile. Your recovery phrase still works with copies of this folder: once you've moved, make a new one
+  or forget it in Settings → System → Database." **Continue**.
+- **Settings → System → Database** (a new section between Workspace and AI). Rows, each a label line:
+  "Encrypted · the key stays on this Mac" (or "Encrypted with a development key (not bound to this Mac).
+  Migration Assistant carries it as it is." / "Not encrypted yet. Migration Assistant carries it as it
+  is."); for a `mac` key a second line "Recovery phrase: not set up" / "Recovery phrase: set up on
+  <date>" / "Recovery phrase: damaged — make a new one" / "Recovery phrase: belongs to another database —
+  make a new one"; after an unlock "Restored on this Mac on <date>". Buttons on the right of the section,
+  `mac` key only: **Forget Recovery Phrase…** (only with a recovery file) and **Prepare to move to a new
+  Mac…**.
+- **Forget confirm** (alert). Title "Forget the recovery phrase?"; message "The recovery file is deleted
+  from this Mac. Copies of your Watchtower folder made earlier still open with the old phrase.";
+  **Forget** (destructive) and **Cancel** (default).
+- **Prepare sheet.** Title "Prepare to move to a new Mac" in every state. Intro: the text drawn in the
+  mockups (5a), plus "This replaces your current recovery phrase; the old one stops working with this
+  Mac's file." when a file exists; **Cancel** and **Create Recovery Phrase** / **Replace Recovery
+  Phrase**. Working: a spinner, no buttons. Phrase: the phrase in six monospace groups, "Write it down or
+  save it in your password manager. Watchtower can't show it again.", **Copy** (its label reads
+  "Copied" for two seconds) and **Done**. Error: the CLI's sentence and **Close**.
+- **Home card** (only with O7 (b)): at the top of Home, above the first zone, once after onboarding.
+  Text "Your Watchtower data is locked to this Mac. Create a recovery phrase so you can move it to a new
+  Mac."; **Create Recovery Phrase…** opens Settings → System → Database with the Prepare sheet open;
+  **Not Now** dismisses it for good.
 
 ## 9. Plaintext copies around the database (list only — #604 decides)
 
@@ -671,7 +726,7 @@ rule keeps numbers read off an install out of the repo.
 **O7. Do new Stage 2 installs learn about the recovery phrase?** Without one, a lost or replaced Mac
 means the local-only data (boards, asks, chats, automations, transcripts, memory) is gone.
 - (a) Only the guide page, a Learn card, and the Settings → System → Database status line
-  ("No recovery phrase").
+  ("Recovery phrase: not set up").
 - (b) (a) plus a one-time card on Home after onboarding: "Your Watchtower data is locked to this Mac.
   Create a recovery phrase so you can move it to a new Mac." with **Create Recovery Phrase…** and
   **Not Now**. Dismissed once, never shown again.

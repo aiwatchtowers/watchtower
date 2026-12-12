@@ -187,7 +187,7 @@
       <div class="key">
         <div class="h">Watchtower couldn't read its database key.</div>
         <div class="s">OSStatus -25293</div>
-        <div class="btns"><span class="btn">Try Again</span><span class="btn">Report a Problem</span><span class="btn">Quit</span></div>
+        <div class="btns"><span class="btn">Try Again</span><span class="btn">Report a Problem…</span><span class="btn">Quit</span></div>
       </div>
     </div>
     <figcaption><b>1h. Couldn't read its key</b>Task 13 <code>.keychain</code> / <code>.sidecarCorrupt</code>: the OSStatus in secondary text (the number is a sample). Host: main window.</figcaption>
@@ -203,8 +203,9 @@
         <div class="btns"><span class="btn">Start fresh</span><span class="btn">Check Again</span><span class="btn">Quit</span></div>
       </div>
       <div class="dim"><div class="alert">
+        <p><b>Start fresh?</b></p>
         <p>Your current database is kept as an unreadable file and Watchtower starts empty. Accounts need to be connected again.</p>
-        <div class="btns"><span class="btn primary">Start fresh</span><span class="btn">Cancel</span></div>
+        <div class="btns"><span class="btn primary danger">Start Fresh</span><span class="btn">Cancel</span></div>
       </div></div>
     </div>
     <figcaption><b>2. Start fresh, confirm</b>Over any key screen that offers Start fresh (1a–1e). On confirm, <code>watchtower db start-fresh --json</code> renames the database files, <code>dbkey.json</code> and <code>dbkey.recovery</code> to <code>&lt;name&gt;.unreadable-&lt;date&gt;</code> (never deleted) and onboarding runs.</figcaption>
@@ -378,8 +379,9 @@
         <div class="grp"><div class="r"><span class="k">Encrypted · the key stays on this Mac</span></div></div>
       </div>
       <div class="dim"><div class="alert">
+        <p><b>Forget the recovery phrase?</b></p>
         <p>The recovery file is deleted from this Mac. Copies of your Watchtower folder made earlier still open with the old phrase.</p>
-        <div class="btns"><span class="btn danger">Forget</span><span class="btn">Cancel</span></div>
+        <div class="btns"><span class="btn danger">Forget</span><span class="btn primary">Cancel</span></div>
       </div></div>
     </div>
     <figcaption><b>4g. Forget Recovery Phrase… confirm</b>Forget runs <code>watchtower db key recovery forget</code>; a failure shows the CLI's sentence in the alert.</figcaption>

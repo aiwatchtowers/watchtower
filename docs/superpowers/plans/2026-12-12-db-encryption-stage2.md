@@ -1197,6 +1197,8 @@ never keys).
 
 ## Task 13: Desktop launch — the key screen and Start fresh
 
+Strings, default buttons and layout: spec §8.1 (canonical; it wins over any wording below). Mockups: `docs/superpowers/specs/2026-12-12-db-encryption-mockups.html`.
+
 Depends on: Task 12, Task 5.
 
 Files:
@@ -1243,7 +1245,7 @@ Behaviour:
   - **`.locked`:** "Watchtower's database key is not available yet." **Try
     Again** (re-runs `migrateCompactOpen`) and **Quit**.
   - **`.keychain` / `.sidecarCorrupt`:** "Watchtower couldn't read its database
-    key." The OSStatus in secondary text, **Try Again**, **Report a Problem**
+    key." The OSStatus in secondary text, **Try Again**, **Report a Problem…**
     and **Quit**.
 
 Tests:
@@ -1267,6 +1269,8 @@ Contracts: the CLI's `db start-fresh --json` keys; the `DatabaseKeyCopy`
 sentences against Task 5's (Task 11 test).
 
 ## Task 14: Desktop — the recovery file reader and Enter recovery phrase
+
+Strings, default buttons and layout: spec §8.1 (canonical; it wins over any wording below). Mockups: `docs/superpowers/specs/2026-12-12-db-encryption-mockups.html`.
 
 Depends on: Task 7, Task 11, Task 13.
 
@@ -1381,6 +1385,8 @@ Commands: `make test-swift FILTER='DatabaseRecoveryFixtureTests|RecoveryPhraseTe
 Contracts: Task 7's fixture, JSON lines, error codes and `--phrase-stdin`.
 
 ## Task 15: Desktop — Settings → System → Database and Prepare to move
+
+Strings, default buttons and layout: spec §8.1 (canonical; it wins over any wording below). Mockups: `docs/superpowers/specs/2026-12-12-db-encryption-mockups.html`.
 
 Depends on: Task 7, Task 12, Task 14.
 
@@ -1752,7 +1758,7 @@ Open, answered in ask #1221 (spec §12.1 has the options and what changes on a r
   verdict and sizes into the feature note (spec §10 said "in the plan"; the
   house rule keeps install-derived numbers out of the repo).
 - **O7 (Tasks 15, 17).** Recommended (b): new installs get, besides the guide
-  page, a Learn card and the Settings status line "No recovery phrase", a
+  page, a Learn card and the Settings status line "Recovery phrase: not set up", a
   one-time Home card after onboarding: "Your Watchtower data is locked to this
   Mac. Create a recovery phrase so you can move it to a new Mac." with
   **Create Recovery Phrase…** and **Not Now** (dismissed once, never shown
@@ -1787,7 +1793,7 @@ Visible changes:
   - wrong key: Start fresh, Check Again, Quit;
   - "locked to the signed app": Quit only;
   - "key not available yet": Try Again, Quit;
-  - "couldn't read its key": Try Again, Report a Problem, Quit.
+  - "couldn't read its key": Try Again, Report a Problem…, Quit.
 - **V2.** **Start fresh** confirm alert. Files (with `dbkey.recovery`) are
   renamed `.unreadable-<date>`, never deleted.
 - **V3.** **Settings → System → Database** (new section in the existing System
