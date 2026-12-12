@@ -43,6 +43,10 @@ enum MobileSettingsShotFixtures {
         case linkWithoutICloudRelay = "mobileSettingsLinkWithoutICloud-relay"
         case linkWithoutICloudNoRelay = "mobileSettingsLinkWithoutICloud-noRelay"
 
+        // #2865 Task 2 (mockup frame 3): a row with its work-alerts and in-touch lines and a typing request.
+        case phoneRowFacts = "mobilePhoneRowFacts"
+        case phoneRowFactsNarrow = "mobilePhoneRowFacts-narrow"
+
         var name: String {
             switch self {
             case .empty: "mobileSettingsEmpty"
@@ -63,6 +67,8 @@ enum MobileSettingsShotFixtures {
         var size: NSSize {
             switch self {
             case .narrow: NSSize(width: 380, height: 760)
+            case .phoneRowFacts: NSSize(width: 640, height: 520)
+            case .phoneRowFactsNarrow: NSSize(width: 320, height: 760)
             case .keptRecordingsNarrow: NSSize(width: 380, height: 900)
             case .loading, .error, .off, .swiftBesideGo: NSSize(width: 640, height: 140)
             case .iCloud: NSSize(width: 640, height: 520)
@@ -164,6 +170,8 @@ enum MobileSettingsShotFixtures {
                 .init(uploadID: "u-2", status: "failed", errorClass: "transcription_failed")
             ])
             model.present(status: running(kept: kept), phones: [phones[0]], jobs: jobs)
+        case .phoneRowFacts, .phoneRowFactsNarrow:
+            model.present(status: running(), phones: [factsPhone()], jobs: nil)
         default:
             let (status, phones) = indicators(frame)
             model.present(status: status, phones: phones, jobs: nil)
@@ -171,6 +179,15 @@ enum MobileSettingsShotFixtures {
         return AnyView(MobileSettingsView(model: model)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .detailBackground())
+    }
+
+    private static func factsPhone() -> MobileHubCLI.Phone {
+        MobileHubCLI.Phone(
+            deviceID: "AAAA0001", name: "iPhone A", scope: "shared", linkedAt: now.addingTimeInterval(-21 * 86_400),
+            typingAllowed: false, typingRequested: true, permissionsAllowed: true, permissionsRequested: false,
+            startSessionsAllowed: true, startSessionsGranted: true, transport: "cloudkit", alerts: "accepted",
+            model: "iPhone 18 Pro", appVersion: "0.31.0", lastContactAt: now.addingTimeInterval(-300), workAlertsOff: true
+        )
     }
 
     static func pairing(_ shot: Pairing) -> AnyView {

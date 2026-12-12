@@ -59,6 +59,9 @@ final class MobileSettingsModel {
         var undeliveredLine: HubLine?
         var mailboxLine: HubLine?
         var alertsLine: HubLine?
+        /// The phone's own facts (spec 2026-12-12 §3): its work-alerts switch and when the hub last heard from it.
+        var workAlertsLine: HubLine?
+        var inTouchLine: HubLine?
     }
 
     struct KeptRecordings: Equatable {
@@ -332,7 +335,7 @@ final class MobileSettingsModel {
                 startSessionsGranted: phone.startSessionsGranted, requests: requests,
                 chat: phone.chatAllowed ?? true
             )
-            return Self.withIndicators(row, phone, hubTransport: status.transport)
+            return Self.withIndicators(row, phone, hubTransport: status.transport, now: now())
         }
     }
 
@@ -457,6 +460,12 @@ final class MobileSettingsModel {
     private func phone(_ id: String) -> PhoneRow? {
         guard case .phones(let rows) = state else { return nil }
         return rows.first { $0.id == id }
+    }
+
+    /// The phone's row in the current list, the id compared without case; nil in any other state.
+    func phoneRow(id: String) -> PhoneRow? {
+        guard case .phones(let rows) = state else { return nil }
+        return rows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
     }
 
     // MARK: - Confirmations (today's flow: Allow… asks first, Revoke at once)
