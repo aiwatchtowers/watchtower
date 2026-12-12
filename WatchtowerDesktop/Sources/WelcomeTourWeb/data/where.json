@@ -1,0 +1,368 @@
+{
+  "chapters": [
+    {
+      "tag": "HOST",
+      "title": "It runs on your computer",
+      "paragraphs": [
+        "Watchtower is two things on your Mac: the <b>app</b> you work in, and the <b>tower</b>, a background service that keeps working when the window is closed. Both run on your computer. There is no Watchtower account and no Watchtower server holding your data.",
+        "The tower pulls from Slack, mail, calendar, Jira and Linear, and records your meetings. Everything it reads and learns goes into <b>one database on this Mac</b>. Encryption at rest is coming in a next release; until then FileVault protects it.",
+        "Close the window and the tower carries on from the menu bar: it keeps syncing, runs your automations and agents, and has your briefing ready in the morning. <b>Pause Sync</b> in the menu bar is your stop.",
+        "Today the full app is for macOS. Apps for <b>Linux</b> and <b>Windows</b> are planned: the same tower and modules on the computer you already use."
+      ],
+      "availability": [
+        {
+          "name": "Mac app",
+          "status": "available"
+        },
+        {
+          "name": "Tower on your Mac",
+          "status": "available"
+        },
+        {
+          "name": "Database encryption",
+          "status": "planned"
+        },
+        {
+          "name": "Linux app",
+          "status": "planned"
+        },
+        {
+          "name": "Windows app",
+          "status": "planned"
+        }
+      ],
+      "security": false
+    },
+    {
+      "tag": "AI",
+      "title": "It thinks with your AI",
+      "paragraphs": [
+        "Watchtower does not ship an AI of its own. It uses the one you already pay for: <b>Claude</b> through Claude Code, or <b>Codex</b> through the Codex CLI, under your own account. Set a preferred one and a reserve, and a chat moves to the reserve when the first hits its limit.",
+        "Only the text a task needs is sent: the thread to summarise, the question you asked. Nothing runs in the background until you allow it once, and your company can pin which providers are allowed.",
+        "Want nothing to leave the Mac? Point it at a <b>local model</b> through Ollama, LM Studio or vLLM. Speech never leaves anyway: meetings and dictation are recognised <b>on the Mac</b> with WhisperKit, Parakeet or Apple Speech."
+      ],
+      "availability": [
+        {
+          "name": "Claude",
+          "status": "available"
+        },
+        {
+          "name": "Codex",
+          "status": "available"
+        },
+        {
+          "name": "Local LLM",
+          "status": "available"
+        },
+        {
+          "name": "Voice on device",
+          "status": "available"
+        }
+      ],
+      "security": false
+    },
+    {
+      "tag": "IPHONE",
+      "title": "It comes with you",
+      "paragraphs": [
+        "The <b>iPhone app</b> is a window onto your tower: asks to approve, boards and live agent sessions, your day and meeting recaps. Record a meeting on the phone and the Mac does the transcript.",
+        "The phone never talks to an AI provider and never holds your sources. It shows what the tower sends and sends your actions back over one of <b>two channels</b>. Both are sealed end to end: the keys live only on your Mac and your phone."
+      ],
+      "comparison": [
+        {
+          "name": "iCloud",
+          "color": "#45b4e6",
+          "sub": "Free · your own private iCloud",
+          "points": [
+            "A change takes tens of seconds",
+            "Asks, boards, sessions, calendar, recaps",
+            "Apple stores ciphertext only"
+          ]
+        },
+        {
+          "name": "Relay",
+          "color": "#ffa800",
+          "sub": "Paid add-on · Watchtower relay",
+          "points": [
+            "Under a second: a change shows as you tap",
+            "Chat with your AI from the phone",
+            "Drives a headless tower",
+            "Alerts pushed the moment they happen",
+            "One iPhone, up to three Macs",
+            "We see sizes and timing, never content"
+          ]
+        }
+      ],
+      "after": [
+        "Linking a phone takes a 4-digit code confirmed on the Mac, so a photographed QR code alone cannot pair one."
+      ],
+      "availability": [
+        {
+          "name": "iPhone app",
+          "status": "available"
+        },
+        {
+          "name": "iCloud channel",
+          "status": "available-free"
+        },
+        {
+          "name": "Relay channel",
+          "status": "available-paid"
+        }
+      ],
+      "security": false
+    },
+    {
+      "tag": "ALWAYS ON",
+      "title": "It can keep running",
+      "paragraphs": [
+        "A Mac sleeps. When you want your agents working through the night, there are two ways to keep a tower awake.",
+        "A <b>headless tower</b> on any machine you own: a Mac mini or a Mac Studio in the corner, or a Linux box, even a Raspberry Pi. No window: it runs as a service and its sessions survive restarts. It listens on no port and reaches your phone only through the relay. It runs Workbench sessions with Claude Code or Codex, not your mail or Slack.",
+        "<b>Nightwatch</b>, coming next, is your own secure environment that never sleeps. Your agents run there with your secrets, sealed inside a hardware enclave: only you hold the access, not us. Attestation proves which code is running before your devices trust it. While your tower sleeps, you keep talking to Nightwatch from your phone."
+      ],
+      "availability": [
+        {
+          "name": "Headless tower on a Mac",
+          "status": "available"
+        },
+        {
+          "name": "Headless tower on Linux",
+          "status": "available"
+        },
+        {
+          "name": "Nightwatch",
+          "status": "planned"
+        }
+      ],
+      "security": false
+    },
+    {
+      "tag": "SECURITY",
+      "title": "Safe by design",
+      "paragraphs": [
+        "Everything on the console is yours: your computer, your accounts, your AI, your devices. Here is what keeps it that way."
+      ],
+      "security": true
+    }
+  ],
+  "security": [
+    {
+      "title": "Local-first",
+      "line": "No Watchtower account, cloud or analytics."
+    },
+    {
+      "title": "Encryption at rest · planned",
+      "line": "The database gets encrypted in a coming release; FileVault protects it until then."
+    },
+    {
+      "title": "Sealed to the phone",
+      "line": "iCloud and the relay see ciphertext only."
+    },
+    {
+      "title": "Nothing behind your back",
+      "line": "Background AI waits for your allow; writes need your approval."
+    },
+    {
+      "title": "Sign-ins stay yours",
+      "line": "Tokens are files only you can read; logs never hold message text."
+    },
+    {
+      "title": "Company controls",
+      "line": "IT can pin AI providers; bulk reads are capped and audited."
+    }
+  ],
+  "callouts": {
+    "app": {
+      "title": "Mac app",
+      "color": "#ffa800",
+      "facts": [
+        "The window you work in: every module",
+        "Talks to the tower on the same Mac",
+        "Close it; the tower keeps going"
+      ]
+    },
+    "core": {
+      "title": "Tower · background service",
+      "color": "#ffa800",
+      "facts": [
+        "The app plus a background service",
+        "Syncs your sources around the clock",
+        "Runs pipelines, automations and agents",
+        "Keeps going from the menu bar"
+      ]
+    },
+    "db": {
+      "title": "Database",
+      "color": "#ffa800",
+      "facts": [
+        "Everything it learns, in one file on this Mac",
+        "Encryption at rest: planned",
+        "Kept out of Time Machine"
+      ]
+    },
+    "voice": {
+      "title": "Voice · on device",
+      "color": "#5be08a",
+      "facts": [
+        "WhisperKit Large v3 Turbo, live",
+        "Parakeet v3, Qwen3-ASR, Apple Speech",
+        "Models download once, run offline",
+        "Audio never leaves the Mac"
+      ]
+    },
+    "local": {
+      "title": "Local LLM",
+      "color": "#5be08a",
+      "facts": [
+        "Ollama, LM Studio, vLLM",
+        "Text never leaves your machine",
+        "Nothing billed"
+      ]
+    },
+    "claude": {
+      "title": "Claude",
+      "color": "#b57bff",
+      "facts": [
+        "Default, through Claude Code",
+        "Your own subscription",
+        "Gets only the text a task needs"
+      ]
+    },
+    "codex": {
+      "title": "Codex",
+      "color": "#b57bff",
+      "facts": [
+        "Through the Codex CLI",
+        "Reserve: takes over at a limit",
+        "Your own subscription"
+      ]
+    },
+    "icloud": {
+      "title": "iCloud",
+      "color": "#45b4e6",
+      "facts": [
+        "Free, your own private iCloud",
+        "Off until you turn on Mobile sync",
+        "Sealed end to end; Apple sees ciphertext",
+        "Pair with a 4-digit code on the Mac",
+        "Tens of seconds per change"
+      ]
+    },
+    "relay": {
+      "title": "Relay",
+      "color": "#ffa800",
+      "facts": [
+        "Under a second; changes show as you tap",
+        "Chat with your AI from the phone",
+        "Needed for headless towers",
+        "Pushed alerts, one iPhone for up to three Macs",
+        "We see sizes and timing, never content",
+        "Phones prove themselves with App Attest"
+      ]
+    },
+    "phone-asks": {
+      "title": "Asks",
+      "color": "#45b4e6",
+      "facts": [
+        "Everything waiting on you, one tap away",
+        "Approve, answer, pick an option",
+        "Alerts when an agent needs you"
+      ]
+    },
+    "phone-wb": {
+      "title": "Workbench",
+      "color": "#45b4e6",
+      "facts": [
+        "Boards and targets",
+        "Live agent sessions",
+        "Approve permission prompts, steer, stop"
+      ]
+    },
+    "phone-cal": {
+      "title": "Calendar · recaps",
+      "color": "#45b4e6",
+      "facts": [
+        "Your day with prep",
+        "Meeting recaps and transcripts"
+      ]
+    },
+    "phone-rec": {
+      "title": "Record",
+      "color": "#45b4e6",
+      "facts": [
+        "Record a meeting anywhere",
+        "The Mac does the transcript and recap"
+      ]
+    },
+    "phone-chat": {
+      "title": "Chat",
+      "color": "#ffa800",
+      "facts": [
+        "Ask your AI from the phone",
+        "The tower runs it; the phone never talks to a provider",
+        "Needs the relay"
+      ]
+    },
+    "headless": {
+      "title": "Headless tower",
+      "color": "#f0923f",
+      "facts": [
+        "Any Mac (mini, Studio) or a Linux box, even a Pi",
+        "No UI, runs as a service",
+        "Outbound only, listens on no port",
+        "Workbench sessions: Claude Code or Codex"
+      ]
+    },
+    "night": {
+      "title": "Nightwatch · planned",
+      "color": "#b57bff",
+      "facts": [
+        "Your own secure environment, always on",
+        "Agents run there with your secrets",
+        "Sealed in an enclave: only you have access",
+        "Talk to it from your phone while your tower sleeps"
+      ]
+    },
+    "slack": {
+      "title": "Slack",
+      "color": "#45b4e6",
+      "facts": [
+        "Mentions, DMs, threads",
+        "Read into your Mac",
+        "Replies only after you approve"
+      ]
+    },
+    "mail": {
+      "title": "Mail",
+      "color": "#45b4e6",
+      "facts": [
+        "Mail to you",
+        "Read into your Mac"
+      ]
+    },
+    "calendar": {
+      "title": "Calendar",
+      "color": "#45b4e6",
+      "facts": [
+        "Meetings and prep",
+        "Read into your Mac"
+      ]
+    },
+    "jira": {
+      "title": "Jira · Linear",
+      "color": "#45b4e6",
+      "facts": [
+        "Assigned issues and status",
+        "Comments only after you approve"
+      ]
+    },
+    "meet": {
+      "title": "Meetings",
+      "color": "#5be08a",
+      "facts": [
+        "Recorded and transcribed on the Mac",
+        "Audio never leaves it"
+      ]
+    }
+  }
+}

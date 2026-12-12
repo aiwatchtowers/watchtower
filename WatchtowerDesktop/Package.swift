@@ -148,6 +148,9 @@ let package = Package(
             exclude: [
                 "WatchtowerCore", "OCRKit", "OCRHelper", "DesignKit", "DesignKitCatalog", "DesignGallery",
                 "CloudBridgeCore", "WatchtowerCloudBridge",
+                // The welcome tour's page and data; tests read the data by path
+                // until the page ships as a resource.
+                "WelcomeTourWeb",
             ],
             resources: [
                 .process("Resources"),
