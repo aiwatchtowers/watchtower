@@ -11,7 +11,8 @@ extension AppState {
     /// followed in the database from here on (spec 2026-12-09-watchman-mode §4).
     func wireWatchmanSheets(dbPool: DatabasePool) {
         watchmanCenter?.observeArming(pool: dbPool)
-        watchmanCenter?.openJournal = { [weak self] _ in self?.openInbox(InboxRoute(entry: .watchman)) }
+        watchmanCenter?.openJournal = { [weak self] in self?.openWatchmanJournal(session: $0) }
+        wireWatchmanSessionView(dbPool: dbPool)
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
         watchmanCenter?.readInstruction = { scope in
             try await dbPool.read { try WatchmanInstructionQueries.text($0, scope: scope) }
@@ -45,6 +46,40 @@ extension AppState {
         let journal = WatchmanJournalViewModel(pool: pool, actions: watchmanJournalActions())
         journal.startCourier()
         return journal
+    }
+
+    /// What a session's Watchman view reads and reaches: the goal and its
+    /// decisions, the chat (one per goal), the shared journal's OK and
+    /// Correct…. An approval in the chat is decided by the daemon
+    /// (`ActionStripViewModel.decide`), never by a CLI child.
+    private func wireWatchmanSessionView(dbPool: DatabasePool) {
+        watchmanCenter?.readPanel = { session in
+            try await dbPool.read { try WatchmanSessionSnapshot.read($0, session: session) }
+        }
+        watchmanCenter?.readItem = { id in
+            try await dbPool.read { try WatchmanJournalQueries.items($0, ids: [id]).first }
+        }
+        watchmanCenter?.journal = { [weak self] in self?.watchmanJournal }
+        let writes = chatWrites
+        watchmanCenter?.chats = WatchmanChats(
+            find: { try await WatchmanChatSurface.conversation(target: $0, dbPool: dbPool, writes: writes) },
+            make: { [center = embeddedChatCenter, remember = embeddedChats.rememberCenter, weak self] target, conversation in
+                WatchmanChat(targetID: target, conversationID: conversation, dbPool: dbPool, center: center,
+                             decide: { [weak self] decision, id in
+                                 guard let inbox = self?.actionStripViewModel else { return TowerText.daemonDown }
+                                 return await inbox.decide(decision, id)
+                             },
+                             remember: remember)
+            })
+    }
+
+    /// The Inbox's Watchman entry: one session's journal, or the whole one.
+    func openWatchmanJournal(session: Int64?) {
+        watchmanJournal?.filter(session: session.map { id in
+            let title = workbenchesViewModel?.sessionTitle(id) ?? ""
+            return .init(id: id, title: title.isEmpty ? "#\(id)" : title)
+        })
+        openInbox(InboxRoute(entry: .watchman))
     }
 
     /// What the morning journal's Correct… and Open session reach (spec

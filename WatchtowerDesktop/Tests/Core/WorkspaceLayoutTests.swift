@@ -694,6 +694,89 @@ final class WorkspaceLayoutTests: XCTestCase {
         }
     }
 
+    /// The Watchman view saved over the panes a hand-over found gives back
+    /// exactly those panes on Take back — the secondary slot, the mode on
+    /// screen, not the remembered one — after a restart too.
+    func testTakeBackRestoresTheSecondarySlotAfterARestart() throws {
+        var l = WorkspaceLayout.default
+        l.split(with: .sessionChat(1))
+        let before = l
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(l.visiblePanes, [.board, .sessionWatchman(1)])
+        var restored = WorkspaceLayout.decode(try JSONEncoder().encode(l))
+        restored.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(restored.visiblePanes, [.board, .sessionWatchman(1)])
+        restored.reconcile(watchmanSessions: [])
+        XCTAssertEqual(restored, before)
+        XCTAssertEqual(restored.workchatSessions, [], "the remembered mode is not touched")
+    }
+
+    /// A Terminal and Workchat of one session side by side become one
+    /// Watchman view; Take back, after a restart, brings the split back with
+    /// its expansion.
+    func testTakeBackRestoresATerminalAndWorkchatSplit() throws {
+        var l = WorkspaceLayout.default
+        l.setMode(true, sessionID: 1)
+        l.show(.session(1))
+        l.split(with: .sessionChat(1))
+        l.toggleExpand(.session(1))
+        let before = l
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)])
+        XCTAssertFalse(l.isSplit)
+        var restored = WorkspaceLayout.decode(try JSONEncoder().encode(l))
+        restored.reconcile(watchmanSessions: [1])
+        restored.reconcile(watchmanSessions: [])
+        XCTAssertEqual(restored, before)
+    }
+
+    /// The Workchat was expanded in a Terminal/Workchat split; Watchman's view, later split with the Board and
+    /// expanded, gives its expansion on Take back to the pane that replaces it — never to one in no slot.
+    func testTakeBackExpandsOnlyAPaneInASlot() {
+        var l = WorkspaceLayout.default
+        l.setMode(true, sessionID: 1)
+        l.show(.session(1))
+        l.split(with: .sessionChat(1))
+        l.toggleExpand(.sessionChat(1))
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)])
+        l.split(with: .board)
+        l.toggleExpand(.sessionWatchman(1))
+        l.reconcile(watchmanSessions: [])
+        XCTAssertEqual(l.primary, .session(1))
+        XCTAssertEqual(l.secondary, .board)
+        XCTAssertEqual(l.expanded, .session(1), "the expansion moves to the pane that replaced the Watchman view")
+        XCTAssertTrue([l.primary, l.secondary].contains(l.expanded))
+    }
+
+    /// Goal reached (spec 2026-12-09-watchman-mode D12): the Watchman view
+    /// on screen stays with its report, though the session is the owner's
+    /// again; nowhere else does it open, and the mode switch leaves it for
+    /// the remembered mode. A restart that restores it keeps it too.
+    func testReachedGoalKeepsWatchmanPane() {
+        var l = WorkspaceLayout.default
+        l.setMode(true, sessionID: 1)
+        l.show(.session(1))
+        l.reconcile(watchmanSessions: [1])
+        XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)])
+        l.reconcile(watchmanSessions: [], reached: [1])
+        XCTAssertEqual(l.visiblePanes, [.sessionWatchman(1)], "the report stays on screen")
+        XCTAssertFalse(l.isWithWatchman(1))
+        XCTAssertEqual(l.pane(forSession: 1), .sessionChat(1), "opened anew, it is the owner's mode")
+        var restored = WorkspaceLayout.decode(try? JSONEncoder().encode(l))
+        restored.reconcile(watchmanSessions: [], reached: [1])
+        XCTAssertEqual(restored.visiblePanes, [.sessionWatchman(1)], "a restart keeps the view")
+        l.toggleMode(sessionID: 1)
+        XCTAssertEqual(l.visiblePanes, [.sessionChat(1)])
+        // Not reached any more (a new goal written): the view goes as before.
+        var gone = restored
+        gone.reconcile(watchmanSessions: [])
+        XCTAssertEqual(gone.visiblePanes, [.sessionChat(1)])
+        // Handed over again: the Watchman view as usual.
+        restored.reconcile(watchmanSessions: [1], reached: [1])
+        XCTAssertTrue(restored.isWithWatchman(1))
+    }
+
     /// The pane an entry of the split's picker opens for an armed session.
     func testSplitPickerOffersWatchmanForArmed() {
         var l = split()

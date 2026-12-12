@@ -143,12 +143,12 @@ struct EmbeddedChatFeed<Accessory: View> {
     /// The newest reply while another process still writes it.
     private var runningElsewhereID: Int64? {
         guard engine.turnHeldElsewhere else { return nil }
-        return engine.messages.last { $0.message.isAssistant }?.id
+        return engine.newestReply?.id
     }
 
     func context(follows: Bool) -> ChatFeedContext {
         let items = Dictionary(engine.messages.map { ($0.id, $0) }) { _, last in last }
-        let lastAssistantID = engine.messages.last { $0.message.isAssistant }?.id
+        let lastAssistantID = engine.newestReply?.id
         var context = ChatFeedContext(
             // A reply another process still writes is running too (no
             // answerable question card); the composer's Stop stays the

@@ -98,9 +98,15 @@ package enum WatchmanJournalQueries {
     /// The newest `limit` nights that have an item, newest first. A night
     /// runs from 12:00 local to 12:00 the next day; an item belongs to the
     /// night it was created in, and a sleep gap to every night it overlaps.
-    /// `since`/`before` keep only items created in that range.
+    /// `since`/`before` keep only items created in that range, `session`
+    /// only those of that session.
     package static func nights(
-        _ db: Database, limit: Int, since: Date? = nil, before: Date? = nil, calendar: Calendar = .current
+        _ db: Database,
+        limit: Int,
+        session: Int64? = nil,
+        since: Date? = nil,
+        before: Date? = nil,
+        calendar: Calendar = .current
     ) throws -> [WatchmanNight] {
         guard limit > 0 else { return [] }
         let from = since.map(AutomationDates.format) ?? "0000-01-01T00:00:00Z"
@@ -111,9 +117,10 @@ package enum WatchmanJournalQueries {
         var below = until
         while starts.count < limit {
             let stamp = try String.fetchOne(db, sql: """
-                SELECT created_at FROM watchman_items WHERE created_at < ? AND created_at >= ?
+                SELECT created_at FROM watchman_items WHERE created_at < ?1 AND created_at >= ?2
+                  AND (?3 IS NULL OR session_id = ?3)
                 ORDER BY created_at DESC LIMIT 1
-                """, arguments: [below, from])
+                """, arguments: [below, from, session])
             guard let stamp else { break }
             guard let created = AutomationDates.parse(stamp) else {
                 throw WatchmanItemError.badTime(column: "created_at", value: stamp)
@@ -127,14 +134,66 @@ package enum WatchmanJournalQueries {
             SELECT \(itemColumns)
             FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
             LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
-            WHERE i.created_at >= ? AND i.created_at < ?
+            WHERE i.created_at >= ?1 AND i.created_at < ?2 AND (?3 IS NULL OR i.session_id = ?3)
             ORDER BY i.created_at, i.id
-            """, arguments: [AutomationDates.format(max(oldest, since ?? oldest)), until])
+            """, arguments: [AutomationDates.format(max(oldest, since ?? oldest)), until, session])
         let gaps = try self.gaps(db, endingAfter: oldest)
         return starts.map { start in
             night(start, items: items.filter { WatchmanNight.start(of: $0.createdAt, calendar: calendar) == start },
                   gaps: gaps, calendar: calendar)
         }
+    }
+
+    /// How many decisions the side panel lists; the journal has them all.
+    package static let panelDecisions = 50
+
+    /// What the twin decided under the goal of `target`, newest first: an
+    /// item that names a target by that target, one without by its session
+    /// (Go's `ofProgress`), as the journal counts decisions (Go's
+    /// `WatchmanDecidedClause`), without the owner's own merges
+    /// (`WatchmanOwnerMergeClause`).
+    package static func decisions(
+        _ db: Database, target: Int64, session: Int64, workbench: Int64?
+    ) throws -> WatchmanDecisions {
+        let matching = matchingSQL(decidedSQL)
+        let arguments: StatementArguments = [target, session, workbench]
+        let items = try WatchmanItem.fetchAll(db, sql: """
+            \(matching) SELECT \(itemColumns)
+            FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
+            LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
+            WHERE i.id IN (SELECT id FROM matching) ORDER BY COALESCE(i.decided_at, i.created_at) DESC, i.id DESC LIMIT \(panelDecisions)
+            """, arguments: arguments)
+        let counts = try Row.fetchOne(db, sql: """
+            \(matching) SELECT COUNT(*) AS total, COALESCE(SUM(feedback = '' AND \(WatchmanFeedbackQueries.judgeableSQL)), 0) AS new
+            FROM watchman_items WHERE id IN (SELECT id FROM matching)
+            """, arguments: arguments)
+        return WatchmanDecisions(items: items, total: counts?["total"] ?? 0, new: counts?["new"] ?? 0)
+    }
+
+    /// What under the goal of `target` waits for the owner, newest first, as
+    /// the side panel's "Left for you" lists it: the rows `decisions` leaves
+    /// out (Go's `WatchmanWaitingClause`), matched the same way.
+    package static func waiting(
+        _ db: Database, target: Int64, session: Int64, workbench: Int64?
+    ) throws -> [WatchmanItem] {
+        try WatchmanItem.fetchAll(db, sql: """
+            \(matchingSQL(WatchmanItem.waitingSQL)) SELECT \(itemColumns)
+            FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
+            LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
+            WHERE i.id IN (SELECT id FROM matching) ORDER BY COALESCE(i.decided_at, i.created_at) DESC, i.id DESC LIMIT \(panelDecisions)
+            """, arguments: [target, session, workbench])
+    }
+
+    /// The items with these ids: a decision line of the chat can be older
+    /// than the panel's list.
+    package static func items(_ db: Database, ids: Set<Int64>) throws -> [WatchmanItem] {
+        guard !ids.isEmpty else { return [] }
+        return try WatchmanItem.fetchAll(db, sql: """
+            SELECT \(itemColumns)
+            FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
+            LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
+            WHERE i.id IN (\(databaseQuestionMarks(count: ids.count)))
+            """, arguments: StatementArguments(ids))
     }
 
     /// Items the twin is deciding right now, oldest first (the busy line).
@@ -210,6 +269,32 @@ package enum WatchmanJournalQueries {
     }
 
     // MARK: - Private
+
+    /// The items under target ?1's subtree (by target, or by session ?2 and
+    /// the sessions on the subtree when an item names no target) of
+    /// workbench ?3 that pass `filter`, as a `matching(id)` CTE.
+    private static func matchingSQL(_ filter: String) -> String {
+        """
+        WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id),
+        matching(id) AS (SELECT id FROM watchman_items WHERE workbench_id IS ?3
+          AND CASE WHEN target_id IS NOT NULL THEN target_id IN (SELECT id FROM sub)
+            ELSE session_id = ?2 OR session_id IN (SELECT ts.id FROM terminal_sessions ts
+              WHERE ts.project_id IS ?3 AND ts.target_id IN (SELECT id FROM sub) AND ts.delete_requested_at IS NULL) END
+          AND \(filter))
+        """
+    }
+
+    /// Go's `WatchmanDecidedClause AND NOT WatchmanOwnerMergeClause`, alias-free;
+    /// `WatchmanItem.waitsForOwner` is its waiting part.
+    private static let decidedSQL = """
+        state = 'done' AND kind != 'check' AND outcome NOT IN ('owner_first', 'superseded')
+        AND NOT (outcome IN ('parked', 'handed') AND owner_done_at IS NOT NULL)
+        AND NOT (owner_done_at IS NULL AND ((outcome IN ('parked', 'handed') AND feedback = '') OR \(WatchmanItem.failedStepSQL)))
+        AND NOT (outcome = 'merged' AND rationale IN (\(ownerMerges.map { "'\($0)'" }.joined(separator: ", "))))
+        """
+
+    /// The rationale of a merge that is the owner's own (Go's `WatchmanOwnerMergeRationale`).
+    package static let ownerMerges = ["merged by someone else", "merged by the owner", "settled by the owner without a check"]
 
     /// Go's `watchmanArmedTargets`: every target an armed target covers.
     private static let armedTargets = """

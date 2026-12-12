@@ -12,7 +12,12 @@ struct WatchmanJournalView: View {
     var body: some View {
         WatchmanJournalContent(model: model, scrolls: true)
             .task { await model.watch(readStatus: readStatus) }
-            .sheet(item: $model.correcting) { _ in WatchmanCorrectSheet(model: model) }
+            .sheet(item: correcting) { _ in WatchmanCorrectSheet(model: model) }
+    }
+
+    /// The sheet this journal opened; a session's view presents its own.
+    private var correcting: Binding<WatchmanJournalViewModel.CorrectDraft?> {
+        model.correctSheet(of: nil)
     }
 }
 
@@ -87,7 +92,7 @@ struct WatchmanJournalContent: View {
             Image(systemName: WatchmanStyle.icon).foregroundStyle(WatchmanJournalStyle.tone)
             Text(model.title).font(.headline)
             Spacer(minLength: Spacing.regular)
-            if model.scopeOptions.count > 1 || model.scope != nil { scopeMenu }
+            if model.showsScope { scopeMenu }
         }
     }
 
@@ -99,7 +104,7 @@ struct WatchmanJournalContent: View {
             }
         } label: {
             MenuLabel(text: model.scopeTitle, systemImage: "square.stack",
-                      color: model.scope == nil ? .secondary : Color.accentColor)
+                      color: model.scope == nil && model.session == nil ? .secondary : Color.accentColor)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -108,7 +113,7 @@ struct WatchmanJournalContent: View {
     }
 
     private func scopeBinding(_ id: Int64?) -> Binding<Bool> {
-        Binding(get: { model.scope == id }, set: { if $0 { model.scope = id } })
+        Binding(get: { model.session == nil && model.scope == id }, set: { if $0 { model.pick(scope: id) } })
     }
 
     private var nightMenu: some View {

@@ -230,10 +230,23 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
             && !errorText.isEmpty && !Self.startOwedErrors.contains(errorText)
     }
 
+    /// A finished decision of the twin's that OK and Correct… may be written
+    /// on (`WatchmanFeedbackQueries.judgeableSQL`).
+    package var isJudgeable: Bool {
+        state == "done" && kind != "check" && ["answered", "approved", "changes"].contains(outcome)
+    }
+
     /// The SQL twin of `hasFailedStep` (alias-free columns), built from
     /// `startOwedErrors`.
     package static let failedStepSQL =
         "(kind = 'handover' AND outcome = 'answered' AND error != '' AND error NOT IN (\(startOwedSQLList)))"
+
+    /// The SQL twin of `waitsForOwner` (alias-free columns): Go's
+    /// `WatchmanWaitingClause`.
+    package static let waitingSQL = """
+        (state = 'done' AND owner_done_at IS NULL AND ((outcome IN ('parked', 'handed') AND feedback = '') \
+        OR \(failedStepSQL)))
+        """
 
     private static let startOwedSQLList = startOwedErrors
         .map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }

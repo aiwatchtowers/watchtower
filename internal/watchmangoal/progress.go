@@ -76,6 +76,13 @@ type Progress struct {
 	Corrections int             `json:"corrections"`
 	Items       []TaskProgress  `json:"items"`
 	Timeline    []TimelineEvent `json:"timeline"`
+	// RootSessionID is the live agent session on the target itself that was
+	// active last (where TargetID is 0, the session asked about), 0 without
+	// one. It is no task: Items, Tasks and the totals leave it out.
+	RootSessionID int64 `json:"root_session_id"`
+	// RootNow is what that session's agent does at the moment, "" unless it
+	// works.
+	RootNow string `json:"root_now"`
 }
 
 // stages maps a status to its stage; blocked has none of its own.
@@ -127,6 +134,35 @@ func LoadProgressOf(ctx context.Context, d *db.DB, key ProgressKey, now time.Tim
 	return load(ctx, d, now, activity, func(*sql.Tx) (ProgressKey, error) { return key, nil })
 }
 
+// LoadProgressUnder is LoadProgressOf for the goal session sessionID sees on
+// target: its own target or an ancestor of it on the workbench. In the same
+// read it refuses a session that is gone (db.ErrTerminalSessionNotFound) and a
+// target that is neither.
+func LoadProgressUnder(ctx context.Context, d *db.DB, workbenchID, sessionID, target int64, now time.Time, activity ActivityFunc) (Progress, error) {
+	return load(ctx, d, now, activity, func(tx *sql.Tx) (ProgressKey, error) {
+		key := ProgressKey{Workbench: workbenchID, Target: target, Session: sessionID}
+		var covered bool
+		err := tx.QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (
+			SELECT target_id FROM terminal_sessions WHERE id = ?1 AND project_id = ?2 AND `+db.NotDeletingSQL+`
+			UNION
+			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL AND +t.project_id = ?2
+		)
+		SELECT EXISTS (SELECT 1 FROM up JOIN targets t ON t.id = up.id WHERE up.id = ?3 AND t.project_id = ?2)
+		FROM terminal_sessions WHERE id = ?1 AND project_id = ?2 AND `+db.NotDeletingSQL,
+			sessionID, workbenchID, target).Scan(&covered)
+		if errors.Is(err, sql.ErrNoRows) {
+			return key, db.ErrTerminalSessionNotFound
+		}
+		if err != nil {
+			return key, fmt.Errorf("reading session %d: %w", sessionID, err)
+		}
+		if !covered {
+			return key, fmt.Errorf("target %d is not the target of session %d or one above it on workbench %d", target, sessionID, workbenchID)
+		}
+		return key, nil
+	})
+}
+
 func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, resolve func(*sql.Tx) (ProgressKey, error)) (Progress, error) {
 	p, working, err := loadSnapshot(ctx, d, now, resolve)
 	p.Timeline = p.Timeline[:min(len(p.Timeline), maxTimeline)]
@@ -139,6 +175,9 @@ func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, r
 		if it := &p.Items[i]; working[it.SessionID] {
 			it.Now = line(activity(ctx, it.SessionID).Text)
 		}
+	}
+	if working[p.RootSessionID] {
+		p.RootNow = line(activity(ctx, p.RootSessionID).Text)
 	}
 	return p, nil
 }
@@ -343,6 +382,7 @@ func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	for i := range p.Items {
 		p.Items[i].SessionID = live[p.Items[i].TargetID]
 	}
+	p.RootSessionID = live[s.root]
 	return rows.Err()
 }
 
