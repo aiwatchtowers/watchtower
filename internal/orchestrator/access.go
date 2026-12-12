@@ -34,7 +34,9 @@ const (
 )
 
 // PhoneTurnMaxAge is how old a phone turn may be and still act: an older one
-// (a queued send that arrives late, or a Retry of it) reads only.
+// (a queued send that arrives late) reads only. A Retry is a new send, with
+// its own send time, and acts; a resend under the same client_key of a turn
+// that already ran answers `already`.
 const PhoneTurnMaxAge = 10 * time.Minute
 
 // TurnOrigin is the origin a turn's tools get at now: a phone turn sent more
