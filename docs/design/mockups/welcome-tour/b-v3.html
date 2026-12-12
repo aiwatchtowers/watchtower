@@ -398,7 +398,6 @@ function beamTick(now){const on=!svg.classList.contains('focus')&&mode==='explor
 /* opening: the three towers of the mark unfold into the three zones */
 if(!SHOT){const secs=[...gSec.querySelectorAll('.sector')];secs.forEach(g=>{g.style.transformOrigin=`${CX}px ${CY}px`;g.style.transform='scale(.15) rotate(-25deg)';g.style.opacity=0;});
  const mods=[...gNodes.querySelectorAll('.node')].filter(n=>n.dataset.id!=='center');mods.forEach(n=>{n.style.opacity=0;});LBL.forEach(l=>l.t.style.opacity=0);
- mk.style.transformBox='fill-box';
  setTimeout(()=>{secs.forEach((g,i)=>{g.style.transition=`transform 1s cubic-bezier(.2,.8,.2,1) ${i*.18}s, opacity .7s ease ${i*.18}s`;g.style.transform='';g.style.opacity='';});
    mods.forEach(n=>{const z=zoneOf(n.dataset.id);const zi=Z.indexOf(z);n.style.transition=`opacity .5s ease ${.7+zi*.18+Math.random()*.25}s`;n.style.opacity='';});
    setTimeout(()=>secs.forEach(g=>{g.style.transition='';g.style.transformOrigin='';}),1800);setTimeout(()=>mods.forEach(n=>n.style.transition=''),2200);},350);}
