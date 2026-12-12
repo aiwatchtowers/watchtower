@@ -404,7 +404,7 @@ func (h *Handlers) closeForget(ctx context.Context, sessionID int64, launch uint
 	fctx, cancel := context.WithTimeout(ctx, closeForgetTimeout)
 	defer cancel()
 	if err := f.ForgetLaunch(fctx, sessionID, launch); err != nil {
-		log.Printf("hub handlers: session_close: forgetting session %d's stopped run: %v", sessionID, err)
+		log.Printf("hub handlers: session %d: %s", sessionID, failureClass("session_close: forgetting the stopped run", err))
 	}
 }
 
