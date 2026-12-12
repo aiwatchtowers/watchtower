@@ -107,7 +107,7 @@ func writeEncryptedIn(t *testing.T, dir string, store *dbkey.Store, names ...str
 	ctx := context.Background()
 	conn, err := plain.Conn(ctx)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	for _, name := range names {
 		require.NoError(t, db.ExportEncrypted(ctx, conn, filepath.Join(dir, name), key))
 	}
