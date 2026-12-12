@@ -220,7 +220,8 @@ func TestDBShell_InteractiveKeepsGoing(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, stderr, "Error: no such table: zz_nowhere")
 	assert.Contains(t, stderr, `Error: unknown command ".bogus"`)
-	assert.Equal(t, "wt> wt> ...> g\n8\nwt> wt> \n", stdout)
+	prompts := shellPrompt + shellPrompt + shellContinuing
+	assert.Equal(t, prompts+"g\n8\n"+shellPrompt+shellPrompt+"\n", stdout)
 }
 
 func copyFile(t *testing.T, from, to string) {

@@ -107,7 +107,7 @@ func runDBShell(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	s := &shellSession{conn: conn, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr(), mode: dbshell.ModeTable,
 		readOnly: !dbShellFlagWrite}
@@ -255,6 +255,7 @@ func (s *shellSession) dot(ctx context.Context, line string) (quit bool, err err
 	case dbshell.DotTimer:
 		s.timer = d.Timer
 		return false, nil
+	case dbshell.DotTables, dbshell.DotSchema:
 	}
 	q, args := d.Query()
 	res, err := s.query(ctx, q, args...)

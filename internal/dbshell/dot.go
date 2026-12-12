@@ -91,6 +91,7 @@ func (d Dot) Query() (string, []any) {
 			return q + ` AND tbl_name = ?` + order, []any{d.Table}
 		}
 		return q + order, nil
+	case DotMode, DotTimer, DotQuit:
 	}
 	return "", nil
 }
