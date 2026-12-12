@@ -14,8 +14,8 @@ import (
 )
 
 // v8CoreSHA256 and v9CoreSHA256 are the digests of the single-file v8 and v9
-// watchtower-workbench skills we shipped, v10CoreSHA256 … v26CoreSHA256 of
-// the v10 … v26 cores (testdata/watchtower-workbench-v8.md … -v26.md, pinned by
+// watchtower-workbench skills we shipped, v10CoreSHA256 … v27CoreSHA256 of
+// the v10 … v27 cores (testdata/watchtower-workbench-v8.md … -v27.md, pinned by
 // TestShippedCoreDigestsAreTheFixtures). A copy with these exact bytes and no
 // sidecar (a crash between the write and the sidecar) is ours: spec
 // 2026-10-15 §4.3 "the shipped bytes".
@@ -39,6 +39,7 @@ const (
 	v24CoreSHA256 = "307b106b4d0c2bdabec9f9297ed1142b30b050ad096d36f7c52bee653c3e3523"
 	v25CoreSHA256 = "0f1ab682a7d263f95129d099e6f0590f22d0e92e5e8e4f9402d1841cbefdbd19"
 	v26CoreSHA256 = "58852494833ae14b22bcc62d19df72e5cb84bad801224f0899c6fa89af92e306"
+	v27CoreSHA256 = "dcaf4f7947a58fad5f1b06bba4a3bf821f42f8597c6fc8f6e54b358919a025c9"
 )
 
 // The exclude lines of the preset in each agent's skills directory.
@@ -70,7 +71,7 @@ func adoptShippedSingleFile(skillsDir string) error {
 		digest == v16CoreSHA256 || digest == v17CoreSHA256 || digest == v18CoreSHA256 ||
 		digest == v19CoreSHA256 || digest == v20CoreSHA256 || digest == v21CoreSHA256 ||
 		digest == v22CoreSHA256 || digest == v23CoreSHA256 || digest == v24CoreSHA256 ||
-		digest == v25CoreSHA256 || digest == v26CoreSHA256 {
+		digest == v25CoreSHA256 || digest == v26CoreSHA256 || digest == v27CoreSHA256 {
 		return writeShippedDigest(dir, digest)
 	}
 	return nil

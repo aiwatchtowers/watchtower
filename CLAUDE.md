@@ -29,7 +29,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Inbox folders — `inbox-folders.md`
 - Source deletions and edits — `source-deletions.md`
 - Revoked access wipes the account's data — `revoke-purge.md`
-- Images and web links become knowledge — `media-knowledge.md`
+- Images become knowledge (links are never opened) — `media-knowledge.md`
 - Corporate policy through managed preferences — `mdm-policy.md`
 - Background AI consent — `background-ai-consent.md`
 - Bulk-read limits + audit log — `bulk-read-limits.md`

@@ -1,7 +1,6 @@
 package media
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,19 +9,11 @@ import (
 	"io"
 	"log"
 	"os"
-	"strings"
-	"sync/atomic"
 	"time"
-	"unicode/utf8"
-
-	"golang.org/x/net/html"
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
-	"watchtower/internal/extract"
 	"watchtower/internal/kb"
-	"watchtower/internal/media/linkrule"
-	"watchtower/internal/media/webfetch"
 	"watchtower/internal/prompts"
 )
 
@@ -30,42 +21,26 @@ import (
 var (
 	mediaBatch           = 10
 	imageDownloadTimeout = 60 * time.Second
-	linkFetchTimeout     = 15 * time.Second
 	describeTimeout      = 120 * time.Second
-	summaryTimeout       = 60 * time.Second
 	// mediaWaitRetry: a row that could only wait (its source off, no opener,
 	// its reference not ready) is not listed again for this long, so an idle
 	// cycle holding only such rows is idle (HasPending false).
 	mediaWaitRetry = 30 * time.Minute
 )
 
-// pageTimer is what cuts a page fetch at linkFetchTimeout; a variable so a
-// test can fire it at the moment it chooses instead of waiting it out.
-var pageTimer = func(d time.Duration, f func()) interface{ Stop() bool } {
-	return time.AfterFunc(d, f)
-}
-
-const (
-	// maxMediaAttempts failed attempts end a row 'failed', never retried.
-	maxMediaAttempts = 3
-	// maxPageBytes caps the page body read for a summary.
-	maxPageBytes = 2 << 20
-	// minPageRunes: a page with less text has nothing worth summarizing.
-	minPageRunes = 200
-)
+// maxMediaAttempts failed attempts end a row 'failed', never retried.
+const maxMediaAttempts = 3
 
 // Pipeline is the media describe pass: it works the pending media_items
-// rows, owner items first, into stored descriptions and summaries. Bytes
-// land only in <WorkspaceDir>/tmp/media and are removed before the item's
-// result is written; every model call runs outside any write transaction.
+// image rows, owner items first, into stored descriptions. Bytes land only
+// in <WorkspaceDir>/tmp/media and are removed before the item's result is
+// written; every model call runs outside any write transaction. It opens
+// images only through the source openers: never a link or an external URL
+// (KB-04).
 type Pipeline struct {
 	DB      *db.DB
 	Gen     digest.Generator
 	Prompts *prompts.Store
-	// DenyHosts returns the hosts whose links are never fetched (DenySource;
-	// nil for none), read at each run and added to SyncedHosts, the connected
-	// Jira sites and the owner's company domains.
-	DenyHosts func() []string
 	// Openers and Resolvers are keyed by the item's parent kind.
 	Openers   map[string]Opener
 	Resolvers map[string]Resolver
@@ -75,15 +50,6 @@ type Pipeline struct {
 	WorkspaceDir   string
 	Now            func() time.Time
 	Logger         *log.Logger
-
-	// newWeb builds one of the run's web fetchers over check with the given
-	// whole-fetch timeout; nil = webfetch.New.
-	newWeb func(check func(string) bool, timeout time.Duration) webGetter
-}
-
-// webGetter is the web fetch the pass needs (webfetch.Fetcher).
-type webGetter interface {
-	Get(ctx context.Context, rawURL string, maxBytes int64) (*webfetch.Response, error)
 }
 
 // Stats are one run's counts. Skipped holds every terminal status other
@@ -123,24 +89,7 @@ func (p *Pipeline) Run(ctx context.Context, budget time.Duration) (Stats, error)
 	if err := sweepTempDir(dir, start); err != nil {
 		p.logf("media: %v", err)
 	}
-	refused, err := p.refusedHosts(ctx)
-	if err != nil {
-		return st, err
-	}
-	check := func(u string) bool { _, ok := linkrule.Fetchable(u, refused); return ok }
-	r := &run{p: p, dir: dir, st: &st, ext: &extract.Extractor{}}
-	// Built per run, so the own addresses are read afresh. One fetcher under
-	// the 60 s image download timeout; a link that answers with a page is cut
-	// at the 15 s link timeout (see run.link).
-	newWeb := p.newWeb
-	if newWeb == nil {
-		newWeb = func(check func(string) bool, timeout time.Duration) webGetter {
-			f := webfetch.New(check)
-			f.Timeout = timeout
-			return f
-		}
-	}
-	r.web = newWeb(check, imageDownloadTimeout)
+	r := &run{p: p, dir: dir, st: &st}
 	r.ig, r.vision = digest.ImageCapable(p.Gen, ctx)
 
 	var cursor db.MediaCursor
@@ -184,10 +133,12 @@ func (p *Pipeline) HasPending(ctx context.Context) (bool, error) {
 	return len(items) > 0, nil
 }
 
-// refusedHosts is this run's refused-host set: the synced sources, the
-// connected Jira/Confluence sites and the deny list.
-func (p *Pipeline) refusedHosts(ctx context.Context) (map[string]bool, error) {
-	return RefusedHosts(ctx, p.DB, readDeny(p.DenyHosts))
+// Sweep deletes the link rows and external "url:" image rows an older
+// binary may have recorded (db.SweepLinkMedia) and returns how many went.
+// The daemon runs it every media cycle, before HasPending, so an idle
+// cycle sweeps too.
+func (p *Pipeline) Sweep(ctx context.Context) (int64, error) {
+	return p.DB.SweepLinkMedia(ctx)
 }
 
 // run is one pass's state.
@@ -195,8 +146,6 @@ type run struct {
 	p      *Pipeline
 	dir    string
 	st     *Stats
-	web    webGetter // whole fetch ≤ imageDownloadTimeout; pages ≤ linkFetchTimeout
-	ext    *extract.Extractor
 	ig     digest.ImageGenerator
 	vision bool
 	files  []string // the current item's temp files
@@ -334,10 +283,7 @@ func (r *run) work(ctx context.Context, it db.MediaItem) (o outcome) {
 			o = failed(fmt.Errorf("panic: %v", v))
 		}
 	}()
-	switch it.Kind {
-	case "link":
-		return r.link(ctx, it)
-	case "image":
+	if it.Kind == "image" {
 		return r.image(ctx, it)
 	}
 	return failed(fmt.Errorf("unknown media kind %q", it.Kind))
@@ -356,147 +302,6 @@ func (r *run) copyFrom(ctx context.Context, it db.MediaItem, key string) (outcom
 	return outcome{copied: true, res: &db.MediaResult{
 		Status: "ok", Title: src.Title, Body: src.Body, ImageText: src.ImageText, Keys: src.Keys,
 	}}, true
-}
-
-// fetchOutcome maps a web fetch error: a refused, missing or unsupported
-// page is unreachable, an oversized one too_large, anything else a failed
-// attempt.
-func fetchOutcome(err error) outcome {
-	switch {
-	case errors.Is(err, webfetch.ErrRefused), errors.Is(err, webfetch.ErrNotFound), errors.Is(err, webfetch.ErrUnsupported):
-		return terminal("unreachable", ClassifyError(err))
-	case errors.Is(err, webfetch.ErrTooLarge):
-		return terminal("too_large", "too_large")
-	}
-	return failed(err)
-}
-
-// link summarizes one link: a copy of the same URL's summary in scope, else
-// a fetch; an image answer is described as an image. The URL is requested
-// once: under the image download timeout, with a page (anything not an
-// image) cut at linkFetchTimeout from the request.
-func (r *run) link(ctx context.Context, it db.MediaItem) outcome {
-	if it.ContentKey != "" {
-		if o, ok := r.copyFrom(ctx, it, it.ContentKey); ok {
-			return o
-		}
-	}
-	u := linkURL(it)
-	fctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var pageExpired atomic.Bool
-	cut := pageTimer(linkFetchTimeout, func() { pageExpired.Store(true); cancel() })
-	defer cut.Stop()
-	pageErr := func(err error) error {
-		if pageExpired.Load() && ctx.Err() == nil {
-			return fmt.Errorf("%w: page fetch over %s", context.DeadlineExceeded, linkFetchTimeout)
-		}
-		return err
-	}
-	resp, err := r.web.Get(fctx, u, maxMediaDownload)
-	if err != nil {
-		return fetchOutcome(pageErr(err))
-	}
-	defer resp.Body.Close()
-	if strings.HasPrefix(resp.MediaType, "image/") {
-		if !cut.Stop() {
-			return fetchOutcome(pageErr(context.Canceled)) // the timer fired as the headers came
-		}
-		// The parent already holds this URL as an image (a Confluence
-		// ac:image and an <a href> to the same URL): that row describes it,
-		// and this one could not take kind image beside it (UNIQUE).
-		img, err := r.p.DB.MediaItemAt(ctx, it.ParentKey, "image", it.Locator)
-		if err != nil {
-			return failed(err)
-		}
-		if img != nil {
-			return terminal("skipped_type", "")
-		}
-		o := terminal("unavailable", "")
-		if r.vision {
-			o = r.describeBody(ctx, it, resp.Body)
-		}
-		if o.res != nil {
-			o.res.Kind = "image"
-		}
-		return o
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPageBytes+1))
-	if err != nil {
-		return fetchOutcome(pageErr(err))
-	}
-	if len(body) > maxPageBytes {
-		return terminal("too_large", "too_large")
-	}
-	title, login := scanHTML(body)
-	if login {
-		return terminal("unreachable", "refused")
-	}
-	secs, status, err := r.ext.Extract(ctx, "text/html", "", bytes.NewReader(body))
-	if err != nil {
-		return failed(err)
-	}
-	if status != extract.StatusOK {
-		return terminal("unreachable", "unsupported")
-	}
-	texts := make([]string, 0, len(secs))
-	for _, s := range secs {
-		texts = append(texts, s.Text)
-	}
-	text := strings.TrimSpace(strings.Join(texts, "\n"))
-	if utf8.RuneCountInString(text) < minPageRunes {
-		return terminal("unreachable", "unsupported")
-	}
-	s, usage, err := callModel(ctx, summaryTimeout, func(ctx context.Context) (Summary, *digest.Usage, error) {
-		return SummarizeLink(ctx, r.p.Gen, r.p.Prompts, u, title, text)
-	})
-	if err != nil {
-		return outcome{fail: err, usage: usage}
-	}
-	return outcome{usage: usage, res: &db.MediaResult{Status: "ok", Title: s.Title, Body: s.Body}}
-}
-
-func linkURL(it db.MediaItem) string {
-	if it.FetchURL != "" {
-		return it.FetchURL
-	}
-	return strings.TrimPrefix(it.Locator, "url:")
-}
-
-// scanHTML returns the page's <title> and whether it holds a password field
-// (a login page: never summarized).
-func scanHTML(body []byte) (title string, login bool) {
-	z := html.NewTokenizer(bytes.NewReader(body))
-	inTitle, haveTitle := false, false
-	for {
-		switch z.Next() {
-		case html.ErrorToken:
-			return title, login
-		case html.StartTagToken, html.SelfClosingTagToken:
-			name, hasAttr := z.TagName()
-			switch string(name) {
-			case "title":
-				inTitle = !haveTitle
-			case "input":
-				for hasAttr {
-					var k, v []byte
-					k, v, hasAttr = z.TagAttr()
-					if string(k) == "type" && strings.EqualFold(strings.TrimSpace(string(v)), "password") {
-						login = true
-					}
-				}
-			}
-		case html.TextToken:
-			if inTitle {
-				title += string(z.Text())
-			}
-		case html.EndTagToken:
-			if name, _ := z.TagName(); string(name) == "title" && inTitle {
-				inTitle, haveTitle = false, true
-			}
-		case html.CommentToken, html.DoctypeToken:
-		}
-	}
 }
 
 // image describes one image: no vision means unavailable without opening;
@@ -526,9 +331,6 @@ func (r *run) image(ctx context.Context, it db.MediaItem) outcome {
 			return terminal("unreachable", "not_found")
 		}
 	}
-	if strings.HasPrefix(it.Locator, "url:") {
-		return r.webImage(ctx, it, linkURL(it))
-	}
 	op := r.p.Openers[it.ParentKind]
 	if op == nil {
 		return outcome{} // no opener wired for this source yet: wait
@@ -550,26 +352,12 @@ func (r *run) image(ctx context.Context, it db.MediaItem) outcome {
 	return r.describeBody(ctx, it, body)
 }
 
-// webImage fetches an image URL through the run's fetcher (its whole-fetch
-// deadline is the download timeout) and describes it.
-func (r *run) webImage(ctx context.Context, it db.MediaItem, u string) outcome {
-	resp, err := r.web.Get(ctx, u, maxMediaDownload)
-	if err != nil {
-		return fetchOutcome(err)
-	}
-	defer resp.Body.Close()
-	if !strings.HasPrefix(resp.MediaType, "image/") {
-		return terminal("unreachable", "unsupported")
-	}
-	return r.describeBody(ctx, it, resp.Body)
-}
-
 // describeBody spools body into a temp file (≤ maxMediaDownload), then
 // copies a description of the same bytes in scope or prepares and
 // describes the image.
 func (r *run) describeBody(ctx context.Context, it db.MediaItem, body io.Reader) outcome {
 	path, sum, size, err := r.spool(body)
-	if errors.Is(err, ErrTooLarge) || errors.Is(err, webfetch.ErrTooLarge) {
+	if errors.Is(err, ErrTooLarge) {
 		return terminal("too_large", "too_large")
 	}
 	if err != nil {
