@@ -148,6 +148,11 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/hub/actions/handlers/watchman_test.go::TestHubWatchmanHandOver_Reviews` (phone: `reviews_unset`, `reviews_changed`, `not_permitted`, nothing written)
 - `internal/watchmangoal/handover_test.go::TestHandOver_WithoutReviews` (every origin, the orchestrator's too)
 - `internal/hub/actions/handlers/watchman_act_test.go::TestWatchmanAct_ReviewKeysNeedPermissions` (the phone's writes of the three keys need `permissions`)
+
+**Added 2026-12-12 (decision 53, additive):** a new hand-over is also refused until the project has chosen who merges (`ErrAutoMergeUnset`, hub code `merge_unset`), under the same exceptions; guards:
+- `internal/watchmangoal/handover_test.go::TestHandOver_WithoutMergeChoice`
+- `internal/hub/actions/handlers/watchman_test.go::TestHubWatchmanHandOver_MergeUnset`
+- `cmd/watchman_reviews_test.go::TestWatchmanArm_NoHandOverBeforeWhoMerges`
 - `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_OwnersReviewIsParked` (design, spec, plan: parked, no model call, the ask open, the session told; the same against a goal, an instruction and a learned rule that say "approve")
 - `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_SwitchDuringTheDecision` (switched to `me` during the model call: no answer, no mark, parked)
 - `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_SwitchDuringTheLabel` (switched to `me` during the label call: the verdict call never starts, parked)
@@ -184,3 +189,4 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - 2026-11-19 (phase 2 final review, codex 3): WATCHMAN-03 made exact — the `ask`, `spec`, `permission` and `review` sources leave out only what the twin wrote (`answered`, `approved`, `changes`, and a park or hand-back whose text stands in the ask's answer); the owner's later answer to a parked or handed item, owner-first and superseded items are read again. The guard is extended, not relaxed.
 - 2026-11-20 (0.29.0 release audit, security lens, **owner approved fixing before the tag in ask #1653**): WATCHMAN-01's `outward` row widened to broad rules — any non-GET or field/input `gh api` call and any `gh api graphql` mutation, tracker MCP servers (`atlassian`, `jira`, `confluence`, `linear`, `github`) with a write verb in the tool name, Slack canvases, Slack webhooks and `chat.*` writes by `curl`/`wget` (or a `$…WEBHOOK…` variable), `gh issue create`, close/reopen with a comment; guard rows added for each bypass the review found, with read-only rows that stay allowed. The one changed row (`gh issue create heredoc` in `TestParkedBy_HeredocIdiomAndMoreHiddenShapes`) now parks — stricter, not relaxed.
 - 2026-11-18 (phase 2, ask #1373): WATCHMAN-06 amended — the acting code is `internal/watchmanact`; the guard is unchanged.
+- 2026-12-12 — decision 53 (#2732): WATCHMAN-09 also covers who merges: a new hand-over is refused without a merging choice (three guards added). No existing line or guard changed.

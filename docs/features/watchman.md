@@ -236,7 +236,7 @@ Spec `docs/superpowers/specs/2026-12-08-watchman-settings-design.md`. Each workb
 | `umbrella` | Watchman | owner |
 | `all` | Watchman | Watchman |
 
-- No row reads `all`, so a workbench from before the setting behaves as it did. A stored value outside the list reads `off`, in Go and Swift.
+- No row reads `all`, so a workbench from before the setting behaves as it did. Work already armed keeps that `all`; a new hand-over, though, is never armed on the default: it is refused with `ErrAutoMergeUnset` ("Choose who merges first") until the project chooses or the hand-over sends `auto_merge`. The exceptions are the reviews check's: Undo of a Take back, a session already covered by a target Watchman has, and an `OnlyArmed` goal edit. `arm --check` writes nothing and does not refuse; `arm --all-running` refuses the batch and names the sessions without a choice; the phone shows the tower's text. A lone `auto_merge` value still moves into the surviving workbench when two workbenches merge (today's behaviour). A stored value outside the list reads `off`, in Go and Swift.
 - The setting can only stop a merge of armed work, never start one (WATCHMAN-04).
 - `db.WatchmanEffectiveSettings` gives each value with its source (`project` or `default`), whether the workbench has armed work, and the setup card's pre-fill: `all` when armed with no row, else the last value saved on any project, else `umbrella`.
 - A workbench merge keeps the stricter value of the two, with its own `updated_at` (`stricterWatchmanSettings`, `TestMergeWorkbench_WatchmanSettingsStricterWins`).
