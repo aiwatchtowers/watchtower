@@ -36,7 +36,7 @@ this plan assumes it passes. "If the gate fails" is near the end.
 - **Never delete `WatchtowerDesktop/.build`.** A new worktree copies main's
   `.build` with `cp -c` and removes only the path-bound `ModuleCache`.
 - **Parallel lanes** per the table below, each in its own worktree and branch,
-  merged by the controller into the umbrella `feature/1277-db-encryption-stage2`.
+  merged by the controller into the Stage 2 branch `feature/1278-stage2-key` (itself under the umbrella `feature/1275-db-encryption`).
   At most three implementers at a time. Run `bash scripts/dev-health.sh`
   before each phase and stop dispatching on `HEALTH: overloaded`.
 - **No team id in the repo.** Entitlements get the application identifier and
