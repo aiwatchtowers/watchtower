@@ -3742,3 +3742,16 @@ Entry format:
 - rule-gap (candidate, dim 6): *when a change makes a live decider stop answering a shape (park, skip), the same change either excludes that shape from the scoring/backtest side or lists it as a v1 limit in the feature note — including rows stored before the change when no re-map exists.*
 - rule-gap (candidate, process): *a ledger ruling that defers a finding names how the deferred state ends (a command, a migration, natural ageing); "until X" where X does not exist in the code is the tell.*
 - outcome: TBD
+
+## 2026-12-12 — feature/watchman-v2 (umbrella final vs origin/main at f0722d78e, #2811 fix wave merged: orchestrator console + phone watchman_act rows, goal judge/goal reached, drafted goals, migrations 00223–00229; 756 files +95844/−4379; panel: prosecutors A–D by layer + codex + general-purpose Sonnet test-gap/silent-failure lanes + style-guardian; pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: B1 (AGENT-07 says `orchestrator.undo`/`clear` need the signed Desktop over the socket; code lets a hub phone with the grant through). Settled as an inventory wording error, not a code bug: spec D21 and §6.6 give the phone undo/Clear through `watchman_act` and restrict only the socket path. Kept major because the inventory is load-bearing and its guard pins only the socket side. [5/8]
+- contested: codex X1 (a phone Retry gets a fresh outbox CreatedAt, so a stale turn runs with write tools). The hub does read the client's action CreatedAt (`tune.go` → `TurnOrigin`), but `resend` is an owner tap on a failed row and a same-key resend of a turn that ran is answered `already`. Cut to minor: the defect is `access.go`'s comment claiming "a Retry of it reads only". [6/9]
+- false-positive: C2 (composer stuck after `.running` → `.unknown`) is decision #81 by design, narrowed to a minor about there being no re-probe when no later commit triggers a reload. [6]
+- miss: only codex found the goal-judge holes — the `umbrellaLanding` journal shortcut skips the GitHub head check when work reached the umbrella with no merge item (X2), dismissing the last open task never makes the goal due (X4), and `convergedPR` walks the 12-session prompt window instead of all workers (X5). The layer prosecutors read the new files but did not trace "what event makes the judge run / what proves the umbrella landed". [6]
+- miss: the gate's `test-ci-path-filters` fix (watchmangoal testdata in ci.yml) sat uncommitted in the worktree at review time; no lane flagged that HEAD itself still fails the gate. [process]
+- weak-dimension: 6 on derived triggers — every judge-due trigger keyed on `to == done || from == in_review` and none on `dismissed`, though the plan excludes dismissed tasks.
+- rule-gap (candidate, dim 6): *when a set is defined by excluding a status (plan = leaves minus `dismissed`), every trigger that re-evaluates that set fires on a move INTO the excluded status too.*
+- rule-gap (candidate, dim 4/6): *a cap introduced for a prompt window (`judgeSessionsMax`) must not feed a correctness lookup; grep each capped slice's readers.*
+- rule-gap (candidate, process): *the judge checks `git status` of the reviewed worktree; a gate fix that exists only as an uncommitted change is a blocker until committed.*
+- outcome: TBD
