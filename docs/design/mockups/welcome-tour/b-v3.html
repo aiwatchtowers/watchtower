@@ -87,6 +87,19 @@ svg text{fill:var(--ink);font-family:inherit}
 .dimw .wire:not(.hot){stroke-opacity:.12}.dimw .wdot{opacity:.2}
 .wire.hot{stroke-width:2.6;stroke-opacity:1;filter:drop-shadow(0 0 4px currentColor) drop-shadow(0 0 8px currentColor)}
 .burst{filter:drop-shadow(0 0 3px currentColor) drop-shadow(0 0 6px currentColor)}
+.gwhere{opacity:0;transition:opacity .5s .15s}.where .gwhere{opacity:1}
+.where>g:not(.gwhere){opacity:0!important;pointer-events:none;transition:opacity .4s}
+#map>g{transition:opacity .4s}
+.wn{cursor:pointer;transition:opacity .35s}.wn .wbody{transition:stroke-opacity .25s,fill .25s}.wn:hover .wbody{stroke-opacity:1;fill:#251536}
+.wn:hover{filter:drop-shadow(0 0 10px currentColor)}
+.wfocus .wn:not(.on){opacity:.28}.wfocus .ww:not(.on){opacity:.15}.ww{transition:opacity .35s}
+.ww.on .wcore{stroke-width:2.4;stroke-opacity:1;filter:drop-shadow(0 0 4px currentColor)}.ww.on .wglow{stroke-opacity:.25}
+.wn.on{filter:drop-shadow(0 0 12px currentColor)}
+.pkt{filter:drop-shadow(0 0 3px currentColor)}
+.mring{transform-origin:0 0;animation:spin 30s linear infinite}
+.perim{animation:dash 3s linear infinite}
+.encl{animation:dash 2s linear infinite}
+.escan{animation:escan 2.6s ease-in-out infinite}@keyframes escan{0%,100%{transform:translateY(0);opacity:0}10%,90%{opacity:.8}50%{transform:translateY(66px)}}
 .link-anim{stroke-dasharray:4 6;animation:dash 1.2s linear infinite}
 @keyframes dash{to{stroke-dashoffset:-20}}
 .kg{transition:opacity .5s}.focus .kg{opacity:0}
@@ -148,7 +161,7 @@ svg text{fill:var(--ink);font-family:inherit}
     <div class="lights"><i></i><i></i><i></i></div>
     <div class="ttl"><b>Welcome to Watchtower</b><span>An IAE: communication, knowledge and work in one environment</span></div>
     <span class="sp"></span>
-    <div class="modes"><button id="mExplore" class="on">Explore</button><button id="mFlows">See it work together</button></div>
+    <div class="modes"><button id="mExplore" class="on">Explore</button><button id="mWhere">Where it runs</button><button id="mFlows">See it work together</button></div>
     <span class="sp"></span>
     <button class="tbb">Don't show again</button><button class="btn p" style="margin:0;padding:5px 12px;border-radius:6px">Start using Watchtower</button>
   </div>
@@ -621,11 +634,14 @@ document.getElementById('back').onclick=()=>cur.k==='mod'?openZone(zoneOf(cur.id
 
 /* ---------- flows ---------- */
 function stopFlow(){if(flowRun){flowRun.stop=true;flowRun=null;}gFlow.innerHTML='';}
-function setMode(m,silent){mode=m;document.getElementById('mExplore').classList.toggle('on',m==='explore');document.getElementById('mFlows').classList.toggle('on',m==='flows');
- if(m==='flows'){clearPetals();baseLayout();fade(null,null);camera([0,0,900,760]);document.getElementById('back').classList.remove('show');flowList();}
+function setMode(m,silent){mode=m;document.getElementById('mExplore').classList.toggle('on',m==='explore');document.getElementById('mFlows').classList.toggle('on',m==='flows');document.getElementById('mWhere').classList.toggle('on',m==='where');
+ if(m!=='where')WH.hide();
+ if(m==='where'){stopFlow();clearPetals();baseLayout();fade(null,null);camera([0,16,900,760]);document.getElementById('back').classList.remove('show');WH.show();}
+ else if(m==='flows'){clearPetals();baseLayout();fade(null,null);camera([0,0,900,760]);document.getElementById('back').classList.remove('show');flowList();}
  else{stopFlow();if(!silent)home();}}
 document.getElementById('mExplore').onclick=()=>setMode('explore');
 document.getElementById('mFlows').onclick=()=>setMode('flows');
+document.getElementById('mWhere').onclick=()=>setMode('where');
 function flowList(){stopFlow();hint('Pick a story');
  side.innerHTML=`<span class="tag" style="background:#2c3550;color:#9db7ff">Synergy</span><h2>See it work together</h2>
  <p class="lead" style="margin-top:8px">Each story follows one piece of work as it moves between communication, knowledge and work. Pick one and watch it travel.</p>
@@ -664,7 +680,114 @@ function playFlow(fi){stopFlow();const f=CAT.flows[fi],run={stop:false};flowRun=
 /* ---------- start ---------- */
 const h=location.hash.slice(1).replace(/-shot$/,'');if(h.startsWith('life-'))FORCE=h.slice(5).replace('-chaos','');if(SHOT&&FORCE&&FORCE!=='core'){ST[FORCE].gw=1;ST[FORCE].on=true;const T0=performance.now();for(let i=0;i<260;i++)LIFE[FORCE].draw(1,0,T0-(260-i)*16.7);}
 if(SHOT&&FORCE==='core'){['com','kno','wor'].forEach(z=>{const T0=performance.now();for(let i=0;i<200;i++)LIFE[z].draw(1,0,T0-(200-i)*16.7);});const n=location.hash.includes('chaos')?70:420;ST.core.on=true;ST.core.t0=performance.now()-n*16.7;}
-if(h==='flows')setMode('flows');else if(h.startsWith('zone-'))openZone(h.slice(5));else if(h.startsWith('mod-'))openModule(h.slice(4));else if(h.startsWith('flow-')){setMode('flows');playFlow(+h.slice(5));}else home();
+/* ===== WHERE IT RUNS: the IAE across devices, channels and brains ===== */
+const WH=(()=>{let g=null,tick=null;const A='#ffa800',C='#45b4e6',K='#b57bff',W='#f0923f',G='#5be08a';
+ const N={
+  mac:{x:450,y:318,title:'Tower · your Mac',tag:'Tower',col:A,hook:'The Mac app and a background daemon. This is where your IAE lives.',
+   facts:['The daemon syncs your sources, runs the pipelines and serves your phone.','Close the window and it keeps working from the menu bar; Pause Sync is your stop.','Everything it learns stays in one database on this Mac.']},
+  headless:{x:132,y:318,title:'Headless tower',sub:'LINUX · NO UI',tag:'Server',col:W,status:'Coming with Relay',hook:'Your workbenches on a Linux box, even a Raspberry Pi, driven from your phone.',
+   facts:['Runs as a user service, so sessions survive a restart.','Outbound only: it listens on no port.','Talks to your phone only through the relay, end to end encrypted.','Workbench sessions only: no mail, Slack or recordings there.']},
+  planned:{x:132,y:520,title:'Linux & Windows apps',sub:'DESKTOP UI',tag:'Roadmap',col:'#8d7fa0',status:'Planned',ghost:1,hook:'The same tower with a full app on Linux and Windows.',facts:['Planned. Today the full app is macOS; Linux runs headless.']},
+  phone:{x:786,y:318,title:'iPhone',sub:'ASKS · BOARDS · SESSIONS',tag:'Phone',col:C,hook:'Asks, boards, sessions, calendar and recaps in your pocket.',
+   facts:['Approve, answer and steer sessions away from the desk.','Record a meeting; the Mac makes the transcript and recap.','The phone never talks to an AI provider and never gets terminal output.','One phone links up to four towers.']},
+  icloud:{x:650,y:470,title:'iCloud',sub:'YOUR PRIVATE ICLOUD',tag:'Channel',col:C,cipher:1,hook:'Mobile sync through your own private iCloud, sealed end to end.',
+   facts:['Off until you turn on Mobile sync.','Keys live only on the Mac and your paired phones; Apple sees ciphertext.','Sign-ins and tokens never sync.','Pairing needs a 4-digit code confirmed on the Mac.','A change takes tens of seconds.']},
+  relay:{x:450,y:112,title:'Relay',sub:'WATCHTOWER RELAY',tag:'Channel',col:A,cipher:1,status:'Coming',hook:'The same sealed records as iCloud, in under a second.',
+   facts:['Our server cannot read what it carries: it sees counts, padded sizes and timing.','Phones prove they are genuine with App Attest.','Required for the headless tower and for chat on the phone.','One iPhone with up to three Macs.']},
+  night:{x:770,y:112,title:'Nightwatch',sub:'ALWAYS-ON HUB',tag:'Always on',col:K,enclave:1,hook:'Keeps watch while your Mac sleeps.',
+   facts:['Runs inside a secure enclave.','Attestation proves which code is running before anything is trusted.']},
+  voice:{x:450,y:448,title:'Voice, on device',sub:'WHISPERKIT · PARAKEET · APPLE',tag:'Voice',col:G,chip:1,hook:'Speech is recognised on your Mac. Audio never leaves it.',
+   facts:['Meetings: WhisperKit Large v3 Turbo live, or Qwen3-ASR, Parakeet v3 after Stop, Apple Speech.','Dictation: Apple or Whisper, text appears as you speak.','Models download once, then run offline.','Only the transcript text goes to your AI for the recap; a private meeting sends nothing.']},
+  local:{x:450,y:500,title:'Local LLM',sub:'OLLAMA · LM STUDIO · VLLM',tag:'AI',col:G,chip:1,hook:'Run the AI on your own machine. The text never leaves it.',
+   facts:['Any OpenAI-compatible server: Ollama, LM Studio, vLLM.','Nothing is billed.','Text only: no images, PDFs or commands in chat.']},
+  ai:{x:450,y:648,title:'AI providers',sub:'CLAUDE · CODEX · LOCAL',tag:'AI',col:K,hook:'Your own subscriptions do the thinking.',
+   facts:['Claude, the default, through the Claude Code CLI.','Codex, through the Codex CLI.','Preferred + reserve: a chat moves to the reserve when the preferred one hits its limit.','Only the text a task needs is sent; your company can pin the allowed providers.']},
+ };
+ const SEC=[['Local-first','No Watchtower account, cloud or analytics. Only three things leave the Mac: calls to your sources, text for your AI, and sealed phone data.'],
+  ['End to end to the phone','iCloud and the relay carry ciphertext. Keys stay on your devices.'],
+  ['Nothing runs behind your back','Background AI waits for your one-time allow. Writes, like a Slack reply, go out only after you approve.'],
+  ['Sign-ins stay yours','Tokens are files only your user can read; logs carry ids and counts, never message text.'],
+  ['Company controls','IT can pin providers and background AI with a profile; caps and an audit line on every bulk read.'],
+  ['Attested hub','Nightwatch runs in an enclave and proves its code before it is trusted.']];
+ const E=[['mac','relay','e2e'],['headless','relay','e2e'],['relay','phone','e2e'],['night','relay','e2e'],['mac','icloud','e2e'],['icloud','phone','e2e'],['mac','ai','text'],['planned','mac','ghost']];
+ const NS2='http://www.w3.org/2000/svg';
+ const T=(p,x,y,t,o={})=>{const e=el('text',{x,y,'font-size':o.fs||11,'text-anchor':o.a||'middle','font-weight':o.fw||400,'letter-spacing':o.ls||0,...(o.mono?{'font-family':MONO}:{})},p);e.textContent=t;e.style.fill=o.fill||'#f3eef7';return e;};
+ const brk=(p,x,y,w,h,col)=>{const s=9;[[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]].forEach(([cx,cy,dx,dy])=>el('path',{d:`M${cx},${cy+dy*s}V${cy}H${cx+dx*s}`,fill:'none',stroke:col,'stroke-width':1.5},p));};
+ const ICON={
+  headless:(p,c)=>{[0,9,18].forEach(dy=>{el('rect',{x:-11,y:-13+dy,width:22,height:7,rx:1.5,fill:'none',stroke:c,'stroke-width':1.3},p);el('circle',{cx:7,cy:-9.5+dy,r:1.2,fill:c},p);});},
+  planned:(p,c)=>{el('rect',{x:-12,y:-10,width:24,height:16,rx:2,fill:'none',stroke:c,'stroke-width':1.3,'stroke-dasharray':'3 2'},p);el('path',{d:'M-5,10H5M0,6V10',stroke:c,'stroke-width':1.3},p);},
+  phone:(p,c)=>{el('rect',{x:-8,y:-13,width:16,height:26,rx:4,fill:'none',stroke:c,'stroke-width':1.4},p);el('path',{d:'M-3,-10H3',stroke:c,'stroke-width':1.4,'stroke-linecap':'round'},p);},
+  icloud:(p,c)=>{el('path',{d:'M-11,6a5,5 0 0 1 1,-10a7,7 0 0 1 13,-2a5.5,5.5 0 0 1 8,6a4,4 0 0 1 -2,6z',fill:'none',stroke:c,'stroke-width':1.4},p);},
+  relay:(p,c)=>{el('circle',{r:2.4,fill:c},p);[6,11].forEach(r=>el('path',{d:`M${-r},${-r*.2}a${r},${r} 0 0 1 ${2*r},0`,fill:'none',stroke:c,'stroke-width':1.3,transform:'translate(0,-2)'},p));el('path',{d:'M0,1V12M-5,12H5',stroke:c,'stroke-width':1.3},p);},
+  night:(p,c)=>{el('path',{d:'M0,-13L10,-9V0c0,7 -5,11 -10,13c-5,-2 -10,-6 -10,-13V-9z',fill:'none',stroke:c,'stroke-width':1.4},p);el('path',{d:'M3,-6a6,6 0 1 0 0,10a5,5 0 0 1 0,-10z',fill:c},p);},
+  ai:(p,c)=>{el('circle',{r:10,fill:'none',stroke:c,'stroke-width':1.3},p);el('path',{d:'M-5,0h10M0,-5v10M-3.5,-3.5l7,7M3.5,-3.5l-7,7',stroke:c,'stroke-width':1.1},p);},
+  voice:(p,c)=>{[-6,-3,0,3,6].forEach((x,i)=>el('path',{d:`M${x},${-[3,6,9,6,3][i]}V${[3,6,9,6,3][i]}`,stroke:c,'stroke-width':1.8,'stroke-linecap':'round'},p));},
+  local:(p,c)=>{el('rect',{x:-7,y:-7,width:14,height:14,rx:2,fill:'none',stroke:c,'stroke-width':1.3},p);[-3,0,3].forEach(o=>el('path',{d:`M${o},-7v-3M${o},7v3M-7,${o}h-3M7,${o}h3`,stroke:c,'stroke-width':1.1},p));}};
+ const lock=(p,c)=>{el('rect',{x:-5,y:-2,width:10,height:8,rx:1.5,fill:c},p);el('path',{d:'M-3,-2v-2.5a3,3 0 0 1 6,0V-2',fill:'none',stroke:c,'stroke-width':1.4},p);};
+ const port=(a,b)=>{/* a point on a's edge towards b */const A2=N[a],B=N[b];const dx=B.x-A2.x,dy=B.y-A2.y,L=Math.hypot(dx,dy);
+   if(a==='mac')return[A2.x+dx/L*66,A2.y+dy/L*66];const w=A2.chip?95:88,h=A2.chip?17:34;const k=Math.min(w/Math.abs(dx||1e-6),h/Math.abs(dy||1e-6));return[A2.x+dx*k,A2.y+dy*k];};
+ const nodeG={},wires=[];
+ function build(){g=el('g',{class:'gwhere'});
+  /* the Mac's perimeter: everything inside never leaves this machine */
+  const per=el('g',{class:'per'},g);el('rect',{x:322,y:214,width:256,height:318,rx:22,fill:'#ffa800','fill-opacity':.035,stroke:A,'stroke-opacity':.55,'stroke-width':1.2,'stroke-dasharray':'5 5',class:'perim'},per);
+  T(per,338,526,'NEVER LEAVES THIS MAC',{fs:7.5,mono:1,ls:1.4,fill:A,a:'start'});
+  /* wires first, under the nodes */
+  const gw=el('g',{},g);
+  E.forEach(([a,b,kind],i)=>{const[x1,y1]=port(a,b),[x2,y2]=port(b,a);const mx=(x1+x2)/2,my=(y1+y2)/2;const bend=kind==='ghost'?0:.12;const cx=mx-(y2-y1)*bend,cy=my+(x2-x1)*bend;
+   const d=`M${x1.toFixed(1)},${y1.toFixed(1)}Q${cx.toFixed(1)},${cy.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`;const col=kind==='text'?K:kind==='ghost'?'#8d7fa0':(N[a].col===A||N[b].col===A?A:N[b].col);
+   const wg=el('g',{class:'ww','data-a':a,'data-b':b},gw);wg.style.color=col;
+   if(kind!=='ghost')el('path',{d,fill:'none',stroke:col,'stroke-width':6,'stroke-opacity':.1,'stroke-linecap':'round',class:'wglow'},wg);
+   el('path',{d,fill:'none',stroke:col,'stroke-width':kind==='ghost'?1:1.5,'stroke-opacity':kind==='ghost'?.5:.85,'stroke-dasharray':kind==='ghost'?'4 5':'none',class:'wcore'},wg);
+   if(kind==='ghost')return;
+   const len=(()=>{const p=document.createElementNS(NS2,'path');p.setAttribute('d',d);return p.getTotalLength?Math.hypot(x2-x1,y2-y1):200;})();
+   for(let k=0;k<2;k++){const pk=el('g',{class:'pkt'},wg);if(kind==='e2e')lock(pk,col);else{el('circle',{r:3,fill:'#fff'},pk);el('circle',{r:6,fill:col,'fill-opacity':.3},pk);}
+     const am=document.createElementNS(NS2,'animateMotion');am.setAttribute('dur',`${(len/55).toFixed(2)}s`);am.setAttribute('repeatCount','indefinite');am.setAttribute('begin',`${(-k*len/110-i*.37).toFixed(2)}s`);
+     am.setAttribute('keyPoints',k%2&&kind==='e2e'?'1;0':'0;1');am.setAttribute('keyTimes','0;1');am.setAttribute('calcMode','linear');am.setAttribute('path',d);pk.appendChild(am);}
+   wires.push(wg);});
+  if(true){const tl=el('g',{},g);T(tl,450,600,'ONLY THE TEXT A TASK NEEDS',{fs:8,mono:1,ls:1.4,fill:'#b8a4d6'});}
+  /* nodes */
+  Object.entries(N).forEach(([id,n])=>{const ng=el('g',{class:'wn'+(n.ghost?' ghost':''),'data-id':id,transform:`translate(${n.x},${n.y})`},g);nodeG[id]=ng;ng.style.color=n.col;
+   if(id==='mac'){el('circle',{r:74,fill:'none',stroke:A,'stroke-opacity':.25,'stroke-dasharray':'2 6',class:'mring'},ng);el('circle',{r:62,fill:'url(#core)',stroke:A,'stroke-width':1.8,class:'wbody'},ng);
+     const mk=el('g',{transform:'scale(.075) translate(-513,-500)'},ng);el('path',{d:MARK,fill:A},mk);T(ng,0,44,'TOWER',{fs:8.5,mono:1,ls:2,fill:A,fw:700});ng.addEventListener('click',e=>{e.stopPropagation();focusNode(id);});return;}
+   const w=n.chip?190:176,h=n.chip?34:68;
+   el('rect',{x:-w/2,y:-h/2,width:w,height:h,rx:n.chip?17:6,fill:'#1a0f26',stroke:n.col,'stroke-opacity':n.ghost?.4:.6,'stroke-dasharray':n.ghost?'4 4':'none',class:'wbody'},ng);
+   if(!n.chip&&!n.ghost)brk(ng,-w/2-4,-h/2-4,w+8,h+8,n.col);
+   const ic=el('g',{transform:`translate(${n.chip?-w/2+20:-w/2+24},0)`},ng);ICON[id](ic,n.col);
+   const tx=n.chip?-w/2+38:-w/2+46;
+   if(n.chip){T(ng,tx,-1,n.title,{fs:11.5,fw:700,a:'start'});T(ng,tx,10.5,n.sub,{fs:7,mono:1,ls:.8,a:'start',fill:'#a596b4'});}
+   else{T(ng,tx,-8,n.title,{fs:13,fw:700,a:'start'});T(ng,tx,6,n.sub,{fs:7.5,mono:1,ls:1,a:'start',fill:'#a596b4'});}
+   if(n.cipher){const ct=T(ng,tx,21,'',{fs:8,mono:1,a:'start',fill:n.col});ct.classList.add('cipher');}
+   if(n.status){const sw=n.status.length*5.6+14;const sg=el('g',{transform:`translate(${w/2-sw-6},${-h/2-9})`},ng);el('rect',{width:sw,height:15,rx:7.5,fill:'#120a1a',stroke:n.col,'stroke-opacity':.8},sg);T(sg,sw/2,10.5,n.status.toUpperCase(),{fs:7.5,mono:1,ls:.8,fill:n.col,fw:700});}
+   if(n.enclave){el('rect',{x:-w/2-12,y:-h/2-12,width:w+24,height:h+24,rx:12,fill:'none',stroke:K,'stroke-width':1,'stroke-dasharray':'1 4','stroke-linecap':'round',class:'encl'},ng);
+     const ag=el('g',{transform:`translate(${-w/2-12},${h/2+12})`},ng);el('rect',{x:0,y:-8,width:124,height:16,rx:8,fill:'#120a1a',stroke:G,'stroke-opacity':.9},ag);T(ag,62,3.5,'✓ ATTESTED · ENCLAVE',{fs:7,mono:1,ls:.6,fill:G,fw:700});
+     const scan=el('rect',{x:-w/2,y:-h/2,width:w,height:2,fill:K,'fill-opacity':.6,class:'escan'},ng);}
+   ng.addEventListener('click',e=>{e.stopPropagation();focusNode(id);});
+  });
+  /* ciphertext tickers: what the channel actually sees */
+  const HEX='0123456789abcdef';const cts=[...g.querySelectorAll('.cipher')];const roll=()=>cts.forEach(c=>{let s='';for(let i=0;i<16;i++)s+=HEX[Math.random()*16|0];c.textContent=s.replace(/(.{4})/g,'$1 ').trim();});roll();
+  if(!SHOT)tick=setInterval(roll,140);
+ }
+ function focusNode(id){const n=N[id];g.classList.add('wfocus');Object.entries(nodeG).forEach(([k,e])=>e.classList.toggle('on',k===id));
+  wires.forEach(w=>w.classList.toggle('on',w.dataset.a===id||w.dataset.b===id||(id==='voice'||id==='local')&&false));
+  hint('Click empty space for the overview');
+  side.innerHTML=`<span class="tag" style="background:${n.col}26;color:${n.col}">${esc(n.tag)}</span>${n.status?` <span class="tag" style="background:transparent;border:1px solid ${n.col}88;color:${n.col}">${esc(n.status)}</span>`:''}
+   <h2>${esc(n.title)}</h2><div class="hook">${esc(n.hook)}</div><div class="k">HOW IT WORKS</div><div class="feats">${n.facts.map(f=>`<div class="feat"><span>${esc(f)}</span></div>`).join('')}</div>
+   <div class="row"><button class="btn" id="wback">← Whole picture</button></div>`;side.querySelector('#wback').onclick=overview;}
+ function overview(){if(!g)return;g.classList.remove('wfocus');Object.values(nodeG).forEach(e=>e.classList.remove('on'));wires.forEach(w=>w.classList.remove('on'));hint('Click any part to see how it works');
+  const card=id=>{const n=N[id];return`<div class="card" data-w="${id}" style="border-left:3px solid ${n.col}"><b>${esc(n.title)}${n.status?` <span style="color:${n.col};font-size:11px;font-weight:600"> · ${esc(n.status)}</span>`:''}</b><span>${esc(n.hook)}</span></div>`;};
+  side.innerHTML=`<span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">Where it runs</span><h2>Not just an app on your Mac</h2>
+   <p class="lead" style="margin-top:8px">Your IAE is a tower that works around the clock, the devices that reach it, and the channels between them. Every line with a lock is sealed end to end: the channels in between see only ciphertext.</p>
+   <div class="k">TOWERS</div><div class="cards">${['mac','headless','planned'].map(card).join('')}</div>
+   <div class="k">ON THE GO</div><div class="cards">${['phone','icloud','relay','night'].map(card).join('')}</div>
+   <div class="k">BRAINS</div><div class="cards">${['ai','local','voice'].map(card).join('')}</div>
+   <div class="k">SECURITY</div><div class="feats">${SEC.map(([b,s])=>`<div class="feat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('')}</div>`;
+  side.querySelectorAll('.card[data-w]').forEach(e=>e.onclick=()=>focusNode(e.dataset.w));}
+ let hideT=0;const others=()=>[...svg.children].filter(e=>e.tagName==='g'&&e!==g);
+ return{show(){if(!g)build();svg.classList.add('where');g.style.display='';clearTimeout(hideT);hideT=setTimeout(()=>others().forEach(e=>e.style.display='none'),SHOT?0:420);overview();},
+  hide(){clearTimeout(hideT);others().forEach(e=>e.style.display='');svg.classList.remove('where');if(g){g.style.display='none';}},overview};})();
+svg.addEventListener('click',e=>{if(mode==='where'&&!e.target.closest('.wn'))WH.overview();});
+
+if(h==='where')setMode('where');else if(h==='flows')setMode('flows');else if(h.startsWith('zone-'))openZone(h.slice(5));else if(h.startsWith('mod-'))openModule(h.slice(4));else if(h.startsWith('flow-')){setMode('flows');playFlow(+h.slice(5));}else home();
 }
 </script>
 </body>
