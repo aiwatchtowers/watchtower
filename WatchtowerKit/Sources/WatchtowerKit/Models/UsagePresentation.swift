@@ -197,8 +197,7 @@ public enum UsagePresentation {
             if p.costIsEstimate { meta += " · partly estimated" }
         }
         var since: String?
-        if let ledgerSince = spend.ledgerSince, let start = periodStart(period, from: s.generatedAt, c),
-           ledgerSince > start {
+        if let ledgerSince = spend.ledgerSince, ledgerSince > p.start {
             since = "Counted since \(format("d MMM", ledgerSince, c))"
         }
         let rows = [
@@ -351,11 +350,12 @@ public enum UsagePresentation {
 
     /// Today's spend for the line ("$3.20", or "214 calls · no price" when no
     /// call had a price) and the tile ("$3.20" or "214 calls"). nil without
-    /// calls, or when the snapshot was built on an earlier day than `now`:
-    /// its "today" is not today any more.
+    /// calls, or once the Mac's day has ended (`now` past the period's `end`):
+    /// the day is the Mac's, never the phone's calendar day.
     private static func todayText(_ s: UsageSnapshot, _ c: UsageContext, line: Bool) -> String? {
-        guard c.calendar.isDate(s.generatedAt, inSameDayAs: c.now),
-              let today = s.spend?.periods.first(where: { $0.period == "today" }) else { return nil }
+        guard let today = s.spend?.periods.first(where: { $0.period == "today" }), c.now < today.end else {
+            return nil
+        }
         if let cost = today.costUsd { return money(cost) }
         guard today.calls > 0 else { return nil }
         let calls = "\(today.calls) \(plural(today.calls, "call"))"
@@ -390,17 +390,6 @@ public enum UsagePresentation {
     /// "16:30" later today, "Mon 09:00" on a later day.
     private static func clock(_ date: Date, _ c: UsageContext) -> String {
         format(c.calendar.isDate(date, inSameDayAs: c.now) ? "HH:mm" : "EEE HH:mm", date, c)
-    }
-
-    /// The first moment a period counts, from when the Mac built it: that
-    /// day's midnight, or 7/30 days back.
-    private static func periodStart(_ period: String, from built: Date, _ c: UsageContext) -> Date? {
-        switch period {
-        case "today": c.calendar.startOfDay(for: built)
-        case "7d": built.addingTimeInterval(-7 * 86_400)
-        case "30d": built.addingTimeInterval(-30 * 86_400)
-        default: nil
-        }
     }
 
     private static func time(_ date: Date, _ c: UsageContext) -> String {

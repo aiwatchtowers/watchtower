@@ -55,6 +55,12 @@ type UsageSpendPeriod struct {
 	OwnAutomations   *float64 `json:"own_automations"`
 	Chats            *float64 `json:"chats"`
 	Workbenches      *float64 `json:"workbenches"`
+	// Start and End bound the window the period totals, as the Mac drew it:
+	// today runs from the Mac's local midnight to the next one, 7d and 30d
+	// end at the build time. The phone reads "today" and "counted since"
+	// from them instead of its own calendar.
+	Start wire.Time `json:"start"`
+	End   wire.Time `json:"end"`
 }
 
 // UsageOptions wire the usage source. DB is required.

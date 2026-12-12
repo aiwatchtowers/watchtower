@@ -8,6 +8,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/hub/slices/sources"
+	"watchtower/internal/hub/wire"
 )
 
 // hubUsagePeriods are the spend periods the usage slice carries, in order.
@@ -33,10 +34,23 @@ func hubUsageSpend(cfg *config.Config) func(context.Context, time.Time) (sources
 				return sources.UsageSpend{}, fmt.Errorf("usage spend %s: %w", p, err)
 			}
 			out.LedgerSince = earliestLedgerSince(out.LedgerSince, r.LedgerSince)
-			out.Periods = append(out.Periods, usageSpendPeriod(r))
+			period := usageSpendPeriod(r)
+			period.Start, period.End = wire.Time{Time: since.UTC()}, wire.Time{Time: usagePeriodEnd(p, since, now).UTC()}
+			out.Periods = append(out.Periods, period)
 		}
 		return out, nil
 	}
+}
+
+// usagePeriodEnd is where a period's window ends: today at the next local
+// midnight after since (the Mac's day, not the phone's), the rolling
+// periods at the build time the report was read up to.
+func usagePeriodEnd(period string, since, now time.Time) time.Time {
+	if period == "today" {
+		y, m, d := since.Date()
+		return time.Date(y, m, d+1, 0, 0, 0, 0, since.Location())
+	}
+	return now
 }
 
 // earliestLedgerSince is the earlier of cur and the report's ledger_since

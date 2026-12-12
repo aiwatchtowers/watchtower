@@ -142,6 +142,11 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
         public let chats: Double?
         /// From agent logs, not the ledger: approximate.
         public let workbenches: Double?
+        /// The window the Mac totalled: "today" runs from the Mac's local
+        /// midnight to the next one, "7d" and "30d" end when the Mac built
+        /// them. Required in schema 1 (the hub and the phone ship together).
+        public let start: Date
+        public let end: Date
 
         public init(
             period: String,
@@ -153,7 +158,9 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
             watchtower: Double?,
             ownAutomations: Double?,
             chats: Double?,
-            workbenches: Double?
+            workbenches: Double?,
+            start: Date,
+            end: Date
         ) {
             self.period = period
             self.costUsd = costUsd
@@ -165,6 +172,8 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
             self.ownAutomations = ownAutomations
             self.chats = chats
             self.workbenches = workbenches
+            self.start = start
+            self.end = end
         }
     }
 }

@@ -50,6 +50,15 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(today.costUsd), 3.20, accuracy: 0.000_1)
         XCTAssertEqual(today.tokens, 1_200_000)
         XCTAssertEqual(today.calls, 214)
+        // Today is the Mac's day around generated_at; the rolling periods end at generated_at.
+        XCTAssertLessThanOrEqual(today.start, snapshot.generatedAt)
+        XCTAssertLessThan(snapshot.generatedAt, today.end)
+        XCTAssertEqual(today.start, Date(timeIntervalSince1970: 1_797_033_600))
+        XCTAssertEqual(today.end, Date(timeIntervalSince1970: 1_797_120_000))
+        for rolling in spend.periods.dropFirst() {
+            XCTAssertEqual(rolling.end, snapshot.generatedAt, rolling.period)
+            XCTAssertLessThan(rolling.start, rolling.end, rolling.period)
+        }
         XCTAssertEqual(snapshot.spendError, "")
     }
 

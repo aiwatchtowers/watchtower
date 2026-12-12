@@ -63,11 +63,25 @@ final class UsagePresentationTests: XCTestCase {
         cost: Double? = 3.20,
         estimate: Bool = false,
         lowerBound: Bool = false,
-        workbenches: Double? = 0.50
+        workbenches: Double? = 0.50,
+        built: Date? = nil
     ) -> UsageSnapshot.Period {
-        UsageSnapshot.Period(period: name, costUsd: cost, costIsEstimate: estimate, costIsLowerBound: lowerBound,
-                             tokens: 1_200_000, calls: 214,
-                             watchtower: 1.10, ownAutomations: 0.40, chats: 1.20, workbenches: workbenches)
+        let (start, end) = window(name, built: built ?? at(14, 0))
+        return UsageSnapshot.Period(period: name, costUsd: cost, costIsEstimate: estimate, costIsLowerBound: lowerBound,
+                                    tokens: 1_200_000, calls: 214,
+                                    watchtower: 1.10, ownAutomations: 0.40, chats: 1.20, workbenches: workbenches,
+                                    start: start, end: end)
+    }
+
+    /// The window a UTC Mac would publish for a period built at `built`.
+    private func window(_ name: String, built: Date) -> (Date, Date) {
+        switch name {
+        case "today":
+            let midnight = Self.calendar.startOfDay(for: built)
+            return (midnight, midnight.addingTimeInterval(86_400))
+        case "7d": return (built.addingTimeInterval(-7 * 86_400), built)
+        default: return (built.addingTimeInterval(-30 * 86_400), built)
+        }
     }
 
     private var spend: UsageSnapshot.Spend {
@@ -349,7 +363,8 @@ final class UsagePresentationTests: XCTestCase {
     func testTokenCounts() throws {
         func meta(_ tokens: Int, calls: Int) throws -> String {
             let p = UsageSnapshot.Period(period: "today", costUsd: 1, tokens: tokens, calls: calls,
-                                         watchtower: nil, ownAutomations: nil, chats: nil, workbenches: nil)
+                                         watchtower: nil, ownAutomations: nil, chats: nil, workbenches: nil,
+                                         start: at(0, 0), end: at(0, 0, day: 13))
             let s = snapshot([], spend: UsageSnapshot.Spend(ledgerSince: nil, periods: [p]))
             return try XCTUnwrap(UsagePresentation.spendCard(s, period: "today", context())).meta
         }
@@ -380,7 +395,8 @@ final class UsagePresentationTests: XCTestCase {
                    nil, "◔ Claude 5h 42% · week 61% · Codex 18% · today 214 calls · no price", .normal)
         // No calls and no price: nothing to say about today.
         let idle = UsageSnapshot.Period(period: "today", costUsd: nil, tokens: 0, calls: 0,
-                                        watchtower: nil, ownAutomations: nil, chats: nil, workbenches: nil)
+                                        watchtower: nil, ownAutomations: nil, chats: nil, workbenches: nil,
+                                        start: at(0, 0), end: at(0, 0, day: 13))
         let empty = snapshot([unavailable("claude", "not_fetched")],
                              spend: UsageSnapshot.Spend(ledgerSince: nil, periods: [idle]))
         XCTAssertNil(line(empty))
@@ -388,19 +404,41 @@ final class UsagePresentationTests: XCTestCase {
     }
 
     func testYesterdaysSpendIsNotToday() {
+        // Built at 23:50 on 11 Dec by a UTC Mac: its today ends at midnight.
         let built = at(23, 50, day: 11)
+        let spend = UsageSnapshot.Spend(ledgerSince: nil, periods: [period(built: built)])
         let afterMidnight = context(now: at(0, 5))
-        let spendOnly = snapshot([unavailable("claude", "not_fetched")], generated: built)
+        let spendOnly = snapshot([unavailable("claude", "not_fetched")], spend: spend, generated: built)
         XCTAssertNil(line(spendOnly, afterMidnight))
         XCTAssertEqual(tile(spendOnly, afterMidnight).0, "No numbers yet")
         let withPlans = snapshot([claude(fetched: at(23, 58, day: 11)), codex(fetched: at(23, 58, day: 11))],
-                                 generated: built)
+                                 spend: spend, generated: built)
         assertLine(withPlans, afterMidnight, "◔ Claude 5h 42% · week 61% · Codex 18%", .normal)
         // Before midnight the same record still says today.
         assertLine(withPlans, context(now: at(23, 59, day: 11)),
                    "◔ Claude 5h 42% · week 61% · Codex 18% · today $3.20", .normal)
         // The screen keeps the periods.
         XCTAssertNotNil(UsagePresentation.spendCard(withPlans, period: "today", afterMidnight))
+    }
+
+    func testTodayFollowsTheMacsDayNotThePhones() {
+        // A Los Angeles Mac (UTC-8) and a New York phone (UTC-5). The Mac's 11 Dec runs
+        // 08:00 UTC 11 Dec to 08:00 UTC 12 Dec.
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        let today = UsageSnapshot.Period(period: "today", costUsd: 3.20, tokens: 1_200_000, calls: 214,
+                                         watchtower: 1.10, ownAutomations: 0.40, chats: 1.20, workbenches: 0.50,
+                                         start: at(8, 0, day: 11), end: at(8, 0))
+        let s = snapshot([unavailable("claude", "not_fetched")],
+                         spend: UsageSnapshot.Spend(ledgerSince: nil, periods: [today]), generated: at(4, 59))
+        // 00:00 in New York is 21:00 in Los Angeles: the phone's day has turned, the Mac's has not.
+        let nyMidnight = UsageContext(now: at(5, 0), calendar: newYork)
+        XCTAssertEqual(UsagePresentation.inboxLine(s, nyMidnight)?.text, "◔ AI today $3.20")
+        XCTAssertEqual(UsagePresentation.tileSubtitle(s, nyMidnight).text, "AI today $3.20")
+        // From the Mac's midnight on, that total is yesterday's.
+        let macMidnight = UsageContext(now: at(8, 0), calendar: newYork)
+        XCTAssertNil(UsagePresentation.inboxLine(s, macMidnight))
+        XCTAssertEqual(UsagePresentation.tileSubtitle(s, macMidnight).text, "No numbers yet")
     }
 
     func testStaleTileUsesTheLineNumber() {
@@ -424,12 +462,17 @@ final class UsagePresentationTests: XCTestCase {
         XCTAssertEqual(tile(s).0, "Claude 61% · Codex 10%")
     }
 
-    func testCountedSinceFollowsTheSnapshotDay() {
-        // Built on 12 Dec, read on 15 Dec: the 7-day window starts 5 Dec (from the build), so a ledger
-        // from 6 Dec is younger; counted from "now" it would start 8 Dec and say nothing.
-        let s = snapshot([], spend: UsageSnapshot.Spend(ledgerSince: at(8, 0, day: 6), periods: [period("7d")]))
+    func testCountedSinceFollowsThePeriodStart() {
+        // The window the Mac published decides, not the phone's clock: read on 15 Dec, a 7-day
+        // period built on 12 Dec starts 5 Dec, so a ledger from 6 Dec is younger.
+        let ledger = at(8, 0, day: 6)
         let later = context(now: at(14, 0, day: 15))
-        XCTAssertEqual(UsagePresentation.spendCard(s, period: "7d", later)?.countedSince, "Counted since 6 Dec")
+        let built12 = snapshot([], spend: UsageSnapshot.Spend(ledgerSince: ledger, periods: [period("7d")]))
+        XCTAssertEqual(UsagePresentation.spendCard(built12, period: "7d", later)?.countedSince, "Counted since 6 Dec")
+        let built14 = snapshot([], spend: UsageSnapshot.Spend(
+            ledgerSince: ledger, periods: [period("7d", built: at(14, 0, day: 14))]
+        ))
+        XCTAssertNil(UsagePresentation.spendCard(built14, period: "7d", later)?.countedSince)
     }
 
     func testElapsedResetIsLeftOutOfTheLine() {
