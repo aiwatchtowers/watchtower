@@ -171,13 +171,27 @@ func readSession(tx *sql.Tx, id int64) (session, error) {
 	return s, nil
 }
 
+// ErrInstructionNUL refuses an instruction with a NUL character.
+var ErrInstructionNUL = errors.New("the instruction contains a NUL character")
+
+// ValidInstruction refuses what neither HandOver nor SetSessionInstruction
+// stores as an instruction, before either reads the database.
+func ValidInstruction(text string) error {
+	if strings.ContainsRune(text, 0) {
+		return ErrInstructionNUL
+	}
+	return nil
+}
+
 // Validate refuses what HandOver refuses without reading the database.
 func (r HandOverRequest) Validate() error {
 	if _, ok := origins[r.Origin]; !ok {
 		return fmt.Errorf("unknown hand-over origin %q", r.Origin)
 	}
-	if r.Instruction != nil && strings.ContainsRune(*r.Instruction, 0) {
-		return errors.New("the instruction contains a NUL character")
+	if r.Instruction != nil {
+		if err := ValidInstruction(*r.Instruction); err != nil {
+			return err
+		}
 	}
 	if r.AutoMerge != nil {
 		if err := db.ValidWatchmanProjectSetting("auto_merge", *r.AutoMerge); err != nil {
@@ -307,8 +321,8 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 // never lands on a session taken back. Last writer wins against the Mac and
 // the terminal, as for any instruction.
 func SetSessionInstruction(deps Deps, sessionID int64, text string) error {
-	if strings.ContainsRune(text, 0) {
-		return errors.New("the instruction contains a NUL character")
+	if err := ValidInstruction(text); err != nil {
+		return err
 	}
 	if deps.BeforeWrite != nil {
 		if err := deps.BeforeWrite(); err != nil {

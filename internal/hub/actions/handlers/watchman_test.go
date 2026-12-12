@@ -681,6 +681,21 @@ func TestHubWatchmanInstructionEdit_LeavesTheGoal(t *testing.T) {
 	}
 }
 
+// A NUL in the instruction is the client's mistake, as in a hand-over:
+// invalid_params, never write_failed's "try again"; nothing is written.
+func TestHubWatchmanInstructionEdit_NULIsInvalidParams(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	bad := map[string]any{"instruction": "keep\x00it"}
+	wantOutcome(t, e.act("watchman_instruction_edit", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
+	handOver := goalOf(target, 1)
+	handOver["instruction"] = "keep\x00it"
+	wantOutcome(t, e.act("watchman_hand_over", e.sid, handOver), wire.StatusFailed, reasonInvalidParams)
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "" {
+		t.Fatalf("a NUL instruction was written: %q", got)
+	}
+}
+
 // The later hand-over arms while the superseded one still prepares.
 func TestHubWatchmanTakeBack_LaterHandOverStands(t *testing.T) {
 	e := newWatchmanSessionEnv(t)
