@@ -1,0 +1,189 @@
+# Chat gate: Allow always for compound Bash commands
+
+**Target:** #2874. **Feature note:** `docs/features/chat-workbench-parity.md`. **Code:** `internal/chat/connectorpolicy/builtin.go` (the gate), `internal/tools/builtin_tool_call.go` and `internal/db/agent_actions.go` (saving a rule).
+
+## Problem
+
+In a chat with tools, almost every Bash command the model writes gets a card with no **Allow always**:
+
+1. Any line with `; && || |` is "not one plain command a rule may cover". The model writes `cd X && git log | head` by habit.
+2. Chat children run with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`, so a `cd` does not carry to the next call. To look at another folder the model has to start every line with `cd`, and `cd` is never ruled.
+3. `~` is in the forbidden set. `ls ~/x` never matches a rule, although the gate already expands `~` itself.
+4. A Bash path outside the chat's folders always gets a card, even when the owner pressed **Allow reads in <that folder> always**. Bash does not see Read rules.
+5. The other way round, some rules are too broad. **Allow any “curl” command always** lets `curl` reach any host: a URL passes the path check as a relative path inside the chat's folder. **Allow any “rm” command always** and the like are one press away from deleting the workbench.
+
+## Decisions
+
+- D1. A compound line matches when each of its parts is a plain command an owner rule covers; Allow always saves a rule for each part that lacks one (ask #2421, A).
+- D2. `cd <dir> &&` at the start of a line is allowed as a part (ask #2421, B).
+- D3. `~/` at the start of a word and the redirects `2>/dev/null`, `>/dev/null`, `2>&1` no longer stop a match (ask #2421, C).
+- D4. For read-only programs a path under a Read rule counts as in scope (ask #2421, D).
+- D5. Narrow the broad rules: `curl` is ruled per host, as WebFetch is; `rm`, `rmdir`, `mv`, `cp`, `chmod`, `ln` get no Allow always (ask #2421, "Ужать").
+- D5a. `wget` is ruled per host too, only with `--max-redirect=0` in the command (ask #2423).
+- D6. `git log/show/diff/status/blame/grep` are on the read-only list of D4. A Read rule on a folder means the owner also trusts that repository's `.git/config`, which git may run (`core.fsmonitor`, diff and textconv drivers). The screenshot's `cd ~/IdeaProjects/nightwatch && git log …` then runs under the rules (ask #2423).
+- D7. A migration deletes the stored whole-program Bash rules the narrowing makes dead (`rm mv cp chmod ln rmdir tar zip unzip curl wget`) (ask #2425).
+
+## Design
+
+### 1. Reading a compound line (D1, D3)
+
+`bashRule(line)` becomes `bashRules(line) (rules []bashPart, ok bool)`. `bashPart` holds a part's pattern, label word, words and placing folder.
+
+1. The line is split with `shellread.SplitCommands`. Allowed separators: `&&`, `||`, `;`, `|`. A newline separator, an empty part (`a ;; b`, a trailing `;`) or more than **8** parts → `ok=false`.
+2. From each part, the allowed redirect words are removed: `2>/dev/null`, `>/dev/null`, `1>/dev/null`, `2>&1`. They count only as whole words outside quotes. `2> /dev/null` with a space, or `>/dev/nullx`, is not removed and fails the belt.
+3. A word starting with `~/` (or the word `~` alone) is rewritten to the chat's home before the belt, for the check only. The model's line runs unchanged. `~user` is refused as today (R9).
+4. Each part then goes through today's single-command checks unchanged: `unplainChars` belt, `shellread.Simple`, the program allowlists, `neverRuledSub`, the `@`/`file:` refusal, and `bashPathsInScope` with its placing folder.
+5. `shellread` itself is not changed: Watchman's hard limits use the same reader.
+
+The decision for a line:
+
+- any part fails 1–4 → Ask with no Allow always. The reason keeps the prefix `not one plain command a rule may cover`, so the Swift card still shows "Several commands — each run needs your OK.";
+- every part ruled and in scope → **Allow**;
+- otherwise → Ask with `AlwaysKeys` = the parts' keys that have no rule yet, deduplicated, in line order. The label is `Allow always “git log”, “head”`; with one key it is today's label.
+
+`bashTouchesSecrets` still runs first over the whole line, and a hit still means a credentials card with no rule.
+
+### 2. `cd` at the start (D2)
+
+`cd <dir> && …` is accepted only:
+
+- as the **first** part;
+- followed by `&&`;
+- with exactly one operand that is not a flag and not `-`.
+
+The operand is placed with `locate`. It must be inside the chat's folders, or under an owner Read rule (`ruleCovers("Read", …)`). The rest of the line places relative words against that folder.
+
+If the folder is outside the chat's folders (only a Read rule covers it), every later part must be a read-only program (§3). `cd` itself never becomes a rule key. A second `cd` anywhere in the line → `ok=false`.
+
+### 3. Read rules for read-only programs (D4, D6)
+
+`readOnlyPrograms = ls cat head tail wc grep stat file du diff`, plus the git subcommands `log show diff status blame grep` (D6). A git word that writes a file (`--output`, `-o` …) is still path-checked, so it must land in the chat's folders. `git grep -O<cmd>` / `--open-files-in-pager[=<cmd>]` runs a program the line names: it is on §4's list of code-running options and refuses the rule everywhere, not only in Read-ruled folders. D6 accepts the repository's `.git/config`, never a program named by the model's line.
+
+For these programs, a path word is in scope when it is inside the chat's folders (today's rule) **or** `ruleCovers("Read", resolved)` holds. Every other program keeps today's rule: chat's folders only. The hard-link, secret and protected-folder checks run as today.
+
+`sort` (`-o`), `tree` (`-o`), `fd` (`-x`), `rg` (`--pre`) and `jq` are left out: they can write a file or run a program.
+
+### 4. Narrowed rules (D5)
+
+- `rm rmdir mv cp chmod ln tar zip unzip` leave `plainPrograms`. They get a card every time, with no Allow always.
+  - `rm` through `ln` delete or overwrite.
+  - `tar` runs code (`--to-command`, `--checkpoint-action=exec`, `-I`).
+  - `zip` runs code (`-TT`, `--unzip-command`).
+  - `unzip` overwrites files anywhere its archive says.
+  - `gzip`, `gunzip`, `touch`, `mkdir` stay: they act only on the paths they name, and those are path-checked.
+- Options that run a program refuse a rule for the programs that keep one, whether the line is single or compound:
+  - `rg --pre`, `rg --pre-glob`;
+  - `fd -x`, `fd -X`, `fd --exec`, `fd --exec-batch`;
+  - `sort --compress-program`.
+  - `git grep -O[<cmd>]`, `git grep --open-files-in-pager[=<cmd>]`. Because git clusters short options (`-nO<cmd>`), any `git grep` word that starts with a single `-` and holds an `O` refuses the rule.
+
+  A word equal to the option, or starting with `<option>=`, refuses the rule.
+
+  Glued short options. Every program here (`rg`, `fd`, `sort`, the git subcommands, `curl`, `wget`) takes short options glued into one word, and an argument glued to its option: `fd -lx`, `git grep -nO<cmd>`, `curl -sL`, `curl -sKf`, `wget -qr`, `wget -qif`, `wget -euse_askpass=sh`. So one rule covers them all: a word that starts with a single `-` and is longer than two characters refuses the rule when any character after the `-` is one of that program's refused short options (`curl`: `K L x :`; `wget`: `i e B r m H`; `fd`: `x X`; `git grep`: `O`). It reads every character, not only the first or the cluster up to an argument-taking letter, so it may refuse a harmless word whose glued argument holds such a letter (`curl -oxfile`). That costs a card, never a silent run.
+
+  Abbreviated long options. GNU `getopt_long` (`sort`, `wget`) and git's parse-options take any unambiguous prefix of a long option (`--compress-prog=sh`, `--recursiv`, `--span-host`, `--input=f`, `git grep --open-files`). `rg` and `fd` (clap) and `curl` do not. So for `sort`, `wget` and the git subcommands, a word `--<name>` or `--<name>=…` refuses the rule when `<name>` is a prefix of any refused long option of that program. The shortest prefix any of them accepts is still caught, because the check runs on every prefix, not on known spellings.
+- git global options never match a rule. The subcommand must be the second word, so `git -c core.pager=sh log`, `git -C dir log`, `git --exec-path=… log`, `git --git-dir=… log` and `git --config-env=… log` get a card. A leading `VAR=value` assignment (`GIT_PAGER=sh git log`) is not a plain command and gets no rule either.
+- `curl` leaves `plainPrograms` and gets its own matcher. The rule pattern is `curl <host>`, the label `Allow “curl” to <host> always`.
+  - The command must carry exactly one word that parses as an `http`/`https` URL. Its host goes through `idna` and `localHost` exactly as `decideFetch` does: default port only, no IP literal, no local name.
+  - That word is skipped by the path check; every other word is path-checked.
+  - These options refuse a rule: `-K`, `--config`, `-L`, `--location`, `--location-trusted`, `-x`, `--proxy`, `--preproxy`, `--resolve`, `--connect-to`, `--url`, `-:`, `--next`.
+- `wget` leaves `plainPrograms` and gets the same matcher as `curl` (D5a).
+  - Pattern `wget <host>`, label `Allow “wget” to <host> always`.
+  - The command must carry the word `--max-redirect=0`. No other word may be `--max-redirect…` or a prefix of it (`--max-r=5`), since the last one given wins.
+  - These options refuse a rule: `-i`, `--input-file`, `-e`, `--execute`, `--config`, `-B`, `--base`, `-r`, `--recursive`, `-m`, `--mirror`, `-H`, `--span-hosts`, `-e robots=…`, `--use-askpass`.
+- Rules already stored for these programs (`Bash` + `rm`, `curl`, `tar` …) would match nothing and only confuse Settings. A goose migration deletes the `chat_tool_rules` rows with `tool = 'Bash'` whose pattern is exactly one of the removed program names (`curl` and `wget` as whole-program patterns, which the host rules replace). The guide's "Allowed without asking" section says these rules were removed and why.
+
+### 5. Saving several rules (D1)
+
+- `connectorpolicy.Decision` gains `AlwaysKeys []string`. `AlwaysKey` stays and is `AlwaysKeys[0]`, so every non-Bash caller is unchanged.
+- The gate (`internal/chat/gate.go`, `cmd/ai_session_gate.go`) copies `AlwaysKeys` into the proposal.
+- `StoredBuiltinCall` gains `always_keys`. `alwaysRuleOf` returns every key: `always_keys` when present, else `always_key`.
+- `db.ApproveAgentActionWithRule` takes `[]ChatToolRule` and writes them all inside one savepoint. If any insert fails, none is kept, the approve stands alone, and `rule_error` goes on the row, as today. The approve, the rules and the outcome stay one transaction.
+- An older binary reading a new row sees only `always_key` and saves only the first rule. The next run of the line then cards again, offering the missing keys. That is degraded, not unsafe.
+- Swift: no new code. The label comes from Go, and `isCompound` is already false when a label is present. The phone gets the label through the hub unchanged.
+
+## Failure
+
+| Event | Result |
+|---|---|
+| Host crash, kill or power loss during the approve transaction | SQLite rolls it back. The row stays `pending`, no rule is saved, and the next gate start's orphan sweep expires it (existing `TestBuiltinCall_OrphanExpiredAtStart`). |
+| One of several rule inserts fails part-way (a CHECK, a busy savepoint) | All of this press's rules roll back to the savepoint; the call is approved once; `rule_error` on the row; the card shows "Allowed once — the rule was not saved". Test: T4 `TestApproveWithRules_OneFailsNoneKept`. |
+| Daemon or chat restart after the rules are saved | Rules are in `chat_tool_rules`; the next decision loads them (`LoadRules` per decision). Nothing in memory to lose. |
+| The folder a `cd` names is replaced by a symlink between the decision and the run | Time-of-check gap, the same as today's path checks (feature note limits). The sandbox still denies its list. |
+| The model sends a line the reader splits differently from the shell | The split is the conservative `SplitCommands`; any `$(`, backtick, subshell or group is `Hidden` and refused. Test: T1 `TestBashRules_HiddenPartsRefused`. |
+
+## Writers of `chat_tool_rules` and races
+
+Writers:
+
+- `ApproveAgentActionWithRule`, reached from the Mac CLI `actions approve --always`, the hub `chat_action_answer` (phone) and `inbox.act`;
+- `AddChatToolRule` (tests and tooling);
+- `RemoveChatToolRule` (Settings).
+
+| Race | Winner |
+|---|---|
+| Two Allow always presses on cards with overlapping keys | Both commit. `ON CONFLICT(tool, pattern) DO NOTHING` keeps one row per key. Test: T4 `TestApproveWithRules_OverlappingPressesOneRowEach`. |
+| A remove in Settings and a press that saves the same key | The later commit wins. A remove after the save deletes it; a save after the remove re-adds it. This is the same as today. |
+| A decision that reads the rules while a press commits | WAL snapshot: the decision sees the rules before or after the press, never half of them, because one transaction writes them all. |
+
+## Promises, tasks, tests
+
+| Promise | Task | Test |
+|---|---|---|
+| A compound line of ruled parts runs without a card | T1 | `TestBashRules_CompoundAllRuledAllows` |
+| A compound line offers Allow always for the missing parts only | T1 | `TestBashRules_CompoundOffersMissingKeys` |
+| `$(`, backtick, subshell, `&`, newline, `>file`, over 8 parts → no rule | T1 | `TestBashRules_HiddenPartsRefused` |
+| `~/x` and `2>/dev/null` match; `~user`, `2> /dev/null`, `>/dev/nullx` do not | T1 | `TestBashRules_TildeAndNullRedirect` |
+| A secret anywhere in a compound line → credentials card, no rule | T1 | `TestBashRules_CompoundSecretMarked` |
+| `cd <in-scope> && ruled` matches; relative words are placed against the cd folder | T2 | `TestBashRules_CdPlacesFollowingParts` |
+| `cd <Read-ruled folder> && <read-only>` (`git log` included) matches; `&& rm`, `&& make` or `&& git push` there do not | T2 | `TestBashRules_CdOutsideOnlyReadOnly` |
+| A second `cd`, `cd -`, a bare `cd`, `cd x; …`, `cd x \|\| …` → no rule | T2 | `TestBashRules_CdShapesRefused` |
+| Read-only programs accept Read-ruled paths; other programs do not | T2 | `TestBashRules_ReadRuleForReadOnly` |
+| `curl` is ruled per host; a second URL, `-L`, `-K`, a proxy or a local host → no rule | T3 | `TestBashRules_CurlPerHost` |
+| `wget` is ruled per host only with `--max-redirect=0`; `-i`, `-e`, `-r`, `-H` → no rule | T3 | `TestBashRules_WgetPerHost` |
+| `rm mv cp chmod ln rmdir tar zip unzip` → card, no Allow always | T3 | `TestBashRules_DestructiveNeverRuled` |
+| `rg --pre`, `fd -x`/`-lx`, `curl -sL`/`-sKf`, `wget -qr`/`-qif`/`-euse_askpass=sh`, `sort --compress-program`/`--compress-prog`, `git grep -O…`/`--open-files…`, wget `--recursiv`/`--span-host`/`--input=f`/`--max-r=5`, `git -c … log`, `GIT_PAGER=sh git log` → no rule, single or compound | T3 | `TestBashRules_CodeRunningOptionsRefused` |
+| Stale whole-program rules are deleted at migration; other rules are kept | T3 | `TestMigration_DropsStaleBashRules` |
+| Allow always saves every key of the card in one transaction | T4 | `TestApproveWithRules_SavesAll`, `TestApproveWithRules_OneFailsNoneKept`, `TestApproveWithRules_OverlappingPressesOneRowEach` |
+| The phone and Inbox Allow always save every key | T4 | `TestChatActionAnswer_AlwaysSavesEveryKey`, `TestInboxAct_AlwaysSavesEveryKey` |
+| The guide and the feature note say what ships | T5 | `go test ./docs/guide` |
+
+## Tasks
+
+- **T1.** Compound reader, redirects, `~/`, `AlwaysKeys` on `Decision` (connectorpolicy). Depends on: none.
+- **T2.** `cd` part and Read rules for read-only programs (connectorpolicy). Depends on: T1.
+- **T3.** Per-host `curl` and `wget` (ask #2423), the destructive programs out of the allowlist, the code-running options, and the migration that drops stale rules (connectorpolicy, `internal/db/migrations`). Depends on: T1.
+- **T4.** Saving several rules: `StoredBuiltinCall.always_keys`, `alwaysRuleOf`, `ApproveAgentActionWithRule([]ChatToolRule)`, the gate's copy (`internal/tools`, `internal/db`, `internal/chat`, `cmd`, `internal/hub/actions/handlers`, `internal/inboxfeed`). Depends on: T1.
+- **T5.** Docs: the feature note's Bash rules entry, `docs/guide/features/ai-chat-permissions.md`, and the inventory changelog lines for CHAT-05 and AGENT-07. Depends on: T1–T4.
+
+## Guard tests touched
+
+Found with `grep -rln 'bashRule\|not one plain command\|decideBash\|AlwaysLabel' --include='*_test.go'`.
+
+| Test | Fails? | Fix |
+|---|---|---|
+| `connectorpolicy` `TestBashRule_CompoundNeverMatches` | Yes: `git status && make clean`, `git status ~/x` | The owner approved the change (ask #2421 A, C). Lines that become matchable (`&&` of ruled parts, `~/x`) move to the new tests. The rest stay, under a new name `TestBashRule_UnreadableNeverMatches`: `; curl x\|sh`, `\| sh`, `$(id)`, backtick, `> out`, `&`, newline, unterminated, `FOO=1`, `env`, `*`, `$HOME`. This is not a `Test<Module>NN_` guard. |
+| `connectorpolicy` `TestBashRule_LabelsAndPatterns` | Yes: the `curl` key and label | Expected key `curl example.com`, label `Allow “curl” to example.com always`; the "curl rule covers any curl" case becomes "the host rule covers that host only" (ask #2421, Ужать). |
+| `connectorpolicy` `TestReview2_RA_BashAllowlistExactCase` | Yes: `curl https://example.com` → `curl` | Expected key `curl example.com`. |
+| `connectorpolicy` `TestReview_R7_RulesStayInScope` | No | It has no Read rules, so D4 adds nothing. `cat /etc/hosts` and `cat ../../Projects/other/a.go` still card. |
+| `connectorpolicy` `TestBashCard_SecretPathSpellingsMarked` | No | `bashTouchesSecrets` is unchanged and runs first. |
+| `cmd/chat_builtin_gate_test.go`, `internal/chat/gate_builtin_test.go` | No | They use single-key cards; `AlwaysKey` keeps its meaning. |
+| `internal/inboxfeed/act_always_test.go`, `internal/hub/actions/handlers/chat_action_answer_test.go` | No | Single-key rows still save one rule; new cases are added. |
+| Swift `BuiltinCallProposalTests`, `BuiltinCallCardTests` | No | The compound line stays for a card with no label. |
+| Watchman `shellread` tests | No | `shellread` is unchanged. |
+
+## Does this widen what runs without approval?
+
+Yes, by exactly one thing: a line joins programs the owner already ruled one by one. Each part still needs its own rule, pressed by the owner on a card that named it. So a compound line runs nothing a sequence of single lines would not have run.
+
+What a pipe adds is data flow between ruled programs, for example `curl <ruled host> | <ruled program>`. To keep that flow from reaching code execution:
+
+- the programs that can run code or overwrite outside their named paths leave the allowlist (`tar`, `zip`, `unzip`, `rm`, `mv`, `cp`, `chmod`, `ln`);
+- the code-running options of `rg`, `fd` and `sort` refuse a rule (§4);
+- `git` read subcommands in a Read-ruled folder may run that repository's configured commands. The owner accepted this (D6, ask #2423).
+- `make`, `npm`, `go test` and the like run repository code by design. That is already a documented limit, and a pipe feeds them nothing they read.
+
+## Limits
+
+- Pipes connect ruled programs: `cat a | curl -T - https://<ruled host>` uploads a file from the chat's folders to a host the owner allowed. That is the same trust as a host rule today.
+- Time-of-check on paths, as today.
