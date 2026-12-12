@@ -1,6 +1,6 @@
 # Welcome tour — what Watchtower is, where it runs, how it works together (design)
 
-**Status:** draft for the owner's review. **Board:** the feature target (Welcome tour, under First run). **Audience:** the builder planning it.
+**Status:** approved (ask #1246). **Board:** the feature target (Welcome tour, under First run). **Audience:** the builder planning it.
 
 **Mockup (the reference for look and motion):** [`docs/design/mockups/welcome-tour/b-v3.html`](../../design/mockups/welcome-tour/b-v3.html), with its data in `catalog.json` and `module-io.json` and the approved stories in [`stories/`](../../design/mockups/welcome-tour/stories/). Earlier rounds: `a-vs-b.html` (format comparison), `b-v2.html`.
 
@@ -166,6 +166,8 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - *See it work together* keeps the playing dot (no scroll-driven version, no pinball); the ball enters and fills a module; trails stop at rims; sources stay as traces; a slightly slower pace. — conversation
 - Role stories with Mac/iPhone per step and a "what you saved" ending; abstract copy, no invented specifics. — conversation
 - Developer story — ask #1232; Product manager story — ask #1235; Team lead story — ask #1239.
+
+- The spec was approved without comments on its open points, so each takes the option the spec recommends: the bundled local page in a `WKWebView` with a native toolbar; database encryption badged **Planned** until it ships, and the privacy page's Relay line corrected first; existing installs follow the new-install rule; hidden modules stay dimmed; the **Open** targets as listed; the catalog's stories stay below the role stories, each reviewed one by one. — ask #1246
 
 ### Builder's calls (the owner confirms or overturns them in review)
 
