@@ -54,7 +54,7 @@ enum OrchestratorConsoleShotFixtures {
         deps.read = { _ in snapshot }
         deps.mergeIsSet = { state != .empty }
         deps.interrupted = { _ in [13: "Now: no session on #63 since the call. Ask again to start it."] }
-        deps.turnRuns = { _ in state == .busy }
+        deps.turnRuns = { _ in state == .busy ? .running : .idle }
         deps.backgroundPaused = { state == .paused }
         let clock: () -> Date = { date("2026-12-10T12:00:00Z") }
         let read: @Sendable () async throws -> WatchmanJournalViewModel.Snapshot = { .init(nights: [], deciding: []) }

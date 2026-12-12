@@ -17,7 +17,7 @@ package enum WatchmanJournalQueries {
         ts.id IS NOT NULL AS session_exists, i.target_id, i.kind, i.state, i.outcome,
         i.question, i.choice, i.rationale, i.precedent_ids, i.confidence, i.category, i.unsure, i.park_reason,
         i.delivery, i.error, i.cost_usd, i.created_at, i.decided_at, i.feedback, i.feedback_text, i.feedback_at, i.check_done_at,
-        i.owner_done_at, i.correction_sent_at, i.feedback_device,
+        i.owner_done_at, i.correction_sent_at, i.feedback_device, i.correction_problem,
         i.approved_head, i.fix_reason, i.fix_head, i.fix_requests, i.fix_requested_at,
         \(WatchmanFeedbackQueries.undoEligibleSQL("i")) AS undo_ok
         """
@@ -26,7 +26,8 @@ package enum WatchmanJournalQueries {
     /// Mac's courier types them into their live sessions (`WatchmanJournalViewModel.deliverUnsent`, #2732 H2).
     /// One written on this Mac (`feedback_device = ''`) is never the courier's: Correct… sends it, and an unsent
     /// one waits for the owner's Retry. `excluding` (the ones this run already tried) is left out before `limit`
-    /// counts (H4), so a pile of held or failed ones never hides a newer one.
+    /// counts (H4), so a pile of held or failed ones never hides a newer one. One with a stored problem already
+    /// failed (in an earlier run too): only the owner's Retry sends it again (#2811).
     package static func unsentCorrections(
         _ db: Database, since: Date, excluding: Set<Int64> = [], limit: Int = 20
     ) throws -> [WatchmanItem] {
@@ -40,7 +41,7 @@ package enum WatchmanJournalQueries {
             FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
             LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
             WHERE i.feedback = 'corrected' AND i.correction_sent_at IS NULL AND i.feedback_at >= ?
-              AND i.feedback_device != '' \(notIn)
+              AND i.feedback_device != '' AND i.correction_problem = '' \(notIn)
             ORDER BY i.feedback_at, i.id
             LIMIT ?
             """, arguments: arguments)

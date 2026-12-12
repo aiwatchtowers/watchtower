@@ -298,9 +298,45 @@ final class SessionControlTests: XCTestCase {
     // MARK: - The Watchman courier's line (#2732 fix round 4, PROJ-16 (2))
 
     /// The courier's line, with the agent read from the terminal center's row alone (no workbench cache).
-    private func courierLine(_ session: Int64, control: SessionControl) async -> SessionLineDelivery.Delivery {
+    private func courierLine(
+        _ session: Int64, control: SessionControl, mayType: @escaping @MainActor () async -> Bool = { true }
+    ) async -> SessionLineDelivery.Delivery {
         await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
-                                   control: control, center: center)
+                                   control: control, center: center, mayType: mayType)
+    }
+
+    /// #2811 (P1): the phone's grant is revoked while the delivery awaits the session's state: the grant is read
+    /// again after that await, right before the paste, so nothing is typed and the line leaves the queue.
+    func testTheCourierLineIsNotTypedWhenTheGrantIsRevokedDuringTheStateRead() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        var granted = true
+        var grantReads = 0
+        delivery.refreshStates = {
+            granted = false
+            return true
+        }
+
+        let sent = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return granted
+        }
+
+        XCTAssertEqual(sent, .noSession)
+        XCTAssertEqual(grantReads, 1, "read after the state read")
+        XCTAssertTrue(typed.isEmpty, "nothing typed once the grant is gone")
+        XCTAssertTrue(delivery.heldKeys(sessionID: session).isEmpty)
+    }
+
+    /// The grant still held after the state read: the line goes as before.
+    func testTheCourierLineGoesWhileTheGrantHolds() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+
+        let sent = await courierLine(session, control: try makeControl()) { true }
+
+        XCTAssertEqual(sent, .submitted)
+        XCTAssertFalse(typed.isEmpty)
     }
 
     /// A Codex session that works holds the courier's line, as it holds a phone's (`lineCheck`): nothing typed.

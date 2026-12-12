@@ -1,5 +1,6 @@
 import ChatUI
 import ChatWire
+import DesignKit
 import Foundation
 import GRDB
 @testable import WatchtowerDesktop
@@ -512,6 +513,23 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         let notReached = WatchmanFeed.messages(messages, marks: marks, reached: nil)
         XCTAssertEqual(notReached.map(\.role), ["assistant", ChatMessageRow.systemRole, "assistant", "assistant"],
                        "once the goal is written again the report is a note")
+    }
+
+    /// #2811 (P4): a task's review round still open is shown running, never done; a closed one passed or sent back.
+    func testAnOpenReviewRoundIsNotShownDone() throws {
+        func round(_ json: String) throws -> WatchmanProgress.Round {
+            try JSONDecoder().decode(WatchmanProgress.Round.self, from: Data(json.utf8))
+        }
+        let open = WatchmanMarks.round(try round(#"{"start":"2026-12-10T08:00:00Z","sent_back":false}"#))
+        XCTAssertNotEqual(open.0, "✓")
+        XCTAssertNotEqual(open.1, Tone.success)
+        let passed = WatchmanMarks.round(try round(#"{"start":"2026-12-10T08:00:00Z","end":"2026-12-10T09:00:00Z"}"#))
+        XCTAssertEqual(passed.0, "✓")
+        XCTAssertEqual(passed.1, Tone.success)
+        let back = WatchmanMarks.round(
+            try round(#"{"start":"2026-12-10T08:00:00Z","end":"2026-12-10T09:00:00Z","sent_back":true}"#))
+        XCTAssertEqual(back.0, "✗")
+        XCTAssertEqual(back.1, Tone.error)
     }
 }
 

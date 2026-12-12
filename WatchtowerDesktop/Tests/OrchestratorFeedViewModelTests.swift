@@ -37,6 +37,8 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         var stampCalls = 0
         var setupOpened = 0
         var turnRunning = false
+        /// The turn-lock probe fails.
+        var turnUnknown = false
         var paused = false
         var now: Date
         var waits: [Duration] = []
@@ -109,7 +111,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                 return world.liveSessions.contains(id) ? .shown : .gone
             },
             openProjectSetup: { [world] in world.setupOpened += 1 },
-            turnRuns: { [world] _ in world.turnRunning },
+            turnRuns: { [world] _ in world.turnUnknown ? .unknown : world.turnRunning ? .running : .idle },
             backgroundPaused: { [world] in world.paused },
             interrupted: { [world] _ in
                 let (lines, error) = await MainActor.run { () -> ([Int64: String], Error?) in
@@ -794,6 +796,27 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         vm.followTurn()
         XCTAssertNil(vm.note(try XCTUnwrap(streaming.message)), "the running turn's reply is still coming")
         XCTAssertEqual(vm.note(try XCTUnwrap(older.message)), OrchestratorFeedViewModel.answerCut)
+        world.turnRunning = false
+        vm.followTurn()
+        XCTAssertEqual(vm.note(try XCTUnwrap(streaming.message)), OrchestratorFeedViewModel.answerCut, "the turn ended part-way")
+    }
+
+    /// Decision #81: a turn-lock probe that fails says nothing: a reply streaming from the phone is not taken for
+    /// one cut off, and is not labelled so once the probe reads the running turn again.
+    func testAFailedTurnProbeDoesNotCutTheStreamingReply() async throws {
+        let streaming = entry("message-2", .message, at: "2026-12-10T10:01:00Z") {
+            $0.message = OrchestratorMessageEntry(messageID: 2, role: "assistant", text: "Part", status: "partial", turnID: "t2")
+        }
+        let world = world([message(1), streaming])
+        world.turnUnknown = true
+        let vm = try model(world)
+        await vm.reload()
+        vm.followTurn()
+        XCTAssertNil(vm.note(try XCTUnwrap(streaming.message)), "unknown is not idle")
+        world.turnUnknown = false
+        world.turnRunning = true
+        vm.followTurn()
+        XCTAssertNil(vm.note(try XCTUnwrap(streaming.message)), "the phone's turn still streams it")
         world.turnRunning = false
         vm.followTurn()
         XCTAssertEqual(vm.note(try XCTUnwrap(streaming.message)), OrchestratorFeedViewModel.answerCut, "the turn ended part-way")

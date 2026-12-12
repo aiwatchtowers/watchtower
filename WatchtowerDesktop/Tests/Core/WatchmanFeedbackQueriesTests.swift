@@ -273,6 +273,26 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         XCTAssertEqual(unsent.first?.feedbackDevice, "phone-a")
     }
 
+    /// #2811 (P2): a phone's correction whose failure is already stored is not the courier's after a relaunch (only
+    /// the owner's Retry sends it again); the journal's rows carry the stored reason for its Not sent.
+    func testUnsentCorrectionsLeaveOutOnesWithAStoredProblem() throws {
+        let queue = try TestDatabase.create()
+        let (failed, fresh) = try queue.write { db in (try item(db), try item(db)) }
+        try queue.write { db in
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: failed, text: "Global", now: second.addingTimeInterval(60))
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: fresh, text: "Later", now: second.addingTimeInterval(90))
+            try db.execute(sql: "UPDATE watchman_items SET feedback_device = 'phone-a'")
+            _ = try WatchmanFeedbackQueries.correctionProblem(db, itemID: failed, reason: "no grant")
+        }
+        let since = second
+        let unsent = try queue.read { try WatchmanJournalQueries.unsentCorrections($0, since: since) }
+        XCTAssertEqual(unsent.map(\.id), [fresh])
+        let sweep = try queue.read { try WatchmanJournalQueries.unsentSweep($0, since: since, tried: [], held: []) }
+        XCTAssertEqual(sweep.fresh.map(\.id), [fresh])
+        let held = try queue.read { try WatchmanJournalQueries.unsentSweep($0, since: since, tried: [], held: [failed]) }
+        XCTAssertEqual(held.held.first?.correctionProblem, "no grant", "the journal's rows carry the stored reason")
+    }
+
     /// H4: the limit counts only the corrections not tried yet this run, so 21 held or failed ones never hide a
     /// newer one from the courier.
     func testUnsentCorrectionsLimitAfterTheTriedOnes() throws {
