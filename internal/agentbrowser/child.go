@@ -369,22 +369,30 @@ func browserClosed(res *mcp.CallToolResult) bool {
 	return false
 }
 
-// pageURL is the page of a result's tab section: @playwright/mcp renders it
-// as a "### " heading whose first line is "- Page URL: <url>". Only that
-// line counts, and only its first occurrence: the section's later lines
-// (a snapshot, console or network text) are page-controlled and may carry
-// the same text. "" when the result has no such section.
+// pageURL is the page of a result's tab section. @playwright/mcp builds a
+// result from sections in a fixed order (Error, Result, Ran Playwright
+// code, Open tabs, Page, Modal state, WebMCP tools, Snapshot); the tab
+// section is a line exactly "### Page" whose next line is
+// "- Page URL: <url>". Result, before it, can carry page text, and the
+// snapshot, after it, sits in a ``` fence: so only unfenced "### Page"
+// sections count, and the last one wins. "" when the result has none.
 func pageURL(res *mcp.CallToolResult) string {
+	u := ""
+	fenced := false
 	lines := strings.Split(resultText(res), "\n")
-	for i := 1; i < len(lines); i++ {
-		if !strings.HasPrefix(lines[i-1], "### ") {
+	for i, line := range lines {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
 			continue
 		}
-		if rest, ok := strings.CutPrefix(lines[i], "- Page URL: "); ok {
-			return strings.TrimSpace(rest)
+		if fenced || line != "### Page" || i+1 >= len(lines) {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(lines[i+1], "- Page URL: "); ok {
+			u = strings.TrimSpace(rest)
 		}
 	}
-	return ""
+	return u
 }
 
 func resultText(res *mcp.CallToolResult) string {
