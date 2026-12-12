@@ -425,7 +425,7 @@ func TestHubPhonesJSONKeys(t *testing.T) {
 	require.Len(t, list, 1)
 	assert.ElementsMatch(t, []string{"device_id", "name", "scope", "linked_at", "typing_allowed", "typing_requested",
 		"permissions_allowed", "permissions_requested", "start_sessions_allowed", "start_sessions_granted", "chat_allowed",
-		"ordered", "last_applied_action_seq", "transport", "paying", "undelivered", "mailbox_full", "alerts", "keys"},
+		"ordered", "last_applied_action_seq", "transport", "paying", "undelivered", "mailbox_full", "alerts", "keys", "notifications_off"},
 		hubKeysOf(list[0]))
 	assert.Equal(t, true, list[0]["chat_allowed"], "the chat grant is on by default")
 	assert.Equal(t, id, list[0]["device_id"])
