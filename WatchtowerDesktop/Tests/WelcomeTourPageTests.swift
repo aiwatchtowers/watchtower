@@ -79,10 +79,17 @@ final class WelcomeTourPageTests: XCTestCase {
 
     func testEveryModuleIsAnAccessibleButton() async throws {
         let (webView, _) = try await readyPage()
-        let modules = try WelcomeTourData.load(from: Self.folder().appendingPathComponent("data")).modules.count
-        let buttons = try await webView.evaluateJavaScript("document.querySelectorAll('[role=button][aria-label]').length") as? Int
-        XCTAssertGreaterThanOrEqual(buttons ?? 0, modules)
-        // Every module on the map is one: focusable, labelled, a button.
+        let catalog = try WelcomeTourData.load(from: Self.folder().appendingPathComponent("data")).modules.map(\.id)
+        // Home and the iPhone have no node of their own: the stories fly to
+        // the centre mark for them. Every other catalog module is a node, and
+        // the page's own zone lists must not drift from the catalog.
+        let atTheCentre: Set = ["home", "iphone"]
+        let nodes = try await webView.evaluateJavaScript("""
+        [...document.querySelectorAll('#map .node')].map(n => n.dataset.id).filter(id => id !== 'center')
+        """) as? [String] ?? []
+        XCTAssertEqual(nodes.count, Set(nodes).count, "one node per module")
+        XCTAssertEqual(Set(nodes), Set(catalog).subtracting(atTheCentre))
+        // Each one is a button: focusable and labelled.
         let bare = try await webView.evaluateJavaScript("""
         [...document.querySelectorAll('#map .node')].filter(n => n.getAttribute('role') !== 'button'
           || n.getAttribute('tabindex') !== '0' || !n.getAttribute('aria-label')).map(n => n.dataset.id).join()
@@ -115,6 +122,31 @@ final class WelcomeTourPageTests: XCTestCase {
 
         await fulfillment(of: [error], timeout: 0.5)
         XCTAssertFalse(recorder.messages.contains { $0["type"] == "error" }, "\(recorder.messages)")
+    }
+
+    func testInPageModeSwitchPostsMode() async throws {
+        let (webView, recorder) = try await readyPage()
+        let switched = recorder.expectation { $0["type"] == "mode" }
+        // The home inspector's "See it work together →".
+        try await run(webView, "document.getElementById('goFlows').click()")
+        await fulfillment(of: [switched], timeout: 3)
+        XCTAssertEqual(recorder.messages.last, ["type": "mode", "mode": "flows"])
+
+        // A module picked from a story's map goes back to Explore.
+        let back = recorder.expectation { $0["type"] == "mode" }
+        try await run(webView, "document.querySelector('#map .node[data-id=\"inbox\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        await fulfillment(of: [back], timeout: 3)
+        XCTAssertEqual(recorder.messages.last, ["type": "mode", "mode": "explore"])
+    }
+
+    func testSetModeDoesNotEcho() async throws {
+        let (webView, recorder) = try await readyPage()
+        let echo = recorder.expectation { $0["type"] == "mode" }
+        echo.isInverted = true
+        try await run(webView, "WT.setMode('where')")
+        try await run(webView, "WT.setMode('flows')")
+        await fulfillment(of: [echo], timeout: 0.5)
+        XCTAssertFalse(recorder.messages.contains { $0["type"] == "mode" }, "\(recorder.messages)")
     }
 
     // MARK: - Hosting

@@ -193,7 +193,7 @@ svg text{fill:var(--ink);font-family:inherit}
 </div></div>
 <script>
 {
-/* page → app: {type:'ready'|'open'|'close'|'error'} */
+/* page → app: {type:'ready'|'open'|'close'|'error'|'mode'} */
 const post=m=>{try{window.webkit?.messageHandlers?.tour?.postMessage(m);}catch(_){}};
 window.addEventListener('error',e=>post({type:'error',message:String(e.message||e.error||'error')}));
 window.addEventListener('unhandledrejection',e=>post({type:'error',message:String(e.reason?.message||e.reason||'unhandled rejection')}));
@@ -550,6 +550,8 @@ function nodeBox(id){const[x,y]=POS[id];const w=540,h=w*760/900;return[x-w/2,y-h
 
 /* ---------- state rendering ---------- */
 let mode='explore',cur={k:'home'},flowRun=null;
+/* a mode change the page makes on its own is reported, so the native toolbar follows; one the app asked for is not */
+let modeQuiet=true;
 const nodeEl=id=>gNodes.querySelector(`[data-id="${id}"]`);
 function moveTo(id,x,y){nodeEl(id).style.transform=`translate(${x}px,${y}px)`;}
 function baseLayout(){svg.classList.remove('focus','console');Object.keys(POS).forEach(id=>{moveTo(id,...POS[id]);nodeEl(id).classList.remove('partner');});}
@@ -669,7 +671,7 @@ document.getElementById('back').onclick=()=>cur.k==='mod'?openZone(zoneOf(cur.id
 
 /* ---------- flows ---------- */
 function stopFlow(){if(flowRun){flowRun.stop=true;flowRun=null;}gFlow.innerHTML='';gNodes.querySelectorAll('.sfill').forEach(e=>e.remove());}
-function setMode(m,silent){mode=m;
+function setMode(m,silent){const was=mode;mode=m;if(m!==was&&!modeQuiet)post({type:'mode',mode:m});
  if(m!=='where')WH.hide();
  if(m==='where'){stopFlow();clearPetals();baseLayout();fade(null,null);camera([0,16,900,760]);document.getElementById('back').classList.remove('show');WH.show();}
  else if(m==='flows'){clearPetals();baseLayout();fade(null,null);camera([0,0,900,760]);document.getElementById('back').classList.remove('show');flowList();}
@@ -883,7 +885,8 @@ svg.addEventListener('click',e=>{if(mode==='where'&&!e.target.closest('.wh'))WH.
 
 if(h==='where')setMode('where');else if(h.startsWith('where-')){setMode('where');const[,n,id]=h.split('-');WH.go(+n);if(id)setTimeout(()=>WH.focusNode(id),SHOT?0:500);}else if(h==='flows')setMode('flows');else if(h.startsWith('zone-'))openZone(h.slice(5));else if(h.startsWith('mod-'))openModule(h.slice(4));else if(h.startsWith('flow-')){setMode('flows');playFlow(+h.slice(5));}else home();
 /* app → page */
-window.WT={setMode:m=>{if(m==='explore'||m==='where'||m==='flows')setMode(m);}};
+modeQuiet=false;
+window.WT={setMode:m=>{if(m!=='explore'&&m!=='where'&&m!=='flows')return;modeQuiet=true;try{setMode(m);}finally{modeQuiet=false;}}};
 /* tests: select a module as a click on its node does, then press its Open if it has one */
 window.WT_test={click(id){const n=nodeEl(id);if(!n)throw new Error(`no module ${id} on the map`);n.dispatchEvent(new MouseEvent('click',{bubbles:true}));side.querySelector('[data-act="open"]')?.click();}};
 /* ready once the map's first frame is drawn; a page that is not on screen draws no frames, so it reports at once */
