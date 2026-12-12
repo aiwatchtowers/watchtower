@@ -113,6 +113,9 @@ svg text{fill:var(--ink);font-family:inherit}
 .wend{padding-top:16px;border-top:.5px solid rgba(255,255,255,.08)}
 .rk{cursor:pointer}.rk .rkb{transition:fill .25s,stroke-opacity .25s}.rk:hover .rkb{fill:#2a1b38;stroke-opacity:1}
 .rk.done .rkb{stroke-opacity:.75}.rk.on .rkb{fill:#3a2412;stroke-opacity:1;filter:drop-shadow(0 0 6px rgba(255,168,0,.5))}.rk .rkp{transition:width .4s}.rk.on .rkp,.rk.done .rkp{width:100px}
+.wav{display:grid;gap:4px}.wav div{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border-radius:6px;background:rgba(255,255,255,.05);font-size:12.5px}
+.bdg{font:700 9px "SF Mono",Menlo,monospace;letter-spacing:1px;text-transform:uppercase;padding:2px 7px;border-radius:3px;font-style:normal;border:1px solid}
+.bdg.ok,.bdg.free{color:#5be08a;border-color:#5be08a88;background:#5be08a14}.bdg.paid{color:#ffa800;border-color:#ffa80088;background:#ffa80014}.bdg.plan{color:#b8a4d6;border-color:#b8a4d688;border-style:dashed}
 .wsteps{display:flex;gap:6px;margin:16px 0 0}.wsteps i{width:26px;height:4px;border-radius:2px;background:rgba(255,255,255,.15);cursor:pointer;transition:background .3s}.wsteps i.done{background:rgba(255,168,0,.45)}.wsteps i.on{background:#ffa800}
 .wlab{transition:opacity .35s}.wfocus .wlab:not(.on){opacity:.12}
 .wcall{position:absolute;z-index:5;width:250px;transform:translate(0,-50%) scale(.92);transform-origin:left center;opacity:0;pointer-events:none;transition:opacity .28s,transform .35s cubic-bezier(.3,1.4,.5,1);
@@ -714,20 +717,22 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   {t:'It runs on your computer',tag:'HOST',
    p:['Watchtower is two things on your Mac: the <b>app</b> you work in, and the <b>tower</b>, a background service that keeps working when the window is closed. Both run on your computer. There is no Watchtower account and no Watchtower server holding your data.',
       'The tower pulls from Slack, mail, calendar, Jira and Linear, and records your meetings. Everything it reads and learns goes into <b>one database on this Mac</b>, encrypted at rest.',
-      'Close the window and the tower carries on from the menu bar: it keeps syncing, runs your automations and agents, and has your briefing ready in the morning. <b>Pause Sync</b> in the menu bar is your stop.']},
-  {t:'It thinks with your AI',tag:'AI',
+      'Close the window and the tower carries on from the menu bar: it keeps syncing, runs your automations and agents, and has your briefing ready in the morning. <b>Pause Sync</b> in the menu bar is your stop.',
+      'Today the full app is for macOS. Apps for <b>Linux</b> and <b>Windows</b> are planned: the same tower and modules on the computer you already use.'],
+   av:[['Mac app','ok'],['Tower on your Mac','ok'],['Linux app','plan'],['Windows app','plan']]},
+  {t:'It thinks with your AI',tag:'AI',av:[['Claude','ok'],['Codex','ok'],['Local LLM','ok'],['Voice on device','ok']],
    p:['Watchtower does not ship an AI of its own. It uses the one you already pay for: <b>Claude</b> through Claude Code, or <b>Codex</b> through the Codex CLI, under your own account. Set a preferred one and a reserve, and a chat moves to the reserve when the first hits its limit.',
       'Only the text a task needs is sent: the thread to summarise, the question you asked. Nothing runs in the background until you allow it once, and your company can pin which providers are allowed.',
       'Want nothing to leave the Mac? Point it at a <b>local model</b> through Ollama, LM Studio or vLLM. Speech never leaves anyway: meetings and dictation are recognised <b>on the Mac</b> with WhisperKit, Parakeet or Apple Speech.']},
-  {t:'It comes with you',tag:'IPHONE',
+  {t:'It comes with you',tag:'IPHONE',av:[['iPhone app','ok'],['iCloud channel','free'],['Relay channel','paid']],
    p:['The <b>iPhone app</b> is a window onto your tower: asks to approve, boards and live agent sessions, your day and meeting recaps. Record a meeting on the phone and the Mac does the transcript.',
       'The phone never talks to an AI provider and never holds your sources. It shows what the tower sends and sends your actions back over one of <b>two channels</b>. Both are sealed end to end: the keys live only on your Mac and your phone.'],
    cmp:[['iCloud','#45b4e6','Free · your own private iCloud',['A change takes tens of seconds','Asks, boards, sessions, calendar, recaps','Apple stores ciphertext only']],
         ['Relay','#ffa800','Paid add-on · Watchtower relay',['Under a second: a change shows as you tap','Chat with your AI from the phone','Drives a headless tower or Nightwatch','Alerts pushed the moment they happen','One iPhone, up to three Macs','We see sizes and timing, never content']]],
    post:['Linking a phone takes a 4-digit code confirmed on the Mac, so a photographed QR code alone cannot pair one.']},
-  {t:'It can keep running',tag:'ALWAYS ON',
+  {t:'It can keep running',tag:'ALWAYS ON',av:[['Headless tower on a Mac','ok'],['Headless tower on Linux','ok']],
    p:['A Mac sleeps. When you want agents working through the night, there are two ways to keep a tower awake.',
-      'A <b>headless tower</b> on your own Linux box, even a Raspberry Pi: no window, it runs as a service and its sessions survive restarts. It listens on no port and reaches your phone only through the relay. It runs Workbench sessions with Claude Code or Codex, not your mail or Slack. Full Linux and Windows apps are planned.',
+      'A <b>headless tower</b> on any machine you own: a Mac mini or a Mac Studio in the corner, or a Linux box, even a Raspberry Pi. No window: it runs as a service and its sessions survive restarts. It listens on no port and reaches your phone only through the relay. It runs Workbench sessions with Claude Code or Codex, not your mail or Slack.',
       '<b>Nightwatch</b>, the always-on hub, runs inside a secure enclave. Before your devices trust it, attestation proves which code it is running.']},
   {t:'Safe by design',tag:'SECURITY',p:['Everything on the console is yours: your computer, your accounts, your AI, your devices. Here is what keeps it that way.'],sec:1}];
  const SEC=[['Local-first','No Watchtower account, cloud or analytics.'],['Encrypted at rest','One encrypted database on your Mac.'],['Sealed to the phone','iCloud and the relay see ciphertext only.'],
@@ -747,7 +752,7 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   'phone-cal':{t:'Calendar · recaps',c:C,f:['Your day with prep','Meeting recaps and transcripts']},
   'phone-rec':{t:'Record',c:C,f:['Record a meeting anywhere','The Mac does the transcript and recap']},
   'phone-chat':{t:'Chat',c:A,f:['Ask your AI from the phone','The tower runs it; the phone never talks to a provider','Needs the relay']},
-  headless:{t:'Linux box · headless',c:W,f:['No UI, runs as a service','Outbound only, listens on no port','Workbench sessions: Claude Code or Codex','Linux and Windows apps are planned']},
+  headless:{t:'Headless tower',c:W,f:['Any Mac (mini, Studio) or a Linux box, even a Pi','No UI, runs as a service','Outbound only, listens on no port','Workbench sessions: Claude Code or Codex']},
   night:{t:'Nightwatch',c:K,f:['Always-on hub','Runs inside a secure enclave','Attestation proves its code first']},
   slack:{t:'Slack',c:C,f:['Mentions, DMs, threads','Read into your Mac','Replies only after you approve']},
   mail:{t:'Mail',c:C,f:['Mail to you','Read into your Mac']},
@@ -806,6 +811,9 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
     el('path',{d:`M${x+8},${y}H${x+KEYW}V${y+KEYH-8}L${x+KEYW-8},${y+KEYH}H${x}V${y+8}Z`,fill:'#1d1129',stroke:col,'stroke-opacity':.6,class:'kb'},kg);
     T(kg,x+10,y+14,n,{fs:8,mono:1,fill:col});T(kg,x+10,y+29,name,{fs:11,fw:600});T(kg,x+KEYW-8,y+14,sub,{fs:7,mono:1,a:'end',fill:'#a596b4'});el('circle',{cx:x+KEYW-10,cy:y+29,r:2.2,fill:col,class:'led'},kg);};
   key(s1,KX-KEYW/2,420,'01','Database','ENCRYPTED',A,'db');
+  /* platforms: what the full app runs on today, and what is planned */
+  [['macOS','AVAILABLE',G,0],['Linux','PLANNED','#b8a4d6',1],['Windows','PLANNED','#b8a4d6',1]].forEach(([n,st,c,pl],i)=>{const x=272+i*122,y=476;const pg=el('g',{},s1);
+    el('rect',{x,y,width:112,height:20,rx:2,fill:'#120a1a',stroke:c,'stroke-opacity':.7,'stroke-dasharray':pl?'3 3':'none'},pg);T(pg,x+8,y+13.5,n,{fs:9.5,fw:600});T(pg,x+104,y+13.5,st,{fs:7,mono:1,ls:.8,a:'end',fill:c,fw:700});});
   /* sources panel */
   const SRC=[['slack','#','Slack','mentions, DMs, threads','#45b4e6'],['mail','✉','Mail','mail to you','#9fd2f0'],['calendar','▦','Calendar','meetings, prep','#7aa7ff'],['jira','◆','Jira · Linear','assigned issues','#6b9bff'],['meet','●','Meetings','recorded on the Mac','#5be08a']];
   frame(s1,22,150,200,44+SRC.length*42,'IN · YOUR SOURCES',String(SRC.length).padStart(2,'0'));
@@ -827,7 +835,7 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   /* step 4: always on — towers that never sleep */
   const s4=S(4);
   frame(s4,250,560,400,44+42,'ALWAYS ON · OTHER TOWERS','02',W);
-  const p1=row(s4,260,596,186,'headless','▤','Linux box','headless · even a Pi',W,'l','VIA RELAY');const p2=row(s4,454,596,186,'night','⛨','Nightwatch','always-on hub',K,'l');
+  const p1=row(s4,260,596,186,'headless','▤','Headless tower','any Mac or Linux box',W,'l','RELAY');const p2=row(s4,454,596,186,'night','⛨','Nightwatch','always-on hub',K,'l');
   const ab=el('g',{transform:'translate(540,646)'},s4);el('rect',{x:0,y:-7,width:110,height:14,rx:2,fill:'#120a1a',stroke:G},ab);T(ab,55,3.3,'✓ ATTESTED · ENCLAVE',{fs:7,mono:1,ls:.6,a:'middle',fill:G,fw:700});
   const dPort=[678,346];/* both reach your phone over the relay */
   wire(s4,`M650,614 C700,614 630,${dPort[1]} ${dPort[0]},${dPort[1]}`,W,'lock',9);
@@ -865,6 +873,7 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
    ${st.p.map(t=>`<p class="lead">${t}</p>`).join('')}
    ${st.cmp?`<div class="wcmp">${st.cmp.map(([n,c,sub,pts])=>`<div class="wcol" style="--c:${c}"><b style="color:${c}">${esc(n)}</b><span>${esc(sub)}</span><ul>${pts.map(t=>`<li>${esc(t)}</li>`).join('')}</ul></div>`).join('')}</div>`:''}
    ${(st.post||[]).map(t=>`<p class="lead">${t}</p>`).join('')}
+   ${st.av?`<div class="k">AVAILABILITY</div><div class="wav">${st.av.map(([n,v])=>`<div><span>${esc(n)}</span><i class="bdg ${v.split(' ')[0]}">${{ok:'Available',plan:'Planned',paid:'Available · paid',free:'Available · free'}[v]}</i></div>`).join('')}</div>`:''}
    ${st.sec?`<div class="feats">${SEC.map(([b,s])=>`<div class="feat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('')}</div>`:''}</section>`).join('')}
    <div class="wend"><button class="btn p" id="wexp">Explore the modules →</button></div></div>`;
   side.querySelector('#wexp').onclick=()=>setMode('explore');side.scrollTop=0;}
