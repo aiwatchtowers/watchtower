@@ -40,7 +40,7 @@
 **Interfaces:**
 - Produces: `struct WelcomeTourModule: Codable { let id, name, hook, what, example, underTheHood, needs: String; let features: [WelcomeTourFeature]; let opens: String }`; `struct WelcomeTourClaim: Codable { let id: String; let status: Status /* available | planned */; let source: String?; let phrase: String?; let trigger: String /* regex */ }`; `struct WelcomeTourClaims: Codable { let claims: [WelcomeTourClaim]; let tags: [String: String] /* JSON path → claim id */ }`; `enum WelcomeTourData { static func load(from folder: URL) throws -> WelcomeTourBundle }` where `WelcomeTourBundle` holds `modules`, `io`, `stories`, `where`, `claims` plus `func allStrings() -> [(path: String, text: String)]` (every string of every file, with a JSON path like `catalog.modules[19].under_the_hood`).
 - `opens` values: a `SidebarDestination` raw value or an Inbox nav host. From the spec: Knowledge graph → `memory`, Reactions → `inbox`, Connectors → `connections`, Search → `chat`. **Builder's call, for the owner to confirm in this review** (the spec lists only the four above): Watchman, Agent insights → `projects` (both live inside Workbench), Meetings → `calendar` (meeting prep and recordings sit there); a module with its own screen opens that screen.
-- Claims (initial set): `db-encryption` (planned; trigger `(?i)encrypt(ed|ion)?\s+(at rest|database)`), `sealed-sync` (available; source `docs/guide/concepts/privacy.md`; phrase `end-to-end encrypted`; trigger `(?i)end[- ]to[- ]end`), `nightwatch-enclave` (planned; trigger `(?i)attest(ed|ation)|enclave`), `relay-iphone` (available; source privacy.md; phrase fixed in Task 6; trigger `(?i)\brelay\b`, so every tour string that mentions the Relay must be tagged with it).
+- Claims (initial set): `db-encryption` (planned; trigger `(?i)encrypt(ed|ion)?\s+(at rest|database)`), `sealed-sync` (available; source `docs/guide/concepts/privacy.md`; phrase `end-to-end encrypted`; trigger `(?i)end[- ]to[- ]end`), `nightwatch-enclave` (planned; trigger `(?i)attest(ed|ation)|enclave`), `relay-iphone` (available; source privacy.md; phrase fixed in Task 6; trigger `(?i)relay.{0,40}(available|isn.t in|not in|coming|ships)` — a statement about the Relay's availability; a plain mention of the Relay as a channel is not a claim, per the spec, and needs no tag).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -73,7 +73,7 @@ Repo root from `#filePath` (four levels up from `Tests/Core/`).
 **Interfaces:**
 - Consumes: the JSON files of Task 1.
 - Produces (page ↔ Swift contract):
-  - Swift → page: a document-start user script sets `window.WT_DATA = {catalog, io, stories, where, hidden: [{id, reason}]}` (`reason` is the inspector's line, e.g. "Turned off by your organization." or "Turned off in Settings → Features."); page API `window.WT.setMode('explore'|'where'|'flows')`.
+  - Swift → page: a document-start user script sets `window.WT_DATA = {catalog, io, stories, where, hidden: [{id, reason}]}` (`reason` is the inspector's line, chosen in Task 5); page API `window.WT.setMode('explore'|'where'|'flows')`.
   - Page → Swift: `window.webkit.messageHandlers.tour.postMessage(msg)` with `msg` one of `{type:'ready'}`, `{type:'open', module:'<id>'}`, `{type:'close'}` (Escape pressed inside the page: the web view holds keyboard focus, so the native Esc handler never sees it), `{type:'error', message:'<text>'}`. `ready` is posted after the first frame of the map is drawn; `error` from `window.onerror` and `unhandledrejection`.
 - Page changes vs the mockup: remove the HTML toolbar, the `.lights` and the Start/Don't-show buttons (native now); read data from `WT_DATA` instead of the inlined JSON; modules in `hidden` render dimmed, and their inspector shows `reason` in place of the **Open** button (no `open` is posted); every module node and console row gets `role="button"`, `tabindex="0"` and `aria-label` (Return activates); honour `prefers-reduced-motion` (no hover life, pulses, ball flight; layers and steps switch at once); keep the `-shot` hash mode for screenshots.
 
@@ -141,7 +141,7 @@ func testModeChangeCallsSetMode()        // updating `mode` evaluates WT.setMode
 
 **Interfaces:**
 - Produces: `struct WelcomeTourPresenter { static let dismissedKey = "welcomeTour.dismissed"; static func shouldAutoShow(dismissed: Bool, needsOnboarding: Bool, whatsNewSettled: Bool, consentPending: Bool, closedThisLaunch: Bool) -> Bool }`.
-- `AppState`: `var isWelcomeTourShown: Bool`; `func evaluateWelcomeTourAutoShow()` (called on launch and whenever `isWhatsNewSettled` or the consent prompt changes); `func openWelcomeTour()` (Help: ignores the flag); `func closeWelcomeTour(dontShowAgain: Bool)` (sets `closedThisLaunch`; sets the flag only when `dontShowAgain`); `func openModuleFromTour(_ id: String, opens: String)` (closes for this launch, then `openNavLink(URL(string: "watchtower-nav://\(opens)")!)`). Defaults are injectable (`welcomeTourDefaults: UserDefaults`, like `homeDefaultsOverride`).
+- `AppState`: `var isWelcomeTourShown: Bool`; `func evaluateWelcomeTourAutoShow()` (called on launch and whenever `isWhatsNewSettled` or the consent prompt changes); `func openWelcomeTour()` (Help: ignores the flag); `func closeWelcomeTour(dontShowAgain: Bool)` (sets `closedThisLaunch`; sets the flag only when `dontShowAgain`); `var mainCommandsEnabled: Bool { !isWelcomeTourShown }` (every navigation command in `WorkbenchCommands`/`HelpCommands` except Welcome to Watchtower, ⌘/ Ask Watchtower and Quick Capture gets `.disabled(!appState.mainCommandsEnabled)`, so no shortcut drives the main screen under the tour); the What's New and background-AI consent presenters also wait while `isWelcomeTourShown` (they show after the tour closes, the reverse of the auto-show wait); `func openModuleFromTour(_ id: String, opens: String)` (closes for this launch, then `openNavLink(URL(string: "watchtower-nav://\(opens)")!)`). Defaults are injectable (`welcomeTourDefaults: UserDefaults`, like `homeDefaultsOverride`).
 
 - [ ] **Step 1: Failing tests**
 
@@ -152,6 +152,8 @@ func testClosedThisLaunchHidesUntilNextLaunch() // closedThisLaunch=true → fal
 func testHelpOpensEvenWhenDismissed()           // AppState with flag set: openWelcomeTour() → isWelcomeTourShown, flag still true
 func testCloseDoesNotSetFlagDontShowAgainDoes() // closeWelcomeTour(false) → flag false; (true) → flag true
 func testTourDoesNotReplaceMainScreen()         // with isWelcomeTourShown = true, NavigationRoot.screen(isLoading:false, ambiguousWorkspaces:[], needsOnboarding:false) == .main
+func testCommandsOffWhileTourShown()          // openWelcomeTour() → mainCommandsEnabled == false; close → true
+func testConsentWaitsWhileTourShown()          // tour shown + consent due → BackgroundAIConsentPresenter does not present; after close → presents
 func testHelpMidWorkKeepsSelection()            // selectedDestination = .workbench; openWelcomeTour(); closeWelcomeTour(false) → selectedDestination still .workbench
 ```
 - [ ] **Step 2: Run** — `make test-swift FILTER='WelcomeTourPresenterTests|WelcomeTourAppStateTests'` → FAIL.
@@ -167,17 +169,24 @@ func testHelpMidWorkKeepsSelection()            // selectedDestination = .workbe
 - Create: `WatchtowerDesktop/Sources/Views/WelcomeTour/WelcomeTourScreen.swift`, `WatchtowerDesktop/Sources/Views/WelcomeTour/WelcomeTourModel.swift`
 - Modify: `WatchtowerDesktop/Sources/App/Navigation.swift` (the overlay's placeholder → `WelcomeTourScreen()`)
 - Modify: `WatchtowerDesktop/Tests/DesignShots/DesignShotCatalog.swift` (register the screen: Explore, and the fallback)
-- Test: `WatchtowerDesktop/Tests/WelcomeTourModelTests.swift`
+- Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Services/SidebarVisibility.swift` (add `hiddenReason`)
+- Test: `WatchtowerDesktop/Tests/WelcomeTourModelTests.swift`, `WatchtowerDesktop/Tests/Core/SidebarHiddenReasonTests.swift`
 
 **Interfaces:**
 - Consumes: `WelcomeTourWebView`, `WelcomeTourMessage`, `WelcomeTourMode` (Task 3); `AppState.closeWelcomeTour`, `openModuleFromTour` (Task 4); `WelcomeTourData.load` (Task 1).
 - Produces: `@Observable final class WelcomeTourModel { enum Phase { case loading, ready, failed }; var phase: Phase; var mode: WelcomeTourMode; init(clock: any Clock<Duration> = ContinuousClock(), readyTimeout: Duration = .seconds(3)); func start(); func handle(_ message: WelcomeTourMessage) -> String? /* returns module id to open */ }`.
 - Toolbar (DesignKit): title "Welcome to Watchtower", sub-line "An IAE: communication, knowledge and work in one environment", a `KitSegmentedPicker` Explore · Where it runs · See it work together, **Don't show again**, primary **Start using Watchtower**. Esc closes (`closeWelcomeTour(false)`) both natively (`.onExitCommand`, when focus is in the toolbar or the fallback) and through the page's `close` message. Fallback (`phase == .failed`): the three beats, one line each, and **Start using Watchtower**.
-- Hidden modules: `WT_DATA.hidden` = catalog modules whose `opens` is not in `appState.visibleHelpScreenIDs`.
+- Hidden modules: `WT_DATA.hidden` = catalog modules whose `opens` is not in `appState.visibleHelpScreenIDs`, each with the reason from `SidebarVisibility.hiddenReason(requiredFeatures:requiredSources:disabledFeatures:policyDisabledFeatures:connected:) -> SidebarHiddenReason?` (new, Core, beside `isVisible`): `enum SidebarHiddenReason: Equatable { case policy, settings, notConnected([SidebarSource]) }`. Order: a failing feature gate first — `.policy` when every failing required feature is disabled by `ManagedPolicy`, else `.settings`; then a failing source gate → `.notConnected(requiredSources)`. Copy: `.policy` "Turned off by your organization.", `.settings` "Turned off in Settings → Features.", `.notConnected` "Shows up once you connect \(names joined by " or ")."
 
 - [ ] **Step 1: Failing tests** (with a test clock)
 
 ```swift
+// Core: SidebarHiddenReasonTests
+func testVisibleHasNoReason()
+func testUnconnectedSourceSaysConnect()     // Calendar with no Google connected → .notConnected([.google])
+func testPolicyBeatsSettings()              // feature disabled by policy → .policy; disabled by the user → .settings
+func testFeatureGateBeforeSourceGate()      // both fail → feature reason
+// App: WelcomeTourModelTests
 func testReadyMessageMovesToReady()
 func testNoReadyIn3SecondsFails()          // advance clock 3 s → .failed
 func testErrorMessageFails()
@@ -187,7 +196,7 @@ func testProcessCrashAfterReadyFails()     // .ready then .error("web content pr
 func testCloseMessageCloses()              // .close → model.closeRequested == true, in .ready and in .failed
 ```
 The model gains `var closeRequested: Bool` (the screen watches it and calls `closeWelcomeTour(false)`); the fallback's Esc path is covered by the same flag.
-- [ ] **Step 2: Run** — `make test-swift FILTER=WelcomeTourModelTests` → FAIL.
+- [ ] **Step 2: Run** — `make test-swift FILTER='WelcomeTourModelTests|SidebarHiddenReasonTests'` → FAIL.
 - [ ] **Step 3: Implement the model and the screen.**
 - [ ] **Step 4: Run** → PASS; `make desktop-shots DESKTOP_SHOTS=<dir>` and look at the screen against `b-v3.html`.
 - [ ] **Step 5: Commit** — `feat(welcome-tour): tour screen with native toolbar and fallback`.
