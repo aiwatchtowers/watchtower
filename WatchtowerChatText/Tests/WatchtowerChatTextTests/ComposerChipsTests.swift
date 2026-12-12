@@ -247,6 +247,29 @@ final class ComposerChipsTests: XCTestCase {
         XCTAssertEqual(c.expand(display), bound)
     }
 
+    func testRetokenizeExcludesOneAmbiguousGroupAtATime() {
+        var c = ComposerChips()
+        let a = lines(1...15)
+        _ = c.add(.text(a))
+        let second = c.add(.text(lines(21...40)))
+        let third = c.add(.text(lines(6...40)))
+        let bound = "\(lines(1...40))\n\(a)\n\(a)\n\(lines(21...40))"
+        let display = c.retokenize(bound)
+        XCTAssertEqual(display, "\(lines(1...5))\n\(third)\n\(a)\n\(a)\n\(second)",
+                       "only A is held too often; B is judged again once C hides its embedded copy")
+        XCTAssertEqual(c.expand(display), bound)
+    }
+
+    func testRetokenizeSeesOverlappingOccurrencesOfOnePayload() {
+        var c = ComposerChips()
+        let first = c.add(.text("zero\nzero"))
+        let second = c.add(.text("zero\none\nzero"))
+        let bound = "zero\nzero\none\nzero\none\nzero"
+        let display = c.retokenize(bound)
+        XCTAssertEqual(display, "\(first)\none\n\(second)")
+        XCTAssertEqual(c.expand(display), bound)
+    }
+
     func testRetokenizeRestoresAPasteHoldingAnOlderChipsPayload() {
         var c = ComposerChips()
         let link = c.add(.link(url))
