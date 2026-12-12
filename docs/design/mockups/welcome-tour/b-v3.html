@@ -421,13 +421,15 @@ let bAng=-150,bTar=-150,bDist=230,bOn=0,bWant=0;const bLit=new Set();
 svg.addEventListener('mousemove',e=>{const m=svg.getScreenCTM();if(!m)return;const q=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());const r=Math.hypot(q.x-CX,q.y-CY);
  bWant=r>R0-10&&r<R1+40?1:0;if(bWant){bTar=Math.atan2(q.y-CY,q.x-CX)*180/Math.PI;bDist=Math.max(R0+20,Math.min(R1-20,r));}});
 svg.addEventListener('mouseleave',()=>{bWant=0;});
-function beamTick(now){const on=!svg.classList.contains('focus')&&mode==='explore';gBeam.style.display=on?'':'none';if(!on){bOn=0;bLit.clear();return;}
+function beamTick(now){const on=!svg.classList.contains('focus')&&mode==='explore';gBeam.style.display=on?'':'none';if(!on){bOn=0;bLit.clear();gNodes.querySelectorAll('.bring').forEach(r=>{r._lv=0;r.setAttribute('opacity',0);});return;}
  bOn+=((bWant?1:0)-bOn)*.08;bAng+=(((bTar-bAng+540)%360)-180)*.12;
  gBeam.style.opacity=bOn.toFixed(3);gBeam.setAttribute('transform',`rotate(${bAng.toFixed(2)} ${CX} ${CY})`);
  pool.setAttribute('cx',(CX+bDist).toFixed(1));
  Z.forEach(z=>z.mods.forEach(id=>{const[x,y]=POS[id];const ma=Math.atan2(y-CY,x-CX)*180/Math.PI;const inn=bOn>.5&&Math.abs(((ma-bAng+540)%360)-180)<BW*.8;
-  if(inn&&!bLit.has(id)){bLit.add(id);const disc=nodeEl(id)?.querySelector('.disc');if(disc&&!disc._f){disc._f=1;const w=disc.getAttribute('stroke-width'),st=disc.getAttribute('stroke');disc.setAttribute('stroke','#ffc44d');disc.setAttribute('stroke-width',3.2);setTimeout(()=>{disc.setAttribute('stroke',st);disc.setAttribute('stroke-width',w);disc._f=0;},420);}}
-  else if(!inn)bLit.delete(id);}));}
+  /* the beam's highlight lives on its own ring, so the zones' own pulses on the disc never wipe it */
+  const ring=nodeEl(id)?.querySelector('.bring');if(!ring)return;const disc=ring.previousElementSibling;
+  ring._lv=(ring._lv||0)+((inn?1:0)-(ring._lv||0))*(inn?.25:.08);
+  ring.setAttribute('r',(+disc.getAttribute('r')+2.5).toFixed(1));ring.setAttribute('opacity',ring._lv<.01?0:ring._lv.toFixed(3));}));}
 /* opening: the three towers of the mark unfold into the three zones */
 if(!SHOT){const secs=[...gSec.querySelectorAll('.sector')];secs.forEach(g=>{g.style.transformOrigin=`${CX}px ${CY}px`;g.style.transform='scale(.15) rotate(-25deg)';g.style.opacity=0;});
  const mods=[...gNodes.querySelectorAll('.node')].filter(n=>n.dataset.id!=='center');mods.forEach(n=>{n.style.opacity=0;});LBL.forEach(l=>l.t.style.opacity=0);
@@ -461,6 +463,7 @@ Object.keys(POS).filter(k=>k!=='center').forEach(id=>{const z=zoneOf(id),[x,y]=P
  const g=el('g',{class:'node','data-id':id},gNodes);g.style.transform=`translate(${x}px,${y}px)`;
  const zl=el('text',{x:0,y:56,'text-anchor':'middle','font-size':10,'font-weight':700,class:'zl'},g);zl.textContent=z.n.toUpperCase();zl.style.fill=z.hex;
  el('circle',{cx:0,cy:0,r:GR(id),fill:id==='people-memory'?'#2a1f3d':id==='workbench'?'#2e2216':id==='inbox'?'#16233a':'#1f1429',stroke:z.hex,'stroke-width':CORE.has(id)?2.5:1.5,class:'disc'},g);
+ el('circle',{cx:0,cy:0,r:GR(id)+2.5,fill:'none',stroke:'#ffc44d','stroke-width':3,opacity:0,class:'bring','pointer-events':'none',filter:'url(#glow)'},g);
  const words=(SHORT[id]||m.name).split('\n');
  words.forEach((w,k)=>{const t=el('text',{x:0,y:4.5+(k-(words.length-1)/2)*14.5,'text-anchor':'middle','font-size':CORE.has(id)?14:12.5,'font-weight':600},g);t.textContent=w;});
  g.onclick=e=>{e.stopPropagation();openModule(id);};});
