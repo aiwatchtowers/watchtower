@@ -37,6 +37,8 @@ final class WatchmanCorrectTests: XCTestCase {
         var run: Int? = 1
         /// Runs after each courier line (a grant revoked, a run restarted between two tries).
         var afterCourier: (() -> Void)?
+        /// Runs inside the courier's delivery, before its grant is read again (the session-state await).
+        var duringDelivery: (() -> Void)?
         /// Runs while the courier reads the grants (an owner's Retry, the clock moving on, during that await).
         var duringGrantRead: (@MainActor () async -> Void)?
         /// The journal's clock; nil = the fixed morning.
@@ -65,14 +67,15 @@ final class WatchmanCorrectTests: XCTestCase {
         feedbackText: String = "",
         feedbackAt: Date? = nil,
         sentAt: Date? = nil,
-        device: String = ""
+        device: String = "",
+        problem: String = ""
     ) -> WatchmanItem {
         WatchmanItem(id: id, workbenchID: 1, workbenchName: "acme-api", sessionID: session, targetID: target,
                      outcome: outcome, question: "Store the window per workbench or global?", choice: "Per workbench",
                      rationale: "You split settings per workbench.", confidence: "low", category: "design",
                      createdAt: date("2026-11-17T02:14:00Z"), decidedAt: date("2026-11-17T02:15:00Z"),
                      feedback: feedback, feedbackText: feedbackText, feedbackAt: feedbackAt, correctionSentAt: sentAt,
-                     feedbackDevice: device)
+                     feedbackDevice: device, correctionProblem: problem)
     }
 
     private func model(
@@ -120,11 +123,16 @@ final class WatchmanCorrectTests: XCTestCase {
                 if recorder.typingFails { throw GrantsUnread() }
                 return recorder.typing
             },
-            courierDeliver: { line, itemID, sessionID in
+            courierDeliver: { line, itemID, sessionID, mayType in
                 recorder.calls.append("courier")
                 recorder.courierLines.append((line, itemID, sessionID))
                 defer { recorder.afterCourier?() }
-                return live ? recorder.courierDelivery : .noSession
+                guard live else { return .noSession }
+                // As `SessionLineDelivery` does: the grant is read again after the session-state await, right
+                // before the paste; refused, the line leaves the queue untyped.
+                recorder.duringDelivery?()
+                guard await mayType() else { return .noSession }
+                return recorder.courierDelivery
             },
             sessionRun: { _ in recorder.run }
         )
@@ -1157,7 +1165,7 @@ final class WatchmanCorrectTests: XCTestCase {
         recorder.courierDelivery = .submitted
         await vm.deliverUnsent()
         XCTAssertEqual(recorder.courierLines.count, 1, "not tried again without the grant")
-        XCTAssertEqual(recorder.typingReads, 2, "read again before the second try")
+        XCTAssertEqual(recorder.typingReads, 3, "read before and inside the first try, and again before the second")
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
 
         let fresh = Recorder()
@@ -1256,6 +1264,44 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.courierLines.map(\.itemID), [1826])
         XCTAssertEqual(recorder.writes, [.correctionSent(1826),
                                          .correctionProblem(1827, "this iPhone may not type into sessions")])
+    }
+
+    /// #2811 (P2): after a relaunch, a phone's correction whose failure was stored shows that reason with Retry and
+    /// is never the courier's again; the owner's Retry still sends it.
+    func testAStoredProblemIsNotSentAgainAfterARelaunch() async {
+        let recorder = Recorder()
+        let failed = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"),
+                          device: "phone-a", problem: "this iPhone may not type into sessions")
+        let vm = model([failed], recorder: recorder, unsent: unsentRows([failed], recorder: recorder))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.courierLines.count, 0, "not printed again")
+        XCTAssertEqual(recorder.writes, [])
+        await vm.retrySend(1826)
+        XCTAssertEqual(recorder.calls, ["deliver", "write"], "the owner's Retry sends it")
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826)])
+    }
+
+    /// #2811 (P1): the grant is revoked while the delivery awaits the session's state: it is read again after that
+    /// await, so the line is Not sent with the grant's reason, never typed.
+    func testAGrantRevokedDuringTheDeliveryTypesNothing() async {
+        let recorder = Recorder()
+        recorder.duringDelivery = { recorder.typing = [] }
+        let vm = model([phoneCorrection], recorder: recorder, unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "this iPhone may not type into sessions")])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
+    }
+
+    /// #2811 (P1): the grants cannot be read inside the delivery: Not sent, grants unread.
+    func testUnreadGrantsDuringTheDeliveryTypeNothing() async {
+        let recorder = Recorder()
+        recorder.duringDelivery = { recorder.typingFails = true }
+        let vm = model([phoneCorrection], recorder: recorder, unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "this Mac could not read the iPhone's permissions")])
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
     }
 
     /// J3 (fix round 3, PROJ-16's held-line rule): a line held in one run of its session is never typed into the

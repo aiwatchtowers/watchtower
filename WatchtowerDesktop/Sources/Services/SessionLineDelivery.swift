@@ -86,6 +86,9 @@ final class SessionLineDelivery {
     /// permission-prompt hold.
     typealias Gate = @MainActor (_ sessionID: Int64) -> GateAnswer
 
+    /// A line's own condition only an async read can tell (`deliverLine`'s `freshCheck`): false drops it.
+    typealias FreshCheck = @MainActor () async -> Bool
+
     enum GateAnswer {
         /// Paste it.
         case go
@@ -157,7 +160,10 @@ final class SessionLineDelivery {
     /// a held line goes later, and `onHeldEvent` hears each try. It is
     /// called only for a held line, never for the result returned here.
     /// `gate`, when given, is asked before every paste of the line (its
-    /// first and each held retry). `copyingWithoutPaste: false` (the Watchman
+    /// first and each held retry). `freshCheck`, when given, is awaited after
+    /// the fresh state read — the last await before the paste — and a false
+    /// one drops the line (`.noSession`): a condition only an async read can
+    /// tell (the Watchman courier's phone grant, #2811). `copyingWithoutPaste: false` (the Watchman
     /// courier's line, #2732): a session without bracketed paste gets nothing
     /// and the clipboard is left alone — `.copied` says it did not go.
     func deliverLine(
@@ -165,14 +171,17 @@ final class SessionLineDelivery {
         key: LineKey,
         sessionID: Int64,
         gate: Gate? = nil,
+        freshCheck: FreshCheck? = nil,
         copyingWithoutPaste: Bool = true,
         onHeldEvent: @escaping (HeldEvent) -> Void
     ) async -> Delivery {
-        let delivery = await deliver(line, key: key, sessionID: sessionID, gate: gate, copying: copyingWithoutPaste)
+        let delivery = await deliver(line, key: key, sessionID: sessionID, gate: gate, freshCheck: freshCheck,
+                                     copying: copyingWithoutPaste)
         if delivery == .held || delivery == .queued {
             heldCount += 1
             queueHeldLine(HeldLine(order: heldCount, key: key, sessionID: sessionID, line: line,
-                                   run: terminalCenter?.runs[sessionID], gate: gate, copying: copyingWithoutPaste,
+                                   run: terminalCenter?.runs[sessionID], gate: gate, freshCheck: freshCheck,
+                                   copying: copyingWithoutPaste,
                                    behindAnother: delivery == .queued, onEvent: onHeldEvent))
         }
         return delivery
@@ -267,7 +276,9 @@ final class SessionLineDelivery {
         removeHeldLine(held)
         let sameRun = terminalCenter?.runs[sessionID] == held.run
         let delivery = sameRun
-            ? await deliver(held.line, key: key, sessionID: sessionID, gate: gate, copying: held.copying) : .noSession
+            ? await deliver(held.line, key: key, sessionID: sessionID, gate: gate, freshCheck: held.freshCheck,
+                            copying: held.copying)
+            : .noSession
         if delivery == .held || delivery == .queued {
             held.behindAnother = delivery == .queued
             queueHeldLine(held)
@@ -304,7 +315,8 @@ final class SessionLineDelivery {
         removeHeldLine(held)
         let sameRun = terminalCenter?.runs[held.sessionID] == held.run
         let delivery = sameRun
-            ? await deliver(held.line, key: held.key, sessionID: held.sessionID, gate: held.gate, copying: held.copying)
+            ? await deliver(held.line, key: held.key, sessionID: held.sessionID, gate: held.gate,
+                            freshCheck: held.freshCheck, copying: held.copying)
             : .noSession
         if delivery == .held || delivery == .queued {
             var again = held
@@ -327,7 +339,9 @@ final class SessionLineDelivery {
     /// queues the submitted line for its next turn. Without bracketed paste
     /// the line is copied, never typed. A line's `gate` that holds it holds
     /// it before the paste; `copying: false` leaves the clipboard alone.
-    private func deliver(_ line: String, key: LineKey, sessionID: Int64, gate: Gate?, copying: Bool = true) async -> Delivery {
+    private func deliver(
+        _ line: String, key: LineKey, sessionID: Int64, gate: Gate?, freshCheck: FreshCheck? = nil, copying: Bool = true
+    ) async -> Delivery {
         holdCauses[key] = nil
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
@@ -346,6 +360,11 @@ final class SessionLineDelivery {
         // permission prompt shown since: hold, and try again on the next
         // read that succeeds (`SessionAgentStateCenter.onRead`).
         let fresh = await ownRead()
+        // The line's own async condition, read after the state read so nothing awaits between it and the paste.
+        if fresh, let freshCheck, !(await freshCheck()) {
+            NSLog("%@: session %lld: %@ dropped — its fresh check refused it", key.logSource, sessionID, key.logNoun)
+            return .noSession
+        }
         // A relaunch during the read is a new run: the line was meant for
         // the one before, whose brief has it (board #387).
         guard center.liveIDs.contains(sessionID), center.runs[sessionID] == run else { return .noSession }
@@ -492,6 +511,7 @@ private struct HeldLine {
     /// held; it never goes into a later run (that run's brief has it).
     let run: Int?
     var gate: SessionLineDelivery.Gate?
+    let freshCheck: SessionLineDelivery.FreshCheck?
     /// False: without bracketed paste it is not put on the clipboard (`deliverLine`'s `copyingWithoutPaste`).
     let copying: Bool
     /// Its last try found another line going to the session (`.queued`):

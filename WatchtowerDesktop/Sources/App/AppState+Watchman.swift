@@ -137,11 +137,11 @@ extension AppState {
                 let phones = try await MobileHubCLI(runner: ProcessCLIRunner.makeDefault()).phones()
                 return Set(phones.filter(\.typingAllowed).map(\.deviceID))
             },
-            courierDeliver: { [weak self] line, itemID, sessionID in
+            courierDeliver: { [weak self] line, itemID, sessionID, mayType in
                 guard let self, let delivery = sessionLineDelivery,
                       let control = workbenchesViewModel?.sessionControl else { return .noSession }
                 return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
-                                              control: control, center: terminalCenter)
+                                              control: control, center: terminalCenter, mayType: mayType)
             },
             sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) }
         )
@@ -151,19 +151,21 @@ extension AppState {
     /// PROJ-16's condition (2) as a phone's line (`SessionControl.phoneLineGate`, by the agent of the session's row
     /// in `center`, which a launch reattach fills even for a workbench never opened; none = the strict check). A held or
     /// queued line leaves the session's queue: the courier's next sweep tries it again, after it reads the phone's
-    /// grant again.
+    /// grant again. `mayType` reads that grant once more after the session's state read, the last await before the
+    /// paste, so a grant revoked during it types nothing (#2811).
     static func courierLine(
         _ line: String,
         itemID: Int64,
         sessionID: Int64,
         delivery: SessionLineDelivery,
         control: SessionControl,
-        center: TerminalCenter
+        center: TerminalCenter,
+        mayType: @escaping SessionLineDelivery.FreshCheck
     ) async -> SessionLineDelivery.Delivery {
         let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
         let agent: @MainActor () -> AgentKind? = { [weak center] in center?.agent(of: sessionID) }
         let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
-                                              copyingWithoutPaste: false) { _ in }
+                                              freshCheck: mayType, copyingWithoutPaste: false) { _ in }
         if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
         return sent
     }

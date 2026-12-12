@@ -136,10 +136,13 @@ final class WatchmanJournalViewModel {
         /// (`SessionLineDelivery.hostRunsSettled`); the phones that may type into sessions now (PROJ-16's grant, by
         /// hub device id); and its line into a live session — never the clipboard, never a new session, and a held
         /// line is not kept in the session's queue (the next sweep tries it again, after the grant is read again).
+        /// `courierDeliver`'s `mayType` reads the grant again after the session's state read, the last await before
+        /// the paste; false types nothing (#2811).
         var settled: @MainActor () -> Bool = { false }
         var typingDevices: @Sendable () async throws -> Set<String> = { [] }
-        var courierDeliver: @MainActor (_ line: String, _ itemID: Int64, _ sessionID: Int64)
-            async -> SessionLineDelivery.Delivery = { _, _, _ in .noSession }
+        var courierDeliver: @MainActor (
+            _ line: String, _ itemID: Int64, _ sessionID: Int64, _ mayType: @escaping SessionLineDelivery.FreshCheck
+        ) async -> SessionLineDelivery.Delivery = { _, _, _, _ in .noSession }
         /// The session's current run (`TerminalCenter.runs`); nil = none. A line held in one run never goes into
         /// another (PROJ-16's held-line rule, #2732 J3).
         var sessionRun: @MainActor (_ sessionID: Int64) -> Int? = { _ in nil }
@@ -725,7 +728,8 @@ final class WatchmanJournalViewModel {
         for id in sweep.expired where sends[id] == nil {
             await courierFailed(id, WatchmanJournalCopy.waitedTooLong)
         }
-        ours += sweep.fresh.filter { !$0.feedbackDevice.isEmpty && sends[$0.id] == nil }
+        // One whose problem is stored already failed (before a relaunch, say): only the owner's Retry sends it (#2811).
+        ours += sweep.fresh.filter { !$0.feedbackDevice.isEmpty && $0.correctionProblem.isEmpty && sends[$0.id] == nil }
         for item in ours.sorted(by: { ($0.feedbackAt ?? .distantPast, $0.id) < ($1.feedbackAt ?? .distantPast, $1.id) }) {
             await courierSend(item)
         }
@@ -761,7 +765,12 @@ final class WatchmanJournalViewModel {
         courierHeld[item.id] = nil
         sends[item.id] = .sending
         let line = WatchmanJournalCopy.correctionLine(item, text: item.feedbackText)
-        let delivery = await actions.courierDeliver(line, item.id, item.sessionID)
+        let refusal = CourierRefusal()
+        let delivery = await actions.courierDeliver(line, item.id, item.sessionID) { [actions] in
+            await refusal.check(item.feedbackDevice, actions.typingDevices)
+        }
+        // The grant went or could not be read during the delivery's state read: nothing was typed (#2811).
+        if let reason = refusal.reason { return await courierFailed(item.id, reason) }
         switch delivery {
         case .submitted, .typed:
             if let sent = Self.sentText(delivery, sessionID: item.sessionID) { sends[item.id] = .done(sent) }
@@ -773,6 +782,27 @@ final class WatchmanJournalViewModel {
             await courierFailed(item.id, WatchmanJournalCopy.noPaste)
         case .noSession:
             await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning)
+        }
+    }
+
+    /// The grant read again inside the delivery, after its last await (`courierDeliver`'s `mayType`), and why it
+    /// refused the line; nil = it went on.
+    @MainActor
+    private final class CourierRefusal {
+        private(set) var reason: String?
+
+        func check(_ device: String, _ typingDevices: @Sendable () async throws -> Set<String>) async -> Bool {
+            do {
+                guard try await typingDevices().contains(device) else {
+                    reason = WatchmanJournalCopy.phoneMayNotType
+                    return false
+                }
+                return true
+            } catch {
+                NSLog("WatchmanJournal: reading the phones' typing grants: %@", error.localizedDescription)
+                reason = WatchmanJournalCopy.grantsUnread
+                return false
+            }
         }
     }
 
@@ -931,11 +961,12 @@ final class WatchmanJournalViewModel {
 
     /// This run's send state; else, for a correction stored but never delivered: one written on this Mac is Not
     /// sent with Retry (never sent on its own); a phone's is Sending while the courier may still take it
-    /// (`deliverUnsent`), Not sent with Retry once it is older than that.
+    /// (`deliverUnsent`), Not sent with Retry once it is older than that or once the courier's stored problem says why.
     private func sendState(_ item: WatchmanItem) -> Send? {
         if let send = sends[item.id] { return send }
         guard item.correctionUnsent else { return nil }
         guard !item.feedbackDevice.isEmpty else { return .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.appQuit)) }
+        if !item.correctionProblem.isEmpty { return .failed(WatchmanJournalCopy.notSent(item.correctionProblem)) }
         if let at = item.feedbackAt, at >= now().addingTimeInterval(-Self.courierWindow) { return .sending }
         return .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.waitedTooLong))
     }
