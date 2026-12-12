@@ -5,6 +5,9 @@ import SwiftUI
 /// beside it on Board only, #1788) and the Sessions | Board segment. Sessions lists
 /// the workbench's sessions split as Now splits them, with the closed asks folded at
 /// the end. On Board, + opens New target; on Watchman, ⚙ opens Project setup.
+/// A session row's long press offers Close Session… (phone session close,
+/// mockup screen 6); "Session closed" shows here after a close, and a close
+/// the tower kept opens its session to show the kept card.
 struct WorkbenchView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case sessions = "Sessions"
@@ -28,6 +31,9 @@ struct WorkbenchView: View {
     @State private var startingSession = false
     @State private var openSession: SessionRoute?
     @State private var openSetup = false
+    /// The session whose Close Session… waits for the confirmation.
+    @State private var closingSession: Int64?
+    @State private var sendError: String?
 
     /// `segment` is for the screenshot tour; the app always opens Sessions.
     init(replica: WorkbenchReplicaModel, writer: BoardWriter, workbenchID: Int64, segment: Segment = .sessions) {
@@ -90,6 +96,57 @@ struct WorkbenchView: View {
         }
         .navigationDestination(isPresented: $openSetup) {
             ProjectSetupScreen(replica: replica, workbenchID: workbenchID)
+        }
+        .closeConfirmation(
+            closingSession.flatMap { actions($0, now: .now)?.closeConfirmation },
+            isPresented: Binding(get: { closingSession != nil }, set: { if !$0 { closingSession = nil } })
+        ) { [closingSession] in close(closingSession) }
+        .alert("Couldn't send", isPresented: Binding(get: { sendError != nil }, set: { if !$0 { sendError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(sendError ?? "")
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = env.sessionStarts.closedToast {
+                // The timeline only draws it again when the toast ends (no timer); an explicit schedule hands its
+                // content the entry's date, not the clock, so the clock is read here.
+                TimelineView(.explicit([toast.until])) { _ in
+                    if toast.isShown(at: Date()) { CloseToastView(toast: toast) }
+                }
+            }
+        }
+        .onChange(of: env.sessionStarts.keptToOpen, initial: true) { _, id in
+            guard let id else { return }
+            openSession = SessionRoute(id: id)
+            env.sessionStarts.openedKept()
+        }
+    }
+
+    /// A session row's actions, as its workchat builds them; nil once the session is gone.
+    private func actions(_ sessionID: Int64, now: Date) -> SessionActionsModel? {
+        replica.snapshot.session(sessionID).map { session in
+            SessionActionsModel(
+                session: session, snapshot: replica.snapshot, inFlight: env.sessionStarts.inFlight, now: now,
+                grant: replica.snapshot.grant(for: env.linkedDevice?.deviceID),
+                typingRequested: env.deviceSettings.typingRequested, closeResult: env.sessionStarts.closeResults[sessionID]
+            )
+        }
+    }
+
+    /// The long press on a session row.
+    private func listMenu(_ sessionID: Int64) -> [WorkchatMenuItem] {
+        actions(sessionID, now: .now).map(WorkchatModel.listMenu) ?? []
+    }
+
+    /// The id comes from the render that showed the dialog: the dialog clears `closingSession` as it goes.
+    private func close(_ sessionID: Int64?) {
+        guard let id = sessionID else { return }
+        Task {
+            do {
+                try await env.sessionStarts.close(sessionID: id, fromList: true)
+            } catch {
+                sendError = BoardWriteText.sendError(error)
+            }
         }
     }
 
@@ -181,11 +238,11 @@ struct WorkbenchView: View {
                 }
                 ForEach(menu.sections) { section in
                     SectionHeader(section.title, count: section.rows.count, tone: section.tone)
-                    SessionCard(rows: section.rows)
+                    SessionCard(rows: section.rows, menu: listMenu) { closingSession = $0 }
                 }
                 if let older = menu.olderLabel {
                     DisclosureGroup(older, isExpanded: $showOlder) {
-                        SessionCard(rows: menu.older)
+                        SessionCard(rows: menu.older, menu: listMenu) { closingSession = $0 }
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -221,9 +278,11 @@ struct WorkbenchView: View {
 
 /// A section's sessions on one card (mockup 2): the state mark, the title,
 /// the Mac's caption and the time, rows split by hairlines; each opens its
-/// workchat.
+/// workchat; a long press offers what `menu` gives the row (Close Session…).
 private struct SessionCard: View {
     let rows: [SessionRowModel]
+    let menu: (Int64) -> [WorkchatMenuItem]
+    let onClose: (Int64) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -235,8 +294,36 @@ private struct SessionCard: View {
                     PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.panelMetaItems, time: row.time)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    ForEach(menu(row.id), id: \.self) { item in
+                        Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
+                            if item == .close { onClose(row.id) }
+                        }
+                    }
+                }
             }
         }
         .card(padding: PhoneStateRow.plateInsets)
+    }
+}
+
+/// "Session closed" and the cleanup's summary over the workbench (mockup screen 4).
+struct CloseToastView: View {
+    let toast: CloseToast
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            Text(toast.title).font(.subheadline.weight(.semibold))
+            if !toast.summary.isEmpty {
+                Text(toast.summary).font(TypeScale.meta).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Spacing.medium)
+        .padding(.horizontal, Spacing.large)
+        .background(.regularMaterial, in: Capsule())
+        .padding(.horizontal, Spacing.large)
+        .padding(.bottom, Spacing.wide * 3)
+        .accessibilityElement(children: .combine)
     }
 }

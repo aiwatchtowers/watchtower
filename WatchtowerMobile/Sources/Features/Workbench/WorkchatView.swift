@@ -16,16 +16,19 @@ struct SessionRoute: Hashable {
 /// screen asks the Mac for the chat (FEED-05) until it goes away. Under the
 /// header, a card from the session's record says what to do next once its
 /// turn is over (#1784): the summary and Report, Continue, a new session.
-/// The actions menu stops, finishes or interrupts the session and opens its
-/// report and board target.
+/// The actions menu stops, finishes or interrupts the session, opens its
+/// report and board target, and closes it (phone session close): a closed
+/// session pops back to the workbench, a kept one shows what was kept.
 struct WorkchatView: View {
     static let screen = ChatScreen.session
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
     let replica: WorkbenchReplicaModel
     @State private var chat: SessionChatViewModel
     @State private var draft = WorkchatDraft()
     @State private var confirmingStop = false
+    @State private var confirmingClose = false
     /// The Bash card whose Allow waits for the confirmation.
     @State private var confirmingAllow: PermissionCardModel?
     @State private var sendError: String?
@@ -130,6 +133,11 @@ struct WorkchatView: View {
             Button("Stop", role: .destructive) { stop() }
             Button("Cancel", role: .cancel) {}
         }
+        .closeConfirmation(session.map { actions($0, now: .now).closeConfirmation }, isPresented: $confirmingClose) { close() }
+        .onChange(of: env.sessionStarts.closeResults[sessionID]?.outcome == .closed, initial: true) { _, closed in
+            // The tower closed it and deletes its record: back to the workbench, where the toast says so.
+            if closed { dismiss() }
+        }
         .confirmationDialog(
             confirmingAllow?.allowConfirmTitle ?? "",
             isPresented: Binding(get: { confirmingAllow != nil }, set: { if !$0 { confirmingAllow = nil } }),
@@ -203,7 +211,7 @@ struct WorkchatView: View {
         SessionActionsModel(
             session: session, snapshot: replica.snapshot, inFlight: env.sessionStarts.inFlight.union(env.sessionInputs.inFlight),
             now: now, showsFinish: input(session, now: now).showsFinish, grant: grant,
-            typingRequested: env.deviceSettings.typingRequested
+            typingRequested: env.deviceSettings.typingRequested, closeResult: env.sessionStarts.closeResults[session.id]
         )
     }
 
@@ -272,7 +280,10 @@ struct WorkchatView: View {
                         .onAppear { chat.localRowAppeared(.pending(row.id)) }
                         .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
                 }
-                ForEach(actions.stopRows + actions.interruptRows) { StopRowView(row: $0, onDismiss: dismissStop) }
+                ForEach(actions.stopRows + actions.interruptRows + actions.closeRows) { StopRowView(row: $0, onDismiss: dismissStop) }
+                if let kept = actions.keptNotice {
+                    KeptNoticeView(notice: kept) { env.sessionStarts.dismissKept(sessionID: sessionID) }
+                }
                 ForEach(model.answerRows) { AnswerRowView(row: $0, onDismiss: dismissLine) }
                 if let notice = model.answerNotice {
                     ChatBubble(role: .watchtower, text: notice)
@@ -403,7 +414,8 @@ struct WorkchatView: View {
     private func menu(_ session: TerminalSessionState, targetID: Int64?) -> some View {
         Menu {
             ForEach(WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID, handsOver: handOver != nil), id: \.self) { item in
-                Button(item.title, systemImage: item.systemImage, role: item == .stop ? .destructive : nil) { run(item) }
+                if item.startsSection { Divider() }
+                Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) { run(item) }
             }
         } label: {
             Image(systemName: "ellipsis.circle").frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
@@ -421,6 +433,7 @@ struct WorkchatView: View {
         case .report: showsReport = true
         case let .openTarget(id): openTarget = BoardTargetRoute(id: id)
         case .handToWatchman: handOver?()
+        case .close: confirmingClose = true
         }
     }
 
@@ -459,6 +472,10 @@ struct WorkchatView: View {
 
     private func stop() {
         perform { try await env.sessionStarts.stop(sessionID: sessionID) }
+    }
+
+    private func close() {
+        perform { try await env.sessionStarts.close(sessionID: sessionID) }
     }
 
     private func cancelLine(_ row: PendingAction) {
@@ -705,6 +722,55 @@ private struct FailedNotice: View {
             .font(TypeScale.meta)
             .buttonStyle(.borderless)
             .accessibilityLabel(label)
+        }
+    }
+}
+
+/// The card of a close the tower answered `kept` (mockup screen 5): what it kept and why, what to do, Dismiss.
+struct KeptNoticeView: View {
+    let notice: SessionActionsModel.KeptNotice
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                Text(notice.title).font(TypeScale.rowEmphasis)
+                Spacer(minLength: Spacing.regular)
+                Button(action: onDismiss) {
+                    Text("Dismiss").frame(minHeight: PhoneMetrics.minTouch).contentShape(Rectangle())
+                }
+                .font(TypeScale.meta)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Dismiss the kept close")
+            }
+            ForEach(notice.lines) { line in
+                Text("• \(line.kind) \(Text(line.name).italic()): \(line.reason)")
+                    .font(TypeScale.meta)
+                    .accessibilityLabel(line.text)
+            }
+            Text(notice.body).font(TypeScale.meta).foregroundStyle(.secondary)
+        }
+        .padding(Spacing.regular)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            PhoneTone.waitingForYou.color.opacity(ChipTint.fillOpacity),
+            in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous)
+        )
+    }
+}
+
+extension View {
+    /// The close confirmation (mockup screen 2): the title names a working agent, the button stops it first.
+    func closeConfirmation(
+        _ confirmation: SessionActionsModel.CloseConfirmation?,
+        isPresented: Binding<Bool>,
+        onConfirm: @escaping () -> Void
+    ) -> some View {
+        confirmationDialog(confirmation?.title ?? "", isPresented: isPresented, titleVisibility: .visible, presenting: confirmation) { item in
+            Button(item.button, role: .destructive, action: onConfirm)
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(item.detail)
         }
     }
 }

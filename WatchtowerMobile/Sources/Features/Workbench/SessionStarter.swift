@@ -51,7 +51,19 @@ struct StartAttempt: Equatable {
     var baseline: [Int64: TerminalSessionState] = [:]
 }
 
-/// Starts and stops sessions from the phone (spec §5.2, §6.5) through the
+/// "Session closed" over the workbench after the tower closed a session, with the cleanup's summary; shown until
+/// `until` (no timer: the screen's clock reads it).
+struct CloseToast: Equatable {
+    let sessionID: Int64
+    let summary: String
+    let until: Date
+
+    var title: String { SessionStartText.closedToast }
+
+    func isShown(at date: Date) -> Bool { date < until }
+}
+
+/// Starts, stops and closes sessions from the phone (spec §5.2, §6.5; phone session close §3) through the
 /// outbox, and keeps each start's progress. Owned by `AppEnvironment`, so
 /// leaving the start sheet, or reopening the target, shows the current
 /// stage.
@@ -69,6 +81,14 @@ final class SessionStarter {
     private(set) var attempts: [Int64: StartAttempt] = [:]
     /// Workbench id → its start without a target sent this run.
     private(set) var untargetedAttempts: [Int64: StartAttempt] = [:]
+    /// Session id → the tower's answer to its close (`applied` result); a kept one until Dismiss.
+    private(set) var closeResults: [Int64: SessionCloseResult] = [:]
+    /// The last close the tower applied as `closed`.
+    private(set) var closedToast: CloseToast?
+    /// A close sent from the workbench list came back kept: the list opens the session to show the card.
+    private(set) var keptToOpen: Int64?
+    /// Sessions whose close was sent from the list this run.
+    @ObservationIgnored private var closesFromList: Set<Int64> = []
     /// Keys (`BoardWriter.key`) of the sends still waiting for the outbox.
     var inFlight: Set<String> { sendGuard.inFlight }
 
@@ -227,9 +247,10 @@ final class SessionStarter {
     }
 
     /// An `applied` echo of a start: keeps its session id. One this run did
-    /// not send (sent before a relaunch) is followed too. Other kinds are
-    /// not ours.
+    /// not send (sent before a relaunch) is followed too. A close's goes to
+    /// `receiveClose`. Other kinds are not ours.
     func receiveApplied(_ action: ActionRequestPayload) {
+        if action.kind == .sessionClose { return receiveClose(action) }
         guard action.kind == .sessionStart else { return }
         guard let entity = action.entityID else { return receiveUntargetedApplied(action) }
         guard let targetID = Int64(entity) else { return }
@@ -300,6 +321,56 @@ final class SessionStarter {
             try remove(id)
         }
         return true
+    }
+
+    nonisolated static func closeKey(_ sessionID: Int64) -> String {
+        BoardWriter.key(.sessionClose, sessionRecordName(sessionID))
+    }
+
+    /// How long "Session closed" stays.
+    nonisolated static let toastTime: TimeInterval = 8
+
+    /// Asks the tower to close the session (stop the agent, clean up, delete the row; spec §3); nothing (false)
+    /// while a close for it is on its way. `fromList`: sent from the workbench list's long press, so a kept answer
+    /// opens the session. The session's older refused closes and its kept card go once the new one is queued.
+    @discardableResult
+    func close(sessionID: Int64, fromList: Bool = false) async throws -> Bool {
+        let entity = Self.sessionRecordName(sessionID)
+        let wire = try SessionCloseParams().wireParams()
+        let stale = try failedRows(.sessionClose, entity)
+        guard try await sendGuard.run(Self.closeKey(sessionID), { _ = try await enqueue(.sessionClose, entity, wire) }) else {
+            return false
+        }
+        if fromList { closesFromList.insert(sessionID) } else { closesFromList.remove(sessionID) }
+        closeResults[sessionID] = nil
+        for id in stale {
+            try remove(id)
+        }
+        return true
+    }
+
+    /// An `applied` echo of a close: closed shows the toast, kept keeps the result for the session's card.
+    private func receiveClose(_ action: ActionRequestPayload) {
+        guard let entity = action.entityID, let sessionID = Int64(entity),
+              let result = SessionCloseResult.decode(action.result) else { return }
+        closeResults[sessionID] = result
+        let fromList = closesFromList.remove(sessionID) != nil
+        switch result.outcome {
+        case .closed:
+            closedToast = CloseToast(sessionID: sessionID, summary: result.summary, until: now().addingTimeInterval(Self.toastTime))
+        case .kept:
+            if fromList { keptToOpen = sessionID }
+        }
+    }
+
+    /// The list opened the session `keptToOpen` named.
+    func openedKept() {
+        keptToOpen = nil
+    }
+
+    /// Dismiss on the kept card.
+    func dismissKept(sessionID: Int64) {
+        closeResults[sessionID] = nil
     }
 
     /// Dismiss on a failed stop.
