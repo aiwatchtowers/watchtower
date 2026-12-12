@@ -18,12 +18,15 @@ The owner sees, on the phone, the tower's current subscription limits (Claude an
 | D5 | No home-screen widget (#2825 dismissed). | ask #2368 |
 | D6 | The Inbox line is shown always (whenever the tower publishes usage), not only near a limit. | ask #2376 |
 | D7 | Mockup approved as drawn. | ask #2376 |
-| D8 | The spend total is the Mac's `page_total` (Watchtower + your automations + chats), as the Mac's Home AI spend; Workbenches is a row marked ≈ and **not** added to the total (its numbers come from agent logs, not the ledger). The mockup's sample total included it; this is the one change from the mockup. | conversation (agent call, flagged for review) |
-| D9 | The kind is published in both mobile-sync modes (`allowed` and `workbench_only`): limits and spend are the owner's own operational numbers, not company data. | conversation (agent call, flagged for review) |
+| D8 | The spend total is drawn as on the mockup: Watchtower + your automations + chats + workbenches. The Workbenches row keeps its ≈ (its numbers come from agent logs, not the ledger); the total carries no mark, as drawn. | ask #2381 (review: the mockup wins) |
+| D9 | The kind is published only under `MobileSync = allowed`. Under the organization's `workbench_only` it is not published, and what `workbench_only` lets out stays as it is. The phone tells "off by policy" from "older Mac" by the heartbeat's existing `inbox: policy_off` capability, which the hub sets exactly under `workbench_only`. | ask #2381 (review) |
+| D10 | Tone, as on the mockup: orange from 80 % **or** when a window's projection says it will be reached before it resets (`will_hit`, `hit_at` in the future and before `resets_at`); red at 100 %. The Apps tile's subtitle takes the same tone as the Inbox line. | ask #2381 (review) |
 
 ## Architecture
 
 One new hub slice kind, `usage`, with exactly one record (`usage-tower`), built by a new Go source from data the Mac already keeps. No new table, no migration, no new phone action.
+
+Contracts touched: PLANUSAGE-01/02 (the payload carries `PublicStatus` fields only) and LLMUSAGE-01 (no new LLM leaf); both stay green. The MDM `MobileSync` contract is **not** widened: `usage` is an `allowed`-only kind (D9), like the calendar and recordings.
 
 ```
 plan_usage_status ─┐                        ┌─ Kit UsageSnapshot ─ UsageReplicaModel ─┬─ Inbox line (NowTopBlocks .usage)
@@ -40,7 +43,7 @@ agentlog.db ───────┘
 - **Throttle.** The change watch marks every database kind dirty on any commit (`change.go:115`), and a full diff runs every 60 s. The source therefore keeps its last payload and rebuilds it at most once per `MinGap` (60 s); in between, `Items` returns the cached item. Plans read cheaply, but spend reads the ledger, the spool and `agentlog.db` three times, so the whole payload shares the one gap.
 - **Partial failure.** A failed plan read becomes that provider's `error: "storage"`. A failed spend build becomes `spend: null` plus `spend_error` (a class, never the error text). `Items` returns an error, which makes the publisher keep the previous record, only when the payload cannot be encoded.
 - **Registration.**
-  - `registry.go`: the source joins the both-modes list; `ChangeTables` maps `plan_usage_status`, `codex_plan_usage_status` and `llm_calls` to `usage`; `usage` is added to `WorkbenchOnlyKinds` (D9).
+  - `registry.go`: the source joins the `allowed`-only sources and is **not** added to `WorkbenchOnlyKinds` (D9); `ChangeTables` maps `plan_usage_status`, `codex_plan_usage_status` and `llm_calls` to `usage`. A switch from `allowed` to `workbench_only` deletes the published record through the existing path for kinds the mode no longer allows (`TestWorkbenchOnlyRetriesAFailedDelete`).
   - `Config` gains `PlanUsageEnabled func() bool` and `Spend func(ctx, time.Time) (UsageSpend, error)`. Both are filled in `internal/hub/wiring.go` from the hub's options, which `startGoHubFn` in `cmd` builds from `cfg`. A nil `Spend` (tests, a headless host without a ledger) publishes `spend: null, spend_error: "unavailable"`.
 - **Kind lists.** `usage` goes into `slices.AllKinds` (appended last, in the Kit's order) and `secure.dataKinds`, in the same change as the Kit's `SliceKind.usage`. It is not urgent.
 
@@ -59,7 +62,8 @@ agentlog.db ───────┘
       "plan": "Max",
       "fetched_at": "2026-12-12T14:03:10Z",
       "limits": [
-        {"key": "five_hour", "label": "5 hours", "window_mins": 300, "percent": 42, "resets_at": "2026-12-12T16:30:00Z", "primary": true},
+        {"key": "five_hour", "label": "5 hours", "window_mins": 300, "percent": 42, "resets_at": "2026-12-12T16:30:00Z", "primary": true,
+         "projection_state": "will_hit", "hit_at": "2026-12-12T16:10:00Z"},
         {"key": "seven_day", "label": "Week", "window_mins": 10080, "percent": 61, "resets_at": "2026-12-15T09:00:00Z", "primary": true},
         {"key": "seven_day_opus", "label": "Week · Opus", "window_mins": 10080, "percent": 12, "resets_at": "2026-12-15T09:00:00Z", "primary": false}
       ],
@@ -69,7 +73,7 @@ agentlog.db ───────┘
   "spend": {
     "ledger_since": "2026-12-02T08:00:00Z",
     "periods": [
-      {"period": "today", "cost_usd": 2.70, "cost_is_estimate": false, "cost_is_lower_bound": false, "tokens": 1200000, "calls": 214,
+      {"period": "today", "cost_usd": 3.20, "cost_is_estimate": false, "cost_is_lower_bound": false, "tokens": 1200000, "calls": 214,
        "watchtower": 1.10, "own_automations": 0.40, "chats": 1.20, "workbenches": 0.50}
     ]
   },
@@ -78,24 +82,25 @@ agentlog.db ───────┘
 ```
 
 - Field values come only from `planusage.PublicStatus`, which has no raw ids, hashed scope, e-mail or credentials (PLANUSAGE-02), and from the report's totals. `state` is one of `ok`, `off`, `unavailable` and `error`. `reason` is one of the public reason codes (`cli_missing`, `unsupported_auth`, `cloud_bedrock`, …, `storage`).
+- `projection_state` and `hit_at` are copied from the limit's `projection` in `PublicStatus` (`idle`, `collecting`, `safe`, `will_hit` or `hit`). They drive the orange tone only (D10); no forecast line is drawn (D2). An unknown state reads as no projection.
 - `primary` marks the 5-hour and week windows of the primary bucket. Like the Mac, the phone's line uses them for Claude and, for Codex, the most restrictive bucket: the one at 100 % first, otherwise the highest percent.
 - **Caps** (`clip.go`): at most 20 limits per provider, the rest counted in `limits_more`; `label` and `plan` at most 80 characters, with the `<field>_clipped` flag. The record stays far below `secure.MaxEnvelopeBytes`.
-- A section cost is `null` when no call in it had a price, as in the CLI.
+- `cost_usd`, `tokens` and `calls` total all four sections (D8): the report's `page_total` plus its `workbenches` section. `cost_is_estimate` is set when any priced part is an estimate. A section cost is `null` when no call in it had a price, as in the CLI; a null section adds nothing, and the total then sets `cost_is_lower_bound`.
 
 ### Kit (`WatchtowerKit`)
 
 - `SliceKind.usage` is appended last (`SliceRecord.swift`). The model is `UsageSnapshot` (Codable, with snake_case keys and a fixture shared with the Go test) in `WatchtowerKit/Sources/WatchtowerKit/Models/Usage.swift`.
 - `UsagePresentation` is pure and owns all the copy. It covers:
-  - the Inbox line text and tone (normal, orange from 80 %, red at 100 %);
-  - the Apps tile subtitle;
+  - the Inbox line text and tone (D10: normal; orange from 80 % or a window projected to be reached before its reset; red at 100 %);
+  - the Apps tile subtitle and its tone, which is the line's tone;
   - the screen's cards and states;
   - staleness: a provider is stale when its `fetched_at` is older than 15 minutes, or the tower is away according to the heartbeat. A stale provider shows "as of HH:mm" with no colour tone.
 
 ### iPhone (`WatchtowerMobile`)
 
 - `UsageReplicaModel` (`Features/Usage/`) follows the `CalendarReplicaModel` pattern: one per hub, `ValueObservation` on `kindVersionsRegion`, and undecodable records counted in `skippedRecords` rather than crashing. It is exposed as `env.usageReplica`.
-- **Inbox line:** `NowTopBlocks.Block.usage` is appended after `.backgroundAI`. Its text and tone come from `UsagePresentation`. It is a `NavigationLink` to `NowStackScreen.usage`, which pushes `UsageScreen` on the Inbox stack. The line is hidden only when the hub has published no `usage` record (an older Mac).
-- **Apps tile:** `AppsRoute.usage` is added after `.settings`. The tile has the title "Usage", icon `gauge.with.dots.needle.33percent` and tone `.teal`. Its subtitle is "Claude 42% · Codex 18%", or "Not on this Mac yet" when there is no record. Its destination is `UsageScreen().accessibilityIdentifier(ScreenID.usage)`.
+- **Inbox line:** `NowTopBlocks.Block.usage` is appended after `.backgroundAI`. Its text and tone come from `UsagePresentation`. It is a `NavigationLink` to `NowStackScreen.usage`, which pushes `UsageScreen` on the Inbox stack. The line is hidden only when the hub has published no `usage` record (an older Mac, or `workbench_only`).
+- **Apps tile:** `AppsRoute.usage` is added after `.settings`. The tile has the title "Usage", icon `gauge.with.dots.needle.33percent` and tile tone `.teal`. Its subtitle "Claude 42% · Codex 18%" is tinted orange or red with the line (D10). With no record the subtitle is "Off by your organization's policy" when the heartbeat says `inbox: policy_off`, otherwise "Not on this Mac yet". Its destination is `UsageScreen().accessibilityIdentifier(ScreenID.usage)`.
 - **`UsageScreen`:** the provider cards, then the spend card with a Today / 7 days / 30 days segmented control (local state, Today by default), then the footer "From <tower> · updated N min ago". Pull-to-refresh re-reads the replica only; it sends nothing to the Mac (D3).
 - **DemoSeed:** `DemoSeed+Usage.swift` adds `usageRecords(now:)`. **Screenshot tour:** adds the Inbox line, the Apps grid with the tile, the Usage screen, Mac away, an API-key Claude, and plans off. The PNG count assertion is updated to match.
 
@@ -116,6 +121,8 @@ agentlog.db ───────┘
 | F11 | A payload bucket list or label is too large | Clipped with `limits_more` / `_clipped`. | `TestUsagePayloadIsCapped` |
 | F12 | A record fails to decode on the phone | Counted in `skippedRecords`; the line and tile behave as in F8. | `UsageReplicaModelTests.testUndecodableRecordCounted` |
 | F13 | Two Macs are linked | Each hub's replica has its own record; the line, tile and screen follow the active hub (the hub switcher). | `UsageReplicaModelTests.testFollowsActiveHub` |
+| F14 | The organization sets `MobileSync = workbench_only` | The hub publishes no `usage` record and deletes the one it had published. The phone shows no line; the tile and the screen say "Off by your organization's policy". | `TestWorkbenchOnlyPublishesNoUsage` (Go, registry) + `UsageReplicaModelTests.testPolicyOffSaysPolicy` |
+| F15 | A window is projected to be reached before its reset while under 80 % | The line and the tile subtitle turn orange. | `UsagePresentationTests.testWillHitBeforeResetIsOrange`, `testWillHitAfterResetIsNormal` |
 
 ## Writers and races
 
@@ -134,15 +141,17 @@ Found with `grep` for the touched files and functions. Each one is listed with w
 | `WatchtowerKit/Tests/WatchtowerSyncTests/SliceKindTests.swift::testRawValuesAreFrozen` | Yes: it pins `allCases`. | Append `"usage"` to the frozen list, which is the intended change. |
 | `SliceKindTests::testEveryRawValueDecodes` | No (it covers the new case). | — |
 | `internal/hub/transport/cloudkit/canary_test.go:115` (seals every `AllKinds`) | Yes, if `dataKinds` misses `usage`. | Add it to `dataKinds` in the same commit. |
-| `internal/hub/wiring_test.go::TestWorkbenchOnlyIsTheSourcesList` | Yes. | Add `usage` to `WorkbenchOnlyKinds` (D9). |
+| `internal/hub/wiring_test.go::TestWorkbenchOnlyIsTheSourcesList` | No: it iterates `AllKinds`, and `usage` is not in `WorkbenchOnlyKinds`, so it expects `workbenchOnly(usage) == false`. | — |
+| `sources/registry_test.go::TestWorkbenchOnlyPublishesNoCalendarOrTranscripts` (pins the `workbench_only` kind list) | No: the list does not change (D9). | — |
 | `internal/hub/slices/change_test.go::TestAChangeMarksEveryDatabaseKind` | Yes: it lists every database kind in `AllKinds` order. | Add `usage` at its position. |
-| `sources/registry_test.go::TestWorkbenchOnlyKindsIsTheRestrictedSet`, `TestChangeTablesCoverTheDatabaseKinds` | Yes. | Add `usage` and its three tables. |
+| `sources/registry_test.go::TestWorkbenchOnlyKindsIsTheRestrictedSet` | No: the restricted set does not change. | — |
+| `sources/registry_test.go::TestChangeTablesCoverTheDatabaseKinds` | Yes. | Map the three tables to `usage`. |
 | `internal/planusage/nocredentials_test.go::TestPlanUsage01_NoClaudeCredentialReader` (PLANUSAGE-01, scans every Swift `Sources` tree) | No, provided the phone names no credential store, token header or usage endpoint. | Nothing to fix; it must stay green. |
 | `internal/planusage/poller_test.go::TestPlanUsage02_ChildOutputNeverPersisted` (PLANUSAGE-02) | No: the source publishes `PublicStatus` fields and reason codes only. | — |
 | PLANUSAGE-03 (`PlanUsageNoticePolicyTests`) | No: the phone posts no notices. | — |
 | `internal/llmusage/leaves_test.go::TestLLMUSAGE01_LeavesRecord` and the other LLMUSAGE-01 guards | No: no new LLM leaf, and the hub execs nothing. | — |
 | `cmd` `TestUsageLLM_JSONKeysPinned` | No: `buildUsageLLMReport` is unchanged and only called from one more place. | — |
-| POLICY-03 (`internal/hub/hub_test.go::TestPolicy03_*`) | No: the kind follows the existing modes. | — |
+| POLICY-03 (`internal/hub/hub_test.go::TestPolicy03_*`, `resolve_desktop_test.go::TestPolicy03_*`) | No: they cover `MobileSync = off` stopping the hub and wiping. `usage` is one more `allowed`-only kind, and what `workbench_only` lets out does not change. A new test, `TestWorkbenchOnlyPublishesNoUsage`, pins that `usage` stays out of it. | — |
 | `WatchtowerMobile/Tests/AppsViewTests.swift:49-52` (tile routes, titles, icons, tones) | Yes. | Append `.usage`, "Usage", the icon and `.teal`. |
 | `WatchtowerMobile/Tests/AppsTabHostedTests.swift:54-57` (the Apps stack's destinations) | Yes, if it lists every route. | Add `.usage` → `ScreenID.usage`. |
 | `WatchtowerMobile/Tests/NowWiringTests.swift:621` (`NowTopBlocks.blocks` pinned) | Yes. | `[.relayBanner, .outbox, .backgroundAI, .usage]`. |
@@ -153,10 +162,10 @@ Found with `grep` for the touched files and functions. Each one is listed with w
 ## Tasks (plan to follow)
 
 1. Spec and mockup — this document (#2820).
-2. Go: the `usage` source, payload, caps, throttle and wiring (`Config`, `wiring.go`, `startGoHubFn`); `AllKinds`/`dataKinds`; the Go tests F3–F6, F10, F11 and a fixture-key test against the Kit fixture (#2821).
-3. Kit: `SliceKind.usage`, `UsageSnapshot`, `UsagePresentation`, the shared fixture; tests F1, F2, F6, F7 and F9 (#2822).
-4. iPhone: `UsageReplicaModel`, the Inbox line, the Apps tile, `UsageScreen`, DemoSeed and the screenshot tour; tests F8, F12 and F13 and the guard updates (#2823).
-5. Docs: `mobile-companion.md` (the new kind), `claude-plan-limits.md` (drop "No iPhone plan slice"), the `docs/features/README.md` summaries, and the user guide's phone page (#2824).
+2. Go: the `usage` source, payload, caps, throttle and wiring (`Config`, `wiring.go`, `startGoHubFn`); `AllKinds`/`dataKinds`; the Go tests F3–F6, F10, F11, F14 and a fixture-key test against the Kit fixture (#2821).
+3. Kit: `SliceKind.usage`, `UsageSnapshot`, `UsagePresentation`, the shared fixture; tests F1, F2, F6, F7, F9 and F15 (#2822).
+4. iPhone: `UsageReplicaModel`, the Inbox line, the Apps tile, `UsageScreen`, DemoSeed and the screenshot tour; tests F8, F12, F13 and F14 and the guard updates (#2823).
+5. Docs: `mobile-companion.md` (the new kind), `claude-plan-limits.md` (drop "No iPhone plan slice"), `mdm-policy.md` (`usage` is an `allowed`-only kind that `workbench_only` does not publish), the `docs/features/README.md` summaries, and the user guide's phone page (#2824).
 
 ## Out of scope
 
