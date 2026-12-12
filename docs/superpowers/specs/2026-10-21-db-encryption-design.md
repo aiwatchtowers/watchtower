@@ -154,7 +154,8 @@ local data on a move to a new Mac.
   "created_at":"…"}`, plus an optional `"restored_at"` written when a recovery phrase unlocked the
   database on this Mac (§5.8). It lets an opener tell "encrypted, key missing" from "wrong key" and
   "plaintext", and lets Desktop show the right screen. A plaintext database has no sidecar (and starts
-  with the `SQLite format 3` header).
+  with the `SQLite format 3` header); the header, not the sidecar, decides whether a file is plaintext
+  (§5.6), and the sidecar names the provider.
 - **Recovery file `<workspace>/dbkey.recovery`** (0600, optional, absent by default): the same DB key,
   encrypted under a key derived from a recovery phrase the owner holds (§5.8).
 - **Read path** (each new connection; the result is cached for the process's life): stat the
@@ -216,8 +217,10 @@ database and needs no key.
   - **G8.** The standalone `Watchtower CLI.app` from the CLI-only zip, on a Mac with no Watchtower.app
     installed, creates and reads a key with no prompt. Fallback: the CLI-only Mac download gets `dev`
     keys, which needs an owner decision before release.
-  - **G9.** On a second Mac (or a second macOS user) after Migration Assistant, the recovery phrase
-    unlocks the copied database, and the app and the CLI then read the new key with no prompt. G9 uses
+  - **G9.** On a second Mac after Migration Assistant (Mac to Mac; a second macOS user account on one
+    Mac is only an earlier dry run of the phrase unlock, not G9, because it skips Migration Assistant's
+    handling of the exclusion attribute and of the token files), the recovery phrase unlocks the copied
+    database, and the app and the CLI then read the new key with no prompt. G9 uses
     only the operations G6 already checks, so it has no platform fallback: a failure is a bug, fixed
     before release. It runs as a manual check on the signed scratch build.
   - **Last resort if G1/G4 fail outright:** the daemon or session host serves the key over its socket
@@ -262,7 +265,24 @@ keep today's sizes.
 
 From Stage 2, `db.Open` on a path that does not exist creates the key (§5.2) and an encrypted file, and
 so does `OpenSidecar` for `agentlog.db`. Existing plaintext files keep opening as plaintext until Stage 3.
-The opener decides per file: no sidecar means plaintext, `kind` picks the provider.
+The opener decides per file, and **the file's header decides, the sidecar names the provider**:
+
+- an existing file that starts with `SQLite format 3\0` opens as plaintext, whether or not a sidecar is
+  there;
+- any other existing non-empty file is encrypted and needs `dbkey.json`, whose `kind` picks the provider;
+  with no sidecar the open fails `ErrKeyMissing`;
+- an absent or zero-byte file is new: it gets the workspace's key, except a new `agentlog.db` beside a
+  plaintext `watchtower.db`, which is created plaintext.
+
+"No sidecar means plaintext" (this section's first wording) breaks in two places, which is why the
+header decides (plan refinement, Stage 2 plan Decision 1):
+
+- **a new `agentlog.db` beside a plaintext `watchtower.db`** (an existing install meeting Stage 2): with
+  the sidecar rule it would mint a key and an encrypted `agentlog.db` next to a plaintext main file.
+  Created plaintext instead, both files are encrypted together, with one key, in Stage 3;
+- **Stage 3's window where the key exists before the sidecar**: the encrypted file has taken its name but
+  `dbkey.json` is not written yet. The sidecar rule would read that file as plaintext and fail
+  confusingly; the header rule sees it is encrypted and the pending sidecar (§6.3) finishes the step.
 
 **Linux (O1 (a), ask #1227).** `internal/dbkey` has no provider off darwin, so on Linux
 `db.Open` and `OpenSidecar` create plaintext files and never write a sidecar; an encrypted file with a
@@ -442,7 +462,15 @@ Every state is recognisable from the files alone. The step runs again from the s
 |---|---|---|
 | `watchtower.db` plaintext + `.encrypting` | crashed before the swap | delete `.encrypting`, redo |
 | `watchtower.db` encrypted + `.encrypting` plaintext | crashed after the swap | delete the plaintext, write the sidecar if missing |
-| `watchtower.db` encrypted, no sidecar, key in Keychain | crashed before the sidecar | write the sidecar (key_id from the only `com.watchtower.dbkey` item) |
+| `watchtower.db` encrypted, no `dbkey.json`, `dbkey.json.pending` whose key loads | crashed before the sidecar | promote the pending sidecar (`Pending.Commit`: rename to `dbkey.json`) |
+
+Row 3 uses the **pending sidecar** of the Stage 2 key code (plan refinement, Stage 2 plan Decision 2):
+the key is minted under the `dbkey.lock` flock by first writing `dbkey.json.pending` (key id and kind),
+then creating the SE key and the wrapped item, and only then renaming the pending file to `dbkey.json`.
+The first wording, "key_id from the only `com.watchtower.dbkey` item", is ambiguous: every workspace on
+the Mac (scratch ones, set-aside ones) has its own item in the same group, and a crashed create can leave
+one more. The pending file names the key, so the state is read from the workspace's files alone. Stage 3's
+plan must use it: `dbkey.Store.Mint` before the swap, `Pending.Commit` after it, never a Keychain search.
 
 The plaintext original exists until the verified encrypted file has taken its name, so no state loses
 data.
@@ -562,7 +590,8 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
   Phrase**. Working: a spinner, no buttons. Phrase: the phrase in six monospace groups, "Write it down or
   save it in your password manager. Watchtower can't show it again.", **Copy** (its label reads
   "Copied" for two seconds) and **Done**. Error: the CLI's sentence and **Close**.
-- **Home card** (O7 (b)): at the top of Home, above the first zone, once after onboarding.
+- **Home card** (O7 (b)): at the top of Home, above the first zone, once after onboarding, on a new
+  Stage 2 install only (a `mac` sidecar made at onboarding, never restored, and no recovery file).
   Text "Your Watchtower data is locked to this Mac. Create a recovery phrase so you can move it to a new
   Mac."; **Create Recovery Phrase…** opens Settings → System → Database with the Prepare sheet open;
   **Not Now** dismisses it for good.
@@ -649,6 +678,9 @@ the owner made.
 - **No lease lock** (§7).
 - **No key broker or socket** unless gate G1/G4 fails.
 - **Encryption doubles as compaction** on the day it runs.
+- **No Keychain prune in v1:** items of set-aside databases stay; `db key status` lists items whose
+  key_id matches no sidecar in this workspace. Start fresh keeps the old key on purpose, so a set-aside
+  `.unreadable` database can still be opened if its files come back.
 
 ## 12. Open questions for the owner
 
@@ -771,3 +803,6 @@ ways; Tasks 11, 12 and 14 grow.
 | Moving to a new Mac: Migration Assistant plus a recovery phrase (b2: made on demand in Settings, b1: any time as insurance); the transfer export/import file is dropped | owner, in the session of 2026-12-12 (board #1277, decision recorded on the board) |
 | Only Go writes the Keychain; the Desktop unlocks by running the CLI and reads only the recovery file's header | owner, ask #1227 (O10 (a)) |
 | O1 (a), O2 (a), O3 (a), O4 (a), O6 (a), O7 (b), O9 (a), O10 (a) | owner, ask #1227 |
+| §5.6: the file's header decides plaintext vs encrypted, the sidecar names the provider (a new `agentlog.db` beside a plaintext `watchtower.db` stays plaintext) | plan refinement (Stage 2 plan Decision 1), shown to the owner in the plan review (ask #1228) |
+| §6.3 row 3: a pending sidecar `dbkey.json.pending` makes key creation crash-safe; Stage 3 mints before its swap and commits after it | plan refinement (Stage 2 plan Decision 2), shown to the owner in the plan review (ask #1228) |
+| G9 runs Mac to Mac through Migration Assistant; a second macOS user is only an earlier dry run of the phrase unlock | plan refinement (Stage 2 plan Task 18), shown to the owner in the plan review (ask #1228) |
