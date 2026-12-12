@@ -98,6 +98,9 @@ type zoneWatcher interface {
 // keyring, the transport, the link center, the processor and the publisher,
 // one worker goroutine and the publisher's.
 type hubRuntime struct {
+	// afterStatusRead is a test seam: run by notificationsOffChanged between
+	// reading the status and notifying.
+	afterStatusRead func()
 	stuck stuckRotationNote // the daily stuck-rotation log line
 	// readersFailLog keeps a readers sync that fails on every link upkeep
 	// to one line per logreason.RepeatEvery and reason (#1873).
@@ -1577,8 +1580,13 @@ func (h *hubRuntime) notificationsOffChanged(string) {
 	if h.sup == nil {
 		return
 	}
+	// statusMu is held through the notify, as setStatus does: a status change
+	// in between would queue its event first and this stale one after it.
 	h.sup.statusMu.Lock()
+	defer h.sup.statusMu.Unlock()
 	st := h.sup.status
-	h.sup.statusMu.Unlock()
+	if h.afterStatusRead != nil {
+		h.afterStatusRead()
+	}
 	h.sup.notifyDesktop(ControlAnswer{Event: EventStatus, OK: true, State: st.State, Reason: st.Reason})
 }

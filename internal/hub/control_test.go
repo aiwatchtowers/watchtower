@@ -481,3 +481,28 @@ func TestNotificationsOffFlipReachesTheDesktopWatchAsAStatusEvent(t *testing.T) 
 	}
 	(&hubRuntime{}).notificationsOffChanged("AAAA") // no supervisor: no panic
 }
+
+// TestNotificationsOffFlipHoldsTheStatusLockThroughTheNotify: between reading
+// the status and queueing the event no setStatus can run, so a status change
+// racing a flip is always queued after the flip's event (the watcher ends on
+// the new status).
+func TestNotificationsOffFlipHoldsTheStatusLockThroughTheNotify(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 4)}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	s.setStatus(Status{State: StateRunning})
+	<-w.queue
+	h := &hubRuntime{sup: s}
+	h.afterStatusRead = func() {
+		if s.statusMu.TryLock() {
+			s.statusMu.Unlock()
+			t.Error("statusMu is free between the read and the notify")
+		}
+	}
+	h.notificationsOffChanged("AAAA")
+	// The status moves on afterwards: its event is the last one.
+	s.setStatus(Status{State: StatePaused})
+	first, last := <-w.queue, <-w.queue
+	if first.Event != EventStatus || first.State != StateRunning || last.State != StatePaused {
+		t.Fatalf("events = %+v then %+v", first, last)
+	}
+}
