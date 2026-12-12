@@ -100,14 +100,20 @@ svg text{fill:var(--ink);font-family:inherit}
 .wh{cursor:pointer;transition:filter .3s}.wh .wbody{transition:stroke-opacity .25s}.wh:hover .wbody{stroke-opacity:1}.wh:hover{filter:drop-shadow(0 0 8px rgba(255,200,120,.35))}
 .wh.on{filter:drop-shadow(0 0 12px rgba(255,200,120,.55))}
 .mring2{transform-box:view-box;transform-origin:450px 252px;animation:spin 30s linear infinite}
+.wspin{transform-box:view-box;transform-origin:450px 286px;animation:spin 40s linear infinite}.wspin-r{transform-box:view-box;transform-origin:450px 286px;animation:spin 14s linear infinite reverse}
+.hscan{animation:hscan 3.2s ease-in-out infinite}@keyframes hscan{0%,100%{transform:translateY(0);opacity:0}8%,92%{opacity:.8}50%{transform:translateY(392px)}}
+.gwhere .iorow:hover .wash,.gwhere .iorow.on .wash{opacity:1}.gwhere .iorow:hover .rbg,.gwhere .iorow.on .rbg{stroke-opacity:1;fill:#251536}
+.gwhere .iorow:hover .bar,.gwhere .iorow.on .bar{transform:scaleX(2);filter:drop-shadow(0 0 4px currentColor)}
+.gwhere .key:hover .kb,.gwhere .key.on .kb{fill:#2a1b38;stroke-opacity:1}
+.where~.wcall,.wcall{font-family:inherit}
 .wsteps{display:flex;gap:6px;margin:16px 0 0}.wsteps i{width:26px;height:4px;border-radius:2px;background:rgba(255,255,255,.15);cursor:pointer;transition:background .3s}.wsteps i.done{background:rgba(255,168,0,.45)}.wsteps i.on{background:#ffa800}
 .wlab{transition:opacity .35s}.wfocus .wlab:not(.on){opacity:.12}
 .wcall{position:absolute;z-index:5;width:250px;transform:translate(0,-50%) scale(.92);transform-origin:left center;opacity:0;pointer-events:none;transition:opacity .28s,transform .35s cubic-bezier(.3,1.4,.5,1);
- padding:12px 14px 10px;border-radius:14px;background:linear-gradient(150deg,rgba(255,255,255,.13),rgba(255,255,255,.04));-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
+ padding:12px 14px 10px;border-radius:4px;background:linear-gradient(150deg,rgba(40,22,58,.82),rgba(18,10,26,.86)),repeating-linear-gradient(0deg,rgba(255,255,255,.025) 0 1px,transparent 1px 4px);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
  box-shadow:inset 0 1px 0 rgba(255,255,255,.25),inset 0 0 0 .5px rgba(255,255,255,.14),0 16px 40px rgba(0,0,0,.5);border-left:2px solid var(--c)}
 .wcall.left{transform:translate(-100%,-50%) scale(.92);transform-origin:right center;border-left:0;border-right:2px solid var(--c)}
 .wcall.show{opacity:1;transform:translate(0,-50%) scale(1);pointer-events:auto}.wcall.left.show{transform:translate(-100%,-50%) scale(1)}
-.wcall .wc-h{font-size:13.5px;font-weight:700}.wcall .wc-s{font-size:12px;color:rgba(243,238,247,.75);margin:3px 0 7px;line-height:1.35}
+.wcall .wc-h{font-size:10px;font-weight:700;font-family:"SF Mono",Menlo,monospace;letter-spacing:1.4px;text-transform:uppercase;margin-bottom:6px}.wcall .wc-s{font-size:12px;color:rgba(243,238,247,.75);margin:3px 0 7px;line-height:1.35}
 .wcall ul{list-style:none;margin:0;padding:0;display:grid;gap:5px}.wcall li{font-size:12px;line-height:1.35;display:flex;gap:8px;align-items:baseline;opacity:0;transform:translateX(-6px);transition:opacity .3s,transform .3s}
 .wcall.show li{opacity:1;transform:none}.wcall.show li:nth-child(2){transition-delay:.06s}.wcall.show li:nth-child(3){transition-delay:.12s}.wcall.show li:nth-child(4){transition-delay:.18s}
 .wcall li i{flex:none;width:6px;height:6px;border-radius:2px;transform:translateY(-1px)}
@@ -695,106 +701,116 @@ function playFlow(fi){stopFlow();const f=CAT.flows[fi],run={stop:false};flowRun=
 /* ---------- start ---------- */
 const h=location.hash.slice(1).replace(/-shot$/,'');if(h.startsWith('life-'))FORCE=h.slice(5).replace('-chaos','');if(SHOT&&FORCE&&FORCE!=='core'){ST[FORCE].gw=1;ST[FORCE].on=true;const T0=performance.now();for(let i=0;i<260;i++)LIFE[FORCE].draw(1,0,T0-(260-i)*16.7);}
 if(SHOT&&FORCE==='core'){['com','kno','wor'].forEach(z=>{const T0=performance.now();for(let i=0;i<200;i++)LIFE[z].draw(1,0,T0-(200-i)*16.7);});const n=location.hash.includes('chaos')?70:420;ST.core.on=true;ST.core.t0=performance.now()-n*16.7;}
-/* ===== WHERE IT RUNS: a five-step story — it lives on your Mac, everything else is yours and optional ===== */
-const WH=(()=>{let g=null,tick=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57bff',W='#f0923f',G='#5be08a',D='#8d7fa0';
+/* ===== WHERE IT RUNS: the host console — your Mac at the core, everything else plugged in, step by step ===== */
+const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57bff',W='#f0923f',G='#5be08a',D='#8d7fa0';
  const STEPS=[
-  {t:'It lives on your Mac',tag:'1 · Home',
+  {t:'It lives on your Mac',tag:'01 · Host',
    p:['Watchtower is an app and a background service on your Mac. It is not a cloud service: there is no Watchtower account and no Watchtower server holding your data.',
       'It pulls from Slack, mail, calendar, Jira and your meetings straight into one database on this Mac, encrypted at rest.']},
-  {t:'It thinks with your AI',tag:'2 · AI',
+  {t:'It thinks with your AI',tag:'02 · AI',
    p:['The thinking is done by your own AI subscription: Claude or Codex, under your account. Only the text a task needs leaves the Mac.',
       'Prefer nothing to leave? Point it at a local model. Speech is always recognised on the Mac: audio never leaves it.']},
-  {t:'It comes with you',tag:'3 · iPhone',
+  {t:'It comes with you',tag:'03 · Devices',
    p:['Your iPhone is a window onto your Mac: asks, boards, sessions, calendar and recaps.',
       'They travel through your own private iCloud, or through our relay for under-a-second updates. Both carry sealed records: keys live only on your devices, so neither Apple nor we can read them.']},
-  {t:'It can keep running',tag:'4 · Always on',
+  {t:'It can keep running',tag:'04 · Always on',
    p:['Want agents working while the Mac sleeps? Put a headless tower on your own Linux box, even a Raspberry Pi. It listens on no port and reaches your phone only through the relay, sealed.',
       'Or use Nightwatch, the always-on hub: it runs in a secure enclave and proves its code with attestation before your devices trust it.']},
-  {t:'Safe by design',tag:'5 · Security',p:['Everything on the map is yours: your Mac, your accounts, your AI, your devices. Here is what keeps it that way.'],sec:1}];
+  {t:'Safe by design',tag:'05 · Security',p:['Everything on the console is yours: your Mac, your accounts, your AI, your devices. Here is what keeps it that way.'],sec:1}];
  const SEC=[['Local-first','No Watchtower account, cloud or analytics.'],['Encrypted at rest','One encrypted database on your Mac.'],['Sealed to the phone','iCloud and the relay see ciphertext only.'],
   ['Nothing behind your back','Background AI waits for your allow; writes need your approval.'],['Sign-ins stay yours','Tokens are files only you can read; logs never hold message text.'],['Company controls','IT can pin AI providers; bulk reads are capped and audited.']];
  const FE={
-  mac:{t:'Watchtower on your Mac',c:A,f:['The app plus a background service','Syncs your sources around the clock','Runs pipelines, automations and agents','Menu bar keeps it going when the window closes']},
-  db:{t:'One database',c:A,f:['Everything it learns, in one file on this Mac','Encrypted at rest','Kept out of Time Machine']},
-  voice:{t:'Voice, on device',c:G,f:['WhisperKit Large v3 Turbo, live','Parakeet v3, Qwen3-ASR, Apple Speech','Models download once, run offline']},
+  core:{t:'Watchtower · your Mac',c:A,f:['The app plus a background service','Syncs your sources around the clock','Runs pipelines, automations and agents','Keeps going from the menu bar']},
+  db:{t:'Database',c:A,f:['Everything it learns, in one file on this Mac','Encrypted at rest','Kept out of Time Machine']},
+  voice:{t:'Voice · on device',c:G,f:['WhisperKit Large v3 Turbo, live','Parakeet v3, Qwen3-ASR, Apple Speech','Models download once, run offline','Audio never leaves the Mac']},
   local:{t:'Local LLM',c:G,f:['Ollama, LM Studio, vLLM','Text never leaves your machine','Nothing billed']},
-  ai:{t:'Your AI subscription',c:K,f:['Claude by default, via Claude Code','Codex via the Codex CLI','Moves to your reserve at a limit','Background AI waits for your allow']},
-  phone:{t:'iPhone',c:C,f:['Approve, answer, steer sessions','Boards, calendar, recaps, alerts','Record a meeting; the Mac transcribes','Never talks to an AI provider']},
-  icloud:{t:'Your iCloud',c:C,f:['Off until you turn on Mobile sync','Sealed end to end; Apple sees ciphertext','Tokens never sync','Tens of seconds per change']},
-  relay:{t:'Relay',c:A,f:['Coming soon','Same sealed records, under a second','We see sizes and timing, never content','Phones prove themselves with App Attest']},
-  headless:{t:'Your Linux box',c:W,f:['Headless: no UI, runs as a service','Outbound only, listens on no port','Workbench sessions: Claude Code or Codex','Linux and Windows apps are planned']},
+  claude:{t:'Claude',c:K,f:['Default, through Claude Code','Your own subscription','Gets only the text a task needs']},
+  codex:{t:'Codex',c:K,f:['Through the Codex CLI','Reserve: takes over at a limit','Your own subscription']},
+  icloud:{t:'iPhone · via your iCloud',c:C,f:['Off until you turn on Mobile sync','Sealed end to end; Apple sees ciphertext','Pair with a 4-digit code on the Mac','Tens of seconds per change']},
+  relay:{t:'iPhone · via relay',c:A,f:['Coming soon','Same sealed records, under a second','We see sizes and timing, never content','Phones prove themselves with App Attest']},
+  headless:{t:'Linux box · headless',c:W,f:['No UI, runs as a service','Outbound only, listens on no port','Workbench sessions: Claude Code or Codex','Linux and Windows apps are planned']},
   night:{t:'Nightwatch',c:K,f:['Always-on hub','Runs inside a secure enclave','Attestation proves its code first']},
-  src:{t:'Your sources',c:C,f:['Slack, mail, calendar, Jira, meetings','Read straight into your Mac','Writes only after you approve']}};
+  slack:{t:'Slack',c:C,f:['Mentions, DMs, threads','Read into your Mac','Replies only after you approve']},
+  mail:{t:'Mail',c:C,f:['Mail to you','Read into your Mac']},
+  calendar:{t:'Calendar',c:C,f:['Meetings and prep','Read into your Mac']},
+  jira:{t:'Jira · Linear',c:C,f:['Assigned issues and status','Comments only after you approve']},
+  meet:{t:'Meetings',c:G,f:['Recorded and transcribed on the Mac','Audio never leaves it']}};
  const NS2='http://www.w3.org/2000/svg';
- const T=(p,x,y,t,o={})=>{const e=el('text',{x,y,'font-size':o.fs||11,'text-anchor':o.a||'middle','font-weight':o.fw||400,'letter-spacing':o.ls||0,...(o.mono?{'font-family':MONO}:{})},p);e.textContent=t;e.style.fill=o.fill||'#f3eef7';return e;};
- const lock=(p,c)=>{el('rect',{x:-5,y:-2,width:10,height:8,rx:1.5,fill:c},p);el('path',{d:'M-3,-2v-2.5a3,3 0 0 1 6,0V-2',fill:'none',stroke:c,'stroke-width':1.4},p);};
- const S=(n,cls='')=>{const e=el('g',{class:'ws '+cls,'data-s':n},g);return e;};
+ const T=(p,x,y,t,o={})=>{const e=el('text',{x,y,'font-size':o.fs||11,'text-anchor':o.a||'start','font-weight':o.fw||400,'letter-spacing':o.ls||0,...(o.mono?{'font-family':MONO}:{})},p);e.textContent=t;e.style.fill=o.fill||'#f3eef7';return e;};
+ const brk=(p,x,y,w,h,col)=>{const s=10;[[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]].forEach(([cx,cy,dx,dy])=>el('path',{d:`M${cx},${cy+dy*s}V${cy}H${cx+dx*s}`,fill:'none',stroke:col,'stroke-width':1.6},p));};
+ const lock=(p,c)=>{el('rect',{x:-4.5,y:-2,width:9,height:7,rx:1.3,fill:c},p);el('path',{d:'M-2.6,-2v-2.2a2.6,2.6 0 0 1 5.2,0V-2',fill:'none',stroke:c,'stroke-width':1.3},p);};
+ const S=n=>el('g',{class:'ws','data-s':n},g);
  const hit=(p,id)=>{p.classList.add('wh');p.dataset.id=id;p.addEventListener('click',e=>{e.stopPropagation();showCall(id,p);});};
- const wire=(p,d,col,kind,i,label,lx,ly)=>{el('path',{d,fill:'none',stroke:col,'stroke-width':6,'stroke-opacity':.1,'stroke-linecap':'round'},p);el('path',{d,fill:'none',stroke:col,'stroke-width':1.5,'stroke-opacity':.85},p);
-   const len=320;for(let k=0;k<2;k++){const pk=el('g',{class:'pkt'},p);pk.style.color=col;if(kind==='lock')lock(pk,col);else{el('circle',{r:2.8,fill:kind==='in'?col:'#fff'},pk);el('circle',{r:6,fill:col,'fill-opacity':.28},pk);}
-     const am=document.createElementNS(NS2,'animateMotion');am.setAttribute('dur','3.2s');am.setAttribute('repeatCount','indefinite');am.setAttribute('begin',`${(-k*1.6-i*.43).toFixed(2)}s`);
+ const frame=(p,x,y,w,h,title,count,col=A)=>{el('rect',{x,y,width:w,height:h,rx:3,fill:'#120a1acc',stroke:'#3b2a48'},p);brk(p,x,y,w,h,col);
+   for(let yy=y+6;yy<y+h;yy+=4)el('line',{x1:x+1,y1:yy,x2:x+w-1,y2:yy,stroke:'#fff','stroke-opacity':.018},p);
+   T(p,x+14,y+20,title,{fs:9.5,mono:1,ls:1.6,fill:'#8d7fa0'});if(count)T(p,x+w-14,y+20,count,{fs:9.5,mono:1,a:'end',fill:col});};
+ /* a console row: colour bar, glyph, name, sub-line, port; returns the port */
+ const row=(p,x,y,w,id,glyph,name,sub,col,side,badge)=>{const rg=el('g',{class:'iorow'},p);rg.style.color=col;hit(rg,id);
+   el('rect',{x,y,width:w,height:36,rx:3,fill:'#1d1129',stroke:col,'stroke-opacity':.45,class:'rbg'},rg);el('rect',{x,y,width:w,height:36,rx:3,fill:col,'fill-opacity':.13,class:'wash'},rg);
+   const left=side==='r';el('rect',{x:left?x:x+w-3,y,width:3,height:36,fill:col,class:'bar',style:`transform-origin:${left?x:x+w}px ${y}px`},rg);
+   const gx=left?x+16:x+w-16;T(rg,gx,y+23,glyph,{fs:12,fw:800,a:'middle',fill:col});
+   const tx=left?x+30:x+w-30,an=left?'start':'end';T(rg,tx,y+15,name,{fs:12,fw:600,a:an});T(rg,tx,y+29,sub,{fs:10,a:an,fill:'#a596b4'});
+   if(badge){const bw=badge.length*5.4+12;const bx=left?x+w-bw-8:x+8;el('rect',{x:bx,y:y+5,width:bw,height:13,rx:2,fill:'none',stroke:col,'stroke-opacity':.8},rg);T(rg,bx+bw/2,y+14.5,badge,{fs:7.5,mono:1,ls:.6,a:'middle',fill:col,fw:700});}
+   const px=side==='r'?x+w:x,py=y+18;el('circle',{cx:px,cy:py,r:3,fill:col},p);return[px,py,col];};
+ const wire=(p,d,col,kind,i,label,lx,ly)=>{el('path',{d,fill:'none',stroke:col,'stroke-width':1.6,'stroke-opacity':.7},p);
+   for(let k=0;k<2;k++){const pk=el('g',{class:'pkt'},p);pk.style.color=col;if(kind==='lock')lock(pk,col);else el('circle',{r:2.6,fill:kind==='out'?'#fff':col},pk);
+     const am=document.createElementNS(NS2,'animateMotion');am.setAttribute('dur','2.8s');am.setAttribute('repeatCount','indefinite');am.setAttribute('begin',`${(-k*1.4-i*.37).toFixed(2)}s`);
      am.setAttribute('keyPoints',kind==='lock'&&k?'1;0':'0;1');am.setAttribute('keyTimes','0;1');am.setAttribute('calcMode','linear');am.setAttribute('path',d);pk.appendChild(am);}
-   if(label){const tw=label.length*5.4+16;const lg=el('g',{transform:`translate(${lx},${ly})`},p);el('rect',{x:-tw/2,y:-8,width:tw,height:16,rx:8,fill:'#150b1f',stroke:col,'stroke-opacity':.5},lg);T(lg,0,3.5,label,{fs:8.5,fill:col});}};
+   if(label){const tw=label.length*6+14;const lg=el('g',{transform:`translate(${lx},${ly})`},p);el('rect',{x:-tw/2,y:-7.5,width:tw,height:15,rx:2,fill:'#120a1a',stroke:col,'stroke-opacity':.6},lg);T(lg,0,3.3,label,{fs:7.5,mono:1,ls:1,a:'middle',fill:col,fw:700});}};
+ const KX=450,KY=286,KR=58;
+ const toCore=(px,py,dir)=>{const t=Math.max(-1,Math.min(1,(py-KY)/150))*.8;const a=dir<0?Math.PI-t:t;const ex=KX+(KR+2)*Math.cos(a),ey=KY+(KR+2)*Math.sin(a);const ox=ex+80*Math.cos(a),oy=ey+80*Math.sin(a);
+   return dir<0?`M${px},${py}C${px+60},${py} ${ox},${oy} ${ex},${ey}`:`M${ex},${ey}C${ox},${oy} ${px-60},${py} ${px},${py}`;};
  function build(){g=el('g',{class:'gwhere'});
-  /* step 1: your Mac, drawn as a Mac — the home of everything */
-  const s1=S(1,'mac home');
-  el('ellipse',{cx:450,cy:322,rx:260,ry:190,fill:'url(#macGlow)'},s1);
-  const mg=el('g',{},s1);hit(mg,'mac');
-  el('rect',{x:292,y:178,width:316,height:222,rx:16,fill:'#160b22',stroke:A,'stroke-width':1.6,class:'wbody'},mg);
-  el('rect',{x:304,y:190,width:292,height:198,rx:8,fill:'#1d0f2c',stroke:A,'stroke-opacity':.25},mg);
-  el('path',{d:'M425,400 L418,440 H482 L475,400 Z',fill:'#1a0d27',stroke:A,'stroke-opacity':.6},mg);el('rect',{x:392,y:440,width:116,height:7,rx:3.5,fill:'#1a0d27',stroke:A,'stroke-opacity':.6},mg);
-  T(s1,450,166,'YOUR MAC',{fs:10,mono:1,ls:3,fill:A,fw:700});
-  el('circle',{cx:450,cy:252,r:36,fill:'url(#core)',stroke:A,'stroke-width':1.5},mg);el('circle',{cx:450,cy:252,r:44,fill:'none',stroke:A,'stroke-opacity':.3,'stroke-dasharray':'2 6',class:'mring2'},mg);
-  const mk=el('g',{transform:'translate(450,252) scale(.044) translate(-513,-470)'},mg);el('path',{d:MARK,fill:A},mk);
-  T(mg,450,312,'Watchtower lives here',{fs:13,fw:700});
-  const chip=(p,x,label,col,id,icon)=>{const c=el('g',{transform:`translate(${x},352)`},p);hit(c,id);el('rect',{x:-42,y:-13,width:84,height:26,rx:13,fill:'#120a1a',stroke:col,'stroke-opacity':.8,class:'wbody'},c);T(c,-28,4,icon,{fs:10,fill:col,fw:700});T(c,6,4,label,{fs:10,fw:600});return c;};
-  chip(s1,450,'Database',A,'db','⛁');
-  /* no cloud badge */
-  const nc=el('g',{transform:'translate(120,96)'},s1);el('rect',{x:-58,y:-14,width:150,height:28,rx:14,fill:'#120a1a',stroke:D,'stroke-opacity':.6},nc);
-  el('path',{d:'M-46,5a4,4 0 0 1 1,-8a6,6 0 0 1 11,-2a4.5,4.5 0 0 1 6,5a3,3 0 0 1 -2,5z',fill:'none',stroke:D,'stroke-width':1.2},nc);el('path',{d:'M-48,8L-26,-10',stroke:'#ff6b6b','stroke-width':1.6,'stroke-linecap':'round'},nc);
-  T(nc,24,4,'No Watchtower cloud',{fs:10.5,fill:'#d8cce6'});
-  /* your sources flow in */
-  const SRC=[['#','Slack','#45b4e6'],['✉','Mail','#9fd2f0'],['▦','Calendar','#7aa7ff'],['◆','Jira','#6b9bff'],['●','Meetings','#5be08a']];
-  const sg=el('g',{},s1);hit(sg,'src');
-  SRC.forEach(([ic,name,col],i)=>{const y=196+i*46;const x=118;const d=`M${x+20},${y}C${x+110},${y} ${210},${290+(i-2)*14} 304,${290+(i-2)*14}`;wire(sg,d,col,'in',i);
-    el('circle',{cx:x,cy:y,r:17,fill:'#150b1f',stroke:col,'stroke-opacity':.7},sg);T(sg,x,y+4.5,ic,{fs:12,fill:col,fw:800});T(sg,x-26,y+4,name,{fs:11,a:'end',fill:'#d8cce6'});});
-  /* step 2: your AI — out of the Mac, only text; local model and voice stay inside */
+  /* HUD: system status across the top */
+  const hud=S(1);hud.classList.add('home');
+  T(hud,22,44,'SYS · WATCHTOWER',{fs:9,mono:1,ls:2,fill:'#8d7fa0'});T(hud,160,44,'▸ HOST: YOUR MAC',{fs:9,mono:1,ls:2,fill:A,fw:700});
+  const nc=el('g',{},hud);T(nc,320,44,'▸ WATCHTOWER CLOUD:',{fs:9,mono:1,ls:2,fill:'#8d7fa0'});T(nc,488,44,'NONE',{fs:9,mono:1,ls:2,fill:'#ff6b6b',fw:700});
+  el('line',{x1:22,y1:56,x2:878,y2:56,stroke:'#3b2a48'},hud);
+  /* step 1: the host frame with the core, and your sources plugged in */
+  const s1=S(1);s1.classList.add('home');
+  frame(s1,250,112,400,400,'HOST · YOUR MAC','LOCAL');
+  const cg=el('g',{},s1);hit(cg,'core');
+  el('circle',{cx:KX,cy:KY,r:KR+22,fill:'none',stroke:A,'stroke-opacity':.25,'stroke-dasharray':'2 5',class:'wspin-r'},cg);
+  const tk=el('g',{class:'wspin'},cg);for(let i=0;i<72;i++){const a=i*5*Math.PI/180,r1=KR+8,r2=KR+(i%6?12:16);el('line',{x1:KX+r1*Math.cos(a),y1:KY+r1*Math.sin(a),x2:KX+r2*Math.cos(a),y2:KY+r2*Math.sin(a),stroke:A,'stroke-opacity':i%6?.35:.8,'stroke-width':1},tk);}
+  el('circle',{cx:KX,cy:KY,r:KR,fill:'url(#core)',stroke:A,'stroke-width':1.8},cg);
+  const mk=el('g',{transform:`translate(${KX},${KY-6}) scale(.056) translate(-513,-470)`},cg);el('path',{d:MARK,fill:A},mk);
+  T(cg,KX,KY+40,'TOWER',{fs:8.5,mono:1,ls:2.4,a:'middle',fill:A,fw:700});
+  T(s1,KX,KY-KR-30,'WATCHTOWER LIVES HERE',{fs:9,mono:1,ls:2,a:'middle',fill:A});
+  /* keys inside the host */
+  const KEYW=112,KEYH=40;const key=(p,x,y,n,name,sub,col,id)=>{const kg=el('g',{class:'key'},p);hit(kg,id);
+    el('path',{d:`M${x+8},${y}H${x+KEYW}V${y+KEYH-8}L${x+KEYW-8},${y+KEYH}H${x}V${y+8}Z`,fill:'#1d1129',stroke:col,'stroke-opacity':.6,class:'kb'},kg);
+    T(kg,x+10,y+14,n,{fs:8,mono:1,fill:col});T(kg,x+10,y+29,name,{fs:11,fw:600});T(kg,x+KEYW-8,y+14,sub,{fs:7,mono:1,a:'end',fill:'#a596b4'});el('circle',{cx:x+KEYW-10,cy:y+29,r:2.2,fill:col,class:'led'},kg);};
+  key(s1,KX-KEYW/2,420,'01','Database','ENCRYPTED',A,'db');
+  /* sources panel */
+  const SRC=[['slack','#','Slack','mentions, DMs, threads','#45b4e6'],['mail','✉','Mail','mail to you','#9fd2f0'],['calendar','▦','Calendar','meetings, prep','#7aa7ff'],['jira','◆','Jira · Linear','assigned issues','#6b9bff'],['meet','●','Meetings','recorded on the Mac','#5be08a']];
+  frame(s1,22,150,200,44+SRC.length*42,'IN · YOUR SOURCES',String(SRC.length).padStart(2,'0'));
+  SRC.forEach(([id,gl,name,sub,col],i)=>{const[px,py]=row(s1,32,186+i*42,180,id,gl,name,sub,col,'r');wire(s1,toCore(px,py,-1),col,'in',i);});
+  /* step 2: brains — local keys light up, your AI plugs in on the right */
   const s2=S(2);
-  chip(s2,364,'Voice',G,'voice','〰');chip(s2,536,'Local AI',G,'local','▣');
-  const ag=el('g',{},s2);hit(ag,'ai');
-  wire(ag,'M608,236 C680,236 690,140 742,140',K,'out',1,'only the text a task needs',672,186);
-  el('rect',{x:742,y:110,width:150,height:60,rx:8,fill:'#170c24',stroke:K,'stroke-opacity':.7,class:'wbody'},ag);
-  T(ag,817,134,'Your AI',{fs:13,fw:700});T(ag,817,152,'CLAUDE · CODEX',{fs:7.5,mono:1,ls:1,fill:'#b8a4d6'});
-  T(s2,450,372+10,'',{});
-  /* step 3: your iPhone, two sealed roads */
-  const s3=S(3);const pg=el('g',{},s3);hit(pg,'phone');
-  el('rect',{x:768,y:262,width:78,height:150,rx:16,fill:'#120a1c',stroke:C,'stroke-width':1.6,class:'wbody'},pg);el('rect',{x:793,y:270,width:28,height:7,rx:3.5,fill:C,'fill-opacity':.5},pg);
-  [['Asks',296],['Boards',320],['Recaps',344]].forEach(([t,y])=>{el('rect',{x:778,y:y-10,width:58,height:18,rx:4,fill:C,'fill-opacity':.1},pg);T(pg,807,y+3,t,{fs:9,fill:'#cfeaf8'});});
-  T(s3,807,250,'iPhone',{fs:12,fw:700});
-  const ic=el('g',{},s3);hit(ic,'icloud');wire(ic,'M608,300 C690,300 700,312 768,312',C,'lock',2,'your iCloud',688,304);
-  const rl=el('g',{},s3);hit(rl,'relay');wire(rl,'M608,364 C690,364 700,362 768,362',A,'lock',3,'relay · soon',688,364);
-  /* step 4: always on — your Linux box and Nightwatch */
-  const s4=S(4);const hg=el('g',{},s4);hit(hg,'headless');
-  wire(hg,'M340,600 C500,600 650,560 790,412',W,'lock',4,'sealed, via relay',560,566);
-  el('rect',{x:160,y:570,width:180,height:60,rx:8,fill:'#170c1e',stroke:W,'stroke-opacity':.7,class:'wbody'},hg);
-  [0,9,18].forEach(dy=>{el('rect',{x:176,y:586+dy-4,width:22,height:7,rx:1.5,fill:'none',stroke:W,'stroke-width':1.2},hg);el('circle',{cx:193,cy:589.5+dy-4,r:1.1,fill:W},hg);});
-  T(hg,212,596,'Your Linux box',{fs:13,fw:700,a:'start'});T(hg,212,612,'HEADLESS · EVEN A PI',{fs:7.5,mono:1,ls:1,a:'start',fill:'#c9a689'});
-  const ngp=el('g',{},s4);hit(ngp,'night');
-  wire(ngp,'M760,570 C790,520 810,470 810,412',K,'lock',5,'',0,0);
-  el('rect',{x:660,y:558,width:200,height:72,rx:12,fill:'none',stroke:K,'stroke-dasharray':'1 4','stroke-linecap':'round',class:'encl'},ngp);
-  el('rect',{x:672,y:570,width:176,height:48,rx:8,fill:'#170c24',stroke:K,'stroke-opacity':.7,class:'wbody'},ngp);
-  el('path',{d:'M694,580L704,584V593c0,7 -5,11 -10,13c-5,-2 -10,-6 -10,-13V584z',fill:'none',stroke:K,'stroke-width':1.3},ngp);
-  T(ngp,716,592,'Nightwatch',{fs:13,fw:700,a:'start'});T(ngp,716,607,'ALWAYS-ON HUB',{fs:7.5,mono:1,ls:1,a:'start',fill:'#b8a4d6'});
-  const at=el('g',{transform:'translate(698,638)'},ngp);el('rect',{x:0,y:-8,width:124,height:16,rx:8,fill:'#120a1a',stroke:G,'stroke-opacity':.9},at);T(at,62,3.5,'✓ ATTESTED · ENCLAVE',{fs:7,mono:1,ls:.6,fill:G,fw:700});
-  /* step 5: security — a shield over the whole Mac */
-  const s5=S(5);el('rect',{x:276,y:146,width:348,height:318,rx:24,fill:'none',stroke:G,'stroke-width':1.3,'stroke-dasharray':'6 6',class:'perim'},s5);
-  const sh=el('g',{transform:'translate(624,146)'},s5);el('circle',{r:15,fill:'#120a1a',stroke:G},sh);el('path',{d:'M0,-8L7,-5V0c0,5 -3.5,7.5 -7,9c-3.5,-1.5 -7,-4 -7,-9V-5z',fill:G,'fill-opacity':.85},sh);
-  /* step caption over the map */
+  key(s2,KX-KEYW*1.5-8,420,'02','Voice','ON DEVICE',G,'voice');key(s2,KX+KEYW/2+8,420,'03','Local LLM','THIS MACHINE',G,'local');
+  frame(s2,678,96,200,44+2*42,'AI · YOUR ACCOUNT','TEXT ONLY',K);
+  [['claude','✳','Claude','default · Claude Code',K,''],['codex','◎','Codex','reserve · Codex CLI',K,'']].forEach(([id,gl,n,s,c],i)=>{const[px,py]=row(s2,688,132+i*42,180,id,gl,n,s,c,'l');wire(s2,toCore(px,py,1),c,'out',i+5);});
+  /* step 3: devices — sealed links */
+  const s3=S(3);
+  frame(s3,678,250,200,44+2*42,'DEVICES · SEALED','E2E',C);
+  [['icloud','⌁','iPhone','via your iCloud',C,''],['relay','⌁','iPhone','via relay · < 1 s',A,'SOON']].forEach(([id,gl,n,s,c,b],i)=>{const[px,py]=row(s3,688,286+i*42,180,id,gl,n,s,c,'l',b);wire(s3,toCore(px,py,1),c,'lock',i+7);});
+  /* step 4: always on — towers that never sleep */
+  const s4=S(4);
+  frame(s4,250,560,400,44+42,'ALWAYS ON · OTHER TOWERS','02',W);
+  const p1=row(s4,260,596,186,'headless','▤','Linux box','headless · even a Pi',W,'l','VIA RELAY');const p2=row(s4,454,596,186,'night','⛨','Nightwatch','always-on hub',K,'l');
+  const ab=el('g',{transform:'translate(540,646)'},s4);el('rect',{x:0,y:-7,width:110,height:14,rx:2,fill:'#120a1a',stroke:G},ab);T(ab,55,3.3,'✓ ATTESTED · ENCLAVE',{fs:7,mono:1,ls:.6,a:'middle',fill:G,fw:700});
+  const dPort=[678,346];/* both reach your phone over the relay */
+  wire(s4,`M650,614 C760,614 640,${dPort[1]} ${dPort[0]},${dPort[1]+12}`,W,'lock',9,'RELAY · SEALED',726,560);
+  /* step 5: security — a scan sweeps the host, status LEDs come on */
+  const s5=S(5);
+  el('rect',{x:244,y:106,width:412,height:412,rx:6,fill:'none',stroke:G,'stroke-width':1.2,'stroke-dasharray':'6 6',class:'perim'},s5);
+  el('rect',{x:252,y:116,width:396,height:2,fill:G,'fill-opacity':.7,class:'hscan'},s5);
+  const LED=[['ENCRYPTED AT REST',22],['SEALED LINKS',212],['ATTESTED HUB',372],['NO CLOUD ACCOUNT',532],['WRITES NEED YOU',712]];
+  LED.forEach(([t,x])=>{el('circle',{cx:x+4,cy:72,r:3.5,fill:G,class:'led'},s5);T(s5,x+14,75.5,t,{fs:8.5,mono:1,ls:1.4,fill:G});});
   call=document.createElement('div');call.className='wcall';document.querySelector('.mapwrap').appendChild(call);
-  const defsAdd=document.createElementNS(NS2,'radialGradient');defsAdd.id='macGlow';defsAdd.innerHTML='<stop offset="0" stop-color="#ffa800" stop-opacity=".16"/><stop offset="1" stop-color="#ffa800" stop-opacity="0"/>';defs.appendChild(defsAdd);
  }
  function showCall(id,p){const f=FE[id];if(!f)return;const m=svg.getScreenCTM(),wr=document.querySelector('.mapwrap').getBoundingClientRect(),b=p.getBBox();
-  const cx=b.x+b.width/2,right=cx<520;const x=right?b.x+b.width:b.x,y=b.y+b.height/2;const px=x*m.a+m.e-wr.left,py=y*m.d+m.f-wr.top;
+  const cx=b.x+b.width/2,right=cx<450;const x=right?b.x+b.width:b.x,y=b.y+b.height/2;const px=x*m.a+m.e-wr.left,py=y*m.d+m.f-wr.top;
   g.querySelectorAll('.wh').forEach(e=>e.classList.toggle('on',e===p));
   call.innerHTML=`<div class="wc-h" style="color:${f.c}">${esc(f.t)}</div><ul>${f.f.map(t=>`<li><i style="background:${f.c}"></i>${esc(t)}</li>`).join('')}</ul>`;
   call.style.setProperty('--c',f.c);call.classList.toggle('left',!right);call.style.left=(right?px+12:px-12)+'px';call.style.top=py+'px';
@@ -803,7 +819,7 @@ const WH=(()=>{let g=null,tick=null,step=0,call=null;const A='#ffa800',C='#45b4e
  function hideCall(){call?.classList.remove('show');g?.querySelectorAll('.wh.on').forEach(e=>e.classList.remove('on'));}
  function go(k){step=Math.max(1,Math.min(STEPS.length,k));hideCall();
   g.querySelectorAll('.ws').forEach(e=>{const s=+e.dataset.s;e.classList.toggle('now',s===step||step===STEPS.length&&s<step);e.classList.toggle('past',s<step&&step!==STEPS.length);e.classList.toggle('later',s>step);});
-  const st=STEPS[step-1];hint('Click anything on the map for details');
+  const st=STEPS[step-1];hint('Click anything on the console for details');
   side.innerHTML=`<span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">Where it runs · ${esc(st.tag)}</span><h2>${esc(st.t)}</h2>
    ${st.p.map(t=>`<p class="lead">${esc(t)}</p>`).join('')}
    ${st.sec?`<div class="feats">${SEC.map(([b,s])=>`<div class="feat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('')}</div>`:''}
