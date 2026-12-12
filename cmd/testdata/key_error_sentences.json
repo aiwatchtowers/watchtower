@@ -1,0 +1,10 @@
+{
+  "ErrCreateBusy": "Another Watchtower process is changing the database key. Try again in a moment.",
+  "ErrKeyMissing": "Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh).",
+  "ErrKeychain": "Watchtower couldn't read its database key. (OSStatus <n>)",
+  "ErrLocked": "Watchtower's database key is not available until you log in once after a restart.",
+  "ErrNoEntitlement": "This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace.",
+  "ErrNoKeySource": "This Watchtower build can't open encrypted databases. Use the installed app's watchtower command.",
+  "ErrSidecarCorrupt": "Watchtower couldn't read its database key. Its key file (dbkey.json) is damaged.",
+  "ErrWrongKey": "Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh)."
+}

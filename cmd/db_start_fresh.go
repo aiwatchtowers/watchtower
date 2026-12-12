@@ -1,0 +1,223 @@
+package cmd
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"watchtower/internal/config"
+	"watchtower/internal/daemon"
+	"watchtower/internal/db"
+	"watchtower/internal/dbfile"
+	"watchtower/internal/dbkey"
+)
+
+var dbStartFreshFlagJSON bool
+
+var dbStartFreshCmd = &cobra.Command{
+	Use:   "start-fresh [--json]",
+	Short: "Set aside a database this Mac can't unlock, so Watchtower starts empty",
+	Long: `Sets aside the workspace's database when this Mac cannot unlock it (its
+key is missing, or the key does not open it): watchtower.db, agentlog.db,
+their -wal/-shm files and the key files (dbkey.json, dbkey.recovery,
+dbkey.dev) are renamed to <name>.unreadable-<UTC time> in the same folder.
+Nothing is deleted: the set-aside database still opens later with its key or
+its recovery phrase. Watchtower then starts empty.
+
+Refused under an AI agent, while the background sync runs, and for a
+database that opens, is locked until the first login, or belongs to the
+signed app. Exit 1 on a refusal. With --json the last stdout line is
+{"ok":true,"set_aside":[…names…]} or {"ok":false,"error":"<code>","message":"…"}.`,
+	Args: cobra.NoArgs,
+	// Not the root's ensureSchemaFormat: its schema upgrade opens the
+	// database this command exists for.
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	RunE:              runDBStartFresh,
+}
+
+func init() {
+	dbStartFreshCmd.Flags().BoolVar(&dbStartFreshFlagJSON, "json", false, "print the result as one JSON line")
+	dbCmd.AddCommand(dbStartFreshCmd)
+}
+
+// daemonRunningForStartFresh reports whether the daemon runs (the pid file
+// check db compact uses: an unconfirmed live pid reads as running). A seam
+// for tests.
+var daemonRunningForStartFresh = daemonPIDAlive
+
+// startFreshNow stamps the set-aside names; a seam for tests.
+var startFreshNow = time.Now
+
+const (
+	startFreshNotNeeded     = "This database opens on this Mac. Start fresh is only for a database this Mac can't unlock."
+	startFreshDaemonRunning = "Watchtower's background sync is running. Stop it (watchtower sync stop) and try again."
+)
+
+// startFreshError is a refusal or failure: its JSON code and sentence.
+type startFreshError struct {
+	code, msg string
+	err       error
+}
+
+func (e *startFreshError) Error() string { return e.msg }
+func (e *startFreshError) Unwrap() error { return e.err }
+
+// startFreshLine is the --json result line.
+type startFreshLine struct {
+	OK       bool     `json:"ok"`
+	SetAside []string `json:"set_aside,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Message  string   `json:"message,omitempty"`
+}
+
+func runDBStartFresh(cmd *cobra.Command, _ []string) error {
+	out := cmd.OutOrStdout()
+	names, err := startFresh()
+	if err != nil {
+		var sfe *startFreshError
+		if !errors.As(err, &sfe) {
+			sfe = &startFreshError{code: "failed", msg: err.Error(), err: err}
+		}
+		if dbStartFreshFlagJSON {
+			if encErr := json.NewEncoder(out).Encode(startFreshLine{Error: sfe.code, Message: sfe.msg}); encErr != nil {
+				return errors.Join(sfe, fmt.Errorf("printing the result: %w", encErr))
+			}
+		}
+		return sfe
+	}
+	if dbStartFreshFlagJSON {
+		return json.NewEncoder(out).Encode(startFreshLine{OK: true, SetAside: names})
+	}
+	return printStartFresh(out, names)
+}
+
+func printStartFresh(out io.Writer, names []string) error {
+	_, err := fmt.Fprintf(out, "Set aside: %s\nWatchtower starts empty on its next launch.\n", strings.Join(names, ", "))
+	return err
+}
+
+// startFresh runs the refusals in order (agent, daemon, a database this
+// Mac can open or that failed for any reason but a missing or wrong key)
+// and then sets the files aside. It returns the new names.
+func startFresh() ([]string, error) {
+	if err := refuseUnderAgent("start fresh"); err != nil {
+		return nil, &startFreshError{code: "refused_under_agent", msg: err.Error()}
+	}
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return nil, err
+	}
+	if daemonRunningForStartFresh(cfg) {
+		return nil, &startFreshError{code: "daemon_running", msg: startFreshDaemonRunning}
+	}
+	if err := needsStartFresh(cfg.DBPath()); err != nil {
+		return nil, err
+	}
+	return setAsideWorkspace(filepath.Dir(cfg.DBPath()), startFreshNow().UTC().Format(dbkey.SetAsideStampLayout))
+}
+
+// needsStartFresh is nil only when the workspace database fails to open
+// with a missing or wrong key. A database that opens (or is plaintext or
+// absent) is not_needed; any other failure keeps its own code, so a good,
+// locked or wrong-build database is never set aside. It opens read-only and
+// never creates.
+func needsStartFresh(path string) error {
+	state, err := dbfile.Classify(path)
+	if err != nil {
+		return err
+	}
+	if state != dbfile.Encrypted {
+		return &startFreshError{code: "not_needed", msg: startFreshNotNeeded}
+	}
+	d, err := db.OpenExisting(path, 2*time.Second)
+	if err == nil {
+		_ = d.Close()
+		return &startFreshError{code: "not_needed", msg: startFreshNotNeeded}
+	}
+	ke, ok := classifyKeyError(err)
+	switch {
+	case !ok:
+		return fmt.Errorf("opening database: %w", err)
+	case ke.code == "key_missing", ke.code == "wrong_key":
+		return nil
+	}
+	return &startFreshError{code: ke.code, msg: ke.msg, err: err}
+}
+
+// startFreshFiles are the names Start fresh sets aside, when present: the
+// databases with their WAL and shared-memory files, then the key files (the
+// recovery file and a dev key file go with the database they open).
+var startFreshFiles = []string{
+	"watchtower.db", "watchtower.db-wal", "watchtower.db-shm",
+	"agentlog.db", "agentlog.db-wal", "agentlog.db-shm",
+	dbkey.SidecarFile, dbkey.RecoveryFile, dbkey.DevKeyFile,
+}
+
+// setAsideWorkspace renames each present startFreshFiles entry in dir to
+// <name>.unreadable-<stamp>, never over an existing file, and never deletes.
+// A failure part-way returns what was set aside so far in its message; a
+// re-run sets aside the rest (the open still fails without the key).
+func setAsideWorkspace(dir, stamp string) ([]string, error) {
+	var done []string
+	for _, name := range startFreshFiles {
+		from := filepath.Join(dir, name)
+		if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return done, setAsideFailed(done, err)
+		}
+		to := name + ".unreadable-" + stamp
+		if _, err := os.Lstat(filepath.Join(dir, to)); err == nil {
+			return done, setAsideFailed(done, fmt.Errorf("%s already exists", to))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return done, setAsideFailed(done, err)
+		}
+		if err := os.Rename(from, filepath.Join(dir, to)); err != nil {
+			return done, setAsideFailed(done, err)
+		}
+		done = append(done, to)
+	}
+	if err := syncDirectory(dir); err != nil {
+		return done, setAsideFailed(done, err)
+	}
+	return done, nil
+}
+
+func setAsideFailed(done []string, err error) error {
+	msg := "Watchtower couldn't set the database aside: " + err.Error()
+	if len(done) > 0 {
+		msg += " (already set aside: " + strings.Join(done, ", ") + ")"
+	}
+	return &startFreshError{code: "failed", msg: msg, err: err}
+}
+
+// syncDirectory fsyncs dir so the renames survive a crash.
+func syncDirectory(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+// daemonPIDAlive reports whether the daemon runs, through the pid file check
+// `sync stop` uses (a stale file naming a gone or reused pid reads as not
+// running). A live pid whose identity cannot be confirmed reads as running:
+// fail safe. A pid file that cannot be read or parsed names no process, so
+// it reads as not running.
+func daemonPIDAlive(cfg *config.Config) bool {
+	pid, err := daemon.FindConfirmedProcess(pidFilePath(cfg))
+	if err != nil {
+		return errors.Is(err, daemon.ErrIdentityUnconfirmed)
+	}
+	return pid != 0
+}

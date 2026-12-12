@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"watchtower/internal/ai"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/db/lockmetrics"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
@@ -139,6 +141,25 @@ func wireAIConsent() {
 	aiconsent.SetRunTriggerLookup(lookupRunTrigger)
 }
 
+// keyStore is the process's one database key store, on the system Keychain
+// (dbkey.SystemKeychain is nil off darwin: no key kind there, new files stay
+// plaintext). A var so tests swap it (withTestKeyStore); nil means no key
+// source.
+var keyStore = sync.OnceValue(func() *dbkey.Store { return dbkey.NewStore(dbkey.SystemKeychain()) })
+
+// wireKeySource installs keyStore as every opener's key source. It runs for
+// every command (cobra.OnInitialize), including the ones whose own
+// PersistentPreRunE replaces the root's (db compact, diagnostics, mcp, the
+// hooks…), and before lookupRunTrigger's first open. internal/* tests never
+// install it, so they stay plaintext.
+func wireKeySource() {
+	if s := keyStore(); s != nil {
+		db.SetKeySource(s)
+		return
+	}
+	db.SetKeySource(nil)
+}
+
 // lookupRunTrigger reads automation_runs.trigger for runID through a
 // read-only handle opened on first use (aiconsent resolves the marker once).
 func lookupRunTrigger(runID int64) (string, error) {
@@ -169,10 +190,14 @@ const runTriggerBusy = 2 * time.Second
 // terminal, or the Desktop that shows a failed command's stderr), so CLI
 // stderr and HTTP bodies show in full (logredact.Full) — except in the
 // detached daemon, whose stderr is watchtower.log. errQuietExit prints
-// nothing: its exit code says it all.
+// nothing: its exit code says it all. A database key failure prints its one
+// sentence (explainKeyError), in every process.
 func printFinalError(w io.Writer, err error, detached bool) {
+	keyMsg, keyErr := explainKeyError(err)
 	switch {
 	case errors.Is(err, errQuietExit):
+	case keyErr:
+		_, _ = fmt.Fprintln(w, keyMsg)
 	case detached:
 		_, _ = fmt.Fprintln(w, err)
 	default:
@@ -202,7 +227,7 @@ var startTempSweep = func() { go sweepStaleTemp() }
 func shouldSweepTemp(role string) bool { return role != "cli:diagnostics" }
 
 func init() {
-	cobra.OnInitialize(wireAIConsent)
+	cobra.OnInitialize(wireKeySource, wireAIConsent)
 	rootCmd.SilenceErrors = true
 	rootCmd.SilenceUsage = true
 	rootCmd.PersistentFlags().StringVar(&flagWorkspace, "workspace", "", "workspace name to use")
