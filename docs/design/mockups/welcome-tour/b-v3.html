@@ -106,6 +106,8 @@ svg text{fill:var(--ink);font-family:inherit}
 .gwhere .iorow:hover .bar,.gwhere .iorow.on .bar{transform:scaleX(2);filter:drop-shadow(0 0 4px currentColor)}
 .gwhere .key:hover .kb,.gwhere .key.on .kb{fill:#2a1b38;stroke-opacity:1}
 .where~.wcall,.wcall{font-family:inherit}
+.wcmp{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}.wcol{background:rgba(255,255,255,.05);border:.5px solid rgba(255,255,255,.1);border-top:2px solid var(--c);border-radius:8px;padding:9px 10px}
+.wcol b{font-size:13.5px;display:block}.wcol span{display:block;font-size:11px;color:var(--dim);margin:2px 0 6px}.wcol ul{margin:0;padding-left:14px;display:grid;gap:4px}.wcol li{font-size:12px;line-height:1.35}
 .wsteps{display:flex;gap:6px;margin:16px 0 0}.wsteps i{width:26px;height:4px;border-radius:2px;background:rgba(255,255,255,.15);cursor:pointer;transition:background .3s}.wsteps i.done{background:rgba(255,168,0,.45)}.wsteps i.on{background:#ffa800}
 .wlab{transition:opacity .35s}.wfocus .wlab:not(.on){opacity:.12}
 .wcall{position:absolute;z-index:5;width:250px;transform:translate(0,-50%) scale(.92);transform-origin:left center;opacity:0;pointer-events:none;transition:opacity .28s,transform .35s cubic-bezier(.3,1.4,.5,1);
@@ -711,8 +713,9 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
    p:['The thinking is done by your own AI subscription: Claude or Codex, under your account. Only the text a task needs leaves the Mac.',
       'Prefer nothing to leave? Point it at a local model. Speech is always recognised on the Mac: audio never leaves it.']},
   {t:'It comes with you',tag:'03 · Devices',
-   p:['Your iPhone is a window onto your Mac: asks, boards, sessions, calendar and recaps.',
-      'They travel through your own private iCloud, or through our relay for under-a-second updates. Both carry sealed records: keys live only on your devices, so neither Apple nor we can read them.']},
+   p:['Your iPhone is a window onto your Mac: asks, boards, sessions, calendar and recaps. It reaches the Mac over one of two channels. Both carry the same sealed records: keys live only on your devices, so neither Apple nor we can read them.'],
+   cmp:[['iCloud','#45b4e6','Free · through your own private iCloud',['A change takes tens of seconds','Asks, boards, sessions, calendar, recaps','Apple stores ciphertext only']],
+        ['Relay','#ffa800','Paid add-on · Watchtower relay',['Under a second: a change shows as you tap','Chat with your AI from the phone','Drive a headless tower or Nightwatch','Alerts pushed the moment they happen','One iPhone, up to three Macs','We see sizes and timing, never content']]]},
   {t:'It can keep running',tag:'04 · Always on',
    p:['Want agents working while the Mac sleeps? Put a headless tower on your own Linux box, even a Raspberry Pi. It listens on no port and reaches your phone only through the relay, sealed.',
       'Or use Nightwatch, the always-on hub: it runs in a secure enclave and proves its code with attestation before your devices trust it.']},
@@ -726,8 +729,8 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   local:{t:'Local LLM',c:G,f:['Ollama, LM Studio, vLLM','Text never leaves your machine','Nothing billed']},
   claude:{t:'Claude',c:K,f:['Default, through Claude Code','Your own subscription','Gets only the text a task needs']},
   codex:{t:'Codex',c:K,f:['Through the Codex CLI','Reserve: takes over at a limit','Your own subscription']},
-  icloud:{t:'iPhone · via your iCloud',c:C,f:['Off until you turn on Mobile sync','Sealed end to end; Apple sees ciphertext','Pair with a 4-digit code on the Mac','Tens of seconds per change']},
-  relay:{t:'iPhone · via relay',c:A,f:['Coming soon','Same sealed records, under a second','We see sizes and timing, never content','Phones prove themselves with App Attest']},
+  icloud:{t:'iCloud',c:C,f:['Free, your own private iCloud','Off until you turn on Mobile sync','Sealed end to end; Apple sees ciphertext','Pair with a 4-digit code on the Mac','Tens of seconds per change']},
+  relay:{t:'Relay',c:A,f:['Under a second; changes show as you tap','Chat with your AI from the phone','Needed for headless towers and Nightwatch','Pushed alerts, one iPhone for up to three Macs','We see sizes and timing, never content','Phones prove themselves with App Attest']},
   headless:{t:'Linux box · headless',c:W,f:['No UI, runs as a service','Outbound only, listens on no port','Workbench sessions: Claude Code or Codex','Linux and Windows apps are planned']},
   night:{t:'Nightwatch',c:K,f:['Always-on hub','Runs inside a secure enclave','Attestation proves its code first']},
   slack:{t:'Slack',c:C,f:['Mentions, DMs, threads','Read into your Mac','Replies only after you approve']},
@@ -788,12 +791,12 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   /* step 2: brains — local keys light up, your AI plugs in on the right */
   const s2=S(2);
   key(s2,KX-KEYW*1.5-8,420,'02','Voice','ON DEVICE',G,'voice');key(s2,KX+KEYW/2+8,420,'03','Local LLM','THIS MACHINE',G,'local');
-  frame(s2,678,96,200,44+2*42,'AI · YOUR ACCOUNT','TEXT ONLY',K);
+  frame(s2,678,96,200,44+2*42,'AI · YOURS','TEXT ONLY',K);
   [['claude','✳','Claude','default · Claude Code',K,''],['codex','◎','Codex','reserve · Codex CLI',K,'']].forEach(([id,gl,n,s,c],i)=>{const[px,py]=row(s2,688,132+i*42,180,id,gl,n,s,c,'l');wire(s2,toCore(px,py,1),c,'out',i+5);});
   /* step 3: devices — sealed links */
   const s3=S(3);
-  frame(s3,678,250,200,44+2*42,'DEVICES · SEALED','E2E',C);
-  [['icloud','⌁','iPhone','via your iCloud',C,''],['relay','⌁','iPhone','via relay · < 1 s',A,'SOON']].forEach(([id,gl,n,s,c,b],i)=>{const[px,py]=row(s3,688,286+i*42,180,id,gl,n,s,c,'l',b);wire(s3,toCore(px,py,1),c,'lock',i+7);});
+  frame(s3,678,250,200,44+2*42,'CHANNELS · TO IPHONE','E2E',C);
+  [['icloud','☁','iCloud','free · tens of seconds',C,''],['relay','⚡','Relay','live · under 1 s',A,'FAST']].forEach(([id,gl,n,s,c,b],i)=>{const[px,py]=row(s3,688,286+i*42,180,id,gl,n,s,c,'l',b);wire(s3,toCore(px,py,1),c,'lock',i+7);});
   /* step 4: always on — towers that never sleep */
   const s4=S(4);
   frame(s4,250,560,400,44+42,'ALWAYS ON · OTHER TOWERS','02',W);
@@ -822,6 +825,7 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   const st=STEPS[step-1];hint('Click anything on the console for details');
   side.innerHTML=`<span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">Where it runs · ${esc(st.tag)}</span><h2>${esc(st.t)}</h2>
    ${st.p.map(t=>`<p class="lead">${esc(t)}</p>`).join('')}
+   ${st.cmp?`<div class="wcmp">${st.cmp.map(([n,c,sub,pts])=>`<div class="wcol" style="--c:${c}"><b style="color:${c}">${esc(n)}</b><span>${esc(sub)}</span><ul>${pts.map(t=>`<li>${esc(t)}</li>`).join('')}</ul></div>`).join('')}</div>`:''}
    ${st.sec?`<div class="feats">${SEC.map(([b,s])=>`<div class="feat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('')}</div>`:''}
    <div class="wsteps">${STEPS.map((s,i)=>`<i class="${i+1===step?'on':i+1<step?'done':''}" data-k="${i+1}" title="${esc(s.t)}"></i>`).join('')}</div>
    <div class="row">${step>1?'<button class="btn" id="wprev">← Back</button>':''}${step<STEPS.length?`<button class="btn p" id="wnext">Next: ${esc(STEPS[step].t)} →</button>`:'<button class="btn" id="wagain">↻ From the start</button>'}</div>`;
