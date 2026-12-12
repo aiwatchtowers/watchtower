@@ -272,7 +272,7 @@ func TestAddWatchmanExtraLimit_CreatedAndVia(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "chat", ls[0].AddedVia, "the first add's via is kept")
 
-	// A row from before 00222 has no via.
+	// A row from before 00223 has no via.
 	_, err = d.Exec(`INSERT INTO watchman_extra_limits (kind, pattern, created_at) VALUES ('tool', 'create_jira_issue', '2026-12-01T09:00:00Z')`)
 	require.NoError(t, err)
 	ls, err = d.WatchmanExtraLimits()

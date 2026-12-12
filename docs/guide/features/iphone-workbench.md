@@ -17,7 +17,7 @@ kind: tip
 since: 0.30.3
 -->
 
-The phone gets no terminal output. The Mac sends the session's dialog only while the screen is open and five minutes after, refreshing it every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
+The phone gets no terminal output. The Mac sends the session's dialog while the screen is open and five minutes after, every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
 
 The phone keeps the last 20 chats, up to 7 days, encrypted on the phone only. A kept chat shows at once with **as of 12 min ago** under it; the fresh one replaces it. A long chat can show its newest 40 messages first, under **Loading earlier messages…**.
 
@@ -36,7 +36,7 @@ kind: feature
 since: 0.28.3
 -->
 
-The old Now screen is the top of **Inbox**. Tab roots have no large title: the top row is the status chip plus its actions: **All ▾** and **Tune** on Inbox, New chat on Chats. It starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
+The top of **Inbox** is the old Now. Tab roots have no large title: the top row is the status chip plus its actions: **All ▾** and **Tune** on Inbox, New chat on Chats. It starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
 
 - **Waiting for you**, newest first, while something waits: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; if many or long, **Answer…** opens the ask. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why the tower refused it, with **Retry** when trying again can help, else **Dismiss**. Past 20: **N more on your tower**.
 - **Working**: sessions whose agent works, with a timer (**as of 40 min ago** while the Mac is asleep).
@@ -90,7 +90,7 @@ kind: tip
 since: 0.27.0
 -->
 
-Type into **Message the session…** and send. Your line shows under it:
+Type into **Message the session…** and send; **+** [adds images](iphone-images.md). Your line shows under it:
 
 - **Queued · the agent reads it at its next step**: a Claude Code session took it while working.
 - **Sent**: the agent was idle and got it at once.
@@ -145,7 +145,7 @@ While a session runs and the phone was in touch in the last 24 hours, the Mac do
 
 ## When it's empty or wrong
 
-- **Asking your tower…** then **Your tower has not sent this chat yet. Is it awake?**: it is asleep or offline; the chat appears once it answers.
+- **Asking your tower…** then **Your tower has not sent this chat yet. Is it awake?**: it is asleep or offline.
 - **as of 12 min ago** under the chat, after a minute **Is it awake?**: the phone's kept copy; the tower has not answered.
 - **Unlock this iPhone to see the chat.**: it is sealed while the phone is locked.
 - **<tower> is asleep · last seen 40 min ago. New lines go when it wakes.** above the chat, **Waiting for your tower** under the field and your line, and a state line that reads **as of 40 min ago**: no check-in for over 35 minutes.

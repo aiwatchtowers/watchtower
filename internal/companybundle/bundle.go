@@ -436,7 +436,9 @@ func normalizeSite(site string) (string, error) {
 
 // denyHosts reads link_deny_hosts: bare lower-case DNS names only (no scheme,
 // path, port, wildcard or IP literal), the form linkrule.NormalizeHostSet
-// keeps unchanged. A hostile entry refuses the whole bundle.
+// keeps unchanged (checked in this package's tests; this file validates
+// with validHost and does not call linkrule). A hostile entry refuses the
+// whole bundle.
 func denyHosts(raw json.RawMessage) ([]string, error) {
 	if isAbsent(raw) {
 		return nil, nil

@@ -20,7 +20,7 @@ replaces: [watchman-project-goal]
 changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
 
-The **Goal** in **Project setup** (the gear in the workbench's **Watchman** tab) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the page refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in **Project setup** (the gear in the workbench's **Watchman** tab) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Who merges
 <!-- learn
@@ -72,7 +72,7 @@ level: power
 kind: tip
 since: 0.29.11
 -->
-Watchman checks a task against what landed on main when a task moves to in progress under a handed-over target, when Watchman starts a session, after a merge and before merging (and once at startup). A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; the card shows the reason and **Undo**, which reopens the task. If the task's status changed after Watchman closed it, **Undo** changes nothing and the journal says so. A task you reopened after Watchman closed it, or brought back with **Undo**, is never checked again.
+Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; the card shows the reason and **Undo**, which reopens the task. If the task changed after Watchman closed it, **Undo** changes nothing and says so. A task you reopened after Watchman closed it, or brought back with **Undo**, is never checked again.
 
 If a task looks obsolete, or you put it back to todo or dismissed it after the review, its merge waits for you instead.
 
@@ -88,7 +88,7 @@ since: 0.29.11
 -->
 For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 10). Only one session runs at a time under a handed target, but a sub-target handed over on its own starts its session even while one runs under its parent; a failed start is retried after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
 
-Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails or the replacement stalls, it waits for you. "Does not react": still stopped 3 minutes after the third nudge, with no new ask or commit. Any agent waits for you when a nudge sits unsent 9 minutes; a nudge held by your draft is retried.
+Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails or the replacement stalls, it waits for you. "Does not react": still stopped 3 minutes after the third nudge, no new ask or commit. Any agent waits for you when a nudge sits unsent 9 minutes; a nudge held by your draft is retried. One stopped after its handover question is nudged too; a restart takes it over.
 
 ## Using it
 <!-- learn: none -->

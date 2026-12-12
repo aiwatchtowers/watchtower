@@ -190,7 +190,10 @@ type Daemon struct {
 	pdrIncomplete    map[int64]int       // incomplete PDR runs in a row per account, in memory
 	externalSync     ExternalSyncRunner
 	mediaPipe        *media.Pipeline
-	dayPlanPipeline  DayPlanRunner
+	// sweepLinkMedia is the media phase's link-row sweep; nil =
+	// mediaPipe.Sweep. A seam so tests can make it fail.
+	sweepLinkMedia  func(context.Context) (int64, error)
+	dayPlanPipeline DayPlanRunner
 
 	// consent reads the background-AI consent (SetConsent; nil =
 	// aiconsent.Current); consentLogged is the last state consentNow saw,
@@ -542,7 +545,7 @@ func (d *Daemon) SetExternalSync(e ExternalSyncRunner) {
 	d.externalSync = e
 }
 
-// SetMediaPipeline sets the media describe pass (images and links become
+// SetMediaPipeline sets the media describe pass (images become
 // knowledge). nil disables the media-describe phase.
 func (d *Daemon) SetMediaPipeline(p *media.Pipeline) {
 	d.mediaPipe = p

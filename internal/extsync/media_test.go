@@ -26,7 +26,7 @@ func dbRecorder(calls *[]mediaCall) MediaRecorder {
 		*calls = append(*calls, mediaCall{extID, refs, contentAt})
 		found := make([]db.MediaFound, 0, len(refs))
 		for _, r := range refs {
-			found = append(found, db.MediaFound{Kind: r.Kind, Locator: r.Locator, FetchURL: r.URL, Name: r.Name, Anchor: r.Anchor})
+			found = append(found, db.MediaFound{Kind: r.Kind, Locator: r.Locator, Name: r.Name, Anchor: r.Anchor})
 		}
 		_, err := db.RecordMedia(ctx, q, db.MediaParent{Kind: "confluence", ExtSourceID: sourceID, ExtID: extID, ContentAt: contentAt},
 			found, "image", "link")
@@ -145,36 +145,45 @@ func TestEngine_MediaUnreadKeepsRecordedMedia(t *testing.T) {
 	assert.Equal(t, []string{"image att:a.png"}, mediaLocators(t, d, "p1"))
 }
 
-// A page edit replaces the page's images and links: a link no longer named
-// goes, a kept one keeps its row, a new one is added.
-func TestEngine_PageEditReplacesLinks(t *testing.T) {
+// A page edit replaces the page's images: an image no longer named goes, a
+// kept one keeps its row, a new one is added. A link on the page is never
+// recorded (KB-04), and a link row an older binary left on the page goes
+// with the edit.
+func TestEngine_PageEditReplacesImagesAndDropsLinks(t *testing.T) {
 	d, src := newMediaDB(t)
 	f := newFake()
 	f.addPage("p1", 1, t0)
 	f.find("p1").item.Media = []MediaRef{
-		{Kind: "link", Locator: "url:https://example.com/a", URL: "https://example.com/a"},
-		{Kind: "link", Locator: "url:https://example.com/b", URL: "https://example.com/b"},
-		{Kind: "image", Locator: "att:old.png", Name: "old.png"},
+		{Kind: "link", Locator: "url:https://example.com/a"},
+		{Kind: "image", Locator: "att:a.png", Name: "a.png"},
+		{Kind: "image", Locator: "att:b.png", Name: "b.png"},
 	}
 	var calls []mediaCall
 	e := New(d, Options{Media: dbRecorder(&calls)})
 	e.SetFetcher(src.JiraAccountID, f)
 	_, err := e.Run(context.Background())
 	require.NoError(t, err)
+	assert.Equal(t, []string{"image att:a.png", "image att:b.png"}, mediaLocators(t, d, "p1"), "the link is not recorded")
 	var keptID int64
-	require.NoError(t, d.QueryRow(`SELECT id FROM media_items WHERE locator = 'url:https://example.com/b'`).Scan(&keptID))
+	require.NoError(t, d.QueryRow(`SELECT id FROM media_items WHERE locator = 'att:b.png'`).Scan(&keptID))
+	page := db.MediaParent{Kind: "confluence", ExtSourceID: src.ID, ExtID: "p1"}
+	_, err = d.Exec(`INSERT INTO media_items (ext_source_id, ext_id, kind, parent_kind, parent_key, locator, scope, content_at)
+		VALUES (?, 'p1', 'link', 'confluence', ?, 'url:https://example.com/stale', ?, '2099-01-01T00:00:00Z')`,
+		src.ID, page.Key(), page.Scope())
+	require.NoError(t, err)
 
 	f.mutate("p1", 2, t0.Add(time.Hour))
 	f.find("p1").item.Media = []MediaRef{
-		{Kind: "link", Locator: "url:https://example.com/b", URL: "https://example.com/b"},
-		{Kind: "link", Locator: "url:https://example.com/c", URL: "https://example.com/c"},
+		{Kind: "image", Locator: "att:b.png", Name: "b.png"},
+		{Kind: "image", Locator: "att:c.png", Name: "c.png"},
+		{Kind: "link", Locator: "url:https://example.com/c"},
 	}
 	_, err = e.Run(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, []string{"link url:https://example.com/b", "link url:https://example.com/c"}, mediaLocators(t, d, "p1"))
+	assert.Equal(t, []string{"image att:b.png", "image att:c.png"}, mediaLocators(t, d, "p1"))
 	var id int64
-	require.NoError(t, d.QueryRow(`SELECT id FROM media_items WHERE locator = 'url:https://example.com/b'`).Scan(&id))
-	assert.Equal(t, keptID, id, "a kept link keeps its row (and its description)")
+	require.NoError(t, d.QueryRow(`SELECT id FROM media_items WHERE locator = 'att:b.png'`).Scan(&id))
+	assert.Equal(t, keptID, id, "a kept image keeps its row (and its description)")
 	assert.True(t, t0.Add(time.Hour).Equal(calls[len(calls)-1].contentAt), "the edit records at the new version's time")
 }
 
@@ -187,7 +196,7 @@ func TestStoredTexts_IncludesOKImageMediaOnly(t *testing.T) {
 	f.find("p1").item.Media = []MediaRef{
 		{Kind: "image", Locator: "att:a.png", Name: "a.png"},
 		{Kind: "image", Locator: "att:b.png", Name: "b.png"},
-		{Kind: "link", Locator: "url:https://example.com/a", URL: "https://example.com/a"},
+		{Kind: "link", Locator: "url:https://example.com/a"},
 	}
 	var calls []mediaCall
 	e := New(d, Options{Media: dbRecorder(&calls)})

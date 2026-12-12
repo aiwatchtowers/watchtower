@@ -551,6 +551,13 @@ enum DesignShotCatalog {
             DesignShot(name: "spec-review-loop-chapters", size: NSSize(width: 760, height: 1000)) {
                 SpecReviewShotFixtures.loopChapters()
             },
+            // An unanswered question above the verdicts, wide and narrow (board #2787).
+            DesignShot(name: "spec-review-question", size: NSSize(width: 760, height: 900)) {
+                SpecReviewShotFixtures.openQuestion()
+            },
+            DesignShot(name: "spec-review-question-narrow", size: NSSize(width: 480, height: 900)) {
+                SpecReviewShotFixtures.openQuestion()
+            },
             DesignShot(name: "spec-review-footer", size: NSSize(width: 760, height: 110)) {
                 SpecReviewShotFixtures.footers()
             },
@@ -776,6 +783,7 @@ enum DesignShotCatalog {
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
+            + ReviewQuestionsShotFixtures.shots // Send answer on a review with questions (#1260, spec 2026-12-11 §5.1).
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
             + CoachSignalsShotFixtures.shots // Coach v2 Accepted edits: signal, context, not measured (#2594).
@@ -869,6 +877,7 @@ enum DesignShotFixtures {
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
+        ReviewQuestionsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WatchmanSessionShotFixtures.cleanUp()
         WorkbenchShellShotFixtures.cleanUp()

@@ -144,7 +144,7 @@ struct WorkchatModel: Equatable {
 
     /// The Mac's glyph, tone and caption; a timer while working, an age
     /// while waiting for the owner, the last activity once stopped, and
-    /// "as of" the last contact while the Mac is away.
+    /// "as of" the data's time while the Mac is away.
     static func stateLine(_ session: TerminalSessionState, asOf: Date?, now: Date) -> StateLineModel {
         let waiting = [.waitingOnAsk, .needsApproval].contains(session.stateKind)
         let counts = session.live && (waiting || session.stateKind == .working)

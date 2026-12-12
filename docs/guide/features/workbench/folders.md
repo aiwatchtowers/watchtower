@@ -76,7 +76,7 @@ A Codex agent is not reminded, so it suggests a folder only when it sees the nee
 
 ### Merge two benches
 
-If the folder you add already belongs to another bench, Watchtower offers **Merge “<B>” into “<A>”?** instead. **Merge** moves that bench's board, asks, sessions and folders into this one, and it leaves the workbench list. Its board columns and its **Never for This Folder** choices are dropped; each target lands in this board's first column for its status. If the other bench has its own session instructions, target procedure or worktree setup, the confirmation says they will be dropped and this bench's stay. On a suggestion card the same choice reads **Merge Benches…**; Watchtower checks first which bench the folder is on now. While a session of the other bench runs, the merge waits with **Can’t merge “<B>” yet**.
+If the folder you add already belongs to another bench, Watchtower offers **Merge “<B>” into “<A>”?** instead. **Merge** moves that bench's board, asks, sessions and folders into this one, and it leaves the workbench list. Its board columns and its **Never for This Folder** choices are dropped; each target lands in this board's first column for its status. If the other bench has its own session instructions, target procedure or worktree setup, the confirmation says they will be dropped and this bench's stay. [Watchman goals](../watchman-finish.md#the-goal-you-give-it) are both kept. On a suggestion card the same choice reads **Merge Benches…**; Watchtower checks first which bench the folder is on now. While a session of the other bench runs, or if the joined goals are too long, you see **Can’t merge “<B>” yet**.
 
 ### Keep automations out of git
 <!-- learn
@@ -100,7 +100,7 @@ Recipes already committed stay in git, listed under **These recipes are still in
 
 - **Git unavailable** or **Not a repository** on a root. The folder works for reading and sessions; branch features are off there.
 - **The install icon on a root.** Setting the folder up failed. Press **Retry**; until then sessions refuse to start there with **Install Watchtower in <name> first**.
-- **Can’t remove <name> from the bench** or **Can’t merge “<B>” yet.** Sessions still run there. Finish them, then try again.
+- **Can’t remove <name> from the bench** or **Can’t merge “<B>” yet.** Finish the sessions still running there, or shorten a Watchman goal if the message says so, then try again.
 - **Couldn’t put <name> on the bench: …**, **Couldn’t locate <name>: …** or **Couldn’t merge “<B>”: …** The reason follows the colon. **that workbench is not on the workbench list any more.** means the other bench was deleted or merged meanwhile.
 - **Merged “<B>”, but … failed.** The board, asks and sessions moved; only moving its target images or updating search failed. A folder whose setup failed shows the install icon with **Retry**.
 - **An agent's message is in the prompt.** It was typed but not sent. Click **Show in Terminal** and press Return. With a session started before an update, **Dismiss** clears the note.

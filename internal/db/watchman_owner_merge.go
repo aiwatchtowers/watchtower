@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// The owner-merge columns of a merge item (00222, spec
+// The owner-merge columns of a merge item (00223, spec
 // 2026-12-08-watchman-settings-design.md §3). Writers and who wins:
 //   - the merge pass, holding the item's lease, stamps the marker and the card
 //     (NoteWatchmanOwnerMerge), clears both when it marks the call

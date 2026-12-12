@@ -216,6 +216,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("closed-asks-") })
     }
 
+    /// A review with questions: Send answer in Approve's place (#1260, mockups M1/M2).
+    func testReviewQuestionsShotsRender() throws {
+        try renderShots(ReviewQuestionsShotFixtures.shots)
+    }
+
     func testReportProblemShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("report-problem-") })
     }

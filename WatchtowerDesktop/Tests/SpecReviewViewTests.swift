@@ -3,6 +3,7 @@ import SwiftUI
 import ViewInspector
 import XCTest
 @testable import WatchtowerDesktop
+import WatchtowerChatText
 import WatchtowerCore
 import WatchtowerTestSupport
 
@@ -108,20 +109,14 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertEqual(Pres.nextStep(.meaning, loop: true)?.title, "Next: Read by chapter →")
     }
 
-    func testGoToMeaningOnlyWhenMeaningHasAResult() throws {
+    func testQuestionsTitle() {
         typealias Pres = SpecReviewPresentation
-        func loopRow(status: String, result: String) throws -> SpecReviewRow {
-            try SpecReviewRow(row: Row([
-                "ask_id": 1, "status": status, "reason": "", "provider": "", "model": "",
-                "dropped": 0, "attempt": 1, "result": result, "loop": "owner", "loop_end": "reviewer_failed"
-            ]))
-        }
-        let done = try loopRow(status: "done", result: "{}")
-        XCTAssertTrue(Pres.showsGoToMeaning(row: done, hasQuestions: true))
-        XCTAssertFalse(Pres.showsGoToMeaning(row: done, hasQuestions: false))
-        XCTAssertFalse(Pres.showsGoToMeaning(row: try loopRow(status: "failed", result: ""), hasQuestions: true),
-                       "a loop whose reviewer failed has no Meaning to go to")
-        XCTAssertFalse(Pres.showsGoToMeaning(row: nil, hasQuestions: true))
+        XCTAssertEqual(Pres.questionsTitle(count: 1, answered: false), "1 question from the agent")
+        XCTAssertEqual(Pres.questionsTitle(count: 2, answered: true), "2 questions from the agent · answered")
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 0), 240, "unmeasured: the full box")
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 1200), 240)
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 600), 150, "a short drawer keeps most of its height for the step")
+        XCTAssertEqual(Pres.questionsCardCap(drawerHeight: 200), 80)
     }
 
     func testLoopDisputeAndFixLines() throws {
@@ -323,13 +318,13 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertNil(model.threadDrafts[key], "the screen's copy is cleared with the send")
     }
 
-    private func makeModel(status: String, result: String) async throws -> SpecReviewModel {
+    private func makeModel(status: String, result: String, payload: String = "{}") async throws -> SpecReviewModel {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)
         let (projectID, askID) = try await pool.write { d -> (Int64, Int64) in
             let p = try TestDatabase.insertWorkbench(d, folder: NSTemporaryDirectory())
             let id = try TestDatabase.insertOwnerAsk(d, projectID: p, kind: "review", docPath: "spec.md")
-            try d.execute(sql: "UPDATE owner_asks SET doc_snapshot = '# T\nx\n' WHERE id = ?", arguments: [id])
+            try d.execute(sql: "UPDATE owner_asks SET doc_snapshot = '# T\nx\n', payload = ? WHERE id = ?", arguments: [payload, id])
             try d.execute(sql: """
                 INSERT INTO spec_reviews (ask_id, status, result, queued_at) VALUES (?, ?, ?, '2026-10-25T10:00:00Z')
                 """, arguments: [id, status, result])
@@ -343,6 +338,59 @@ final class SpecReviewViewTests: XCTestCase {
         let model = SpecReviewModel(ask: ask, dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), asks: asks)
         await model.load()
         return model
+    }
+
+    /// The questions panel above the verdicts (board #2787): the drawer's
+    /// card while unfolded, only the title line once folded. A step change
+    /// folds it only once every question is answered, never while picking.
+    func testQuestionsPanelFoldsItsCard() async throws {
+        let model = try await makeModel(
+            status: "done", result: "{}",
+            payload: #"{"questions":[{"id":"q1","question":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}"#
+        )
+        let panel = SpecReviewQuestionsPanel(model: model) { Text("the card") }
+        XCTAssertNoThrow(try panel.inspect().find(text: "1 question from the agent"))
+        model.phase = .chapters
+        XCTAssertTrue(model.questionsOpen, "an unanswered question stays in view")
+        model.asks.editDraft(model.ask.id) { $0.picks["q1"] = ChatQuestionAnswer.Entry(labels: ["Yes"]) }
+        XCTAssertTrue(model.questionsOpen, "picking does not fold the panel")
+        XCTAssertNoThrow(try panel.inspect().find(text: "the card"))
+        model.phase = .wrapup
+        XCTAssertFalse(model.questionsOpen)
+        XCTAssertThrowsError(try panel.inspect().find(text: "the card"))
+        XCTAssertNoThrow(try panel.inspect().find(text: "1 question from the agent · answered"))
+    }
+
+    /// A narrow drawer (board #2787): the verdict buttons keep their width
+    /// instead of truncating, and an As agreed row puts long text under its
+    /// chip and buttons instead of wrapping it a few letters at a time.
+    func testNarrowDrawerKeepsButtonsAndAsAgreedTextReadable() async throws {
+        let model = try await makeModel(
+            status: "done",
+            result: #"{"agreements":[{"key":"ag:1","text":"A muted channel comes back on its own after one day","status":"as_agreed"}]}"#
+        )
+        let buttons = NSHostingController(rootView: SpecReviewVerdictButtons(model: model))
+        let ideal = buttons.sizeThatFits(in: CGSize(width: 2000, height: 200)).width
+        XCTAssertEqual(buttons.sizeThatFits(in: CGSize(width: 100, height: 200)).width, ideal, accuracy: 1)
+
+        let finding = try XCTUnwrap(model.row?.result?.agreements.first)
+        let card = NSHostingController(rootView: SpecReviewFindingCard(model: model, finding: .agreement(finding)))
+        let height = card.sizeThatFits(in: CGSize(width: 260, height: 4000)).height
+        XCTAssertLessThan(height, 100, "the text has the row's full width")
+
+        // A text with a line break never goes inline, where one line would hide the rest.
+        let lines = try await makeModel(
+            status: "done",
+            result: #"{"agreements":[{"key":"ag:1","text":"Mute\nlasts one day","status":"as_agreed"}]}"#
+        )
+        let broken = try XCTUnwrap(lines.row?.result?.agreements.first)
+        let twoLines = NSHostingController(rootView: SpecReviewFindingCard(model: lines, finding: .agreement(broken)))
+        let oneLine = NSHostingController(rootView: SpecReviewFindingCard(model: model, finding: .agreement(finding)))
+        XCTAssertGreaterThan(
+            twoLines.sizeThatFits(in: CGSize(width: 2000, height: 4000)).height,
+            oneLine.sizeThatFits(in: CGSize(width: 2000, height: 4000)).height + 20,
+            "both lines show under the chip"
+        )
     }
 
     func testAppliesOnlyToOpenSpecAndPlanReviews() {

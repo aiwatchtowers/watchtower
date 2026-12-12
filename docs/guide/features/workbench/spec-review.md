@@ -34,13 +34,13 @@ since: 0.26.0
 action: nav:projects
 -->
 
-For a spec or a plan the agent works on, the ask stays hidden while the reviewer and the agent go back and forth. The agent fixes each finding or disagrees with a reason, the reviewer checks the new version, and the loop goes on while the fixes hold up. The session row shows **Spec review: round 2** meanwhile, and nothing reaches your notifications.
+For a spec or a plan the agent works on, the ask stays hidden while the reviewer and the agent go back and forth. The agent fixes each finding or disagrees with a reason, the reviewer checks the new version, and the loop goes on while the fixes hold up. The session row shows **Spec review · round 2** meanwhile, and nothing reaches your notifications.
 
 New nitpicks cannot keep the loop alive. From round 2 a new finding must be about changed text (a **Blocker** or an answer to you excepted); from round 3 it must be **Major** or **Blocker**, and nothing settled comes back.
 
 The ask appears when nothing is left for the agent: every finding is fixed or disputed. It also appears when the two **stopped making progress**: a round in which none of the agent's fixes held up ends the loop. So does round 8. It also appears at once if the reviewer fails or cannot start, the session is gone, or the agent does not answer a round within 30 minutes. Findings the agent never answered (for example, new findings of the last round) are listed under **Not answered by the author** with the reviewer's reason: press **Fix** to send one to the agent, or **Skip**.
 
-The order is design (a mockup), spec, plan. The next one waits until you approve or dismiss the one before it. A design has no reviewer.
+The order is design (a mockup), spec, plan. Each waits until you approve or dismiss the one before. A design has no reviewer.
 
 Specs and plans from a session with no reviewer, other documents and asks that were already open keep the plain review ask.
 
@@ -81,10 +81,20 @@ Press **Request changes** at the bottom of the drawer for a new review round: th
 **Approve** with comments means "fix these and go on": the agent applies them without another review. A dispute you left open counts as **Author is right**.
 
 ### The review without a loop
+<!-- learn
+id: spec-review-chapter-comment
+title: Comment right in a spec's chapter
+text: Open **Section text** in a chapter of a spec review, select a passage and press **Comment**.
+area: development
+level: next
+kind: feature
+since: 0.30.4
+action: nav:projects
+-->
 
 Open the review ask. The drawer shows three steps, with a step picker on every step once the reviewer has a result (a running review shows its status page).
 
-1. **Summary.** **In short** first: what the document builds and why, then its key points by kind, each open to **Discuss** (see [Discussing a spec review](spec-review-discuss.md)). Then the ask's summary, what changed since the last round, the agent's questions (answer them here), your idea next to the document's goal and a spec's Decisions list (a plan has none). **Discuss the document** asks about the whole text. **Next: Read by chapter →** goes on.
+1. **Summary.** The ask's summary and what changed since the last round. Then **In short**: what the document builds and why, with its key points by kind, each open to **Discuss** (see [Discussing a spec review](spec-review-discuss.md)), your idea next to the document's goal and a spec's Decisions list (a plan has none). **Discuss the document** asks about the whole text. **Next: Read by chapter →** goes on.
 2. **Read by chapter.** Each section with the reviewer's findings as cards, most serious first. Chips above the title give the kind (**As agreed**, **Differs**, **Missing**, **Decided alone**, **Blind spot**) and how much it matters: red **Blocker**, orange **Major**, grey **Minor**.
 
    A card shows one quote per source. The reviewer's note appears only when it says more than an id, and an id such as D4 becomes a label on the quote ("Decisions · D4").
@@ -92,15 +102,15 @@ Open the review ask. The drawer shows three steps, with a step picker on every s
    **Fix** sends the finding to the author, **Skip** keeps the document, **Discuss** asks, **Not useful** drops noise, **Checked** closes a check. **As agreed** is one line with **Discuss** and **Not useful** (**Comment** when no thread is available), never **Fix**.
 
    Mark the chapter **Viewed** when done; **Next: Answer →** goes on.
-3. **Answer.** Everything you marked, **Your comments in the text**, **From the previous run** (with the finding each comment was about), and a note for the author.
+3. **Answer.** Every finding with your mark, **Your comments in the text**, **From the previous run** (with the finding each comment was about), and a note for the author.
 
 After a finished author loop the order is 1 **Answer**, 2 **Summary**, 3 **Read by chapter**; **Back to Answer →** returns you.
 
 Each chapter's **Section text · N words** opens it as formatted text. Select a passage, then press **Comment**: it is the same comment as in **Read the spec**, in the same one draft, sent once with your answer. A long chapter scrolls in its own box; an empty chapter says **No text in this section**. **Other** (findings outside the document's chapters) shows no section text. **Discuss** beside a chapter heading (**Ask about this chapter**) opens a thread about it.
 
-**Request changes** and **Approve** stay at the bottom of the drawer on every step (⌘⇧↩ and ⌘↩). **Request changes** returns your comments, the margin ones under **Read the spec** included; it stays off until you mark a finding **Fix**, comment or write a note, and shows how many comments go; **Approve** accepts the document, asking once if items are unmarked.
+**Request changes** and **Approve** stay at the bottom of the drawer on every step (⌘⇧↩ and ⌘↩). **Request changes** returns your comments, the margin ones under **Read the spec** included; it stays off until you mark a finding **Fix**, comment or write a note, and shows how many comments go; **Approve** accepts the document, asking once if items are unmarked. The agent's questions, if any, sit above both buttons, which stay off until you answer.
 
-**Read the spec** always opens the classic document view with margin comments, whatever state the reviewer is in. Its **Request changes** and **Approve** also send your comments on findings, so nothing you wrote is lost.
+**Read the spec** always opens the classic document view with margin comments. Its **Request changes** and **Approve** also send your comments on findings, so nothing you wrote is lost.
 
 **Re-run reviewer** starts a fresh review of the same document. **Run reviewer** appears instead when the reviewer failed or was skipped.
 

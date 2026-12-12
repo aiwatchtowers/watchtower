@@ -446,9 +446,9 @@ final class SpecReviewModelTests: XCTestCase {
         model.stopPolling()
     }
 
-    /// A review ask with questions: Send and Approve say why they are off
-    /// until the questions are answered (on Summary), then the answer
-    /// carries the picks.
+    /// A review ask with questions: the verdicts say why they are off until
+    /// the questions above them are answered, then the answer carries the
+    /// picks.
     func testReviewAskWithQuestionsIsAnsweredFromTheScreen() async throws {
         let id = askID
         try await pool.write { d in
@@ -460,7 +460,7 @@ final class SpecReviewModelTests: XCTestCase {
         let model = try await makeModel()
         await model.load()
         XCTAssertTrue(model.hasQuestions)
-        XCTAssertEqual(model.answerBlocker, "Answer the ask's questions on Summary first")
+        XCTAssertEqual(model.answerBlocker, "Answer the agent's questions above first")
         asks.editDraft(askID) { $0.picks["q1"] = ChatQuestionAnswer.Entry(labels: ["Yes"]) }
         XCTAssertNil(model.answerBlocker)
         let sent = await model.approve()

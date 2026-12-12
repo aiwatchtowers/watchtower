@@ -403,9 +403,9 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(request.summaryClipped)
         XCTAssertEqual(request.createdAt, t0)
         XCTAssertEqual(
-            ActionReason.allCases.suffix(7).map(\.rawValue),
+            ActionReason.allCases.suffix(8).map(\.rawValue),
             ["not_pending", "not_working", "answer_on_mac", "not_supported",
-             "conversation_busy", "attachment_missing", "changed"]
+             "conversation_busy", "attachment_missing", "changed", "upload_pending"]
         )
     }
 
@@ -532,6 +532,18 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             [.init(text: "Is the rollout order right?", heading: "Rollout", quote: "migrate every row at once")]
         )
         XCTAssertNil(ask.quick)
+    }
+
+    func testAReviewWithQuestionsDecodesVerdictOptional() throws {
+        let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_review_questions"))
+        XCTAssertEqual(ask.kind, .review)
+        XCTAssertEqual(ask.verdictOptional, true)
+        XCTAssertEqual(try XCTUnwrap(ask.payload).questions.map(\.id), ["1", "2"])
+    }
+
+    func testAnAskWithoutVerdictOptionalDecodesNil() throws {
+        let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_review"))
+        XCTAssertNil(ask.verdictOptional)
     }
 
     func testClosedCheckAskFixture() throws {
@@ -706,8 +718,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
 
     private static let allFixtures = [
         "workbench", "workbench_target", "workbench_comment", "terminal_session",
-        "owner_ask", "owner_ask_review", "owner_ask_closed", "session_report", "session_timeline",
-        "session_chat", "session_chat_subagent"
+        "owner_ask", "owner_ask_review", "owner_ask_review_questions", "owner_ask_closed", "session_report",
+        "session_timeline", "session_chat", "session_chat_subagent"
     ]
 
     private func decodeAny(_ name: String, _ payload: Data) throws -> AnyHashable {
@@ -716,7 +728,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         case "workbench_target": AnyHashable(try WorkbenchTarget.decode(payload: payload))
         case "workbench_comment": AnyHashable(try WorkbenchComment.decode(payload: payload))
         case "terminal_session": AnyHashable(try TerminalSessionState.decode(payload: payload))
-        case "owner_ask", "owner_ask_review", "owner_ask_closed": AnyHashable(try OwnerAsk.decode(payload: payload))
+        case "owner_ask", "owner_ask_review", "owner_ask_review_questions", "owner_ask_closed":
+            AnyHashable(try OwnerAsk.decode(payload: payload))
         case "session_report": AnyHashable(try SessionReport.decode(payload: payload))
         case "session_timeline": AnyHashable(try SessionTimeline.decode(payload: payload))
         case "session_chat", "session_chat_subagent": AnyHashable(try SessionChat.decode(payload: payload))
@@ -975,6 +988,21 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
                 params: #"{"intent":"CSV first","priority":"high","text":"Export","workbench_id":7}"#
             )
         )
+        try assertParams(
+            BoardTargetCreateParams(workbenchID: 7, text: "Export", intent: "", priority: .high, uploadIDs: ["u1", "u2"]),
+            entityID: nil,
+            wire(
+                "board_target_create",
+                entity: nil,
+                params: #"{"intent":"","priority":"high","text":"Export","upload_ids":["u1","u2"],"workbench_id":7}"#
+            )
+        )
+    }
+
+    /// A line without images is the same bytes as before images existed (#2764).
+    func testSessionInputParamsOmitUploadIdsWhenNone() throws {
+        XCTAssertEqual(try SessionInputParams(text: "Go on").wireParams(), ["text": .string("Go on")])
+        XCTAssertNil(try SessionInputParams(wireParams: ["text": .string("Go on")]).uploadIDs)
     }
 
     func testSessionParamsRoundTrip() throws {
@@ -997,9 +1025,23 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             )
         )
         try assertParams(
+            SessionStartParams(workbenchID: 7, mode: .new, planFirst: false, bringForward: true, uploadIDs: ["u-1", "u-2"]),
+            entityID: "415",
+            wire(
+                "session_start",
+                entity: "415",
+                params: #"{"bring_forward":true,"mode":"new","plan_first":false,"upload_ids":["u-1","u-2"],"workbench_id":7}"#
+            )
+        )
+        try assertParams(
             SessionInputParams(text: "Use the second option"),
             entityID: "31",
             wire("session_input", entity: "31", params: #"{"text":"Use the second option"}"#)
+        )
+        try assertParams(
+            SessionInputParams(text: "", uploadIDs: ["u1", "u2"]),
+            entityID: "31",
+            wire("session_input", entity: "31", params: #"{"text":"","upload_ids":["u1","u2"]}"#)
         )
         try assertParams(
             SessionInputCancelParams(),

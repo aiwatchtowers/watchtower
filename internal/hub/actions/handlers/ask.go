@@ -97,7 +97,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 		return writeFailed("ask_answer: reading the spec review's comments", err, "Your tower could not read the spec review's comments — try again")
 	}
 	answer = askanswer.NormalizeAnswer(answer, payload)
-	if problem := askanswer.AnswerProblem(ask.Kind, payload, answer); problem != nil {
+	if problem := askanswer.AnswerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
 		return failed(reasonInvalidAnswer, problem.Error())
 	}
 	res, err := h.d.Answerer.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer})

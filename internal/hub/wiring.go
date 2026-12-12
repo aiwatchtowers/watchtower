@@ -388,9 +388,10 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 	deps := handlers.Deps{
 		DB: o.DB, Store: st, Sessions: port, RecordingsDir: o.RecordingsDir, Clock: o.Clock, Policy: o.mobileSync,
 		ChatWatches: watches, Sealer: sealer, LateEcho: lateEcho, ServerHost: hubKindOf(o.Desktop) == wire.HubKindServer,
-		Answerer: o.Answerer,
-		Tower:    o.Tower,
-		Watchman: o.Watchman,
+		Answerer:   o.Answerer,
+		Tower:      o.Tower,
+		Watchman:   o.Watchman,
+		UploadsDir: phoneUploadsDir(o),
 	}
 	// Typed nils stay nil interfaces.
 	if set.Sessions != nil {
@@ -700,6 +701,10 @@ func sweepTemps(o Options, st *state.Store) {
 			dirs = append(dirs, chatFilesDir(path))
 		}
 	}
+	// An upload's sealed download or temp copy a crash left.
+	if dir := phoneUploadsDir(o); dir != "" {
+		dirs = append(dirs, dir)
+	}
 	n, err := handlers.SweepRecordingTemps(dirs...)
 	if err != nil {
 		log.Printf("hub: sweeping temp files failed (%s)", errClass(err))
@@ -708,6 +713,40 @@ func sweepTemps(o Options, st *state.Store) {
 		log.Printf("hub: %d temp files of an earlier run removed", n)
 	}
 	pruneRecordingJobs(o, st)
+	sweepPhoneUploads(o)
+}
+
+// phoneUploadsDirName holds the phone's workbench images beside the
+// database (phone image paste spec §3).
+const phoneUploadsDirName = "phone_uploads"
+
+// phoneUploadsDir is the phone uploads folder beside the main database; ""
+// when the database is unknown (workbench uploads are then refused).
+func phoneUploadsDir(o Options) string {
+	if o.DB == nil {
+		return ""
+	}
+	path, err := mainFile(context.Background(), o.DB)
+	if err != nil || path == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(path), phoneUploadsDirName)
+}
+
+// sweepPhoneUploads drops the phone uploads older than
+// handlers.PhoneUploadsKeptFor (at start and on every housekeeping tick).
+func sweepPhoneUploads(o Options) {
+	dir := phoneUploadsDir(o)
+	if dir == "" {
+		return
+	}
+	n, err := handlers.SweepPhoneUploads(dir, o.Clock().Add(-handlers.PhoneUploadsKeptFor))
+	if err != nil {
+		log.Printf("hub: sweeping old phone uploads failed (%s)", errClass(err))
+	}
+	if n > 0 {
+		log.Printf("hub: %d phone uploads older than 7 days removed", n)
+	}
 }
 
 // pruneRecordingJobs drops the recording jobs finished more than 31 days ago

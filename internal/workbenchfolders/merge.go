@@ -125,7 +125,7 @@ var mergeTables = []mergeTable{
 	{table: "watchman_backtests", column: "workbench_id", op: opMove},
 	// The Now paragraph is rebuilt from the merged state: B's is dropped (00225).
 	{table: "orchestrator_now", column: "workbench_id", op: opDrop},
-	// The project's settings (00222): the stricter of the two was written onto
+	// The project's settings (00223): the stricter of the two was written onto
 	// the surviving bench first (stricterWatchmanSettings), so its row stays;
 	// a lone review left to Watchman is gone by now.
 	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},

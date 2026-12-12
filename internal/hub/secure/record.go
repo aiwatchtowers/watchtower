@@ -140,7 +140,7 @@ var (
 		"inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed", "watchman_session",
 		"orchestrator_feed", "orchestrator_setup", "orchestrator_chat", "transport",
 	}
-	relayKinds = []string{"action", "recording_upload", "chat_attachment", "device", "control"}
+	relayKinds = []string{"action", "recording_upload", "chat_attachment", "workbench_upload", "device", "control", "heartbeat"}
 )
 
 // Sealer is the single sealing choke point: every Record comes from here.

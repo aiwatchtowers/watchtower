@@ -58,7 +58,7 @@ type WatchmanItem struct {
 	// WorkbenchFolderID is a merge item's repository, read once at queue
 	// time (0 = the home folder).
 	WorkbenchFolderID int64
-	// Owner-merge (00222, #2730): since when the merge waits for the owner
+	// Owner-merge (00223, #2730): since when the merge waits for the owner
 	// because the project's auto_merge stops it (nil = it does not), the
 	// card's facts as the last pass saw them, and the owner's pending gesture
 	// with when he made it (zero = none). Written by watchman_owner_merge.go
@@ -81,7 +81,7 @@ type WatchmanOutcome struct {
 type WatchmanExtraLimit struct {
 	ID            int64
 	Kind, Pattern string
-	// AddedVia is where the owner added it: chat or cli ("" = before 00222).
+	// AddedVia is where the owner added it: chat or cli ("" = before 00223).
 	AddedVia string
 }
 

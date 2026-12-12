@@ -708,6 +708,33 @@ func (k *Keyring) PhoneEpoch(dev state.Device) (uint32, error) {
 	return k.AckedEpochRetained(dev)
 }
 
+// PhoneHeldEpoch is the epoch to seal an optional record for dev in (the
+// heartbeat copy, #2771), one the phone is known to open:
+//   - a phone that offered no relay key: the current epoch (it opens any
+//     epoch with its static keys);
+//   - otherwise its acked epoch, while it is the current one or retained.
+//
+// ok is false otherwise (no ack read, or the acked epoch left retention): a
+// Kit that took part in the ephemeral scheme waits on a record in an epoch
+// whose keybox it has not stored (epochKeysPending), whatever keys the hub
+// sealed it with, so a phone that has not acked the current epoch may not
+// open it. PhoneEpoch, for echoes and controls, which are written whatever
+// the answer, still names the current epoch there.
+func (k *Keyring) PhoneHeldEpoch(dev state.Device) (epoch uint32, ok bool, err error) {
+	current, err := k.CurrentEpoch()
+	if err != nil {
+		return 0, false, err
+	}
+	if dev.KXOffer == nil || dev.AckedEpoch == current {
+		return current, true, nil
+	}
+	retained, err := k.AckedEpochRetained(dev)
+	if err != nil || retained == 0 {
+		return 0, false, err
+	}
+	return retained, true, nil
+}
+
 // AcceptsRelayEpoch accepts the current epoch and every retained one
 // (Retained: each retired epoch at most PreviousEpochGrace after it was
 // retired, D10 and ask #843). false for a device without usable relay

@@ -18,6 +18,8 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
         var ops: [String] = []
         var hold: ((Relay_V1_Request) -> Bool)?
         var held: CheckedContinuation<Void, Never>?
+        var holdGet: ((URL) -> Bool)?
+        var heldGet: CheckedContinuation<Void, Never>?
         var park: ((Relay_V1_Request) -> Bool)?
         var nextParked = 0
         var parked: [Int: (request: Relay_V1_Request, continuation: CheckedContinuation<Void, any Error>)] = [:]
@@ -49,7 +51,8 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
         state.withLock { $0.gets }
     }
 
-    /// Holds the next op `matches` accepts until `release()` (`holding` once it waits).
+    /// Holds the next op `matches` accepts until `release()` (`holding` once it waits); a release that comes first
+    /// disarms the hold, so that op goes through.
     func holdNext(where matches: @escaping (Relay_V1_Request) -> Bool) {
         state.withLock { $0.hold = matches }
     }
@@ -60,8 +63,32 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
 
     func release() {
         let held = state.withLock { state -> CheckedContinuation<Void, Never>? in
-            defer { state.held = nil }
+            defer {
+                state.held = nil
+                state.hold = nil
+            }
             return state.held
+        }
+        held?.resume()
+    }
+
+    /// Holds the next blob GET `matches` accepts until `releaseGet()` (`holdingGet` once it waits); a release that
+    /// comes first lets it through.
+    func holdNextGet(where matches: @escaping (URL) -> Bool) {
+        state.withLock { $0.holdGet = matches }
+    }
+
+    var holdingGet: Bool {
+        state.withLock { $0.heldGet != nil }
+    }
+
+    func releaseGet() {
+        let held = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            defer {
+                state.heldGet = nil
+                state.holdGet = nil
+            }
+            return state.heldGet
         }
         held?.resume()
     }
@@ -100,13 +127,17 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
         if let op = parsed?.op {
             state.withLock { $0.ops.append(Mirror(reflecting: op).children.first?.label ?? "unknown") }
         }
-        if let request = parsed,
-           state.withLock({ state in
-               guard let hold = state.hold, hold(request) else { return false }
-               state.hold = nil
-               return true
-           }) {
-            await withCheckedContinuation { continuation in state.withLock { $0.held = continuation } }
+        if let request = parsed {
+            // The match and the wait's install are one step under the lock: a release lands before or after both.
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let waits = state.withLock { state in
+                    guard let hold = state.hold, hold(request) else { return false }
+                    state.hold = nil
+                    state.held = continuation
+                    return true
+                }
+                if !waits { continuation.resume() }
+            }
         }
         if let request = parsed, state.withLock({ $0.park?(request) ?? false }) {
             try await parkUntilReleased(request)
@@ -148,6 +179,16 @@ final class InterceptingRelayHTTP: RelayHTTP, @unchecked Sendable {
     }
 
     func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
+        // As in `post`: the match and the wait's install are one step under the lock.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let waits = state.withLock { state in
+                guard let hold = state.holdGet, hold(url) else { return false }
+                state.holdGet = nil
+                state.heldGet = continuation
+                return true
+            }
+            if !waits { continuation.resume() }
+        }
         let hook = state.withLock { state -> ((URL) -> Int?)? in
             state.gets.append(url)
             return state.download

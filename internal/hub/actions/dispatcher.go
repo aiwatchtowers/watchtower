@@ -145,6 +145,8 @@ type Dispatcher struct {
 	recNudges  []string
 	chatFiles  ChatAttachmentIntaker
 	chatNudges []string
+	wbUploads  WorkbenchUploadIntaker
+	wbNudges   []string
 }
 
 // NewDispatcher returns an empty dispatcher: every kind is unsupported until

@@ -418,7 +418,7 @@ func openAsk(d *db.DB, wb int64, a answerArgs) (*db.OwnerAsk, asks.Answer, error
 		return nil, asks.Answer{}, &tools.ValidationError{Msg: "the answer could not be read: " + err.Error()}
 	}
 	answer := askanswer.NormalizeAnswer(given, payload)
-	if problem := askanswer.AnswerProblem(ask.Kind, payload, answer); problem != nil {
+	if problem := askanswer.AnswerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
 		return nil, asks.Answer{}, &tools.ValidationError{Msg: problem.Error()}
 	}
 	if err := checkHardLimit(answerText(answer)); err != nil {

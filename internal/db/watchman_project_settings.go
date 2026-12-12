@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// A project's Watchman settings (00222, spec 2026-12-08-watchman-settings-design.md
+// A project's Watchman settings (00223, spec 2026-12-08-watchman-settings-design.md
 // §4): one row per (workbench, key), a missing row is the key's default.
 // Nothing is cached: every reader goes through WatchmanEffectiveSettings or,
 // for the merge call, NoteWatchmanMergeCall's own condition.

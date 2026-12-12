@@ -122,7 +122,7 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 }
 
 // Spec 2026-10-03-workbench-session-report Part 5: the skill teaches
-// finishing a session (pack v3); the marker is now v27 (v4: spec 2026-10-08,
+// finishing a session (pack v3); the marker is now v29 (v4: spec 2026-10-08,
 // Working a target / Working a group; v5: board #499, in_progress from the
 // first prompt; v6: spec 2026-10-10-owner-asks-v2 Part 7, Asking the owner;
 // v7: spec 2026-10-12-codex-workbench-agent §6.5, both agents' tool spellings;
@@ -142,13 +142,16 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 // v21: board #1025, the overview in the background on a big branch;
 // v22: Watchman approve merge rule; v23: board #2003, the multi-folder tools
 // and the agent-message rule; v24: Watchman merges the PR itself, the agent no longer does; v25: record_decision;
-// v26: board #1170, the gist of a reply in bold; v27: spec 2026-12-10
-// checkpoints §4, doc_type design and the order design, spec, plan).
+// v26: board #1170, the gist of a reply in bold;
+// v27: board #1260, a decision with long context is a review with questions;
+// v28: ask #1168, the reader line names only image descriptions — Watchtower
+// never opens links; v29: spec 2026-12-10 checkpoints §4, doc_type design and
+// the order design, spec, plan).
 func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
-	if !strings.Contains(content, "\n"+MarkerKey+": v27\n") {
-		t.Fatalf("the skill must carry %s: v27", MarkerKey)
+	if !strings.Contains(content, "\n"+MarkerKey+": v29\n") {
+		t.Fatalf("the skill must carry %s: v29", MarkerKey)
 	}
 	start := strings.Index(content, "## Finishing a session")
 	if start < 0 {
@@ -258,11 +261,11 @@ func TestWorkbenchSkill_AskingTheOwnerTeachesLevelsAndDiscipline(t *testing.T) {
 	}
 }
 
-// DEV-04 across every previous version (v1..v26 → v27): a copy we wrote
+// DEV-04 across every previous version (v1..v28 → v29): a copy we wrote
 // and the owner never touched is upgraded; an edited one is kept,
 // byte-identical, as drifted.
 func TestWorkbenchSkill_UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne(t *testing.T) {
-	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md"} {
+	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md", "watchtower-workbench-v27.md", "watchtower-workbench-v28.md"} {
 		prev, err := os.ReadFile(filepath.Join("testdata", fixture))
 		if err != nil {
 			t.Fatal(err)
@@ -314,7 +317,8 @@ func assertUpgradeLayout(t *testing.T, fixture, folder string, want State, rep W
 		fixture == "watchtower-workbench-v20.md" || fixture == "watchtower-workbench-v21.md" ||
 		fixture == "watchtower-workbench-v22.md" || fixture == "watchtower-workbench-v23.md" ||
 		fixture == "watchtower-workbench-v24.md" || fixture == "watchtower-workbench-v25.md" ||
-		fixture == "watchtower-workbench-v26.md"
+		fixture == "watchtower-workbench-v26.md" || fixture == "watchtower-workbench-v27.md" ||
+		fixture == "watchtower-workbench-v28.md"
 	if want == StateUpdated || splitCore {
 		if rep.Flow.State != StateInstalled || rep.SingleFileLayout {
 			t.Fatalf("%s %s: flow %+v single=%v, want the preset installed", want, fixture, rep.Flow, rep.SingleFileLayout)
@@ -954,9 +958,25 @@ func TestWorkbenchSkillV26_GistOfAReplyInBold(t *testing.T) {
 	}
 }
 
-// Pack v27 (spec 2026-12-10 checkpoints §4): doc_type design, and the order
+// Pack v27 (board #1260): a decision whose context does not fit the summary
+// is a review of a document with questions, answered without a verdict.
+func TestWorkbenchSkillV27_DecisionWithLongContext(t *testing.T) {
+	_, body := WorkbenchSkill()
+	content := string(body)
+	for _, want := range []string{
+		"or a decision that needs a document (`kind: review`, `doc_path`, `doc_type: other` and `questions`)",
+		"a decision whose context does not fit the 2000-character summary",
+		"a review with questions answered without a verdict is a decision",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("the skill never says %q", want)
+		}
+	}
+}
+
+// Pack v29 (spec 2026-12-10 checkpoints §4): doc_type design, and the order
 // ask_owner keeps.
-func TestWorkbenchSkillV27_DesignSpecPlanOrder(t *testing.T) {
+func TestWorkbenchSkillV29_DesignSpecPlanOrder(t *testing.T) {
 	_, body := WorkbenchSkill()
 	section := skillSection(t, string(body), "Asking the owner")
 	for _, want := range []string{"**Design, spec, plan — in this order:**",

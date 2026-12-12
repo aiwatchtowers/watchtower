@@ -88,10 +88,11 @@ func nonNilAnswers(in []asks.QuestionAnswer) []asks.QuestionAnswer {
 	return out
 }
 
-// AnswerProblem is the first rule Go's reader would refuse a to an ask of
-// kind with p for (asks.ParseAnswer then asks.ValidateAnswer): an answer with
-// a problem is never written, or get_ask would fail on it for good.
-func AnswerProblem(kind string, p asks.Payload, a asks.Answer) error {
+// AnswerProblem is the first rule for which Go's reader (asks.ParseAnswer
+// then asks.ValidateAnswer) would refuse a as the answer to an ask of kind,
+// stored docType and payload p: an answer with a problem is never written,
+// or get_ask would fail on it for good.
+func AnswerProblem(kind, docType string, p asks.Payload, a asks.Answer) error {
 	if kind == db.AskKindFolder {
 		// A folder suggestion's answer acts on the Mac (put the folder on
 		// the bench, quiet, decline); a bare note from the phone would close
@@ -106,5 +107,5 @@ func AnswerProblem(kind string, p asks.Payload, a asks.Answer) error {
 	if err != nil {
 		return err
 	}
-	return asks.ValidateAnswer(kind, p, parsed)
+	return asks.ValidateAnswer(kind, docType, p, parsed)
 }

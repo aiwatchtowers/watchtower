@@ -1,8 +1,10 @@
 import AppKit
 import GRDB
+import ChatUI
 import SwiftUI
 import XCTest
 @testable import WatchtowerDesktop
+import WatchtowerChatText
 import WatchtowerCore
 import WatchtowerTestSupport
 
@@ -248,7 +250,8 @@ enum SpecReviewShotFixtures {
         loop: Bool = false,
         loopEnd: String = "timeout",
         loopRound: Int = 3,
-        ownerItems: Bool = false
+        ownerItems: Bool = false,
+        payload: String? = nil
     ) throws -> SpecReviewModel {
         if let entry = built[key] { return entry.model }
         let (pool, path) = try TestDatabase.createPool()
@@ -262,6 +265,9 @@ enum SpecReviewShotFixtures {
                     summary = 'Second round: the expiry is now in Goal.', changes = ?
                 WHERE id = ?
                 """, arguments: [snapshot, changes, id])
+            if let payload {
+                try db.execute(sql: "UPDATE owner_asks SET payload = ? WHERE id = ?", arguments: [payload, id])
+            }
             try db.execute(sql: """
                 INSERT INTO spec_reviews (ask_id, status, reason, model, result, queued_at)
                 VALUES (?, ?, ?, 'opus', ?, '2026-10-25T10:00:00Z')
@@ -371,6 +377,37 @@ enum SpecReviewShotFixtures {
             model.phase = .chapters
             model.chapterKey = "ch:2"
             return withFooter(model, SpecReviewView(model: model) {})
+        }
+    }
+
+    /// The ask's unanswered question above the verdicts, over a chapter:
+    /// the drawer's own panel, card and answer bar (board #2787).
+    static func openQuestion() -> AnyView {
+        view {
+            let model = try model("question", status: "done", withResult: true, payload: """
+                {"questions":[{"id":"q1","question":"May a muted channel still show mentions?","options":[
+                {"label":"No, stay silent","description":"As agreed in the first round."},
+                {"label":"Yes, mentions only","description":"A mention lifts the mute for one message."}]}]}
+                """)
+            model.phase = .chapters
+            model.chapterKey = "ch:1"
+            let ask = model.ask
+            let draft = OwnerAskDrawer.questionDraft(
+                picks: .constant([:]), editable: true, onKey: nil, fieldFocus: nil, stop: nil, onLeaveField: nil, explain: nil
+            )
+            return AnyView(VStack(spacing: 0) {
+                SpecReviewView(model: model) {}
+                    .environment(\.specReviewThreads, threads([:]))
+                    .frame(maxHeight: .infinity)
+                Divider()
+                SpecReviewQuestionsPanel(model: model) {
+                    QuestionPartView(card: ChatQuestionCard(questions: ask.payload.questions), draft: draft)
+                        .environment(\.chatUIStyle, DesignKitChatStyle(look: .ask))
+                }
+                Divider()
+                OwnerAskAnswerBar(asks: model.asks, ask: ask, showsVerdicts: false, specReview: model, statusLine: "")
+            }
+            .background(Color(nsColor: .textBackgroundColor)))
         }
     }
 

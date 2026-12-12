@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import WatchtowerChatText
 import WatchtowerTestSupport
 @testable import WatchtowerCore
 
@@ -118,5 +119,46 @@ final class OwnerAskTests: XCTestCase {
         let five = #"{"questions":[{"id":"1","question":"Q?","options":[{"label":"A"},{"label":"B"},{"label":"C"},{"label":"D"},{"label":"E"}]}]}"#
         XCTAssertThrowsError(try OwnerAskPayload.decode(one))
         XCTAssertThrowsError(try OwnerAskPayload.decode(five))
+    }
+
+    private struct VerdictCase {
+        let name: String
+        let kind: OwnerAskKind
+        let docType: String
+        let payload: OwnerAskPayload
+        let want: Bool
+    }
+
+    private func reviewRow(docType: String) throws -> OwnerAsk {
+        try OwnerAsk(row: Row([
+            "id": 9, "project_id": 1, "kind": "review", "level": "full", "origin": "agent", "title": "Ask",
+            "status": "open", "payload": Self.twoOptions, "doc_type": docType
+        ]))
+    }
+
+    /// The same eight rows as Go's `TestVerdictOptional` (internal/asks):
+    /// a review with a question and a doc_type other than design, spec or
+    /// plan may be answered without a verdict.
+    func testIsVerdictOptional() throws {
+        let one = OwnerAskPayload(questions: [
+            ChatQuestion(id: "1", question: "Which?", options: [.init(label: "A"), .init(label: "B")])
+        ])
+        let none = OwnerAskPayload(questions: [])
+        let check = OwnerAskPayload(checklist: [OwnerAskCheckItem(id: "1", text: "Launch")])
+        let cases = [
+            VerdictCase(name: "review with a question, other", kind: .review, docType: "other", payload: one, want: true),
+            VerdictCase(name: "review with a question, no doc_type", kind: .review, docType: "", payload: one, want: true),
+            VerdictCase(name: "review with a question, spec", kind: .review, docType: "spec", payload: one, want: false),
+            VerdictCase(name: "review with a question, plan", kind: .review, docType: "plan", payload: one, want: false),
+            VerdictCase(name: "review with a question, design", kind: .review, docType: "design", payload: one, want: false),
+            VerdictCase(name: "review without questions, other", kind: .review, docType: "other", payload: none, want: false),
+            VerdictCase(name: "question with questions", kind: .question, docType: "", payload: one, want: false),
+            VerdictCase(name: "check", kind: .check, docType: "", payload: check, want: false)
+        ]
+        for row in cases {
+            XCTAssertEqual(OwnerAsk.verdictOptional(kind: row.kind, docType: row.docType, payload: row.payload), row.want, row.name)
+        }
+        XCTAssertTrue(try reviewRow(docType: "other").isVerdictOptional, "the row's kind, doc_type and payload")
+        XCTAssertFalse(try reviewRow(docType: "spec").isVerdictOptional, "a spec review always needs a verdict")
     }
 }

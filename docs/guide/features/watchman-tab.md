@@ -51,7 +51,7 @@ replaces: [watchman-journal]
 changed: The journal moved from the Inbox into each workbench's **Watchman** tab.
 -->
 
-Home's **Journal ›** opens the **Watchman** tab of the workbench Watchman worked in last; a session's **Journal** opens its own workbench's tab. Each session group lists what Watchman chose, why and how sure it was (**Unsure** in this version). A parked item says why and has **Open session**. What waits for your hands (a hard limit, a failure, a stopped agent) also stays in **Inbox → Watchman** under **WAITING FOR YOU**, whose **Open the journal** brings you here.
+Home's **Journal ›** opens the **Watchman** tab of the workbench Watchman worked in last; a session's **Journal** opens its own workbench's tab. Each session group lists what Watchman chose, why and how sure it was (**Unsure** in this version). A parked item says why and has **Open session**. What waits for your hands (a hard limit, a failure, a stopped agent, a review with questions) also stays in **Inbox → Watchman** under **WAITING FOR YOU**, whose **Open the journal** brings you here.
 
 ### OK and Correct…
 <!-- learn

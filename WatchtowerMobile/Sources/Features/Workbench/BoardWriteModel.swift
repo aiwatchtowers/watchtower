@@ -167,6 +167,8 @@ struct NewBoardTargetDraft: Equatable {
         }
     }
     var priority = WorkbenchTargetPriority.medium
+    /// The staged images' uploads, set at Add.
+    var uploadIDs: [String] = []
 
     init(workbenchID: Int64, parentID: Int64? = nil) {
         self.workbenchID = workbenchID
@@ -180,7 +182,8 @@ struct NewBoardTargetDraft: Equatable {
         guard let text = CommentDraft.trimmed(title) else { return nil }
         let intent = intent.trimmingCharacters(in: .whitespacesAndNewlines)
         return try BoardTargetCreateParams(
-            workbenchID: workbenchID, parentID: parentID, text: text, intent: intent, priority: priority
+            workbenchID: workbenchID, parentID: parentID, text: text, intent: intent, priority: priority,
+            uploadIDs: uploadIDs.isEmpty ? nil : uploadIDs
         ).wireParams()
     }
 

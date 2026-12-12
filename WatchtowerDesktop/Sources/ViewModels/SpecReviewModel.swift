@@ -77,7 +77,13 @@ final class SpecReviewModel {
     /// The first ask of this ask's review chain: the middle part of its
     /// threads' keys (`SpecReviewThreadKey`). The ask itself until loaded.
     private(set) var rootAskID: Int64
-    var phase: ReviewPhase = .meaning
+    var phase: ReviewPhase = .meaning {
+        // Answered questions fold away on the next step, never under the
+        // owner's hand while they pick or type.
+        didSet { if phase != oldValue, !questionsUnanswered { questionsOpen = false } }
+    }
+    /// The questions panel above the verdicts is unfolded.
+    var questionsOpen = true
     var chapterKey: String?
     var lastError: String?
     /// The footer's Approve asked to confirm (unmarked findings, or an
@@ -467,8 +473,14 @@ final class SpecReviewModel {
     /// spec), so Meaning shows the list for a spec only.
     var showsDecisions: Bool { ask.docType != "plan" }
 
-    /// The ask's questions, answered on Summary beside the findings.
+    /// The ask's questions, answered above the verdicts on every step.
     var hasQuestions: Bool { !ask.payload.questions.isEmpty }
+
+    /// A question of the ask still has no answer in the draft.
+    var questionsUnanswered: Bool {
+        let picks = draft.picks
+        return ask.payload.questions.contains { (picks[$0.id] ?? .init()).isEmpty }
+    }
 
     /// The reviewed document's file name, for the screen's title.
     var docName: String { (ask.docPath as NSString).lastPathComponent }
@@ -546,7 +558,7 @@ final class SpecReviewModel {
     }
 
     /// Why Send and Approve are off, in the owner's words: the ask's
-    /// questions are not all answered (they sit on Summary), or the note is
+    /// questions are not all answered (they sit above the verdicts), or the note is
     /// too long. Nil when the answer can go. Read on every Answer body
     /// evaluation, so it checks the draft alone: the marks' comments always
     /// carry their finding's text, never a blank body, so they add no
@@ -554,9 +566,9 @@ final class SpecReviewModel {
     var answerBlocker: String? {
         var answer = draft.answer(for: ask)
         answer.verdict = .approved
-        guard let problem = answer.problem(kind: ask.kind, payload: ask.payload) else { return nil }
+        guard let problem = answer.problem(kind: ask.kind, docType: ask.docType, payload: ask.payload) else { return nil }
         switch problem {
-        case .questionUnanswered, .emptyQuestionAnswer: return "Answer the ask's questions on Summary first"
+        case .questionUnanswered, .emptyQuestionAnswer: return "Answer the agent's questions above first"
         case .noteTooLong: return "Shorten the note to \(OwnerAskAnswerProblem.maxNoteRunes) characters"
         default: return "This answer cannot be sent: \(problem.message)"
         }

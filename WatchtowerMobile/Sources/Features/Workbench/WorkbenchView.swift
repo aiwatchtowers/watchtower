@@ -80,7 +80,7 @@ struct WorkbenchView: View {
             }
         }
         .sheet(isPresented: $addingTarget) {
-            NewBoardTargetSheet(replica: replica, writer: writer, workbenchID: workbenchID)
+            NewBoardTargetSheet(replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: workbenchID))
         }
         .sheet(isPresented: $startingSession) {
             StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { openSession = SessionRoute(id: $0) }

@@ -560,7 +560,7 @@ func TestScanWatchmanItem_GarbledOwnerMergeCard(t *testing.T) {
 	assert.Equal(t, taskCard, *readItem(t, d, it.ID).OwnerMergeCard)
 }
 
-// The CHECK of 00222: a gesture is check or settle.
+// The CHECK of 00223: a gesture is check or settle.
 func TestOwnerMergeAskCheck(t *testing.T) {
 	d := openTestDB(t)
 	_, it := leasedMergeItem(t, d)
