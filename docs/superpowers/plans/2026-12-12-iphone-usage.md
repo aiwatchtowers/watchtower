@@ -96,7 +96,7 @@ func usageSpendPeriod(r usageLLMReport) sources.UsageSpendPeriod
   - `key`, `label`, `percent` (rounded to an int) and `resets_at` are copied; `window_mins` = `WindowDurationMinutes` (null when nil).
   - `primary` = key is `session` or `weekly_all`.
   - `projection_state` and `hit_at` are copied only when `Projection.Drawable`; otherwise `""` and null.
-- `plans_enabled` = `PlansEnabled()`. An error reads as `true`, because a config read failure is storage, not feature-off (`cmd/usage_plans.go:82`).
+- `plans_enabled` = `PlansEnabled()`. An error reads as `true`, because a config read failure is storage, not feature-off. This copies the existing rule of `watchtower usage plans` (`cmd/usage_plans.go:82`). Then `ReadStatus` gets `enabled=true` and the stored numbers stay visible. Reading it as `false` would hide real limits behind a false "Plan limits are off". Test: `TestUsagePlansEnabledErrorReadsAsOn`.
 - Plans are still read when `plans_enabled` is false: `ReadStatus` gets `enabled=false` and returns state `disabled` → `off`.
 - `spend`: null when `Spend` is nil or fails. `spend_error` is then `unavailable` (nil func) or `failed` (an error); the error text is logged on the Mac, never published.
 
@@ -106,6 +106,7 @@ func usageSpendPeriod(r usageLLMReport) sources.UsageSpendPeriod
   - `TestUsagePlanReadFailureIsPerProvider` (F5): the Codex table is dropped (`DROP TABLE codex_plan_usage_status`) → Codex `state: error, reason: storage`; Claude and spend are intact.
   - `TestUsagePlansOffStillPublishesSpend` (F6): `PlansEnabled` returns false → `plans_enabled: false`, the provider states are `off`, and spend is present.
   - `TestUsageNoStatusRowIsNotFetched`: empty tables → both providers `unavailable` / `not_fetched`.
+  - `TestUsagePlansEnabledErrorReadsAsOn`: `PlansEnabled` returns an error → `plans_enabled: true`, and the stored Claude row is published as `ok`.
   - `TestUsagePayloadIsCapped` (F11): 25 limits and a 120-character label → 20 limits, `limits_more: 5`, and the label is clipped to 80 with `label_clipped: true`.
   - `TestUsageSourceThrottlesRebuilds` (F10): inside `synctest.Test`, with a counting `Spend`, call `Items` 5 times within 59 s → 1 spend call; advance to 61 s and call again → 2.
   - `TestUsageSourceRebuildsAfterRestart` (F3): two source instances over the same DB give equal payloads, and the second builds on its first `Items`.
@@ -122,14 +123,15 @@ func usageSpendPeriod(r usageLLMReport) sources.UsageSpendPeriod
   - `usageSpendPeriod` sets:
     - `Watchtower` = `r.Watchtower.Totals.CostUSD`, `OwnAutomations` = `r.OwnAutomations.Totals.CostUSD`, `Chats` = `r.Chats.CostUSD`, `Workbenches` = `r.Workbenches.Totals.CostUSD`;
     - `CostUSD` = the sum of the non-nil ones (nil when all four are nil);
-    - `CostIsLowerBound` = some section nil while another is not, or any section's own lower-bound flag;
+    - `CostIsLowerBound` = any section's own `CostIsLowerBound` (that is, some call had no price: `noPrice > 0`). A section whose `CostUSD` is nil only because it had no calls adds nothing and sets no flag. The spec's "a null section … sets `cost_is_lower_bound`" is narrowed to this;
     - `CostIsEstimate` = any section's estimate flag;
     - `Tokens` = Input+CacheRead+CacheWrite+Output over `PageTotal` plus `Workbenches.Totals`;
     - `Calls` = `PageTotal.Calls + Workbenches.Totals.Calls`.
   - In `cmd/sync.go`, next to `o.Activity`: `o.PlanUsageEnabled = planUsageEnabled; o.UsageSpend = hubUsageSpend(cfg)`.
 - [ ] **Step 6: Test `cmd`.** `cmd/hub_usage_test.go::TestUsageSpendPeriodSumsFourSections`:
   - Sections 1.10 / 0.40 / 1.20 / 0.50 → `CostUSD` 3.20 (compare within 1e-9); the token and call sums match.
-  - With `Chats.CostUSD` nil → 2.00 and `CostIsLowerBound` true.
+  - Chats with 0 calls (`CostUSD` nil, own flag false) → 2.00 and `CostIsLowerBound` **false**.
+  - Chats with calls but no price (`CostUSD` nil, own `CostIsLowerBound` true) → 2.00 and `CostIsLowerBound` true.
   - All nil → `CostUSD` nil.
 - [ ] **Step 7: Run the inner loop.**
   - `go test ./internal/hub/... ./internal/planusage` → PASS.
@@ -183,38 +185,54 @@ public struct UsageSpendCard: Equatable, Sendable { total: String; meta: String;
 ```
 Decode through `RelayCoder.makeDecoder()` (snake_case keys, ISO dates).
 
-**Copy rules (from the mockup):**
-- **Line:**
-  - Built as `"◔ " + parts.joined(" · ")`. The parts are, in order:
-    - Claude `"Claude 5h N% · week N%"` from `session`/`weekly_all`, only when its state is `ok`;
-    - Codex `"Codex Xh N%"` from the most restrictive limit (the first at 100 %, else a will_hit one, else the highest percent), only when `ok`. If Claude is absent, Codex shows its 5h and week like Claude;
-    - `"today $X.XX"` from the `today` period when spend is present.
-  - With `plans_enabled` false, the line is `"◔ AI today $X.XX"`.
-  - When stale, the plan parts are replaced by `"Limits as of HH:mm"` (from the oldest `fetched_at`) and the tone is `.stale`.
-- **Tone:** the line's tone is the maximum `limitTone` over the shown limits.
+**Copy rules (from the mockup, frame 2 "line states"):**
+- **Provider parts.**
+  - A provider is *shown* when its state is `ok`.
+  - It is *stale* when `fetched_at` is more than 15 minutes old or `towerAway`. Staleness is per provider (F2).
+  - Fresh Claude → `"Claude 5h N% · week N%"` from `session`/`weekly_all`.
+  - Fresh Codex → `"Codex N%"`, from the most restrictive limit: the first at 100 %, else a drawable will_hit, else the highest percent. This matches the mockup's `Codex 18%` and the Mac menu bar. If Claude is not shown, Codex uses Claude's long form `"Codex 5h N% · week N%"` (F7).
+  - A provider with a limit at 100 % → `"<Provider> <window> 100% · resets HH:mm"` for that limit. `<window>` is `5h`, `week`, or `Nh`/`Nd` from `window_mins`. `· resets HH:mm` is left out when `resets_at` is null. Mockup: `"◔ Claude 5h 100% · resets 16:30 · Codex 18%"`.
+  - A stale provider → the short form `"<Provider> N%"`, where N is the highest percent of its primary limits, or of all limits when it has no primary one.
+- **Line.** Built as `"◔ " + parts.joined(" · ")`:
+  1. Every shown provider is stale → `["Limits as of HH:mm"]` (oldest `fetched_at` among them), then each provider's short form. No spend part. Tone `.stale`. Mockup: `"◔ Limits as of 14:05 · Claude 42% · Codex 18%"`.
+  2. Otherwise the provider parts in order: Claude, then Codex. A stale one among fresh ones gets its short form with `" as of HH:mm"`; it is untoned and adds nothing to the line's tone. Then `"today $X.XX"` when spend is present and no provider is at 100 %. The mockup drops spend in the reached state.
+  3. No provider shown (plans off, `not_fetched`, `unavailable`, `error`) and spend present → `"◔ AI today $X.XX"`. Mockup frame "Plan limits off on the Mac, or no numbers yet".
+  4. No provider shown and no spend → no line.
+- **Tone:** the line's tone is the maximum `limitTone` over the shown fresh limits.
   - `.critical` if percent ≥ 100.
   - `.warning` if percent ≥ 80, or `projectionState == "will_hit"` and `hitAt > now` and (`resetsAt == nil` or `hitAt < resetsAt`).
   - Otherwise `.normal`.
-- **Tile:**
-  - `"Claude N% · Codex N%"` (Claude = max(session, weekly_all), Codex = the most restrictive), with the same tone.
-  - With no snapshot: `"Off by your organization's policy"` when `policyOff`, otherwise `"Not on this Mac yet"`, tone `.normal`.
+- **Tile subtitle**, always the line's tone:
+  - Fresh providers shown → `"Claude N% · Codex N%"`, listing only the shown ones. Claude = max(session, weekly_all); Codex = the most restrictive.
+  - Every shown provider stale → `"Limits as of HH:mm"`, `.stale`.
+  - No provider shown, `plans_enabled` false → `"Plan limits are off on the Mac"`.
+  - No provider shown, plans on → `"AI today $X.XX"` when spend is present, else `"No numbers yet"`.
+  - No snapshot → `"Off by your organization's policy"` when `policyOff`, otherwise `"Not on this Mac yet"`, `.normal`.
+- **Spend card:**
+  - `total` = `"$X.XX"`, with no prefix (D8).
+  - `meta` = `"1.2M tokens · 214 calls"`, plus `" · some calls have no price"` when `cost_is_lower_bound`, plus `" · partly estimated"` when `cost_is_estimate`.
+  - A null `cost_usd` with calls → total `"—"` and meta `" · no price"`.
+  - The rows use the same `$X.XX` format. A null section shows `"—"`. The Workbenches row is prefixed `"≈ "`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `UsageSnapshotTests.testDecodesTheGoFixture`: read `../../../internal/hub/slices/sources/testdata/usage_tower.json` via `#filePath` (the `GoldenRoundTripTests` precedent); assert Claude session 42 % `primary`, `projectionState == "will_hit"`, and the today total 3.20.
   - `UsagePresentationTests`, each with fixed dates:
     - `testLineNormal` → `"◔ Claude 5h 42% · week 61% · Codex 18% · today $3.20"`, `.normal`;
     - `testEightyPercentIsWarning`;
-    - `testHundredIsCritical`;
+    - `testHundredIsCritical` → `"◔ Claude 5h 100% · resets 16:30 · Codex 18%"`, `.critical`;
     - `testWillHitBeforeResetIsOrange` / `testWillHitAfterResetIsNormal` (F15);
-    - `testAwayTowerShowsAsOfUntoned` (F1);
+    - `testAwayTowerShowsAsOfUntoned` (F1) → `"◔ Limits as of 14:05 · Claude 42% · Codex 18%"`, `.stale`;
+    - `testOneProviderStaleKeepsTheOther` (F2): Claude fetched 2 min ago, Codex fetched 20 min ago → `"◔ Claude 5h 42% · week 61% · Codex 18% as of 13:40 · today $3.20"`; the tone comes from Claude only;
     - `testStaleProviderAfter15Minutes` (F2: 14 min → normal, 16 min → stale);
     - `testPlansOffLine` (F6) → `"◔ AI today $3.20"`;
     - `testAPIKeyClaudeLeftOutOfLine` (F7) → `"◔ Codex 5h 18% · week 33% · today $3.20"`;
-    - `testNotFetchedProviderCopy`;
+    - `testNotFetchedProviderCopy`: both `not_fetched` with spend → line `"◔ AI today $3.20"`, tile `"AI today $3.20"`; the card's status line names "not fetched yet";
     - `testCountedSinceWhenLedgerIsYounger` (30d with `ledgerSince` 2 Dec, now 12 Dec → `"Counted since 2 Dec"`);
     - `testLimitWithoutResetHasNoResetText`;
     - `testTileFollowsLineTone`;
     - `testTilePolicyOffAndOldMac`;
+    - `testTileWithSnapshotButNoNumbers`: plans off → `"Plan limits are off on the Mac"`; all stale → `"Limits as of HH:mm"`, `.stale`; plans on, nothing fetched, no spend → `"No numbers yet"`;
+    - `testLowerBoundAndEstimateShowInMeta`: `cost_is_lower_bound` → meta ends `" · some calls have no price"`; `cost_is_estimate` → `" · partly estimated"`; the total keeps no prefix;
     - `testSpendRowsOrderAndWorkbenchMark` (Workbenches value starts with `"≈ "`; the total has no `≈`).
   - F9 is already covered by `SliceKindTests.testUnknownKindIsStoredButNotSurfaced`; add nothing for it.
 - [ ] **Step 2: Run them and see them fail.** `make kit-test FILTER='UsageSnapshotTests|UsagePresentationTests|SliceKindTests'` → FAIL.

@@ -85,7 +85,7 @@ agentlog.db ───────┘
 - `projection_state` and `hit_at` are copied from the limit's `projection` in `PublicStatus` (`idle`, `collecting`, `safe`, `will_hit` or `hit`). They drive the orange tone only (D10); no forecast line is drawn (D2). An unknown state reads as no projection.
 - `primary` marks the 5-hour and week windows of the primary bucket. Like the Mac, the phone's line uses them for Claude and, for Codex, the most restrictive bucket: the one at 100 % first, otherwise the highest percent.
 - **Caps** (`clip.go`): at most 20 limits per provider, the rest counted in `limits_more`; `label` and `plan` at most 80 characters, with the `<field>_clipped` flag. The record stays far below `secure.MaxEnvelopeBytes`.
-- `cost_usd`, `tokens` and `calls` total all four sections (D8): the report's `page_total` plus its `workbenches` section. `cost_is_estimate` is set when any priced part is an estimate. A section cost is `null` when no call in it had a price, as in the CLI; a null section adds nothing, and the total then sets `cost_is_lower_bound`.
+- `cost_usd`, `tokens` and `calls` total all four sections (D8): the report's `page_total` plus its `workbenches` section. `cost_is_estimate` is set when any priced part is an estimate. A section cost is `null` when no call in it had a price, as in the CLI; a null section adds nothing. The total sets `cost_is_lower_bound` only when some section's own flag says a call had no price; a section with no calls sets nothing (plan review, ask #2392).
 
 ### Kit (`WatchtowerKit`)
 
