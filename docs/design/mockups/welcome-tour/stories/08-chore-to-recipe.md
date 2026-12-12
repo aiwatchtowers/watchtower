@@ -4,16 +4,17 @@ The stories played on the circle in `b-v3.html`. The ball flies into each module
 
 | # | Time | Device | Module | Sources | Saved | Text |
 |---|------|--------|--------|---------|-------|------|
-| 1 | 10:00 | Mac | Automations | — | 5 min | You describe it in words: tell me when a ticket sits blocked for three days. |
-| 2 | — | Mac | Automations | — | 10 min | A dry run on your own data draws the card before you save. |
+| 1 | 10:00 | Mac | Automations | — | 5 min | For the second time this month a release stalled because a ticket sat blocked for days and nobody noticed. You describe a rule in words: tell me when a ticket sits blocked for three days. |
+| 2 | — | Mac | Automations | in: Jira | 30 min | A dry run on your own data finds two such tickets right now. One blocks Friday’s release. |
 | 3 | — | Mac | Automations | — | 5 min | You confirm what it may read and write; it gets a budget. |
-| 4 | 3 days later | Mac | Inbox | in: Jira | 20 min | After a sync a card arrives: a ticket blocked for three days, with Nudge the owner. |
-| 5 | 09:01 | iPhone | Inbox | out: Slack | 5 min | You tap Nudge on the iPhone and approve the drafted message; it goes to Slack as you. |
+| 4 | 10:15 | Mac | Inbox | out: Slack | 15 min | Nudge the owners of both tickets; the messages go out as you after your OK. |
+| 5 | 3 days later | Mac | Inbox | in: Jira | 20 min | After a sync a card arrives: another ticket stuck, its owner on holiday. The graph knows who covers for them. |
+| 6 | 09:01 | iPhone | Inbox | out: Slack | 5 min | You tap Nudge on the iPhone; the message goes to the person covering, as you. |
 
-**Payoff:** The watching is automatic; the deciding stays yours.
+**Payoff:** The watching is automatic and caught a blocked release on day one; the deciding stays yours.
 
-**What you saved: 45 min**
+**What you saved: 1 h 20 min**
 
 - Checking blocked tickets: 30 min a day
-- Nudges written by hand: 0
+- Friday release: saved
 - Setup: 10 minutes, once
