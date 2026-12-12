@@ -2,6 +2,8 @@ package sources
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"math"
 	"slices"
@@ -24,16 +26,14 @@ const (
 	maxUsagePlan   = 80
 )
 
-// usageMinGap is the default rebuild gap: a little under the publisher's
-// FullDiffEvery, because `built` is stamped part-way through a cycle and a
-// gap equal to the period would make the next full diff serve the cache and
-// slip the rebuild to the one after. With the slack every full diff at least
-// usageMinGap after the last build rebuilds, so a change reaches the phone
-// within about one full-diff period (60 s).
-const usageMinGap = hubslices.FullDiffEvery - usageGapSlack
-
-// usageGapSlack absorbs the jitter between full-diff cycles.
-const usageGapSlack = 5 * time.Second
+// usageMinGap is the default rebuild gap: half the publisher's
+// FullDiffEvery. `built` is stamped part-way through a cycle, and a dirty
+// pass can rebuild between two full diffs, so a write right after a build is
+// served from the cache until a pass at least usageMinGap after that build:
+// the next full diff, or the one after it. A change therefore reaches the
+// phone within FullDiffEvery + usageMinGap (90 s) of the write, while the
+// ledger is still read at most twice a minute.
+const usageMinGap = hubslices.FullDiffEvery / 2
 
 // UsageSpend is the tower's AI spend the usage record carries: the LLM
 // usage report (`watchtower usage llm`) reduced to totals, one period each.
@@ -66,7 +66,7 @@ type UsageOptions struct {
 	// Spend (nil = spend_error "unavailable") builds the AI spend.
 	Spend  func(ctx context.Context, now time.Time) (UsageSpend, error)
 	Now    func() time.Time
-	MinGap time.Duration // 0 = usageMinGap (55 s)
+	MinGap time.Duration // 0 = usageMinGap (30 s)
 }
 
 // Usage is the `usage` slice (#2819), one record `usage-tower`: the Claude
@@ -74,8 +74,8 @@ type UsageOptions struct {
 // fetched here, never written) and the tower's AI spend for today, 7 days
 // and 30 days. Every commit marks the kind dirty and the spend reads the
 // whole ledger, so the payload is rebuilt at most once per MinGap; in
-// between Items serves the last one (a change shows within about one
-// full-diff period). A failed plan read is that provider's
+// between Items serves the last one (a change shows within one full-diff
+// period plus the gap). A failed plan read is that provider's
 // `error`/`storage`, a failed spend `spend: null` with a spend_error class:
 // no error text reaches the phone. Wire shape: the Kit's UsageSnapshot.
 func Usage(o UsageOptions) hubslices.Source {
@@ -236,7 +236,7 @@ func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePl
 	for _, l := range limits {
 		ul := usageLimit{WindowMins: l.WindowDurationMinutes, Percent: int(math.Round(l.Percent)),
 			ResetsAt: wireTime(l.ResetsAt), Primary: usagePrimary(l.Key)}
-		ul.Key, ul.KeyClipped = clipText(l.Key, maxUsageKey)
+		ul.Key, ul.KeyClipped = usageKey(l.Key)
 		ul.Label, ul.LabelClipped = clipText(l.Label, maxUsageLabel)
 		if l.Projection.Drawable {
 			ul.ProjectionState, ul.HitAt = l.Projection.State, wireTime(l.Projection.HitAt)
@@ -248,10 +248,27 @@ func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePl
 
 func usagePrimary(key string) bool { return key == "session" || key == "weekly_all" }
 
-// keepMostRestrictive drops the least telling limits past the cap: the
-// primary windows are kept first, then the highest percent (ties: the stored
-// order). The kept limits stay in their stored order, so the cap never
-// reorders what the phone shows; more is the number dropped (nil = none).
+// usageKey is the limit's key on the wire. A key past maxUsageKey runes
+// keeps its head and ends in "~" plus the first 8 hex digits of the full
+// key's SHA-256: two long keys of one bucket that differ only in the cut
+// tail stay distinct, and a key reads the same on every rebuild.
+func usageKey(key string) (string, *bool) {
+	runes := []rune(key)
+	if len(runes) <= maxUsageKey {
+		return key, nil
+	}
+	sum := sha256.Sum256([]byte(key))
+	digest := hex.EncodeToString(sum[:4])
+	clipped := true
+	return string(runes[:maxUsageKey-1-len(digest)]) + "~" + digest, &clipped
+}
+
+// keepMostRestrictive drops the least telling limits past the cap. It ranks
+// a reached window (100 %) first, then a drawable will_hit projection by
+// the earliest hit, then the primary windows, then the highest percent;
+// ties keep the stored order. The kept limits come back in their stored
+// order, so the cap never reorders what the phone shows; more is the number
+// dropped (nil = none).
 func keepMostRestrictive(limits []planusage.PublicLimit, limit int) ([]planusage.PublicLimit, *int) {
 	if len(limits) <= limit {
 		return limits, nil
@@ -261,20 +278,7 @@ func keepMostRestrictive(limits []planusage.PublicLimit, limit int) ([]planusage
 		idx[i] = i
 	}
 	slices.SortStableFunc(idx, func(i, j int) int {
-		a, b := limits[i], limits[j]
-		if pa, pb := usagePrimary(a.Key), usagePrimary(b.Key); pa != pb {
-			if pa {
-				return -1
-			}
-			return 1
-		}
-		switch {
-		case a.Percent > b.Percent:
-			return -1
-		case a.Percent < b.Percent:
-			return 1
-		}
-		return 0
+		return compareRestrictive(limits[i], limits[j])
 	})
 	kept, _ := clipList(idx, limit)
 	kept = slices.Clone(kept)
@@ -285,6 +289,50 @@ func keepMostRestrictive(limits []planusage.PublicLimit, limit int) ([]planusage
 	}
 	more := len(limits) - len(out)
 	return out, &more
+}
+
+// compareRestrictive orders a before b (-1) when a is the more telling limit.
+func compareRestrictive(a, b planusage.PublicLimit) int {
+	if c := preferTrue(a.Percent >= 100, b.Percent >= 100); c != 0 {
+		return c
+	}
+	ha, hb := usageHit(a), usageHit(b)
+	if c := preferTrue(ha != nil, hb != nil); c != 0 {
+		return c
+	}
+	if ha != nil && hb != nil && !ha.Equal(*hb) {
+		return ha.Compare(*hb)
+	}
+	if c := preferTrue(usagePrimary(a.Key), usagePrimary(b.Key)); c != 0 {
+		return c
+	}
+	switch {
+	case a.Percent > b.Percent:
+		return -1
+	case a.Percent < b.Percent:
+		return 1
+	}
+	return 0
+}
+
+// usageHit is the time a drawable will_hit projection reaches the limit,
+// nil for any other projection.
+func usageHit(l planusage.PublicLimit) *time.Time {
+	if !l.Projection.Drawable || l.Projection.State != "will_hit" {
+		return nil
+	}
+	return l.Projection.HitAt
+}
+
+// preferTrue orders the side that is true first.
+func preferTrue(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	}
+	return 1
 }
 
 // usageState is PublicStatus.State on the wire: stale reads as ok (the

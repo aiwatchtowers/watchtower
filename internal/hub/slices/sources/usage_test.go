@@ -302,8 +302,8 @@ func TestUsagePayloadIsCapped(t *testing.T) {
 	if n := len([]rune(first.Label)); n != 80 || first.LabelClipped == nil || !*first.LabelClipped {
 		t.Fatalf("label %d runes, clipped %v", n, first.LabelClipped)
 	}
-	if n := len([]rune(first.Key)); n != 80 || first.KeyClipped == nil || !*first.KeyClipped {
-		t.Fatalf("key %d runes, clipped %v", n, first.KeyClipped)
+	if n := len([]rune(first.Key)); n != 80 || first.KeyClipped == nil || !*first.KeyClipped || first.Key[71] != '~' {
+		t.Fatalf("key %q (%d runes), clipped %v", first.Key, n, first.KeyClipped)
 	}
 	if c.Limits[1].LabelClipped != nil || c.Limits[1].KeyClipped != nil {
 		t.Fatalf("a short label or key is flagged: %+v", c.Limits[1])
@@ -332,6 +332,40 @@ func TestUsageCapKeepsPrimaryWindows(t *testing.T) {
 	if kept[18].Key != "session" || kept[19].Key != "weekly_all" {
 		t.Fatalf("primary windows dropped or moved: %s, %s", kept[18].Key, kept[19].Key)
 	}
+	// A reached window and a drawable will_hit one outrank 19 windows at
+	// 90 %; an undrawn will_hit counts for nothing.
+	soon, later := usageNow.Add(time.Hour), usageNow.Add(5*time.Hour)
+	willHit := func(key string, percent float64, at time.Time) planusage.PublicLimit {
+		return planusage.PublicLimit{Key: key, Percent: percent,
+			Projection: planusage.PublicProjection{State: "will_hit", Drawable: true, HitAt: &at}}
+	}
+	var many []planusage.PublicLimit
+	for i := range 19 {
+		many = append(many, planusage.PublicLimit{Key: fmt.Sprintf("weekly_scoped:h%02d", i), Percent: 90})
+	}
+	many = append(many,
+		willHit("weekly_scoped:late", 80, later),
+		willHit("weekly_scoped:soon", 42, soon),
+		planusage.PublicLimit{Key: "weekly_scoped:full", Percent: 100},
+		planusage.PublicLimit{Key: "weekly_scoped:hidden", Percent: 42,
+			Projection: planusage.PublicProjection{State: "will_hit", Drawable: false, HitAt: &soon}})
+	kept, more = keepMostRestrictive(many, maxUsageLimits)
+	keys := map[string]bool{}
+	for _, l := range kept {
+		keys[l.Key] = true
+	}
+	if !keys["weekly_scoped:soon"] || !keys["weekly_scoped:full"] || !keys["weekly_scoped:late"] || keys["weekly_scoped:hidden"] || *more != 3 {
+		t.Fatalf("kept %v, more %d", keys, *more)
+	}
+	if n := len(kept); kept[n-3].Key != "weekly_scoped:late" || kept[n-1].Key != "weekly_scoped:full" {
+		t.Fatalf("kept rows left the stored order: %v", kept[n-3:])
+	}
+	// Among will_hit windows the earlier hit is kept.
+	race := []planusage.PublicLimit{willHit("weekly_scoped:b-late", 10, later), willHit("weekly_scoped:a-soon", 10, soon)}
+	if got, _ := keepMostRestrictive(race, 1); got[0].Key != "weekly_scoped:a-soon" {
+		t.Fatalf("kept %s, want the earlier hit", got[0].Key)
+	}
+
 	if same, none := keepMostRestrictive(limits[:3], maxUsageLimits); len(same) != 3 || none != nil {
 		t.Fatalf("under the cap: %d, %v", len(same), none)
 	}
@@ -361,9 +395,51 @@ func TestUsageGapRebuildsOnEveryFullDiff(t *testing.T) {
 			}
 		}
 		step(0, 1)
-		step(30*time.Second, 1)
+		step(15*time.Second, 1)
 		step(hubslices.FullDiffEvery-time.Second, 2)
 		step(2*hubslices.FullDiffEvery-2*time.Second, 3)
+	})
+}
+
+// The worst case of the gap: a full pass builds, a dirty pass rebuilds, a
+// write lands a second later and is served from the cache, the next full
+// pass is still inside the gap; the one after delivers it, within
+// FullDiffEvery + gap of the write.
+func TestUsageWriteAfterARebuildShowsWithinAPeriodAndTheGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := openUsageDB(t)
+		written := int64(0)
+		spend := func(ctx context.Context, now time.Time) (UsageSpend, error) {
+			s, err := fakeUsageSpend(ctx, now)
+			s.Periods[0].Calls = written
+			return s, err
+		}
+		src := Usage(UsageOptions{DB: d, Spend: spend, Now: time.Now})
+		start := time.Now()
+		calls := func(at time.Duration) int64 {
+			t.Helper()
+			time.Sleep(time.Until(start.Add(at)))
+			return decodeUsage(t, usageItem(t, src)).Spend.Periods[0].Calls
+		}
+		gap := hubslices.FullDiffEvery / 2
+		calls(0)                   // a full pass builds
+		calls(gap + 7*time.Second) // a dirty pass rebuilds
+		write := gap + 8*time.Second
+		time.Sleep(time.Until(start.Add(write)))
+		written = 1
+		if got := calls(write + hubslices.Debounce); got != 0 {
+			t.Fatalf("the dirty pass right after a rebuild rebuilt: %d", got)
+		}
+		if got := calls(hubslices.FullDiffEvery); got != 0 {
+			t.Fatalf("the full pass inside the gap rebuilt: %d", got)
+		}
+		deliver := 2 * hubslices.FullDiffEvery
+		if got := calls(deliver); got != 1 {
+			t.Fatalf("the next full pass did not deliver the write: %d", got)
+		}
+		if late := deliver - write; late > hubslices.FullDiffEvery+gap {
+			t.Fatalf("delivered %v after the write", late)
+		}
 	})
 }
 
@@ -428,17 +504,17 @@ func TestUsageSourceThrottlesRebuilds(t *testing.T) {
 			if _, err := src.Items(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 59 * time.Second / 5)))
+			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 29 * time.Second / 5)))
 		}
 		if calls != 1 {
-			t.Fatalf("%d spend builds within 48 s", calls)
+			t.Fatalf("%d spend builds within 24 s", calls)
 		}
-		time.Sleep(time.Until(start.Add(61 * time.Second)))
+		time.Sleep(time.Until(start.Add(31 * time.Second)))
 		if _, err := src.Items(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if calls != 2 {
-			t.Fatalf("%d spend builds after 61 s", calls)
+			t.Fatalf("%d spend builds after 31 s", calls)
 		}
 	})
 }
@@ -482,5 +558,28 @@ func TestUsageSourceRebuildsAfterRestart(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("the restarted source served %d builds, want its own", calls)
+	}
+}
+
+// Two long keys of one bucket that differ only past the cut stay distinct,
+// within the cap, and read the same on every rebuild.
+func TestUsageLongKeysStayDistinctAndStable(t *testing.T) {
+	head := "weekly_scoped:" + strings.Repeat("x", 100)
+	a1, ca := usageKey(head + "-alpha")
+	b1, cb := usageKey(head + "-beta")
+	a2, _ := usageKey(head + "-alpha")
+	if a1 == b1 || a1 != a2 {
+		t.Fatalf("keys %q %q %q", a1, b1, a2)
+	}
+	for _, k := range []string{a1, b1} {
+		if n := len([]rune(k)); n != maxUsageKey || !strings.HasPrefix(k, "weekly_scoped:x") || k[len(k)-9] != '~' {
+			t.Fatalf("key %q (%d runes)", k, n)
+		}
+	}
+	if ca == nil || !*ca || cb == nil || !*cb {
+		t.Fatal("long keys not flagged")
+	}
+	if k, c := usageKey("weekly_scoped:opus"); k != "weekly_scoped:opus" || c != nil {
+		t.Fatalf("short key %q, %v", k, c)
 	}
 }
