@@ -710,8 +710,11 @@ func TestDiagnostics_InputFailures(t *testing.T) {
 			}
 		}},
 		{"db_not_a_database", func(t *testing.T, in diagInstall) []string {
+			// A plaintext header over a broken body: an encrypted file has
+			// no header, so random bytes alone read as encrypted.
 			junk := make([]byte, 8192)
 			_, _ = rand.Read(junk)
+			copy(junk, "SQLite format 3\x00")
 			diagWrite(t, in.dbPath, string(junk))
 			return diagArgs(in.cfgPath, "")
 		}, func(t *testing.T, out string) {
@@ -721,6 +724,28 @@ func TestDiagnostics_InputFailures(t *testing.T) {
 			}
 			if l := lineWith(t, out, diagnostics.LabelDatabase); l != "Database: schema "+nadb+" · 8 KB · managed by organization: no" {
 				t.Errorf("database %q", l)
+			}
+		}},
+		{"db_encrypted_no_key", func(t *testing.T, in diagInstall) []string {
+			// Random bytes read as an encrypted file; no key source is
+			// installed in cmd tests, so the open fails ErrNoKeySource: a key
+			// failure is one more open failure, classed as before.
+			junk := make([]byte, 8192)
+			_, _ = rand.Read(junk)
+			diagWrite(t, in.dbPath, string(junk))
+			return diagArgs(in.cfgPath, "")
+		}, func(t *testing.T, out string) {
+			other := diagnostics.DatabaseUnreadableOther
+			if l := lineWith(t, out, diagnostics.LabelSources); l != "Sources: "+other {
+				t.Errorf("sources %q", l)
+			}
+			if l := lineWith(t, out, diagnostics.LabelDatabase); l != "Database: schema "+other+" · 8 KB · managed by organization: no" {
+				t.Errorf("database %q", l)
+			}
+			for _, leak := range []string{"/Users/", "/tmp/", "/var/", "dbkey", "encrypted", "key source", diagWorkspace} {
+				if strings.Contains(out, leak) {
+					t.Errorf("printed %q:\n%s", leak, out)
+				}
 			}
 		}},
 		{"db_no_ckpt_guard", func(t *testing.T, in diagInstall) []string {
