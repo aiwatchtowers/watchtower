@@ -20,13 +20,35 @@ import (
 // reads as the strictest. The list lives here, not in internal/watchman (which
 // imports db); watchman.ProjectSettingKeys is this map.
 var WatchmanProjectSettingKeys = map[string][]string{
-	"auto_merge": {"off", "umbrella", "all"},
+	"auto_merge":    {"off", "umbrella", "all"},
+	"review_design": {"me", "watchman"},
+	"review_spec":   {"me", "watchman"},
+	"review_plan":   {"me", "watchman"},
 }
 
+// WatchmanReviewKeys maps the document type to the setting that says who
+// approves it (spec 2026-12-10-watchman-checkpoints-design.md §1).
+var WatchmanReviewKeys = map[string]string{"design": "review_design", "spec": "review_spec", "plan": "review_plan"}
+
+// watchmanReviewOrder is the order the keys are listed and checked in.
+var watchmanReviewOrder = []string{"review_design", "review_spec", "review_plan"}
+
+// The refusals of a hand-over on a project without its review choices, worded
+// as the owner reads them.
+var (
+	// ErrReviewsUnset: a choice is neither stored nor given.
+	ErrReviewsUnset = errors.New("Choose who approves the design, the spec and the plan first") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrReviewsChanged: the project stored another choice than the one given.
+	ErrReviewsChanged = errors.New("Who approves was set elsewhere. Check it, then hand over again") //nolint:staticcheck // ST1005: shown to the owner as is
+)
+
 // watchmanProjectSettingDefault is each key's value when its row is missing:
-// auto_merge all, today's behaviour (D5).
+// auto_merge all (D5) and every review Watchman's (C7), today's behaviour.
 var watchmanProjectSettingDefault = map[string]string{
-	"auto_merge": "all",
+	"auto_merge":    "all",
+	"review_design": "watchman",
+	"review_spec":   "watchman",
+	"review_plan":   "watchman",
 }
 
 // The pre-fill hints of the setup card (D6; the mockup's copy).
@@ -34,6 +56,13 @@ const (
 	watchmanPreFillArmedHint = "Now: Watchman merges everything, as before. Pick another and Save to change it."
 	watchmanPreFillLastHint  = "Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below."
 	watchmanPreFillFirstHint = "Skip it and the first hand-over asks. Anything else — tell it in the chat below."
+)
+
+// The hints of the reviews' pre-fill.
+const (
+	watchmanReviewArmedHint = "Now: Watchman approves all three, as before."
+	watchmanReviewLastHint  = "Pre-filled from your last project."
+	watchmanReviewFirstHint = "All three are yours until you change them."
 )
 
 // ValidWatchmanProjectSetting refuses a key or a value that is not listed.
@@ -94,6 +123,14 @@ type WatchmanSettings struct {
 	// PreFill and PreFillHint are the setup card's merge choice and its hint
 	// (D6), computed once here so the Mac and the phone agree.
 	PreFill, PreFillHint string
+	// ReviewPreFill is the choice each review key is shown with, by key, and
+	// ReviewPreFillHint says where those of the unset keys come from ("" when
+	// all three are stored).
+	ReviewPreFill     map[string]string
+	ReviewPreFillHint string
+	// ReviewLastSaved is LastSaved of the review keys, by key; no entry = no
+	// project saved one.
+	ReviewLastSaved map[string]string
 }
 
 // WatchmanEffectiveSettings reads workbenchID's settings through q (a *DB or
@@ -129,15 +166,11 @@ func WatchmanEffectiveSettings(q Querier, workbenchID int64) (WatchmanSettings, 
 	if err := rows.Err(); err != nil {
 		return WatchmanSettings{}, fmt.Errorf("reading the Watchman settings of workbench %d: %w", workbenchID, err)
 	}
-	var last string
-	switch err := q.QueryRowContext(ctx, `SELECT value FROM watchman_project_settings WHERE key = 'auto_merge'
-		ORDER BY updated_at DESC, rowid DESC LIMIT 1`).Scan(&last); {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return WatchmanSettings{}, fmt.Errorf("reading the last saved Watchman setting: %w", err)
-	default:
-		out.LastSaved = effectiveWatchmanValue("auto_merge", last)
+	last, err := lastSavedWatchmanSettings(ctx, q)
+	if err != nil {
+		return WatchmanSettings{}, err
 	}
+	out.LastSaved = last["auto_merge"]
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_arming a WHERE
 			(a.scope = 'session' AND a.ref_id IN (SELECT id FROM terminal_sessions WHERE project_id = ?1 AND `+NotDeletingSQL+`))
 			OR (a.scope = 'target' AND a.ref_id IN (SELECT id FROM targets WHERE project_id = ?1)))`,
@@ -152,7 +185,139 @@ func WatchmanEffectiveSettings(q Querier, workbenchID int64) (WatchmanSettings, 
 	default:
 		out.PreFill, out.PreFillHint = "umbrella", watchmanPreFillFirstHint
 	}
+	out.preFillReviews(last)
 	return out, nil
+}
+
+// lastSavedWatchmanSettings is each key's newest stored value of any project,
+// as it is read; no entry = none saved.
+func lastSavedWatchmanSettings(ctx context.Context, q Querier) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT key, value FROM watchman_project_settings ORDER BY updated_at DESC, rowid DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("reading the last saved Watchman settings: %w", err)
+	}
+	defer rows.Close()
+	last := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, fmt.Errorf("reading the last saved Watchman settings: %w", err)
+		}
+		_, listed := WatchmanProjectSettingKeys[key]
+		if _, newer := last[key]; listed && !newer {
+			last[key] = effectiveWatchmanValue(key, value)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the last saved Watchman settings: %w", err)
+	}
+	return last, nil
+}
+
+// preFillReviews fills the review fields from s.Values, s.Armed and the last
+// saved values: a key's own value, else Watchman while the project has work
+// handed over (pressing Hand over must not change how it is treated, C10),
+// else the last project's choice, else the owner.
+func (s *WatchmanSettings) preFillReviews(last map[string]string) {
+	s.ReviewPreFill, s.ReviewLastSaved = map[string]string{}, map[string]string{}
+	for _, key := range watchmanReviewOrder {
+		saved, ok := last[key]
+		if ok {
+			s.ReviewLastSaved[key] = saved
+		}
+		switch own := s.Values[key]; {
+		case own.Source == "project":
+			s.ReviewPreFill[key] = own.Value
+		case s.Armed:
+			s.ReviewPreFill[key], s.ReviewPreFillHint = "watchman", watchmanReviewArmedHint
+		case ok:
+			s.ReviewPreFill[key], s.ReviewPreFillHint = saved, watchmanReviewLastHint
+		default:
+			s.ReviewPreFill[key] = "me"
+			if s.ReviewPreFillHint == "" {
+				s.ReviewPreFillHint = watchmanReviewFirstHint
+			}
+		}
+	}
+}
+
+// storedWatchmanReviews is workbenchID's stored review choices by key, as they
+// are read.
+func storedWatchmanReviews(q Querier, workbenchID int64) (map[string]string, error) {
+	rows, err := q.QueryContext(context.Background(), `SELECT key, value FROM watchman_project_settings WHERE workbench_id = ?`, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("reading who approves on workbench %d: %w", workbenchID, err)
+	}
+	defer rows.Close()
+	stored := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, fmt.Errorf("reading who approves on workbench %d: %w", workbenchID, err)
+		}
+		if slices.Contains(watchmanReviewOrder, key) {
+			stored[key] = effectiveWatchmanValue(key, value)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading who approves on workbench %d: %w", workbenchID, err)
+	}
+	return stored, nil
+}
+
+// MissingWatchmanReviews lists the review keys workbenchID has no row for, in
+// the order design, spec, plan.
+func MissingWatchmanReviews(q Querier, workbenchID int64) ([]string, error) {
+	stored, err := storedWatchmanReviews(q, workbenchID)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, key := range watchmanReviewOrder {
+		if _, ok := stored[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	return missing, nil
+}
+
+// StoreWatchmanReviews makes sure, in a new hand-over's transaction, that
+// workbenchID has all three review choices: one without a row is stored from
+// given (by key), or refused with ErrReviewsUnset when given lacks it; a stored
+// one is never written, and one that given contradicts is ErrReviewsChanged. A
+// refusal writes nothing.
+func StoreWatchmanReviews(tx *sql.Tx, workbenchID int64, given map[string]string, now time.Time) error {
+	for key, value := range given {
+		if !slices.Contains(watchmanReviewOrder, key) {
+			return fmt.Errorf("%q does not say who approves a document", key)
+		}
+		if err := ValidWatchmanProjectSetting(key, value); err != nil {
+			return err
+		}
+	}
+	stored, err := storedWatchmanReviews(tx, workbenchID)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, key := range watchmanReviewOrder {
+		was, isStored := stored[key]
+		value, isGiven := given[key]
+		switch {
+		case !isStored && !isGiven:
+			return ErrReviewsUnset
+		case !isStored:
+			missing = append(missing, key)
+		case isGiven && value != was:
+			return ErrReviewsChanged
+		}
+	}
+	for _, key := range missing {
+		if _, err := SetWatchmanProjectSetting(tx, workbenchID, key, given[key], now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // validWatchmanWrite checks a write of value to key; "" (delete the row) needs

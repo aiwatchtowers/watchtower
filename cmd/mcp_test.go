@@ -688,14 +688,14 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 	mounted, err := ls.Tools(context.Background())
 	require.NoError(t, err)
 	require.NotEmpty(t, mounted)
-	settings := regexp.MustCompile(`(?i)watchman_(project_settings|extra_limits|settings|limits?|merged)|auto_merge|owner_merge`)
+	settings := regexp.MustCompile(`(?i)watchman_(project_settings|extra_limits|settings|limits?|merged)|auto_merge|owner_merge|review_(design|spec|plan)`)
 	for _, tool := range mounted {
 		raw, err := json.Marshal(tool)
 		require.NoError(t, err)
 		assert.NotRegexp(t, settings, string(raw), tool.Name)
 	}
 
-	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge|watchmangoal\.HandOver)\(` +
+	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|StoreWatchmanReviews|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge|watchmangoal\.HandOver)\(` +
 		`|(?i:\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?(\\?["'\[\x60])?watchman_(project_settings|extra_limits)\b)` +
 		// A table name on its own is SQL put together from a variable.
 		`|["\x60]watchman_(project_settings|extra_limits)["\x60]`)
@@ -730,7 +730,7 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 		"../internal/hub/slices/sources/registry.go":   true, // reads only: the change map (ask #2343)
 		"../internal/watchmanact/owner_limits.go":      true,
 		"../internal/watchmanact/settings_commands.go": true, // tower, behind the permissions grant
-		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge choice, only while the project has none
+		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge and review choices, only those the project lacks
 		"../internal/workbenchfolders/merge.go":        true, // the owner's workbench merge keeps the stricter value
 	}, got)
 }

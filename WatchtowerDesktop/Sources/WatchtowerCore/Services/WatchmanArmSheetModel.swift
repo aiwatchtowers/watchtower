@@ -41,6 +41,19 @@ package final class WatchmanArmSheetModel {
         case none
     }
 
+    /// Who approves designs, specs and plans on the project.
+    package enum Reviews: Equatable, Sendable {
+        /// All three stored: the sheet says them in one line.
+        case fixed([WatchmanReviewDoc: WatchmanReviewer])
+        /// This hand-over asks for the ones the project has not stored, with
+        /// the CLI's hint about what they start on.
+        case ask(missing: [WatchmanReviewDoc], hint: String?)
+        /// They could not be read: Hand over waits for a Retry.
+        case unread(String)
+        /// In no project, or a save that sets none (a goal edit).
+        case none
+    }
+
     nonisolated package static let maxGoal = 500
     nonisolated package static let maxCriterion = 300
     nonisolated package static let maxCriteria = 12
@@ -51,6 +64,18 @@ package final class WatchmanArmSheetModel {
     package let editing: Bool
     package private(set) var merging: Merging
     package var mergePick: WatchmanMergeChoice
+    package private(set) var reviews: Reviews
+    /// What each asked row selects before the owner picks.
+    package private(set) var reviewPreFill: [WatchmanReviewDoc: WatchmanReviewer]
+    /// The rows the owner picked.
+    private var reviewPicked: [WatchmanReviewDoc: WatchmanReviewer] = [:]
+    /// Go refused the approvers sent (set or removed elsewhere): Hand over
+    /// waits for a Reload, which reads them again and keeps what is typed.
+    package private(set) var reviewsStale = false
+    /// The arm check after a move to another workbench failed: Hand over
+    /// waits until a Reload's check succeeds; reading who approves again
+    /// does not lift it.
+    package private(set) var checkPending = false
     package var goal: String
     package private(set) var criteria: [Criterion]
     package private(set) var draft: DraftState = .none
@@ -71,6 +96,8 @@ package final class WatchmanArmSheetModel {
         save: Save,
         merging: Merging,
         mergePick: WatchmanMergeChoice = .umbrella,
+        reviews: Reviews = .none,
+        reviewPreFill: [WatchmanReviewDoc: WatchmanReviewer] = [:],
         draft: DraftState = .none,
         editing: Bool = false
     ) {
@@ -78,6 +105,8 @@ package final class WatchmanArmSheetModel {
         self.save = save
         self.merging = merging
         self.mergePick = mergePick
+        self.reviews = reviews
+        self.reviewPreFill = reviewPreFill
         self.draft = draft
         self.editing = editing
         filledGoal = Self.goalField(snapshot)
@@ -165,7 +194,39 @@ package final class WatchmanArmSheetModel {
 
     package var isFilled: Bool { !trimmedGoal.isEmpty && !trimmedCriteria.isEmpty }
 
-    package var canSave: Bool { isFilled && goalProblem == nil && criteriaProblem == nil && !isStale && !isClosed }
+    package var canSave: Bool {
+        isFilled && goalProblem == nil && criteriaProblem == nil && !isStale && !isClosed && !reviewsBlock
+    }
+
+    /// Who approves is unread, or Go refused it: nothing is handed over.
+    private var reviewsBlock: Bool {
+        if case .unread = reviews { return true }
+        return reviewsStale || checkPending
+    }
+
+    // MARK: - Who approves
+
+    /// An asked row's selection: the owner's pick, else the pre-fill.
+    package func reviewPick(_ doc: WatchmanReviewDoc) -> WatchmanReviewer {
+        reviewPicked[doc] ?? reviewPreFill[doc] ?? .me
+    }
+
+    package func pickReview(_ doc: WatchmanReviewDoc, _ reviewer: WatchmanReviewer) { reviewPicked[doc] = reviewer }
+
+    /// What a save sends for the asked rows; empty when none is asked.
+    package var reviewPicks: [WatchmanReviewDoc: WatchmanReviewer] {
+        guard case let .ask(missing, _) = reviews else { return [:] }
+        return Dictionary(uniqueKeysWithValues: missing.map { ($0, reviewPick($0)) })
+    }
+
+    /// The setting as read again; the owner's picks stay for rows still asked.
+    package func setReviews(_ now: Reviews, preFill: [WatchmanReviewDoc: WatchmanReviewer]) {
+        (reviews, reviewPreFill, reviewsStale) = (now, preFill, false)
+    }
+
+    package func markReviewsStale() { reviewsStale = true }
+
+    package func setCheckPending(_ pending: Bool) { checkPending = pending }
 
     // MARK: - The draft
 
@@ -215,12 +276,18 @@ package final class WatchmanArmSheetModel {
 
     /// A session taken back keeps its goal on its target; without one there
     /// is nothing to go on with.
-    package var canReload: Bool { isStale && !(isTakenBack && snapshot.sessionTarget == 0) }
+    /// Who approves alone was refused: Reload reads it again.
+    package var canReload: Bool {
+        isStale ? !(isTakenBack && snapshot.sessionTarget == 0) : reviewsStale || checkPending
+    }
 
     package func handOver(instruction: String?) -> WatchmanHandOver {
-        WatchmanHandOver(targetID: snapshot.sessionTarget, goal: trimmedGoal, criteria: trimmedCriteria,
-                         instruction: instruction, autoMerge: merging == .ask ? mergePick.rawValue : nil,
-                         revision: snapshot.revision, onlyArmed: editing ? true : nil)
+        let picks = reviewPicks
+        return WatchmanHandOver(
+            targetID: snapshot.sessionTarget, goal: trimmedGoal, criteria: trimmedCriteria,
+            instruction: instruction, autoMerge: merging == .ask ? mergePick.rawValue : nil,
+            reviews: picks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: picks.map { ($0.key.rawValue, $0.value.rawValue) }),
+            revision: snapshot.revision, onlyArmed: editing ? true : nil)
     }
 
     package var goalText: WatchmanGoalText { WatchmanGoalText(goal: trimmedGoal, criteria: trimmedCriteria) }
@@ -264,6 +331,28 @@ package final class WatchmanArmSheetModel {
     }
 
     private var isTyped: Bool { goal != filledGoal || trimmedCriteria != filledCriteria }
+
+    /// Reload after only who approves was refused: the typed goal and
+    /// criteria stay, and the writes that follow go where the scope lives
+    /// now (a workbench merge moves it to another project). Choices picked
+    /// for the project gone do not carry over: the rows start again from the
+    /// new project's read. False when the goal or what Save runs changed
+    /// too.
+    package func rebase(_ now: WatchmanGoalSnapshot) -> Bool {
+        guard now.goalTarget == snapshot.goalTarget, now.sessionTarget == snapshot.sessionTarget,
+              now.revision == snapshot.revision, Self.save(now, editing: editing) == save else { return false }
+        forgetPicks(movingTo: now)
+        snapshot = now
+        return true
+    }
+
+    /// A pick made for another project is not this one's: the rows start
+    /// again from the next read (called before it is applied).
+    package func forgetPicks(movingTo now: WatchmanGoalSnapshot) {
+        guard now.workbenchID != snapshot.workbenchID else { return }
+        reviewPicked = [:]
+        merging = .none
+    }
 
     /// Goes on from what is stored now. A stored goal replaces the fields;
     /// without one the owner's text stays, and text of the sheet's own gives

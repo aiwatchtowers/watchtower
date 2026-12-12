@@ -142,11 +142,12 @@ func newTuneRunner(c tuneRunnerConfig) *tuneRunner {
 type composedChat struct{ purpose, surface string }
 
 // composedChats are the hub's side of cmd's composeKinds, by context type. A
-// Watchman turn from the phone mounts no tools, so it proposes nothing: the
-// surface's three (watchmangoal.ChatTools) are the Mac's.
+// Watchman turn mounts the surface's three tools (watchmangoal.ChatTools) and
+// nothing else, as the Mac's does; the phone answers their cards through
+// inbox_act.
 var composedChats = map[string]composedChat{
 	chatstore.TuneContextType:  {purpose: inboxtune.ChatPurpose, surface: tools.SurfaceInboxTuning},
-	db.WatchmanGoalContextType: {},
+	db.WatchmanGoalContextType: {surface: tools.SurfaceWatchman},
 }
 
 // TuneArgv is a Tune turn's `watchtower` arguments: the composed turn of

@@ -9,21 +9,25 @@ import "strings"
 type DocType string
 
 const (
-	Spec  DocType = "spec"
-	Plan  DocType = "plan"
-	Other DocType = "other"
+	// Design is a mockup or a layout to approve before the spec. It is never
+	// inferred from a path and never gets the independent reviewer.
+	Design DocType = "design"
+	Spec   DocType = "spec"
+	Plan   DocType = "plan"
+	Other  DocType = "other"
 )
 
 func validDocType(s string) bool {
 	switch DocType(s) {
-	case Spec, Plan, Other:
+	case Design, Spec, Plan, Other:
 		return true
 	}
 	return false
 }
 
 // ClassifyDoc returns explicit when it is a valid type, else decides from the
-// relative path: /specs/ or a -design.md suffix is a spec, /plans/ a plan.
+// relative path: /specs/ or a -design.md suffix is a spec, /plans/ a plan. A
+// design is only ever explicit.
 func ClassifyDoc(explicit, relPath string) DocType {
 	if e := strings.ToLower(strings.TrimSpace(explicit)); validDocType(e) {
 		return DocType(e)

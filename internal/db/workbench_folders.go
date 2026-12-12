@@ -123,9 +123,13 @@ func homeFolderOn(ctx context.Context, q Querier, workbenchID int64) (*Workbench
 		`SELECT f.id, f.workbench_id, f.folder_path, f.name, f.position, f.added_at, f.added_by, f.removed_at
 		FROM workbench_folders f JOIN projects p ON p.id = f.workbench_id
 		WHERE f.workbench_id = ?
-		ORDER BY (f.removed_at IS NULL AND f.folder_path = p.folder_path COLLATE NOCASE) DESC, f.position, f.id
-		LIMIT 1`, workbenchID)
+		`+homeFolderOrderSQL, workbenchID)
 }
+
+// homeFolderOrderSQL picks HomeFolder's row among a workbench's folders f
+// joined to its project p.
+const homeFolderOrderSQL = `ORDER BY (f.removed_at IS NULL AND f.folder_path = p.folder_path COLLATE NOCASE) DESC, f.position, f.id
+		LIMIT 1`
 
 // HomeFolderID is HomeFolder's row id.
 func (db *DB) HomeFolderID(ctx context.Context, workbenchID int64) (int64, error) {

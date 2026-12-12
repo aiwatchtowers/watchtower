@@ -200,7 +200,7 @@ final class HubSession {
     let chats: ChatsCenter
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
-    let watchmanSettings: WatchmanSettingsCenter
+    let watchman: HubWatchman
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
     /// Takes settled work alerts out of Notification Center after each successful fetch or engine apply.
@@ -574,7 +574,7 @@ final class HubSession {
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
-        watchmanSettings = WatchmanSettingsCenter(store: store, outbox: outbox, now: now, sleep: sleep)
+        watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
         // change at the same moment.
@@ -878,7 +878,7 @@ final class HubSession {
         await outbox.setAppliedObserver(
             Self.appliedObserver(
                 askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-                chats: chats, inbox: inbox, watchmanSettings: watchmanSettings, overlays: overlays
+                chats: chats, inbox: inbox, watchman: watchman, overlays: overlays
             )
         )
         // The chats' prefetch asks this session whether the hub answers, never a screen.

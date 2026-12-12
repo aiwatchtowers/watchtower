@@ -277,5 +277,9 @@ final class WorkchatWiringTests: XCTestCase {
         let stopped = try XCTUnwrap(replica.session(15))
         let none = SessionActionsModel(session: stopped, snapshot: replica, inFlight: [], now: now)
         XCTAssertEqual(WorkchatModel.menu(actions: none, targetID: nil), [.report], "a stopped session still has its report")
+        XCTAssertEqual(
+            WorkchatModel.menu(actions: none, targetID: 430, handsOver: true), [.report, .openTarget(430), .handToWatchman],
+            "Hand to Watchman last, only while the tower offers it")
+        XCTAssertEqual(WorkchatMenuItem.handToWatchman.title, "Hand to Watchman")
     }
 }

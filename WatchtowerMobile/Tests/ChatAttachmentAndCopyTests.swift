@@ -74,7 +74,7 @@ final class ChatAttachmentPickerTests: XCTestCase {
 @MainActor
 final class ChatDraftFileChipTests: XCTestCase {
     func testDraftFilesRenderAsSharedChipsWithUploadState() throws {
-        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }) { _ in }
         XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
         XCTAssertNil(center.attach(data: Data("log".utf8), fileName: "build.log", conversation: 7))
         center.drafts.update(7) { draft in

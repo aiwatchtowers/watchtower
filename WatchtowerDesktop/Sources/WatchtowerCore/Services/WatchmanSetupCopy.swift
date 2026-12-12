@@ -6,12 +6,14 @@ import Foundation
 package enum WatchmanSetupCopy {
     // MARK: The card
 
-    package static func cardTitle(_ name: String) -> String { "Two things for \(name)" }
+    package static func cardTitle(_ name: String) -> String { "Three things for \(name)" }
     package static let cardCaption = "Asked once per project. This only shapes how it drives the sessions you hand "
         + "it. It never releases and never writes to people."
     package static let mergeQuestion = "Who merges finished work?"
     package static let mergeQuestionCaption = "A big piece of work is split into tasks; each task is merged into "
         + "the feature's own branch, and that branch is merged into main once at the end."
+    package static let reviewsQuestion = "Who approves before work goes on?"
+    package static let reviewsQuestionCaption = "Yours wait in your asks. Watchman answers the rest."
     package static let goalQuestion = "Goal for this project"
     package static let goalQuestionCaption = "Optional. What it steers toward on every decision here."
     package static let goalPlaceholder = "e.g. Never touch billing without asking me. Prefer small PRs."
@@ -38,6 +40,9 @@ package enum WatchmanSetupCopy {
     package static let whoMerges = "Who merges"
     package static let whoMergesCaption = WatchmanMergeChoice.allCases.map(choice).joined(separator: " · ")
     package static let whoMergesOffNote = "Off: Watchman does not merge and asks the agent not to."
+    package static let whoApproves = "Who approves"
+    package static let whoApprovesCaption = "Yours wait in your asks. A change counts from the next review; "
+        + "one already waiting for you stays yours."
     package static let limitsTitle = "Limits, all projects"
     package static let builtinLimits = "Built-in: main, releases, messages to people."
     package static let learningTitle = "Learning"
@@ -47,6 +52,48 @@ package enum WatchmanSetupCopy {
     package static let runBacktest = "Run backtest"
     package static let rulesTitle = "Learned rules"
     package static let workbenchGone = "This workbench was merged or deleted."
+
+    // MARK: Who approves
+
+    package static func reviewDoc(_ doc: WatchmanReviewDoc) -> String {
+        switch doc {
+        case .design: "Design"
+        case .spec: "Spec"
+        case .plan: "Plan"
+        }
+    }
+
+    package static func reviewDocCaption(_ doc: WatchmanReviewDoc) -> String {
+        switch doc {
+        case .design: "mockups and layouts"
+        case .spec: "what gets built"
+        case .plan: "how it is split into tasks"
+        }
+    }
+
+    package static func reviewer(_ reviewer: WatchmanReviewer) -> String {
+        reviewer == .me ? "Me" : "Watchman"
+    }
+
+    /// The hand-over sheet's line once the project chose all three:
+    /// "Approvals on this project: design and spec are yours; Watchman approves plans."
+    package static func approvalsLine(_ choice: [WatchmanReviewDoc: WatchmanReviewer]) -> String {
+        let mine = WatchmanReviewDoc.allCases.filter { choice[$0] != .watchman }
+        let his = WatchmanReviewDoc.allCases.filter { choice[$0] == .watchman }
+        let head = "Approvals on this project: "
+        if his.isEmpty { return head + "design, spec and plan are yours." }
+        if mine.isEmpty { return head + "Watchman approves designs, specs and plans." }
+        let yours = list(mine.map(\.rawValue)) + (mine.count == 1 ? " is yours" : " are yours")
+        return head + yours + "; Watchman approves " + list(his.map { $0.rawValue + "s" }) + "."
+    }
+
+    private static func list(_ items: [String]) -> String {
+        switch items.count {
+        case 0: ""
+        case 1: items[0]
+        default: items.dropLast().joined(separator: ", ") + " and " + (items.last ?? "")
+        }
+    }
 
     /// The menu pill's short title.
     package static func pill(_ choice: WatchmanMergeChoice) -> String {

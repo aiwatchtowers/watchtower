@@ -150,6 +150,8 @@ final class WatchmanCenter {
     /// How each session stands with the tray (`WatchmanGoalQueries`), which
     /// hands over the ready ones only. AppState wires the database; nil: the
     /// tray's sheet does not open and says why.
+    /// Sheets whose check after a workbench merge failed: their next Reload
+    /// checks again.
     @ObservationIgnored var readTrayStandings: (@Sendable () async throws -> [Int64: WatchmanTrayStanding])?
     /// The sheet's Project settings: the workbench's Watchman pane. nil: no link.
     @ObservationIgnored var openProjectSettings: ((_ workbench: Int64) -> Void)?
@@ -552,6 +554,7 @@ final class WatchmanCenter {
                 tray.mergesMain = tray.mergesMain || mergesMain
             case .noGoal: tray.leftOut.noGoal += 1
             case .mergingUnset: tray.leftOut.mergingUnset += 1
+            case .reviewsUnset: tray.leftOut.reviewsUnset += 1
             case .held: break
             }
         }
@@ -819,35 +822,76 @@ final class WatchmanCenter {
     /// nil when the sheet could save nothing (`save(_:editing:)`).
     private func goalModel(_ snapshot: WatchmanGoalSnapshot, editing: Bool) async -> WatchmanArmSheetModel? {
         guard let save = WatchmanArmSheetModel.save(snapshot, editing: editing) else { return nil }
-        let (merging, pick) = await readMerging(snapshot, save)
-        return WatchmanArmSheetModel(snapshot: snapshot, save: save, merging: merging, mergePick: pick, editing: editing)
+        let read = await readProject(snapshot, save, editing: editing)
+        return WatchmanArmSheetModel(snapshot: snapshot, save: save, merging: read.merging, mergePick: read.pick,
+                                     reviews: read.reviews, reviewPreFill: read.reviewPreFill, editing: editing)
     }
 
-    /// Who merges on the snapshot's project, and what the question starts on.
-    /// Asked only by a hand-over on a project that never set it.
-    private func readMerging(
-        _ snapshot: WatchmanGoalSnapshot, _ save: WatchmanArmSheetModel.Save
-    ) async -> (WatchmanArmSheetModel.Merging, pick: WatchmanMergeChoice) {
-        guard let workbench = snapshot.workbenchID else { return (.none, .off) }
+    /// What one `watchman settings get` says about the sheet's project.
+    struct ProjectRead {
+        var merging: WatchmanArmSheetModel.Merging
+        var pick: WatchmanMergeChoice
+        var reviews: WatchmanArmSheetModel.Reviews
+        var reviewPreFill: [WatchmanReviewDoc: WatchmanReviewer]
+    }
+
+    /// Who merges and who approves on the snapshot's project, and what the
+    /// questions start on. Merging is asked only by a hand-over on a project
+    /// that never set it; who approves by a new hand-over (a goal edit of an
+    /// armed session sets none, as Go skips them), for the documents the
+    /// project has not stored.
+    private func readProject(
+        _ snapshot: WatchmanGoalSnapshot, _ save: WatchmanArmSheetModel.Save, editing: Bool
+    ) async -> ProjectRead {
+        guard let workbench = snapshot.workbenchID else { return ProjectRead(merging: .none, pick: .off, reviews: .none, reviewPreFill: [:]) }
         switch await effectiveAutoMerge(workbench: workbench) {
         case let .failure(problem):
-            return (.unread(problem.line), .off)
+            return ProjectRead(merging: .unread(problem.line), pick: .off,
+                               reviews: editing ? .none : .unread(problem.line), reviewPreFill: [:])
         case let .success(settings):
             let asks = save != .goalOnly && settings.sources.autoMerge != "project"
-            return (asks ? .ask : .fixed(WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off),
-                    WatchmanMergeChoice(rawValue: settings.preFill.autoMerge) ?? .off)
+            return ProjectRead(
+                merging: asks ? .ask : .fixed(WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off),
+                pick: WatchmanMergeChoice(rawValue: settings.preFill.autoMerge) ?? .off,
+                reviews: editing ? .none : Self.reviews(settings),
+                reviewPreFill: Self.reviewPreFill(settings))
         }
+    }
+
+    private static func reviewPreFill(_ settings: WatchmanProjectSettings) -> [WatchmanReviewDoc: WatchmanReviewer] {
+        Dictionary(uniqueKeysWithValues: WatchmanReviewDoc.allCases.map { ($0, settings.reviewPreFill($0)) })
+    }
+
+    private static func reviews(_ settings: WatchmanProjectSettings) -> WatchmanArmSheetModel.Reviews {
+        let missing = settings.missingReviews
+        return missing.isEmpty ? .fixed(settings.storedReviews) : .ask(missing: missing, hint: settings.reviewHint)
+    }
+
+    /// The sheet's Retry under an unread "who approves": reads the project's
+    /// settings again.
+    func retryReviews(token: UUID) async {
+        guard !confirming, let goal = sheet?.goal, sheet?.token == token else { return }
+        confirming = true
+        defer { confirming = false }
+        let read = await readProject(goal.snapshot, goal.save, editing: goal.editing)
+        guard sheet?.token == token else { return }
+        // The same read failed for who merges: it is shown again too.
+        if case .unread = goal.merging { goal.setMerging(read.merging, pick: read.pick) }
+        goal.setReviews(read.reviews, preFill: read.reviewPreFill)
     }
 
     /// Before a hand-over writes anything: a choice still asked for, or not
     /// read, is read again. True when the confirm stops here, with the line
     /// that says why: the project has another choice than the one picked, has
-    /// none and was not asked for one, or still could not be read.
+    /// none and was not asked for one, or still could not be read. (A failed
+    /// read on a new hand-over also leaves who approves unread, which keeps
+    /// Hand over off until the sheet's Retry.)
     private func mergingStops(_ request: WatchmanArmSheetRequest, _ goal: WatchmanArmSheetModel) async -> Bool {
         let asked = goal.merging == .ask
         if goal.save == .goalOnly || goal.merging == .none { return false }
         if case .fixed = goal.merging { return false }
-        let (now, pick) = await readMerging(goal.snapshot, goal.save)
+        let read = await readProject(goal.snapshot, goal.save, editing: goal.editing)
+        let (now, pick) = (read.merging, read.pick)
         guard sheet?.token == request.token else { return true }
         switch now {
         case let .unread(line):
@@ -947,7 +991,7 @@ final class WatchmanCenter {
         }
         // A sheet gone meanwhile arms nothing.
         guard sheet?.token == request.token else { return }
-        if let line = await storeMerging(goal) {
+        if let line = await storeChoices(goal) {
             if sheet?.token == request.token { sheetError = line }
             return
         }
@@ -989,25 +1033,66 @@ final class WatchmanCenter {
         return nil
     }
 
-    /// The first merging choice on the project, stored only while it has none
-    /// (`--if-unset`). What is in force is read back, which also settles a
-    /// lost reply: one made elsewhere since `mergingStops` wins, and unless it
-    /// is the one picked here the sheet shows it and asks again. The line to
-    /// show, nil when the arm may run.
-    private func storeMerging(_ goal: WatchmanArmSheetModel) async -> String? {
-        guard goal.merging == .ask, let workbench = goal.snapshot.workbenchID else { return nil }
-        let outcome = await call(["watchman", "settings", "set", "--workbench", String(workbench), "--key", "auto_merge",
-                                  "--value", goal.mergePick.rawValue, "--if-unset"], timeout: Self.editTimeout)
+    /// The project's first merging choice and its first approvers, in one
+    /// `settings set --if-unset`: each stored only while the project has none
+    /// of its own. What is in force is read back, which also settles a lost
+    /// reply: a choice made elsewhere since the sheet opened wins, and unless
+    /// it is the one picked here the sheet shows it and asks again. Once
+    /// read back as stored, a Retry writes neither again. The line to show,
+    /// nil when the arm may run.
+    private func storeChoices(_ goal: WatchmanArmSheetModel) async -> String? {
+        guard let workbench = goal.snapshot.workbenchID else { return nil }
+        let askedMerging = goal.merging == .ask
+        let picks = goal.reviewPicks
+        let sets = (askedMerging ? ["auto_merge=\(goal.mergePick.rawValue)"] : [])
+            + WatchmanReviewDoc.allCases.compactMap { doc in picks[doc].map { "\(doc.key)=\($0.rawValue)" } }
+        if sets.isEmpty { return nil }
+        let outcome = await call(["watchman", "settings", "set", "--workbench", String(workbench)]
+            + sets.flatMap { ["--set", $0] } + ["--if-unset", "--json"], timeout: Self.editTimeout)
+        let kept = (try? JSONDecoder().decode(WatchmanSettingsSetReply.self, from: outcome.stdout))?.kept ?? [:]
         let now = await effectiveAutoMerge(workbench: workbench)
+        let mergingLine = askedMerging ? Self.mergingStored(goal, now, outcome.failure) : nil
+        let reviewsLine = picks.isEmpty ? nil : Self.reviewsStored(goal, picks, kept: kept, now, outcome.failure)
+        return mergingLine ?? reviewsLine
+    }
+
+    private static func mergingStored(
+        _ goal: WatchmanArmSheetModel, _ now: Result<WatchmanProjectSettings, EditProblem>, _ failure: String?
+    ) -> String? {
         if case let .success(settings) = now, settings.sources.autoMerge == "project" {
             let stored = WatchmanMergeChoice(rawValue: settings.autoMerge) ?? .off
+            let picked = goal.mergePick
             goal.setMerging(.fixed(stored), pick: stored)
-            return stored == goal.mergePick ? nil : WatchmanArmingCopy.mergingSetElsewhere
+            return stored == picked ? nil : WatchmanArmingCopy.mergingSetElsewhere
         }
-        if let failure = outcome.failure { return WatchmanArmingCopy.saveFailed(failure) }
+        if let failure { return WatchmanArmingCopy.saveFailed(failure) }
         if case let .failure(problem) = now { return WatchmanArmingCopy.mergingUnread(problem.line) }
         // Stored, then reset to the default elsewhere: asked again.
         return WatchmanArmingCopy.mergingUnset
+    }
+
+    /// The approvers picked here, read back: another stored (or kept) one
+    /// stops the arm, and the sheet shows what is stored now.
+    private static func reviewsStored(
+        _ goal: WatchmanArmSheetModel,
+        _ picks: [WatchmanReviewDoc: WatchmanReviewer],
+        kept: [String: String],
+        _ now: Result<WatchmanProjectSettings, EditProblem>,
+        _ failure: String?
+    ) -> String? {
+        let keptOther = picks.contains { doc, pick in kept[doc.key].map { WatchmanReviewer(stored: $0) != pick } ?? false }
+        if case let .success(settings) = now, settings.missingReviews.isEmpty {
+            let stored = settings.storedReviews
+            goal.setReviews(.fixed(stored), preFill: reviewPreFill(settings))
+            let differs = keptOther || picks.contains { stored[$0.key] != $0.value }
+            return differs ? WatchmanArmingCopy.reviewsSetElsewhere : nil
+        }
+        if let failure { return WatchmanArmingCopy.saveFailed(failure) }
+        if case let .failure(problem) = now { return WatchmanArmingCopy.reviewsUnread(problem.line) }
+        // The rows, the pre-fill and the hint all from this read; the owner's
+        // own picks stay for rows still asked.
+        if case let .success(settings) = now { goal.setReviews(reviews(settings), preFill: reviewPreFill(settings)) }
+        return WatchmanArmingCopy.reviewsToChoose
     }
 
     private func setGoal(_ snapshot: WatchmanGoalSnapshot, _ body: Data) async -> (failure: String?, refused: Bool, stdout: Data) {
@@ -1065,6 +1150,12 @@ final class WatchmanCenter {
         if failure.contains(WatchmanArmingCopy.changedElsewhere) {
             goal.markStale()
             sheetError = WatchmanArmingCopy.changedElsewhere
+        } else if failure.contains(Self.reviewsChangedRefusal) {
+            goal.markReviewsStale()
+            sheetError = WatchmanArmingCopy.reviewsSetElsewhere
+        } else if failure.contains(Self.reviewsUnsetRefusal) {
+            goal.markReviewsStale()
+            sheetError = WatchmanArmingCopy.reviewsToChoose
         } else if goal.editing, failure.contains(WatchmanArmingCopy.takenBackRefusal) {
             goal.markTakenBack()
             sheetError = Self.takenBackLine(goal)
@@ -1073,12 +1164,17 @@ final class WatchmanCenter {
         }
     }
 
+    /// How Go's `ErrReviewsChanged` and `ErrReviewsUnset` begin.
+    static let reviewsChangedRefusal = "Who approves was set elsewhere"
+    static let reviewsUnsetRefusal = "Choose who approves the design, the spec and the plan first"
+
     private static func takenBackLine(_ goal: WatchmanArmSheetModel) -> String {
         goal.canReload ? WatchmanArmingCopy.goalTakenBack : WatchmanArmingCopy.goalTakenBackNoTarget
     }
 
-    /// The stale sheet's Reload: goes on from what is stored now, the setting
-    /// of who merges included.
+    /// The stale sheet's Reload: goes on from what is stored now, who merges
+    /// and who approves included. When only who approves was refused, the
+    /// typed goal and criteria stay.
     func reloadSheet(token: UUID) async {
         guard !confirming, let goal = sheet?.goal, sheet?.token == token else { return }
         confirming = true
@@ -1089,13 +1185,71 @@ final class WatchmanCenter {
         case let .failure(problem):
             sheetError = problem.line
         case let .success(now):
+            // Only who approves was refused, but the goal changed too: as on
+            // any goal conflict, the typed text stays with the line, and the
+            // next Reload goes on from the stored goal.
+            let moved = now.workbenchID != goal.snapshot.workbenchID || goal.checkPending
+            if !goal.isStale, !goal.rebase(now) {
+                goal.markStale()
+                sheetError = WatchmanArmingCopy.changedElsewhere
+                return
+            }
             let save = WatchmanArmSheetModel.save(now, editing: goal.editing)
-            let merging = if let save { await readMerging(now, save) } else { (goal.merging, pick: goal.mergePick) }
+            let read = if let save { await readProject(now, save, editing: goal.editing) } else { nil as ProjectRead? }
             guard sheet?.token == token else { return }
-            goal.setMerging(merging.0, pick: merging.pick)
+            goal.forgetPicks(movingTo: now)
+            if let read {
+                goal.setMerging(read.merging, pick: read.pick)
+                goal.setReviews(read.reviews, preFill: read.reviewPreFill)
+            }
+            // The typed goal and criteria stay; on another project the sheet
+            // shows that project's name and warnings first.
+            if !goal.isStale {
+                sheetError = moved ? await recheck(token, goal, now) : nil
+                return
+            }
             let drafts = goal.reload(now)
             sheetError = goal.isTakenBack ? Self.takenBackLine(goal) : nil
             if drafts { startDraft(goal) }
+            if moved, !goal.isTakenBack, let line = await recheck(token, goal, now) { sheetError = line }
+        }
+    }
+
+    /// The arm check again for a scope a workbench merge moved, unless its
+    /// Save writes the goal alone: the sheet gets the new project's name and
+    /// warnings (a goal editor keeps its title and fields). The line to
+    /// show; a failed check keeps Hand over off until the next Reload.
+    private func recheck(_ token: UUID, _ goal: WatchmanArmSheetModel, _ now: WatchmanGoalSnapshot) async -> String? {
+        guard let request = sheet else { return nil }
+        // A goal-only save does not touch the arming: nothing to check, no
+        // pending check holds it, and an earlier check's lines go.
+        if goal.save == .goalOnly {
+            goal.setCheckPending(false)
+            if request.content.mode == .goal {
+                sheet?.content = .goal(subject: request.content.subject ?? subject(request.scope, nil),
+                                       notice: request.content.notice)
+            }
+            return nil
+        }
+        let checked = await check(request.scope)
+        guard sheet?.token == token else { return nil }
+        switch checked {
+        case let .failed(message):
+            goal.setCheckPending(true)
+            return WatchmanArmingCopy.armFailed(message)
+        case let .reply(reply):
+            let names = (reply.sessions ?? []).map { id in
+                sessionTitle(id).map { "#\(id) \($0)" } ?? WatchmanArmingCopy.sessionFallback(id)
+            }
+            let named = request.content.subject ?? subject(request.scope, nil)
+            // A goal editor whose Save hands over stays one, with the check's
+            // disclosures and warnings above its fields.
+            sheet?.content = request.content.mode == .goal
+                ? .goal(subject: named, reply: reply, notice: request.content.notice)
+                : .handOver(request.scope, workbench: now.workbenchName, reply: reply, subject: named,
+                            sessions: names, notice: request.content.notice)
+            goal.setCheckPending(false)
+            return nil
         }
     }
 
@@ -1688,7 +1842,8 @@ struct WatchmanArmSheetRequest: Identifiable, Equatable {
     /// when it could not be read and the app saw none: an empty field then
     /// never clears it.
     let stored: String?
-    let content: WatchmanArmSheetContent
+    /// A Reload after a workbench merge shows the new project's.
+    var content: WatchmanArmSheetContent
     /// The goal's fields: a session's hand-over and Goal and criteria….
     var goal: WatchmanArmSheetModel?
     /// The stored instruction a hand-over opened on, or the last one seen:

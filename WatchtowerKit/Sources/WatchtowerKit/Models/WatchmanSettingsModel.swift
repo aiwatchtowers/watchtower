@@ -50,6 +50,7 @@ public final class WatchmanSettingsModel {
     private struct Write {
         let id: String
         let autoMerge: WatchmanAutoMerge?
+        var reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:]
         let goal: String?
         let madeAt: Date
         /// The outbox had the row as pending; such a row goes away only when the tower applied it.
@@ -58,6 +59,7 @@ public final class WatchmanSettingsModel {
         /// This save writes a field `older` wrote, so a Retry of `older` would bring a replaced value back.
         func replaces(_ older: Self) -> Bool {
             (autoMerge != nil && older.autoMerge != nil) || (goal != nil && older.goal != nil)
+                || !Set(reviews.keys).isDisjoint(with: older.reviews.keys)
         }
     }
 
@@ -73,6 +75,8 @@ public final class WatchmanSettingsModel {
     private var recordUnreadable = false
     /// The card's choice before Save.
     private var picked: WatchmanAutoMerge?
+    /// The card's review choices before Save.
+    private var reviewPicked: [WatchmanReviewDoc: WatchmanReviewer] = [:]
     /// The goal as typed, while it differs from the saved one.
     private var draft: String?
     /// The save on its way.
@@ -80,6 +84,9 @@ public final class WatchmanSettingsModel {
     /// A merge value is nil where the project has none of its own.
     private var mergeSaves = WatchmanFieldSaves<WatchmanAutoMerge?>()
     private var goalSaves = WatchmanFieldSaves<String>()
+    /// A review value is nil where the project has none of its own.
+    private var reviewSaves = Dictionary(
+        uniqueKeysWithValues: WatchmanReviewDoc.allCases.map { ($0, WatchmanFieldSaves<WatchmanReviewer?>()) })
     private var failures: [Failure] = []
     /// The outbox's failed saves, oldest first.
     private var failedRows: [PendingAction] = []
@@ -140,6 +147,34 @@ public final class WatchmanSettingsModel {
         return record.preFillHint
     }
     public var limits: [WatchmanLimit] { record?.limits ?? [] }
+
+    // MARK: Who approves
+
+    /// The record carries who approves; without it (an older tower) nothing is shown or saved for them.
+    public var showsReviews: Bool { record?.reviews != nil }
+
+    /// The documents the card asks about: those the project has not stored.
+    public var cardReviewDocs: [WatchmanReviewDoc] { record?.reviews?.unset ?? [] }
+
+    /// A card row's selection: the owner's pick, else a save on its way, else the project's own value, else the
+    /// pre-fill. Nil without the setting in the record.
+    public func reviewChoice(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? {
+        guard let reviews = record?.reviews else { return nil }
+        return reviewPicked[doc] ?? savedReview(doc) ?? (reviews[doc].isProjectValue ? reviews[doc].value : reviews[doc].preFill)
+    }
+
+    /// Where the card's pre-fill comes from, while the card asks about any.
+    public var reviewHint: String? {
+        guard !cardReviewDocs.isEmpty, let hint = record?.reviews?.hint, !hint.isEmpty else { return nil }
+        return hint
+    }
+
+    /// The section's selection: the project's own value, or a save on its way. Nil while unset, so either segment is a
+    /// tap that saves it.
+    public func review(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? {
+        guard record?.reviews != nil else { return nil }
+        return savedReview(doc) ?? ownReview(doc)
+    }
     public var learningLine: String { record?.learningLine ?? "" }
     public var isSaving: Bool { write != nil }
     /// Nothing is edited before the first record: a guess could loosen the project.
@@ -169,10 +204,23 @@ public final class WatchmanSettingsModel {
         draft = text == savedGoal ? nil : text
     }
 
-    /// The card's Save: the choice, and the goal if the owner edited it.
+    /// A card row's segment; Save sends it.
+    public func pickReview(_ doc: WatchmanReviewDoc, _ value: WatchmanReviewer) {
+        guard canEdit, record?.reviews != nil else { return }
+        reviewPicked[doc] = value
+    }
+
+    /// The card's Save: who approves the unset documents, the merge choice, and the goal if the owner edited it.
     public func save() {
         guard canEdit, let choice else { return }
-        submit(autoMerge: choice)
+        let reviews = cardReviewDocs.compactMap { doc in reviewChoice(doc).map { (doc, $0) } }
+        submit(autoMerge: choice, reviews: Dictionary(uniqueKeysWithValues: reviews))
+    }
+
+    /// A section row saves its own key at once, with a goal still being typed.
+    public func setReview(_ doc: WatchmanReviewDoc, _ value: WatchmanReviewer) {
+        guard canEdit, record?.reviews != nil, value != savedReview(doc) ?? ownReview(doc) else { return }
+        submit(autoMerge: nil, reviews: [doc: value])
     }
 
     /// The section's segment saves at once, with a goal still being typed.
@@ -291,6 +339,15 @@ public final class WatchmanSettingsModel {
     /// The newest merge choice the record does not show yet.
     private var savedMerge: WatchmanAutoMerge? { mergeSaves.latest.flatMap { $0 } }
     private var savedGoal: String { goalSaves.latest ?? record?.goal ?? "" }
+    /// The newest review choice the record does not show yet.
+    private func savedReview(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? { reviewSaves[doc]?.latest.flatMap { $0 } }
+    /// The project's own review value; nil while unset or not in the record.
+    private func ownReview(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? { record.flatMap { Self.ownReview($0, doc) } }
+
+    private static func ownReview(_ record: WatchmanSetup, _ doc: WatchmanReviewDoc) -> WatchmanReviewer? {
+        guard let review = record.reviews?[doc], review.isProjectValue else { return nil }
+        return review.value
+    }
     /// Every save that failed and is still shown or listed.
     private var failed: [Write] { failures.map(\.write) + failedRows.compactMap(Self.write(of:)) }
 
@@ -300,11 +357,12 @@ public final class WatchmanSettingsModel {
         return draft
     }
 
-    private func submit(autoMerge: WatchmanAutoMerge?) {
-        let new = Write(id: UUID().uuidString, autoMerge: autoMerge, goal: editedGoal, madeAt: now())
+    private func submit(autoMerge: WatchmanAutoMerge?, reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:]) {
+        let new = Write(id: UUID().uuidString, autoMerge: autoMerge, reviews: reviews, goal: editedGoal, madeAt: now())
         let params = WatchmanSettingsSetParams(
-            requestID: new.id, workbenchID: workbenchID, autoMerge: autoMerge, goal: new.goal)
+            requestID: new.id, workbenchID: workbenchID, autoMerge: autoMerge, reviews: reviews, goal: new.goal)
         if autoMerge != nil { picked = nil }
+        for doc in reviews.keys { reviewPicked[doc] = nil }
         draft = nil
         let replaced = Set(failed.filter(new.replaces).map(\.id))
         begin(new)
@@ -334,6 +392,9 @@ public final class WatchmanSettingsModel {
         if let value = new.goal {
             goalSaves.add(id: new.id, value: value, recorded: record.map { Self.trimmed($0.goal) })
         }
+        for (doc, value) in new.reviews {
+            reviewSaves[doc]?.add(id: new.id, value: value, recorded: record.map { Self.ownReview($0, doc) })
+        }
     }
 
     private func markApplied(_ applied: Write) {
@@ -341,6 +402,7 @@ public final class WatchmanSettingsModel {
         let limit = now().addingTimeInterval(Self.appliedWait)
         mergeSaves.markApplied(id: applied.id, limit: limit)
         goalSaves.markApplied(id: applied.id, limit: limit)
+        for doc in WatchmanReviewDoc.allCases { reviewSaves[doc]?.markApplied(id: applied.id, limit: limit) }
     }
 
     /// The save did not land: the values before it show again.
@@ -348,6 +410,7 @@ public final class WatchmanSettingsModel {
         write = nil
         mergeSaves.drop(id: lost.id)
         goalSaves.drop(id: lost.id)
+        for doc in WatchmanReviewDoc.allCases { reviewSaves[doc]?.drop(id: lost.id) }
     }
 
     private func fail(_ lost: Write, _ text: String) {
@@ -365,12 +428,15 @@ public final class WatchmanSettingsModel {
         if let record {
             mergeSaves.settle(recorded: record.ownMerge, now: time)
             goalSaves.settle(recorded: Self.trimmed(record.goal), now: time)
+            for doc in WatchmanReviewDoc.allCases {
+                reviewSaves[doc]?.settle(recorded: Self.ownReview(record, doc), now: time)
+            }
         }
         timer?.cancel()
         timer = nil
         var limits = [write?.madeAt.addingTimeInterval(Self.answerWindow)]
         if record != nil {
-            limits += [mergeSaves.nextLimit, goalSaves.nextLimit]
+            limits += [mergeSaves.nextLimit, goalSaves.nextLimit] + reviewSaves.values.map(\.nextLimit)
         }
         guard let next = limits.compactMap({ $0 }).min() else { return }
         timer = Task { [weak self, wait] in
@@ -394,6 +460,7 @@ public final class WatchmanSettingsModel {
     /// Puts a failed save's pick and goal back where the owner made them, unless he has newer ones there.
     private func giveBack(_ lost: Write) {
         if picked == nil { picked = lost.autoMerge }
+        for (doc, value) in lost.reviews where reviewPicked[doc] == nil { reviewPicked[doc] = value }
         if draft == nil { draft = lost.goal }
         dropSavedDraft()
     }
@@ -401,6 +468,7 @@ public final class WatchmanSettingsModel {
     /// Clears what `giveBack` put back, while it is still the same.
     private func takeBack(_ lost: Write) {
         if picked == lost.autoMerge { picked = nil }
+        for (doc, value) in lost.reviews where reviewPicked[doc] == value { reviewPicked[doc] = nil }
         if draft.map(Self.trimmed) == lost.goal { draft = nil }
     }
 
@@ -421,7 +489,9 @@ public final class WatchmanSettingsModel {
     }
 
     private static func write(of row: PendingAction) -> Write? {
-        params(of: row).map { Write(id: row.id, autoMerge: $0.autoMerge, goal: $0.params.goal, madeAt: row.createdAt) }
+        params(of: row).map {
+            Write(id: row.id, autoMerge: $0.autoMerge, reviews: $0.reviews, goal: $0.params.goal, madeAt: row.createdAt)
+        }
     }
 
     private static func isUndelivered(_ row: PendingAction) -> Bool {

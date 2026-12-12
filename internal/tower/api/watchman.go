@@ -3,8 +3,8 @@ package api
 // The owner's Watchman writes (internal/watchmanact/settings_commands.go).
 // Both need the permissions grant.
 
-// WatchmanSettingsSetRequest saves one setting of a project, its goal, or both
-// in one transaction (watchman.settings_set).
+// WatchmanSettingsSetRequest saves settings of a project, its goal, or both in
+// one transaction (watchman.settings_set).
 type WatchmanSettingsSetRequest struct {
 	WriteParams
 	WorkbenchID int64 `json:"workbench_id"`
@@ -14,6 +14,10 @@ type WatchmanSettingsSetRequest struct {
 	// Value is one of the key's values (auto_merge: off, umbrella, all); ""
 	// goes back to the default.
 	Value *string `json:"value,omitempty"`
+	// Settings saves several settings at once, by key (review_design,
+	// review_spec, review_plan: me, watchman); "" goes back to the default, as
+	// Value. A key given here and in Key is refused.
+	Settings map[string]string `json:"settings,omitempty"`
 	// Goal is the project goal: missing leaves it, "" deletes it.
 	Goal *string `json:"goal,omitempty"`
 }

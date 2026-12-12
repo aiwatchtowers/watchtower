@@ -1115,9 +1115,14 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
 - **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
   session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
-  armed_target_id, goal{target_id, text, revision, criteria[{id, text, verdict, why, evidence}]}, merging{value,
-  source}, progress}`. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back in the actions. `armed_target_id`
-  is set when the session is armed only through a target, which the phone cannot take back.
+  armed_target_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
+  evidence}]}, merging{value, source}, reviews{design, spec, plan}, reviews_hint, progress, journal}`. Each `reviews`
+  entry is `{value, source, pre_fill}` (`value` `me` or `watchman`, `source` `project` or `default`, `pre_fill` what the
+  sheet starts from while the project has no row); `reviews_hint` says where the pre-fill comes from, `""` when the
+  project stored all three. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back
+  in the actions. `armed_target_id` is set when the session is armed only through a target, which the phone cannot take
+  back. `instruction` is the session's own text, absent when empty. `reached_at` is set once every criterion was met and
+  goes away with the next goal edit (`TestWatchmanSessionSlice_PublishesOnInstructionChange`, `_GoalReached`).
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
   not armed): `{target_id, met, total, merged, tasks, running, rounds_today, decisions, corrections, items[{target_id,
   title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}]}], timeline[{at,
@@ -1140,21 +1145,44 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
-  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
   | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
   | `watchman_goal_set` | target; `goal`, `criteria`, `revision` | `typing` | `revision` |
   | `watchman_goal_draft` | session | none | `target_id`, `goal`, `criteria`; writes nothing |
   | `watchman_chat_start` | session; `target_id` | `chat` | `conversation_id` |
 
+- **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a
+  session taken back meanwhile is `conflict` / `taken_back` and nothing is written, so an edit never hands over again
+  (`TestHubWatchmanHandOver_OnlyArmed`). An edit of an existing goal is `watchman_goal_set`, which arms nothing.
+  The phone no longer sends it: a tower that predates the flag would read it as a hand-over and arm the session
+  again. It sends **`watchman_goal_edit`** (the first goal of a session armed without one; `HandOver` with
+  `OnlyArmed`, an `instruction` param is `invalid_params`, `TestHubWatchmanGoalEdit_NeverArms`) and
+  **`watchman_instruction_edit`** (`watchmangoal.SetSessionInstruction`: the session's instruction row only, under the
+  session's own arming in the same transaction; the goal, its revision, `reached_at` and `judge_due_at` stay,
+  `TestHubWatchmanInstructionEdit_LeavesTheGoal`). An older tower refuses both as unknown kinds, so nothing arms.
+  The instruction is last-writer-wins; the goal edit is refused `stale` on an old revision. Both edits are claimed
+  begun (`NonIdempotentKinds`): one cut off mid-apply is `outcome_unknown`, never replayed over a newer edit from the
+  Mac or the terminal (`TestWatchmanActions_Replay`).
 - **Draft** is one model call the owner asked for (at most 90 s; past the 30 s deadline it is `held`). It fails with
   "Couldn't draft — write them yourself"; a process stop in the middle is `outcome_unknown`, and the phone asks again.
-- **The Watchman chat** is the `watchman_goal` conversation of the session's target, the Mac's own.
-  `watchman_chat_start` opens it (`conflict` / `stale` when the session is on another target by now); from there it is
+- **The Watchman chat** is the `watchman_goal` conversation of the goal the record shows
+  (`watchmangoal.ShownGoalTarget`: the session's target, or the armed ancestor whose goal covers it), the Mac's own.
+  `watchman_chat_start` opens it (`conflict` / `stale` when the shown goal is another target's by now,
+  `TestHubWatchmanChat_StartsTheShownGoalsChat`); the record's `progress` is that goal's too; from there it is
   the Tune path: `tune_turn`, `tune_cancel`, `tune_feed_request` and the `tune_feed` record. Its child runs
-  `--compose watchman_goal` with no tools and no `--purpose` (`composedChats` in `tune_runner.go`). A resend with the
+  `--compose watchman_goal --tools chat --surface watchman` bound to the target, so it has the surface's three tools and
+  nothing else, and no `--purpose` (`composedChats` in `tune_runner.go`, `TestTuneRunner_WatchmanTurnArgv`,
+  `TestTuneRunner_WatchmanTurnMountsItsSurface`). A resend with the
   same `client_key` is the same turn, after a hub restart too (`TestHubWatchmanChat_RetrySameClientKeyOneTurn`).
-
+- **The chat's cards.** `tune_feed` lists the conversation's proposals, and the card itself is the Inbox's
+  (`a<action id>`). The phone answers it with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant,
+  the digest of the args the owner saw, and for `watchman_agent_line` the daemon that can type it. While its Watchman
+  worker does not run, the approve is refused with that sentence and the card stays
+  (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatApproveNeedsItsOwnDigest`,
+  `TestInboxAct_WatchmanLineNeedsDelivery`).
 - **Grants** are read when the action is applied, not when it was sent, and again right before the write, after the
   slow preparation (the learning estimate, the worktree lookups): a grant taken away, or a phone unlinked or linked
   anew, in between refuses it `not_permitted` and nothing is written (`TestHubWatchmanHandOver_NoGrantNotPermitted`,
@@ -1163,7 +1191,9 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   read. Once the supervisor has stopped the grant cannot be read, and the action is `write_failed`.
 - **Refusals.** `conflict` names its cause in `result.code`: `stale` (the goal or the session's target changed since
   the phone read them, or the undo names an older Take back), `finished`, `not_agent`, `too_late`, `already_armed`,
-  `through_target`, `taken_back` (below). A refused hand-over
+  `through_target`, `taken_back` (below), `reviews_unset` (a new hand-over while the project has not chosen who
+  approves the design, the spec and the plan, and `reviews` does not bring the missing ones), `reviews_changed` (a
+  choice sent differs from one stored since the phone read it: read again; WATCHMAN-09). A refused hand-over
   writes nothing, the first-time turn-on of Watchman included.
 - **After the commit.** A sidecar or git hook failure does not undo a hand-over: the echo is `applied` with a
   `warning` sentence, and the daemon's upkeep repairs both at its next cycle, as it does when the hub stops between

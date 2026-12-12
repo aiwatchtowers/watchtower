@@ -164,15 +164,6 @@ struct WatchmanMergingRow: View {
     }
 
     @ViewBuilder private var link: some View {
-        if let onProjectSettings {
-            Button(action: onProjectSettings) {
-                HStack(spacing: Spacing.tight) {
-                    Text(Copy.projectSettings)
-                    Image(systemName: "chevron.right")
-                }
-            }
-            .buttonStyle(.kitQuiet)
-            .disabled(busy)
-        }
+        if let onProjectSettings { WatchmanProjectSettingsLink(busy: busy, action: onProjectSettings) }
     }
 }

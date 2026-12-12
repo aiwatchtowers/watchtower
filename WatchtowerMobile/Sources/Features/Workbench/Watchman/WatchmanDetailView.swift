@@ -1,0 +1,255 @@
+import SwiftUI
+import WatchtowerKit
+
+/// The Watchman drill-ins (mockups 2–4) and the session's journal. Each reads the live record, so a task or criterion
+/// gone meanwhile (taken back, replaced on the tower) says so instead of showing stale rows.
+struct WatchmanDetailView: View {
+    let model: WatchmanSessionViewModel
+    let route: WatchmanRoute
+    let open: (WatchmanRoute) -> Void
+
+    var body: some View {
+        switch route {
+        case .progress:
+            if let record = model.record, let progress = record.progress {
+                WatchmanProgressView(record: record, progress: progress, open: open)
+            } else {
+                gone(WatchmanPhoneText.progress)
+            }
+        case .journal:
+            if let record = model.record, record.progress != nil {
+                WatchmanJournalView(events: record.journal, open: open)
+            } else {
+                gone(WatchmanPhoneText.journal)
+            }
+        case let .item(targetID):
+            if let item = model.item(targetID) {
+                WatchmanTaskView(item: item)
+            } else {
+                gone("Task #\(targetID)")
+            }
+        case let .criterion(id):
+            if let found = model.criterion(id) {
+                WatchmanCriterionView(number: found.number, criterion: found.criterion)
+            } else {
+                gone(WatchmanPhoneText.doneWhen)
+            }
+        }
+    }
+
+    private func gone(_ title: String) -> some View {
+        ContentUnavailableView(WatchmanPhoneText.gone, systemImage: "eye.slash", description: Text(WatchmanPhoneText.goneDetail))
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Mockup 2: the goal, the working line, the tasks, the criteria and today's timeline; every row opens its detail.
+struct WatchmanProgressView: View {
+    let record: WatchmanSession
+    let progress: WatchmanProgress
+    let open: (WatchmanRoute) -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: Spacing.compact) {
+                        if let goal = record.goal { Text(goal.text).font(TypeScale.rowEmphasis) }
+                        Text(WatchmanPhoneText.working(
+                            record.since,
+                            criteria: WatchmanPhoneText.criteria(met: progress.met, total: progress.total),
+                            tasks: WatchmanPhoneText.tasks(merged: progress.merged, total: progress.tasks),
+                            now: context.date))
+                            .font(TypeScale.meta)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if !progress.items.isEmpty {
+                    Section(WatchmanPhoneText.tasks) {
+                        ForEach(progress.items) { item in
+                            let mark = WatchmanMark.symbol(item)
+                            row(symbol: mark.0, tone: mark.1, title: "\(item.targetID) \(item.title)",
+                                trailing: item.sessionID == 0 ? WatchmanPhoneText.stage(item)
+                                    : "\(WatchmanPhoneText.stage(item)) · #\(item.sessionID)") { open(.item(item.targetID)) }
+                        }
+                    }
+                }
+                if let goal = record.goal, !goal.criteria.isEmpty {
+                    Section("\(WatchmanPhoneText.doneWhen) · \(WatchmanPhoneText.criteria(met: progress.met, total: progress.total))") {
+                        ForEach(goal.criteria) { criterion in
+                            row(symbol: WatchmanMark.symbol(criterion.verdict), tone: WatchmanMark.tone(criterion.verdict),
+                                title: criterion.text, trailing: nil) { open(.criterion(criterion.id)) }
+                        }
+                    }
+                }
+                Section(WatchmanPhoneText.today) {
+                    WatchmanEventRows(events: progress.timeline, open: open)
+                }
+            }
+            .listStyle(.insetGrouped)
+        }
+        .navigationTitle(WatchmanPhoneText.progress)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(symbol: String, tone: PhoneTone, title: String, trailing: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.regular) {
+                Image(systemName: symbol).foregroundStyle(tone.color).frame(width: PhoneMetrics.iconColumn)
+                Text(title).font(TypeScale.rowTitle).foregroundStyle(.primary).lineLimit(2)
+                Spacer(minLength: Spacing.regular)
+                if let trailing { Text(trailing).font(TypeScale.meta).foregroundStyle(.secondary).lineLimit(1) }
+                Image(systemName: "chevron.right").font(TypeScale.meta).foregroundStyle(.tertiary)
+            }
+            .frame(minHeight: PhoneMetrics.minTouch)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A day's events, newest first; an event naming a task or a criterion opens it.
+struct WatchmanEventRows: View {
+    let events: [WatchmanProgress.Event]
+    let open: (WatchmanRoute) -> Void
+
+    var body: some View {
+        if events.isEmpty {
+            Text(WatchmanPhoneText.noEvents).font(TypeScale.meta).foregroundStyle(.secondary)
+        }
+        ForEach(Array(events.sorted { $0.at > $1.at }.enumerated()), id: \.offset) { _, event in
+            let route = Self.route(event.ref)
+            Button { if let route { open(route) } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                    Text(event.text).font(TypeScale.rowTitle).foregroundStyle(.primary)
+                    Spacer(minLength: Spacing.regular)
+                    Text(event.at.formatted(date: .omitted, time: .shortened)).font(TypeScale.time).foregroundStyle(.secondary)
+                    if route != nil {
+                        Image(systemName: "chevron.right").font(TypeScale.meta).foregroundStyle(.tertiary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(route == nil)
+        }
+    }
+
+    /// `criterion:N` opens the criterion and `target:N` the task's detail (its items are keyed by target id);
+    /// `item:N` (an inbox item, not on the phone's screen) and anything newer open nothing.
+    static func route(_ ref: String) -> WatchmanRoute? {
+        let parts = ref.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, let id = Int64(parts[1]) else { return nil }
+        switch parts[0] {
+        case "criterion": return .criterion(id)
+        case "target": return .item(id)
+        default: return nil
+        }
+    }
+}
+
+/// "Journal for this session": what Watchman itself did today. Nil events (the tower did not send them) say so; the
+/// goal's shared timeline is never shown in their place.
+struct WatchmanJournalView: View {
+    let events: [WatchmanProgress.Event]?
+    let open: (WatchmanRoute) -> Void
+
+    static func unavailableLine(_ events: [WatchmanProgress.Event]?) -> String? {
+        events == nil ? WatchmanPhoneText.journalUnavailable : nil
+    }
+
+    var body: some View {
+        List {
+            if let events {
+                WatchmanEventRows(events: events, open: open)
+            } else if let line = Self.unavailableLine(events) {
+                Text(line).font(TypeScale.meta).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle(WatchmanPhoneText.journal)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Mockup 3: a task's stage, what its agent does now, its review rounds.
+struct WatchmanTaskView: View {
+    let item: WatchmanProgress.Item
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    Text(item.title).font(TypeScale.screenTitle)
+                    Text(stageLine).font(TypeScale.meta).foregroundStyle(.secondary)
+                }
+            }
+            Section(WatchmanPhoneText.now) {
+                if item.now.isEmpty {
+                    Text(WatchmanPhoneText.nothingNow).font(TypeScale.rowTitle).foregroundStyle(.secondary)
+                } else {
+                    Text(item.now).font(TypeScale.rowTitle)
+                }
+            }
+            if !item.rounds.isEmpty {
+                Section(WatchmanPhoneText.rounds) {
+                    ForEach(Array(item.rounds.enumerated().reversed()), id: \.offset) { index, round in
+                        HStack {
+                            Image(systemName: round.end == nil ? "circle.fill" : round.sentBack ? "xmark.circle.fill" : "checkmark.circle.fill")
+                                .foregroundStyle((round.end == nil ? PhoneTone.blue : round.sentBack ? .red : .green).color)
+                            Text(WatchmanPhoneText.round(index + 1, round)).font(TypeScale.rowTitle)
+                            Spacer()
+                            Text(round.start.formatted(date: .omitted, time: .shortened)).font(TypeScale.time).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(WatchmanPhoneText.taskTitle(item))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var stageLine: String {
+        guard let changedAt = item.changedAt else { return WatchmanPhoneText.stage(item) }
+        return "\(WatchmanPhoneText.stage(item)) · \(changedAt.formatted(.relative(presentation: .named)))"
+    }
+}
+
+/// Mockup 4: a criterion's verdict, why, and its evidence.
+struct WatchmanCriterionView: View {
+    let number: Int
+    let criterion: WatchmanSession.Criterion
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    Text(criterion.text).font(TypeScale.screenTitle)
+                    HStack(spacing: Spacing.small) {
+                        Image(systemName: WatchmanMark.symbol(criterion.verdict))
+                        Text(WatchmanPhoneText.verdict(criterion.verdict))
+                    }
+                    .font(TypeScale.kind)
+                        .foregroundStyle(WatchmanMark.tone(criterion.verdict).color)
+                }
+            }
+            if !criterion.why.isEmpty {
+                Section(WatchmanPhoneText.why) { Text(criterion.why).font(TypeScale.rowTitle) }
+            }
+            if !criterion.evidence.isEmpty {
+                Section(WatchmanPhoneText.evidence) {
+                    ForEach(Array(criterion.evidence.enumerated()), id: \.offset) { _, evidence in
+                        VStack(alignment: .leading, spacing: Spacing.tight) {
+                            Text(evidence.label.isEmpty ? evidence.ref : evidence.label).font(TypeScale.rowTitle)
+                            Text(evidence.kind).font(TypeScale.meta).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(WatchmanPhoneText.criterionTitle(number))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

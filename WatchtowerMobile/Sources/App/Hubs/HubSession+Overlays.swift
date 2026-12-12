@@ -37,7 +37,7 @@ extension HubSession {
         boardWriter: BoardWriter? = nil,
         chats: ChatsCenter? = nil,
         inbox: InboxCenter? = nil,
-        watchmanSettings watchman: WatchmanSettingsCenter? = nil,
+        watchman: HubWatchman? = nil,
         overlays: OverlayBook? = nil
     ) -> @Sendable (ActionRequestPayload) -> Void {
         { [weak askAnswerer, weak sessionStarts, weak sessionInputs, weak boardWriter, weak chats, weak inbox, weak watchman, weak overlays] action in

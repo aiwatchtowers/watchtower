@@ -109,6 +109,36 @@ func TestHubWatchmanChat_StartRefusals(t *testing.T) {
 	refused(func(o actions.Outcome) { wantOutcome(t, o, wire.StatusFailed, reasonNotFound) })
 }
 
+// A session covered by an armed ancestor shows that ancestor's goal, so its
+// Watchman chat is the ancestor's: the phone keys the chat on the shown
+// goal's target, and the hub takes it. Uncovered, the ancestor is stale.
+func TestHubWatchmanChat_StartsTheShownGoalsChat(t *testing.T) {
+	c := newChatEnv(t, false)
+	sid, target := c.goalSession()
+	var wb int64
+	if err := c.db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, target).Scan(&wb); err != nil {
+		t.Fatal(err)
+	}
+	root := c.boardTarget(wb)
+	if _, err := c.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'Ship the release', '2026-12-01T00:00:00Z', 'owner_ui')`, root); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, c.startWatchmanChat(sid, root), "stale")
+	if _, err := c.db.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, '2026-12-01T00:00:00Z', 'desktop')`, root); err != nil {
+		t.Fatal(err)
+	}
+	out := c.startWatchmanChat(sid, root)
+	wantOutcome(t, out, wire.StatusApplied, "")
+	var ref string
+	if err := c.db.QueryRow(`SELECT context_id FROM chat_conversations WHERE id = ?`, resultInt(t, out, "conversation_id")).Scan(&ref); err != nil || ref != strconv.FormatInt(root, 10) {
+		t.Fatalf("chat of %q, %v", ref, err)
+	}
+	wantCode(t, c.startWatchmanChat(sid, target), "stale")
+}
+
 // A replayed message is one turn, in one hub's life and over a restart in the
 // middle of the turn (the child writes its rows on; the new hub reads them).
 func TestHubWatchmanChat_RetrySameClientKeyOneTurn(t *testing.T) {

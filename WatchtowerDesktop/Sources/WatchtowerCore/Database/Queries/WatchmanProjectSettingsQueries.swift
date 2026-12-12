@@ -10,6 +10,18 @@ package enum WatchmanProjectSettingsQueries {
         let autoMerge = try String.fetchOne(
             db, sql: "SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'",
             arguments: [workbenchID])
+        let reviewRows = try Row.fetchAll(
+            db, sql: """
+                SELECT key, value FROM watchman_project_settings
+                WHERE workbench_id = ? AND key IN ('review_design', 'review_spec', 'review_plan')
+                """, arguments: [workbenchID])
+        var reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:]
+        for row in reviewRows {
+            let key: String = row["key"]
+            if let doc = WatchmanReviewDoc.allCases.first(where: { $0.key == key }) {
+                reviews[doc] = WatchmanReviewer(stored: row["value"])
+            }
+        }
         let limitRows = try Row.fetchAll(
             db, sql: "SELECT id, kind, pattern, created_at, added_via FROM watchman_extra_limits ORDER BY id")
         let limits = limitRows.map {
@@ -18,6 +30,7 @@ package enum WatchmanProjectSettingsQueries {
         }
         return WatchmanProjectRows(
             name: name, autoMerge: autoMerge,
-            goal: try WatchmanInstructionQueries.workbenchText(db, workbenchID: workbenchID), limits: limits)
+            goal: try WatchmanInstructionQueries.workbenchText(db, workbenchID: workbenchID), limits: limits,
+            reviews: reviews)
     }
 }

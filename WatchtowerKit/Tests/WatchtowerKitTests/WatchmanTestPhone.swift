@@ -45,6 +45,7 @@ final class WatchmanTestPhone {
         preFill: String = "umbrella",
         hint: String = "Skip it.",
         armed: Bool = false,
+        reviews: [String?]? = nil,
         publishes: Bool = true,
         now: Date = WatchmanTestPhone.tapped
     ) {
@@ -52,7 +53,8 @@ final class WatchmanTestPhone {
         clock = WatchmanTestClock(now: now)
         model.read(from: source)
         if publishes {
-            source.publish(Self.payload(value: value, source: kind, goal: goal, preFill: preFill, hint: hint, armed: armed))
+            source.publish(Self.payload(
+                value: value, source: kind, goal: goal, preFill: preFill, hint: hint, armed: armed, reviews: reviews))
         }
     }
 
@@ -101,12 +103,24 @@ final class WatchmanTestPhone {
         preFill: String = "umbrella",
         hint: String = "Skip it.",
         armed: Bool = false,
-        limits: String = "[]"
+        limits: String = "[]",
+        reviews: [String?]? = nil,
+        reviewPreFill: [String] = ["me", "me", "watchman"],
+        reviewHint: String = "As last saved"
     ) -> Data {
-        Data("""
+        var settings = #""auto_merge":{"value":"\#(value)","source":"\#(source)"}"#
+        var preFills = ""
+        if let reviews {
+            for (doc, stored) in zip(["design", "spec", "plan"], reviews) {
+                settings += #","review_\#(doc)":{"value":"\#(stored ?? "watchman")","source":"\#(stored == nil ? "default" : "project")"}"#
+            }
+            preFills = #","review_pre_fill":{"design":"\#(reviewPreFill[0])","spec":"\#(reviewPreFill[1])","#
+                + #""plan":"\#(reviewPreFill[2])","hint":"\#(reviewHint)"}"#
+        }
+        return Data("""
         {"workbench_id":7,"instructions":"","procedure":null,"columns":[],"goal":"\(goal)","watchman":{
-        "settings":{"auto_merge":{"value":"\(value)","source":"\(source)"}},"last_saved":null,"armed":\(armed),
-        "pre_fill":"\(preFill)","pre_fill_hint":"\(hint)","limits":\(limits),"learning_line":"Not learning on this project yet"}}
+        "settings":{\(settings)},"last_saved":null,"armed":\(armed),
+        "pre_fill":"\(preFill)","pre_fill_hint":"\(hint)","limits":\(limits),"learning_line":"Not learning on this project yet"\(preFills)}}
         """.utf8)
     }
 }

@@ -29,7 +29,12 @@ type watchmanSessionSource struct {
 	now      nowCache
 	// progress is what the last build gave; like now, it has no lock.
 	progress map[watchmangoal.ProgressKey]loadedProgress
-	load     func(context.Context, *db.DB, watchmangoal.ProgressKey, time.Time, watchmangoal.ActivityFunc) (watchmangoal.Progress, error)
+	// journalFailing is whether the last journals read failed, so a failure
+	// is logged once.
+	journalFailing bool
+	settings       func(db.Querier, int64) (db.WatchmanSettings, error)
+	load           func(context.Context, *db.DB, watchmangoal.ProgressKey, time.Time, watchmangoal.ActivityFunc) (watchmangoal.Progress, error)
+	journals       func(context.Context, *db.DB, []int64, time.Time) (map[int64][]watchmangoal.TimelineEvent, error)
 }
 
 // WatchmanSessionOptions is what the progress reads beside the database.
@@ -51,7 +56,7 @@ func WatchmanSession(d *db.DB, sessions *TerminalSessionSource, o WatchmanSessio
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &watchmanSessionSource{d: d, sessions: sessions, o: o, load: watchmangoal.LoadProgressOf}
+	return &watchmanSessionSource{d: d, sessions: sessions, o: o, settings: db.WatchmanEffectiveSettings, load: watchmangoal.LoadProgressOf, journals: watchmangoal.LoadJournals}
 }
 
 func (s *watchmanSessionSource) Kind() hubslices.Kind { return hubslices.KindWatchmanSession }
@@ -66,21 +71,37 @@ type watchmanSessionPayload struct {
 	ArmedBy   string     `json:"armed_by,omitempty"`
 	// ArmedTargetID is the armed target a session with no arming row of its
 	// own is armed through: Take back does not apply to it.
-	ArmedTargetID int64           `json:"armed_target_id,omitempty"`
-	Goal          *watchmanGoal   `json:"goal,omitempty"`
-	Merging       watchmanMerging `json:"merging"`
+	ArmedTargetID int64 `json:"armed_target_id,omitempty"`
+	// Instruction is the session's own, which the phone edits whole.
+	Instruction string          `json:"instruction,omitempty"`
+	Goal        *watchmanGoal   `json:"goal,omitempty"`
+	Merging     watchmanMerging `json:"merging"`
+	// Reviews is who approves by document type (design, spec, plan), and
+	// ReviewsHint where the pre-fill of the unset ones comes from ("" = none
+	// is unset).
+	Reviews     map[string]watchmanReview `json:"reviews"`
+	ReviewsHint string                    `json:"reviews_hint"`
 	// Progress is absent for a session that has no target and is not armed,
 	// and when it cannot be read.
 	Progress *watchmanProgress `json:"progress,omitempty"`
+	// Journal is "Journal for this session": today's Watchman decisions on
+	// this session's own items, newest first. Progress's timeline is the
+	// goal's, shared with the other sessions under it. A read journal is a
+	// list, [] when there is nothing today; the field is absent when it was
+	// not read (no progress, or the read failed), so the phone can tell
+	// "unavailable" from "nothing yet" (omitzero keeps an empty non-nil list).
+	Journal []watchmanEvent `json:"journal,omitzero"`
 
 	workbenchID int64
 }
 
 type watchmanGoal struct {
-	TargetID int64               `json:"target_id"`
-	Text     string              `json:"text"`
-	Revision int                 `json:"revision"`
-	Criteria []watchmanCriterion `json:"criteria"`
+	TargetID int64  `json:"target_id"`
+	Text     string `json:"text"`
+	Revision int    `json:"revision"`
+	// ReachedAt is set from the goal's end until the next edit of the goal.
+	ReachedAt *wire.Time          `json:"reached_at,omitempty"`
+	Criteria  []watchmanCriterion `json:"criteria"`
 }
 
 type watchmanCriterion struct {
@@ -98,6 +119,23 @@ type watchmanMerging struct {
 	Source string `json:"source"`
 }
 
+// watchmanReview is one document type's choice, Source as for merging;
+// PreFill is what the hand-over sheet shows.
+type watchmanReview struct {
+	Value   string `json:"value"`
+	Source  string `json:"source"`
+	PreFill string `json:"pre_fill"`
+}
+
+func watchmanReviews(s db.WatchmanSettings) map[string]watchmanReview {
+	out := make(map[string]watchmanReview, len(db.WatchmanReviewKeys))
+	for doc, key := range db.WatchmanReviewKeys {
+		v := s.Values[key]
+		out[doc] = watchmanReview{Value: v.Value, Source: v.Source, PreFill: s.ReviewPreFill[key]}
+	}
+	return out
+}
+
 func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	var records []watchmanSessionPayload
 	err := readTx(ctx, s.d, func(tx *sql.Tx) error {
@@ -110,33 +148,41 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			return err
 		}
 		goals := map[int64]*watchmanGoal{}
-		merging := map[int64]watchmanMerging{}
+		settings := map[int64]db.WatchmanSettings{}
 		for _, p := range published {
 			if p.finished {
 				continue
 			}
 			out := watchmanSessionPayload{SessionID: p.id, workbenchID: p.workbenchID}
+			if out.Instruction, err = db.WatchmanInstructionText(tx, "session", p.id); err != nil {
+				return err
+			}
 			if a, ok := armings[p.id]; ok {
 				out.Armed, out.Since, out.ArmedBy, out.ArmedTargetID = true, &wire.Time{Time: a.ArmedAt}, a.ArmedBy, a.TargetID
 			}
 			if p.targetID != nil {
 				out.TargetID = *p.targetID
-				if _, ok := goals[out.TargetID]; !ok {
-					if goals[out.TargetID], err = readWatchmanGoal(ctx, tx, out.TargetID); err != nil {
-						return err
-					}
-				}
-				out.Goal = goals[out.TargetID]
-			}
-			if _, ok := merging[p.workbenchID]; !ok {
-				settings, err := db.WatchmanEffectiveSettings(tx, p.workbenchID)
+				shown, err := watchmangoal.ShownGoalTarget(tx, out.TargetID)
 				if err != nil {
 					return err
 				}
-				v := settings.Values["auto_merge"]
-				merging[p.workbenchID] = watchmanMerging{Value: v.Value, Source: v.Source}
+				if _, ok := goals[shown]; !ok {
+					if goals[shown], err = readWatchmanGoal(ctx, tx, shown); err != nil {
+						return err
+					}
+				}
+				out.Goal = goals[shown]
 			}
-			out.Merging = merging[p.workbenchID]
+			set, ok := settings[p.workbenchID]
+			if !ok {
+				if set, err = s.settings(tx, p.workbenchID); err != nil {
+					return err
+				}
+				settings[p.workbenchID] = set
+			}
+			v := set.Values["auto_merge"]
+			out.Merging = watchmanMerging{Value: v.Value, Source: v.Source}
+			out.Reviews, out.ReviewsHint = watchmanReviews(set), set.ReviewPreFillHint
 			records = append(records, out)
 		}
 		return nil
@@ -170,6 +216,9 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 		return nil, err
 	}
 	out := &watchmanGoal{TargetID: target, Text: g.Goal, Revision: g.Revision, Criteria: make([]watchmanCriterion, 0, len(g.Criteria))}
+	if g.ReachedAt != nil {
+		out.ReachedAt = &wire.Time{Time: *g.ReachedAt}
+	}
 	for _, c := range g.Criteria {
 		why, _ := clipText(c.Why, watchmanWhyLimit)
 		kept, _ := clipList(c.Evidence, watchmanEvidenceMax)

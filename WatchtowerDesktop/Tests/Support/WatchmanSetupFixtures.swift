@@ -9,6 +9,17 @@ package enum WatchmanSetupFixtures {
     package static let firstHint = "Skip it and the first hand-over asks. Anything else — tell it in the chat below."
     package static let armedHint = "Now: Watchman merges everything, as before. Pick another and Save to change it."
 
+    /// Watchman approves all three, stored: no review row is asked.
+    package static let allWatchman: [WatchmanReviewDoc: WatchmanReviewer] = [.design: .watchman, .spec: .watchman,
+                                                                             .plan: .watchman]
+    /// The mockup's pick: design and spec are the owner's.
+    package static let mockupReviews: [WatchmanReviewDoc: WatchmanReviewer] = [.design: .me, .spec: .me, .plan: .watchman]
+    package static let reviewLastHint = "Pre-filled from your last project."
+    package static let reviewArmedHint = "Now: Watchman approves all three, as before."
+    package static let reviewFirstHint = "All three are yours until you change them."
+
+    /// `reviews`: the approvers the project stored; any other reads
+    /// `watchman` with source `default`, as Go prints it.
     package static func settings(
         workbench: Int64 = 1,
         autoMerge: String = "all",
@@ -16,13 +27,24 @@ package enum WatchmanSetupFixtures {
         armed: Bool = false,
         preFill: String = "umbrella",
         hint: String = lastProjectHint,
-        learningLine: String? = nil
+        learningLine: String? = nil,
+        reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman,
+        reviewPreFill: [WatchmanReviewDoc: WatchmanReviewer] = mockupReviews,
+        reviewHint: String? = nil
     ) -> String {
         let learning = learningLine.map { #", "learning_line": "\#($0)""# } ?? ""
+        let docs = WatchmanReviewDoc.allCases
+        let inForce = docs.map { #""\#($0.rawValue)": "\#((reviews[$0] ?? .watchman).rawValue)""# }
+        let sources = docs.map { #""\#($0.key)": "\#(reviews[$0] == nil ? "default" : "project")""# }
+        let filled = docs.map { #""\#($0.rawValue)": "\#((reviewPreFill[$0] ?? .me).rawValue)""# }
+        let why = reviewHint ?? (reviews.count == docs.count ? "" : reviewLastHint)
         return """
-            {"workbench_id": \(workbench), "auto_merge": "\(autoMerge)", "sources": {"auto_merge": "\(source)"},
+            {"workbench_id": \(workbench), "auto_merge": "\(autoMerge)",
+             "sources": {"auto_merge": "\(source)", \(sources.joined(separator: ", "))},
              "last_saved": {"auto_merge": ""}, "armed": \(armed),
-             "pre_fill": {"auto_merge": "\(preFill)", "hint": "\(hint)"}\(learning)}
+             "pre_fill": {"auto_merge": "\(preFill)", "hint": "\(hint)"},
+             "reviews": {\(inForce.joined(separator: ", "))},
+             "review_pre_fill": {\(filled.joined(separator: ", ")), "hint": "\(why)"}\(learning)}
             """
     }
 
@@ -30,9 +52,13 @@ package enum WatchmanSetupFixtures {
     package static let armed = settings(armed: true, preFill: "all", hint: armedHint)
 
     package static func rows(
-        name: String = "acme-web", autoMerge: String? = nil, goal: String = "", limits: [WatchmanProjectLimit] = [limit]
+        name: String = "acme-web",
+        autoMerge: String? = nil,
+        goal: String = "",
+        limits: [WatchmanProjectLimit] = [limit],
+        reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman
     ) -> WatchmanProjectRows {
-        WatchmanProjectRows(name: name, autoMerge: autoMerge, goal: goal, limits: limits)
+        WatchmanProjectRows(name: name, autoMerge: autoMerge, goal: goal, limits: limits, reviews: reviews)
     }
 
     package static let limit = WatchmanProjectLimit(

@@ -161,6 +161,7 @@ var ChangeTables = withInboxTables(map[string][]slices.Kind{
 	"watchman_criteria":         {slices.KindWatchmanSession},
 	"watchman_criterion_events": {slices.KindWatchmanSession},
 	"watchman_items":            {slices.KindWatchmanSession},
+	"watchman_instructions":     {slices.KindWatchmanSession},
 	"watchman_project_settings": {slices.KindWatchmanSession},
 	"calendar_events":           {"calendar_event"},
 	"meeting_prep_cache":        {"calendar_event"},
