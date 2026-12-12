@@ -737,7 +737,7 @@
    "id": "workbench",
    "name": "Workbench",
    "hook": "Your coding agents keep the plan when the session ends, and only call you when they need you.",
-   "what": "A folder, a board of targets that outlives every session, Claude Code or Codex in an embedded terminal, and asks. You review what changed before it is committed.",
+   "what": "The heart of Work. A folder, a board of targets that outlives every session, Claude Code or Codex in an embedded terminal, and asks when the agent needs you. Reviews of specs and branches happen here too, before anything is merged.",
    "example": "A week-long feature becomes a board of tasks. You press Work on It; the agent writes a plan, an independent reviewer checks it against your idea, and you get one ask with only the real disagreements. Later you comment on three lines in Branch review and send the round back.",
    "under_the_hood": "Watchtower installs a skill, hooks and a local board connection in the folder; each session gets its own git worktree and reports its state from the agent's hooks.",
    "needs": "Claude Code or Codex; no switch to turn on.",
@@ -745,6 +745,14 @@
     {
      "name": "Board",
      "line": "A tree of targets you and the agent both edit, kept across sessions."
+    },
+    {
+     "name": "Sessions",
+     "line": "Claude Code or Codex in an embedded terminal, each in its own git worktree."
+    },
+    {
+     "name": "Workchat",
+     "line": "Read the agent as formatted messages instead of a terminal."
     },
     {
      "name": "Asks",
@@ -879,39 +887,47 @@
   },
   {
    "id": "connections",
-   "name": "Quick Connections & MCP",
-   "hook": "Your tools talk to Watchtower, and Watchtower talks to your agents.",
-   "what": "Quick Connections plug another tool's MCP server into Chats as a read-only source. watchtower mcp serves your synced work to Claude Code, Codex or Cursor.",
-   "example": "You add your notes app as a Quick Connection and ask what is planned this sprint; the assistant calls it live. In your terminal, your coding agent asks Watchtower who to talk to about ACME-42.",
-   "under_the_hood": "A stdio MCP server over the same local database, in query-only mode, plus three skills that tell the agent when to call it.",
-   "needs": "watchtower integrate claude-code (or a .mcp.json entry); Quick Connections added in the app.",
+   "name": "Connectors",
+   "hook": "Every tool your work lives in, on your Mac, in one place.",
+   "what": "Slack, Google mail and calendar, any IMAP mail, Jira, Linear, Confluence and Microsoft 365 sync onto your Mac, and the rest of Watchtower reads them: the inbox, digests, tracks, targets and the assistant. Tools it does not sync can still be asked live.",
+   "example": "Your company admin sends one setup link; you open it and Slack, Google, Atlassian and Linear connect in a row. An hour later your Jira board sits in the briefing next to the threads about the same issues.",
+   "under_the_hood": "Each source syncs into the encrypted database on this Mac with its own watermarks; tokens stay in local files. Quick Connections call another tool’s MCP server live and store nothing.",
+   "needs": "An account for each tool; company setup needs your admin’s link.",
    "features": [
+    {
+     "name": "Slack",
+     "line": "Channels, DMs and threads, with reactions as commands."
+    },
+    {
+     "name": "Google and mail",
+     "line": "Gmail, Calendar and any IMAP mailbox, several accounts each."
+    },
+    {
+     "name": "Jira",
+     "line": "Your boards on the Mac, with status history and time in status."
+    },
+    {
+     "name": "Linear",
+     "line": "Issues and comments feeding the same places as Jira."
+    },
+    {
+     "name": "Confluence",
+     "line": "Chosen spaces become searchable knowledge; edit pages from the chat."
+    },
+    {
+     "name": "Company setup",
+     "line": "One link from your admin connects Slack, Google, Atlassian, Linear and Microsoft 365."
+    },
     {
      "name": "Quick Connections",
      "line": "Ask about a tool Watchtower does not sync; nothing is stored."
-    },
-    {
-     "name": "Import",
-     "line": "Bring in the MCP servers your Claude Code and Codex already use."
-    },
-    {
-     "name": "Task context",
-     "line": "A ticket bundled with its comments, threads, meetings, decisions and people."
-    },
-    {
-     "name": "Who to ask",
-     "line": "Find the owner when you are blocked."
-    },
-    {
-     "name": "Why this decision",
-     "line": "Find why code is the way it is."
     },
     {
      "name": "Connect with Claude",
      "line": "Let your own Claude or Codex set up a source with you."
     }
    ],
-   "guide": "docs/guide/features/claude-code-integration.md"
+   "guide": "docs/guide/connect/"
   }
  ],
  "flows": [
