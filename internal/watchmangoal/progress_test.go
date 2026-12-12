@@ -714,4 +714,49 @@ func TestProgress_ChangesFromThePRCacheAndRounds(t *testing.T) {
 	}
 }
 
+// Two folders hold the same PR number and branch name: a task reads only its
+// own folder's rows, a task with no folder the home folder's, and a padded
+// number keys as the cache does (pr:0042 = pr:42). Nothing falls back across
+// folders (F2, F6).
+func TestProgress_ChangesStayInTheTasksFolder(t *testing.T) {
+	d, wb := board(t)
+	db.SeedTestHomeFolders(t, d)
+	var home int64
+	require.NoError(t, d.QueryRow(`SELECT id FROM workbench_folders WHERE workbench_id = ? ORDER BY id LIMIT 1`, wb).Scan(&home))
+	exec(t, d, `INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, wb)
+	var other int64
+	require.NoError(t, d.QueryRow(`SELECT MAX(id) FROM workbench_folders`).Scan(&other))
+	root := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", root)
+	homePR := moves(t, d, wb, root, "home pr")
+	exec(t, d, `UPDATE targets SET pr = '#0042' WHERE id = ?`, homePR)
+	homeBranch := moves(t, d, wb, root, "home branch")
+	exec(t, d, `UPDATE targets SET branch = 'wt/shared' WHERE id = ?`, homeBranch)
+	otherOnly := moves(t, d, wb, root, "other folder, never checked")
+	exec(t, d, `UPDATE targets SET pr = '77', workbench_folder_id = ? WHERE id = ?`, other, otherOnly)
+	for _, r := range []struct {
+		folder     int64
+		ref, state string
+		at         string
+	}{
+		// The other folder's rows are newer: a fallback to "newest of any folder" would pick them.
+		{home, "pr:42", "open", "2026-12-10T08:00:00Z"},
+		{other, "pr:42", "merged", "2026-12-10T09:00:00Z"},
+		{home, "branch:wt/shared", "open", "2026-12-10T08:00:00Z"},
+		{other, "branch:wt/shared", "closed", "2026-12-10T09:00:00Z"},
+		{home, "pr:77", "merged", "2026-12-10T09:00:00Z"},
+	} {
+		exec(t, d, `INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, pr_number, checked_at)
+			VALUES (?, ?, ?, ?, 42, ?)`, wb, r.folder, r.ref, r.state, r.at)
+	}
+
+	got := map[int64]TaskChanges{}
+	for _, it := range progress(t, d, wb, s, testNow).Items {
+		got[it.TargetID] = it.Changes
+	}
+	assert.Equal(t, TaskChanges{PR: 42, PRState: "open"}, got[homePR], "no folder = the home folder; #0042 keys as pr:42")
+	assert.Equal(t, TaskChanges{PR: 42, PRState: "open", Branch: "wt/shared"}, got[homeBranch], "the home folder's branch row")
+	assert.Equal(t, TaskChanges{PR: 77}, got[otherOnly], "another folder's row of the same number is not this task's")
+}
+
 func itoa(v int64) string { return strconv.FormatInt(v, 10) }

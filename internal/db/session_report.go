@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,6 +24,29 @@ type PRState struct {
 	MergedAt    string
 	CheckedAt   string
 }
+
+// PRCacheRef is the workbench_pr_states key of a target's pr value (a
+// number, #number or a pull request URL) and the number, when one can be
+// read: "pr:<n>" with n canonical (#0042 keys as pr:42). A value that holds
+// no number keys by its text, number not Valid. The session report's writer
+// and every reader key by it.
+func PRCacheRef(raw string) (string, sql.NullInt64) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	digits := s
+	if i := strings.LastIndex(s, "/pull/"); i >= 0 {
+		digits = s[i+len("/pull/"):]
+		if j := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }); j >= 0 {
+			digits = digits[:j]
+		}
+	}
+	if n, err := strconv.ParseInt(digits, 10, 64); err == nil && n > 0 {
+		return "pr:" + strconv.FormatInt(n, 10), sql.NullInt64{Int64: n, Valid: true}
+	}
+	return "pr:" + s, sql.NullInt64{}
+}
+
+// BranchCacheRef is the workbench_pr_states key of a branch.
+func BranchCacheRef(branch string) string { return "branch:" + branch }
 
 // LinkSessionTarget records that terminal session sessionID's agent wrote to
 // target targetID: first_at is set on the first link and kept, last_at moves

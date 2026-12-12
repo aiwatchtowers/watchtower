@@ -50,17 +50,11 @@ type taskRef struct {
 	folder     int64
 }
 
-// prKey is the PR cache key of targets.pr: a number, "#N" or a pull URL.
+// prKey is the PR cache key of targets.pr (db.PRCacheRef, the session
+// report's own): "" when it holds no number.
 func prKey(raw string) (string, int64) {
-	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
-	if i := strings.LastIndex(s, "/pull/"); i >= 0 {
-		s = s[i+len("/pull/"):]
-		if j := strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }); j >= 0 {
-			s = s[:j]
-		}
-	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
-		return "pr:" + s, n
+	if k, n := db.PRCacheRef(raw); n.Valid {
+		return k, n.Int64
 	}
 	return "", 0
 }
@@ -71,7 +65,7 @@ func (r taskRef) key() (string, int64) {
 		return k, n
 	}
 	if b := strings.TrimSpace(r.branch); b != "" {
-		return "branch:" + b, 0
+		return db.BranchCacheRef(b), 0
 	}
 	return "", 0
 }
@@ -117,8 +111,9 @@ func (s snapshot) prStates(ctx context.Context, p *Progress, at map[int64]int, k
 		pr            int64
 		adds, deletes sql.NullInt64
 	}
-	// By ref, the newest row of any folder, and by folder and ref.
-	newest, inFolder := map[string]state{}, map[string]state{}
+	// By folder and ref: a task reads only its own folder's rows, never
+	// another folder's PR of the same number or branch of the same name.
+	inFolder := map[string]state{}
 	for rows.Next() {
 		var folder int64
 		var ref string
@@ -126,19 +121,25 @@ func (s snapshot) prStates(ctx context.Context, p *Progress, at map[int64]int, k
 		if err := rows.Scan(&folder, &ref, &st.state, &st.pr, &st.adds, &st.deletes); err != nil {
 			return err
 		}
-		newest[ref] = st
 		inFolder[strconv.FormatInt(folder, 10)+" "+ref] = st
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// A task with no folder is of the home folder, as the session report's
+	// writer keys it (sessionreport.folderOf).
+	home, err := db.HomeFolderIDOn(ctx, s.tx, s.workbench)
+	if err != nil {
+		return err
+	}
 	for id, i := range at {
 		r := s.refs[id]
 		k, _ := r.key()
-		st, ok := inFolder[strconv.FormatInt(r.folder, 10)+" "+k]
-		if !ok || r.folder == 0 {
-			st, ok = newest[k]
+		folder := r.folder
+		if folder == 0 {
+			folder = home
 		}
+		st, ok := inFolder[strconv.FormatInt(folder, 10)+" "+k]
 		if !ok {
 			continue
 		}
