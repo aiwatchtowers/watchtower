@@ -1,0 +1,175 @@
+import ChatWire
+import Foundation
+import WatchtowerChatText
+
+/// One composer field's chips over its surface's plain draft (#2833 §4.2, D7). The platform text view holds `display`
+/// (chip labels in place of their payloads) and its undo stack; this mirrors it. The surface's binding holds the
+/// expanded text and is the source of truth (§4.3): the field writes it only from a user edit (`edited`), and an
+/// outside write (`external`) re-derives the display from it, never writing back.
+public struct ComposerFieldState: Equatable {
+    /// The text the field shows: the draft with each live chip's label in place of its payload.
+    public var display: String
+    public var chips: ComposerChips
+    /// The bound text `display` stands for: the last value the field wrote into the binding or took from it. A
+    /// binding change equal to it is the field's own write coming back (or a repeat), so nothing to do.
+    public private(set) var lastWritten: String
+
+    /// A field over `bound`. With `chips` (a cache entry, D8) their payloads found in `bound` show as labels again;
+    /// without, the display is `bound` as it is.
+    public init(bound: String, chips: ComposerChips = .init()) {
+        var chips = chips
+        display = chips.payloads.isEmpty ? bound : chips.retokenize(bound)
+        self.chips = chips
+        lastWritten = bound
+    }
+
+    /// The field over `bound` as it first shows: with `key`, the chips `cache` keeps for it, read synchronously so
+    /// the first frame already shows them; without, the raw text.
+    @MainActor
+    public static func initial(bound: String, key: String?, cache: ComposerChipsCache) -> Self {
+        guard let key, let chips = cache.chips(for: key) else { return Self(bound: bound) }
+        return Self(bound: bound, chips: chips)
+    }
+
+    // MARK: - Edits
+
+    /// The text view changed `display` (typing, a paste, undo, a chip action): returns the expanded text for the
+    /// binding.
+    public mutating func edited(display: String) -> String {
+        self.display = display
+        lastWritten = chips.expand(display)
+        return lastWritten
+    }
+
+    public enum PasteResult: Equatable {
+        /// Insert the pasted text as it is.
+        case plain
+        /// Insert this label: the chip is stored.
+        case chip(String)
+    }
+
+    /// A paste or text drop (D10): a long text or a long link becomes a chip whose label the caller inserts; the
+    /// Workchat's long text (`inlinePastes`) is its own token, so plain here.
+    public mutating func paste(text: String, inlinePastes: Bool) -> PasteResult {
+        switch ComposerPasteRoute.route(isImage: false, text: text, inlinePastes: inlinePastes) {
+        case .fieldChip: .chip(chips.add(.text(text)))
+        case .linkChip: .chip(chips.add(.link(text.trimmingCharacters(in: .whitespacesAndNewlines))))
+        case .plain, .token, .chip: .plain
+        }
+    }
+
+    public enum ExternalResult: Equatable {
+        /// The binding holds what the display stands for.
+        case none
+        /// Insert this at the end of the text view (dictation): its undo stack stays (D12).
+        case append(String)
+        /// Set the text view's whole string to this.
+        case replace(String)
+    }
+
+    /// The binding changed to `bound`. The display follows it: empty clears the chips; an appended tail that spells
+    /// no chip is appended; anything else is re-derived with `retokenize`, chips surviving where their exact text is
+    /// still there. Never asks for a binding write, so the field and an outside writer cannot ping-pong.
+    public mutating func external(bound: String) -> ExternalResult {
+        guard bound != lastWritten else { return .none }
+        defer { lastWritten = bound }
+        if bound.isEmpty {
+            chips.reset()
+            display = ""
+            return .replace("")
+        }
+        if bound.hasPrefix(lastWritten) {
+            let tail = String(bound.dropFirst(lastWritten.count))
+            let appended = display + tail
+            var probe = chips
+            if probe.retokenize(tail) == tail, chips.expand(appended) == bound,
+               chips.liveNumbers(in: appended) == chips.liveNumbers(in: display) {
+                display = appended
+                return .append(tail)
+            }
+        }
+        display = chips.retokenize(bound)
+        return .replace(display)
+    }
+
+    /// "Expand to text" on live chip `number` (D2): the display with its payload in place of the label; nil when it
+    /// is not live. Returns the chips this forgot, for `undoExpand`. The text view applies the new display and
+    /// reports it through `edited`; the expanded text does not change.
+    public mutating func expandChip(_ number: Int) -> [ComposerChipEntry]? {
+        guard let result = chips.expandChip(number, in: display) else { return nil }
+        display = result.display
+        return result.forgotten
+    }
+
+    /// Undo of `expandChip`, as one step: the old display back and the chips it forgot restored.
+    public mutating func undoExpand(display: String, forgotten: [ComposerChipEntry]) {
+        chips.restore(forgotten)
+        self.display = display
+    }
+
+    // MARK: - Reading
+
+    public func expandedText() -> String {
+        chips.expand(display)
+    }
+
+    /// The payload of live chip `number`; nil when it is not live.
+    public func chipText(_ number: Int) -> String? {
+        guard liveRange(of: number) != nil else { return nil }
+        return chips.payloads[number]?.payload
+    }
+
+    /// Where live chip `number`'s label sits in `display` (UTF-16); nil when it is not live.
+    public func liveRange(of number: Int) -> NSRange? {
+        live.first { $0.number == number }?.range
+    }
+
+    /// The largest live text chip while the expanded text is past `ChatLimits` (G4): the one the attach link turns
+    /// into a file. nil within the limit.
+    public var overLimitChip: Int? {
+        guard !ChatLimits.textFits(expandedText()) else { return nil }
+        return live.compactMap { item -> (number: Int, length: Int)? in
+            guard case .text(let text)? = chips.payloads[item.number] else { return nil }
+            return (item.number, ChatLimits.textLength(text))
+        }
+        .max { $0.length != $1.length ? $0.length < $1.length : $0.number > $1.number }?
+        .number
+    }
+
+    // MARK: - Offsets (UTF-16)
+
+    /// The bound offset of a display caret: shifted by each live chip before it; a caret inside a label maps to the
+    /// chip's end.
+    public func boundOffset(forDisplay offset: Int) -> Int {
+        var shift = 0
+        for item in live {
+            guard offset > item.range.location else { break }
+            if offset < NSMaxRange(item.range) { return item.range.location + shift + item.payloadLength }
+            shift += item.payloadLength - item.range.length
+        }
+        return offset + shift
+    }
+
+    /// The display offset of a bound caret: a caret inside a payload maps to its label's end.
+    public func displayOffset(forBound offset: Int) -> Int {
+        var shift = 0
+        for item in live {
+            let start = item.range.location + shift
+            guard offset > start else { break }
+            if offset < start + item.payloadLength { return NSMaxRange(item.range) }
+            shift += item.payloadLength - item.range.length
+        }
+        return offset - shift
+    }
+
+    /// The live chips in display order: number, label range and payload length (UTF-16).
+    private var live: [(number: Int, range: NSRange, payloadLength: Int)] {
+        let numbers = Dictionary(chips.labels.map { ($1, $0) }, uniquingKeysWith: min)
+        let text = display as NSString
+        return chips.liveRanges(in: display).compactMap { range in
+            guard let number = numbers[text.substring(with: range)],
+                  let payload = chips.payloads[number]?.payload else { return nil }
+            return (number, range, payload.utf16.count)
+        }
+    }
+}

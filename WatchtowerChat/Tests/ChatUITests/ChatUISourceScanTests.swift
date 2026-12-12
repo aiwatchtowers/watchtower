@@ -113,7 +113,6 @@ final class ChatUISourceScanTests: XCTestCase {
         let files = composer + [
             "Platform/macOS/ChatComposerTextInput.swift",
             "Platform/macOS/ComposerFileInput.swift",
-            "Platform/macOS/LongPasteOffer.swift",
             "Platform/macOS/AppActivation.swift",
             "Platform/iOS/ComposerTextField.swift",
             "Platform/iOS/PastingUITextView.swift",

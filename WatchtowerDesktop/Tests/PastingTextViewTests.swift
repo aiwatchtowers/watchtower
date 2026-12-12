@@ -23,7 +23,6 @@ final class PastingTextViewTests: XCTestCase {
     private var delegate: UndoDelegate!
     private var pasted: [(Data, String)] = []
     private var attachedFiles: [[URL]] = []
-    private var longPastes: [LongPaste] = []
 
     override func setUp() {
         super.setUp()
@@ -32,7 +31,6 @@ final class PastingTextViewTests: XCTestCase {
         delegate = UndoDelegate()
         pasted = []
         attachedFiles = []
-        longPastes = []
         inlinePastes = []
     }
 
@@ -55,7 +53,6 @@ final class PastingTextViewTests: XCTestCase {
                 return true
             }
             view.onAttachFiles = { self.attachedFiles.append($0) }
-            view.onLongTextPaste = { self.longPastes.append($0) }
         }
         return view
     }
@@ -126,14 +123,13 @@ final class PastingTextViewTests: XCTestCase {
         XCTAssertEqual(view.string, "hello")
     }
 
-    func testShortTextInsertsWithNoOffer() {
+    func testShortTextInserts() {
         pasteboard.setString("hello", forType: .string)
         let view = makeView()
         view.string = "say "
         view.setSelectedRange(NSRange(location: 4, length: 0))
         view.paste(nil)
         XCTAssertEqual(view.string, "say hello")
-        XCTAssertTrue(longPastes.isEmpty)
         XCTAssertTrue(pasted.isEmpty)
     }
 
@@ -169,7 +165,7 @@ final class PastingTextViewTests: XCTestCase {
         XCTAssertEqual(view.selectedRange(), NSRange(location: 14, length: 0), "caret after the token")
     }
 
-    func testInlineLongTextPasteInsertsTokenNoOffer() async throws {
+    func testInlineLongTextPasteInsertsToken() async throws {
         let long = String(repeating: "x\n", count: 5_000)
         pasteboard.setString(long, forType: .string)
         let view = makeInlineView(label: "[Pasted text #1 +5000 lines]")
@@ -178,7 +174,6 @@ final class PastingTextViewTests: XCTestCase {
 
         let inserted = await eventually { view.string == "[Pasted text #1 +5000 lines]" }
         XCTAssertTrue(inserted, String(view.string.prefix(40)))
-        XCTAssertTrue(longPastes.isEmpty, "no Attach-as-file offer")
         guard case let .text(text)? = inlinePastes.first else { return XCTFail("no text paste") }
         XCTAssertEqual(text, long)
     }

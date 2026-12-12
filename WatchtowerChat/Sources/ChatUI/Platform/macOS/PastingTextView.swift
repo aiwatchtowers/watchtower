@@ -5,14 +5,12 @@ import WatchtowerDesign
 import WatchtowerChatText
 
 /// Routes a user-initiated ⌘V (board #534): Finder files, images and PDF
-/// data become attachments; text inserts as always, and a long one is
-/// reported so the composer can offer to attach it instead. With
+/// data become attachments; text inserts as always. With
 /// `onInlinePaste` (the Workchat, #2065 §6) an image and a long text go in as
 /// the token it returns instead, and one Backspace removes a live token whole.
 public final class PastingTextView: NSTextView {
     var onPasteData: ((Data, String) async -> Bool)?
     var onAttachFiles: (([URL]) -> Void)?
-    var onLongTextPaste: ((LongPaste) -> Void)?
     /// Keeps a pasted image or long text and returns its token; nil → no inline tokens.
     /// Set on every SwiftUI update: only turning inline pastes on or off restyles.
     var onInlinePaste: ((InlinePaste) async -> String?)? {
@@ -90,7 +88,7 @@ public final class PastingTextView: NSTextView {
         case .attachImage:
             guard let image = PastedContent.imageAttachment(from: pasteboard) else { break }
             if let onInlinePaste,
-               ComposerPasteRoute.route(isImage: true, text: "", inlinePastes: inlinePastes) == .token {
+               ComposerPasteRoute.route(isImage: true, text: nil, inlinePastes: inlinePastes) == .token {
                 insertToken(for: .image(image.data, name: image.name), using: onInlinePaste)
                 return
             }
@@ -106,7 +104,7 @@ public final class PastingTextView: NSTextView {
                 insertToken(for: .text(text), using: onInlinePaste)
                 return
             }
-            pasteText(sender, offerAsFile: false)
+            insertFromPasteboard(sender)
             return
         }
         insertFromPasteboard(sender)
@@ -230,36 +228,6 @@ public final class PastingTextView: NSTextView {
         } else {
             readSelection(from: pasteboard)
         }
-    }
-
-    /// The normal paste; a long one reports the exact range it inserted.
-    private func pasteText(_ sender: Any?, offerAsFile: Bool) {
-        let start = selectedRange().location
-        insertFromPasteboard(sender)
-        let end = selectedRange().location
-        guard offerAsFile, let onLongTextPaste, end > start else { return }
-        let range = NSRange(location: start, length: end - start)
-        let inserted = (string as NSString).substring(with: range)
-        onLongTextPaste(LongPaste(
-            text: inserted,
-            isIntact: { [weak self] in self?.holds(inserted, at: range) == true },
-            remove: { [weak self] in self?.removeUndoably(inserted, at: range) }
-        ))
-    }
-
-    func holds(_ text: String, at range: NSRange) -> Bool {
-        let current = string as NSString
-        return NSMaxRange(range) <= current.length && current.substring(with: range) == text
-    }
-
-    /// Takes the pasted range out as a normal edit, so ⌘Z puts it back and
-    /// the undo stack never points at text the field no longer holds.
-    func removeUndoably(_ text: String, at range: NSRange) {
-        guard holds(text, at: range), shouldChangeText(in: range, replacementString: "") else { return }
-        textStorage?.replaceCharacters(in: range, with: "")
-        didChangeText()
-        undoManager?.setActionName("Attach as File")
-        setSelectedRange(NSRange(location: range.location, length: 0))
     }
 }
 
