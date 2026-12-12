@@ -108,6 +108,11 @@ svg text{fill:var(--ink);font-family:inherit}
 .where~.wcall,.wcall{font-family:inherit}
 .wcmp{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}.wcol{background:rgba(255,255,255,.05);border:.5px solid rgba(255,255,255,.1);border-top:2px solid var(--c);border-radius:8px;padding:9px 10px}
 .wcol b{font-size:13.5px;display:block}.wcol span{display:block;font-size:11px;color:var(--dim);margin:2px 0 6px}.wcol ul{margin:0;padding-left:14px;display:grid;gap:4px}.wcol li{font-size:12px;line-height:1.35}
+.wart{padding-bottom:40vh}.wch{padding:14px 0 18px;border-top:.5px solid rgba(255,255,255,.08);opacity:.45;transition:opacity .4s}.wch.on{opacity:1}
+.wch h2{margin:4px 0 8px}.wnum{font:700 9.5px "SF Mono",Menlo,monospace;letter-spacing:1.6px;color:#ffa800}.wch .lead b{color:#fff}
+.wend{padding-top:16px;border-top:.5px solid rgba(255,255,255,.08)}
+.rk{cursor:pointer}.rk .rkb{transition:fill .25s,stroke-opacity .25s}.rk:hover .rkb{fill:#2a1b38;stroke-opacity:1}
+.rk.done .rkb{stroke-opacity:.75}.rk.on .rkb{fill:#3a2412;stroke-opacity:1;filter:drop-shadow(0 0 6px rgba(255,168,0,.5))}.rk .rkp{transition:width .4s}.rk.on .rkp,.rk.done .rkp{width:100px}
 .wsteps{display:flex;gap:6px;margin:16px 0 0}.wsteps i{width:26px;height:4px;border-radius:2px;background:rgba(255,255,255,.15);cursor:pointer;transition:background .3s}.wsteps i.done{background:rgba(255,168,0,.45)}.wsteps i.on{background:#ffa800}
 .wlab{transition:opacity .35s}.wfocus .wlab:not(.on){opacity:.12}
 .wcall{position:absolute;z-index:5;width:250px;transform:translate(0,-50%) scale(.92);transform-origin:left center;opacity:0;pointer-events:none;transition:opacity .28s,transform .35s cubic-bezier(.3,1.4,.5,1);
@@ -706,24 +711,30 @@ if(SHOT&&FORCE==='core'){['com','kno','wor'].forEach(z=>{const T0=performance.no
 /* ===== WHERE IT RUNS: the host console — your Mac at the core, everything else plugged in, step by step ===== */
 const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57bff',W='#f0923f',G='#5be08a',D='#8d7fa0';
  const STEPS=[
-  {t:'It lives on your Mac',tag:'01 · Host',
-   p:['Watchtower is an app and a background service on your Mac. It is not a cloud service: there is no Watchtower account and no Watchtower server holding your data.',
-      'It pulls from Slack, mail, calendar, Jira and your meetings straight into one database on this Mac, encrypted at rest.']},
-  {t:'It thinks with your AI',tag:'02 · AI',
-   p:['The thinking is done by your own AI subscription: Claude or Codex, under your account. Only the text a task needs leaves the Mac.',
-      'Prefer nothing to leave? Point it at a local model. Speech is always recognised on the Mac: audio never leaves it.']},
-  {t:'It comes with you',tag:'03 · Devices',
-   p:['Your iPhone is a window onto your Mac: asks, boards, sessions, calendar and recaps. It reaches the Mac over one of two channels. Both carry the same sealed records: keys live only on your devices, so neither Apple nor we can read them.'],
-   cmp:[['iCloud','#45b4e6','Free · through your own private iCloud',['A change takes tens of seconds','Asks, boards, sessions, calendar, recaps','Apple stores ciphertext only']],
-        ['Relay','#ffa800','Paid add-on · Watchtower relay',['Under a second: a change shows as you tap','Chat with your AI from the phone','Drive a headless tower or Nightwatch','Alerts pushed the moment they happen','One iPhone, up to three Macs','We see sizes and timing, never content']]]},
-  {t:'It can keep running',tag:'04 · Always on',
-   p:['Want agents working while the Mac sleeps? Put a headless tower on your own Linux box, even a Raspberry Pi. It listens on no port and reaches your phone only through the relay, sealed.',
-      'Or use Nightwatch, the always-on hub: it runs in a secure enclave and proves its code with attestation before your devices trust it.']},
-  {t:'Safe by design',tag:'05 · Security',p:['Everything on the console is yours: your Mac, your accounts, your AI, your devices. Here is what keeps it that way.'],sec:1}];
+  {t:'It runs on your computer',tag:'HOST',
+   p:['Watchtower is two things on your Mac: the <b>app</b> you work in, and the <b>tower</b>, a background service that keeps working when the window is closed. Both run on your computer. There is no Watchtower account and no Watchtower server holding your data.',
+      'The tower pulls from Slack, mail, calendar, Jira and Linear, and records your meetings. Everything it reads and learns goes into <b>one database on this Mac</b>, encrypted at rest.',
+      'Close the window and the tower carries on from the menu bar: it keeps syncing, runs your automations and agents, and has your briefing ready in the morning. <b>Pause Sync</b> in the menu bar is your stop.']},
+  {t:'It thinks with your AI',tag:'AI',
+   p:['Watchtower does not ship an AI of its own. It uses the one you already pay for: <b>Claude</b> through Claude Code, or <b>Codex</b> through the Codex CLI, under your own account. Set a preferred one and a reserve, and a chat moves to the reserve when the first hits its limit.',
+      'Only the text a task needs is sent: the thread to summarise, the question you asked. Nothing runs in the background until you allow it once, and your company can pin which providers are allowed.',
+      'Want nothing to leave the Mac? Point it at a <b>local model</b> through Ollama, LM Studio or vLLM. Speech never leaves anyway: meetings and dictation are recognised <b>on the Mac</b> with WhisperKit, Parakeet or Apple Speech.']},
+  {t:'It comes with you',tag:'IPHONE',
+   p:['The <b>iPhone app</b> is a window onto your tower: asks to approve, boards and live agent sessions, your day and meeting recaps. Record a meeting on the phone and the Mac does the transcript.',
+      'The phone never talks to an AI provider and never holds your sources. It shows what the tower sends and sends your actions back over one of <b>two channels</b>. Both are sealed end to end: the keys live only on your Mac and your phone.'],
+   cmp:[['iCloud','#45b4e6','Free · your own private iCloud',['A change takes tens of seconds','Asks, boards, sessions, calendar, recaps','Apple stores ciphertext only']],
+        ['Relay','#ffa800','Paid add-on · Watchtower relay',['Under a second: a change shows as you tap','Chat with your AI from the phone','Drives a headless tower or Nightwatch','Alerts pushed the moment they happen','One iPhone, up to three Macs','We see sizes and timing, never content']]],
+   post:['Linking a phone takes a 4-digit code confirmed on the Mac, so a photographed QR code alone cannot pair one.']},
+  {t:'It can keep running',tag:'ALWAYS ON',
+   p:['A Mac sleeps. When you want agents working through the night, there are two ways to keep a tower awake.',
+      'A <b>headless tower</b> on your own Linux box, even a Raspberry Pi: no window, it runs as a service and its sessions survive restarts. It listens on no port and reaches your phone only through the relay. It runs Workbench sessions with Claude Code or Codex, not your mail or Slack. Full Linux and Windows apps are planned.',
+      '<b>Nightwatch</b>, the always-on hub, runs inside a secure enclave. Before your devices trust it, attestation proves which code it is running.']},
+  {t:'Safe by design',tag:'SECURITY',p:['Everything on the console is yours: your computer, your accounts, your AI, your devices. Here is what keeps it that way.'],sec:1}];
  const SEC=[['Local-first','No Watchtower account, cloud or analytics.'],['Encrypted at rest','One encrypted database on your Mac.'],['Sealed to the phone','iCloud and the relay see ciphertext only.'],
   ['Nothing behind your back','Background AI waits for your allow; writes need your approval.'],['Sign-ins stay yours','Tokens are files only you can read; logs never hold message text.'],['Company controls','IT can pin AI providers; bulk reads are capped and audited.']];
  const FE={
-  core:{t:'Watchtower · your Mac',c:A,f:['The app plus a background service','Syncs your sources around the clock','Runs pipelines, automations and agents','Keeps going from the menu bar']},
+  app:{t:'Mac app',c:A,f:['The window you work in: every module','Talks to the tower on the same Mac','Close it; the tower keeps going']},
+  core:{t:'Tower · background service',c:A,f:['The app plus a background service','Syncs your sources around the clock','Runs pipelines, automations and agents','Keeps going from the menu bar']},
   db:{t:'Database',c:A,f:['Everything it learns, in one file on this Mac','Encrypted at rest','Kept out of Time Machine']},
   voice:{t:'Voice · on device',c:G,f:['WhisperKit Large v3 Turbo, live','Parakeet v3, Qwen3-ASR, Apple Speech','Models download once, run offline','Audio never leaves the Mac']},
   local:{t:'Local LLM',c:G,f:['Ollama, LM Studio, vLLM','Text never leaves your machine','Nothing billed']},
@@ -771,19 +782,25 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
  function build(){g=el('g',{class:'gwhere'});
   /* HUD: system status across the top */
   const hud=S(1);hud.classList.add('home');
-  T(hud,22,44,'SYS · WATCHTOWER',{fs:9,mono:1,ls:2,fill:'#8d7fa0'});T(hud,160,44,'▸ HOST: YOUR MAC',{fs:9,mono:1,ls:2,fill:A,fw:700});
-  const nc=el('g',{},hud);T(nc,320,44,'▸ WATCHTOWER CLOUD:',{fs:9,mono:1,ls:2,fill:'#8d7fa0'});T(nc,488,44,'NONE',{fs:9,mono:1,ls:2,fill:'#ff6b6b',fw:700});
+  T(hud,22,44,'SYS · WATCHTOWER',{fs:9,mono:1,ls:2,fill:'#8d7fa0'});T(hud,160,44,'▸ RUNS ON: YOUR COMPUTER',{fs:9,mono:1,ls:2,fill:A,fw:700});
+  const nc=el('g',{},hud);T(nc,384,44,'▸ WATCHTOWER CLOUD:',{fs:9,mono:1,ls:2,fill:'#8d7fa0'});T(nc,552,44,'NONE',{fs:9,mono:1,ls:2,fill:'#ff6b6b',fw:700});
   el('line',{x1:22,y1:56,x2:878,y2:56,stroke:'#3b2a48'},hud);
   /* step 1: the host frame with the core, and your sources plugged in */
   const s1=S(1);s1.classList.add('home');
-  frame(s1,250,112,400,400,'HOST · YOUR MAC','LOCAL');
+  frame(s1,250,112,400,400,'RUNS ON YOUR COMPUTER','YOUR MAC');
   const cg=el('g',{},s1);hit(cg,'core');
   el('circle',{cx:KX,cy:KY,r:KR+22,fill:'none',stroke:A,'stroke-opacity':.25,'stroke-dasharray':'2 5',class:'wspin-r'},cg);
   const tk=el('g',{class:'wspin'},cg);for(let i=0;i<72;i++){const a=i*5*Math.PI/180,r1=KR+8,r2=KR+(i%6?12:16);el('line',{x1:KX+r1*Math.cos(a),y1:KY+r1*Math.sin(a),x2:KX+r2*Math.cos(a),y2:KY+r2*Math.sin(a),stroke:A,'stroke-opacity':i%6?.35:.8,'stroke-width':1},tk);}
   el('circle',{cx:KX,cy:KY,r:KR,fill:'url(#core)',stroke:A,'stroke-width':1.8},cg);
   const mk=el('g',{transform:`translate(${KX},${KY-6}) scale(.056) translate(-513,-470)`},cg);el('path',{d:MARK,fill:A},mk);
   T(cg,KX,KY+40,'TOWER',{fs:8.5,mono:1,ls:2.4,a:'middle',fill:A,fw:700});
-  T(s1,KX,KY-KR-30,'WATCHTOWER LIVES HERE',{fs:9,mono:1,ls:2,a:'middle',fill:A});
+  /* the Mac app: the window you work in, talking to the tower on the same machine */
+  const ap=el('g',{class:'key'},s1);hit(ap,'app');const AX=KX-90,AY=138,AW=180,AH=40;
+  el('path',{d:`M${AX+8},${AY}H${AX+AW}V${AY+AH-8}L${AX+AW-8},${AY+AH}H${AX}V${AY+8}Z`,fill:'#1d1129',stroke:A,'stroke-opacity':.7,class:'kb'},ap);
+  el('rect',{x:AX+12,y:AY+11,width:22,height:15,rx:2,fill:'none',stroke:A,'stroke-width':1.2},ap);el('path',{d:`M${AX+9},${AY+29}H${AX+37}`,stroke:A,'stroke-width':1.4,'stroke-linecap':'round'},ap);
+  T(ap,AX+46,AY+17,'Mac app',{fs:12,fw:700});T(ap,AX+46,AY+30,'THE WINDOW YOU WORK IN',{fs:7,mono:1,ls:.6,fill:'#a596b4'});
+  wire(s1,`M${KX},${AY+AH} L${KX},${KY-KR-24}`,A,'in',0);T(s1,KX+8,KY-KR-30,'LOCAL',{fs:7,mono:1,ls:1,fill:A});
+  T(s1,KX,KY+KR+34,'TOWER · BACKGROUND SERVICE',{fs:7.5,mono:1,ls:1.2,a:'middle',fill:'#c9a689'});
   /* keys inside the host */
   const KEYW=112,KEYH=40;const key=(p,x,y,n,name,sub,col,id)=>{const kg=el('g',{class:'key'},p);hit(kg,id);
     el('path',{d:`M${x+8},${y}H${x+KEYW}V${y+KEYH-8}L${x+KEYW-8},${y+KEYH}H${x}V${y+8}Z`,fill:'#1d1129',stroke:col,'stroke-opacity':.6,class:'kb'},kg);
@@ -820,6 +837,13 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   el('rect',{x:252,y:116,width:396,height:2,fill:G,'fill-opacity':.7,class:'hscan'},s5);
   const LED=[['ENCRYPTED AT REST',22],['SEALED LINKS',212],['ATTESTED HUB',372],['NO CLOUD ACCOUNT',532],['WRITES NEED YOU',712]];
   LED.forEach(([t,x])=>{el('circle',{cx:x+4,cy:72,r:3.5,fill:G,class:'led'},s5);T(s5,x+14,75.5,t,{fs:8.5,mono:1,ls:1.4,fill:G});});
+  /* chapter rail: where you are in the story, click to jump */
+  const rail=el('g',{class:'wrail'},g);T(rail,22,730,'CHAPTER',{fs:8,mono:1,ls:1.6,fill:'#8d7fa0'});
+  STEPS.forEach((st,i)=>{const x=82+i*116,y=716,w=108,h=26;const kg=el('g',{class:'rk','data-k':i+1},rail);
+    el('path',{d:`M${x+6},${y}H${x+w}V${y+h-6}L${x+w-6},${y+h}H${x}V${y+6}Z`,fill:'#1d1129',stroke:A,'stroke-opacity':.45,class:'rkb'},kg);
+    T(kg,x+9,y+17,String(i+1).padStart(2,'0'),{fs:8,mono:1,fill:A});T(kg,x+26,y+17,st.tag,{fs:8,mono:1,ls:1,fill:'#d8cce6',fw:700});
+    el('rect',{x:x+4,y:y+h-3,width:0,height:2,fill:A,class:'rkp'},kg);
+    kg.addEventListener('click',e=>{e.stopPropagation();jump(i+1);});});
   call=document.createElement('div');call.className='wcall';document.querySelector('.mapwrap').appendChild(call);
  }
  function showCall(id,p){const f=FE[id];if(!f)return;const m=svg.getScreenCTM(),wr=document.querySelector('.mapwrap').getBoundingClientRect(),b=p.getBBox();
@@ -830,21 +854,30 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   call.classList.remove('show');void call.offsetWidth;call.classList.add('show');
   if(SHOT){call.style.transition='none';call.style.opacity=1;call.querySelectorAll('li').forEach(l=>{l.style.transition='none';l.style.opacity=1;l.style.transform='none';});}}
  function hideCall(){call?.classList.remove('show');g?.querySelectorAll('.wh.on').forEach(e=>e.classList.remove('on'));}
- function go(k){step=Math.max(1,Math.min(STEPS.length,k));hideCall();
+ function setStep(k){step=Math.max(1,Math.min(STEPS.length,k));
   g.querySelectorAll('.ws').forEach(e=>{const s=+e.dataset.s;e.classList.toggle('now',s===step||step===STEPS.length&&s<step);e.classList.toggle('past',s<step&&step!==STEPS.length);e.classList.toggle('later',s>step);});
-  const st=STEPS[step-1];hint('Click anything on the console for details');
-  side.innerHTML=`<span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">Where it runs · ${esc(st.tag)}</span><h2>${esc(st.t)}</h2>
-   ${st.p.map(t=>`<p class="lead">${esc(t)}</p>`).join('')}
+  g.querySelectorAll('.rk').forEach(e=>{const k=+e.dataset.k;e.classList.toggle('on',k===step);e.classList.toggle('done',k<step);});
+  side.querySelectorAll('.wch').forEach(e=>e.classList.toggle('on',+e.dataset.k===step));}
+ function article(){hint('Scroll the story · click anything on the console');
+  side.innerHTML=`<div class="wart"><span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">Where it runs</span>
+   <p class="lead" style="color:var(--dim)">Scroll to read. The console builds up as you go.</p>
+   ${STEPS.map((st,i)=>`<section class="wch" data-k="${i+1}"><div class="wnum">${String(i+1).padStart(2,'0')} / ${String(STEPS.length).padStart(2,'0')} · ${esc(st.tag)}</div><h2>${esc(st.t)}</h2>
+   ${st.p.map(t=>`<p class="lead">${t}</p>`).join('')}
    ${st.cmp?`<div class="wcmp">${st.cmp.map(([n,c,sub,pts])=>`<div class="wcol" style="--c:${c}"><b style="color:${c}">${esc(n)}</b><span>${esc(sub)}</span><ul>${pts.map(t=>`<li>${esc(t)}</li>`).join('')}</ul></div>`).join('')}</div>`:''}
-   ${st.sec?`<div class="feats">${SEC.map(([b,s])=>`<div class="feat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('')}</div>`:''}
-   <div class="wsteps">${STEPS.map((s,i)=>`<i class="${i+1===step?'on':i+1<step?'done':''}" data-k="${i+1}" title="${esc(s.t)}"></i>`).join('')}</div>
-   <div class="row">${step>1?'<button class="btn" id="wprev">← Back</button>':''}${step<STEPS.length?`<button class="btn p" id="wnext">Next: ${esc(STEPS[step].t)} →</button>`:'<button class="btn" id="wagain">↻ From the start</button>'}</div>`;
-  side.querySelector('#wprev')?.addEventListener('click',()=>go(step-1));side.querySelector('#wnext')?.addEventListener('click',()=>go(step+1));side.querySelector('#wagain')?.addEventListener('click',()=>go(1));
-  side.querySelectorAll('.wsteps i').forEach(e=>e.onclick=()=>go(+e.dataset.k));}
+   ${(st.post||[]).map(t=>`<p class="lead">${t}</p>`).join('')}
+   ${st.sec?`<div class="feats">${SEC.map(([b,s])=>`<div class="feat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('')}</div>`:''}</section>`).join('')}
+   <div class="wend"><button class="btn p" id="wexp">Explore the modules →</button></div></div>`;
+  side.querySelector('#wexp').onclick=()=>setMode('explore');side.scrollTop=0;}
+ /* the chapter whose top has passed the upper third of the panel is the current one */
+ function onScroll(){if(mode!=='where'||!side.querySelector('.wart'))return;const lim=side.getBoundingClientRect().top+side.clientHeight*.35;let k=1;
+  side.querySelectorAll('.wch').forEach(e=>{if(e.getBoundingClientRect().top<=lim)k=+e.dataset.k;});if(side.scrollTop+side.clientHeight>=side.scrollHeight-4)k=STEPS.length;if(k!==step){hideCall();setStep(k);}}
+ side.addEventListener('scroll',onScroll,{passive:true});
+ function jump(k){const e=side.querySelector(`.wch[data-k="${k}"]`);if(!e)return;hideCall();setStep(k);side.scrollTo({top:e.offsetTop-12,behavior:SHOT?'auto':'smooth'});}
+ document.addEventListener('keydown',e=>{if(mode!=='where'||e.target.closest('input,textarea'))return;if(e.key==='ArrowRight'||e.key==='ArrowDown'&&e.altKey){jump(step+1);e.preventDefault();}if(e.key==='ArrowLeft'){jump(step-1);e.preventDefault();}});
  let hideT=0;const others=()=>[...svg.children].filter(e=>e.tagName==='g'&&e!==g);
  window.addEventListener('resize',hideCall);
- return{show(k){if(!g)build();svg.classList.add('where');g.style.display='';clearTimeout(hideT);hideT=setTimeout(()=>others().forEach(e=>e.style.display='none'),SHOT?0:420);go(k||1);},
-  hide(){clearTimeout(hideT);others().forEach(e=>e.style.display='');svg.classList.remove('where');hideCall();if(g){g.style.display='none';}},go,hideCall,
+ return{show(k){if(!g)build();svg.classList.add('where');g.style.display='';clearTimeout(hideT);hideT=setTimeout(()=>others().forEach(e=>e.style.display='none'),SHOT?0:420);article();setStep(1);if(k>1)jump(k);},
+  hide(){clearTimeout(hideT);others().forEach(e=>e.style.display='');svg.classList.remove('where');hideCall();if(g){g.style.display='none';}},go:jump,hideCall,
   focusNode(id){const p=g.querySelector(`.wh[data-id="${id}"]`);if(p)showCall(id,p);}};})();
 svg.addEventListener('click',e=>{if(mode==='where'&&!e.target.closest('.wh'))WH.hideCall();});
 
