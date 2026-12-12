@@ -195,18 +195,27 @@ public final class KeychainPhoneKeyStore: PhoneKeyStore, @unchecked Sendable {
     }
 
     /// The extension's read for an alert whose hub id came from the envelope's UUID bytes (the relay's inline
-    /// push), which spell it in upper case, while the link stored the hub's own spelling (a hub adopted from the
-    /// Swift hub keeps lower case). Tries the id as given, then lower, then upper case, and answers the spelling
-    /// that matched: tap routing and the Notification Center sweep compare it with the link's id exactly.
+    /// push), which spell it in upper case, while the link stored the hub's own text id, which may be lower case.
+    /// Tries the id as given, then lower, then upper case (a mixed-case link id is not tried), and answers the
+    /// spelling that matched: tap routing and the Notification Center sweep compare it with the link's id exactly.
+    /// An undecodable item under one spelling does not hide a good one under the next; `.locked` and `.corrupt`
+    /// are thrown only when no spelling decodes.
     public static func alertMaterial(
         anySpellingOf hubID: String, backend: any KeychainBackend, alertGroup: String?
     ) throws -> (hubID: String, material: AlertMaterial)? {
         var tried: Set<String> = []
+        var corrupt: KeyStoreError?
         for spelling in [hubID, hubID.lowercased(), hubID.uppercased()] where tried.insert(spelling).inserted {
-            if let material = try alertMaterial(spelling, backend: backend, alertGroup: alertGroup) {
-                return (spelling, material)
+            do {
+                if let material = try alertMaterial(spelling, backend: backend, alertGroup: alertGroup) {
+                    return (spelling, material)
+                }
+            } catch let error as KeyStoreError {
+                guard case .corrupt = error else { throw error }
+                corrupt = corrupt ?? error
             }
         }
+        if let corrupt { throw corrupt }
         return nil
     }
 
