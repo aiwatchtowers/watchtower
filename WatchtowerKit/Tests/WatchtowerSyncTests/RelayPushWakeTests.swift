@@ -99,6 +99,18 @@ final class RelayPushWakeTests: XCTestCase {
         XCTAssertEqual(WorkAlertContent(payload: payload, hubID: found.hubID).userInfo[WorkAlertContent.Key.hub], linked)
     }
 
+    func testACloudKitRefReadsOnlyItsExactSpelling() throws {
+        let upper = E2EFixtureKeys.hubIDString.uppercased()
+        let backend = FakeKeychainBackend()
+        let material = AlertMaterial(epochs: [], hubSigningKey: Data(repeating: 4, count: 32))
+        backend.plant("alert.\(upper.lowercased())", try JSONEncoder().encode(material), group: "TEAM.alerts")
+        let ref = AlertRecordRef(hubID: upper, wireName: "w", zoneName: "z", ownerName: "o")
+        XCTAssertNil(try KeychainPhoneKeyStore.alertMaterial(for: .fetchRecord(ref), backend: backend, alertGroup: "TEAM.alerts"))
+        let inline = try XCTUnwrap(KeychainPhoneKeyStore.alertMaterial(
+            for: .inline(hubID: upper, envelope: Data()), backend: backend, alertGroup: "TEAM.alerts"))
+        XCTAssertEqual(inline.hubID, upper.lowercased())
+    }
+
     func testTheExactSpellingWinsOverAnother() throws {
         let upper = E2EFixtureKeys.hubIDString.uppercased()
         let backend = FakeKeychainBackend()

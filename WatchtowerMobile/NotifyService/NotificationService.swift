@@ -57,10 +57,9 @@ final class NotificationService: UNNotificationServiceExtension {
     ) async -> UNNotificationContent? {
         do {
             guard let group = Bundle.main.object(forInfoDictionaryKey: "WTKeychainAlertGroup") as? String, !group.isEmpty,
-                  // The relay's inline push spells the hub id from the envelope's UUID (upper case); the link may
-                  // have stored it in lower case. The matched spelling is the link's, which tap routing compares.
+                  // The answered hub id is the link's spelling, which tap routing and the sweep compare.
                   let (hubID, material) = try KeychainPhoneKeyStore.alertMaterial(
-                      anySpellingOf: source.hubID, backend: SecItemKeychainBackend(), alertGroup: group)
+                      for: source, backend: SecItemKeychainBackend(), alertGroup: group)
             else {
                 logger.notice("ask alert not filled: no alert material for its hub")
                 return nil
