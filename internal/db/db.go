@@ -44,22 +44,26 @@ type DB struct {
 
 // pragmaConnector opens each pool connection through base — the engine
 // runs the DSN's pragma params (_busy_timeout, _foreign_keys, …) on it —
-// and then re-runs the pragmas SetBusyTimeout and SetReadOnly set on the
-// handle. database/sql replaces a pool connection it found bad (or closed
+// and then re-runs the pragmas SetBusyTimeout, SetReadOnly and
+// SetCacheBudget set on the handle. database/sql replaces a pool connection it found bad (or closed
 // as idle) with a fresh one; a pragma run once with Exec would be lost there
 // for the rest of the process.
 type pragmaConnector struct {
 	base driver.Connector
+	// path is the database file, for CacheDaemon's size; "" in memory.
+	path string
 
 	mu    sync.Mutex
 	state connState
 }
 
-// connState is what SetBusyTimeout and SetReadOnly set on a handle.
+// connState is what SetBusyTimeout, SetReadOnly and SetCacheBudget set on a
+// handle.
 type connState struct {
 	busyTimeoutSet bool // false: the DSN's busy_timeout
 	busyTimeoutMS  int64
 	queryOnly      bool
+	cache          CacheBudget
 }
 
 func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -76,6 +80,9 @@ func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	}
 	if st.queryOnly {
 		pragmas = append(pragmas, "PRAGMA query_only=ON")
+	}
+	if st.cache != CacheDefault {
+		pragmas = append(pragmas, cacheSizePragma(st.cache, c.path))
 	}
 	if len(pragmas) == 0 {
 		return conn, nil
@@ -243,12 +250,15 @@ func Open(dbPath string) (*DB, error) {
 	}
 	db := openPoolWith(metricsConnector(sqliteDSN(dbPath, openDSN), key))
 	if dbPath != ":memory:" {
+		db.connector.path = dbPath
 		db.SetConnMaxIdleTime(idleCloseAfter)
 	}
 	if err := db.pingKeyed(key); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
 	}
+	// watchtower mcp and one-off commands (spec §5.5); a no-op on plaintext.
+	db.SetCacheBudget(CacheCommand)
 
 	if err := db.setupSchema(dbPath); err != nil {
 		db.Close()
@@ -416,6 +426,7 @@ func openExistingWith(ctx context.Context, dbPath string, c *sqlcipher.Connector
 		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
 	}
 	d := openPoolWith(lockmetrics.Wrap(withKey(c, key), dsn))
+	d.connector.path = dbPath
 	d.keyed = key != nil
 	d.SetConnMaxIdleTime(idleCloseAfter)
 	if err := d.PingContext(ctx); err != nil {
