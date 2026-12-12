@@ -52,6 +52,10 @@ struct SessionScreenContent: View {
                 watchmanChat
             }
         }
+        // The session as a work alert names it, in either mode: its own alerts stay quiet while it is on top, and
+        // the workbench list does not push it a second time (`WorkbenchView.opensForClose`).
+        .onAppear { if let alertScreen { env.navigation.screenAppeared(alertScreen) } }
+        .onDisappear { if let alertScreen { env.navigation.screenDisappeared(alertScreen) } }
         .safeAreaInset(edge: .top, spacing: 0) {
             WatchmanLines(model: model, feedback: env.watchmanSessions.feedback, onReached: reached)
         }
@@ -81,13 +85,17 @@ struct SessionScreenContent: View {
         }
     }
 
+    private var alertScreen: AlertDestination? {
+        env.activeHubID.map { .session(hubID: $0, sessionID: sessionID) }
+    }
+
     /// The Watchman chat, with the workchat's Close Session… (phone session close) in its own ⋯ menu, the close's
     /// rows and kept card over the chat, the confirmation and the way back once the tower closed the session.
     private var watchmanChat: some View {
         let actions = SessionActionsModel.current(sessionID, snapshot: replica.snapshot, env: env, now: .now)
         return WatchmanChatView(model: model, feedback: env.watchmanSessions.feedback, replica: replica) { route = $0 }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let actions { SessionCloseStatusView(actions: actions, sessionID: sessionID) }
+                SessionCloseStatusView(actions: actions, sessionID: sessionID, snapshot: replica.snapshot, now: .now)
             }
             .toolbar {
                 let items = Self.watchmanMenu(actions: actions)

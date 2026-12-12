@@ -108,7 +108,7 @@ struct WorkbenchView: View {
         } message: {
             Text(sendError ?? "")
         }
-        .onChange(of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending), initial: true) { _, id in
+        .onChange(of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID), initial: true) { _, id in
             guard let id else { return }
             if Self.opensForClose(id, open: openSession, onScreen: env.navigation.alertOnScreen) {
                 openSession = SessionRoute(id: id)
@@ -150,7 +150,7 @@ struct WorkbenchView: View {
         guard let id = sessionID else { return }
         Task {
             do {
-                try await env.sessionStarts.close(sessionID: id, fromList: true)
+                try await env.sessionStarts.close(sessionID: id, listWorkbenchID: workbenchID)
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }

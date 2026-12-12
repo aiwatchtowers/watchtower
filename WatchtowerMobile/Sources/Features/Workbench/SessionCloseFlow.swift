@@ -68,44 +68,95 @@ extension View {
 
     /// The close confirmation (mockup screen 2): the title names a working agent, the button stops it first.
     /// The button reads the session again (`current`): if its agent started working while the dialog was open,
-    /// the live confirmation is asked instead and nothing is sent.
+    /// the live confirmation is asked instead and nothing is sent (`CloseConfirmationDialog`).
     func closeConfirmation(
         _ shown: Binding<SessionActionsModel.CloseConfirmation?>,
         current: @escaping () -> SessionActionsModel.CloseConfirmation?,
         onConfirm: @escaping () -> Void
     ) -> some View {
-        confirmationDialog(
-            shown.wrappedValue?.title ?? "",
-            isPresented: Binding(get: { shown.wrappedValue != nil }, set: { if !$0 { shown.wrappedValue = nil } }),
-            titleVisibility: .visible,
-            presenting: shown.wrappedValue
-        ) { item in
-            Button(item.button, role: .destructive) {
-                if let live = item.confirm(against: current()) {
-                    // After this dialog has gone, or its dismissal clears the new one.
-                    Task { @MainActor in shown.wrappedValue = live }
-                } else {
-                    onConfirm()
+        modifier(CloseConfirmationDialog(shown: shown, current: current, onConfirm: onConfirm))
+    }
+}
+
+/// The close dialog's state across a tap: which confirmation is on screen (`shown`) and the live one waiting for
+/// the old dialog to go (`reask`). SwiftUI runs a dialog button's action and the dismissal that clears `shown` in
+/// either order; both end with the live confirmation on screen and nothing sent.
+struct CloseAsk: Equatable {
+    var shown: SessionActionsModel.CloseConfirmation?
+    var reask: SessionActionsModel.CloseConfirmation?
+
+    /// A tap on `item`'s button with the session as it reads now: true sends the close.
+    mutating func tapped(_ item: SessionActionsModel.CloseConfirmation, current: SessionActionsModel.CloseConfirmation?) -> Bool {
+        guard let live = item.confirm(against: current) else { return true }
+        // The dismissal already ran (ask now) or is still to come (ask after it).
+        if shown == nil { shown = live } else { reask = live }
+        return false
+    }
+
+    /// The old dialog's dismissal cleared `shown`: the waiting live confirmation goes on screen.
+    mutating func dismissed() {
+        guard shown == nil, let next = reask else { return }
+        reask = nil
+        shown = next
+    }
+}
+
+/// The close confirmation and its re-ask. A tap that finds the agent working now keeps the live confirmation in
+/// `reask` and presents it only once the old dialog's dismissal has cleared `shown`: written earlier, the dismissal
+/// would clear it and nothing would be sent or asked.
+private struct CloseConfirmationDialog: ViewModifier {
+    @Binding var shown: SessionActionsModel.CloseConfirmation?
+    let current: () -> SessionActionsModel.CloseConfirmation?
+    let onConfirm: () -> Void
+    @State private var reask: SessionActionsModel.CloseConfirmation?
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(
+                shown?.title ?? "",
+                isPresented: Binding(get: { shown != nil }, set: { if !$0 { shown = nil } }),
+                titleVisibility: .visible,
+                presenting: shown
+            ) { item in
+                Button(item.button, role: .destructive) {
+                    var ask = CloseAsk(shown: shown, reask: reask)
+                    let sends = ask.tapped(item, current: current())
+                    (shown, reask) = (ask.shown, ask.reask)
+                    if sends { onConfirm() }
                 }
+                Button("Cancel", role: .cancel) {}
+            } message: { item in
+                Text(item.detail)
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { item in
-            Text(item.detail)
-        }
+            .onChange(of: shown == nil) { _, gone in
+                guard gone else { return }
+                var ask = CloseAsk(shown: shown, reask: reask)
+                ask.dismissed()
+                (shown, reask) = (ask.shown, ask.reask)
+            }
     }
 }
 
 /// The close's feed rows and kept card where the screen has no feed of its own to put them in (the Watchman chat).
+/// The rows are read without the session too: after `outcome_unknown` its record is gone and the refusal stays.
 struct SessionCloseStatusView: View {
     @Environment(AppEnvironment.self) private var env
-    let actions: SessionActionsModel
+    let rows: [SessionActionsModel.StopRow]
+    let kept: SessionActionsModel.KeptNotice?
     let sessionID: Int64
     @State private var dismissError: String?
 
+    /// The close's status on a screen: the actions' rows and card, else (the session gone) its overlay rows alone.
+    init(actions: SessionActionsModel?, sessionID: Int64, snapshot: WorkbenchReplicaSnapshot, now: Date) {
+        rows = actions?.closeRows ?? SessionActionsModel.closeRows(sessionID: sessionID, snapshot: snapshot, now: now)
+        kept = actions?.keptNotice
+        self.sessionID = sessionID
+    }
+
     var body: some View {
-        if !actions.closeRows.isEmpty || actions.keptNotice != nil {
+        if !rows.isEmpty || kept != nil {
             VStack(alignment: .leading, spacing: Spacing.regular) {
-                ForEach(actions.closeRows) { row in
+                ForEach(rows) { row in
                     StopRowView(row: row) { pending in
                         do {
                             try env.sessionStarts.dismiss(pending)
@@ -114,7 +165,7 @@ struct SessionCloseStatusView: View {
                         }
                     }
                 }
-                if let kept = actions.keptNotice {
+                if let kept {
                     KeptNoticeView(notice: kept) { env.sessionStarts.dismissKept(sessionID: sessionID) }
                 }
                 if let dismissError {

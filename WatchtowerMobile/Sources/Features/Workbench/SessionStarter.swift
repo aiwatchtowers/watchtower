@@ -55,8 +55,15 @@ struct StartAttempt: Equatable {
 struct CloseAttempt: Equatable {
     /// nil until the enqueue returns.
     var actionID: String?
-    /// Sent from the workbench list's long press.
-    let fromList: Bool
+    /// The workbench whose list sent it (long press); nil from the session's own screen. Kept with the attempt, not
+    /// read off the session record, which `outcome_unknown` removes.
+    let listWorkbenchID: Int64?
+}
+
+/// A session the workbench list opens to show how its close ended, in the workbench that sent the close.
+struct CloseToOpen: Equatable {
+    let sessionID: Int64
+    let workbenchID: Int64
 }
 
 /// "Session closed" over the app after the tower closed a session, with the cleanup's summary; shown until
@@ -93,8 +100,8 @@ final class SessionStarter {
     private(set) var closeResults: [Int64: SessionCloseResult] = [:]
     /// The last close the tower applied as `closed`.
     private(set) var closedToast: CloseToast?
-    /// A close sent from the workbench list came back kept: the list opens the session to show the card.
-    private(set) var keptToOpen: Int64?
+    /// A close sent from a workbench list came back kept: that list opens the session to show the card.
+    private(set) var keptToOpen: CloseToOpen?
     /// Session id → this run's latest close, until its echo: the list opens the session of a refused one.
     private(set) var closeAttempts: [Int64: CloseAttempt] = [:]
     /// Keys (`BoardWriter.key`) of the sends still waiting for the outbox.
@@ -339,12 +346,12 @@ final class SessionStarter {
     nonisolated static let toastTime: TimeInterval = 8
 
     /// Asks the tower to close the session (stop the agent, clean up, delete the row; spec §3); nothing (false)
-    /// while a close for it is on its way. `fromList`: sent from the workbench list's long press, so a kept or
+    /// while a close for it is on its way. `listWorkbenchID`: sent from that workbench list's long press, so a kept or
     /// refused answer opens the session. The attempt is registered before the enqueue, so an echo that lands before
     /// the enqueue returns finds it, and taken back if the enqueue fails. The session's older refused closes and its
     /// kept card go once the new one is queued.
     @discardableResult
-    func close(sessionID: Int64, fromList: Bool = false) async throws -> Bool {
+    func close(sessionID: Int64, listWorkbenchID: Int64? = nil) async throws -> Bool {
         let key = Self.closeKey(sessionID)
         guard !sendGuard.inFlight.contains(key) else { return false }
         let entity = Self.sessionRecordName(sessionID)
@@ -352,7 +359,7 @@ final class SessionStarter {
         let stale = try failedRows(.sessionClose, entity)
         let previous = (result: closeResults[sessionID], attempt: closeAttempts[sessionID])
         closeResults[sessionID] = nil
-        closeAttempts[sessionID] = CloseAttempt(actionID: nil, fromList: fromList)
+        closeAttempts[sessionID] = CloseAttempt(actionID: nil, listWorkbenchID: listWorkbenchID)
         var actionID: String?
         do {
             _ = try await sendGuard.run(key) { actionID = try await enqueue(.sessionClose, entity, wire) }
@@ -376,33 +383,34 @@ final class SessionStarter {
         guard let entity = action.entityID, let sessionID = Int64(entity),
               let result = SessionCloseResult.decode(action.result) else { return }
         closeResults[sessionID] = result
-        var fromList = false
+        var listWorkbenchID: Int64?
         if let attempt = closeAttempts[sessionID], attempt.actionID == nil || attempt.actionID == action.id {
-            fromList = attempt.fromList
+            listWorkbenchID = attempt.listWorkbenchID
             closeAttempts[sessionID] = nil
         }
         switch result.outcome {
         case .closed:
             closedToast = CloseToast(sessionID: sessionID, summary: result.summary, until: now().addingTimeInterval(Self.toastTime))
         case .kept:
-            if fromList { keptToOpen = sessionID }
+            if let listWorkbenchID { keptToOpen = CloseToOpen(sessionID: sessionID, workbenchID: listWorkbenchID) }
         }
     }
 
-    /// The session the workbench list opens to show how its close ended: one it sent that came back kept, else
-    /// one whose close the tower refused (`pending`: the replica's overlay rows; its failed row is the refusal).
-    func sessionToOpen(pending: [PendingAction]) -> Int64? {
-        if let keptToOpen { return keptToOpen }
+    /// The session `workbenchID`'s list opens to show how a close it sent ended: one that came back kept, else one
+    /// whose close the tower refused (`pending`: the replica's overlay rows; its failed row is the refusal). Another
+    /// workbench's list opens nothing of it.
+    func sessionToOpen(pending: [PendingAction], workbenchID: Int64) -> Int64? {
+        if let keptToOpen, keptToOpen.workbenchID == workbenchID { return keptToOpen.sessionID }
         let failed = Set(pending.filter { $0.state == .failed && $0.action.kind == .sessionClose }.map(\.id))
         return closeAttempts
-            .filter { $0.value.fromList && $0.value.actionID.map(failed.contains) == true }
+            .filter { $0.value.listWorkbenchID == workbenchID && $0.value.actionID.map(failed.contains) == true }
             .keys.min()
     }
 
     /// The list opened `sessionID` (or found it on screen): nothing more to open for it.
     func opened(_ sessionID: Int64) {
-        if keptToOpen == sessionID { keptToOpen = nil }
-        if closeAttempts[sessionID]?.fromList == true { closeAttempts[sessionID] = nil }
+        if keptToOpen?.sessionID == sessionID { keptToOpen = nil }
+        if closeAttempts[sessionID]?.listWorkbenchID != nil { closeAttempts[sessionID] = nil }
     }
 
     /// Dismiss on the kept card.
