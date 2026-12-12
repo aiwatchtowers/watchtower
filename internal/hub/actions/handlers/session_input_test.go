@@ -38,16 +38,28 @@ import (
 // (TestProj16_ADraftHoldsTheLineAndNothingIsPasted lives with the real host,
 // in internal/sessionstart).
 
-// lineClock is a settable clock.
+// lineClock is a settable clock. After follow it also moves with the
+// time package's clock (synctest's fake time inside a bubble).
 type lineClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu        sync.Mutex
+	now       time.Time
+	following time.Time // zero: still
 }
 
 func (c *lineClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	if c.following.IsZero() {
+		return c.now
+	}
+	return c.now.Add(time.Since(c.following))
+}
+
+// follow makes the clock move with time.Now from here on.
+func (c *lineClock) follow() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.following = time.Now()
 }
 
 func (c *lineClock) advance(d time.Duration) {

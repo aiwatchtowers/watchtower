@@ -695,10 +695,90 @@ func TestSessionClose_StalledStopIsBounded(t *testing.T) {
 
 		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
 		wantMessage(t, got, closeNotStoppedMessage)
+		// The stop's share ends closeStopVerify early; the Live after it
+		// answers at once that the run is still there.
+		if waited := time.Since(start); waited != closeStopWait-closeStopVerify {
+			t.Fatalf("gave up after %v, want the stop's share %v", waited, closeStopWait-closeStopVerify)
+		}
+		ce.wantRowUnmarked(sid)
+	})
+}
+
+// A host stalled for the stop and the read after it: the close still ends
+// at the stop's whole budget, nothing marked.
+func TestSessionClose_StalledHostEndsAtTheBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallStop = true
+		reads := 0
+		ce.lp.stallLive = func() bool { reads++; return reads > 1 }
+		ce.clock.follow() // the hub's Clock runs with the bubble's time
+		start := time.Now()
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
 		if waited := time.Since(start); waited != closeStopWait {
 			t.Fatalf("gave up after %v, want the stop's bound %v", waited, closeStopWait)
 		}
 		ce.wantRowUnmarked(sid)
+	})
+}
+
+// A launch replaced near the end of the stop's budget (codex re-review 2):
+// the re-read of the new run gets only what is left of the budget, not a
+// fresh host-call bound, and a host that does not answer in it is the
+// agent not stopping. Nothing is marked.
+func TestSessionClose_RecheckAfterRelaunchKeepsTheBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error {
+			ce.clock.advance(closeStopWait - time.Second)
+			ce.lp.mu.Lock()
+			ce.lp.stallLive = func() bool { return true }
+			ce.lp.mu.Unlock()
+			return ErrRunChanged
+		}
+		start := time.Now()
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
+		if waited := time.Since(start); waited != time.Second {
+			t.Fatalf("the re-read waited %v, want the budget's last %v", waited, time.Second)
+		}
+		ce.wantRowUnmarked(sid)
+	})
+}
+
+// The stop's call ran out of the budget although the agent had exited (the
+// production StopLaunch's last Forget took the rest, Claude re-review M4):
+// the run's state read in the budget's last second says it exited, so the
+// close goes on instead of saying the agent did not stop.
+func TestSessionClose_StopOutOfTimeButExitedCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallStop = true
+		reads := 0
+		ce.lp.stallLive = func() bool {
+			if reads++; reads == 2 { // the read after the stop
+				ce.exit(sid)
+			}
+			return false
+		}
+		start := time.Now()
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if waited := time.Since(start); waited > closeStopWait {
+			t.Fatalf("took %v, past the stop's budget %v", waited, closeStopWait)
+		}
+		ce.wantRowGone(sid)
 	})
 }
 

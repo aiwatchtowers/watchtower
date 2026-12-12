@@ -675,6 +675,11 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is intact")
         XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
         held.open()
+        // The window's commit finishes inside the test (it skips the row the
+        // hub marked), not on a view model being torn down.
+        await vm.deleteCommitTask?.value
+        let after = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(after, Self.hubStamp, "the commit left the hub's mark too")
     }
 
     /// Start fresh on a row the phone marked after the list read it (codex
