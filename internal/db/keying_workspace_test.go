@@ -12,6 +12,7 @@ import (
 
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
+	"watchtower/internal/db/lockmetrics"
 	"watchtower/internal/dbfile"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/sqlcipher"
@@ -73,9 +74,16 @@ func assertNewWorkspacePlaintext(t *testing.T, ks db.KeySource) {
 	}
 }
 
-// databaseFile: one of the two databases, their WAL/SHM, or the migration
-// lock Open has always left beside each.
+// databaseFile: one of the two databases, their WAL/SHM, the migration
+// lock Open has always left beside each, or the lock-metrics sink Open points
+// at the workspace (its dblock.jsonl, rotation and lock files appear only
+// when a write took the threshold or longer, so their presence depends on
+// the machine's load, never on the key path).
 func databaseFile(name string) bool {
+	switch name {
+	case lockmetrics.FileName, lockmetrics.FileName + ".1", lockmetrics.LockFileName:
+		return true
+	}
 	for _, base := range []string{"watchtower.db", "agentlog.db"} {
 		switch strings.TrimPrefix(name, base) {
 		case "", "-wal", "-shm", ".migrate.lock":
