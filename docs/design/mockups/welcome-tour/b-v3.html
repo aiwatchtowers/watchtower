@@ -286,6 +286,7 @@ LIFE.wor=(()=>{const z=Zp('wor');const g=el('g',{},gLife);
    if(vert){const ym=(A[1]+B[1])/2+off;pts=[[A[0]+off,A[1]],[A[0]+off,ym-s*Math.sign(ym-A[1]||1)],[A[0]+off+s*Math.sign(B[0]-A[0]||1),ym],[B[0]+off-s*Math.sign(B[0]-A[0]||1),ym],[B[0]+off,ym+s*Math.sign(B[1]-ym||1)],[B[0]+off,B[1]]];}
    else{const xm=(A[0]+B[0])/2+off;pts=[[A[0],A[1]+off],[xm-s*Math.sign(xm-A[0]||1),A[1]+off],[xm,A[1]+off+s*Math.sign(B[1]-A[1]||1)],[xm,B[1]+off-s*Math.sign(B[1]-A[1]||1)],[xm+s*Math.sign(B[0]-xm||1),B[1]+off],[B[0],B[1]+off]];}
    return'M'+pts.map(p=>p.map(v=>v.toFixed(1)).join(',')).join('L');};
+ const flashW=id=>{const d=nodeEl(id)?.querySelector('.disc');if(!d||d._f)return;d._f=1;const w=d.getAttribute('stroke-width');d.setAttribute('stroke-width',4.5);d.setAttribute('stroke','#ffd08a');setTimeout(()=>{d.setAttribute('stroke-width',w);d.setAttribute('stroke',Zp('wor').hex);d._f=0;},200);};
  const PAIRS=[['targets','workbench',2,0],['workbench','watchman',2,0],['agent-insights','watchman',2,0],['automations','watchman',1,1]];
  /* buses that run around the board along arcs: out from a chip, along the arc, back in */
  const polar=id=>{const[x,y]=POS[id];return[Math.hypot(x-CX,y-CY),Math.atan2(y-CY,x-CX)*180/Math.PI];};
@@ -297,7 +298,7 @@ LIFE.wor=(()=>{const z=Zp('wor');const g=el('g',{},gLife);
    const path=el('path',{d,fill:'none',stroke:CU,'stroke-width':j===(n-1)/2||n===1?2:1.3,'stroke-opacity':.9,'stroke-linejoin':'round','stroke-linecap':'round'},board);const L=path.getTotalLength();path.style.strokeDasharray=L;path.style.strokeDashoffset=L;
    const pulse=el('path',{d,fill:'none',stroke:CUb,'stroke-width':2.4,'stroke-linecap':'round',filter:'url(#glow)','stroke-dasharray':`10 ${L}`,'stroke-opacity':0},board);
    const mid=path.getPointAtLength(L*.5);const via=el('g',{},board);el('circle',{cx:mid.x,cy:mid.y,r:4.2,fill:CU},via);el('circle',{cx:mid.x,cy:mid.y,r:1.8,fill:'#0c2219'},via);via.style.opacity=0;
-   T.push({path,pulse,L,via,t0:pi*.08+j*.03,main:j===Math.floor(n/2),ph:Math.random(),card:null,ct:0,idx:pi});}});
+   T.push({path,pulse,L,via,t0:pi*.08+j*.03,main:j===Math.floor(n/2),ph:Math.random(),card:null,ct:0,idx:pi,to:b,from:a});}});
  /* traces grown like the graph: from every chip outward, branching, 45° turns, until the whole board is wired */
  const OCC=new Set();const cell=(x,y)=>`${Math.round(x/7)},${Math.round(y/7)}`;
  const mark=(x,y)=>OCC.add(cell(x,y));
@@ -314,7 +315,7 @@ LIFE.wor=(()=>{const z=Zp('wor');const g=el('g',{},gLife);
    const path=el('path',{d,fill:'none',stroke:CU,'stroke-width':depth?1.1:1.6,'stroke-opacity':.85,'stroke-linejoin':'round','stroke-linecap':'round'},board);const L=path.getTotalLength();path.style.strokeDasharray=L;path.style.strokeDashoffset=L;
    const pulse=el('path',{d,fill:'none',stroke:CUb,'stroke-width':2,'stroke-linecap':'round',filter:'url(#glow)','stroke-dasharray':`8 ${L}`,'stroke-opacity':0},board);
    const e=pts.at(-1);const via=el('g',{},board);if(Math.random()<.7){el('circle',{cx:e[0],cy:e[1],r:3.2,fill:CU},via);el('circle',{cx:e[0],cy:e[1],r:1.3,fill:'#0c2219'},via);}else el('rect',{x:e[0]-3,y:e[1]-4.5,width:6,height:9,rx:1,fill:CU},via);via.style.opacity=0;
-   const tr={path,pulse,L,via,t0,main:false,ph:Math.random(),card:null,ct:0,idx:0,pts,depth};T.push(tr);return tr;};
+   const tr={path,pulse,L,via,t0,main:false,ph:Math.random(),card:null,ct:0,idx:0,pts,depth,own};T.push(tr);return tr;};
  const front=[];z.mods.forEach(id=>{const[x,y]=POS[id];const R=GR(id)+1;for(let k=0;k<8;k++){if(Math.random()<.2)continue;const a=k*Math.PI/4+rnd(-.12,.12);const tr=grow(x+R*Math.cos(a),y+R*Math.sin(a),k,id,0,.05+rnd(0,.12));if(tr)front.push(tr);}});
  for(let gen=1;gen<=4;gen++){const kids=[];front.splice(0).forEach(par=>{par.pts.slice(1).forEach(q=>{if(Math.random()<.7){const tr=grow(q[0],q[1],Math.floor(Math.random()*8),null,gen,par.t0+.12*gen+rnd(0,.06));if(tr)kids.push(tr);}});});front.push(...kids);}
  /* fill the empty corners: free-standing nets seeded in the gaps */
@@ -327,12 +328,12 @@ LIFE.wor=(()=>{const z=Zp('wor');const g=el('g',{},gLife);
    const bg=Math.min(1,gw*2.2);FING.forEach((f,k)=>f.r.setAttribute('opacity',(Math.max(0,Math.min(1,(gw-.1-k*.012)/.2))*on*flick).toFixed(2)));sub.setAttribute('fill-opacity',(.85*bg*on).toFixed(3));grid.setAttribute('opacity',(bg*on).toFixed(3));marks.forEach(m=>m.setAttribute('opacity',(Math.max(0,(gw-.7)/.3)*on*.8).toFixed(2)));
    chips.forEach((c,i)=>{const k=Math.max(0,Math.min(1,(gw-.05-i*.05)/.25));const sc=k<1?(.6+.4*k+.12*Math.sin(k*Math.PI)):1;c.style.transform=`scale(${sc.toFixed(3)})`;c.style.opacity=(k*on*flick).toFixed(3);});
    T.forEach(tr=>{const k=Math.max(0,Math.min(1,(gw-.25-tr.t0)/.4));tr.path.style.strokeDashoffset=tr.L*(1-k);tr.path.setAttribute('stroke-opacity',(.9*on*flick).toFixed(2));tr.via.style.opacity=(k>.98?on*flick:0).toFixed(2);
-     const live=gw>=1&&ds===0;tr.pulse.setAttribute('stroke-opacity',live?.95:0);if(live){tr.pulse.style.strokeDashoffset=-(((now/1000)*0.45+tr.ph)%1)*tr.L;}
+     const live=gw>=1&&ds===0;tr.pulse.setAttribute('stroke-opacity',live?.95:0);if(live){{const u=((now/1000)*0.45+tr.ph)%1;tr.pulse.style.strokeDashoffset=-u*tr.L;if(tr.own&&u<tr.lu&&Math.random()<.35)flashW(tr.own);tr.lu=u;}}
      if(tr.main&&live){if(!tr.card){tr.card=el('g',{},g);el('rect',{x:-8,y:-6,width:16,height:12,rx:2,fill:'#1a1408',stroke:CUb,'stroke-width':1.3},tr.card);const tx=el('text',{x:0,y:3.5,'text-anchor':'middle','font-size':8,'font-weight':700},tr.card);tr.tx=tx;tr.ct=-(tr.idx*.19);}
        tr.ct+=.006;const c=Math.max(0,tr.ct);
        if(c<=1){const p=tr.path.getPointAtLength(tr.L*c);tr.card.setAttribute('transform',`translate(${p.x},${p.y})`);tr.card.setAttribute('opacity',c>0?1:0);tr.tx.textContent='▢';tr.tx.style.fill=CUb;tr.card.firstChild.setAttribute('stroke',CUb);}
-       else if(c<1.35){tr.tx.textContent='✓';tr.tx.style.fill='#5be08a';tr.card.firstChild.setAttribute('stroke','#5be08a');const sc=1+.6*Math.sin((c-1)/.35*Math.PI);const p=tr.path.getPointAtLength(tr.L);tr.card.setAttribute('transform',`translate(${p.x},${p.y}) scale(${sc.toFixed(2)})`);}
-       else tr.ct=0;}
+       else if(c<1.35){if(!tr.fl){tr.fl=1;flashW(tr.to);}tr.tx.textContent='✓';tr.tx.style.fill='#5be08a';tr.card.firstChild.setAttribute('stroke','#5be08a');const sc=1+.6*Math.sin((c-1)/.35*Math.PI);const p=tr.path.getPointAtLength(tr.L);tr.card.setAttribute('transform',`translate(${p.x},${p.y}) scale(${sc.toFixed(2)})`);}
+       else{tr.ct=0;tr.fl=0;flashW(tr.from);}}
      else if(tr.card){tr.card.setAttribute('opacity',on.toFixed(2));if(ds>=1){tr.card.remove();tr.card=null;}}});}};})();
 /* Center: the three zone lives start at once, then pour into the stories' chains */
 const CORE_MERGE=0.9; /* when the bridges start */
