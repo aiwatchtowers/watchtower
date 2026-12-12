@@ -113,25 +113,8 @@ var serverTransport = discoveryTransport
 func discoveryTransport(ctx context.Context, spec ServerSpec) (mcp.Transport, *headBuffer, error) {
 	switch spec.Kind {
 	case "stdio":
-		path := claude.RichPATH() // version-manager and Homebrew dirs first
-		cmd := exec.CommandContext(ctx, lookPathIn(spec.Command, path), spec.Args...)
-		// The vendor CLI starts stdio servers with its rich PATH and the
-		// config's env on top of its own; mirror both, so a server that works
-		// in chat also lists. A neutral cwd keeps the server's startup from
-		// probing a TCC-protected folder on Watchtower's behalf.
-		cmd.Env = append(os.Environ(), "PATH="+path)
-		for k, v := range spec.Env {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-		cmd.Dir = os.TempDir()
-		// Own process group, so a wrapper's children (npx → node) are
-		// stopped with it on cancel and after the listing.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-		cmd.WaitDelay = 5 * time.Second
-		stderr := &headBuffer{limit: stderrHeadLimit}
-		cmd.Stderr = stderr
-		return &mcp.CommandTransport{Command: cmd}, stderr, nil
+		t, stderr := stdioTransport(ctx, spec)
+		return t, stderr, nil
 	case "http":
 		endpoint, err := url.Parse(spec.URL)
 		if err != nil {
@@ -146,6 +129,41 @@ func discoveryTransport(ctx context.Context, spec ServerSpec) (mcp.Transport, *h
 	default:
 		return nil, nil, fmt.Errorf("unknown connection kind %q", spec.Kind)
 	}
+}
+
+// stdioTransport builds the command a stdio server runs as, plus the buffer
+// collecting its stderr for error messages. ctx ending kills its group.
+func stdioTransport(ctx context.Context, spec ServerSpec) (*mcp.CommandTransport, *headBuffer) {
+	path := claude.RichPATH() // version-manager and Homebrew dirs first
+	cmd := exec.CommandContext(ctx, lookPathIn(spec.Command, path), spec.Args...)
+	// The vendor CLI starts stdio servers with its rich PATH and the
+	// config's env on top of its own; mirror both, so a server that works
+	// in chat also lists. A neutral cwd keeps the server's startup from
+	// probing a TCC-protected folder on Watchtower's behalf.
+	cmd.Env = append(os.Environ(), "PATH="+path)
+	for k, v := range spec.Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Dir = os.TempDir()
+	// Own process group, so a wrapper's children (npx → node) are
+	// stopped with it on cancel and after the listing.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	stderr := &headBuffer{limit: stderrHeadLimit}
+	cmd.Stderr = stderr
+	return &mcp.CommandTransport{Command: cmd}, stderr
+}
+
+// StdioCommand is the command ListToolDefs and CallTool start a stdio
+// server with — rich PATH, the spec's env, a neutral cwd, its own process
+// group (killed when ctx ends), a short stderr head buffer — unstarted, for
+// a caller that runs the server itself (the agent browser's @playwright/mcp
+// child). The caller may change its env and stdio before Start and owns
+// the group from then on.
+func StdioCommand(ctx context.Context, spec ServerSpec) *exec.Cmd {
+	t, _ := stdioTransport(ctx, spec)
+	return t.Command
 }
 
 // lookPathIn resolves a bare command name against path the way the vendor
