@@ -14,6 +14,13 @@ import (
 // without imported cookies.
 var ErrKeychainRefused = errors.New("Keychain access refused")
 
+// ErrChromeKeyMissing is the error when the Keychain holds no "Chrome Safe
+// Storage" item (Chrome never ran, or not as this user).
+var ErrChromeKeyMissing = errors.New("no Chrome Safe Storage item in the Keychain")
+
+// securityItemNotFound is `security`'s exit code for errSecItemNotFound.
+const securityItemNotFound = 44
+
 // Keychain reads the password Chrome encrypts its macOS cookies with.
 type Keychain interface {
 	ChromePassword(ctx context.Context) (string, error)
@@ -24,7 +31,8 @@ const securityPath = "/usr/bin/security"
 
 // SecurityKeychain is the Keychain read through `security
 // find-generic-password`; macOS shows its own prompt, which is the owner's
-// consent.
+// consent. The prompt blocks until the owner answers it, so callers pass a
+// ctx with a deadline: its expiry kills `security` and returns ctx's error.
 func SecurityKeychain() Keychain {
 	return securityKeychain{run: runCommand}
 }
@@ -39,6 +47,9 @@ func (k securityKeychain) ChromePassword(ctx context.Context) (string, error) {
 	out, code, err := k.run(ctx, securityPath, "find-generic-password", "-w", "-s", "Chrome Safe Storage")
 	if err != nil {
 		return "", fmt.Errorf("agentbrowser: running security: %w", err)
+	}
+	if code == securityItemNotFound {
+		return "", fmt.Errorf("agentbrowser: %w", ErrChromeKeyMissing)
 	}
 	if code != 0 {
 		return "", fmt.Errorf("agentbrowser: %w (security exit %d)", ErrKeychainRefused, code)

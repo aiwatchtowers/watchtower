@@ -11,18 +11,82 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/net/publicsuffix"
+
+	"watchtower/internal/fsutil"
 	_ "watchtower/internal/sqlcipher" // the sqlite3 driver; browser cookie files are plain SQLite
 )
 
+// afterCopyHook runs between copying a cookie database and checking that
+// the source did not change meanwhile; tests set it to change the source.
+var afterCopyHook = func(src string) {}
+
 // copyCookieDB copies a browser's cookie database (and its -wal, when
-// present) into a fresh private temp directory: the running browser holds
-// the original locked. cleanup removes the copy; on error nothing is left.
+// present) into a fresh private temp directory: the running browser may
+// hold the original under an exclusive lock. The pair is a consistent
+// snapshot only if neither file changed while it was copied, so the size
+// and mtime of both are compared before and after; a change retries once,
+// a second change fails. cleanup removes the copy; on error nothing is left.
 func copyCookieDB(src string) (path string, cleanup func(), err error) {
-	dir, err := os.MkdirTemp("", "wt-browser-cookies-*")
+	for attempt := 0; attempt < 2; attempt++ {
+		before, err := statCookieDB(src)
+		if err != nil {
+			return "", nil, err
+		}
+		path, cleanup, err := copyCookieDBOnce(src)
+		if err != nil {
+			return "", nil, err
+		}
+		afterCopyHook(src)
+		after, err := statCookieDB(src)
+		if err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		if before == after {
+			return path, cleanup, nil
+		}
+		cleanup()
+	}
+	return "", nil, errors.New("agentbrowser: the cookie database kept changing while it was copied")
+}
+
+// fileStamp is a file's size and mtime; the zero value is a missing file.
+type fileStamp struct {
+	size    int64
+	modTime int64
+}
+
+func stampOf(path string) (fileStamp, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fileStamp{}, nil
+	}
+	if err != nil {
+		return fileStamp{}, err
+	}
+	return fileStamp{size: fi.Size(), modTime: fi.ModTime().UnixNano()}, nil
+}
+
+// statCookieDB stamps the database and its -wal.
+func statCookieDB(src string) ([2]fileStamp, error) {
+	db, err := stampOf(src)
+	if err != nil {
+		return [2]fileStamp{}, fmt.Errorf("agentbrowser: checking the cookie database: %w", err)
+	}
+	wal, err := stampOf(src + "-wal")
+	if err != nil {
+		return [2]fileStamp{}, fmt.Errorf("agentbrowser: checking the cookie database's wal: %w", err)
+	}
+	return [2]fileStamp{db, wal}, nil
+}
+
+func copyCookieDBOnce(src string) (path string, cleanup func(), err error) {
+	dir, err := os.MkdirTemp("", fsutil.BrowserCookieCopyPrefix+"*")
 	if err != nil {
 		return "", nil, fmt.Errorf("agentbrowser: temp dir for a cookie copy: %w", err)
 	}
-	cleanup = func() { _ = os.RemoveAll(dir) } // best effort: a private 0700 dir under TMPDIR
+	cleanup = func() { _ = os.RemoveAll(dir) } // best effort: a private 0700 dir; the stale-temp sweep removes a leftover
 	path = filepath.Join(dir, filepath.Base(src))
 	if err := copyFile(src, path); err != nil {
 		cleanup()
@@ -79,11 +143,48 @@ func normalizeDomains(domains []string) []string {
 	return out
 }
 
-// hostArgs are the arguments of a query's host clause (see firefoxQuery):
-// a cookie belongs to domain when its host, leading dot stripped, equals the
-// domain or ends with "."+domain.
-func hostArgs(domain string) []any {
-	return []any{domain, "." + domain, "%." + escapeLike(domain)}
+// hostLookup is one query of a cookie import. A grant lookup (args: the
+// domain, "."+domain and a LIKE suffix) reads the cookies of a granted
+// domain and its subdomains; a parent lookup (args: "."+parent) reads the
+// domain cookies of a parent the browser would send to the granted host
+// too (RFC 6265 domain-match) — never the parent's host-only cookies.
+type hostLookup struct {
+	parent bool
+	args   []any
+}
+
+// hostLookups are the lookups for the granted domains, grants first.
+func hostLookups(domains []string) []hostLookup {
+	var out []hostLookup
+	for _, d := range domains {
+		out = append(out, hostLookup{args: []any{d, "." + d, "%." + escapeLike(d)}})
+	}
+	for _, d := range domains {
+		for _, p := range parentDomains(d) {
+			out = append(out, hostLookup{parent: true, args: []any{"." + p}})
+		}
+	}
+	return out
+}
+
+// parentDomains are the domains strictly above host up to its registrable
+// domain (eTLD+1), nearest first; none for a registrable domain or a public
+// suffix.
+func parentDomains(host string) []string {
+	reg, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil || reg == host {
+		return nil
+	}
+	var out []string
+	for d := host; d != reg; {
+		_, rest, ok := strings.Cut(d, ".")
+		if !ok {
+			break
+		}
+		d = rest
+		out = append(out, d)
+	}
+	return out
 }
 
 func escapeLike(s string) string {

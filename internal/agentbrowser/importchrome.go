@@ -133,29 +133,34 @@ func chromeMetaVersion(ctx context.Context, db *sql.DB) (int, error) {
 	return n, nil
 }
 
-// chromeQuery reads one granted domain's unpartitioned cookies (hostArgs);
-// the values stay encrypted.
-const chromeQuery = `SELECT rowid, name, value, encrypted_value, host_key, path, expires_utc,
-	has_expires, is_persistent, is_secure, is_httponly, samesite
-	FROM cookies
-	WHERE top_frame_site_key = '' AND (host_key = ? OR host_key = ? OR host_key LIKE ? ESCAPE '\')
-	ORDER BY rowid`
+// chromeGrantQuery and chromeParentQuery read a hostLookup's unpartitioned
+// cookies; the values stay encrypted.
+const (
+	chromeColumns = `SELECT rowid, name, value, encrypted_value, host_key, path, expires_utc,
+	has_expires, is_persistent, is_secure, is_httponly, samesite FROM cookies `
+	chromeGrantQuery  = chromeColumns + `WHERE top_frame_site_key = '' AND (host_key = ? OR host_key = ? OR host_key LIKE ? ESCAPE '\') ORDER BY rowid`
+	chromeParentQuery = chromeColumns + `WHERE top_frame_site_key = '' AND host_key = ? ORDER BY rowid`
+)
 
 // readChromeRows reads the granted domains' cookie rows, each once.
 func readChromeRows(ctx context.Context, db *sql.DB, domains []string) ([]chromeRaw, error) {
 	var out []chromeRaw
 	seen := make(map[int64]bool)
-	for _, d := range domains {
+	for _, l := range hostLookups(domains) {
 		var err error
-		if out, err = readChromeDomain(ctx, db, d, seen, out); err != nil {
+		if out, err = readChromeLookup(ctx, db, l, seen, out); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
-func readChromeDomain(ctx context.Context, db *sql.DB, domain string, seen map[int64]bool, out []chromeRaw) ([]chromeRaw, error) {
-	rows, err := db.QueryContext(ctx, chromeQuery, hostArgs(domain)...)
+func readChromeLookup(ctx context.Context, db *sql.DB, l hostLookup, seen map[int64]bool, out []chromeRaw) ([]chromeRaw, error) {
+	query := chromeGrantQuery
+	if l.parent {
+		query = chromeParentQuery
+	}
+	rows, err := db.QueryContext(ctx, query, l.args...)
 	if err != nil {
 		return nil, fmt.Errorf("agentbrowser: reading Chrome cookies: %w", err)
 	}

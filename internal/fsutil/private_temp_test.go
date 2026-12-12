@@ -379,3 +379,38 @@ func mustDropHold(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+// A killed agent-browser cookie import leaves its private copy dir (a
+// plaintext cookie database) behind: the sweep removes it once stale, keeps
+// a fresh one (an import in progress takes milliseconds, nothing holds it).
+func TestSweepStaleTemp_RemovesBrowserCookieCopies(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	now := time.Now()
+	mk := func(name string, age time.Duration) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "cookies.sqlite"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(-age)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stale := mk("wt-browser-cookies-1", time.Hour)
+	fresh := mk("wt-browser-cookies-2", time.Minute)
+
+	if n, err := SweepStaleTemp(10*time.Minute, now); err != nil || n != 1 {
+		t.Fatalf("SweepStaleTemp = %d, %v; want the stale cookie copy", n, err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale cookie copy still there: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("fresh cookie copy must stay: %v", err)
+	}
+}

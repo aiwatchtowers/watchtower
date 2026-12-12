@@ -28,7 +28,7 @@ func TestSecurityKeychainReadsPassword(t *testing.T) {
 }
 
 func TestSecurityKeychainNonZeroExitIsRefused(t *testing.T) {
-	for _, code := range []int{128, 51, 44} {
+	for _, code := range []int{128, 51, 36} {
 		kc := securityKeychain{run: func(context.Context, string, ...string) ([]byte, int, error) {
 			return nil, code, nil
 		}}
@@ -69,5 +69,15 @@ func TestRunCommandReportsExitCode(t *testing.T) {
 	}
 	if _, _, err := runCommand(context.Background(), "/nonexistent/binary"); err == nil {
 		t.Fatal("start of a missing binary succeeded")
+	}
+}
+
+func TestSecurityKeychainItemMissing(t *testing.T) {
+	kc := securityKeychain{run: func(context.Context, string, ...string) ([]byte, int, error) {
+		return nil, 44, nil // errSecItemNotFound: Chrome never stored its key
+	}}
+	_, err := kc.ChromePassword(context.Background())
+	if !errors.Is(err, ErrChromeKeyMissing) || errors.Is(err, ErrKeychainRefused) {
+		t.Fatalf("err = %v, want ErrChromeKeyMissing only", err)
 	}
 }

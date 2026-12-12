@@ -48,24 +48,30 @@ func ImportFirefox(ctx context.Context, root string, domains []string) (StorageS
 
 	st := emptyState()
 	seen := make(map[int64]bool)
-	for _, d := range domains {
-		if err := readFirefoxDomain(ctx, db, d, seen, &st); err != nil {
+	for _, l := range hostLookups(domains) {
+		if err := readFirefoxLookup(ctx, db, l, seen, &st); err != nil {
 			return emptyState(), err
 		}
 	}
 	return st, nil
 }
 
-// firefoxQuery reads one granted domain's unpartitioned cookies (hostArgs).
-const firefoxQuery = `SELECT id, name, value, host, path, expiry, isSecure, isHttpOnly, sameSite
-	FROM moz_cookies
-	WHERE originAttributes = '' AND (host = ? OR host = ? OR host LIKE ? ESCAPE '\')
-	ORDER BY id`
+// firefoxGrantQuery and firefoxParentQuery read a hostLookup's
+// unpartitioned cookies.
+const (
+	firefoxColumns     = `SELECT id, name, value, host, path, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies `
+	firefoxGrantQuery  = firefoxColumns + `WHERE originAttributes = '' AND (host = ? OR host = ? OR host LIKE ? ESCAPE '\') ORDER BY id`
+	firefoxParentQuery = firefoxColumns + `WHERE originAttributes = '' AND host = ? ORDER BY id`
+)
 
-// readFirefoxDomain appends domain's cookies to st, skipping rows already in
-// seen (a cookie of a subdomain that is granted too).
-func readFirefoxDomain(ctx context.Context, db *sql.DB, domain string, seen map[int64]bool, st *StorageState) error {
-	rows, err := db.QueryContext(ctx, firefoxQuery, hostArgs(domain)...)
+// readFirefoxLookup appends a lookup's cookies to st, skipping rows already
+// in seen (a cookie an earlier lookup read).
+func readFirefoxLookup(ctx context.Context, db *sql.DB, l hostLookup, seen map[int64]bool, st *StorageState) error {
+	query := firefoxGrantQuery
+	if l.parent {
+		query = firefoxParentQuery
+	}
+	rows, err := db.QueryContext(ctx, query, l.args...)
 	if err != nil {
 		return fmt.Errorf("agentbrowser: reading Firefox cookies: %w", err)
 	}
@@ -111,9 +117,14 @@ func firefoxSameSite(v int) string {
 	}
 }
 
+// ErrFirefoxProfileAmbiguous is the error when profiles.ini's Install
+// sections (one per Firefox installation) name different default profiles:
+// the import cannot tell which one the owner uses.
+var ErrFirefoxProfileAmbiguous = errors.New("agentbrowser: Firefox installations name different default profiles")
+
 // firefoxDefaultProfile finds the default profile's directory in
-// root/profiles.ini: the Install section's Default (what Firefox itself
-// opens), else the Profile section marked Default=1, else the only profile.
+// root/profiles.ini: the Install sections' Default (what Firefox itself
+// opens; ErrFirefoxProfileAmbiguous when they differ), else the Profile section marked Default=1, else the only profile.
 func firefoxDefaultProfile(root string) (string, error) {
 	sections, err := readINI(filepath.Join(root, "profiles.ini"))
 	if err != nil {
@@ -126,13 +137,20 @@ func firefoxDefaultProfile(root string) (string, error) {
 		return p
 	}
 	var profiles []map[string]string
+	installDefault := ""
 	for _, s := range sections {
-		if strings.HasPrefix(s.name, "Install") && s.keys["Default"] != "" {
-			return resolve(s.keys["Default"], true), nil
+		if d := s.keys["Default"]; strings.HasPrefix(s.name, "Install") && d != "" {
+			if installDefault != "" && installDefault != d {
+				return "", ErrFirefoxProfileAmbiguous
+			}
+			installDefault = d
 		}
 		if strings.HasPrefix(s.name, "Profile") && s.keys["Path"] != "" {
 			profiles = append(profiles, s.keys)
 		}
+	}
+	if installDefault != "" {
+		return resolve(installDefault, true), nil
 	}
 	for _, p := range profiles {
 		if p["Default"] == "1" {

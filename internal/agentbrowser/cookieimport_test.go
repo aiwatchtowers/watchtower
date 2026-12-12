@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -143,6 +144,87 @@ func TestNormalizeDomains(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+// mutateSource appends to src so its size and mtime change.
+func mutateSource(t *testing.T, src string) {
+	t.Helper()
+	f, err := os.OpenFile(src, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("more")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setCopyHook runs hook between copying the source and checking it again.
+func setCopyHook(t *testing.T, hook func(src string)) {
+	t.Helper()
+	old := afterCopyHook
+	afterCopyHook = hook
+	t.Cleanup(func() { afterCopyHook = old })
+}
+
+func TestCopyRetriesOnceWhenSourceChanges(t *testing.T) {
+	privateTempDir(t)
+	src := filepath.Join(t.TempDir(), "cookies.sqlite")
+	if err := os.WriteFile(src, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	setCopyHook(t, func(s string) {
+		calls++
+		if calls == 1 {
+			mutateSource(t, s)
+		}
+	})
+	cp, cleanup, err := copyCookieDB(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	got, err := os.ReadFile(cp)
+	if err != nil || string(got) != "dbmore" {
+		t.Fatalf("copy = %q, %v; want the second, stable copy", got, err)
+	}
+	if calls != 2 {
+		t.Fatalf("copies = %d, want 2", calls)
+	}
+}
+
+func TestCopyFailsWhenSourceKeepsChanging(t *testing.T) {
+	tmp := privateTempDir(t)
+	src := filepath.Join(t.TempDir(), "cookies.sqlite")
+	if err := os.WriteFile(src, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src+"-wal", []byte("wal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setCopyHook(t, func(s string) { mutateSource(t, s+"-wal") })
+	if _, _, err := copyCookieDB(src); err == nil {
+		t.Fatal("copy of a database that kept changing succeeded")
+	}
+	assertEmptyDir(t, tmp)
+}
+
+func TestParentDomainsStopAtRegistrableDomain(t *testing.T) {
+	cases := map[string][]string{
+		"a.b.example.com":   {"b.example.com", "example.com"},
+		"app.example.com":   {"example.com"},
+		"example.com":       nil,
+		"com":               nil,
+		"www.example.co.uk": {"example.co.uk"},
+	}
+	for in, want := range cases {
+		if got := parentDomains(in); !slices.Equal(got, want) {
+			t.Errorf("parentDomains(%q) = %v, want %v", in, got, want)
 		}
 	}
 }

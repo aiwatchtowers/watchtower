@@ -286,3 +286,25 @@ func TestImportChromeOverlappingDomainsReadEachCookieOnce(t *testing.T) {
 		t.Fatalf("cookies = %+v, want sid once", st.Cookies)
 	}
 }
+
+func TestImportChromeParentDomainCookiesOfAGrantedHost(t *testing.T) {
+	privateTempDir(t)
+	root, _ := chromeFixture(t, "24",
+		chromeRow{host: ".example.com", name: "parentdomain", value: "1", path: "/", sameSite: 1},
+		chromeRow{host: "example.com", name: "parenthostonly", value: "2", path: "/", sameSite: 1},
+		chromeRow{host: ".com", name: "tld", value: "3", path: "/", sameSite: 1},
+		chromeRow{host: "app.example.com", name: "self", value: "4", path: "/", sameSite: 1},
+		chromeRow{host: ".other.example.com", name: "sibling", value: "5", path: "/", sameSite: 1},
+	)
+	st, err := ImportChrome(context.Background(), root, &fakeKeychain{}, []string{"app.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cookieNames(st)
+	if _, ok := got["parentdomain"]; !ok || len(got) != 2 {
+		t.Fatalf("cookies = %v, want parentdomain and self", got)
+	}
+	if _, ok := got["self"]; !ok {
+		t.Fatalf("cookies = %v, want parentdomain and self", got)
+	}
+}

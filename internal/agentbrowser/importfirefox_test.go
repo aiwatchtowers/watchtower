@@ -2,6 +2,7 @@ package agentbrowser
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -190,5 +191,59 @@ func TestImportFirefoxOverlappingDomainsReadEachCookieOnce(t *testing.T) {
 	}
 	if len(st.Cookies) != 3 {
 		t.Fatalf("cookies = %+v, want sid, pref, lax once each", st.Cookies)
+	}
+}
+
+func TestImportFirefoxAmbiguousInstallDefaults(t *testing.T) {
+	root := t.TempDir()
+	ini := "[Install1111]\nDefault=Profiles/a\n\n[Install2222]\nDefault=Profiles/b\n\n[Profile0]\nPath=Profiles/a\nIsRelative=1\n"
+	if err := os.WriteFile(filepath.Join(root, "profiles.ini"), []byte(ini), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := firefoxDefaultProfile(root); !errors.Is(err, ErrFirefoxProfileAmbiguous) {
+		t.Fatalf("err = %v, want ErrFirefoxProfileAmbiguous", err)
+	}
+}
+
+func TestImportFirefoxRepeatedSameInstallDefault(t *testing.T) {
+	root := t.TempDir()
+	ini := "[Install1111]\nDefault=Profiles/a\n\n[Install2222]\nDefault=Profiles/a\n"
+	if err := os.WriteFile(filepath.Join(root, "profiles.ini"), []byte(ini), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := firefoxDefaultProfile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "Profiles", "a"); got != want {
+		t.Fatalf("profile = %s, want %s", got, want)
+	}
+}
+
+func TestImportFirefoxParentDomainCookiesOfAGrantedHost(t *testing.T) {
+	privateTempDir(t)
+	root, cookies := firefoxFixture(t)
+	fixtureDB(t, cookies, `DELETE FROM moz_cookies`)
+	insertRows(t, cookies, firefoxInsert,
+		[]any{"", "parentdomain", "1", ".example.com", "/", int64(2000000000), 1, 0, 1},
+		[]any{"", "parenthostonly", "2", "example.com", "/", int64(2000000000), 1, 0, 1},
+		[]any{"", "tld", "3", ".com", "/", int64(2000000000), 1, 0, 1},
+		[]any{"", "self", "4", "app.example.com", "/", int64(2000000000), 1, 0, 1},
+		[]any{"", "selfdomain", "5", ".app.example.com", "/", int64(2000000000), 1, 0, 1},
+		[]any{"", "sibling", "6", "other.example.com", "/", int64(2000000000), 1, 0, 1},
+		[]any{"", "siblingdomain", "7", ".other.example.com", "/", int64(2000000000), 1, 0, 1},
+	)
+	st, err := ImportFirefox(context.Background(), root, []string{"app.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cookieNames(st)
+	for _, want := range []string{"parentdomain", "self", "selfdomain"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("cookies = %v, want parentdomain, self, selfdomain", got)
 	}
 }
