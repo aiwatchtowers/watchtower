@@ -75,7 +75,12 @@ The tool descriptions say plainly: start with `browser_read`/`browser_find`, tak
 3. On the next `browser_open` call the layer reads the answer of its own pending grant (`browser_grants` row with this `server_instance`), builds the storage state (saved logins and/or the chosen import, filtered to the granted domains; a failed import continues without cookies and says so) and starts the child.
 4. A grant lives as long as its session: `browser_close`, the MCP server exiting, or the Claude Code session ending all end it. A grant is honoured only by the server instance that filed it, so a restarted server or a new run asks again; `browser_close` marks the row ended.
 
-The only writer of a grant is the owner's answer; the agent can only request one.
+The only writer of a grant is the owner's answer; the agent can only request one. Two non-owner paths can otherwise answer an `agent` ask, and both refuse a grant ask (an ask with a `browser_grants` row, `db.IsBrowserGrantAsk`):
+
+- the project's Watchman chat (`answer_ask`, `internal/orchestrator` `openAsk`) refuses it like a review: "Answer this browser grant yourself, on the Mac or the phone.";
+- the Watchman twin on an armed session (`internal/watchmanact` `handle`) parks it with the reason "a browser grant is the owner's alone" before any model call — the twin never decides it, as with a hard limit (WATCHMAN-01).
+
+The browser layer checks once more when it reads the answer: an answer that `orchestrator_answers` or the twin's journal (`WatchmanAskAnsweredByTwin`) attributes to Watchman is not a grant — `browser_open` refuses, ends the row and tells the agent to ask again. The owner's answers from the Mac and the phone (`internal/hub` ask handler) are the owner's and count.
 
 ## Saved logins and import (D3)
 
@@ -95,7 +100,7 @@ Table `browser_audit` (`id`, `session_id`, `ask_id` of the grant, `tool`, `host`
 | Data | Writers | Race and who wins |
 |---|---|---|
 | `browser_logins` row of a domain | session save, sign-in, import (all in the browser server) | two sessions saving the same domain: last `updated_at` wins (single-row upsert, no merge). Sign-in beats an older session save only by time — accepted: both are the owner's real cookies. |
-| grant answer | the owner's answer only | none: the server reads it, never writes it |
+| grant answer | the owner (Mac, phone); the Watchman chat and twin refuse a grant ask | the owner's answer is the only one written; if a Watchman answer ever lands, the reader refuses it (BROWSER-04) |
 | `browser_grants` row | the browser server that filed it (insert, mark ended) | none: one server instance per row |
 | `browser_audit` | the browser server, append only | none |
 | child profile | one child per session (`--isolated`, in memory) | none: no shared profile, so the spike's "Browser is already in use" cannot happen |
@@ -125,10 +130,10 @@ Codex sessions (Claude Code only; the Codex MCP config is a follow-up), an MDM p
 
 ## Tasks and the tests that hold each promise
 
-- **T1 Migration + store.** `browser_grants`, `browser_logins`, `browser_audit`; upsert/read/delete methods; one short write transaction per save. Tests: upsert last-wins, filter by domain set, busy DB error path. Mirror into `schema.sql`, `TestAllTablesExist`, regenerate golden and Desktop test schema.
+- **T1 Migration + store + Watchman refusals.** `browser_grants`, `browser_logins`, `browser_audit`; upsert/read/delete methods and `IsBrowserGrantAsk`; one short write transaction per save; the orchestrator `answer_ask` refusal and the twin's park on a grant ask. Tests: upsert last-wins, filter by domain set, busy DB error path, `answer_ask` on a grant ask refused with no answer and no `orchestrator_answers` row, the twin parks a grant ask with no decide call and no answer (BROWSER-04). Mirror into `schema.sql`, `TestAllTablesExist`, regenerate golden and Desktop test schema.
 - **T2 Child and recovery** (`internal/agentbrowser`). Launch args, process group, requirements check, one restart then close, temp file hold and sweep pattern. Tests with a stub child binary (reaped in `t.Cleanup`), no wall-clock waits (injected clock for the 60 s window).
 - **T3 Curated tools.** Outline, read, table, find/snapshot filter, changes diff, network filter, output files, the untrusted-content marker. Tests: Go filters and diff on snapshot fixtures from the spike (public pages only), schema budget < 3k tokens, big output goes to a file.
-- **T4 Grant, allowlist, sign-in, audit.** Ask insertion and answer parsing, domain matching, redirect check, sign-in Done flow, audit rows without text. Tests per failure row above; FILES-01 canary for the package.
+- **T4 Grant, allowlist, sign-in, audit.** Ask insertion and answer parsing, domain matching, redirect check, sign-in Done flow, audit rows without text. Tests per failure row above; FILES-01 canary for the package; a Watchman-attributed answer is refused (BROWSER-04, third layer).
 - **T5 Cookie import.** Firefox and Chrome readers on fixture databases built in the test (no real profile), key derivation and `v10` + prefix decryption vectors, Keychain call behind an interface.
 - **T6 Wiring and docs.** `watchtower mcp --browser`, `watchtower browser enable|disable|status|log`, process role `mcp:browser` for lock metrics, feature note `docs/features/agent-browser.md` + README summary + CLAUDE.md line, guide page. Tests: registration args for a plain folder and a linked worktree, status with Node/Chrome missing.
 
@@ -141,4 +146,5 @@ Codex sessions (Claude Code only; the Codex MCP config is a follow-up), an MDM p
 - FILES-01 (`TestFILES01_*`): a new one for `internal/agentbrowser` (T4); existing ones unchanged.
 - Media knowledge ("links are never opened"): unchanged — the agent browser opens pages only by an agent's tool call inside an owner grant; ingestion never calls it.
 - `owner_asks` (`origin` CHECK, Desktop ask rendering): unchanged — the grant is an ordinary `agent` ask, its link lives in `browser_grants`.
-- Inventory: a new `docs/inventory/agent-browser.md` (BROWSER-01 grant lives one server instance, BROWSER-02 allowlist + redirect check, BROWSER-03 audit without page text), entries in `dev-surface.md` (the second MCP server and its registration) and `files.md` (cookies in the database, the `wt-browser-state-*` temp file).
+- `internal/orchestrator` (`answer_ask` tests, WATCHMAN-09) and `internal/watchmanact` (WATCHMAN-01/02 guards, park-reason tests): none weakened — T1 adds a refusal and a park reason beside the existing ones; a test that lists park reasons exhaustively gets the new one added. `watchman.md` inventory gets a changelog line pointing at BROWSER-04.
+- Inventory: a new `docs/inventory/agent-browser.md` (BROWSER-01 grant lives one server instance, BROWSER-02 allowlist + redirect check, BROWSER-03 audit without page text, BROWSER-04 only the owner answers a grant: Watchman chat and twin refuse, the reader rejects a Watchman answer), entries in `dev-surface.md` (the second MCP server and its registration) and `files.md` (cookies in the database, the `wt-browser-state-*` temp file).

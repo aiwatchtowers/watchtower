@@ -12,23 +12,26 @@ Every task: TDD (failing test first), inner loop only for what it touched (`go t
 
 ---
 
-## Task 1 — Migration and store
+## Task 1 — Migration, store and Watchman refusals
 
 **Depends on:** none
-**Files:** `internal/db/migrations/<next>_agent_browser.sql`, `internal/db/browser.go`, `internal/db/browser_test.go`, `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), golden snapshot, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (regenerated).
+**Files:** `internal/db/migrations/<next>_agent_browser.sql`, `internal/db/browser.go`, `internal/db/browser_test.go`, `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), golden snapshot, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (regenerated), `internal/orchestrator/tools_sessions.go` (`openAsk`) + test, `internal/watchmanact/twin_ask.go` (`handle`) + test.
 
 1. Tests first:
    - `UpsertBrowserLogin` last-write-wins per domain; `BrowserLoginsFor(domains)` returns granted domains and their subdomain rows only; `DeleteBrowserLogin`;
    - `InsertBrowserGrant` / `PendingBrowserGrant(serverInstance)` returns only this instance's not-ended row; `EndBrowserGrant`;
    - `InsertBrowserAudit` + `BrowserAudit(sessionID)`;
-   - a busy database returns the error from each write (no retry loop).
+   - a busy database returns the error from each write (no retry loop);
+   - `IsBrowserGrantAsk` true only for an ask with a `browser_grants` row;
+   - **TestBROWSER04_WatchmanChatRefusesGrant:** `answer_ask` on a grant ask returns the refusal; the ask stays open, no `orchestrator_answers` row, nothing delivered;
+   - **TestBROWSER04_TwinParksGrant:** an armed session's grant ask is parked with "a browser grant is the owner's alone"; the fake decider is never called, the ask stays open.
 2. Migration (number = next free, re-checked before commit):
    - `browser_grants(ask_id INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE, session_id INTEGER NOT NULL, server_instance TEXT NOT NULL, domains TEXT NOT NULL, created_at TEXT NOT NULL, ended_at TEXT)`;
    - `browser_logins(domain TEXT PRIMARY KEY, storage_state TEXT NOT NULL, source TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')), updated_at TEXT NOT NULL)`;
    - `browser_audit(id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, ask_id INTEGER, tool TEXT NOT NULL, host TEXT NOT NULL DEFAULT '', bytes_out INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL, created_at TEXT NOT NULL)` + index on `session_id`. Down drops all three.
-3. Store methods; each write is one short statement or transaction.
+3. Store methods; each write is one short statement or transaction. The refusal in `openAsk` sits next to the review refusal; the twin's check runs in `handle` after the status switch, before the attempts check and any model call.
 4. Mirror into `schema.sql`, add the three tables to `TestAllTablesExist`, run `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`.
-5. Checks: `go test ./internal/db`, `make test-swift FILTER=TestDatabase` (regenerated Swift schema), `make lint-diff`.
+5. Checks: `go test ./internal/db ./internal/orchestrator ./internal/watchmanact`, `make test-swift FILTER=TestDatabase` (regenerated Swift schema), `make lint-diff`. Guard suites to keep green: WATCHMAN-01/02/09 tests in those packages (a test listing park reasons exhaustively gets the new reason, nothing relaxed).
 
 ## Task 2 — Child process and recovery (`internal/agentbrowser`)
 
@@ -92,14 +95,15 @@ Every task: TDD (failing test first), inner loop only for what it touched (`go t
    - **TestBROWSER02 (allowlist):** `DomainAllowed` (registrable domain + subdomains, `notexample.com` ≠ `example.com`); navigate outside refused; redirect outside → `about:blank`, error naming the host, audit row `ok=0`;
    - sign-in: Done exports state and writes a `signin` row; window closed before Done → "window closed, nothing saved";
    - `browser_close(save_logins)` upserts one row per granted domain; with a busy DB the error is returned and the child is still stopped and the grant ended;
-   - **TestBROWSER03 (audit):** one row per tool call; rows and logs never contain page text or query strings (canary).
-2. Implement; the grant is read only from the owner's answer.
+   - **TestBROWSER03 (audit):** one row per tool call; rows and logs never contain page text or query strings (canary);
+   - **TestBROWSER04_ReaderRejectsWatchmanAnswer:** an answered grant with an `orchestrator_answers` row, and one the twin's journal claims, → `browser_open` refuses, the row is ended, no child starts.
+2. Implement; the grant is read only from the owner's answer (third layer of BROWSER-04; the first two are Task 1's).
 3. Checks: `go test ./internal/agentbrowser ./internal/db`, `make lint-diff`.
 
 ## Task 6 — Wiring, docs, inventory
 
 **Depends on:** Task 3, Task 4, Task 5
-**Files:** `cmd/mcp.go` (`--browser`), `cmd/browser.go` (`enable|disable|status|log`), `cmd/process_role.go` (+ role `mcp:browser`) and its table test, `internal/devpack/browser.go` (registration next to, not inside, `registerWorkbenchMCP`), `docs/features/agent-browser.md`, `docs/features/README.md`, `CLAUDE.md`, a guide page under `docs/guide/`, `docs/inventory/agent-browser.md` (BROWSER-01..03 with their guard tests), `docs/inventory/README.md` mapping, `docs/inventory/dev-surface.md` (second MCP server + registration), `docs/inventory/files.md` (cookies in the DB, `wt-browser-state-*`).
+**Files:** `cmd/mcp.go` (`--browser`), `cmd/browser.go` (`enable|disable|status|log`), `cmd/process_role.go` (+ role `mcp:browser`) and its table test, `internal/devpack/browser.go` (registration next to, not inside, `registerWorkbenchMCP`), `docs/features/agent-browser.md`, `docs/features/README.md`, `CLAUDE.md`, a guide page under `docs/guide/`, `docs/inventory/agent-browser.md` (BROWSER-01..04 with their guard tests), `docs/inventory/watchman.md` changelog line (BROWSER-04), `docs/inventory/README.md` mapping, `docs/inventory/dev-surface.md` (second MCP server + registration), `docs/inventory/files.md` (cookies in the DB, `wt-browser-state-*`).
 
 1. Tests first: registration args for a plain folder and a linked worktree (main checkout); idempotent enable; disable removes only `watchtower-browser`; `status` with Node/Chrome missing; `log --session N` prints audit rows (tool, host, bytes, ok) and nothing else; the process role table includes the new role.
 2. Implement; docs follow `docs/guide/WRITING.md`; `go test ./docs/guide`.
