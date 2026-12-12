@@ -1682,9 +1682,14 @@ Interfaces:
 Behaviour:
 
 - **A new Stage 2 install** is one whose current `dbkey.json` was minted for the
-  workspace that onboarding set up. When onboarding finishes (not on a re-run,
-  `isOnboardingRerun` false), the app reads the sidecar. If it is `mac`, the
-  app stores its `key_id` as `eligibleKeyID`, unless one is already stored.
+  workspace that onboarding set up. Whenever onboarding finishes (a first run,
+  a re-run, or the onboarding that follows Start fresh), the app reads the
+  sidecar. If it is `mac` and its `key_id` differs from the stored
+  `eligibleKeyID` (or none is stored), the app stores the new `key_id` and
+  clears `dismissed`: the memory belongs to one key. The same key again (a
+  re-run on the same workspace) changes nothing, so a dismissed card stays
+  dismissed. So after Start fresh, whose onboarding mints a new key, the card
+  shows again; that owner has just lost data for want of a phrase.
   Existing plaintext installs have no sidecar, so they never qualify; Stage 3
   installs get their key outside onboarding, so they never qualify either.
 - **Shown** when all of these hold:
@@ -1723,10 +1728,13 @@ Tests:
 - `RecoveryPhraseCardStoreTests` (on a suite-scoped `UserDefaults`):
   - Not Now persists across a new store instance;
   - a wrong-typed value reads as nil/false;
-  - the eligible key is written once and not overwritten by a re-run.
+  - the same `key_id` again leaves `eligibleKeyID` and `dismissed` as they are;
+  - a different `key_id` replaces `eligibleKeyID` and clears `dismissed`.
 - `AppStateRecoveryCardTests`:
-  - `testOnboardingFinishRecordsEligibleMacKey` (and not for `dev`, and not on
-    a re-run);
+  - `testOnboardingFinishRecordsEligibleMacKey` (and not for `dev`; a re-run on
+    the same key keeps a dismissed card dismissed);
+  - `testStartFreshThenOnboardingShowsCardForNewKey`: a dismissed card for key A,
+    Start fresh, onboarding mints key B with no recovery file → the card shows.
   - `testCreateRoutesToSystemDatabaseWithPrepare`: `settingsTab == .system`,
     the prepare flag is set, `openSettingsWindow` is called once, and
     `dismissed` is set;
