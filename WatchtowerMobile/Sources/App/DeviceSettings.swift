@@ -332,19 +332,22 @@ final class DeviceSettings {
     private func queueOwedWrite(_ what: String, onlyIfOwed: Bool = false) async -> Bool {
         guard linkedDevice != nil else { return false }
         var wrote = false
-        await enqueueOwedWrite(what, onlyIfOwed: onlyIfOwed) { wrote = true }.value
+        await enqueueOwedWrite(what, onlyIfOwed: onlyIfOwed) { _ in wrote = true }.value
         return wrote
     }
 
     /// Appends the write to the queue and returns at once: safe from inside a queued write, which must never await
-    /// one queued behind it. `ran` is called when the write runs, before it saves.
-    private func enqueueOwedWrite(_ what: String, onlyIfOwed: Bool, ran: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+    /// one queued behind it. `ran` is called once the write ran (not when skipped), with whether it saved.
+    private func enqueueOwedWrite(
+        _ what: String, onlyIfOwed: Bool, ran: @escaping @MainActor (_ saved: Bool) -> Void
+    ) -> Task<Void, Never> {
         let prior = lastWrite
         let write = Task { [weak self] in
             await prior?.value
             guard let self, !onlyIfOwed || notificationWriteOwed else { return }
-            ran()
-            guard await writeDeviceRecord() != nil else { return }
+            let failure = await writeDeviceRecord()
+            ran(failure == nil)
+            guard failure != nil else { return }
             Self.logger.warning("\(what, privacy: .public) not sent; the next return to the foreground tries again")
             defaults.removeObject(forKey: keys.lastDeviceWrite)
         }
@@ -443,12 +446,13 @@ final class DeviceSettings {
         if payload.notificationsOff == notificationsOff {
             defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
         } else if notificationWriteOwed {
-            let followUp = enqueueOwedWrite("notification permission", onlyIfOwed: true) {}
-            // A relay route's save only queues: send it once the follow-up ran, outside the write chain.
+            var saved = false
+            let followUp = enqueueOwedWrite("notification permission", onlyIfOwed: true) { saved = $0 }
+            // A relay route's save only queues: send it once the follow-up saved, outside the write chain.
             Task { [weak self] in
                 await followUp.value
-                guard let self, !notificationWriteOwed else { return }
-                await sendAfterWrite?()
+                guard saved else { return }
+                await self?.sendAfterWrite?()
             }
         }
         return nil

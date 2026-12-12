@@ -717,6 +717,55 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertFalse(settings.notificationWriteOwed)
     }
 
+    /// Breaker: the follow-up queues behind a pending toggle, so it never sends the toggle's optimistic value before
+    /// the toggle's own write. Denied held, a toggle queued behind it, the reading back to authorized: the toggle's
+    /// save carries the reading and the follow-up skips (round 4's in-loop re-save made 4 saves, the second of them
+    /// carrying the toggle early).
+    func testTheFollowUpNeverSendsAPendingTogglesValueEarly() async throws {
+        let held = SpyTransport(holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
+        let settings = try linkedSettings(held)
+        await held.release(0)
+        await settings.noteNotificationPermission(.authorized)
+
+        let denied = Task { await settings.noteNotificationPermission(.denied) }
+        await held.untilSaves(2)
+        let toggle = Task { await settings.setTypingRequested(true) }
+        try await poll { settings.typingRequested }
+        XCTAssertFalse(settings.applyNotificationPermission(.authorized), "matches the last-sent value")
+        await held.release(1, 2, 3)
+        _ = await (denied.value, toggle.value)
+        await settings.sendNotificationChange() // queued behind the follow-up; nothing owed
+
+        let writes = try await deviceWrites(held)
+        XCTAssertEqual(writes.map(\.notificationsOff), [false, true, false], "the toggle's own save carries the reading")
+        XCTAssertEqual(writes.map(\.typingRequested), [false, false, true])
+    }
+
+    /// Breaker: the same, the toggle's save failing: it reverts, and no save that landed carried its value.
+    func testAFailedToggleBehindAFollowUpWasNeverSentEarly() async throws {
+        let held = SpyTransport(failingSaves: [2], holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
+        let settings = try linkedSettings(held)
+        await held.release(0)
+        await settings.noteNotificationPermission(.authorized)
+
+        let denied = Task { await settings.noteNotificationPermission(.denied) }
+        await held.untilSaves(2)
+        let toggle = Task { await settings.setTypingRequested(true) }
+        try await poll { settings.typingRequested }
+        XCTAssertFalse(settings.applyNotificationPermission(.authorized))
+        await held.release(1, 2, 3)
+        _ = await (denied.value, toggle.value)
+        await settings.sendNotificationChange() // queued behind the follow-up
+
+        XCTAssertFalse(settings.typingRequested, "the failed toggle reverts")
+        let writes = try await deviceWrites(held)
+        // Save 2 is the toggle's own (failed) save; the follow-up after it carries the reverted value.
+        XCTAssertEqual(writes.map(\.typingRequested), [false, false, true, false], "only the failed save carried the toggle")
+        XCTAssertEqual(writes.last?.notificationsOff, false, "the follow-up sent the reading")
+    }
+
     /// Round 4, fix 2: a save that omits the flag (the reading unknown) drops the per-Mac last-sent value, since
     /// the hub reads the omission as false; a later "denied" is then written, not skipped as equal.
     func testASaveOmittingTheFlagForgetsTheLastSentValue() async throws {
