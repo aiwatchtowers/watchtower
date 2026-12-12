@@ -477,7 +477,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	if aiFlagCompose != "" {
 		composeLive = func(ctx context.Context) (map[int64]bool, error) { return hostRuns(ctx, cfg) }
 		ignoreSIGPIPE()
-		composed, err := beginCompose(ctx, dbPath, prompt)
+		composed, err := beginCompose(ctx, cfg, dbPath, prompt)
 		if err != nil {
 			emitComposeError(enc, err)
 			return nil

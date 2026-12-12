@@ -164,7 +164,7 @@ struct OrchestratorEntryView: View {
 
     var body: some View {
         if let message = entry.message {
-            OrchestratorMessageView(message: message)
+            OrchestratorMessageView(message: message, note: model.note(message))
         } else if let action = entry.action {
             OrchestratorActionView(model: model, action: action)
         } else if let group = model.group(entry) {
@@ -182,6 +182,8 @@ struct OrchestratorEntryView: View {
 /// The owner's words on the right in an accent bubble; Watchman's on the left.
 struct OrchestratorMessageView: View {
     let message: OrchestratorMessageEntry
+    /// The line under a failed or cut-off reply (`OrchestratorFeedViewModel.note`).
+    var note: String?
 
     var body: some View {
         let owner = message.role == "user"
@@ -202,7 +204,7 @@ struct OrchestratorMessageView: View {
         } else {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 text
-                if let note = OrchestratorFeedViewModel.messageNote(message) {
+                if let note {
                     Text(note).font(.caption).foregroundStyle(Tone.warning)
                 }
             }

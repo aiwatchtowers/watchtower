@@ -415,6 +415,30 @@ func TestOrchestratorTurn_SettlesThePreviousTurnsActions(t *testing.T) {
 	assert.Equal(t, orchestrator.InterruptedReason, reason)
 }
 
+// TestOrchestratorTurn_SettleTellsNeedsApproval: the turn's settle of the
+// previous turn's executing action is an approval write
+// (db.SettleAgentActionsTx), so it fires the approval hook after its commit,
+// as the workbench merge's close does
+// (TestWorkbenchMergeTellsNeedsApprovalOfClosedProposals).
+func TestOrchestratorTurn_SettleTellsNeedsApproval(t *testing.T) {
+	stub := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncat > /dev/null\nexit 1\n"), 0o755))
+	e := newOrchestratorComposeEnv(t, stub)
+	needs := seedRunnableNeedsApproval(t, e.d)
+	prev := approvalWakeAutomations
+	approvalWakeAutomations = func(*config.Config) (bool, error) { return false, nil }
+	t.Cleanup(func() { approvalWakeAutomations = prev })
+	var wb string
+	require.NoError(t, e.d.QueryRow(`SELECT context_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&wb))
+	_, err := e.d.Exec(`INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status) VALUES ('set_project_goal', '{"text":"Ship billing"}', 'asked', 'orchestrator', ?, ?, ?, 'k0', 'executing')`,
+		e.conv, db.OrchestratorContextType, wb)
+	require.NoError(t, err)
+	require.Zero(t, eventRunCount(t, e.d, needs))
+	runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.orchestratorArgs("k1")...)
+	assert.Equal(t, 1, eventRunCount(t, e.d, needs), "the hook queued Needs approval's run")
+}
+
 // TestOrchestratorTurn_ResendAfterClear: Clear deletes the messages, the turn
 // key stays, so a resend of the turn is turn_exists and calls no model.
 func TestOrchestratorTurn_ResendAfterClear(t *testing.T) {

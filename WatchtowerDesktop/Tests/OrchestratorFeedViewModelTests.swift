@@ -202,7 +202,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                 items: (0..<items).map {
                     OrchestratorWatchmanItem(id: Int64(100 + $0), source: "item", at: at, kind: "ask",
                                              state: "done", outcome: "answered", question: "Use EUR?", choice: "yes",
-                                             rationale: "", parkReason: "", unsure: false, decision: "", why: "")
+                                             rationale: "", parkReason: "", unsure: false, feedback: "", decision: "", why: "")
                 })
         }
     }
@@ -251,6 +251,21 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         await vm.markDone(31)
         let written = await writes.all
         XCTAssertEqual(written, [.checkDone(31)])
+    }
+
+    /// A Mark done the write refused says so under its item.
+    func testMarkDoneFailureShowsUnderTheItem() async throws {
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { _ in throw CocoaError(.fileWriteNoPermission) }
+        let check = WatchmanItem(id: 31, workbenchID: 1, sessionID: 62, kind: "check", question: "Run the e2e?",
+                                 unsure: false, createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), checks: [check])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: actions)
+        let vm = try model(world([]), journal: journal)
+        await journal.load()
+        await vm.markDone(31)
+        XCTAssertNotNil(vm.itemError(31))
     }
 
     // MARK: - Confirm
@@ -714,7 +729,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         var group = watchman(items: 1, at: "2026-12-10T11:40:00Z")
         group.watchman?.items.append(OrchestratorWatchmanItem(
             id: 7, source: "decision", at: "2026-12-10T11:41:00Z", kind: "", state: "", outcome: "",
-            question: "", choice: "", rationale: "", parkReason: "", unsure: false, decision: "Keep EUR", why: "Billing is EUR"))
+            question: "", choice: "", rationale: "", parkReason: "", unsure: false, feedback: "", decision: "Keep EUR", why: "Billing is EUR"))
         let vm = try model(world([group]))
         await vm.reload()
         let header = try XCTUnwrap(vm.group(group))
@@ -761,6 +776,27 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                        OrchestratorFeedViewModel.answerCut)
         XCTAssertNil(OrchestratorFeedViewModel.messageNote(message("assistant", "complete")))
         XCTAssertNil(OrchestratorFeedViewModel.messageNote(message("user", "error")))
+    }
+
+    /// A reply still streaming has a `partial` row: it is not "cut off" while its turn runs. An older partial is.
+    func testStreamingReplyIsNotCutOff() async throws {
+        func reply(_ id: Int64, _ status: String, at: String) -> OrchestratorFeedEntry {
+            entry("message-\(id)", .message, at: at) {
+                $0.message = OrchestratorMessageEntry(messageID: id, role: "assistant", text: "Part", status: status, turnID: "t\(id)")
+            }
+        }
+        let older = reply(2, "partial", at: "2026-12-10T10:01:00Z")
+        let streaming = reply(4, "partial", at: "2026-12-10T10:03:00Z")
+        let world = world([message(1), older, message(3, at: "2026-12-10T10:02:00Z"), streaming])
+        world.turnRunning = true
+        let vm = try model(world)
+        await vm.reload()
+        vm.followTurn()
+        XCTAssertNil(vm.note(try XCTUnwrap(streaming.message)), "the running turn's reply is still coming")
+        XCTAssertEqual(vm.note(try XCTUnwrap(older.message)), OrchestratorFeedViewModel.answerCut)
+        world.turnRunning = false
+        vm.followTurn()
+        XCTAssertEqual(vm.note(try XCTUnwrap(streaming.message)), OrchestratorFeedViewModel.answerCut, "the turn ended part-way")
     }
 
     func testOwnerBubbleStaysInTheColumn() {
@@ -823,7 +859,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                     sessionID: 62, targetID: 0, sessionTitle: "Build billing", day: "2026-12-10",
                     items: [OrchestratorWatchmanItem(id: 30, source: "item", at: "2026-12-10T09:30:00Z", kind: "ask",
                                                      state: "done", outcome: outcome, question: "Use EUR?",
-                                                     choice: "yes", rationale: "", parkReason: "", unsure: false, decision: "",
+                                                     choice: "yes", rationale: "", parkReason: "", unsure: false, feedback: "", decision: "",
                                                      why: "")])
             }
         }

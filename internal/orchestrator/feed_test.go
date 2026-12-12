@@ -225,6 +225,23 @@ func TestOrchestratorFeed_ItemsCarryUnsure(t *testing.T) {
 	assert.Equal(t, map[int64]bool{sure: false, unsure: true}, got)
 }
 
+// The owner's OK / Correct… reaches the feed: the phone's "decide there" pointer clears on it.
+func TestOrchestratorFeed_ItemsCarryFeedback(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	owed := newItem(t, d, wb, 0, "Owed?", at(0, 10, 0, 0))
+	judged := newItem(t, d, wb, 0, "Judged?", at(0, 11, 0, 0))
+	exec(t, d, `UPDATE watchman_items SET feedback = 'corrected' WHERE id = ?`, judged)
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	got := map[int64]string{}
+	for _, it := range entries[0].Watchman.Items {
+		got[it.ID] = it.Feedback
+	}
+	assert.Equal(t, map[int64]string{owed: "", judged: "corrected"}, got)
+}
+
 func TestOrchestratorFeed_FinishedMergeHasNoCard(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)

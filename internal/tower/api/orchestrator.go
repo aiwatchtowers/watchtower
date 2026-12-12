@@ -91,7 +91,10 @@ type OrchestratorWatchmanItem struct {
 	Rationale  string `json:"rationale"`
 	ParkReason string `json:"park_reason"`
 	// Unsure: the twin was not sure; always false on a decision.
-	Unsure   bool   `json:"unsure"`
+	Unsure bool `json:"unsure"`
+	// Feedback: the owner's OK / Correct… on an item ("", "ok",
+	// "corrected"); "" on a decision.
+	Feedback string `json:"feedback"`
 	Decision string `json:"decision"`
 	Why      string `json:"why"`
 }

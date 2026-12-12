@@ -381,7 +381,9 @@ struct WatchmanSegmentState: Equatable {
         clearSending = clear.map { !$0.state.isFailed } ?? false
         // No Clear chat without the taps: no line about one either.
         clearFailure = chatTaps ? clear?.state.failure : nil
-        turnRunning = chat?.turnRunning ?? false
+        // turn_running is the tower's word as of its last publish: one asleep or offline never clears it, so
+        // it holds Send only while the tower is online (the banner's own rule for an as-of feed).
+        turnRunning = inputs.mac.isOnline && (chat?.turnRunning ?? false)
         more = (inputs.log?.more ?? false) || (chat?.more ?? false)
         let entries = OrchestratorFeed.merge(logRecord: inputs.log, chatRecord: chat)
         days = Self.days(entries, inputs: inputs, chatShown: chatShown)
@@ -596,7 +598,7 @@ struct WatchmanSegmentState: Equatable {
                 let what = [item.question, item.decision.isEmpty ? item.choice : item.decision].filter { !$0.isEmpty }
                 text = what.isEmpty ? item.kind : what.joined(separator: " → ")
             }
-            return GroupRow.Item(id: "\(item.source)-\(item.id)", text: text, decideElsewhere: item.isUnsure)
+            return GroupRow.Item(id: "\(item.source)-\(item.id)", text: text, decideElsewhere: item.owesFeedback)
         }
         return GroupRow(
             id: id, sessionID: group.sessionID, title: title, summary: summary, parked: group.items.contains(where: \.isParked),

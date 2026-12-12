@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/fsutil"
@@ -208,12 +209,15 @@ func (r *composeRefusal) Error() string { return r.event.Message }
 // file for any other chat); the caller's BeginEmbedded runs under the lock,
 // which the returned turn holds until release. ctx ending (a Stop) ends the
 // wait and the composing, and lets go of the lock.
-func beginCompose(ctx context.Context, dbPath, text string) (*composedTurn, error) {
+func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) (*composedTurn, error) {
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
+	// The orchestrator's settle below closes approvals
+	// (db.SettleAgentActionsTx): the hook fires for them after its commit.
+	installApprovalHook(cfg, database)
 	kind := composeKinds[aiFlagCompose]
 	contextID, err := kind.ContextID(ctx, database, aiFlagConversation)
 	if err != nil {

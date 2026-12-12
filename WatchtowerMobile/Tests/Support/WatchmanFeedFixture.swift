@@ -74,13 +74,14 @@ enum WatchmanFeedFixture {
         outcome: String = "answered",
         state: String = "done",
         unsure: Bool = false,
+        feedback: String = "",
         question: String = "",
         decision: String = "",
         park: String = ""
     ) -> String {
         #"""
         {"id":\#(id),"source":"\#(source)","kind":"\#(kind)","state":"\#(state)","outcome":"\#(outcome)",
-        "unsure":\#(unsure),"question":"\#(question)","decision":"\#(decision)","park_reason":"\#(park)"}
+        "unsure":\#(unsure),"feedback":"\#(feedback)","question":"\#(question)","decision":"\#(decision)","park_reason":"\#(park)"}
         """#
     }
 

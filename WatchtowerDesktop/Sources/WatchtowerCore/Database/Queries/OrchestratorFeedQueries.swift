@@ -260,15 +260,15 @@ package enum OrchestratorFeedQueries {
         calendar.timeZone = timeZone
         let rows = try Row.fetchAll(db, sql: """
             SELECT x.id, x.source, x.session_id, x.target_id, COALESCE(s.title, '') AS title, x.at, x.kind, x.state,
-                x.outcome, x.question, x.choice, x.rationale, x.park_reason, x.unsure, x.decision, x.why
+                x.outcome, x.question, x.choice, x.rationale, x.park_reason, x.unsure, x.feedback, x.decision, x.why
             FROM (
                 SELECT id, 'item' AS source, COALESCE(session_id, 0) AS session_id, COALESCE(target_id, 0) AS target_id,
                     COALESCE(decided_at, created_at) AS at,
-                    kind, state, outcome, question, choice, rationale, park_reason, unsure, '' AS decision, '' AS why
+                    kind, state, outcome, question, choice, rationale, park_reason, unsure, feedback, '' AS decision, '' AS why
                 FROM watchman_items WHERE workbench_id = ?
                 UNION ALL
                 SELECT id, 'decision', COALESCE(session_id, 0), COALESCE(target_id, 0), created_at,
-                    '', '', '', '', '', '', '', 0, decision, why
+                    '', '', '', '', '', '', '', 0, '', decision, why
                 FROM session_decisions WHERE workbench_id = ? AND decided_by = 'watchman'
             ) x LEFT JOIN terminal_sessions s ON s.id = x.session_id AND s.delete_requested_at IS NULL
             WHERE x.at >= ?
@@ -293,7 +293,8 @@ package enum OrchestratorFeedQueries {
             let item = OrchestratorWatchmanItem(
                 id: row["id"], source: row["source"], at: atText, kind: row["kind"], state: row["state"],
                 outcome: row["outcome"], question: row["question"], choice: row["choice"],
-                rationale: row["rationale"], parkReason: row["park_reason"], unsure: row["unsure"], decision: row["decision"], why: row["why"])
+                rationale: row["rationale"], parkReason: row["park_reason"], unsure: row["unsure"],
+                feedback: row["feedback"], decision: row["decision"], why: row["why"])
             if groups[id] == nil {
                 order.append(id)
                 groups[id] = (at, OrchestratorWatchmanEntry(sessionID: session, targetID: target,

@@ -642,8 +642,9 @@ final class OrchestratorFeedViewModel {
     /// Mark done on a check nobody ran (the Inbox lists only Waiting for you since the journal moved here).
     func markDone(_ itemID: Int64) async {
         itemErrors[itemID] = nil
-        await journal.markDone(itemID)
+        let failure = await journal.markDone(itemID)
         await journal.load()
+        setItemError(itemID, failure)
     }
 
     /// The item's last OK / Undo failure (or Undo's "nothing reopened").
@@ -745,6 +746,16 @@ final class OrchestratorFeedViewModel {
 
     static let answerFailed = "The Watchman could not answer. Check what this turn did before you send it again."
     static let answerCut = "The answer was cut off."
+
+    /// The note this feed draws under a message: the reply of the turn still running is `partial` while it
+    /// streams, so it is no "cut off" until that turn ends.
+    func note(_ message: OrchestratorMessageEntry) -> String? {
+        if message.status == "partial", composerDisabled {
+            let newest = snapshot.entries.compactMap(\.message).filter { $0.role == "assistant" }.map(\.messageID).max()
+            if newest == message.messageID { return nil }
+        }
+        return Self.messageNote(message)
+    }
 
     /// The line under a reply that failed or stopped part-way; nil for the owner's words and a whole reply.
     static func messageNote(_ message: OrchestratorMessageEntry) -> String? {

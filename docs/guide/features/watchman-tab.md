@@ -24,7 +24,7 @@ The chat acts only on what you write, right away and without asking, inside the 
 <!-- learn
 id: watchman-tab-chat
 title: Run a project from one chat
-text: In a workbench's **Watchman** tab, write what you want ("restart #58 on the plan") and the chat does it, with **undo** under each step.
+text: In a workbench's **Watchman** tab, write what you want ("restart #58"): the chat does it, each step with **undo**.
 area: development
 level: power
 kind: feature
@@ -40,13 +40,14 @@ The ⋯ menu has **Clear chat**: the messages go on every device, what the chat 
 
 ### Read the night's journal
 <!-- learn
-id: watchman-journal
+id: watchman-tab-journal
 title: Read what Watchman decided overnight
 text: Open a workbench's **Watchman** tab to see each session's decisions, what waits for you and what it cost.
 area: development
 level: power
 kind: feature
 since: 0.29.0
+replaces: [watchman-journal]
 changed: The journal moved from the Inbox into each workbench's **Watchman** tab.
 -->
 
@@ -54,13 +55,14 @@ Home's **Journal ›** opens the **Watchman** tab of the workbench Watchman work
 
 ### OK and Correct…
 <!-- learn
-id: watchman-feedback
+id: watchman-tab-feedback
 title: Teach Watchman from its night
-text: In a workbench's **Watchman** tab, press **OK** on a decision you agree with, or **Correct…** to say what you would have decided.
+text: In a workbench's **Watchman** tab, press **OK** on a decision you agree with, or **Correct…** to say what you'd pick.
 area: development
 level: power
 kind: feature
 since: 0.29.0
+replaces: [watchman-feedback]
 changed: The buttons moved from the Inbox into each workbench's **Watchman** tab.
 -->
 

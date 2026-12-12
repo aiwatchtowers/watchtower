@@ -59,6 +59,7 @@
             "rationale": "the tests pass",
             "park_reason": "",
             "unsure": true,
+            "feedback": "",
             "decision": "",
             "why": ""
           },
@@ -74,6 +75,7 @@
             "rationale": "",
             "park_reason": "merging into main is yours",
             "unsure": false,
+            "feedback": "",
             "decision": "",
             "why": ""
           },
@@ -89,6 +91,23 @@
             "rationale": "it covers the spec",
             "park_reason": "",
             "unsure": false,
+            "feedback": "",
+            "decision": "",
+            "why": ""
+          },
+          {
+            "id": 12,
+            "source": "item",
+            "at": "2026-12-10T10:15:00Z",
+            "kind": "ask",
+            "state": "done",
+            "outcome": "answered",
+            "question": "Keep the flag?",
+            "choice": "yes",
+            "rationale": "nothing reads it yet",
+            "park_reason": "",
+            "unsure": true,
+            "feedback": "ok",
             "decision": "",
             "why": ""
           }

@@ -744,6 +744,22 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         XCTAssertEqual(running.sendLine, "A turn is running — send when it finishes")
         XCTAssertNil(state(Fixture.inputs()).sendLine)
     }
+
+    /// A tower gone asleep or offline after it published turn_running never clears it: Send does not wait on it.
+    func testTurnRunningOfASilentTowerDoesNotBlockSend() {
+        let record = Fixture.record([], chat: true, turnRunning: true)
+        XCTAssertNil(state(Fixture.inputs(chat: record, mac: .offline)).sendLine)
+        XCTAssertNil(state(Fixture.inputs(chat: record, mac: .asleep(lastSeen: Fixture.now.addingTimeInterval(-600)))).sendLine)
+    }
+
+    /// OK or Correct… given on the tower settles an unsure decision: no pointer to decide it there any more.
+    func testJudgedUnsureItemHasNoPointer() throws {
+        let items = [Fixture.item(5, unsure: true, question: "Owed?"), Fixture.item(6, unsure: true, feedback: "ok", question: "OK'd?"),
+                     Fixture.item(7, unsure: true, feedback: "corrected", question: "Corrected?")]
+        let log = Fixture.record([Fixture.group(1, at: "2026-12-12T13:40:00Z", session: 57, title: "Billing", items: items)])
+        let group = try XCTUnwrap(groups(state(Fixture.inputs(log: log, chat: nil))).first)
+        XCTAssertEqual(group.items.filter(\.decideElsewhere).map(\.text), ["Owed?"])
+    }
 }
 
 /// Project setup behind ⚙: the Watchman settings and the goal edit here, the workflow only reads.

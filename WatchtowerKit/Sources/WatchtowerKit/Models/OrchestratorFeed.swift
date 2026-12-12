@@ -338,6 +338,8 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
         public let parkReason: String
         /// The twin was not sure (`watchman_items.unsure`); false on a logged decision.
         public let unsure: Bool
+        /// The owner's OK / Correct… on it (`watchman_items.feedback`: "", "ok" or "corrected"); "" on a decision.
+        public let feedback: String
         public let decision: String
         public let why: String
 
@@ -353,6 +355,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
             rationale: String = "",
             parkReason: String = "",
             unsure: Bool = false,
+            feedback: String = "",
             decision: String = "",
             why: String = ""
         ) {
@@ -367,6 +370,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
             self.rationale = rationale
             self.parkReason = parkReason
             self.unsure = unsure
+            self.feedback = feedback
             self.decision = decision
             self.why = why
         }
@@ -374,7 +378,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case id, source, at, kind, state, outcome, question, choice, rationale
             case parkReason = "park_reason"
-            case unsure, decision, why
+            case unsure, feedback, decision, why
         }
 
         public init(from decoder: Decoder) throws {
@@ -391,6 +395,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
             rationale = try text(.rationale)
             parkReason = try text(.parkReason)
             unsure = try c.decodeIfPresent(Bool.self, forKey: .unsure) ?? false
+            feedback = try text(.feedback)
             decision = try text(.decision)
             why = try text(.why)
         }
@@ -404,6 +409,8 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
         /// An unsure decision: OK / Correct… are the owner's, on the Mac only (D21). Every item is journalled
         /// unsure (D43), so only a decision counts.
         public var isUnsure: Bool { unsure && isDecided }
+        /// An unsure decision the owner has not judged yet: OK / Correct… still wait on the tower.
+        public var owesFeedback: Bool { isUnsure && feedback.isEmpty }
         /// Parked: `outcome = 'parked'`, whatever its state (the item stays `done`).
         public var isParked: Bool { outcome == "parked" }
     }

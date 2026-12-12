@@ -19,7 +19,8 @@ final class OrchestratorWatchmanItemTests: XCTestCase {
         for entry in record.entries {
             if case .watchman(let group) = entry.body { return group.items }
         }
-        throw XCTSkip("the golden has no watchman entry")
+        XCTFail("the golden's watchman entry is missing or does not decode")
+        return []
     }
 
     func testGoldenItemsReadParkedAndUnsure() throws {
@@ -36,6 +37,13 @@ final class OrchestratorWatchmanItemTests: XCTestCase {
 
         XCTAssertTrue(sure.isDecided)
         XCTAssertFalse(sure.isUnsure)
+
+        // OK / Correct… given: still an unsure decision, but nothing is owed on it any more.
+        let judged = try XCTUnwrap(items[12])
+        XCTAssertTrue(unsure.owesFeedback)
+        XCTAssertTrue(judged.isUnsure)
+        XCTAssertEqual(judged.feedback, "ok")
+        XCTAssertFalse(judged.owesFeedback)
     }
 
     /// The Mac's rule (`WatchmanFeedbackQueries.isTwinDecision`): a logged decision, or a finished non-check item
