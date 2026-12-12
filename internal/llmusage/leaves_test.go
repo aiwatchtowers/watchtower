@@ -23,6 +23,7 @@ import (
 var knownNonLLMExec = map[string]string{
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
 	"agentfiles.WorktreeRoots":           "git worktree list",
+	"agentbrowser.systemRequirements":    "node --version probe for the agent browser's requirements, no model call",
 	"auth.IsCertTrusted":                 "security verify-cert on the local TLS certificate",
 	"auth.OpenBrowser":                   "opens the OAuth URL in the browser (open / xdg-open)",
 	"auth.TrustCert":                     "security import / add-trusted-cert of the local TLS certificate",
@@ -59,7 +60,7 @@ var knownNonLLMExec = map[string]string{
 	"codex.loginShellWhich":              "login shell `which codex`",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
-	"externalmcp.discoveryTransport":     "starts an owner Quick Connection's MCP server to list its tools",
+	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools, and the agent browser's @playwright/mcp child",
 	"extract.(*Extractor).runPDFHelper":  "our own PDF helper executable",
 	"extract.(*helperOCR).run":           "the Vision OCR helper",
 	"extract.runCodesign":                "codesign --verify of the OCR helper",
