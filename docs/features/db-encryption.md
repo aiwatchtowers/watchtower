@@ -129,4 +129,16 @@ The owner closed the check without running it on 2026-10-25 (ask #497, not a pri
 
 Still open: **G2** (a read while the screen is locked), **G3 with the SE key** (the app's SE key used by the CLI), and the same run on our team's profile.
 
+**Owner team run, 2026-12-12, under our team's Developer ID.** The spike probe, built by `probe/make-bundles.sh --sign developer-id --notarize` with our Developer ID provisioning profile for `<TEAM>.com.watchtower.desktop` (entitlements: that application identifier, the team id, `keychain-access-groups = <TEAM>.com.watchtower.desktop`). Both bundles (`Probe.app` as `com.watchtower.desktop`, its helper `Watchtower CLI.app` as `com.watchtower.desktop.cli`) were notarized and stapled; `spctl` reported "Notarized Developer ID". This run uses the Secure Enclave path: the app creates the SE key and stores the DB key wrapped by it, and the CLI unwraps it. No row had `prompt_suspected` (no Security call took 10 s or more) and no dialog appeared.
+
+| Check | What ran | Result |
+|---|---|---|
+| G3, part 1 | `Probe.app` (started with `open`): `se-create`, then `wrap` | osstatus 0 for both (54 ms, 16 ms); `se-create`'s first lookup was -25300, as expected on a clean keychain |
+| G1 + G3, part 2 | The helper CLI through the installed `bin/watchtower` symlink, `get` five times from an agent's shell (a hook's parent), then once through `launchctl asuser` | osstatus 0 each time, 11–20 ms; the SHA-256 matched `wrap`'s every time (steps: wrapped item read, SE key read, decrypt) |
+| G4 | Rebuilt as 0.1.1, re-signed, re-notarized and stapled (the CDHash of both bundles changed); `get` from the installed helper and from `Probe.app` | osstatus 0 for both (41 ms, 20 ms), the same SHA-256. A `wrap` from 0.1.1 returned -25299 (`errSecDuplicateItem`): the new signature finds the old item. This probe has no update command, so the rewrite was not run; the owner's cleanup (delete) runs from the 0.1.1 helper |
+| G5 | Unsigned ad-hoc build in a separate directory, never installed, run after the signed items existed: `get`, `wrap`, `wrap --add-only`, `se-create`, `get` | -25300, -25300 (no SE key visible), -34018, -34018, -25300, each in 25 ms or less, no dialog; nothing in the login keychain (`security find-generic-password` exit 44) |
+| G2 | — | pending: the owner locks the screen while the detached `loop` runs |
+
+So G1, G3 with the SE key, G4 and G5 pass under our team's profile; G2 is the last open item.
+
 G5, partial (an agent run of the probe's unsigned ad-hoc build, 2026-10-21): without the keychain-access-groups entitlement a write fails at once with `errSecMissingEntitlement` (-34018) and a read returns `errSecItemNotFound` (-25300) — the same code as a key that really is gone. No item was created and no dialog appeared. So Stage 2 checks the entitlement directly at launch and never treats a not-found read as key loss on its own.
