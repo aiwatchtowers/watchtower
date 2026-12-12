@@ -25,6 +25,7 @@ Every task: TDD (failing test first), inner loop only for what it touched (`go t
    - `IsBrowserGrantAsk` true only for an ask with a `browser_grants` row;
    - **TestBROWSER04_WatchmanChatRefusesGrant:** `answer_ask` on a grant ask returns the refusal; the ask stays open, no `orchestrator_answers` row, nothing delivered;
    - **TestBROWSER04_TwinParksGrant:** an armed session's grant ask is parked with "a browser grant is the owner's alone"; the fake decider is never called, the ask stays open.
+   - **TestBROWSER04_CheckErrorFailsClosed:** `IsBrowserGrantAsk` returning a DB error (injected) → `answer_ask` returns that error and writes nothing; the twin takes `j.fail` (retried later, then parked) and never reaches the decider. An error is never read as "not a grant".
 2. Migration (number = next free, re-checked before commit):
    - `browser_grants(ask_id INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE, session_id INTEGER NOT NULL, server_instance TEXT NOT NULL, domains TEXT NOT NULL, created_at TEXT NOT NULL, ended_at TEXT)`;
    - `browser_logins(domain TEXT PRIMARY KEY, storage_state TEXT NOT NULL, source TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')), updated_at TEXT NOT NULL)`;

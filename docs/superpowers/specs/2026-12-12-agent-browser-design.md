@@ -80,6 +80,8 @@ The only writer of a grant is the owner's answer; the agent can only request one
 - the project's Watchman chat (`answer_ask`, `internal/orchestrator` `openAsk`) refuses it like a review: "Answer this browser grant yourself, on the Mac or the phone.";
 - the Watchman twin on an armed session (`internal/watchmanact` `handle`) parks it with the reason "a browser grant is the owner's alone" before any model call — the twin never decides it, as with a hard limit (WATCHMAN-01).
 
+Both checks fail closed: a database error from `IsBrowserGrantAsk` makes `answer_ask` return the error with nothing written, and sends the twin's item to `j.fail` (retried, then parked) — never to the decider.
+
 The browser layer checks once more when it reads the answer: an answer that `orchestrator_answers` or the twin's journal (`WatchmanAskAnsweredByTwin`) attributes to Watchman is not a grant — `browser_open` refuses, ends the row and tells the agent to ask again. The owner's answers from the Mac and the phone (`internal/hub` ask handler) are the owner's and count.
 
 ## Saved logins and import (D3)
