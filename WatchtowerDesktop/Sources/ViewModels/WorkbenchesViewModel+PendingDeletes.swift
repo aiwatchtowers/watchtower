@@ -82,16 +82,28 @@ extension WorkbenchesViewModel {
         guard !entries.isEmpty else { return }
         // Hidden until the write settles, whichever way (`deletingSessionIDs`).
         let ids = Set(entries.map(\.sessionID))
+        // Rows an earlier commit is still writing are this Desktop's own already.
+        let earlier = ids.intersection(committingDeletes)
         committingDeletes.formUnion(ids)
         let lists = Self.sessionLists(of: entries)
         let (rows, standalone) = Self.split(entries)
+        var markedElsewhere: [PendingSessionDeletes.Entry] = []
         do {
             if !standalone.isEmpty { try await startSessionDeletes(standalone).value }
+            var committed = Set(standalone)
             if !rows.isEmpty {
-                try await startDeleteRequests(rows.map(\.sessionID)).value
-                enqueueAutoCleanup(rows)
+                let marked = try await startDeleteRequests(rows.map(\.sessionID)).value
+                enqueueAutoCleanup(rows.filter { marked.contains($0.sessionID) })
+                // Not marked by this call: the hub's mark — unless the Desktop's own
+                // earlier delete of the row (in flight, queued, running or Not fully
+                // cleaned) holds it, which is left alone.
+                markedElsewhere = rows.filter {
+                    !marked.contains($0.sessionID) && !earlier.contains($0.sessionID) && !ownsDeletingRow($0.sessionID)
+                }
+                committed.formUnion(marked)
             }
-            committedDeletes.formUnion(ids)
+            // A row the phone's close marked first is the hub's, not ours.
+            committedDeletes.formUnion(committed)
         } catch {
             for list in lists {
                 setSessionError("Could not delete the session: \(error.localizedDescription)", projectID: list)
@@ -100,6 +112,9 @@ extension WorkbenchesViewModel {
         // The write settled: the database says it from here (a failed one
         // brings the rows back, so they are no longer gone either).
         committingDeletes.subtract(ids)
+        // A row the phone's close marked first is the hub's to finish.
+        for entry in markedElsewhere { dropClosedElsewhere(entry.sessionID) }
+        if !markedElsewhere.isEmpty { showClosedElsewhereNotice() }
         for list in lists { await loadSessions(projectID: list) }
         for case let projectID? in lists { await asks.load(projectID: projectID) }
     }
@@ -219,10 +234,28 @@ extension WorkbenchesViewModel {
         }
     }
 
+    /// Starts the DELETE of re-queued row `id` off the main actor, tracked by
+    /// `deleteWrites`: it goes only while the row still carries `mark`. A
+    /// failure is logged here and rethrown. True when the row was deleted.
+    func startMarkedDelete(_ id: Int64, mark: String) -> Task<Bool, any Error> {
+        let write = commitMarkedDelete
+        let writes = deleteWrites
+        writes.enter()
+        return Task.detached {
+            defer { writes.leave() }
+            do {
+                return try await write(id, mark)
+            } catch {
+                NSLog("WorkbenchesViewModel: deleting session %lld failed: %@", id, error.localizedDescription)
+                throw error
+            }
+        }
+    }
+
     /// Starts marking `ids` deleted off the main actor, tracked by
     /// `deleteWrites` like a DELETE. A failure is logged here and rethrown.
     @discardableResult
-    private func startDeleteRequests(_ ids: [Int64]) -> Task<Void, any Error> {
+    private func startDeleteRequests(_ ids: [Int64]) -> Task<Set<Int64>, any Error> {
         let write = commitDeleteRequests
         let writes = deleteWrites
         let at = now()
@@ -230,7 +263,7 @@ extension WorkbenchesViewModel {
         return Task.detached {
             defer { writes.leave() }
             do {
-                try await write(ids, at)
+                return try await write(ids, at)
             } catch {
                 NSLog("WorkbenchesViewModel: marking %d session(s) deleted failed: %@", ids.count, error.localizedDescription)
                 throw error

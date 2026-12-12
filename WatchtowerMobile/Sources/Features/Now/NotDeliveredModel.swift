@@ -60,6 +60,16 @@ enum ActionSummary {
     static let inputLimit = 60
     static let fallback = "An action from this iPhone"
 
+    /// The verb of an action on a session: "Stop", "Finish", "Interrupt", "Close".
+    private static func sessionVerb(_ kind: ActionKind) -> String {
+        switch kind {
+        case .sessionFinishRequest: "Finish"
+        case .sessionInterrupt: "Interrupt"
+        case .sessionClose: "Close"
+        default: "Stop"
+        }
+    }
+
     static func text(for item: OutboxItem, snapshot: WorkbenchReplicaSnapshot) -> String {
         let entity = entityID(item.entityRecordName)
         switch item.kind {
@@ -83,12 +93,8 @@ enum ActionSummary {
         case .sessionInput:
             let text = (try? SessionInputParams(wireParams: item.params)).map { clipped(oneLine($0.text)) }
             return "Send \(quoted(text, or: "a message"))"
-        case .sessionStop:
-            return "Stop \(session(entity, snapshot))"
-        case .sessionFinishRequest:
-            return "Finish \(session(entity, snapshot))"
-        case .sessionInterrupt:
-            return "Interrupt \(session(entity, snapshot))"
+        case .sessionStop, .sessionFinishRequest, .sessionInterrupt, .sessionClose:
+            return "\(sessionVerb(item.kind)) \(session(entity, snapshot))"
         case .permissionAnswer:
             let allow = (try? PermissionAnswerParams(wireParams: item.params))?.behavior == .allow
             return "\(allow ? "Allow" : "Deny") a permission request"
@@ -216,13 +222,27 @@ struct NotDeliveredModel {
             NotDeliveredRow(
                 id: item.id, summary: ActionSummary.text(for: item, snapshot: snapshot),
                 detail: Self.detail(item, mac: mac, sentenceMac: TowerText.sentenceName(macName), format: format),
-                isRetrying: retrying.contains(item.id), error: errors[item.id])
+                isRetrying: retrying.contains(item.id), error: errors[item.id], canRetry: Self.retries(item.kind))
         }
     }
 
+    /// The line under a close, which has no Retry.
+    static let closeAgain = "Close it again from the session"
+
+    /// Whether Retry may send the action again as it was. Not a close: sent again unseen it could stop an agent
+    /// that started working since, so the owner closes again through the confirmation (phone session close).
+    static func retries(_ kind: ActionKind) -> Bool {
+        kind != .sessionClose
+    }
+
     /// A row's sub line: its time, plus why for a withdrawn one; for one the hub's move to Relay left behind (R32),
-    /// only that.
+    /// only that. A close says to close it again.
     private static func detail(_ item: OutboxItem, mac: String, sentenceMac: String, format: RecordingsFormat) -> String {
+        let line = reasonLine(item, mac: mac, sentenceMac: sentenceMac, format: format)
+        return retries(item.kind) ? line : "\(line) · \(closeAgain)"
+    }
+
+    private static func reasonLine(_ item: OutboxItem, mac: String, sentenceMac: String, format: RecordingsFormat) -> String {
         switch item.reason {
         case .hubOnRelay: "\(sentenceMac) runs over Relay now"
         case .noAnswer: "\(format.when(item.createdAt)) · No answer from \(mac) for 24 hours"
@@ -245,7 +265,9 @@ struct NotDeliveredModel {
 
     var toneUses: [ToneUse] {
         rows.flatMap { row in
-            [ToneUse(element: "not delivered \(row.id) retry", tone: row.isRetrying ? .secondary : .accent, role: .info)]
+            (row.canRetry
+                ? [ToneUse(element: "not delivered \(row.id) retry", tone: row.isRetrying ? .secondary : .accent, role: .info)]
+                : [])
                 + (row.error.map { _ in [ToneUse(element: "not delivered \(row.id) error", tone: .secondary, role: .info)] } ?? [])
         } + [ToneUse(element: "dismiss all", tone: .red, role: .status)]
     }
@@ -260,4 +282,6 @@ struct NotDeliveredRow: Equatable, Identifiable {
     let detail: String
     let isRetrying: Bool
     let error: String?
+    /// false for a close (`NotDeliveredModel.retries`): no Retry on the row.
+    let canRetry: Bool
 }

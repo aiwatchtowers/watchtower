@@ -688,7 +688,7 @@ func TestStopOnAnUnknownOrNonBoardSessionFailsNotFound(t *testing.T) {
 }
 
 func TestEverySessionKindHasANudge(t *testing.T) {
-	for _, k := range append(slices.Clone(inputKinds), startStopKinds...) {
+	for _, k := range append(append(slices.Clone(inputKinds), startStopKinds...), sessionCloseKind) {
 		if len(NudgeTable[k]) == 0 {
 			t.Errorf("%s has no NudgeTable entry", k)
 		}
