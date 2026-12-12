@@ -1,0 +1,137 @@
+import XCTest
+@testable import WatchtowerChatText
+
+/// The composer's chips (#2833 §4.1): numbered labels in the display text, payloads kept by the field, a chip live
+/// only while its exact label occurs once, and `retokenize` turning an expanded text back into labels.
+final class ComposerChipsTests: XCTestCase {
+    private func log(_ lines: Int) -> String {
+        (1...lines).map { "line \($0)" }.joined(separator: "\n")
+    }
+
+    private let url = "https://example.com/acme/watchtower/pull/1169/files"
+
+    func testAddNumbersNeverReused() {
+        var c = ComposerChips()
+        XCTAssertEqual(c.add(.text(log(20))), "[Pasted text #1 +20 lines]")
+        _ = c.add(.link(url))
+        XCTAssertEqual(c.labels[2], "[Link #2: example.com › pull/1169]")
+        XCTAssertEqual(c.add(.text("x\n")).hasPrefix("[Pasted text #3"), true)
+        XCTAssertEqual(c.lastNumber, 3)
+    }
+
+    func testTrailingNewlinesStripped() {
+        var c = ComposerChips()
+        XCTAssertEqual(c.add(.text("a\nb\n\n")), "[Pasted text #1 +2 lines]")
+        XCTAssertEqual(c.payloads[1], .text("a\nb"))
+        _ = c.add(.text("c\r\n"))
+        XCTAssertEqual(c.payloads[2], .text("c"))
+    }
+
+    func testPayloadOfEachKind() {
+        XCTAssertEqual(ComposerChip.text("a").payload, "a")
+        XCTAssertEqual(ComposerChip.link(url).payload, url)
+    }
+
+    func testExpandReplacesOnlyLiveLabels() {
+        var c = ComposerChips()
+        let label = c.add(.text(log(15)))
+        let typed = "[Pasted text #9 +3 lines]"
+        XCTAssertEqual(c.expand("hi \(label) there \(typed)"), "hi \(log(15)) there \(typed)")
+    }
+
+    func testDoubledLabelIsNoChip() {
+        var c = ComposerChips()
+        let label = c.add(.link(url))
+        let display = "\(label) and \(label)"
+        XCTAssertEqual(c.liveNumbers(in: display), [])
+        XCTAssertEqual(c.liveRanges(in: display), [])
+        XCTAssertEqual(c.expand(display), display)
+        XCTAssertEqual(c.payloads[1], .link(url))
+    }
+
+    func testRemovingTheCopyRestoresTheChip() {
+        var c = ComposerChips()
+        let label = c.add(.text(log(15)))
+        XCTAssertEqual(c.liveNumbers(in: "\(label) \(label)"), [])
+        XCTAssertEqual(c.liveNumbers(in: "\(label) "), [1])
+    }
+
+    func testLiveRangesAreUTF16AndInOrder() {
+        var c = ComposerChips()
+        let first = c.add(.text(log(15)))
+        let second = c.add(.link(url))
+        let display = "Привет 👋 \(second) и \(first)"
+        let ns = display as NSString
+        XCTAssertEqual(c.liveRanges(in: display), [ns.range(of: second), ns.range(of: first)])
+        XCTAssertEqual(c.liveNumbers(in: display), [1, 2])
+        XCTAssertEqual(c.expand(display), "Привет 👋 \(url) и \(log(15))")
+    }
+
+    func testDeletionRangeAtLabelEnd() {
+        var c = ComposerChips()
+        let label = c.add(.text(log(15)))
+        let display = "👋 \(label) tail"
+        let range = (display as NSString).range(of: label)
+        XCTAssertEqual(c.deletionRange(backwardFrom: NSMaxRange(range), in: display), range)
+        XCTAssertNil(c.deletionRange(backwardFrom: NSMaxRange(range) - 1, in: display))
+        XCTAssertNil(c.deletionRange(backwardFrom: (display as NSString).length, in: display))
+        XCTAssertNil(c.deletionRange(backwardFrom: NSMaxRange(range), in: display + label), "a doubled label is text")
+    }
+
+    func testRetokenizeAbsentPayloadStaysStored() {
+        var c = ComposerChips()
+        _ = c.add(.text(log(15)))
+        XCTAssertEqual(c.retokenize("plain"), "plain")
+        XCTAssertEqual(c.payloads.count, 1)
+    }
+
+    func testRetokenizeReplacesEachPayloadByItsLabel() {
+        var c = ComposerChips()
+        let text = c.add(.text(log(15)))
+        let link = c.add(.link(url))
+        XCTAssertEqual(c.retokenize("see \(url) and 👋 \(log(15))"), "see \(link) and 👋 \(text)")
+    }
+
+    func testRetokenizeDuplicatePayloadsInOrder() {
+        var c = ComposerChips()
+        let first = c.add(.text(log(15)))
+        let second = c.add(.text(log(15)))
+        XCTAssertEqual(c.retokenize("\(log(15))\n\(log(15))"), "\(first)\n\(second)")
+    }
+
+    func testRetokenizeTextHeldMoreOftenThanPastedStaysText() {
+        var c = ComposerChips()
+        _ = c.add(.link(url))
+        XCTAssertEqual(c.retokenize("\(url) \(url)"), "\(url) \(url)")
+    }
+
+    func testRetokenizeFewerOccurrencesThanEqualPayloads() {
+        var c = ComposerChips()
+        let first = c.add(.text(log(15)))
+        _ = c.add(.text(log(15)))
+        XCTAssertEqual(c.retokenize("a \(log(15))"), "a \(first)")
+    }
+
+    func testRetokenizePrefixRemoved() {
+        var c = ComposerChips()
+        _ = c.add(.text(log(15)))
+        let second = c.add(.link(url))
+        XCTAssertEqual(c.retokenize("\(url) tail"), "\(second) tail")
+        XCTAssertEqual(c.payloads.count, 2)
+    }
+
+    func testRetokenizeAppendedText() {
+        var c = ComposerChips()
+        let label = c.add(.text(log(15)))
+        XCTAssertEqual(c.retokenize("\(log(15)) and more"), "\(label) and more")
+    }
+
+    func testResetDropsPayloadsButNeverReusesNumbers() {
+        var c = ComposerChips()
+        _ = c.add(.text(log(15)))
+        c.reset()
+        XCTAssertTrue(c.payloads.isEmpty)
+        XCTAssertTrue(c.labels.isEmpty)
+        XCTAssertEqual(c.add(.link(url)), "[Link #2: example.com › pull/1169]")
+    }
+}

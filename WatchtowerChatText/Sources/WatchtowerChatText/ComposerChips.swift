@@ -1,0 +1,166 @@
+import Foundation
+
+/// What a composer chip stands for (#2833 §4.1): a long pasted text or a pasted link.
+public enum ComposerChip: Equatable, Sendable {
+    case text(String)
+    case link(String)
+
+    /// The text the chip's label expands to.
+    public var payload: String {
+        switch self {
+        case .text(let text): text
+        case .link(let url): url
+        }
+    }
+}
+
+/// The chips of one composer field (#2833 §4.1): each pasted payload under a numbered label in the display text
+/// (`[Pasted text #N +L lines]`, `[Link #N: example.com › pull/1169]`). A chip is live only while its exact label
+/// occurs exactly once in the display; a typed lookalike or a copied second label is plain text (the `PasteTokens`
+/// rule). Payloads stay stored when their label leaves the text, so an undo that brings the label back brings the
+/// chip back (D11); numbers are never given out twice.
+public struct ComposerChips: Equatable, Sendable {
+    public private(set) var payloads: [Int: ComposerChip] = [:]
+    public private(set) var labels: [Int: String] = [:]
+    public private(set) var lastNumber = 0
+
+    public init() {}
+
+    /// Stores `chip` under the next number and returns its label. A text payload loses its trailing line breaks, so
+    /// a label at the end of a draft survives the model's whitespace trim.
+    public mutating func add(_ chip: ComposerChip) -> String {
+        lastNumber += 1
+        let label: String
+        switch chip {
+        case .text(let text):
+            var trimmed = text
+            while let last = trimmed.last, last.isNewline { trimmed.removeLast() }
+            payloads[lastNumber] = .text(trimmed)
+            label = PasteTokens.textLabel(lastNumber, lines: PasteTokens.lineCount(trimmed))
+        case .link(let url):
+            payloads[lastNumber] = chip
+            label = "[Link #\(lastNumber): \(LinkLabel.make(url) ?? url)]"
+        }
+        labels[lastNumber] = label
+        return label
+    }
+
+    /// The numbers whose label occurs exactly once in `display`.
+    public func liveNumbers(in display: String) -> Set<Int> {
+        Set(live(in: display).map(\.number))
+    }
+
+    /// The UTF-16 ranges of the live labels in `display`, in text order.
+    public func liveRanges(in display: String) -> [NSRange] {
+        live(in: display).map(\.range)
+    }
+
+    /// The range one Backspace at `utf16Offset` (an empty selection) removes when a live label ends there: the whole
+    /// label. nil → an ordinary Backspace.
+    public func deletionRange(backwardFrom utf16Offset: Int, in display: String) -> NSRange? {
+        live(in: display).first { NSMaxRange($0.range) == utf16Offset }?.range
+    }
+
+    /// `display` with each live label replaced by its payload; everything else untouched.
+    public func expand(_ display: String) -> String {
+        let result = NSMutableString(string: display)
+        for chip in live(in: display).reversed() {
+            guard let payload = payloads[chip.number]?.payload else { continue }
+            result.replaceCharacters(in: chip.range, with: payload)
+        }
+        return result as String
+    }
+
+    /// The display for an expanded text the field did not write (§4.3). Payloads go in number order; payloads with
+    /// identical text form a group whose k-th member takes the group's k-th occurrence in `bound`. A group is chipped
+    /// only when its occurrences are unambiguous: no more occurrences than members (a text held more often than it
+    /// was pasted stays text); with fewer, the first members take them. A payload left without an occurrence stays
+    /// stored but not shown.
+    public func retokenize(_ bound: String) -> String {
+        let source = bound as NSString
+        let numbers = payloads.keys.sorted()
+        var claimed: [(range: NSRange, label: String)] = []
+        var grouped = Set<Int>()
+        for number in numbers where !grouped.contains(number) {
+            guard let text = payloads[number]?.payload else { continue }
+            let group = numbers.filter { payloads[$0]?.payload == text }
+            grouped.formUnion(group)
+            guard !text.isEmpty else { continue }
+            let free = Self.ranges(of: text, in: source).filter { range in
+                !claimed.contains { NSIntersectionRange($0.range, range).length > 0 }
+            }
+            guard free.count <= group.count else { continue }
+            for (member, range) in zip(group, free) {
+                guard let label = labels[member] else { continue }
+                claimed.append((range, label))
+            }
+        }
+        let result = NSMutableString(string: bound)
+        for item in claimed.sorted(by: { $0.range.location > $1.range.location }) {
+            result.replaceCharacters(in: item.range, with: item.label)
+        }
+        return result as String
+    }
+
+    /// Drops every payload (the binding was cleared from outside). `lastNumber` stays: numbers are never reused
+    /// while the field lives.
+    public mutating func reset() {
+        payloads = [:]
+        labels = [:]
+    }
+
+    private func live(in display: String) -> [(number: Int, range: NSRange)] {
+        let text = display as NSString
+        return labels.compactMap { number, label -> (number: Int, range: NSRange)? in
+            let found = Self.ranges(of: label, in: text)
+            return found.count == 1 ? (number, found[0]) : nil
+        }
+        .sorted { $0.range.location < $1.range.location }
+    }
+
+    /// Every non-overlapping occurrence of `needle` in `text`, as UTF-16 ranges.
+    private static func ranges(of needle: String, in text: NSString) -> [NSRange] {
+        var found: [NSRange] = []
+        var searchStart = 0
+        while searchStart < text.length {
+            let range = text.range(of: needle, options: .literal,
+                                   range: NSRange(location: searchStart, length: text.length - searchStart))
+            guard range.location != NSNotFound, range.length > 0 else { break }
+            found.append(range)
+            searchStart = NSMaxRange(range)
+        }
+        return found
+    }
+}
+
+/// A link chip's short name (#2833 §4.1, ask #2379): the host without `www.`, then ` › ` and the path tail — the
+/// last segment, or a number with the segment before it (`pull/1169`, also for `…/pull/1169/files`). Query and
+/// fragment are ignored; the whole name is capped at 40 characters with `…`.
+public enum LinkLabel {
+    private static let maxLength = 40
+
+    /// nil → not an `http`/`https` address with a host; the paste stays plain text.
+    public static func make(_ url: String) -> String? {
+        guard let components = URLComponents(string: url),
+              let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              var host = components.host?.lowercased(), !host.isEmpty else { return nil }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        let label = tail(of: components.path).map { "\(host) › \($0)" } ?? host
+        guard label.count > maxLength else { return label }
+        return String(label.prefix(maxLength - 1)) + "…"
+    }
+
+    /// The last path segment, or — when one of the last two is a number after a word — that word and number.
+    private static func tail(of path: String) -> String? {
+        let segments = path.split(separator: "/").map(String.init)
+        let numbered = segments.indices.reversed().prefix(2).first { index in
+            index > 0 && isNumber(segments[index]) && !isNumber(segments[index - 1])
+        }
+        if let numbered { return "\(segments[numbered - 1])/\(segments[numbered])" }
+        return segments.last
+    }
+
+    private static func isNumber(_ segment: String) -> Bool {
+        !segment.isEmpty && segment.allSatisfy(\.isASCII) && segment.allSatisfy(\.isNumber)
+    }
+}

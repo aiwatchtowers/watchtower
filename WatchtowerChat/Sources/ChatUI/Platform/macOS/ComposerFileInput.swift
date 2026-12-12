@@ -111,7 +111,7 @@ enum ComposerPasteMenu {
         let hasText = types.contains(NSPasteboard.PasteboardType.string.rawValue)
         let hasImage = types.contains(where: PasteClassifier.isImageType)
         let hasLink = types.contains(NSPasteboard.PasteboardType.URL.rawValue)
-        if hasText, !(hasImage && hasLink) { return .insertText(offerAsFile: false) }
+        if hasText, !(hasImage && hasLink) { return .insertText }
         if hasImage { return .attachImage }
         if types.contains(PasteClassifier.pdfType) { return .attachPDF }
         return nil
