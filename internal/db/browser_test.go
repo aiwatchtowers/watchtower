@@ -118,12 +118,24 @@ func TestBrowserLogins_IDNADomains(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "xn--i-9bb.example", got[0].Domain)
-	got, err = d.BrowserLoginsFor(ctx, []string{"\u0130.EXAMPLE", "bad_label..example"})
+	got, err = d.BrowserLoginsFor(ctx, []string{"\u0130.EXAMPLE", "bad..example"})
 	require.NoError(t, err)
 	require.Len(t, got, 1, "the invalid domain matches nothing, the valid one still does")
 
-	bad := "bad_label.example"
-	for _, dom := range []string{bad, "bad..example", "", "."} {
+	// Browsers accept hyphens in positions 3-4 and a full stop of another
+	// script as the trailing dot.
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "r3---video.example.com", StorageState: "{}", Source: "session", UpdatedAt: now}))
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "example.com\u3002", StorageState: "{}", Source: "session", UpdatedAt: now}))
+	got, err = d.BrowserLoginsFor(ctx, []string{"example.com"})
+	require.NoError(t, err)
+	var doms []string
+	for _, l := range got {
+		doms = append(doms, l.Domain)
+	}
+	assert.Equal(t, []string{"example.com", "r3---video.example.com"}, doms)
+
+	bad := "xn--zz.example" // punycode that does not decode
+	for _, dom := range []string{bad, "a\uFFFDb.example", "bad..example", "a..b", "", "."} {
 		assert.Error(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: dom, StorageState: "{}", Source: "session", UpdatedAt: now}), "domain %q", dom)
 	}
 	got, err = d.BrowserLoginsFor(ctx, []string{bad})

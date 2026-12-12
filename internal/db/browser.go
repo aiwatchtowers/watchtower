@@ -27,16 +27,23 @@ func parseBrowserStamp(s string) (time.Time, error) {
 	return t, nil
 }
 
+// browserIDNA is UTS #46 lookup the way browsers apply it: idna.Lookup
+// without the hyphen check (Chrome accepts "r3---video.example.com") and
+// without STD3 rules (it accepts "_dmarc.example.com" too).
+var browserIDNA = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.CheckJoiners(true),
+	idna.CheckHyphens(false), idna.StrictDomainName(false))
+
 // browserDomain is a domain as stored and matched, keyed the way a browser
-// keys it: the trailing dot trimmed, then IDNA (UTS #46 lookup, so
-// "\u0130.example" is "xn--i-9bb.example"), then lower case. An invalid
-// domain (a disallowed rune, a bad label, an empty one) is an error.
+// keys it: IDNA (browserIDNA, so "\u0130.example" is "xn--i-9bb.example"),
+// one trailing dot trimmed (after the mapping, so an ideographic full stop
+// counts), then lower case. An invalid domain (a disallowed rune, bad
+// punycode, an empty label) is an error.
 func browserDomain(d string) (string, error) {
-	a, err := idna.Lookup.ToASCII(strings.TrimSuffix(d, "."))
+	a, err := browserIDNA.ToASCII(d)
 	if err != nil {
 		return "", fmt.Errorf("invalid domain %q: %w", d, err)
 	}
-	a = strings.ToLower(a)
+	a = strings.ToLower(strings.TrimSuffix(a, "."))
 	if a == "" || slices.Contains(strings.Split(a, "."), "") {
 		return "", fmt.Errorf("invalid domain %q: empty label", d)
 	}
