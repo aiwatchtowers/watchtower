@@ -38,6 +38,8 @@ type DB struct {
 	// presentCols remembers the "table:cols" sets hasColumnsCached found
 	// (a pointer, shared by copies); nil = no caching.
 	presentCols *sync.Map
+	// keyed: the handle opened its file with a key (Keyed).
+	keyed bool
 }
 
 // pragmaConnector opens each pool connection through base — the engine
@@ -101,20 +103,15 @@ func engineConnector(dsn string) *sqlcipher.Connector {
 	return &sqlcipher.Connector{Path: path, Params: params}
 }
 
-// metricsConnector is dsn's engine connector wrapped by the lock metrics:
-// every watchtower.db handle opens through it.
-func metricsConnector(dsn string) driver.Connector {
-	return lockmetrics.Wrap(engineConnector(dsn), dsn)
+// metricsConnector is dsn's engine connector, keyed with key (nil: none),
+// wrapped by the lock metrics: every watchtower.db handle opens through it.
+func metricsConnector(dsn string, key func() ([]byte, error)) driver.Connector {
+	return lockmetrics.Wrap(withKey(engineConnector(dsn), key), dsn)
 }
 
-// openPool opens dsn as a one-connection pool through pragmaConnector and
-// the lock metrics. One connection: an in-memory database is private to its
-// connection, and SQLite serializes writes anyway.
-func openPool(dsn string) *DB {
-	return openPoolWith(metricsConnector(dsn))
-}
-
-// openPoolWith is openPool over base.
+// openPoolWith opens base as a one-connection pool through pragmaConnector.
+// One connection: an in-memory database is private to its connection, and
+// SQLite serializes writes anyway.
 func openPoolWith(base driver.Connector) *DB {
 	c := &pragmaConnector{base: base}
 	sqlDB := sql.OpenDB(c)
@@ -239,9 +236,18 @@ func Open(dbPath string) (*DB, error) {
 		}
 	}
 
-	db := openPool(sqliteDSN(dbPath, openDSN))
+	// After the seed, so a seeded test file classifies plaintext.
+	key, err := keyFor(dbPath, true)
+	if err != nil {
+		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
+	}
+	db := openPoolWith(metricsConnector(sqliteDSN(dbPath, openDSN), key))
 	if dbPath != ":memory:" {
 		db.SetConnMaxIdleTime(idleCloseAfter)
+	}
+	if err := db.pingKeyed(key); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
 	}
 
 	if err := db.setupSchema(dbPath); err != nil {
@@ -262,6 +268,19 @@ func Open(dbPath string) (*DB, error) {
 	return db, nil
 }
 
+// sidecarOpts are OpenSidecar's options.
+type sidecarOpts struct{ keyed bool }
+
+// SidecarOption is an OpenSidecar option.
+type SidecarOption func(*sidecarOpts)
+
+// Keyed makes OpenSidecar open the file with the workspace's key: an
+// encrypted file with the key source's existing key, a new one with the key
+// a new database gets, except beside a plaintext watchtower.db, where it is
+// created plaintext. Without it a sidecar is opened as plaintext and the key
+// source is never asked (hubstate.db).
+func Keyed() SidecarOption { return func(o *sidecarOpts) { o.keyed = true } }
+
 // OpenSidecar opens a database file another package owns beside
 // watchtower.db (agentlog.db), creating it if needed: Open's DSN, pragmas
 // and one-connection pool, and that package's migrations (the SQL files at
@@ -270,12 +289,27 @@ func Open(dbPath string) (*DB, error) {
 // under <path>.migrate.lock as Open does; the file modes are tightened as
 // Open does. It does not go through the lock-metrics driver: dblock.jsonl
 // events carry no database field, so its holds would read as watchtower.db's.
-func OpenSidecar(path string, migrations fs.FS) (*sql.DB, error) {
+func OpenSidecar(path string, migrations fs.FS, opts ...SidecarOption) (*sql.DB, error) {
+	var o sidecarOpts
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("creating database directory: %w", err)
 	}
-	d := openPoolWith(engineConnector(sqliteDSN(path, openDSN)))
+	var key func() ([]byte, error)
+	if o.keyed {
+		var err error
+		if key, err = sidecarKeyFor(path); err != nil {
+			return nil, fmt.Errorf("opening database %s: %w", path, err)
+		}
+	}
+	d := openPoolWith(withKey(engineConnector(sqliteDSN(path, openDSN)), key))
 	d.SetConnMaxIdleTime(idleCloseAfter)
+	if err := d.pingKeyed(key); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("opening database %s: %w", path, err)
+	}
 	if err := d.setupSidecarSchema(path, migrations); err != nil {
 		d.Close()
 		return nil, err
@@ -346,7 +380,7 @@ func OpenExistingContext(ctx context.Context, dbPath string, busy time.Duration)
 	dsn := existingDSN(dbPath, busy, "_query_only=1")
 	c := engineConnector(dsn)
 	c.NoCheckpointOnClose = true
-	d, err := openExistingWith(ctx, dbPath, lockmetrics.Wrap(c, dsn))
+	d, err := openExistingWith(ctx, dbPath, c, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +398,7 @@ func existingDSN(dbPath string, busy time.Duration, params ...string) string {
 
 // openExistingDSN opens dsn on one connection and checks the file is there.
 func openExistingDSN(ctx context.Context, dbPath, dsn string) (*DB, error) {
-	d, err := openExistingWith(ctx, dbPath, metricsConnector(dsn))
+	d, err := openExistingWith(ctx, dbPath, engineConnector(dsn), dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -373,9 +407,16 @@ func openExistingDSN(ctx context.Context, dbPath, dsn string) (*DB, error) {
 	return d, nil
 }
 
-// openExistingWith opens c as a one-connection pool and pings it under ctx.
-func openExistingWith(ctx context.Context, dbPath string, c driver.Connector) (*DB, error) {
-	d := openPoolWith(c)
+// openExistingWith keys c for dbPath (never asking for a new key), wraps it
+// in the lock metrics for dsn, opens it as a one-connection pool and pings
+// it under ctx.
+func openExistingWith(ctx context.Context, dbPath string, c *sqlcipher.Connector, dsn string) (*DB, error) {
+	key, err := keyFor(dbPath, false)
+	if err != nil {
+		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
+	}
+	d := openPoolWith(lockmetrics.Wrap(withKey(c, key), dsn))
+	d.keyed = key != nil
 	d.SetConnMaxIdleTime(idleCloseAfter)
 	if err := d.PingContext(ctx); err != nil {
 		d.Close()
