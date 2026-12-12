@@ -548,7 +548,7 @@ Spec: `docs/superpowers/specs/2026-12-12-phone-session-close-design.md`. The own
 - **Limits (v1).**
   - A hub restarted through the Desktop's settings is not seen as a reconnect, so the Desktop does not re-check hub-marked rows then. They are re-checked at the next hub reconnect or app launch.
   - A row a crashed hub marked while it sat in the Desktop's Undo window stays hidden until the next hub reconnect or app launch.
-  - When a phone close is not clean, the row stays and the phone shows the reasons. The rest is finished on the Mac (**Clean Up Again**, **Not fully cleaned**).
+  - When a phone close is not clean, the row stays and the phone shows the reasons. The mark is cleared, so it is an ordinary finished row (not **Not fully cleaned**); the rest is finished with **Clean Up…** on the Mac.
 
 ### Session input, phone half (B18)
 

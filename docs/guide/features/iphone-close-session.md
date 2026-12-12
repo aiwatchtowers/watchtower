@@ -8,14 +8,22 @@ You are away from your desk and a finished session still holds a worktree. Close
 
 ## How it works
 
-Your tower does the work, so it must be awake. It stops the agent if it works, then runs the same cleanup as deleting a session on the Mac. It removes a worktree or branch only when nothing unsaved, unpushed or unmerged is left in it.
+Your tower does the work, so it must be awake. It stops the agent if it works, then runs the same cleanup as deleting a session on the Mac. It removes a worktree or branch only when the session made it, nothing unsaved is in it, and its commits are merged or pushed. A worktree that existed before the session stays on disk.
 
 If something is left, the tower keeps it and the session stays, as an ordinary finished session on both devices.
 
 ## Using it
 
 ### Close a session
-<!-- learn: none -->
+<!-- learn
+id: iphone-close-session
+title: Close a session from your iPhone
+text: Hold a session on the phone or use **⋯** and choose **Close Session…**; the Mac removes its saved work.
+area: iphone
+level: next
+kind: feature
+since: next
+-->
 
 1. Open the session, tap **⋯** and choose **Close Session…**. Or hold the session in a workbench's list.
 2. Confirm. A working session asks "The agent is working. Stop it and close this session?" and the button is **Stop and Close**.
@@ -26,8 +34,9 @@ It needs **Type into sessions** and the Mac's **Allow…**; see [Let the phone d
 ## When it's empty or wrong
 
 - **Not closed: work was kept**: the card lists each kept item and why. Commit or push the work and close the session again, or finish it in **Clean Up** on the Mac.
-- **Close Session… is missing**: the phone may not type into sessions yet, or your Mac runs an older Watchtower (**Update Watchtower on your Mac to close sessions from here.**).
-- **The tower stopped during the close. Your Mac finishes it.**: the session is hidden. Open Watchtower on the Mac; it finishes the cleanup. If it cannot, the session shows there as **Not fully cleaned**.
+- **Close Session… is missing**: the phone may not type into sessions yet. Turn on **Type into sessions** and use the Mac's **Allow…**.
+- **Update Watchtower on your Mac to close sessions from here.**: your Mac runs an older Watchtower. The item stays, and the close is refused after you confirm. Update the Mac and try again.
+- **The tower stopped during the close. Your Mac finishes it.**: the close may not have started or may be done. Check the session on the Mac. If it is still missing from the phone or stuck, restart Watchtower on the Mac; it finishes the cleanup when it starts or when its background service reconnects. If it cannot, the session shows there as **Not fully cleaned**.
 - **The agent did not stop. Nothing was closed.**: try again, or stop it on the Mac.
 
 ## Related
