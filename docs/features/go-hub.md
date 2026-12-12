@@ -1179,8 +1179,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   app's courier types it into the item's session only while that session runs on the Mac with bracketed paste and the
   phone still holds the typing grant (PROJ-16), read right before the try; it never starts a session or copies
   (watchman.md, Correct…). The slice's decision then carries `correction_sent_at` ("Sent to the session"), or
-  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your Mac."); with neither the phone says only
-  "Saved. Your Mac sends it to the session when it can." (an older Mac never reports). A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
+  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your tower."); with neither the phone says only
+  "Saved. Your tower sends it to the session when it can." (an older Mac never reports). A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
   and the text a result echoes is clipped to the same limit. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
 
 - **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a

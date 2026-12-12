@@ -526,11 +526,11 @@ final class WatchmanFeedbackPhoneTests: XCTestCase {
         let sent = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it",
                                             correctionSentAt: Date(timeIntervalSince1970: 1_765_000_300))
         XCTAssertEqual(WatchmanPhoneText.correctionDelivery(unsent, verdict: "corrected"),
-                       "Saved. Your Mac sends it to the session when it can.", "neutral: an older Mac never reports")
+                       "Saved. Your tower sends it to the session when it can.", "neutral: an older Mac never reports")
         let refused = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it",
                                                correctionProblem: "this iPhone may not type into sessions")
         XCTAssertEqual(WatchmanPhoneText.correctionDelivery(refused, verdict: "corrected"),
-                       "Not sent — this iPhone may not type into sessions. Retry it in the journal on your Mac.")
+                       "Not sent — this iPhone may not type into sessions. Retry it in the journal on your tower.")
         XCTAssertEqual(WatchmanPhoneText.correctionDelivery(sent, verdict: "corrected"), "Sent to the session")
         XCTAssertNil(WatchmanPhoneText.correctionDelivery(unsent, verdict: "ok"))
     }

@@ -122,8 +122,8 @@ enum WatchmanPhoneText {
     static func corrected(_ text: String) -> String { "You corrected: \(text)" }
 
     static let correctionSent = "Sent to the session"
-    static let correctionOnItsWay = "Saved. Your Mac sends it to the session when it can."
-    static func correctionNotSent(_ problem: String) -> String { "Not sent — \(problem). Retry it in the journal on your Mac." }
+    static let correctionOnItsWay = "Saved. Your tower sends it to the session when it can."
+    static func correctionNotSent(_ problem: String) -> String { "Not sent — \(problem). Retry it in the journal on your tower." }
     static let correctionTooLong = "Keep it under 4,000 characters"
     static let otherDecision = "A Watchman decision no longer shown here"
 

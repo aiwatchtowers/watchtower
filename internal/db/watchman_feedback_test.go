@@ -140,5 +140,7 @@ func TestWatchmanItemFeedback_SamePredicateAsTheDesktop(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "WatchtowerDesktop", "Sources", "WatchtowerCore", "Database", "Queries", "WatchmanFeedbackQueries.swift"))
 	require.NoError(t, err)
 	flat := strings.Join(strings.Fields(string(src)), " ")
-	assert.Contains(t, flat, "id = ? AND feedback = '' AND "+WatchmanTwinDecisionSQL)
+	// The Swift builds it through one indirection: the undecided line takes judgeableSQL, and judgeableSQL is the predicate.
+	assert.Contains(t, flat, `undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"`)
+	assert.Contains(t, flat, `judgeableSQL = "`+WatchmanTwinDecisionSQL+`"`)
 }
