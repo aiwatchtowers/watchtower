@@ -105,6 +105,7 @@
 - Produces:
   - `MobileHubCLI.Phone`: `model: String?`, `appVersion: String?`, `lastContactAt: Date?`, `workAlertsOff: Bool?` (all `decodeIfPresent`; keys `model`, `app_version`, `last_contact_at`, `work_alerts_off`).
   - `MobileSettingsModel.PhoneRow`: `var workAlertsLine: HubLine?`, `var inTouchLine: HubLine?`, both appended to the existing `indicatorLines` (`MobileSettingsModel+Indicators.swift:120`) after `alertsLine`: `[mailboxLine, updatesLine, undeliveredLine, alertsLine, workAlertsLine, inTouchLine]`. They render where `indicatorLines` render today, above the grant grid (`MobileSettingsView.swift:318`), as mockup frame 3 draws; no second view, so Alerts appears once.
+  - `PhoneRow.pairingLines: [HubLine]` — `[alertsLine, workAlertsLine, inTouchLine].compactMap { $0 }`, the three lines mockup frame 2 draws on the linked step (a fresh phone has no mailbox, updates or undelivered state to report).
   - `MobileSettingsModel.phoneRow(id: String) -> PhoneRow?` — case-insensitive lookup in the current `.phones` state (nil in any other state).
 
 - [ ] **Step 1: Write the failing tests.**
@@ -112,7 +113,7 @@
   - `testDecodesOldHubWithoutFacts`: today's JSON fixture → all four nil, no throw.
   - `testWorkAlertsLine`: `workAlertsOff == true` → "Work alerts: off (set on the phone)"; `false` → "Work alerts: on (set on the phone)"; nil → no line.
   - `testInTouchLineParts`: with `now` fixed: all three → "In touch 5 min ago · iPhone 18 Pro · Watchtower 0.31.0"; only model → "iPhone 18 Pro"; only version and contact → "In touch 5 min ago · Watchtower 0.31.0"; none → nil. The age uses the model's existing relative-time formatter for the Settings rows (find it in `MobileSettingsModel+Copy.swift`; if none, `RelativeDateTimeFormatter` with `.abbreviated` style and the model's injected `now`).
-  - `testIndicatorLinesOrderAndNoDuplicateAlerts`: a row with alerts, work alerts and contact → `indicatorLines` texts are alerts, work alerts, in touch, each once.
+  - `testIndicatorLinesOrderAndNoDuplicateAlerts`: a row with alerts, work alerts and contact → `indicatorLines` texts are alerts, work alerts, in touch, each once; `pairingLines` holds only those three even when the row also has a mailbox and undelivered line.
   - `testPhoneRowLookupIsCaseInsensitive`: `phoneRow(id: "abc-1")` finds the row `"ABC-1"`.
 
 - [ ] **Step 2: Run** `make test-swift FILTER='MobileSettings|MobileHubCLI'` — expect FAIL.
@@ -136,7 +137,7 @@
 - Test: new `WatchtowerDesktop/Tests/.../PairingSheetGrantsTests.swift`; `MobilePairingModelTests.swift`
 
 **Interfaces:**
-- Consumes: `MobileSettingsModel.phoneRow(id:)`, `PhoneRow.indicatorLines` rendered by the existing `MobileIndicatorLines(lines:)` (Task 2); Task 1's `sas` keys `device_id`, `typing_requested`.
+- Consumes: `MobileSettingsModel.phoneRow(id:)`, `PhoneRow.pairingLines` rendered by the existing `MobileIndicatorLines(lines:)` (Task 2); Task 1's `sas` keys `device_id`, `typing_requested`.
 - Produces:
   - `MobilePairingModel.Step.sas(code: String, phone: String, deviceID: String, typingRequested: Bool)`, `.linked(phone: String, deviceID: String)` (existing associated values kept, new ones added).
   - `struct PairingGrantsPreview: Equatable { let chat, typing, startSessions, permissions: Bool; let typingRequested: Bool; let relink: Bool }` and `static func make(deviceID: String, typingRequested: Bool, stored: MobileSettingsModel.PhoneRow?) -> PairingGrantsPreview` — `stored == nil` → new phone (chat on, rest off); else the stored grants, `startSessions` shown off when typing is off.
@@ -156,7 +157,7 @@
 
 - [ ] **Step 2: Run** `make test-swift FILTER='MobilePairing|PairingSheetGrants'` — expect FAIL.
 
-- [ ] **Step 3: Implement.** Move the grant `Grid` and Chat switch from `MobilePhoneRow` into `MobilePhoneGrantsView(model:row:)` unchanged (same Allow… confirmation, Revoke, `couldNotChange` error); the row uses it. The sheet's sas step renders `PairingGrantsPreview` read-only under the code (rows: "Sees this Mac's board and sessions" Yes; Chat; Typing into sessions with the blue "The phone asks for it" when requested; Starting sessions with "Needs typing" when typing is off; Permission prompts), then the caption. The linked step calls `onLinked` once, then shows, under the title "What <name> may do", `MobilePhoneGrantsView` then `MobileIndicatorLines(lines: row.indicatorLines)` for `phoneLookup(deviceID)` (mockup frame 2 order: grants, then lines), or "Loading…" while nil (it re-renders when the settings model's state changes, since both are `@Observable`). Done stays enabled throughout.
+- [ ] **Step 3: Implement.** Move the grant `Grid` and Chat switch from `MobilePhoneRow` into `MobilePhoneGrantsView(model:row:)` unchanged (same Allow… confirmation, Revoke, `couldNotChange` error); the row uses it. The sheet's sas step renders `PairingGrantsPreview` read-only under the code (rows: "Sees this Mac's board and sessions" Yes; Chat; Typing into sessions with the blue "The phone asks for it" when requested; Starting sessions with "Needs typing" when typing is off; Permission prompts), then the caption. The linked step calls `onLinked` once, then shows, under the title "What <name> may do", `MobilePhoneGrantsView` then `MobileIndicatorLines(lines: row.pairingLines)` for `phoneLookup(deviceID)` (mockup frame 2 order: grants, then lines), or "Loading…" while nil (it re-renders when the settings model's state changes, since both are `@Observable`). Done stays enabled throughout.
 
 - [ ] **Step 4: Run** `make test-swift FILTER='MobilePairing|MobileSettings|PairingSheetGrants'` — expect PASS (`MobileSettingsChatToggleTests` included in the `MobileSettings` match).
 
