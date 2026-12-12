@@ -70,6 +70,16 @@ final class AgentActionCardDecisionTests: XCTestCase {
         XCTAssertEqual(ChatAgentAction.noRetryTools, Set(names))
     }
 
+    /// #2732 S7: the Watchman chat's tools are the `watchman_*` names of the same Go fixture (all three are NoRetry,
+    /// Go `tools.SurfaceWatchman`), so a fourth tool added in Go fails here until the hand-kept set has it.
+    func testWatchmanToolsMatchGoFixture() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        let names = try JSONDecoder().decode(
+            [String].self, from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/no_retry_tools.json")))
+        XCTAssertEqual(ChatAgentAction.watchmanTools, Set(names.filter { $0.hasPrefix("watchman_") }))
+    }
+
     /// Dismiss only on a session call whose outcome is unknown, the one row Go dismisses (ask #1549 Q1 = A); an ordinary
     /// failed row never offers it, and a dismissed call stops offering it.
     func testDismissOnlyOnUnknownOutcome() {
@@ -138,7 +148,6 @@ final class AgentActionCardDecisionTests: XCTestCase {
     /// A goal, an instruction and an agent's line are approved word for word: the card never cuts their text, and one
     /// cut on its way here offers no Approve. Other tools keep their bound and their Approve.
     func testWatchmanProposalIsShownWholeOrNotApproved() {
-        XCTAssertEqual(ChatAgentAction.watchmanTools.count, 3)
         for tool in ChatAgentAction.watchmanTools {
             let whole = proposal(tool, complete: true)
             XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole), tool)

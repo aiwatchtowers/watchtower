@@ -381,6 +381,26 @@ final class WatchmanSettingsOutcomeTests: XCTestCase {
         XCTAssertEqual(after.withdrawn, [before.sent[0].id])
     }
 
+    /// #2732 S3: an outbox snapshot that comes after the applied echo and still shows the save pending never opens
+    /// it again: no save in flight, and the record's later value shows once the applied save's limit holds no more.
+    func testALateSnapshotOfAnAppliedSaveDoesNotReopenIt() async {
+        let phone = Phone(value: "off", source: "project")
+        phone.model.setAutoMerge(.all)
+        await phone.model.sending?.value
+        let pending = phone.row()
+        phone.model.receive(rows: [pending])
+        phone.model.receiveApplied(pending.action)
+        phone.source.publish(project("all"))
+        XCTAssertFalse(phone.model.isSaving)
+
+        phone.model.receive(rows: [pending])
+
+        XCTAssertFalse(phone.model.isSaving, "the applied save is not sent again")
+        XCTAssertEqual(phone.sent.count, 1)
+        phone.source.publish(project("off"))
+        XCTAssertEqual(phone.model.autoMerge, .off, "the Mac's later value shows, no optimistic value held")
+    }
+
     /// The tower got it in time and only its answer was late.
     func testLateAppliedEchoTakesTheFailureBack() async {
         let phone = Phone(value: "off", source: "project")

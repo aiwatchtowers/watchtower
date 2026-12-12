@@ -126,19 +126,34 @@ func outsideGit(folder string) bool {
 
 // restoreHooks gives the worktree roots armed before and not now their
 // previous git hooks back (canonical roots, so a session still armed on the
-// same worktree by another path keeps its guard).
+// same worktree by another path keeps its guard). "Not now" is read under
+// the hooks lock EnsureHooks takes, and the restores run under it too: a
+// hand-over committed before the read keeps its worktree's hooks, and one
+// committed after it installs them once the restores are done — a delayed
+// take-back never strips the hooks a concurrent hand-over installed.
 func restoreHooks(ctx context.Context, workspace string, d *db.DB, armedBefore map[string]bool) {
+	unlock, err := lockHooks(ctx, workspace)
+	if err != nil {
+		log.Printf("watchman arming: the git hooks were not restored (they pass through while not armed): %v", err)
+		return
+	}
+	defer unlock()
 	armedNow, err := ArmedRoots(ctx, d)
 	if err != nil {
 		log.Printf("watchman arming: the git hooks were not restored (they pass through while not armed): %v", err)
 		return
 	}
+	afterRestoreRead()
 	for root := range armedBefore {
 		if armedNow[root] {
 			continue
 		}
-		if err := RestoreHooks(ctx, root, workspace); err != nil {
+		if err := restoreHooksLocked(ctx, root, workspace); err != nil {
 			log.Printf("watchman arming: the git hooks of %s were not restored (they pass through while not armed): %v", root, err)
 		}
 	}
 }
+
+// afterRestoreRead runs between restoreHooks' read of the armed roots and
+// its restores (a test seam for a hand-over landing in that window).
+var afterRestoreRead = func() {}
