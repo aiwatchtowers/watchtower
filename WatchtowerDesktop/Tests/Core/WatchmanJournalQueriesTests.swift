@@ -142,6 +142,12 @@ final class WatchmanJournalQueriesTests: XCTestCase {
             let snapshot = try XCTUnwrap(WatchmanSessionSnapshot.read(db, session: mine))
             XCTAssertEqual(snapshot.waiting.map(\.question), ["failed step", "handed", "parked"],
                            "the session's view reads them with its goal")
+            // Opened from Left for you, each says why it waits — the failed start's error, never "Answered".
+            XCTAssertEqual(snapshot.waiting.map(WatchmanSessionCopy.outcome), [
+                "The next session did not start: starting the next session: host busy",
+                WatchmanJournalCopy.waitingReason(snapshot.waiting[1]),
+                WatchmanJournalCopy.waitingReason(snapshot.waiting[2])
+            ])
         }
     }
 

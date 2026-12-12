@@ -76,6 +76,9 @@ final class WatchmanSessionViewModel {
     @ObservationIgnored private var reads = 0
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var progressInFlight = false
+    /// Moves on every navigation: a decision read that comes back after the owner opened another one, or went back,
+    /// is dropped.
+    @ObservationIgnored private var selection = 0
 
     init(sessionID: Int64, deps: Deps) {
         self.sessionID = sessionID
@@ -95,12 +98,14 @@ final class WatchmanSessionViewModel {
         reads += 1
         let number = reads
         let session = sessionID
+        let chosen = selection
         do {
             let read = try await deps.read(session)
             let older = try await reread(opened)
             guard number == reads else { return }
             stale = false
-            opened = older
+            // The owner opened another decision, or went back, while it was reread: theirs stands.
+            if chosen == selection { opened = older }
             apply(read)
         } catch {
             guard number == reads else { return }
@@ -217,21 +222,28 @@ final class WatchmanSessionViewModel {
 
     // MARK: - Navigation
 
-    func open(_ route: Route) {
+    /// Returns the read of a decision neither list holds, so a test can wait for it; nil when nothing is read.
+    @discardableResult
+    func open(_ route: Route) -> Task<Void, Never>? {
+        selection += 1
         if case let .decision(id) = route, decision(id) == nil {
-            Task { await openDecision(id) }
-            return
+            let chosen = selection
+            let goal = panel?.targetID
+            return Task { await openDecision(id, chosen: chosen, goal: goal) }
         }
-        guard routeExists(route) else { return }
+        guard routeExists(route) else { return nil }
         if route != .decision(opened?.id ?? 0) { opened = nil }
         self.route = route
+        return nil
     }
 
     /// Opens decision `id` that neither list holds, read by its id; one gone
-    /// (or not read) opens nothing.
-    func openDecision(_ id: Int64) async {
+    /// (or not read) opens nothing, and so does a read that comes back after
+    /// another navigation (`chosen`) or on another goal.
+    private func openDecision(_ id: Int64, chosen: Int, goal: Int64?) async {
         do {
-            guard let item = try await deps.item(id) else { return }
+            let read = try await deps.item(id)
+            guard chosen == selection, goal == panel?.targetID, let item = read else { return }
             opened = item
             route = .decision(id)
         } catch {
@@ -240,6 +252,7 @@ final class WatchmanSessionViewModel {
     }
 
     func back() {
+        selection += 1
         route = .status
         opened = nil
     }

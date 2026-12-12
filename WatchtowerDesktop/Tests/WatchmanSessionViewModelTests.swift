@@ -170,7 +170,12 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     // MARK: - Read from the database
 
     /// The model over a real database: the panel and one item by id as the app reads them.
-    private func model(_ pool: DatabasePool, session: Int64, _ recorder: Recorder) -> WatchmanSessionViewModel {
+    private func model(
+        _ pool: DatabasePool,
+        session: Int64,
+        _ recorder: Recorder,
+        hold: (@Sendable (Int64) async -> Void)? = nil
+    ) -> WatchmanSessionViewModel {
         WatchmanSessionViewModel(sessionID: session, deps: .init(
             read: { session in try await pool.read { try WatchmanSessionSnapshot.read($0, session: session) } },
             progress: { _, _, target in
@@ -185,7 +190,10 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             },
             ok: { _ in nil },
             correct: { _ in },
-            item: { id in try await pool.read { try WatchmanJournalQueries.items($0, ids: [id]).first } },
+            item: { id in
+                await hold?(id)
+                return try await pool.read { try WatchmanJournalQueries.items($0, ids: [id]).first }
+            },
             tick: { _ in throw CancellationError() },
             now: { [now] in now },
             calendar: utc
@@ -257,6 +265,49 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.decision(oldest)?.question, "Q0")
         await model.load()
         XCTAssertEqual(model.route, .decision(oldest), "a reread keeps it open")
+    }
+
+    /// Two older decisions opened one after the other: the first one's read comes back last and loses.
+    func testLateDecisionReadLosesToTheNewerOpen() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (session, ids) = try await pool.write { db -> (Int64, [Int64]) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: goal)
+            var ids: [Int64] = []
+            for minute in 0...(WatchmanJournalQueries.panelDecisions + 1) {
+                try db.execute(sql: """
+                    INSERT INTO watchman_items (workbench_id, target_id, session_id, kind, ref_kind, ref_id, state,
+                        outcome, question, created_at, decided_at)
+                    VALUES (?, ?, ?, 'ask', 'ask', ?, 'done', 'answered', ?, ?, ?)
+                    """, arguments: [project, goal, session, minute + 1, "Q\(minute)",
+                                     String(format: "2026-12-10T%02d:%02d:00Z", minute / 60, minute % 60),
+                                     String(format: "2026-12-10T%02d:%02d:00Z", minute / 60, minute % 60)])
+                ids.append(db.lastInsertedRowID)
+            }
+            return (session, ids)
+        }
+        let (first, second) = (ids[0], ids[1])
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let model = model(pool, session: session, Recorder()) { id in
+            guard id == first else { return }
+            for await _ in released { break }
+        }
+        await model.watch()
+        XCTAssertNil(model.snapshot?.decisions.items.first { $0.id == first || $0.id == second }, "past the cap")
+        let late = model.open(.decision(first))
+        await model.open(.decision(second))?.value
+        XCTAssertEqual(model.route, .decision(second))
+        release.yield()
+        await late?.value
+        XCTAssertEqual(model.route, .decision(second), "the late read of the first one loses")
+        XCTAssertEqual(model.decision(second)?.question, "Q1")
+        XCTAssertNil(model.decision(first))
     }
 
     func testGoalLessSessionKeepsThePlainLook() async {

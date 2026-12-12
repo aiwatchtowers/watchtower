@@ -59,9 +59,8 @@ struct WatchmanSidePanel: View {
     }
 
     @ViewBuilder private func goal(_ panel: WatchmanGoalPanel) -> some View {
-        WatchmanPanelHeader(title: WatchmanSessionCopy.goal, link: WatchmanSessionCopy.goalLink(panel.targetID)) {
-            actions.showTarget(panel.targetID)
-        }
+        WatchmanPanelHeader(title: WatchmanSessionCopy.goal, link: WatchmanSessionCopy.goalLink(panel.targetID),
+                            action: { actions.showTarget(panel.targetID) }, open: nil)
         Text(panel.goal)
             .font(.callout.weight(.medium))
             .lineLimit(4)
@@ -148,7 +147,8 @@ struct WatchmanPanelHeader: View {
     let title: String
     var link: String?
     var action: (() -> Void)?
-    /// The title itself opens something (Plan › opens Progress).
+    /// The title itself opens something (Plan › opens Progress). A call site with a link names `action:` and
+    /// `open:` both, so a closure never lands on the wrong one.
     var open: (() -> Void)?
 
     var body: some View {

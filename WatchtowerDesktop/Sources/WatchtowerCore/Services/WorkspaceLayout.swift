@@ -94,9 +94,22 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// them: a Watchman view already on screen stays there (the report is
     /// in its chat), though the session is the owner's again. Never saved.
     package private(set) var reachedSessions: Set<Int64> = []
+    /// What each session Watchman has showed before its Watchman view took
+    /// its place: the slots that held its terminal or Workchat. Take back
+    /// puts exactly those back (a split of both modes included); saved, so a
+    /// restart in between keeps them. Absent from a layout saved before it.
+    package private(set) var handedPanes: [Int64: HandedPanes] = [:]
+
+    /// A session's terminal or Workchat panes in each slot, as the hand-over
+    /// found them; nil: the slot held something else.
+    package struct HandedPanes: Codable, Equatable, Sendable {
+        var primary: WorkspacePane?
+        var secondary: WorkspacePane?
+        var expanded: WorkspacePane?
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case primary, secondary, expanded, dividerFraction, workchatSessions
+        case primary, secondary, expanded, dividerFraction, workchatSessions, handedPanes
     }
 
     package static let `default` = Self(primary: .board, secondary: nil, expanded: nil, dividerFraction: 0.5)
@@ -393,12 +406,39 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// and an expansion stay; a split whose two panes became one closes.
     /// A Watchman view of a session in `reached` stays as it is.
     package mutating func reconcile(watchmanSessions sessions: Set<Int64>, reached: Set<Int64> = []) {
+        for id in sessions {
+            let own = { (pane: WorkspacePane?) in pane == .session(id) || pane == .sessionChat(id) ? pane : nil }
+            let found = HandedPanes(primary: own(primary), secondary: own(secondary), expanded: own(expanded))
+            if found != HandedPanes() { handedPanes[id] = found }
+        }
+        for id in Set(handedPanes.keys).subtracting(sessions) {
+            // Reached: the view stays with its report and opens anew in the remembered mode (D12).
+            if !reached.contains(id) { giveBack(id) }
+            handedPanes[id] = nil
+        }
         watchmanSessions = sessions
         reachedSessions = reached.subtracting(sessions)
         primary = settled(primary)
         secondary = secondary.map(settled)
         expanded = expanded.map(settled)
         if secondary == primary { unsplit() }
+    }
+
+    /// Take back: the slots the hand-over found go back as they were — both
+    /// modes side by side again when they were — wherever the Watchman view
+    /// still is.
+    private mutating func giveBack(_ id: Int64) {
+        guard let saved = handedPanes[id] else { return }
+        let view = WorkspacePane.sessionWatchman(id)
+        if let first = saved.primary, let second = saved.secondary, primary == view, secondary == nil {
+            (primary, secondary, expanded) = (first, second, saved.expanded)
+            return
+        }
+        let fallback = saved.primary ?? saved.secondary ?? saved.expanded ?? pane(forSession: id)
+        let wasExpanded = expanded == view
+        if primary == view { primary = saved.primary ?? fallback }
+        if secondary == view { secondary = saved.secondary ?? fallback }
+        if wasExpanded { expanded = saved.expanded ?? fallback }
     }
 
     private func settled(_ pane: WorkspacePane) -> WorkspacePane {
@@ -426,6 +466,7 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// to review — and so does its remembered mode.
     package mutating func forgetSession(_ id: Int64, fallback: WorkspacePane) {
         workchatSessions.remove(id)
+        handedPanes[id] = nil
         for gone in [WorkspacePane.changes(id), .sessionWatchman(id), .sessionChat(id), .session(id)] {
             if expanded == gone { expanded = nil }
             if secondary == gone { secondary = nil }
@@ -466,5 +507,6 @@ extension WorkspaceLayout {
         expanded = try c.decodeIfPresent(WorkspacePane.self, forKey: .expanded)
         dividerFraction = try c.decode(Double.self, forKey: .dividerFraction)
         workchatSessions = try c.decodeIfPresent(Set<Int64>.self, forKey: .workchatSessions) ?? []
+        handedPanes = try c.decodeIfPresent([Int64: HandedPanes].self, forKey: .handedPanes) ?? [:]
     }
 }

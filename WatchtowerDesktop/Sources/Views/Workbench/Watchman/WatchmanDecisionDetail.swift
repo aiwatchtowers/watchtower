@@ -19,7 +19,7 @@ struct WatchmanDecisionDetail: View {
                     .foregroundStyle(WatchmanMarks.decision(item, new: model.offersFeedback(item)).1)
                     .padding(.top, Spacing.medium)
             }
-            WatchmanDetailText(text: WatchmanJournalCopy.outcome(item), emphasized: true)
+            WatchmanDetailText(text: WatchmanSessionCopy.outcome(item), emphasized: true)
             pair(WatchmanSessionCopy.asked, WatchmanJournalCopy.question(item))
             if !item.choice.isEmpty { pair(WatchmanSessionCopy.answered, item.choice) }
             if !item.rationale.isEmpty { pair(WatchmanSessionCopy.why, item.rationale) }

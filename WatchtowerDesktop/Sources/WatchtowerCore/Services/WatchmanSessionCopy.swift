@@ -121,6 +121,14 @@ package enum WatchmanSessionCopy {
         "Decision · \(WatchmanJournalCopy.time(item.decidedAt ?? item.createdAt, calendar: calendar))"
     }
 
+    /// A decision's drill-in line: what became of it. A row Left for you says why it waits — a handover whose
+    /// next session did not start names the start's error, never "Answered in the session".
+    package static func outcome(_ item: WatchmanItem) -> String {
+        if item.hasFailedStep { return "\(nextSessionNotStarted): \(WatchmanJournalCopy.waitingReason(item))" }
+        return WatchmanJournalCopy.outcome(item)
+    }
+
+    package static let nextSessionNotStarted = "The next session did not start"
     package static let asked = "Asked"
     package static let answered = "Answered"
     package static let sure = "Sure"

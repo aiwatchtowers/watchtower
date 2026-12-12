@@ -104,20 +104,14 @@ extension WorkbenchesViewModel {
     /// the report stays in that view (spec D12).
     func keepWatchmanPanes() {
         for projectID in Set(layouts.keys).union(terminalSessions.keys) {
-            var stored = layouts[projectID]
+            let stored = layouts[projectID]
                 ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
-            let shown = withWatchman(stored)
-            guard (shown.primary, shown.secondary, shown.expanded) != (stored.primary, stored.secondary, stored.expanded)
-            else { continue }
-            // The saved Watchman view replaces the terminal or Workchat that was on screen: record that mode
-            // first, so Take back returns to it as it did while the view was converted only on read. The
-            // primary slot wins over the secondary.
-            for pane in [stored.secondary, stored.primary].compactMap(\.self) {
-                guard let id = WorkspaceLayout.sessionID(of: pane), shown.pane(forSession: id) == .sessionWatchman(id),
-                      pane != .sessionWatchman(id) else { continue }
-                stored.setMode(pane == .sessionChat(id), sessionID: id)
+            // The layout keeps what the Watchman view replaced (`handedPanes`): Take back puts it back.
+            let shown = layout(projectID: projectID)
+            if (shown.primary, shown.secondary, shown.expanded, shown.handedPanes)
+                != (stored.primary, stored.secondary, stored.expanded, stored.handedPanes) {
+                setLayout(shown, projectID: projectID)
             }
-            setLayout(stored, projectID: projectID)
         }
     }
 
