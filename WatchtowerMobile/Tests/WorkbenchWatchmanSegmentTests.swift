@@ -327,6 +327,12 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         XCTAssertEqual(read.clearFailure, "A turn is running — clear it after")
         XCTAssertEqual(messages(read).count, 2, "the chat stays")
         XCTAssertEqual(WatchmanSegmentText.clearQuestion, "Clear the chat with the Watchman?")
+
+        // An older tower with no Watchman chat record: the composer stays open, but Clear chat and its line go.
+        let older = state(Fixture.inputs(chat: nil, client: client))
+        XCTAssertEqual(older.composer, .open)
+        XCTAssertFalse(older.chatTaps, "the composer's menu (Clear chat) hides with the taps")
+        XCTAssertNil(older.clearFailure, "no Clear chat, no line about it")
     }
 
     /// Confirm and Cancel answer a pending action by its hash; Cancel rejects.

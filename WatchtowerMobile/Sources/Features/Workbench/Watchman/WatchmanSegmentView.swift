@@ -405,7 +405,7 @@ struct WatchmanSegmentContent: View {
         switch state.composer {
         case let .off(line):
             VStack(alignment: .leading, spacing: Spacing.small) {
-                if let failure = state.clearFailure, state.chatTaps {
+                if let failure = state.clearFailure {
                     Text(failure).font(TypeScale.meta).foregroundStyle(.red)
                 }
                 HStack(spacing: Spacing.regular) {
@@ -425,7 +425,8 @@ struct WatchmanSegmentContent: View {
                     Text(failure).font(TypeScale.meta).foregroundStyle(.red)
                 }
                 HStack(spacing: Spacing.regular) {
-                    moreMenu
+                    // An older tower without the Watchman chat record takes no Clear chat.
+                    if state.chatTaps { moreMenu }
                     TextField(WatchmanSegmentText.composerPlaceholder, text: $draft, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.roundedBorder)

@@ -356,7 +356,8 @@ struct WatchmanSegmentState: Equatable {
         }
         let clear = inputs.taps.last { $0.command == .clear && $0.workbenchID == inputs.workbenchID }
         clearSending = clear.map { !$0.state.isFailed } ?? false
-        clearFailure = clear?.state.failure
+        // No Clear chat without the taps: no line about one either.
+        clearFailure = chatTaps ? clear?.state.failure : nil
         turnRunning = chat?.turnRunning ?? false
         more = (inputs.log?.more ?? false) || (chat?.more ?? false)
         let entries = OrchestratorFeed.merge(logRecord: inputs.log, chatRecord: chat)
