@@ -587,6 +587,29 @@ func TestHubWatchmanGoalEdit_NeverArms(t *testing.T) {
 	wantOutcome(t, e.act("watchman_goal_edit", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
 }
 
+// A legacy session (armed, no goal yet) gets its first goal through a goal
+// edit; one drafted from its target says so, as a hand-over does (F8). A
+// malformed drafted_from is refused like a hand-over's.
+func TestHubWatchmanGoalEdit_DraftedFrom(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	if _, err := e.db.Exec(`DELETE FROM watchman_goals WHERE target_id = ?`, target); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []any{"318", -1} {
+		params := goalOf(target, 0)
+		params["drafted_from"] = bad
+		wantOutcome(t, e.act("watchman_goal_edit", e.sid, params), wire.StatusFailed, reasonInvalidParams)
+	}
+	params := goalOf(target, 0)
+	params["drafted_from"] = target
+	wantOutcome(t, e.act("watchman_goal_edit", e.sid, params), wire.StatusApplied, "")
+	if got := e.scalar(`SELECT COUNT(*) FROM watchman_criterion_events e JOIN watchman_criteria c ON c.id = e.criterion_id
+		WHERE e.target_id = ? AND e.by = 'owner_edit' AND e.evidence LIKE '%"drafted"%'`, target); got != "1" {
+		t.Errorf("drafted events: %s", got)
+	}
+}
+
 // An instruction edit writes the session's instruction and nothing of its
 // goal: the revision, reached_at and the judge's due time stay, so another
 // editor of the goal is not refused as stale. A session taken back gets none.

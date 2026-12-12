@@ -36,10 +36,12 @@ public struct WatchmanGoalEditParams: ActionParams {
     public let revision: Int
     /// The owner's pick on a project without a setting of its own; nil otherwise.
     public let autoMerge: String?
+    /// The target the draft of a legacy session's first goal was written from, as on a hand-over; nil otherwise.
+    public var draftedFrom: Int64?
 
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
-        case goal, criteria, revision, autoMerge
+        case goal, criteria, revision, autoMerge, draftedFrom
     }
 }
 

@@ -1159,7 +1159,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
   | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
-  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`, optional `drafted_from` (as on a hand-over: a legacy session's first goal drafted from its target) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
   | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
   | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |

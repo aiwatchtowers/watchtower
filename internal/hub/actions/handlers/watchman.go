@@ -234,9 +234,7 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps
 	reviews, okReviews := optionalStrings(r, "reviews")
 	onlyArmed, okArmed := boolParam(r, "only_armed")
 	okArmed = okArmed || isNull(r, "only_armed")
-	draftedFrom, okDrafted := intParam(r, "drafted_from")
-	_, sentDrafted := r.Action.Params["drafted_from"]
-	okDrafted = okDrafted || !sentDrafted || isNull(r, "drafted_from")
+	draftedFrom, okDrafted := draftedFromParam(r)
 	if !ok || !okTarget || !okGoal || !okInstruction || !okMerge || !okReviews || !okArmed || !okDrafted {
 		return failed(reasonInvalidParams, "watchman_hand_over needs a session id, target_id, goal, criteria and revision")
 	}
@@ -257,8 +255,16 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps
 		armedWarning(res.Sync, sessionID)))
 }
 
+// draftedFromParam reads the optional drafted_from: absent or null = 0, a
+// malformed one is not ok.
+func draftedFromParam(r actions.Request) (int64, bool) {
+	draftedFrom, ok := intParam(r, "drafted_from")
+	_, sent := r.Action.Params["drafted_from"]
+	return draftedFrom, ok || !sent || isNull(r, "drafted_from")
+}
+
 // watchmanGoalEdit is `watchman_goal_edit` (entity: the session; params
-// {target_id, goal, criteria, revision, auto_merge?}): the goal of a session
+// {target_id, goal, criteria, revision, auto_merge?, drafted_from?}): the goal of a session
 // Watchman has. It is a kind of its own, not a flag on a hand-over, so a hub
 // that does not know it refuses it instead of arming the session again. A
 // session without an arming row of its own by the write is taken_back.
@@ -268,12 +274,13 @@ func (h *Handlers) watchmanGoalEdit(ctx context.Context, r actions.Request, deps
 	targetID, okTarget := intParam(r, "target_id")
 	goal, criteria, revision, okGoal := goalParams(r)
 	autoMerge, okMerge := optionalString(r, "auto_merge")
+	draftedFrom, okDrafted := draftedFromParam(r)
 	_, instruction := r.Action.Params["instruction"]
-	if !ok || !okTarget || !okGoal || !okMerge || instruction {
+	if !ok || !okTarget || !okGoal || !okMerge || !okDrafted || instruction {
 		return failed(reasonInvalidParams, "watchman_goal_edit needs a session id, target_id, goal, criteria and revision, and no instruction")
 	}
 	req := watchmangoal.HandOverRequest{SessionID: sessionID, TargetID: targetID, Goal: goal, Criteria: criteria,
-		AutoMerge: autoMerge, Origin: originPhone, Revision: revision, OnlyArmed: true}
+		AutoMerge: autoMerge, Origin: originPhone, Revision: revision, OnlyArmed: true, DraftedFrom: draftedFrom}
 	if err := req.Validate(); err != nil {
 		return failed(reasonInvalidParams, sentence(err))
 	}

@@ -451,6 +451,40 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         }
     }
 
+    /// A legacy session's first goal is drafted the same: its goal edit carries "drafted from #N" (F8).
+    func testGoalEditOfALegacySessionCarriesTheDraftedTarget() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true))
+        phone.model.openGoal(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .goalOfArmed)
+        phone.model.receiveApplied(phone.action(result: [
+            "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A"), .string("B")])
+        ]))
+        form.criteria = [.init(text: "A"), .init(text: "Mine")]
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanGoalEdit)
+        XCTAssertEqual(phone.last.params["drafted_from"], .integer(318), "one criterion is still the draft's")
+    }
+
+    /// Every drafted criterion retyped: nothing sent came from the draft, so nothing says it did (F8).
+    func testDraftedTargetIsDroppedOnceEveryCriterionIsRetyped() async throws {
+        for editing in [false, true] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record(armed: editing))
+            if editing { phone.model.openGoal(targetText: "Export") } else { phone.model.openHandOver(targetText: "Export") }
+            await phone.model.sending?.value
+            let form = try XCTUnwrap(phone.model.form)
+            phone.model.receiveApplied(phone.action(result: [
+                "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A")])
+            ]))
+            form.criteria = [.init(text: "Mine")]
+            await phone.submit()
+            XCTAssertNil(phone.last.params["drafted_from"], "editing: \(editing)")
+        }
+    }
+
     func testDraftForAnotherTargetOrLateIsDropped() async throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record())
