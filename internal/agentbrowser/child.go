@@ -1,0 +1,628 @@
+// Package agentbrowser runs the agent browser's engine: a pinned
+// @playwright/mcp child (stdio MCP, Google Chrome, --isolated) in its own
+// process group, handed a storage state at start, restarted once after a
+// crash and stopped with its whole group. See
+// docs/superpowers/specs/2026-12-12-agent-browser-design.md.
+package agentbrowser
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"watchtower/internal/externalmcp"
+)
+
+// playwrightMCPPackage is the child npx runs, pinned (the version the spike
+// measured, #2817).
+const playwrightMCPPackage = "@playwright/mcp@0.0.87"
+
+// The child's tools the layer itself calls.
+const (
+	// NavigateTool opens a URL ({"url": ...}); a successful call is the
+	// page a restart returns to.
+	NavigateTool = "browser_navigate"
+	// storageStateTool writes the browser's storage state to the file
+	// named by {"filename": ...} and answers with a link to it (needs
+	// --caps storage).
+	storageStateTool = "browser_storage_state"
+)
+
+// stopGrace is how long Stop waits for the child to exit on stdin EOF
+// (@playwright/mcp closes its browser first) before killing its group.
+const stopGrace = 5 * time.Second
+
+// stderrTailLimit bounds the child's stderr kept for LaunchError.
+const stderrTailLimit = 4096
+
+// browserClosedMarkers are the tool-error texts of a browser that died
+// under a live @playwright/mcp (matched case-insensitively): Chrome is out
+// of the child's process group, so its death is not the child's.
+var browserClosedMarkers = []string{
+	"target page, context or browser has been closed",
+	"browser has been closed",
+	"browser has disconnected",
+}
+
+// crashWindow is how soon after one crash a second closes the session
+// instead of restarting the child again.
+const crashWindow = time.Minute
+
+var (
+	// ErrRestarted is a call's error when the child died during it and was
+	// restarted: the action may not have happened and must be repeated.
+	ErrRestarted = errors.New("browser restarted, page state lost, repeat the action")
+	// ErrClosed is every call's error once the session is stopped or
+	// closed by a second crash.
+	ErrClosed = errors.New("browser session closed")
+)
+
+// Options configure one browser session.
+type Options struct {
+	// AllowedOrigins become --allowed-origins (joined with ";"). Not a
+	// security boundary: the caller still checks every URL.
+	AllowedOrigins []string
+	// OutputDir is the child's --output-dir (snapshots, downloads, the
+	// storage-state export).
+	OutputDir string
+	// StorageState is the Playwright storage state the browser starts
+	// with; empty starts without one.
+	StorageState []byte
+	// Logger gets the session's own events (ids and sizes only); nil
+	// discards them.
+	Logger *log.Logger
+
+	now     func() time.Time                     // test clock; time.Now when nil
+	after   func(time.Duration) <-chan time.Time // stop grace timer; time.After when nil
+	command string                               // the child's command; "npx" when empty
+	env     map[string]string                    // extra child env (tests)
+
+	exportReplyIn func() // test hook: an export's reply arrived, its file not marked yet
+	exportReplied func() // test hook: an export's reply arrived, its file marked, not read yet
+	exportEnding  func() // test hook: an export returns, before its own remove
+	closeWaiting  func() // test hook: a later close is about to wait for the first
+	closeDone     func() // test hook: the first close is about to close s.done
+}
+
+// LaunchError is a child that did not start. Its text carries the child's
+// stderr size and fingerprint only — stderr may quote page text or cookie
+// values; StderrTail gives the raw tail to an owner-facing path.
+type LaunchError struct {
+	Err    error
+	stderr string
+}
+
+func (e *LaunchError) Error() string {
+	if e.stderr == "" {
+		return fmt.Sprintf("starting the browser (%s): %v", playwrightMCPPackage, e.Err)
+	}
+	sum := sha256.Sum256([]byte(e.stderr))
+	return fmt.Sprintf("starting the browser (%s): %v (child stderr: %d bytes, sha256:%s)",
+		playwrightMCPPackage, e.Err, len(e.stderr), hex.EncodeToString(sum[:6]))
+}
+
+func (e *LaunchError) Unwrap() error { return e.Err }
+
+// StderrTail is the end of the child's stderr, raw: for the owner's eyes,
+// never a log.
+func (e *LaunchError) StderrTail() string { return e.stderr }
+
+// Session is one running child. Calls are serialised: the browser has one
+// page, and a restart must not race a call on the old child.
+type Session struct {
+	opts Options
+	// life ends with Stop: it cancels a recovery's handshake and
+	// navigation, so Stop never waits on a stuck replacement.
+	life   context.Context
+	cancel context.CancelFunc
+
+	callMu sync.Mutex // one call at a time, restart included
+
+	// launches counts recoveries between taking the crashed child and
+	// installing (or stopping) the fresh one; Add only under mu while not
+	// closed, so close's Wait sees every one. done closes once the first
+	// close has ended the child and every such relaunch.
+	launches sync.WaitGroup
+	done     chan struct{}
+
+	mu        sync.Mutex // guards the fields below; never held across I/O
+	child     *child
+	closed    bool
+	state     []byte    // the state at open, replaced by each export
+	lastURL   string    // the page of the latest successful result
+	lastCrash time.Time // zero until the first crash
+	// exporting is the export file a call is reading: set under callMu
+	// once the reply arrived, cleared before the call removes it. A
+	// child's stop sweep spares it.
+	exporting string
+}
+
+// child is one started @playwright/mcp process and its MCP session.
+type child struct {
+	proc    *proc
+	session *mcp.ClientSession // nil while connecting
+	stdin   io.Closer
+	stdout  io.Closer
+	release func() // the storage state file
+	after   func(time.Duration) <-chan time.Time
+	sweep   func() // removes export leftovers once the child is gone
+	once    sync.Once
+}
+
+// stop ends the child gracefully: stdin EOF (the session's close), so
+// @playwright/mcp closes its detached Chrome and exits; past stopGrace the
+// group is killed. Then the leader is reaped (its exit kills any group
+// straggler first) and the state file released. Safe on a dead child and
+// from several goroutines; every caller returns once the child is gone.
+// An export the child wrote after its caller gave up (a cancelled or timed
+// out call) is plaintext state: once the child is gone nothing writes it
+// again, so it is removed then.
+func (c *child) stop() {
+	c.once.Do(func() {
+		// The pipes first: closing them fails any call in flight at
+		// once, where the session's close would wait for it.
+		_ = c.stdin.Close()
+		_ = c.stdout.Close()
+		if c.session != nil {
+			_ = c.session.Close() // only says how the connection went away
+		}
+		select {
+		case <-c.proc.exited:
+		case <-c.after(stopGrace):
+			c.proc.killGroup()
+		}
+		<-c.proc.done
+		c.release()
+		c.sweep()
+	})
+}
+
+// dead reports whether the child's leader has exited.
+func (c *child) dead() bool {
+	select {
+	case <-c.proc.exited:
+		return true
+	default:
+		return false
+	}
+}
+
+// Start launches the child with opts and connects to it. ctx bounds the
+// start only; the child lives until Stop.
+func Start(ctx context.Context, opts Options) (*Session, error) {
+	if opts.now == nil {
+		opts.now = time.Now
+	}
+	if opts.after == nil {
+		opts.after = time.After
+	}
+	if opts.command == "" {
+		opts.command = "npx"
+	}
+	if opts.Logger == nil {
+		opts.Logger = log.New(io.Discard, "", 0)
+	}
+	if opts.OutputDir != "" {
+		dir, err := filepath.Abs(opts.OutputDir)
+		if err != nil {
+			return nil, fmt.Errorf("output dir: %w", err)
+		}
+		opts.OutputDir = dir
+	}
+	life, cancel := context.WithCancel(context.Background())
+	s := &Session{opts: opts, life: life, cancel: cancel, state: opts.StorageState, done: make(chan struct{})}
+	c, err := s.launch(ctx, s.state)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	s.child = c
+	return s, nil
+}
+
+// launch starts one child on state and connects to it under ctx.
+func (s *Session) launch(ctx context.Context, state []byte) (*child, error) {
+	sf, err := s.newStateFile(state)
+	if err != nil {
+		return nil, err
+	}
+	spec := externalmcp.ServerSpec{
+		Kind:    "stdio",
+		Command: s.opts.command,
+		Args:    launchArgs(s.opts, sf.path),
+		Env:     s.opts.env,
+	}
+	// Background: the child's group is ended by stop, never by a
+	// context, whose cancel could signal a group id already reaped.
+	cmd := externalmcp.StdioCommand(context.Background(), spec)
+	cmd.Env = childEnv(cmd.Env)
+	stderr := &tailBuffer{limit: stderrTailLimit}
+	cmd.Stderr = stderr
+	p, stdin, stdout, err := startProc(cmd)
+	if err != nil {
+		sf.release()
+		return nil, &LaunchError{Err: err}
+	}
+	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, sweep: s.sweepExports}
+	client := mcp.NewClient(&mcp.Implementation{Name: "watchtower-browser", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
+	if err != nil {
+		c.stop()
+		return nil, &LaunchError{Err: err, stderr: stderr.String()}
+	}
+	c.session = session
+	return c, nil
+}
+
+// childEnv is env without PLAYWRIGHT_MCP_* entries: @playwright/mcp reads
+// every such variable (a CDP endpoint, a config, an executable path), and
+// the owner's shell must not point this child at another browser.
+func childEnv(env []string) []string {
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "PLAYWRIGHT_MCP_") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// launchArgs is the child's argv after the command: npx's package and the
+// @playwright/mcp flags. statePath "" leaves --storage-state out.
+func launchArgs(opts Options, statePath string) []string {
+	args := []string{"--yes", playwrightMCPPackage, "--browser", "chrome", "--headless", "--isolated",
+		"--caps", "storage"}
+	if statePath != "" {
+		args = append(args, "--storage-state", statePath)
+	}
+	return append(args,
+		"--allowed-origins", strings.Join(opts.AllowedOrigins, ";"),
+		"--output-dir", opts.OutputDir,
+		"--image-responses", "omit",
+	)
+}
+
+// Call runs the child's tool with args and returns its result (a result
+// flagged isError is returned as is, for the caller to read). When the
+// child or its browser dies during the call, it is restarted once — with
+// the latest storage state, back on the last page — and the error is
+// ErrRestarted; a second crash within a minute closes the session
+// (ErrClosed).
+func (s *Session) Call(ctx context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	return s.call(ctx, tool, args)
+}
+
+func (s *Session) call(ctx context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	s.mu.Lock()
+	c, closed := s.child, s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
+	params := &mcp.CallToolParams{Name: tool}
+	if args != nil {
+		params.Arguments = args
+	}
+	res, err := c.session.CallTool(ctx, params)
+	if err != nil {
+		switch {
+		case s.isClosed():
+			return nil, fmt.Errorf("%w: during %s", ErrClosed, tool) // Stop ended the call
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("calling %s: %w", tool, err)
+		case !connectionDied(err) && !c.dead():
+			// The child is alive and answered, or the call never
+			// left this process (arguments that do not marshal).
+			return nil, fmt.Errorf("calling %s: %w", tool, err)
+		}
+		return nil, s.recoverCrash(ctx, c, tool)
+	}
+	if res.IsError {
+		if browserClosed(res) {
+			return nil, s.recoverCrash(ctx, c, tool)
+		}
+		return res, nil
+	}
+	u := pageURL(res)
+	if u == "" && tool == NavigateTool {
+		u, _ = args["url"].(string)
+	}
+	if u != "" {
+		s.mu.Lock()
+		s.lastURL = u
+		s.mu.Unlock()
+	}
+	return res, nil
+}
+
+// connectionDied reports whether a CallTool error is the connection
+// ending (the child exited or closed its stdout) rather than an answer.
+func connectionDied(err error) bool {
+	var wire *jsonrpc.Error
+	if errors.As(err, &wire) {
+		// The SDK's own codes for a connection shutting down.
+		return wire.Code == codeClientClosing || wire.Code == codeServerClosing
+	}
+	return errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, os.ErrClosed)
+}
+
+// jsonrpc2's shutdown codes (ErrClientClosing, ErrServerClosing), which
+// the SDK does not export.
+const (
+	codeClientClosing = -32003
+	codeServerClosing = -32004
+)
+
+// browserClosed reports whether a tool error says the browser died.
+func browserClosed(res *mcp.CallToolResult) bool {
+	text := strings.ToLower(resultText(res))
+	for _, m := range browserClosedMarkers {
+		if strings.Contains(text, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// pageURL is the page of a result's tab section. @playwright/mcp builds a
+// result from sections in a fixed order (Error, Result, Ran Playwright
+// code, Open tabs, Page, Modal state, WebMCP tools, Snapshot); the tab
+// section is a line exactly "### Page" whose next line is
+// "- Page URL: <url>". Result, before it, can carry page text, and the
+// snapshot, after it, sits in a ``` fence: so only unfenced "### Page"
+// sections count, and the last one wins. "" when the result has none.
+func pageURL(res *mcp.CallToolResult) string {
+	u := ""
+	fenced := false
+	lines := strings.Split(resultText(res), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || line != "### Page" || i+1 >= len(lines) {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(lines[i+1], "- Page URL: "); ok {
+			u = strings.TrimSpace(rest)
+		}
+	}
+	return u
+}
+
+func resultText(res *mcp.CallToolResult) string {
+	var texts []string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			texts = append(texts, tc.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// recoverCrash handles a child (or its browser) that died during a call of
+// tool: stop what is left of it, then restart once or close the session.
+// s.mu is never held across the stop, the relaunch or the navigation, so
+// Stop can run meanwhile; it cancels s.life, which ends the relaunch.
+func (s *Session) recoverCrash(ctx context.Context, crashed *child, tool string) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: during %s", ErrClosed, tool)
+	}
+	now := s.opts.now()
+	if !s.lastCrash.IsZero() && now.Sub(s.lastCrash) < crashWindow {
+		s.mu.Unlock()
+		s.close()
+		s.logf("browser crashed again during %s within %s: session closed", tool, crashWindow)
+		return fmt.Errorf("%w: the browser crashed twice within %s", ErrClosed, crashWindow)
+	}
+	s.lastCrash = now
+	state, lastURL := s.state, s.lastURL
+	s.launches.Add(1)
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopRecovery := context.AfterFunc(s.life, cancel)
+	defer stopRecovery()
+
+	fresh, err := s.relaunch(ctx, crashed, state)
+	if err != nil {
+		s.close() // after relaunch's Done: close waits for launches
+		if s.life.Err() == nil {
+			s.logf("browser crashed during %s and did not restart: session closed", tool) // err (child stderr) goes to the caller only
+		}
+		return fmt.Errorf("%w: restarting the browser after a crash (during %s): %w", ErrClosed, tool, err)
+	}
+	s.logf("browser crashed during %s: restarted with %d bytes of storage state", tool, len(state))
+
+	if lastURL != "" {
+		res, err := fresh.session.CallTool(ctx, &mcp.CallToolParams{Name: NavigateTool, Arguments: map[string]any{"url": lastURL}})
+		if err != nil || res.IsError {
+			s.logf("restarted browser did not return to the last page (call error: %t)", err != nil)
+		}
+	}
+	return fmt.Errorf("%w (during %s)", ErrRestarted, tool)
+}
+
+// errStoppedDuringRelaunch is a relaunch that Stop overtook.
+var errStoppedDuringRelaunch = errors.New("the session stopped during the relaunch")
+
+// relaunch stops the crashed child and installs a fresh one on state. It
+// holds one s.launches slot (taken by the caller) until the fresh child is
+// installed or stopped, so a Stop meanwhile returns only once both
+// children are gone.
+func (s *Session) relaunch(ctx context.Context, crashed *child, state []byte) (*child, error) {
+	defer s.launches.Done()
+	crashed.stop()
+	fresh, err := s.launch(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.closed { // Stop ran during the handshake
+		s.mu.Unlock()
+		fresh.stop()
+		return nil, errStoppedDuringRelaunch
+	}
+	s.child = fresh
+	s.mu.Unlock()
+	return fresh, nil
+}
+
+// ExportState returns the browser's current storage state and keeps it as
+// the state a restart starts from. The child writes it to a fresh file in
+// OutputDir; the file is read, checked and removed at once.
+func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.sweepExports() // from a call that gave up earlier
+	name, err := newExportFile(s.opts.OutputDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if s.opts.exportEnding != nil {
+			s.opts.exportEnding()
+		}
+		// Unmark first: a sweep after this sees the name as a leftover,
+		// so a file the child writes after the remove is still collected.
+		s.mu.Lock()
+		s.exporting = ""
+		s.mu.Unlock()
+		_ = os.Remove(name)
+	}()
+	res, err := s.call(ctx, storageStateTool, map[string]any{"filename": name})
+	if err != nil {
+		return nil, fmt.Errorf("exporting the storage state: %w", err)
+	}
+	if res.IsError {
+		return nil, fmt.Errorf("exporting the storage state: the browser refused (%d bytes of error)", len(resultText(res)))
+	}
+	// The reply is in: from here this call reads and removes the file
+	// itself, so a stop sweep spares it. Before the reply the sweep takes
+	// it (it runs once the child is reaped, so nothing writes it again).
+	if s.opts.exportReplyIn != nil {
+		s.opts.exportReplyIn()
+	}
+	// One critical section with close's: close marks the session closed
+	// under s.mu before it stops the child (and so before its sweep), so
+	// either Stop came first and this returns ErrClosed, or the mark is
+	// in place before the sweep reads it.
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: during %s", ErrClosed, storageStateTool)
+	}
+	s.exporting = name
+	s.mu.Unlock()
+	if s.opts.exportReplied != nil {
+		s.opts.exportReplied()
+	}
+	// The file read is the absolute name passed in, which @playwright/mcp
+	// writes exactly; the answer's link (relative to the child's cwd) is
+	// not used.
+	state, err := readExport(name)
+	if err != nil {
+		return nil, fmt.Errorf("exporting the storage state: %w", err)
+	}
+	s.mu.Lock()
+	s.state = state
+	s.mu.Unlock()
+	return state, nil
+}
+
+// Stop ends the child (gracefully, then with its group) and drops its
+// storage state file. Later calls return ErrClosed; Stop is safe to call
+// more than once, while a call runs (that call returns ErrClosed) and
+// while a recovery relaunches (the relaunch is cancelled). Every Stop
+// returns only once the child and any relaunched child are gone.
+func (s *Session) Stop() { s.close() }
+
+// close marks the session closed, cancels s.life, stops the child and
+// waits for any relaunch in flight. A later close waits for the first.
+// s.mu is never held while waiting.
+func (s *Session) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		if s.opts.closeWaiting != nil {
+			s.opts.closeWaiting()
+		}
+		<-s.done
+		return
+	}
+	s.closed = true
+	c := s.child
+	s.child = nil
+	s.mu.Unlock()
+	s.cancel()
+	if c != nil {
+		c.stop()
+	}
+	s.launches.Wait()
+	if s.opts.closeDone != nil {
+		s.opts.closeDone()
+	}
+	close(s.done)
+}
+
+// sweepExports removes export leftovers in OutputDir, sparing the export
+// a call is reading.
+func (s *Session) sweepExports() {
+	s.mu.Lock()
+	keep := s.exporting
+	s.mu.Unlock()
+	if err := removeExportLeftovers(s.opts.OutputDir, keep); err != nil {
+		s.logf("sweeping export leftovers: %v", err) // no path: counts and errno only
+	}
+}
+
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *Session) logf(format string, args ...any) {
+	s.opts.Logger.Printf("agentbrowser: "+format, args...)
+}
+
+// tailBuffer keeps the last limit bytes written to it.
+type tailBuffer struct {
+	mu    sync.Mutex
+	buf   []byte
+	limit int
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	if over := len(b.buf) - b.limit; over > 0 {
+		b.buf = append(b.buf[:0], b.buf[over:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(string(b.buf))
+}

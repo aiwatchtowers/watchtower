@@ -103,8 +103,16 @@ func openNoBlock(path string) (*os.File, error) {
 // --body-file` (watchmanact.CreatePR); a killed daemon leaves it behind.
 const PRBodyTempPrefix = "watchman-pr-body-"
 
+// BrowserStateTempPrefix names the 0600 temp file that hands the agent
+// browser's @playwright/mcp child its storage state (cookies) — read lazily
+// and again on each Chrome relaunch, so it lives as long as the child; the
+// browser server holds it (HoldTempFile) while the child runs and removes
+// it on stop, and a killed server leaves it for the sweep.
+const BrowserStateTempPrefix = "wt-browser-state-"
+
 // StaleTempPatterns are the temp files that held a prompt, an MCP config or
-// a chat turn's image (wt-chat-image-, codex --image), a PR body (watchman-pr-body-), this version's and
+// a chat turn's image (wt-chat-image-, codex --image), a PR body (watchman-pr-body-), the
+// agent browser's storage state (wt-browser-state-), this version's and
 // older versions' (wt-chat-prompt-, wt-chat-mcp- and
 // wt-mcp-*.json came before the pipes of #604), as filepath.Match patterns.
 // A live call removes its own within ten minutes or holds it with a flock
@@ -113,7 +121,7 @@ const PRBodyTempPrefix = "watchman-pr-body-"
 // ids and live for a whole session, and wt-mcp-status- is the same family's
 // session-long name, which the broad wt-mcp- pattern would otherwise catch.
 var (
-	StaleTempPatterns = []string{SystemPromptTempPrefix + "*", "wt-chat-prompt-*", "wt-chat-mcp-*", "wt-mcp-*.json", "wt-chat-image-*", PRBodyTempPrefix + "*"}
+	StaleTempPatterns = []string{SystemPromptTempPrefix + "*", "wt-chat-prompt-*", "wt-chat-mcp-*", "wt-mcp-*.json", "wt-chat-image-*", PRBodyTempPrefix + "*", BrowserStateTempPrefix + "*"}
 	staleTempKept     = []string{"wt-chat-turn-", "wt-mcp-status-"}
 )
 

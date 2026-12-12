@@ -2855,6 +2855,30 @@ CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
     target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
     revision  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS browser_grants (
+    ask_id          INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    session_id      INTEGER NOT NULL,
+    server_instance TEXT NOT NULL,
+    domains         TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    ended_at        TEXT
+);
+CREATE TABLE IF NOT EXISTS browser_logins (
+    domain        TEXT PRIMARY KEY,
+    storage_state TEXT NOT NULL,
+    source        TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')),
+    updated_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS browser_audit (
+    id         INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL,
+    ask_id     INTEGER,
+    tool       TEXT NOT NULL,
+    host       TEXT NOT NULL DEFAULT '',
+    bytes_out  INTEGER NOT NULL DEFAULT 0,
+    ok         INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
        ji.summary AS title, ji.description_text, ji.status, ji.status_category,
@@ -3240,6 +3264,7 @@ CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;
