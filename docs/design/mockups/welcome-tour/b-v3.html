@@ -237,18 +237,18 @@ LIFE.com=(()=>{const g=el('g',{},gLife);const z=Zp('com');const P=[];let last=0;
  const COL={inbox:'#4c9bff',tracks:'#4c9bff',reactions:'#4c9bff','catch-up':'#4c9bff','your-day':'#9fd0ff',meetings:'#7ee0c3'};
  /* fibres: many channels per module, each from its own point on the rim, bending in */
  /* sources sit just outside the rim; their channels run in across the board to the modules that read them */
- const SRC=[{k:0,a:-203},{k:1,a:-177},{k:2,a:-131},{k:3,a:-117}];
- /* where a channel turns in towards each module: beside the outer ones for the inner ones */
- const ENTRY={inbox:[-139,-161],'your-day':[-97],'catch-up':[-201],tracks:[-185,-191],reactions:[-147,-153],meetings:[-109,-115]};
- const F=[];let used={};SRC.forEach((sr,si)=>{const k=KIND[sr.k];const[hx,hy]=pt(R1+40,sr.a);
-   const hub=el('g',{transform:`translate(${hx.toFixed(1)},${hy.toFixed(1)})`},g);el('rect',{x:-15,y:-13,width:30,height:26,rx:8,fill:'#101c33',stroke:k[1],'stroke-width':1.6},hub);const ht=el('text',{x:0,y:5.5,'text-anchor':'middle','font-size':15,'font-weight':700},hub);ht.textContent=k[0];ht.style.fill=k[1];hub.style.opacity=0;sr.hub=hub;
-   k[2].forEach((id,ti)=>{const es=ENTRY[id];const ea=es[(used[id]=(used[id]||0)+1)%es.length];const lane=R1+8+si*4+ti*2;const[mx,my]=POS[id];
-     const P=(r,an)=>pt(r,an).map(v=>v.toFixed(1)).join(',');
-     const u=[Math.cos(ea*Math.PI/180),Math.sin(ea*Math.PI/180)];const bq=u[0]*(mx-CX)+u[1]*(my-CY);const cq=(mx-CX)**2+(my-CY)**2-(GR(id)+2)**2;const disc=bq*bq-cq;const rEnd=disc>0?bq+Math.sqrt(disc):bq;
-     const span=Math.abs(ea-sr.a);const d=`M${P(R1+27,sr.a)}C${P(R1+14+span*1.1,sr.a+(ea-sr.a)*.45)} ${P(Math.max(rEnd+60,R1-20),ea+(sr.a-ea)*.08)} ${P(rEnd,ea)}`;
-     const path=el('path',{d,fill:'none',stroke:k[1],'stroke-width':1.3,'stroke-opacity':.6,'stroke-linecap':'round'},g);const L=path.getTotalLength();path.style.strokeDasharray=L;path.style.strokeDashoffset=L;
-     const[ex,ey]=pt(rEnd,ea);const port=el('circle',{cx:ex,cy:ey,r:2.6,fill:k[1]},g);port.style.opacity=0;
-     F.push({id,ki:sr.k,path,L,port,t0:si*.06+ti*.05});});});
+ /* loose fibres: every module gathers channels from all along the rim, so each one is long and they tangle a little */
+ const SRC=[];const KI={};KIND.forEach((k,ki)=>k[2].forEach(id=>(KI[id]=KI[id]||[]).push(ki)));
+ const F=[];z.mods.forEach((id,mi)=>{const[tx,ty]=POS[id];const n=CORE.has(id)?9:6;for(let k=0;k<n;k++){
+   const ki=KI[id][k%KI[id].length];const col=KIND[ki][1];
+   const ma=Math.atan2(ty-CY,tx-CX)*180/Math.PI;let a,tries=0;do{a=rnd(z.a0+3,z.a1-3);tries++;}while(Math.abs(((a-ma+540)%360)-180)<22&&tries<40);
+   const[sx,sy]=pt(R1-3,a);const[c1x,c1y]=pt(R1-rnd(60,120),a+rnd(-8,8));
+   const ang0=Math.atan2(sy-ty,sx-tx)+rnd(-.5,.5);const c2x=tx+Math.cos(ang0)*(GR(id)+rnd(40,80)),c2y=ty+Math.sin(ang0)*(GR(id)+rnd(40,80));
+   const ex=tx+(GR(id)+2)*Math.cos(ang0),ey=ty+(GR(id)+2)*Math.sin(ang0);
+   const d=`M${sx.toFixed(1)},${sy.toFixed(1)}C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${ex.toFixed(1)},${ey.toFixed(1)}`;
+   const path=el('path',{d,fill:'none',stroke:col,'stroke-width':k%3?0.9:1.4,'stroke-opacity':.55,'stroke-linecap':'round'},board);const L=path.getTotalLength();path.style.strokeDasharray=L;path.style.strokeDashoffset=L;
+   const port=el('circle',{cx:sx,cy:sy,r:2.4,fill:col},board);port.style.opacity=0;
+   F.push({id,ki,path,L,port,t0:mi*.04+rnd(0,.2)});}});
  /* faint chat bubbles in the gaps */
  const B=[];for(let k=0;k<70&&B.length<16;k++){const[x,y]=pt(rnd(R0+24,R1-24),rnd(z.a0+6,z.a1-6));if(!z.mods.every(id=>Math.hypot(POS[id][0]-x,POS[id][1]-y)>GR(id)+26)||B.some(q=>Math.hypot(q.x-x,q.y-y)<46))continue;
    const w=rnd(30,46),bg=el('g',{transform:`translate(${x.toFixed(1)},${y.toFixed(1)})`},board);const left=Math.random()<.5;
@@ -260,7 +260,7 @@ LIFE.com=(()=>{const g=el('g',{},gLife);const z=Zp('com');const P=[];let last=0;
    P.push({gg,f,to,t:0,sp:rnd(1.6,2.4)/f.L,out:0,ox:rnd(-1,1),oy:rnd(-1,1)});};
  return{g,draw(gw,ds,now){const on=1-ds;
    const bgk=Math.min(1,gw*2.2);sub.setAttribute('fill-opacity',(.85*bgk*on).toFixed(3));grid.setAttribute('opacity',(bgk*on).toFixed(3));
-   SRC.forEach(sr=>{sr.hub.style.opacity=(Math.min(1,gw*3)*on).toFixed(2);});F.forEach(f=>{const k=Math.max(0,Math.min(1,(gw-.1-f.t0)/.45));const e=1-Math.pow(1-k,3);const r=INWARD?k:k*on;f.path.style.strokeDashoffset=f.L*(1-(ds>0&&!INWARD?r:e));f.path.setAttribute('stroke-opacity',(.55*on).toFixed(2));f.port.style.opacity=(k>.05?on:0).toFixed(2);});
+   F.forEach(f=>{const k=Math.max(0,Math.min(1,(gw-.1-f.t0)/.45));const e=1-Math.pow(1-k,3);const r=INWARD?k:k*on;f.path.style.strokeDashoffset=f.L*(1-(ds>0&&!INWARD?r:e));f.path.setAttribute('stroke-opacity',(.55*on).toFixed(2));f.port.style.opacity=(k>.05?on:0).toFixed(2);});
    B.forEach(q=>{const k=Math.max(0,Math.min(1,(gw-q.t0)/.2));q.g.style.opacity=(k*on*.9).toFixed(2);q.g.setAttribute('transform',`translate(${q.x.toFixed(1)},${(q.y+(1-k)*8+(ds>0&&!INWARD?-ds*14:0)).toFixed(1)})`);});
    if(ds===0&&gw>.5&&now-last>140/(gw)){last=now;spawn();}
    for(let i=P.length-1;i>=0;i--){const p=P[i];if(ds>0&&!INWARD){p.out+=0.03;}else p.t+=INWARD&&ds>0?p.sp*3:p.sp;
