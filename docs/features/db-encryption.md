@@ -2,7 +2,7 @@
 
 Design: `docs/superpowers/specs/2026-10-21-db-encryption-design.md` (approved 2026-10-21, ask #483, Q1–Q4 = (a)). Plan for Stage 1: `docs/superpowers/plans/2026-10-21-db-encryption-stage1.md`. Stage 2 (the key) and Stage 3 (one-time encryption of existing installs) have their own plans.
 
-**No key yet: every file is plaintext.** Stage 1 only swaps the engine. Every Go process and every Swift app now opens SQLite through one SQLCipher-capable engine, and nothing on disk changes: `watchtower.db`, `agentlog.db` and every sidecar still start with `SQLite format 3`, and the system `sqlite3` still opens them.
+**No key yet: every file is plaintext.** Stage 1 only swaps the engine; Stage 2 (the key) is planned, its Keychain gate passed on 2026-12-12. Every Go process and every Swift app now opens SQLite through one SQLCipher-capable engine, and nothing on disk changes: `watchtower.db`, `agentlog.db` and every sidecar still start with `SQLite format 3`, and the system `sqlite3` still opens them.
 
 ## Stage 1 — engine
 
@@ -127,6 +127,19 @@ The owner closed the check without running it on 2026-10-25 (ask #497, not a pri
 | G5 | Unsigned ad-hoc build: add, read, delete | -34018, -25300, -34018; nothing created in the login keychain |
 | — | The same binary signed by the same team with no entitlements, as the CLI is signed today | -25300: the signature alone gives no access, the access group does |
 
-Still open: **G2** (a read while the screen is locked), **G3 with the SE key** (the app's SE key used by the CLI), and the same run on our team's profile.
+Open after that run: **G2** (a read while the screen is locked), **G3 with the SE key** (the app's SE key used by the CLI), and the same run on our team's profile. All three closed by the owner team run below.
+
+**Owner team run, 2026-12-12, under our team's Developer ID.** The spike probe, built by `probe/make-bundles.sh --sign developer-id --notarize` with our Developer ID provisioning profile for `<TEAM>.com.watchtower.desktop` (entitlements: that application identifier, the team id, `keychain-access-groups = <TEAM>.com.watchtower.desktop`). Both bundles (`Probe.app` as `com.watchtower.desktop`, its helper `Watchtower CLI.app` as `com.watchtower.desktop.cli`) were notarized and stapled; `spctl` reported "Notarized Developer ID". This run uses the Secure Enclave path: the app creates the SE key and stores the DB key wrapped by it, and the CLI unwraps it. No row had `prompt_suspected` (no Security call took 10 s or more) and no dialog appeared.
+
+| Check | What ran | Result |
+|---|---|---|
+| G3, part 1 | `Probe.app` (started with `open`): `se-create`, then `wrap` | osstatus 0 for both (54 ms, 16 ms); `se-create`'s first lookup was -25300, as expected on a clean keychain |
+| G1 + G3, part 2 | The helper CLI through the installed `bin/watchtower` symlink, `get` five times from an agent's shell (a hook's parent), then once through `launchctl asuser` | osstatus 0 each time, 11–20 ms; the SHA-256 matched `wrap`'s every time (steps: wrapped item read, SE key read, decrypt) |
+| G4 | Rebuilt as 0.1.1, re-signed, re-notarized and stapled (the CDHash of both bundles changed); `get` from the installed helper and from `Probe.app` | osstatus 0 for both (41 ms, 20 ms), the same SHA-256. A `wrap` from 0.1.1 returned -25299 (`errSecDuplicateItem`): the new signature finds the old item. This probe has no update command, so the rewrite was not run; the owner's cleanup (delete) runs from the 0.1.1 helper |
+| G5 | Unsigned ad-hoc build in a separate directory, never installed, run after the signed items existed: `get`, `wrap`, `wrap --add-only`, `se-create`, `get` | -25300, -25300 (no SE key visible), -34018, -34018, -25300, each in 25 ms or less, no dialog; nothing in the login keychain (`security find-generic-password` exit 44) |
+| G2 | The helper CLI's detached `loop` (`get` every 5 s) while the owner locked the screen with ⌃⌘Q for about three minutes | 34 reads with `console_locked: true`, osstatus 0 each, the same SHA-256, at most 63 ms; no dialog after unlocking |
+| G6 | Reverse of G3: after `cleanup`, the helper CLI runs `se-create` and `wrap`; `Probe.app` runs `get` three times | osstatus 0 each, the app's SHA-256 equals the CLI's, about 20 ms; no dialog |
+
+So G1–G6 pass under our team's profile, and Stage 2 code is unparked. G7 (notarization with a symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app`) and G9 (the recovery phrase after Migration Assistant) need Stage 2's real bundles and are manual checks in the Stage 2 plan. The probe and its Keychain items were removed afterwards.
 
 G5, partial (an agent run of the probe's unsigned ad-hoc build, 2026-10-21): without the keychain-access-groups entitlement a write fails at once with `errSecMissingEntitlement` (-34018) and a read returns `errSecItemNotFound` (-25300) — the same code as a key that really is gone. No item was created and no dialog appeared. So Stage 2 checks the entitlement directly at launch and never treats a not-found read as key loss on its own.
