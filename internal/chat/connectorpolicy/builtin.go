@@ -763,11 +763,6 @@ const maxBashParts = 8
 // file of the Mac's.
 var nullRedirects = []string{"2>/dev/null", ">/dev/null", "1>/dev/null", "2>&1"}
 
-// literalPath is a home folder "~" may be rewritten to for the check: an
-// absolute path of plain characters only, so the rewrite adds no word and
-// nothing the belt refuses.
-var literalPath = regexp.MustCompile(`^/[A-Za-z0-9._/+-]*$`)
-
 // bashPart is one command of a line a rule may cover: its rule pattern, the
 // button label for that rule alone, its words, and the folder its relative
 // words are placed against ("" = the chat's folder).
@@ -780,9 +775,11 @@ type bashPart struct {
 // bashRules reads a line as commands joined by && || ; | (D1), each of
 // which a rule may cover. ok is false when any part is not one: a newline
 // separator, an empty part, more than maxBashParts parts, a comment (the
-// splitter drops it, so the belt would never see it), or a part failing
-// the single-command checks — after its nullRedirects are dropped and a
-// leading "~" rewritten to the chat's home for the check only (D3), the
+// splitter drops it, so the belt would never see it), a part after a pipe
+// whose program is not a plainPrograms filter (a subcommand program there
+// — git apply, make -f -, kubectl apply -f - — would run what the pipe
+// feeds it), or a part failing the single-command checks: after its
+// nullRedirects are dropped and a leading "~" cut for the check (D3), the
 // unplainChars belt (which refuses a separator inside quotes too),
 // shellread.Simple and bashPartRule.
 func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
@@ -797,46 +794,80 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 		if sp.Sep == "\n" || strings.TrimSpace(sp.Text) == "" {
 			return nil, false
 		}
-		text := b.checkedPartText(sp.Text)
+		raw, tilde := checkedPartWords(sp.Text)
+		text := strings.Join(raw, " ")
 		if strings.ContainsAny(text, unplainChars) {
 			return nil, false
 		}
 		cmd, ok := shellread.Simple(text)
-		if !ok || len(cmd.Words) == 0 {
+		if !ok || len(cmd.Words) == 0 || len(cmd.Words) != len(raw) {
+			return nil, false // the reader saw other words than the check
+		}
+		if sp.Sep == "|" && !plainPrograms[cmd.Words[0]] {
 			return nil, false
 		}
-		pattern, label, ok := bashPartRule(cmd.Words)
+		words := b.withHome(cmd.Words, tilde)
+		pattern, label, ok := bashPartRule(words)
 		if !ok {
 			return nil, false
 		}
-		parts = append(parts, bashPart{pattern: pattern, label: label, words: cmd.Words})
+		parts = append(parts, bashPart{pattern: pattern, label: label, words: words})
 	}
 	return parts, true
 }
 
-// checkedPartText is one part's raw text as the rule checks read it: its
-// blank-separated raw words (quotes kept, so a quoted "2>/dev/null" or
-// "~/x" stays one literal word the belt then refuses), the nullRedirects
-// dropped, and a word "~" or starting "~/" rewritten to the chat's home.
-// The command the model sent runs unchanged.
-func (b *BuiltinContext) checkedPartText(text string) string {
-	home := filepath.Clean(b.home())
-	tildeOK := literalPath.MatchString(home)
-	var out []string
+// Tilde marks of a raw word (checkedPartWords): none, a word "~/…", the
+// word "~" alone.
+const (
+	tildeNone byte = iota
+	tildeSlash
+	tildeAlone
+)
+
+// checkedPartWords is one part's raw words as the rule checks read them:
+// the nullRedirects dropped, and a word "~" or starting "~/" with its "~"
+// cut ("~" becomes "/"), marked in tilde so withHome puts the chat's home
+// back once the words are read. The home never enters the checked text,
+// so a home holding a blank or a character the belt refuses re-splits
+// nothing. A quoted "~/x" or "2>/dev/null" stays one literal word the belt
+// refuses. The command the model sent runs unchanged.
+func checkedPartWords(text string) (raw []string, tilde []byte) {
 	for _, w := range rawWords(text) {
+		mark := tildeNone
 		switch {
 		case slices.Contains(nullRedirects, w):
 			continue
-		case tildeOK && (w == "~" || strings.HasPrefix(w, "~/")):
-			w = home + w[1:]
+		case w == "~":
+			w, mark = "/", tildeAlone
+		case strings.HasPrefix(w, "~/"):
+			w, mark = w[1:], tildeSlash
 		}
-		out = append(out, w)
+		raw = append(raw, w)
+		tilde = append(tilde, mark)
 	}
-	return strings.Join(out, " ")
+	return raw, tilde
+}
+
+// withHome puts the chat's home, exactly as given, in front of each word
+// checkedPartWords cut a "~" from.
+func (b *BuiltinContext) withHome(words []string, tilde []byte) []string {
+	home := b.home()
+	for i, mark := range tilde {
+		switch mark {
+		case tildeAlone:
+			words[i] = home
+		case tildeSlash:
+			words[i] = home + words[i]
+		}
+	}
+	return words
 }
 
 // rawWords splits a command's raw text on blanks outside quotes, keeping
-// quotes and backslashes in the words.
+// quotes and backslashes in the words. It does not follow a backslash
+// inside double quotes ("a\"b" ends the quote early); that is safe only
+// because the unplainChars belt then refuses the text for its backslash
+// anyway, so a word boundary it gets wrong never reaches a rule.
 func rawWords(text string) []string {
 	var words []string
 	var cur strings.Builder

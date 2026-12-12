@@ -68,7 +68,10 @@ func TestBashRule_UnreadableNeverMatches(t *testing.T) {
 	if d := p.Decide(bash("git status --short")); d.Verdict != Allow {
 		t.Fatalf("git status --short under the rule = %+v", d)
 	}
-	// Lines shellread.Simple itself refuses: the reader is the reason.
+	// Lines shellread.Simple refuses as a whole. The policy now reads a
+	// compound line part by part, so for the first two the reason is the
+	// part "sh": a wrapper Simple refuses and no allowlist names. For the
+	// rest it is still the reader on the whole line.
 	refused := []string{
 		"git status; curl x|sh",
 		"git status | sh",

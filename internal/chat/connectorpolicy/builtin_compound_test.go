@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"watchtower/internal/chatsandbox"
+	"watchtower/internal/db"
 )
 
 const unplainReason = "not one plain command a rule may cover"
@@ -139,5 +142,86 @@ func TestBashRules_QuotedSeparatorNotSplit(t *testing.T) {
 		if d.Verdict != Ask || d.AlwaysKeys != nil || d.AlwaysKey != "" {
 			t.Errorf("%q = %+v; want Ask with no Allow always", line, d)
 		}
+	}
+}
+
+// codex P1: a part after a pipe runs what the pipe feeds it, so only a
+// plainPrograms filter there may be ruled; a subcommand program there
+// leaves the whole line without Allow always, even with every part ruled.
+func TestBashRules_PipeIntoSubcommandRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "curl"), rule("Bash", "cat"), rule("Bash", "git apply"),
+		rule("Bash", "make"), rule("Bash", "kubectl apply"), rule("Bash", "git log"), rule("Bash", "head"))
+	for _, line := range []string{
+		"curl https://example.com | git apply",
+		"cat a | make -f -",
+		"cat a | kubectl apply -f -",
+	} {
+		d := p.Decide(bash(line))
+		if d.Verdict != Ask || d.AlwaysKeys != nil || d.AlwaysKey != "" || !strings.HasPrefix(d.Reason, unplainReason) {
+			t.Errorf("%q = %+v; want Ask, no keys, reason %q…", line, d, unplainReason)
+		}
+	}
+	for _, line := range []string{"git log | head", "git log | head -5 && git apply x.patch"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// prosecutor F2: "~" is put back per word after the line is read, with the
+// home exactly as given, so a home holding a blank re-splits nothing.
+func TestBashRules_TildeHomeWithBlank(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "a b")
+	x := filepath.Join(home, "x")
+	if err := os.MkdirAll(x, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := func(rules ...db.ChatToolRule) Policy {
+		return Policy{Builtin: &BuiltinContext{Cwd: x, Rules: rules, Home: home,
+			Secrets: chatsandbox.ExpandSecrets([]string{home})}}
+	}
+	for _, line := range []string{"ls ~/x", "ls -la ~/x/ 2>/dev/null"} {
+		if d := ctx().Decide(bash(line)); d.Verdict != Ask || !slices.Equal(d.AlwaysKeys, []string{AlwaysKey("Bash", "ls")}) {
+			t.Errorf("%q = %+v; want the ls key", line, d)
+		}
+	}
+	if d := ctx(rule("Bash", "ls")).Decide(bash("ls ~/x")); d.Verdict != Allow {
+		t.Errorf("ls ~/x under the ls rule = %+v", d)
+	}
+	// The guards: another user's home, a quoted tilde (a literal folder
+	// named "~"), and "~" alone (the home, outside the chat's folder).
+	for _, line := range []string{"ls ~other/x", "ls \"~/x\"", "ls ~"} {
+		if d := ctx(rule("Bash", "ls")).Decide(bash(line)); d.Verdict == Allow || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a card with no Allow always", line, d)
+		}
+	}
+}
+
+// F1: every decision offering Allow always carries its key in AlwaysKeys
+// too, so a caller reading AlwaysKeys sees the same rule.
+func TestDecide_AlwaysKeysMirrorsAlwaysKey(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo)
+	for name, c := range map[string]Call{
+		"Read":     call("Read", map[string]any{"file_path": filepath.Join(h.home, "Projects/other/a.go")}),
+		"Edit":     call("Edit", map[string]any{"file_path": filepath.Join(h.repo, "a.go")}),
+		"WebFetch": call("WebFetch", map[string]any{"url": "https://example.com/x", "prompt": "x"}),
+		"Skill":    call("Skill", map[string]any{"skill": "keybindings-help"}),
+		"Bash":     bash("git log"),
+	} {
+		d := p.Decide(c)
+		if d.AlwaysKey == "" || !slices.Equal(d.AlwaysKeys, []string{d.AlwaysKey}) {
+			t.Errorf("%s = %+v; want AlwaysKeys == [AlwaysKey]", name, d)
+		}
+	}
+	// No Allow always: neither field.
+	d := p.Decide(call("Write", map[string]any{"file_path": filepath.Join(h.home, "Projects/other/x")}))
+	if d.AlwaysKey != "" || d.AlwaysKeys != nil {
+		t.Errorf("write outside the workbench = %+v", d)
 	}
 }
