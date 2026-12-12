@@ -140,6 +140,30 @@ final class ComposerChipsTests: XCTestCase {
         XCTAssertEqual(other.expand(shown), labelOnly, "a typed label is no chip")
     }
 
+    func testRetokenizeKeepsAChipWhoseLabelIsInsideAnotherPayload() {
+        var c = ComposerChips()
+        let first = c.add(.text(log(20)))
+        let second = c.add(.text(log(15) + "\n" + first))
+        let display = "\(first) \(second)"
+        let bound = c.expand(display)
+        XCTAssertEqual(c.retokenize(bound), display)
+        XCTAssertEqual(Set(c.payloads.keys), [1, 2])
+        XCTAssertEqual(c.expand(display), bound)
+    }
+
+    func testLinkLabelDropsBracketsInsideGraphemeClusters() throws {
+        var c = ComposerChips()
+        let text = c.add(.text(log(20)))
+        let path = "\u{0600}[Pasted[ text #1 +20 lines]\u{FE0F}"
+        let encoded = try XCTUnwrap(path.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let url = "https://example.com/" + encoded
+        let link = c.add(.link(url))
+        XCTAssertFalse(link.dropFirst().unicodeScalars.dropLast().contains { $0 == "[" || $0 == "]" }, link)
+        let display = "\(text) \(link)"
+        XCTAssertEqual(c.liveNumbers(in: display), [1, 2])
+        XCTAssertEqual(c.expand(display), "\(log(20)) \(url)")
+    }
+
     func testRetokenizeGroupsPayloadsByExactText() {
         var c = ComposerChips()
         let composed = "caf\u{E9} " + log(15)

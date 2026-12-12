@@ -71,19 +71,39 @@ public struct ComposerChips: Equatable, Sendable {
         return result as String
     }
 
-    /// The display for an expanded text the field did not write (§4.3). A payload whose label already occurs in
-    /// `bound` is dropped first: that label is typed text, and kept it would either expand into the payload or, chipped
-    /// a second time, stop both copies expanding. The rest go in number order; payloads with identical text (UTF-16,
-    /// as the search) form a group whose k-th member takes the group's k-th occurrence in `bound`. A group is chipped
-    /// only when its occurrences are unambiguous: no more occurrences than members (a text held more often than it
-    /// was pasted stays text); with fewer, the first members take them. A payload left without an occurrence stays
-    /// stored but not shown. `expand` of the result is `bound`.
+    /// The display for an expanded text the field did not write (§4.3). Payloads go in number order; payloads with
+    /// identical text (UTF-16, as the search) form a group whose k-th member takes the group's k-th occurrence in
+    /// `bound`. A group is chipped only when its occurrences are unambiguous: no more occurrences than members (a
+    /// text held more often than it was pasted stays text); with fewer, the first members take them. A payload whose
+    /// label then still shows in the plain text around the chips is dropped and the match is redone: that label is
+    /// typed text, and kept it would either expand into the payload or, chipped too, stop both copies expanding (a
+    /// label inside another chip's payload is hidden by that chip and does not count). A payload left without an
+    /// occurrence stays stored but not shown. `expand` of the result is `bound`.
     public mutating func retokenize(_ bound: String) -> String {
         let source = bound as NSString
-        for (number, label) in labels where !Self.ranges(of: label, in: source).isEmpty {
-            payloads[number] = nil
-            labels[number] = nil
+        var claimed = claims(in: source)
+        while true {
+            let shown = labels.filter { _, label in
+                Self.ranges(of: label, in: source).contains { range in
+                    !claimed.contains { NSIntersectionRange($0.range, range).length > 0 }
+                }
+            }
+            if shown.isEmpty { break }
+            for number in shown.keys {
+                payloads[number] = nil
+                labels[number] = nil
+            }
+            claimed = claims(in: source)
         }
+        let result = NSMutableString(string: bound)
+        for item in claimed.sorted(by: { $0.range.location > $1.range.location }) {
+            result.replaceCharacters(in: item.range, with: item.label)
+        }
+        return result as String
+    }
+
+    /// The ranges of `source` that `retokenize` turns into labels, with those labels.
+    private func claims(in source: NSString) -> [(range: NSRange, label: String)] {
         let numbers = payloads.keys.sorted()
         var claimed: [(range: NSRange, label: String)] = []
         var grouped = Set<Int>()
@@ -101,11 +121,7 @@ public struct ComposerChips: Equatable, Sendable {
                 claimed.append((range, label))
             }
         }
-        let result = NSMutableString(string: bound)
-        for item in claimed.sorted(by: { $0.range.location > $1.range.location }) {
-            result.replaceCharacters(in: item.range, with: item.label)
-        }
-        return result as String
+        return claimed
     }
 
     /// Drops every payload (the binding was cleared from outside). `lastNumber` stays: numbers are never reused
@@ -157,8 +173,9 @@ public enum LinkLabel {
     }
 
     /// `text` without `[` and `]`: a decoded path (`%5B…%5D`) must not spell another chip's label inside this one.
+    /// Filtered by scalar: a bracket inside a grapheme cluster (`[` + U+FE0F, U+0600 + `[`) goes too.
     static func unbracketed(_ text: String) -> String {
-        text.filter { $0 != "[" && $0 != "]" }
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 != "[" && $0 != "]" }))
     }
 
     /// The last path segment, or — when one of the last two is a number after a word — that word and number.

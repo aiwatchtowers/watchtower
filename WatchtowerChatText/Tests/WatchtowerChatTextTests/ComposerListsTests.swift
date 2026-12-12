@@ -72,6 +72,11 @@ final class ComposerListsTests: XCTestCase {
         XCTAssertEqual(edit, .init(text: "8. a\n9. b", selection: NSRange(location: 2, length: 7)))
     }
 
+    func testSelectionEndAtALineStartStaysThere() {
+        XCTAssertEqual(ComposerLists.outdent(text: "  9. a\n1. b", selection: NSRange(location: 5, length: 2)),
+                       .init(text: "9. a\n10. b", selection: NSRange(location: 3, length: 2)))
+    }
+
     func testCRLFLineEnds() {
         XCTAssertEqual(newline("- a\r\n- \r\nb", at: 7), .init(text: "- a\r\n\r\nb", selection: caret(5)))
         XCTAssertEqual(newline("- a\r\nb", at: 3), .init(text: "- a\n- \r\nb", selection: caret(6)))

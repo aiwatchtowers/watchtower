@@ -69,12 +69,12 @@ public enum ComposerLists {
     }
 
     /// Where UTF-16 `offset` of `old` lands in `new` after `edits` (keyed by line): after an edited prefix it moves
-    /// with the text, inside one it stays inside, clamped to the line start.
+    /// with the text, inside one it stays inside, clamped to the line start; the line start itself stays put.
     private static func map(_ offset: Int, from old: [String], to new: [String], edits: [Int: PrefixEdit]) -> Int {
         let (index, start) = line(at: offset, in: old)
         let newStart = new.prefix(index).reduce(0) { $0 + ($1 as NSString).length + 1 }
         let column = offset - start
-        guard let edit = edits[index] else { return newStart + column }
+        guard column > 0, let edit = edits[index] else { return newStart + column }
         return newStart + max(0, column + edit.new - edit.old)
     }
 
