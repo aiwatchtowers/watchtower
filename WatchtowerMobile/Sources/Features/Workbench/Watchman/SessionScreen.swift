@@ -36,6 +36,8 @@ struct SessionScreenContent: View {
     let requester: SessionChatRequester
     @State private var route: WatchmanRoute?
     @State private var finishError: String?
+    /// The close confirmation the Watchman chat's ⋯ menu opened.
+    @State private var closeShown: SessionActionsModel.CloseConfirmation?
 
     private var sessionID: Int64 { model.sessionID }
 
@@ -47,7 +49,7 @@ struct SessionScreenContent: View {
                     replica: replica, sessionID: sessionID, store: store, requester: requester,
                     handOver: model.canHandOver ? { model.openHandOver(targetText: targetText) } : nil)
             case .watchman:
-                WatchmanChatView(model: model, feedback: env.watchmanSessions.feedback, replica: replica) { route = $0 }
+                watchmanChat
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -77,6 +79,39 @@ struct SessionScreenContent: View {
         } message: {
             Text(finishError ?? "")
         }
+    }
+
+    /// The Watchman chat, with the workchat's Close Session… (phone session close) in its own ⋯ menu, the close's
+    /// rows and kept card over the chat, the confirmation and the way back once the tower closed the session.
+    private var watchmanChat: some View {
+        let actions = SessionActionsModel.current(sessionID, snapshot: replica.snapshot, env: env, now: .now)
+        return WatchmanChatView(model: model, feedback: env.watchmanSessions.feedback, replica: replica) { route = $0 }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let actions { SessionCloseStatusView(actions: actions, sessionID: sessionID) }
+            }
+            .toolbar {
+                let items = Self.watchmanMenu(actions: actions)
+                if !items.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            ForEach(items, id: \.self) { item in
+                                Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
+                                    if item == .close { closeShown = actions?.closeConfirmation }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
+                        }
+                        .accessibilityLabel("Session actions")
+                    }
+                }
+            }
+            .sessionCloseFlow(replica: replica, sessionID: sessionID, shown: $closeShown)
+    }
+
+    /// The Watchman chat's ⋯ menu: Close Session… under the same terms as the workchat's; empty hides the menu.
+    static func watchmanMenu(actions: SessionActionsModel?) -> [WorkchatMenuItem] {
+        actions.map(WorkchatModel.listMenu) ?? []
     }
 
     /// The target's text: the goal a hand-over starts from while the target has none.

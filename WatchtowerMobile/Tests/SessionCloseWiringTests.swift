@@ -201,7 +201,7 @@ final class SessionCloseWiringTests: XCTestCase {
         XCTAssertEqual(fixture.starter.keptToOpen, 13, "a close from the list opens the session to show the card")
         XCTAssertNil(fixture.starter.closedToast)
 
-        fixture.starter.openedKept()
+        fixture.starter.opened(13)
         XCTAssertNil(fixture.starter.keptToOpen)
         fixture.starter.dismissKept(sessionID: 13)
         XCTAssertNil(try actions(13, try snapshot(fixture.store), starter: fixture.starter).keptNotice, "Dismiss")
@@ -254,5 +254,157 @@ final class SessionCloseWiringTests: XCTestCase {
         XCTAssertEqual(WorkchatModel.listMenu(actions: try actions(13, replica)), [.close])
         XCTAssertEqual(WorkchatModel.listMenu(actions: try actions(11, replica)), [.close], "a working session too")
         XCTAssertEqual(WorkchatModel.listMenu(actions: try actions(11, replica, requested: false)), [])
+    }
+
+    // MARK: - Review round 1
+
+    /// A confirmation opened while the agent was idle: if the agent started working before the tap, the live one
+    /// ("Stop and Close") is asked instead of sending; otherwise the tap sends.
+    func testStaleConfirmationAsksAgainWhenTheAgentStarted() throws {
+        let replica = try snapshot()
+        let idle = try actions(13, replica).closeConfirmation
+        let live = try actions(11, replica).closeConfirmation
+        XCTAssertFalse(idle.stopsAgent)
+        XCTAssertTrue(live.stopsAgent)
+        XCTAssertEqual(idle.confirm(against: live), live, "the agent started: ask to stop it first")
+        XCTAssertNil(live.confirm(against: live), "live already: send")
+        XCTAssertNil(idle.confirm(against: idle), "still idle: send")
+        XCTAssertNil(live.confirm(against: idle), "it stopped meanwhile: send, the stop is a no-op")
+        XCTAssertNil(idle.confirm(against: nil), "the session is gone: the tower answers not_found")
+    }
+
+    /// A close the tower refused, sent from the list, opens the session so its refusal shows; one sent from the
+    /// session screen opens nothing.
+    func testRefusedListCloseOpensTheSession() async throws {
+        for reason: ActionReason in [.conflict, .unsupportedInPOC, .expired, .outcomeUnknown] {
+            let fixture = try await makeFixture()
+            try await fixture.starter.close(sessionID: 13, fromList: true)
+            XCTAssertNil(fixture.starter.sessionToOpen(pending: try snapshot(fixture.store).pending), "still on its way")
+            try await echo(fixture, .failed, reason: reason, message: "no")
+            let pending = try snapshot(fixture.store).pending
+            XCTAssertEqual(fixture.starter.sessionToOpen(pending: pending), 13, "\(reason)")
+            fixture.starter.opened(13)
+            XCTAssertNil(fixture.starter.sessionToOpen(pending: pending), "opened once")
+
+            let screen = try await makeFixture()
+            try await screen.starter.close(sessionID: 13)
+            try await echo(screen, .failed, reason: reason, message: "no")
+            XCTAssertNil(screen.starter.sessionToOpen(pending: try snapshot(screen.store).pending), "from the session: no push")
+        }
+    }
+
+    /// `outcome_unknown` hides the session record: the open workchat reads the close's row without the session
+    /// and shows the tower's sentence, not "Session not found".
+    func testOutcomeUnknownReadsWithoutTheSession() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.close(sessionID: 99)
+        try await echo(fixture, .failed, reason: .outcomeUnknown)
+        let replica = try snapshot(fixture.store)
+        XCTAssertNil(replica.session(99), "the record is gone")
+        let rows = SessionActionsModel.closeRows(sessionID: 99, snapshot: replica, now: now)
+        XCTAssertEqual(rows.map(\.state), [.failed("The tower stopped during the close. Your Mac finishes it.")])
+        XCTAssertEqual(SessionStartText.closeNotConfirmed, "Close not finished")
+        XCTAssertTrue(SessionActionsModel.closeRows(sessionID: 98, snapshot: replica, now: now).isEmpty, "only that session")
+    }
+
+    /// The Not delivered list never resends a close unconfirmed: the row is labelled and has no Retry.
+    func testNotDeliveredCloseHasNoRetry() throws {
+        let item = OutboxItem(
+            id: "c", kind: .sessionClose, entityRecordName: "terminal_session-10", params: [:], createdAt: now, seq: 1,
+            delivery: .undelivered, reason: .refused)
+        let stop = OutboxItem(
+            id: "s", kind: .sessionStop, entityRecordName: "terminal_session-10", params: [:], createdAt: now, seq: 2,
+            delivery: .undelivered, reason: .refused)
+        let model = NotDeliveredModel(
+            items: [item, stop], snapshot: try demoSnapshot(now: now), macName: "Acme Mac", now: now, calendar: .current,
+            retrying: [], errors: [:])
+        let close = try XCTUnwrap(model.rows.first)
+        XCTAssertTrue(close.summary.hasPrefix("Close "), close.summary)
+        XCTAssertFalse(close.canRetry)
+        XCTAssertTrue(close.detail.hasSuffix(" · Close it again from the session"), close.detail)
+        XCTAssertTrue(try XCTUnwrap(model.rows.last).canRetry, "a stop keeps its Retry")
+        XCTAssertFalse(NotDeliveredModel.retries(.sessionClose))
+        XCTAssertTrue(NotDeliveredModel.retries(.sessionStop))
+    }
+
+    /// The attempt is registered before the enqueue: an echo that lands before the enqueue returns keeps its
+    /// result and opens the kept card; a failing enqueue puts the previous result back.
+    func testEchoBeforeEnqueueReturnsAndRollback() async throws {
+        let box = StarterBox()
+        let starter = SessionStarter(enqueue: { _, _, _ in
+            try await box.enqueue()
+        }, remove: { _ in })
+        box.starter = starter
+        box.echo = closeEcho("a1", outcome: "kept")
+        try await starter.close(sessionID: 13, fromList: true)
+        XCTAssertEqual(starter.closeResults[13]?.outcome, .kept, "the early echo's result stays")
+        XCTAssertEqual(starter.keptToOpen, 13, "the early echo still knew it came from the list")
+        XCTAssertNil(starter.closeAttempts[13], "the echo took the attempt")
+
+        box.echo = nil
+        box.fails = true
+        do {
+            try await starter.close(sessionID: 13, fromList: true)
+            XCTFail("the enqueue threw")
+        } catch {}
+        XCTAssertEqual(starter.closeResults[13]?.outcome, .kept, "the previous result is back")
+        XCTAssertNil(starter.closeAttempts[13], "no attempt left behind")
+        XCTAssertTrue(starter.inFlight.isEmpty)
+    }
+
+    private func closeEcho(_ id: String, outcome: String) -> ActionRequestPayload {
+        var echo = ActionRequestPayload(id: id, kind: .sessionClose, entityID: "13", params: [:], createdAt: now)
+        echo.status = .applied
+        echo.result = closeResult(outcome, summary: "s", kept: [["kind": "worktree", "name": "a", "reason": "uncommitted_changes"]])
+        return echo
+    }
+
+    /// Kind words: worktree and branch are named, an lsreg entry or an unknown kind shows its name only; two items
+    /// with one kind and name keep distinct ids.
+    func testKeptLinesKindWordsAndIDs() throws {
+        let result = try XCTUnwrap(SessionCloseResult.decode(closeResult("kept", summary: "", kept: [
+            ["kind": "worktree", "name": "a", "reason": "uncommitted_changes"],
+            ["kind": "branch", "name": "b", "reason": "unpushed_commits"],
+            ["kind": "lsreg", "name": "c", "reason": "uncommitted_changes"],
+            ["kind": "future_kind", "name": "c", "reason": "uncommitted_changes"],
+            ["kind": "future_kind", "name": "c", "reason": "uncommitted_changes"]
+        ])))
+        let notice = SessionActionsModel.KeptNotice(result)
+        XCTAssertEqual(notice.lines.map(\.id), [0, 1, 2, 3, 4])
+        XCTAssertEqual(notice.lines.map(\.kind), ["Worktree", "Branch", nil, nil, nil])
+        XCTAssertEqual(notice.lines[2].text, "c: uncommitted changes")
+        XCTAssertEqual(notice.toneUses, [ToneUse(element: "kept close card", tone: .waitingForYou, role: .waiting)])
+    }
+
+    /// The list does not push a second screen for a session already open (its own push, or one on top elsewhere).
+    func testListOpensForCloseOnlyWhenNotOnScreen() {
+        XCTAssertTrue(WorkbenchView.opensForClose(13, open: nil, onScreen: nil))
+        XCTAssertFalse(WorkbenchView.opensForClose(13, open: SessionRoute(id: 13), onScreen: nil))
+        XCTAssertTrue(WorkbenchView.opensForClose(13, open: SessionRoute(id: 11), onScreen: nil))
+        XCTAssertFalse(WorkbenchView.opensForClose(13, open: nil, onScreen: .session(hubID: "hub", sessionID: 13)))
+        XCTAssertTrue(WorkbenchView.opensForClose(13, open: nil, onScreen: .session(hubID: "hub", sessionID: 11)))
+    }
+
+    /// The Watchman chat's ⋯ menu offers Close Session… under the same grant as the workchat.
+    func testWatchmanScreenOffersClose() throws {
+        let replica = try snapshot()
+        XCTAssertEqual(SessionScreenContent.watchmanMenu(actions: try actions(11, replica)), [.close])
+        XCTAssertEqual(SessionScreenContent.watchmanMenu(actions: try actions(11, replica, grant: grant(typing: false))), [])
+        XCTAssertEqual(SessionScreenContent.watchmanMenu(actions: nil), [], "the session is gone")
+    }
+}
+
+/// The starter whose enqueue a test scripts: hands the starter an echo before returning, or throws.
+@MainActor
+private final class StarterBox {
+    weak var starter: SessionStarter?
+    var echo: ActionRequestPayload?
+    var fails = false
+
+    func enqueue() throws -> String {
+        struct Refused: Error {}
+        if fails { throw Refused() }
+        if let echo { starter?.receiveApplied(echo) }
+        return echo?.id ?? "a2"
     }
 }

@@ -42,11 +42,11 @@ extension ScreenshotTourTests {
             WorkchatView(replica: env.workbenchReplica, sessionID: 15, store: env.store, requester: env.chatRequests)
         }, settle: .milliseconds(1_200))
 
-        // Screen 4: "Session closed" over the workbench (shown for `SessionStarter.toastTime`).
+        // Screen 4: "Session closed" over the workbench (the app hosts it over every tab, `RootTabView`) (shown for `SessionStarter.toastTime`).
         for echo in echoes where echo.entityID == "17" { env.sessionStarts.receiveApplied(echo) }
         try await host.capture("session-close-toast", NavigationStack {
             WorkbenchView(replica: env.workbenchReplica, writer: env.boardWriter, workbenchID: DemoSeed.acmeID, segment: .sessions)
-        })
+        }.overlay(alignment: .bottom) { CloseToastOverlay() })
 
         let written = try FileManager.default.contentsOfDirectory(atPath: path).filter { $0.hasPrefix("session-close-") }
         XCTAssertEqual(written.count, 2 * 4)

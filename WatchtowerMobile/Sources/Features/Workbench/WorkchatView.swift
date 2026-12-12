@@ -23,12 +23,12 @@ struct WorkchatView: View {
     static let screen = ChatScreen.session
 
     @Environment(AppEnvironment.self) private var env
-    @Environment(\.dismiss) private var dismiss
     let replica: WorkbenchReplicaModel
     @State private var chat: SessionChatViewModel
     @State private var draft = WorkchatDraft()
     @State private var confirmingStop = false
-    @State private var confirmingClose = false
+    /// The close confirmation on screen.
+    @State private var closeShown: SessionActionsModel.CloseConfirmation?
     /// The Bash card whose Allow waits for the confirmation.
     @State private var confirmingAllow: PermissionCardModel?
     @State private var sendError: String?
@@ -73,6 +73,9 @@ struct WorkchatView: View {
         Group {
             if let session, let model {
                 content(session, model)
+            } else if let row = SessionActionsModel.closeRows(sessionID: sessionID, snapshot: replica.snapshot, now: .now).last {
+                // The tower hid the record mid-close (`outcome_unknown`): its sentence, not "not found".
+                CloseWithoutSessionView(row: row, onDismiss: dismissStop)
             } else {
                 ContentUnavailableView("Session not found", systemImage: "terminal", description: Text("It was removed on your tower."))
             }
@@ -133,11 +136,7 @@ struct WorkchatView: View {
             Button("Stop", role: .destructive) { stop() }
             Button("Cancel", role: .cancel) {}
         }
-        .closeConfirmation(session.map { actions($0, now: .now).closeConfirmation }, isPresented: $confirmingClose) { close() }
-        .onChange(of: env.sessionStarts.closeResults[sessionID]?.outcome == .closed, initial: true) { _, closed in
-            // The tower closed it and deletes its record: back to the workbench, where the toast says so.
-            if closed { dismiss() }
-        }
+        .sessionCloseFlow(replica: replica, sessionID: sessionID, shown: $closeShown)
         .confirmationDialog(
             confirmingAllow?.allowConfirmTitle ?? "",
             isPresented: Binding(get: { confirmingAllow != nil }, set: { if !$0 { confirmingAllow = nil } }),
@@ -433,7 +432,7 @@ struct WorkchatView: View {
         case .report: showsReport = true
         case let .openTarget(id): openTarget = BoardTargetRoute(id: id)
         case .handToWatchman: handOver?()
-        case .close: confirmingClose = true
+        case .close: closeShown = replica.snapshot.session(sessionID).map { actions($0, now: .now).closeConfirmation }
         }
     }
 
@@ -472,10 +471,6 @@ struct WorkchatView: View {
 
     private func stop() {
         perform { try await env.sessionStarts.stop(sessionID: sessionID) }
-    }
-
-    private func close() {
-        perform { try await env.sessionStarts.close(sessionID: sessionID) }
     }
 
     private func cancelLine(_ row: PendingAction) {
@@ -676,14 +671,14 @@ private struct PendingLineView: View {
 
 /// The phone's Stop (or Interrupt) until the Mac applies it, or the Mac's
 /// refusal with Dismiss.
-private struct StopRowView: View {
+struct StopRowView: View {
     let row: SessionActionsModel.StopRow
     let onDismiss: (PendingAction) -> Void
 
     var body: some View {
         switch row.state {
-        case let .sending(caption):
-            ChatBubble(role: .watchtower, text: "\(row.title) · \(caption)")
+        case .sending:
+            ChatBubble(role: .watchtower, text: row.line ?? row.title)
         case let .failed(message):
             FailedNotice(message: message, label: "Dismiss the failed \(row.title.lowercased())") { onDismiss(row.pending) }
         }
@@ -726,16 +721,29 @@ private struct FailedNotice: View {
     }
 }
 
-/// The card of a close the tower answered `kept` (mockup screen 5): what it kept and why, what to do, Dismiss.
+/// The card of a close the tower answered `kept` (mockup screen 5): what it kept and why, what to do, and Dismiss
+/// at the bottom right, on the waiting-for-you tint with its 1 pt border.
 struct KeptNoticeView: View {
     let notice: SessionActionsModel.KeptNotice
     let onDismiss: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                Text(notice.title).font(TypeScale.rowEmphasis)
-                Spacer(minLength: Spacing.regular)
+            Text(notice.title).font(TypeScale.rowEmphasis)
+            ForEach(notice.lines) { line in
+                Group {
+                    if let kind = line.kind {
+                        Text("• \(kind) \(Text(line.name).italic()): \(line.reason)")
+                    } else {
+                        Text("• \(Text(line.name).italic()): \(line.reason)")
+                    }
+                }
+                .font(TypeScale.meta)
+                .accessibilityLabel(line.text)
+            }
+            Text(notice.body).font(TypeScale.meta).foregroundStyle(.secondary)
+            HStack {
+                Spacer(minLength: 0)
                 Button(action: onDismiss) {
                     Text("Dismiss").frame(minHeight: PhoneMetrics.minTouch).contentShape(Rectangle())
                 }
@@ -743,12 +751,6 @@ struct KeptNoticeView: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Dismiss the kept close")
             }
-            ForEach(notice.lines) { line in
-                Text("• \(line.kind) \(Text(line.name).italic()): \(line.reason)")
-                    .font(TypeScale.meta)
-                    .accessibilityLabel(line.text)
-            }
-            Text(notice.body).font(TypeScale.meta).foregroundStyle(.secondary)
         }
         .padding(Spacing.regular)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -756,21 +758,32 @@ struct KeptNoticeView: View {
             PhoneTone.waitingForYou.color.opacity(ChipTint.fillOpacity),
             in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.container, style: .continuous)
+                .strokeBorder(PhoneTone.waitingForYou.color.opacity(ChipTint.strokeOpacity), lineWidth: 1)
+        )
     }
 }
 
-extension View {
-    /// The close confirmation (mockup screen 2): the title names a working agent, the button stops it first.
-    func closeConfirmation(
-        _ confirmation: SessionActionsModel.CloseConfirmation?,
-        isPresented: Binding<Bool>,
-        onConfirm: @escaping () -> Void
-    ) -> some View {
-        confirmationDialog(confirmation?.title ?? "", isPresented: isPresented, titleVisibility: .visible, presenting: confirmation) { item in
-            Button(item.button, role: .destructive, action: onConfirm)
-            Button("Cancel", role: .cancel) {}
-        } message: { item in
-            Text(item.detail)
+/// A session the tower hid while closing it (`outcome_unknown`), or whose close is still on its way: the close's
+/// line or the tower's sentence, with Dismiss on a refusal.
+private struct CloseWithoutSessionView: View {
+    let row: SessionActionsModel.StopRow
+    let onDismiss: (PendingAction) -> Void
+
+    var body: some View {
+        switch row.state {
+        case .sending:
+            ContentUnavailableView(row.line ?? row.title, systemImage: "terminal")
+        case let .failed(message):
+            ContentUnavailableView {
+                Label(SessionStartText.closeNotConfirmed, systemImage: "terminal")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Dismiss") { onDismiss(row.pending) }
+                    .accessibilityLabel("Dismiss the failed close")
+            }
         }
     }
 }

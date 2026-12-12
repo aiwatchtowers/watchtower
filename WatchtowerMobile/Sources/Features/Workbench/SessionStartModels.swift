@@ -51,6 +51,8 @@ enum SessionStartText {
     /// The hub stopped part-way (spec §6): the tower's Mac finishes the close.
     static let closeOutcomeUnknown = "The tower stopped during the close. Your Mac finishes it."
     static let closeFailed = "Your tower could not close the session"
+    /// The title over a refused close whose session the tower already hid (`outcome_unknown`).
+    static let closeNotConfirmed = "Close not finished"
 
     /// A close's refusal: the update hint for an older tower, the hub's own sentence (it words the conflicts,
     /// `not_found` and the cleanup error), else the reason's sentence, else `closeFailed`.
