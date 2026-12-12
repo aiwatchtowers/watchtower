@@ -626,7 +626,7 @@ final class SettingsWiringTests: XCTestCase {
         addTeardownBlock { await held.releaseAll() }
         let defaults = try makeDefaults()
         let first = try linkedSettings(held, defaults: defaults)
-        _ = Task { await first.noteNotificationPermission(.denied) }
+        let older = Task { await first.noteNotificationPermission(.denied) }
         await held.untilSaves(1)
         XCTAssertTrue(first.applyNotificationPermission(.authorized))
         await held.release(0)
@@ -638,6 +638,9 @@ final class SettingsWiringTests: XCTestCase {
         let writes = try await deviceWrites(relaunchSpy)
         XCTAssertEqual(writes.count, 1, "the newer write is still owed after the older save landed")
         XCTAssertEqual(writes.last?.notificationsOff, false)
+        await held.releaseAll()
+        await older.value
+        await first.sendNotificationChange() // waits out the queued follow-up before the defaults go away
     }
 
     /// Round 4, fix 1: A, D, A. The Mac was sent "authorized"; a "denied" save is in flight when the reading goes
@@ -658,10 +661,60 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertFalse(settings.applyNotificationPermission(.authorized), "matches the last-sent value: nothing queued")
         await held.release(1, 2)
         await denied.value
+        await settings.sendNotificationChange() // queued behind the follow-up; finds nothing owed and saves nothing
 
         let writes = try await deviceWrites(held)
         XCTAssertEqual(writes.map(\.notificationsOff), [false, true, false], "the landed denied save is followed by authorized")
         XCTAssertEqual(defaults.object(forKey: sentKey) as? Bool, false, "last-sent is authorized")
+    }
+
+    /// Round 5: a toggle save that lands after the reading changed queues the follow-up behind it; that follow-up
+    /// failing is its own failure: the toggle stays set, no error is shown, and the reading is still owed.
+    func testAFailedFollowUpNeitherRevertsTheToggleNorShowsAnError() async throws {
+        let held = SpyTransport(failingSaves: [2, 3], holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
+        let settings = try linkedSettings(held)
+        await held.release(0)
+        await settings.noteNotificationPermission(.authorized)
+
+        let toggle = Task { await settings.setTypingRequested(true) }
+        await held.untilSaves(2)
+        XCTAssertTrue(settings.applyNotificationPermission(.denied))
+        await held.release(1, 2, 3)
+        await toggle.value
+        // Queued behind the follow-up (save 2); fails too, so the reading stays owed after both ran.
+        await settings.sendNotificationChange()
+
+        let writes = try await deviceWrites(held)
+        XCTAssertEqual(writes.map(\.notificationsOff), [false, false, true, true])
+        XCTAssertTrue(settings.typingRequested, "the toggle the Mac took stays set")
+        XCTAssertNil(settings.lastError, "the follow-up's failure is not the toggle's")
+        XCTAssertNil(settings.typingError)
+        XCTAssertTrue(settings.notificationWriteOwed, "the reading is still owed")
+    }
+
+    /// Round 5: "denied" applied (and its write queued) while a toggle save is held. The toggle save's follow-up
+    /// is skipped once the queued permission write carried the reading: no redundant save.
+    func testAQueuedPermissionWriteMakesTheFollowUpSkip() async throws {
+        let held = SpyTransport(holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
+        let settings = try linkedSettings(held)
+        await held.release(0)
+        await settings.noteNotificationPermission(.authorized)
+
+        let toggle = Task { await settings.setTypingRequested(true) }
+        await held.untilSaves(2)
+        // Applied before the toggle save lands; whichever of the follow-up and this write queues first carries the
+        // reading, and the other skips.
+        XCTAssertTrue(settings.applyNotificationPermission(.denied))
+        let denied = Task { await settings.sendNotificationChange() }
+        await held.release(1, 2, 3)
+        _ = await (toggle.value, denied.value)
+        await settings.sendNotificationChange() // queued behind the follow-up; nothing owed
+
+        let writes = try await deviceWrites(held)
+        XCTAssertEqual(writes.map(\.notificationsOff), [false, false, true], "toggle, then denied once; no third save")
+        XCTAssertFalse(settings.notificationWriteOwed)
     }
 
     /// Round 4, fix 2: a save that omits the flag (the reading unknown) drops the per-Mac last-sent value, since

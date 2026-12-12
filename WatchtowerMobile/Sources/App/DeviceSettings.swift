@@ -325,25 +325,31 @@ final class DeviceSettings {
         await sendAfterWrite?()
     }
 
-    /// Queues a `device` record write behind the others, for a choice that is the phone's own: a failure is logged
-    /// and clears the last write's stamp, so the next return to the foreground sends it. Returns whether a write ran
-    /// (a link is there to write to). With `onlyIfOwed`, the write is skipped when, its turn come, the Mac already
-    /// holds the current permission (a save ahead of it sent it again after the reading changed in flight).
+    /// Queues a `device` record write behind the others, for a choice that is the phone's own, and waits for it:
+    /// a failure is logged and clears the last write's stamp, so the next return to the foreground sends it. Returns
+    /// whether a write ran (a link is there to write to). With `onlyIfOwed`, the write is skipped when, its turn
+    /// come, the Mac already holds the current permission (a write ahead of it carried it).
     private func queueOwedWrite(_ what: String, onlyIfOwed: Bool = false) async -> Bool {
         guard linkedDevice != nil else { return false }
-        let prior = lastWrite
         var wrote = false
+        await enqueueOwedWrite(what, onlyIfOwed: onlyIfOwed) { wrote = true }.value
+        return wrote
+    }
+
+    /// Appends the write to the queue and returns at once: safe from inside a queued write, which must never await
+    /// one queued behind it. `ran` is called when the write runs, before it saves.
+    private func enqueueOwedWrite(_ what: String, onlyIfOwed: Bool, ran: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+        let prior = lastWrite
         let write = Task { [weak self] in
             await prior?.value
             guard let self, !onlyIfOwed || notificationWriteOwed else { return }
-            wrote = true
+            ran()
             guard await writeDeviceRecord() != nil else { return }
             Self.logger.warning("\(what, privacy: .public) not sent; the next return to the foreground tries again")
             defaults.removeObject(forKey: keys.lastDeviceWrite)
         }
         lastWrite = write
-        await write.value
-        return wrote
+        return write
     }
 
     /// The `device` record for the current choices, or nil while unlinked.
@@ -414,29 +420,36 @@ final class DeviceSettings {
     /// to yet.
     ///
     /// A reading that changed while the save was in flight (A, D, A: the D save lands after the reading went back to
-    /// A, which compared equal to the last-sent A and queued nothing) is saved again at once, with the current
-    /// value. It repeats only while the reading keeps changing under the save, so it cannot loop.
+    /// A, which compared equal to the last-sent A and queued nothing) queues one owed permission write at the back
+    /// of the queue, after any pending toggle (whose own write, carrying the current reading, makes it skip). Its
+    /// failure is its own (logged, the value still owed through last-sent), never this save's. A write is queued only
+    /// while the reading differs from what was just sent, so it cannot loop.
     private func writeDeviceRecord() async -> String? {
-        while let payload = devicePayload() {
-            do {
-                try await transport.save([try CloudRecordFactory.record(for: payload, modifiedAt: payload.updatedAt)])
-            } catch {
-                Self.logger.error("device record write failed: \(error.localizedDescription, privacy: .public)")
-                return "Couldn't update your tower: \(error.localizedDescription)"
+        guard let payload = devicePayload() else { return nil }
+        do {
+            try await transport.save([try CloudRecordFactory.record(for: payload, modifiedAt: payload.updatedAt)])
+        } catch {
+            Self.logger.error("device record write failed: \(error.localizedDescription, privacy: .public)")
+            return "Couldn't update your tower: \(error.localizedDescription)"
+        }
+        // An omitted flag reads as false on the hub, so the Mac no longer holds the value sent before it.
+        if let sent = payload.notificationsOff {
+            defaults.set(sent, forKey: keys.lastSentNotificationsOff)
+        } else {
+            defaults.removeObject(forKey: keys.lastSentNotificationsOff)
+        }
+        // A save that carried an older permission than the current one is not stamped: a relaunch before the
+        // newer save lands would otherwise skip it for an hour.
+        if payload.notificationsOff == notificationsOff {
+            defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
+        } else if notificationWriteOwed {
+            let followUp = enqueueOwedWrite("notification permission", onlyIfOwed: true) {}
+            // A relay route's save only queues: send it once the follow-up ran, outside the write chain.
+            Task { [weak self] in
+                await followUp.value
+                guard let self, !notificationWriteOwed else { return }
+                await sendAfterWrite?()
             }
-            // An omitted flag reads as false on the hub, so the Mac no longer holds the value sent before it.
-            if let sent = payload.notificationsOff {
-                defaults.set(sent, forKey: keys.lastSentNotificationsOff)
-            } else {
-                defaults.removeObject(forKey: keys.lastSentNotificationsOff)
-            }
-            // A save that carried an older permission than the current one is not stamped: a relaunch before the
-            // newer save lands would otherwise skip it for an hour.
-            if payload.notificationsOff == notificationsOff {
-                defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
-                return nil
-            }
-            guard notificationWriteOwed else { return nil }
         }
         return nil
     }
