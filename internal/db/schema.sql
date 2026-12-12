@@ -4175,6 +4175,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
     feedback_device TEXT NOT NULL DEFAULT '',  -- the phone that judged (hub device id); '' = the Mac (00225)
+    correction_problem TEXT NOT NULL DEFAULT '',  -- why the Mac's courier did not send a phone's correction; Mac-only, while correction_sent_at IS NULL (00225)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
     approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix

@@ -152,10 +152,10 @@ func TestJournalSource_PhoneJudgementBecomesPrecedent(t *testing.T) {
 	ok := seedJournalItem(t, d, 1, "sqlite", "", "", nil)
 	corrected := seedJournalItem(t, d, 2, "sqlite", "", "", nil)
 	at := srcT0.Add(time.Hour)
-	res, err := d.WatchmanItemFeedback(context.Background(), ok, "ok", "", at)
+	res, err := d.WatchmanItemFeedback(context.Background(), ok, "ok", "", "", at)
 	require.NoError(t, err)
 	require.True(t, res.Wrote)
-	res, err = d.WatchmanItemFeedback(context.Background(), corrected, "corrected", "redis", at)
+	res, err = d.WatchmanItemFeedback(context.Background(), corrected, "corrected", "redis", "", at)
 	require.NoError(t, err)
 	require.True(t, res.Wrote)
 

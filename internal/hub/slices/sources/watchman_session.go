@@ -164,6 +164,10 @@ type watchmanDecision struct {
 	// CorrectionSentAt is when the Mac sent the correction to a session
 	// (typed into it, or a new one started with it); absent until then.
 	CorrectionSentAt *wire.Time `json:"correction_sent_at,omitempty"`
+	// CorrectionProblem is why the Mac's courier did not send it ("Not
+	// sent" on the phone); absent once sent, never tried, or from a Mac
+	// that does not report it.
+	CorrectionProblem string `json:"correction_problem,omitempty"`
 }
 
 // watchmanMerging is the project's auto_merge: Source is "project" for its
@@ -289,6 +293,7 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 		w.Question = clipWatchman(watchman.Redact(d.Question), watchmanEvidenceLimit)
 		w.Choice = clipWatchman(watchman.Redact(d.Choice), watchmanEvidenceLimit)
 		w.FeedbackText = clipWatchman(d.Text, watchmanWhyLimit)
+		w.CorrectionProblem = clipWatchman(d.CorrectionProblem, watchmanWhyLimit)
 		if d.CorrectionSentAt != nil {
 			w.CorrectionSentAt = &wire.Time{Time: *d.CorrectionSentAt}
 		}

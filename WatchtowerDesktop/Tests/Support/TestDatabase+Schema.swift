@@ -2673,7 +2673,7 @@ CREATE TABLE IF NOT EXISTS "watchman_items" (
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
     fix_requested_at TEXT,
-    workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT, feedback_device TEXT NOT NULL DEFAULT '',  -- merge: the item's repository, read once at queue time (NULL = the home folder)
+    workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT, feedback_device TEXT NOT NULL DEFAULT '', correction_problem TEXT NOT NULL DEFAULT '',  -- merge: the item's repository, read once at queue time (NULL = the home folder)
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE TABLE IF NOT EXISTS watchman_relevance (
