@@ -1705,6 +1705,24 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertEqual(other.args("merge").count, 1)
     }
 
+    /// `settings set` exited 0, its reply unreadable: the sheet says so (showing what is stored), arms nothing.
+    func testUnreadableSettingsReplyIsNotTakenForStored() async throws {
+        let runner = Runner()
+        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "off", source: "default", reviews: [:]))
+        runner.reply("merge", "not json")
+        runner.on("merge") {
+            runner.reply("settings", WatchmanSetupFixtures.settings(
+                autoMerge: "all", source: "project", reviews: SetupFixtures.mockupReviews))
+        }
+        let center = center(runner, Store(Self.target("Ship it", ["Tests pass"], revision: 3)))
+        let model = try await openedTarget(center)
+        model.mergePick = .all
+        await center.confirmShown()
+        XCTAssertEqual(runner.args("arm"), [])
+        XCTAssertEqual(center.sheetError, Copy.saveFailed(Copy.replyUnreadable))
+        XCTAssertEqual(model.reviews, .fixed(SetupFixtures.mockupReviews), "what is stored now is shown")
+    }
+
     /// Go found who approves unset because a workbench merge moved the target
     /// to another project meanwhile: Reload reads that project, and the
     /// approvers picked then are stored there, not on the project gone.
