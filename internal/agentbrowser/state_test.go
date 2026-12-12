@@ -1,6 +1,7 @@
 package agentbrowser
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,10 +11,15 @@ import (
 )
 
 // Export follows @playwright/mcp's contract: the tool writes the state to
-// the file named in OutputDir and answers with a link to it. The layer
-// reads the file, keeps the state in memory and removes the file at once.
+// the absolute file named in OutputDir and answers with a link relative to
+// its own cwd. The layer reads the file it named (never the link), keeps
+// the state in memory and removes the file at once.
 func TestExportState_ReadsLinkedFileAndRemovesIt(t *testing.T) {
 	st := newStub(t, nil)
+	// Deeper than the child's cwd (the temp dir), so the printed link is
+	// "out/nested/…" relative to that cwd, not to OutputDir.
+	st.opts.OutputDir = filepath.Join(st.opts.OutputDir, "nested")
+	require.NoError(t, os.MkdirAll(st.opts.OutputDir, 0o700))
 	s := st.start(t)
 
 	state, err := s.ExportState(testCtx(t))
@@ -35,39 +41,38 @@ func TestExportState_ReadsLinkedFileAndRemovesIt(t *testing.T) {
 	require.JSONEq(t, exportedState, st.starts(t)[1].State)
 }
 
-// A link that points outside OutputDir is refused, never read; the state
-// stays what it was and the file the layer named is removed.
-func TestExportState_RefusesLinkOutsideOutputDir(t *testing.T) {
-	outside := filepath.Join(t.TempDir(), "elsewhere.json")
-	require.NoError(t, os.WriteFile(outside, []byte(`{"cookies":[],"origins":[]}`), 0o600))
-	st := newStub(t, map[string]string{stubExportLinkEnv: outside})
-	st.opts.StorageState = []byte(initialState)
+// A timed-out export can still land after the call gave up: the child
+// writes the plaintext state later. Stop removes it once the child is gone.
+func TestExportState_LateFileRemovedOnStop(t *testing.T) {
+	st := newStub(t, map[string]string{stubExportLateEnv: "1"})
+	events := st.notify(t)
 	s := st.start(t)
 
-	_, err := s.ExportState(testCtx(t))
-	require.ErrorContains(t, err, "outside the output dir")
-	require.FileExists(t, outside, "not touched")
-	left, err := os.ReadDir(st.opts.OutputDir)
-	require.NoError(t, err)
-	require.Empty(t, left)
+	ctx, cancel := context.WithCancel(testCtx(t))
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.ExportState(ctx)
+		errc <- err
+	}()
+	events.waitFor(t, "call", storageStateTool)
+	cancel()
+	require.ErrorIs(t, <-errc, context.Canceled)
 
-	_, err = s.Call(testCtx(t), "crash", nil)
-	require.ErrorIs(t, err, ErrRestarted)
-	require.JSONEq(t, initialState, st.starts(t)[1].State, "the refused export changed nothing")
+	s.Stop()
+	left, err := filepath.Glob(filepath.Join(st.opts.OutputDir, exportFilePrefix+"*"))
+	require.NoError(t, err)
+	require.Empty(t, left, "the late export is collected once the child is gone")
 }
 
-// A relative link resolves against OutputDir; one climbing out with ".."
-// is refused.
-func TestExportPath(t *testing.T) {
-	dir := filepath.Join(string(filepath.Separator), "out")
-	p, err := exportPath(dir, "Saved storage state to [storage-state.json](state-1.json)")
-	require.NoError(t, err)
-	require.Equal(t, filepath.Join(dir, "state-1.json"), p)
+// A leftover export from an earlier, abandoned call is removed before the
+// next export.
+func TestExportState_RemovesLeftoversFirst(t *testing.T) {
+	st := newStub(t, nil)
+	s := st.start(t)
+	stale := filepath.Join(st.opts.OutputDir, exportFilePrefix+"stale.json")
+	require.NoError(t, os.WriteFile(stale, []byte(exportedState), 0o600))
 
-	_, err = exportPath(dir, "Saved to [x](../etc/state.json)")
-	require.ErrorContains(t, err, "outside the output dir")
-	_, err = exportPath(dir, "Saved to [x](/out-other/state.json)")
-	require.ErrorContains(t, err, "outside the output dir")
-	_, err = exportPath(dir, "no link here")
-	require.ErrorContains(t, err, "no file link")
+	_, err := s.ExportState(testCtx(t))
+	require.NoError(t, err)
+	require.NoFileExists(t, stale)
 }

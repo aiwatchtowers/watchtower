@@ -39,6 +39,9 @@ func startTestProc(t *testing.T, mode string) *proc {
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		_ = stdout.Close()
+		p.mu.Lock()
+		p.signal = syscall.Kill // a test may have swapped in a recorder
+		p.mu.Unlock()
 		p.killGroup() // a no-op once reaped
 		<-p.done
 	})

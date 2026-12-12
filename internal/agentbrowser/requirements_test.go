@@ -68,7 +68,13 @@ func TestCheckRequirements(t *testing.T) {
 // macOS: a copy elsewhere (~/Applications, a google-chrome on PATH) is one
 // the child would not find.
 func TestChromeInstalledAt(t *testing.T) {
-	require.Equal(t, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", chromeChannelPath)
+	for goos, want := range map[string]string{
+		"darwin":  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"linux":   "/opt/google/chrome/chrome",
+		"windows": "",
+	} {
+		require.Equal(t, want, chromeChannelPath(goos), goos)
+	}
 
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "Google Chrome")

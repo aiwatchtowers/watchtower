@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -32,12 +33,25 @@ type requirements struct {
 }
 
 // chromeChannelPath is where Playwright's chrome channel (--browser
-// chrome) launches Google Chrome on macOS: the one path it tries.
-const chromeChannelPath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+// chrome) launches Google Chrome on goos: the one path it tries; "" where
+// the browser is not supported.
+func chromeChannelPath(goos string) string {
+	switch goos {
+	case "darwin":
+		return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	case "linux":
+		return "/opt/google/chrome/chrome"
+	default:
+		return ""
+	}
+}
 
 // chromeInstalledAt reports whether a regular file is at path.
 func chromeInstalledAt(path string) func() bool {
 	return func() bool {
+		if path == "" {
+			return false
+		}
 		info, err := os.Stat(path)
 		return err == nil && info.Mode().IsRegular()
 	}
@@ -67,7 +81,7 @@ func systemRequirements() requirements {
 			}
 			return string(out), nil
 		},
-		ChromeInstalled: chromeInstalledAt(chromeChannelPath),
+		ChromeInstalled: chromeInstalledAt(chromeChannelPath(runtime.GOOS)),
 	}
 }
 

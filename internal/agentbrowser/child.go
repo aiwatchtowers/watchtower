@@ -124,6 +124,13 @@ type Session struct {
 
 	callMu sync.Mutex // one call at a time, restart included
 
+	// launches counts recoveries between taking the crashed child and
+	// installing (or stopping) the fresh one; Add only under mu while not
+	// closed, so close's Wait sees every one. done closes once the first
+	// close has ended the child and every such relaunch.
+	launches sync.WaitGroup
+	done     chan struct{}
+
 	mu        sync.Mutex // guards the fields below; never held across I/O
 	child     *child
 	closed    bool
@@ -140,6 +147,7 @@ type child struct {
 	stdout  io.Closer
 	release func() // the storage state file
 	after   func(time.Duration) <-chan time.Time
+	outDir  string // where its exports land; leftovers are removed once it is gone
 	once    sync.Once
 }
 
@@ -148,6 +156,9 @@ type child struct {
 // group is killed. Then the leader is reaped (its exit kills any group
 // straggler first) and the state file released. Safe on a dead child and
 // from several goroutines; every caller returns once the child is gone.
+// An export the child wrote after its caller gave up (a cancelled or timed
+// out call) is plaintext state: once the child is gone nothing writes it
+// again, so it is removed then.
 func (c *child) stop() {
 	c.once.Do(func() {
 		// The pipes first: closing them fails any call in flight at
@@ -164,6 +175,7 @@ func (c *child) stop() {
 		}
 		<-c.proc.done
 		c.release()
+		removeExportLeftovers(c.outDir)
 	})
 }
 
@@ -200,7 +212,7 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 		opts.OutputDir = dir
 	}
 	life, cancel := context.WithCancel(context.Background())
-	s := &Session{opts: opts, life: life, cancel: cancel, state: opts.StorageState}
+	s := &Session{opts: opts, life: life, cancel: cancel, state: opts.StorageState, done: make(chan struct{})}
 	c, err := s.launch(ctx, s.state)
 	if err != nil {
 		cancel()
@@ -233,7 +245,7 @@ func (s *Session) launch(ctx context.Context, state []byte) (*child, error) {
 		sf.release()
 		return nil, &LaunchError{Err: err}
 	}
-	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after}
+	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, outDir: s.opts.OutputDir}
 	client := mcp.NewClient(&mcp.Implementation{Name: "watchtower-browser", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
@@ -357,17 +369,22 @@ func browserClosed(res *mcp.CallToolResult) bool {
 	return false
 }
 
-// pageURL is the "Page URL: ..." of a result's page-state section; "" when
-// it has none.
+// pageURL is the page of a result's tab section: @playwright/mcp renders it
+// as a "### " heading whose first line is "- Page URL: <url>". Only that
+// line counts, and only its first occurrence: the section's later lines
+// (a snapshot, console or network text) are page-controlled and may carry
+// the same text. "" when the result has no such section.
 func pageURL(res *mcp.CallToolResult) string {
-	u := ""
-	for _, line := range strings.Split(resultText(res), "\n") {
-		line = strings.TrimPrefix(strings.TrimSpace(line), "- ")
-		if rest, ok := strings.CutPrefix(line, "Page URL: "); ok {
-			u = strings.TrimSpace(rest)
+	lines := strings.Split(resultText(res), "\n")
+	for i := 1; i < len(lines); i++ {
+		if !strings.HasPrefix(lines[i-1], "### ") {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(lines[i], "- Page URL: "); ok {
+			return strings.TrimSpace(rest)
 		}
 	}
-	return u
+	return ""
 }
 
 func resultText(res *mcp.CallToolResult) string {
@@ -399,30 +416,22 @@ func (s *Session) recoverCrash(ctx context.Context, crashed *child, tool string)
 	}
 	s.lastCrash = now
 	state, lastURL := s.state, s.lastURL
+	s.launches.Add(1)
 	s.mu.Unlock()
 
-	crashed.stop()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopRecovery := context.AfterFunc(s.life, cancel)
 	defer stopRecovery()
 
-	fresh, err := s.launch(ctx, state)
+	fresh, err := s.relaunch(ctx, crashed, state)
 	if err != nil {
-		s.close()
+		s.close() // after relaunch's Done: close waits for launches
 		if s.life.Err() == nil {
 			s.logf("browser crashed during %s and did not restart: session closed", tool) // err (child stderr) goes to the caller only
 		}
-		return fmt.Errorf("%w: restarting the browser after a crash: %w", ErrClosed, err)
+		return fmt.Errorf("%w: restarting the browser after a crash (during %s): %w", ErrClosed, tool, err)
 	}
-	s.mu.Lock()
-	if s.closed { // Stop ran during the relaunch
-		s.mu.Unlock()
-		fresh.stop()
-		return fmt.Errorf("%w: during %s", ErrClosed, tool)
-	}
-	s.child = fresh
-	s.mu.Unlock()
 	s.logf("browser crashed during %s: restarted with %d bytes of storage state", tool, len(state))
 
 	if lastURL != "" {
@@ -434,12 +443,38 @@ func (s *Session) recoverCrash(ctx context.Context, crashed *child, tool string)
 	return fmt.Errorf("%w (during %s)", ErrRestarted, tool)
 }
 
+// errStoppedDuringRelaunch is a relaunch that Stop overtook.
+var errStoppedDuringRelaunch = errors.New("the session stopped during the relaunch")
+
+// relaunch stops the crashed child and installs a fresh one on state. It
+// holds one s.launches slot (taken by the caller) until the fresh child is
+// installed or stopped, so a Stop meanwhile returns only once both
+// children are gone.
+func (s *Session) relaunch(ctx context.Context, crashed *child, state []byte) (*child, error) {
+	defer s.launches.Done()
+	crashed.stop()
+	fresh, err := s.launch(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.closed { // Stop ran during the handshake
+		s.mu.Unlock()
+		fresh.stop()
+		return nil, errStoppedDuringRelaunch
+	}
+	s.child = fresh
+	s.mu.Unlock()
+	return fresh, nil
+}
+
 // ExportState returns the browser's current storage state and keeps it as
 // the state a restart starts from. The child writes it to a fresh file in
 // OutputDir; the file is read, checked and removed at once.
 func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	s.callMu.Lock()
 	defer s.callMu.Unlock()
+	removeExportLeftovers(s.opts.OutputDir) // from a call that gave up earlier
 	name, err := newExportFile(s.opts.OutputDir)
 	if err != nil {
 		return nil, err
@@ -452,11 +487,10 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	if res.IsError {
 		return nil, fmt.Errorf("exporting the storage state: the browser refused (%d bytes of error)", len(resultText(res)))
 	}
-	path, err := exportPath(s.opts.OutputDir, resultText(res))
-	if err != nil {
-		return nil, fmt.Errorf("exporting the storage state: %w", err)
-	}
-	state, err := readExport(path)
+	// The file read is the absolute name passed in, which @playwright/mcp
+	// writes exactly; the answer's link (relative to the child's cwd) is
+	// not used.
+	state, err := readExport(name)
 	if err != nil {
 		return nil, fmt.Errorf("exporting the storage state: %w", err)
 	}
@@ -469,12 +503,20 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 // Stop ends the child (gracefully, then with its group) and drops its
 // storage state file. Later calls return ErrClosed; Stop is safe to call
 // more than once, while a call runs (that call returns ErrClosed) and
-// while a recovery relaunches (the relaunch is cancelled).
+// while a recovery relaunches (the relaunch is cancelled). Every Stop
+// returns only once the child and any relaunched child are gone.
 func (s *Session) Stop() { s.close() }
 
-// close marks the session closed, cancels s.life and stops the child.
+// close marks the session closed, cancels s.life, stops the child and
+// waits for any relaunch in flight. A later close waits for the first.
+// s.mu is never held while waiting.
 func (s *Session) close() {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		<-s.done
+		return
+	}
 	s.closed = true
 	c := s.child
 	s.child = nil
@@ -483,6 +525,8 @@ func (s *Session) close() {
 	if c != nil {
 		c.stop()
 	}
+	s.launches.Wait()
+	close(s.done)
 }
 
 func (s *Session) isClosed() bool {

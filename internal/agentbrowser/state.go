@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 
 	"watchtower/internal/fsutil"
 )
@@ -53,26 +51,18 @@ func newExportFile(dir string) (string, error) {
 	return filepath.Join(dir, exportFilePrefix+hex.EncodeToString(b[:])+".json"), nil
 }
 
-// markdownLink finds a Markdown link's target: "[text](target)".
-var markdownLink = regexp.MustCompile(`\]\(([^)\s]+)\)`)
-
-// exportPath is the file the storage-state tool's answer links to,
-// resolved against dir and refused unless it lies inside dir.
-func exportPath(dir, answer string) (string, error) {
-	m := markdownLink.FindStringSubmatch(answer)
-	if m == nil {
-		return "", fmt.Errorf("the storage-state answer has no file link (%d bytes)", len(answer))
+// removeExportLeftovers removes every export file in dir: the plaintext
+// state of a call that gave up before the child wrote it. dir is the
+// caller's output dir (not under the temp sweep), so this is the only
+// collector. A dir of "" holds none.
+func removeExportLeftovers(dir string) {
+	if dir == "" {
+		return
 	}
-	p := m[1]
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(dir, p)
+	names, _ := filepath.Glob(filepath.Join(dir, exportFilePrefix+"*")) // only ErrBadPattern, never for this pattern
+	for _, name := range names {
+		_ = os.Remove(name)
 	}
-	p = filepath.Clean(p)
-	rel, err := filepath.Rel(filepath.Clean(dir), p)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("the storage-state file is outside the output dir")
-	}
-	return p, nil
 }
 
 // readExport reads the exported state at path (a regular file only) and
