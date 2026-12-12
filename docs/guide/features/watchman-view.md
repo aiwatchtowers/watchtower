@@ -13,7 +13,7 @@ Talk to Watchman about the goal: ask how far it is, or ask it to change the goal
 ### The side panel
 - **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.
 - **Done when · 2/5**, with **Edit**: each criterion as met, not met or open. Click one for why, its evidence and its history.
-- **Decisions**, with a link to this session's journal: Watchman's latest decisions, the newest marked "new". Click one for the question, the answer, how sure it was, and **In chat ›**.
+- **Decisions**, with **Journal ›**: Watchman's latest decisions, the newest marked "new". Click one for the question, the answer, how sure it was, and **In chat ›**.
 - **Plan**, with **Report ›**: the tasks under the goal, with their stage. Click one for what its agent does now, its review rounds and **Diff ›**.
 - **Merging**: who merges, set per project (**Project ›**).
 
@@ -24,7 +24,7 @@ The line under the goal opens the whole picture: the counters, a table of tasks 
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
 
 ### On the iPhone
-A session handed over with a goal opens a Watchman chat on the phone, with the goal, Progress and the criteria one tap away. **Hand to Watchman** is in the session's **⋯** menu. **OK** and **Correct…** on a decision work there too: the phone sends your judgement, and the first one wins, wherever it was made. A correction is typed into the session only by your Mac, only into the live session, and only while the phone may type into it; otherwise the decision says "Not sent — …" with the reason, and you retry it in the journal on your Mac.
+A session handed over with a goal opens a Watchman chat on the phone, with the goal, Progress and the criteria one tap away. **Hand to Watchman** is in the session's **⋯** menu. **OK** and **Correct…** on a decision work there too: the phone sends your judgement, and the first one wins, wherever it was made. A correction is typed into the session only by your Mac, only into the live session, and only while the phone may type into it; Until your Mac reports, the phone says "Saved. Your tower sends it to the session when it can."; if your Mac could not send it, the decision says "Not sent — …" with the reason, and you press **Retry** in the journal on your Mac.
 
 ## Using it
 <!-- learn: none -->

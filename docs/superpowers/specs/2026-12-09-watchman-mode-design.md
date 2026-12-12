@@ -113,6 +113,7 @@ Mirrored into `schema.sql`,
 | `watchman_arming` | the owner (CLI, hub, `HandOver`, `TakeBack`), goal reached (§5), `PruneWatchmanArming` | Goal reached deletes the arming rows of every session armed on the target (and the target's own row), each only if its `armed_at` is the one the judge read (a Take back + Undo in between re-armed it with a new `armed_at` and wins). |
 | `watchman_takebacks` | `TakeBack` (insert or replace, same transaction as the delete), `UndoTakeBack` (delete, same transaction as the restore), `watchman_upkeep` prune (rows older than 38 s), a new hand-over of the session (deletes its row) | Each write is one transaction with the arming change it belongs to; Undo after a prune or a new hand-over finds no row and is refused ("Too late to undo"). |
 | the Watchman chat messages (one conversation per goal) | owner turns (chat engine, turn lock), the twin's decision lines (§4), the goal-reached report (§5) | Plain inserts ordered by `created_at`; a decision line never takes the turn lock and never edits a turn's row. |
+| the goal's `watchman_goal` chat and its drafts, cleared | the orchestrator's `watchmangoal.ClearTx` and the table `watchman_cleared_goals` (#2731, not built here) | Deletes the goal's `watchman_goal` chat and its drafts in one transaction; a chat opened before the goal stays. |
 
 **Failures.** Every write is one transaction: a crash mid-write leaves the old
 goal, criteria and arming intact. A target deleted → the goal, criteria and
