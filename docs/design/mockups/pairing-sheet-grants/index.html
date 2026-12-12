@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pairing sheet grants</title>
+<meta name="claude:search" content="Mockup of a macOS app's phone pairing sheet that shows what a newly linked iPhone may do: typing, starting sessions, permission prompts, chat and alerts, plus the phone's push state, last contact and app version. Three frames: the code check, the linked step with live switches, and the same phone row in settings.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ececec,#1e1e1e);--win:light-dark(#fff,#2a2a2a);--ink:light-dark(#1d1d1f,#f2f2f2);--sec:light-dark(#6e6e73,#a1a1a6);--ter:light-dark(#a1a1a6,#6e6e73);--line:light-dark(#e3e3e6,#3a3a3c);--row:light-dark(#f6f6f7,#323234);--acc:#0a84ff;--ok:#28a745;--warn:#c27c0e;--err:#d70015;--new:light-dark(#fff4cc,#4a3d0f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;overflow-x:clip}
+header{padding:28px max(4vw,16px) 8px;max-width:1240px;margin:auto}
+h1{font-size:34px;line-height:1.05;margin:0 0 8px;font-weight:650}
+header p{margin:0;color:var(--sec);max-width:70ch;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:24px;padding:20px max(4vw,16px) 40px;max-width:1240px;margin:auto;align-items:start}
+figure{margin:0}
+figcaption{font-size:13px;color:var(--sec);margin:0 0 8px}
+figcaption b{color:var(--ink)}
+.sheet{background:var(--win);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.18),0 0 0 .5px rgba(0,0,0,.2);padding:24px;max-width:420px;text-align:center}
+.sheet h2{font-size:17px;margin:0 0 6px;font-weight:600}
+.sheet h2.ok{color:var(--ok)}
+.s{color:var(--sec)}
+.code{font-size:34px;font-weight:600;letter-spacing:8px;font-variant-numeric:tabular-nums;margin:10px 0}
+.btns{display:flex;gap:8px;justify-content:center;margin-top:16px}
+.btn{border-radius:6px;padding:4px 14px;font-size:13px;border:.5px solid var(--line);background:var(--row);color:var(--ink)}
+.btn.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+.box{text-align:left;background:var(--row);border-radius:8px;padding:10px 12px;margin-top:14px}
+.box h3{font-size:12px;font-weight:600;color:var(--sec);margin:0 0 6px}
+.g{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:baseline;font-size:12px}
+.g .l{color:var(--sec)}
+.g .l.req{color:var(--acc)}
+.g small{display:block;color:var(--ter);font-size:11px}
+.q{color:var(--acc);font-size:12px}
+.q.r{color:var(--err)}
+.sw{width:26px;height:15px;border-radius:8px;background:var(--line);position:relative;display:inline-block;vertical-align:middle}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.sw.on{background:var(--ok)}.sw.on::after{left:13px}
+.lines{text-align:left;font-size:12px;margin-top:10px;display:grid;gap:3px}
+.lines .w{color:var(--warn)}
+.new{background:var(--new);border-radius:4px;padding:0 3px}
+.row{background:var(--win);border-radius:10px;box-shadow:0 0 0 .5px var(--line);padding:12px 14px;max-width:560px}
+.top{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.top .n{flex:1}
+.chip{font-size:11px;border-radius:10px;padding:1px 8px;background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.notes{max-width:1240px;margin:auto;padding:0 max(4vw,16px) 48px}
+.notes h2{font-size:20px;margin:0 0 8px}
+.notes ul{margin:0;padding-left:20px;max-width:80ch}
+.notes li{margin-bottom:6px}
+.mark{font-size:13px;color:var(--sec)}
+</style>
+</head>
+<body>
+<header>
+<h1>Pairing sheet: what the phone may do</h1>
+<p>Settings → Mobile → Link a phone…. While linking, the sheet lists every grant the phone will have, and the linked step lets you set them on the spot. The same new lines (alerts, last contact, version) appear on the phone row in Settings. Highlighted text is new.</p>
+</header>
+
+<div class="grid">
+
+<figure>
+<figcaption><b>1. Code check</b>: before Link, what the phone gets</figcaption>
+<div class="sheet">
+<h2>Link “iPhone A”?</h2>
+<div class="s">Check that your iPhone shows the same code</div>
+<div class="code">4 8 1 7</div>
+<div class="box"><h3 class="new">After Link, this phone</h3>
+<div class="g">
+<span class="l">Sees this Mac's board and sessions</span><span>Yes</span>
+<span class="l">Chat<small>Ask the AI from the phone</small></span><span>On</span>
+<span class="l req">Typing into sessions<small>The phone asks for it</small></span><span>Off</span>
+<span class="l">Starting sessions<small>Needs typing</small></span><span>Off</span>
+<span class="l">Permission prompts<small>Approve commands, one at a time</small></span><span>Off</span>
+</div>
+<div class="lines s new">You can allow the rest after Link, here or in Settings → Mobile.</div>
+</div>
+<div class="btns"><span class="btn">Refuse</span><span class="btn p">Link</span></div>
+</div>
+</figure>
+
+<figure>
+<figcaption><b>2. Linked</b>: the same grants, live</figcaption>
+<div class="sheet">
+<h2 class="ok">Linked iPhone A</h2>
+<div class="s">It shows this Mac's board and sessions now.</div>
+<div class="box"><h3 class="new">What iPhone A may do</h3>
+<div class="g">
+<span class="l req">Asks to type into sessions</span><span class="q">Allow…</span>
+<span class="l">Starting sessions needs typing</span><span class="q" style="opacity:.4">Allow…</span>
+<span class="l">Permission prompts off</span><span class="q">Allow…</span>
+<span class="l">Chat<small>Chat on this iPhone: ask, approve with Permissions</small></span><span class="sw on"></span>
+</div>
+<div class="lines new">
+<span class="w">Alerts: no push token yet. Open Watchtower on the iPhone and allow notifications.</span>
+<span class="s">Work alerts: on (set on the phone)</span>
+<span class="s">In touch just now · iPhone 18 Pro · Watchtower 0.31.0</span>
+</div>
+</div>
+<div class="btns"><span class="btn p">Done</span></div>
+</div>
+</figure>
+
+<figure>
+<figcaption><b>3. Settings → Mobile → Phones</b>: today's row plus the new lines</figcaption>
+<div class="row">
+<div class="top"><span class="n">iPhone A<br><span class="s" style="font-size:12px">Linked 12 Dec · Same Apple ID</span></span><span class="chip">Relay</span></div>
+<div class="lines new">
+<span class="s">Alerts: delivered · last push 3 min ago</span>
+<span class="s">Work alerts: on (set on the phone)</span>
+<span class="s">In touch 2 min ago · iPhone 18 Pro · Watchtower 0.31.0</span>
+</div>
+<div class="g" style="margin-top:10px">
+<span class="l">Typing allowed</span><span class="q r">Revoke</span>
+<span class="l">Starting sessions allowed</span><span class="q r">Revoke</span>
+<span class="l">Permission prompts off</span><span class="q">Allow…</span>
+<span class="l">Chat<small>Chat on this iPhone: ask, approve with Permissions</small></span><span class="sw on"></span>
+</div>
+</div>
+</figure>
+
+</div>
+
+<section class="notes">
+<h2>What is behind it</h2>
+<ul>
+<li>Frame 1 is read-only: the hub learns about the phone's requests (typing, permission prompts) from its device record, so a request the phone made is shown in blue as in Settings today.</li>
+<li>Frame 2 uses the same Allow… confirmations and Revoke as the Settings row: one write path (<code>hub allow</code>), nothing new to agree on.</li>
+<li>Alerts line comes from the push health work in #2837 (no token, delivered, notifications off on the iPhone, APNs refused). Until it lands the line shows today's alerts outcome.</li>
+<li>Last contact, model and app version: the phone already sends model and app version in its device record, but the hub keeps neither, and it keeps last contact only for the whole hub. Go work: store them per phone and add them to <code>hub status --json</code>.</li>
+<li>Work alerts is the phone's own switch (<code>work_alerts_off</code>); the Mac shows it, it does not change it.</li>
+</ul>
+<p class="mark">Sample phone name, code and times.</p>
+</section>
+</body>
+</html>
