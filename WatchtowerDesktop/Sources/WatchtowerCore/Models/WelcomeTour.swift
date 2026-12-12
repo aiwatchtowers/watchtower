@@ -23,10 +23,12 @@ package struct WelcomeTourModule: Codable, Equatable, Sendable {
     package let underTheHood: String
     package let needs: String
     package let features: [WelcomeTourFeature]
+    /// The module's user-guide page, a repo path under `docs/guide/`.
+    package let guide: String
     package let opens: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, hook, what, example, needs, features, opens
+        case id, name, hook, what, example, needs, features, guide, opens
         case underTheHood = "under_the_hood"
     }
 }
