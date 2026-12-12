@@ -10,7 +10,7 @@
 > proposed change that would break a guard test or remove a contract must be
 > raised as a question before touching code.
 
-**Module:** `internal/watchman/` + `internal/watchmanact/` + `internal/askanswer/` (the answer write) + `internal/db/watchman*.go` + `internal/db/migrations/00198_watchman.sql` … `00211_watchman_instructions.sql`, `00212_watchman_stalls.sql`, `00215_watchman_autofinish.sql`, `00216_watchman_stall_restart.sql`, `00221_watchman_workbench_instruction.sql` + `internal/daemon/watchman*.go` + `cmd/watchman*.go` + `cmd/workbench_watchman_guard.go` + `internal/devpack/workbench_settings.go` (the guard's hook entry) + `internal/tools/workbench_watchman.go` (wait points, finish gate) + `internal/watchmanact/stall.go` (the stall watch) + `internal/watchmanact/{merge,relevance,drive,starts,stall_restart}.go` (autofinish)
+**Module:** `internal/watchman/` + `internal/watchmanact/` + `internal/askanswer/` (the answer write) + `internal/db/watchman*.go` + `internal/db/migrations/00198_watchman.sql` … `00211_watchman_instructions.sql`, `00212_watchman_stalls.sql`, `00215_watchman_autofinish.sql`, `00216_watchman_stall_restart.sql`, `00221_watchman_workbench_instruction.sql`, `00224_watchman_goals.sql`, `00229_watchman_feedback_device.sql` + `internal/daemon/watchman*.go` + `cmd/watchman*.go` + `cmd/workbench_watchman_guard.go` + `internal/devpack/workbench_settings.go` (the guard's hook entry) + `internal/tools/workbench_watchman.go` (wait points, finish gate) + `internal/watchmanact/stall.go` (the stall watch) + `internal/watchmanact/{merge,relevance,drive,starts,stall_restart}.go` (autofinish)
 **Last full audit:** 2026-11-18 (phase 2: WATCHMAN-01, -02, -04, -05 added; -03 and -06 amended)
 **Owner approval:** reaches-the-goal spec `docs/superpowers/specs/2026-12-08-watchman-reaches-the-goal-design.md` (#2705; contract changes are the twin's, WATCHMAN-01 amended, ask #2196); autofinish spec `docs/superpowers/specs/2026-12-01-watchman-autofinish-design.md` (#2525; spec approved ask #2002, boundary ask #1998); tuning spec `docs/superpowers/specs/2026-11-21-watchman-tuning-design.md` (ask #1705; instructions, learning up front, the stall watch); spec `docs/superpowers/specs/2026-11-16-watchman-design.md` (ask #1385; contracts ask #1373; Sleep-only phase 2 ask #1578; D47 ask #1583, WATCHMAN-04 amendment ask #1591); plan `docs/superpowers/plans/2026-11-18-watchman-phase-2.md` (ask #1588); feature note `docs/features/watchman.md`.
 
@@ -108,6 +108,33 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 
 **Locked since:** 2026-11-16
 
+## WATCHMAN-07 — a criterion's verdict is written only by the judge
+
+**Status:** Enforced (Go).
+
+**Observable:** The verdict, `why`, `evidence` and `judged_at` of a goal's criterion (`watchman_criteria`) are written only by the judge (`internal/watchmanact/judge.go`), by compare-and-set on the goal's revision. No owner write, chat tool, phone action or other code sets one. An owner's edit of a criterion's text resets it to `open` and logs an `owner_edit` event; an unchanged text keeps its verdict.
+
+**Why locked:** The verdicts decide when a goal is reached and the session is given back; a verdict anyone else could set would end the work without the evidence the judge checks.
+
+**Test guards:**
+- `internal/watchmanact/judge_test.go::TestWATCHMAN07_OnlyJudgeWritesVerdicts` (no other non-test file writes the verdict columns)
+- `internal/watchmangoal/goal_test.go::TestWATCHMAN07_EditResetsVerdict` (a changed text starts `open` with an `owner_edit` event)
+
+**Locked since:** 2026-12-12
+
+## WATCHMAN-08 — a reached goal gives the session back and does nothing else
+
+**Status:** Enforced (Go).
+
+**Observable:** When every criterion is met and the plan is finished, Watchman deletes the goal's arming rows (compare-and-set on `armed_at`), sets `reached_at`, posts the report and notifies the owner. It never merges and never closes or finishes a session; merging stays under WATCHMAN-01's gate.
+
+**Why locked:** Reaching a goal is a reading of the state, not a license to act; a merge or a finish from there would bypass the merge gate and the owner's finish.
+
+**Test guards:**
+- `internal/watchmanact/goal_reached_test.go::TestWATCHMAN08_GoalReachedDisarmsOnly`
+
+**Locked since:** 2026-12-12
+
 ## WATCHMAN-09 — the owner's reviews stay his, and nothing is handed over before he chose
 
 **Status:** Enforced (Go): the hand-over and the twin.
@@ -132,6 +159,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 
 ## Changelog
 
+- 2026-12-12 — Watchman mode (#2732, spec `docs/superpowers/specs/2026-12-09-watchman-mode-design.md`, mockups approved in ask #2250): **WATCHMAN-07 and WATCHMAN-08 added** with their guards; additive, no existing entry or guard changed. The module line gains migrations 00224 and 00229.
 - 2026-12-12 — owner feedback from the phone (#2732, Task 10b): additive, no guard relaxed — WATCHMAN-03's feedback gains a second writer, the hub action `watchman_feedback` (grant: permissions) through `db.WatchmanItemFeedback`, on the Desktop's predicate (a drift guard reads the Swift query); the first judgement wins, the other side gets `judged` or writes nothing. Guards added: `TestJournalSource_PhoneJudgementBecomesPrecedent`, `TestWatchmanItemFeedback_SamePredicateAsTheDesktop`; `TestWatchmanActGrant` extended to the eighth kind.
 - 2026-12-10 — the twin's half of WATCHMAN-09 (#2732, Task 12b): additive, no guard relaxed — the twin parks a design, spec or plan review the project leaves to the owner with no model call, also while learning, and re-reads the setting in the answer's transaction; guards `TestWATCHMAN09_OwnersReviewIsParked`, `TestWATCHMAN09_SwitchDuringTheDecision` and `TestWATCHMAN09_SwitchDuringTheLabel` added. The learning guards (`TestTwin_DoesNotLeaseWhileLearning`) are unchanged: their projects store no `me`.
 - 2026-12-10 — who approves the design, the spec and the plan (#2732, spec `docs/superpowers/specs/2026-12-10-watchman-checkpoints-design.md`, approved in ask #2347): **WATCHMAN-09 added** with its hand-over guards; `TestMCP_NoWatchmanSettingsWrite` made stricter (the three keys and `StoreWatchmanReviews`). No other entry or guard changed.
