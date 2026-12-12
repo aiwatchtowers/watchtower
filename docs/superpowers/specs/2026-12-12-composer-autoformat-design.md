@@ -148,9 +148,10 @@ keeps in `@State`, with no view code, so it is unit-tested directly:
 - `overLimitChip`: the largest live text chip when `!ChatLimits.textFits(expand(display))`, else nil.
 - **Surviving a rebuild (D8):** `ComposerChipsCache` (in-memory, process-wide, `@MainActor`) keeps a field's
   `ComposerChips` under its key. The key is `ChatComposerFieldConfig.chipsKey` (new, optional), defaulting to
-  `dictationTargetID`, which every chat surface already sets to a stable per-surface id (`chat.workspace`,
-  `chat.target-assistant.<id>`, …); surfaces without either get `chipsKey` set in T3/T4 (the spec-review thread, the
-  phone's Chats tab and Tune). A field that appears with a non-empty binding loads the entry and runs `retokenize`
+  `dictationTargetID` where a surface sets one (embedded chats, the target assistant prompt). Surfaces without one get
+  an explicit `chipsKey`: `ChatComposerView` (the main chat on the Mac and the phone's Chats tab and Tune, keyed by
+  surface, e.g. `chat.main`, `phone.chats`, `phone.tune`), the ⌘/ help panel, the spec-review thread (per thread),
+  and the Workchat (per session) — set in T3 (Mac) and T4 (phone). A field that appears with a non-empty binding loads the entry and runs `retokenize`
   over the binding, so a pasted log comes back as its chip after a pane, tab or conversation switch. A conversation
   switch shows the other draft; payloads not found in it stay stored and come back when the first draft does. The
   cache keeps 32 keys, least recently used evicted; an entry is removed when its draft is set empty from outside.
