@@ -459,7 +459,7 @@ func (h *Handlers) watchmanFeedback(ctx context.Context, r actions.Request, deps
 	if err := deps.BeforeWrite(); err != nil {
 		return watchmanFailure("watchman_feedback", err, watchmanDecisionGoneMsg, watchmanFeedbackFailedMsg)
 	}
-	res, err := h.d.DB.WatchmanItemFeedback(ctx, itemID, verdict, text, time.Now())
+	res, err := h.d.DB.WatchmanItemFeedback(ctx, itemID, verdict, text, r.Device.String(), time.Now())
 	if err != nil {
 		return writeFailed("watchman_feedback", err, watchmanFeedbackFailedMsg)
 	}

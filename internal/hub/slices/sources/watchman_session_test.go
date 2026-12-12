@@ -1019,3 +1019,39 @@ func TestEncodeWatchmanSession_FitsTheBudget(t *testing.T) {
 		t.Error("the shared goal was cut in place")
 	}
 }
+
+// An over-budget record is cut by the measured sizes of what it drops and
+// encoded whole once more, not once per cut (#2732 H5): a few hundred cuts
+// stay two encodes of the record.
+func TestEncodeWatchmanSession_EncodesTheRecordAtMostTwice(t *testing.T) {
+	big := strings.Repeat("ё", watchmanWhyLimit*watchmanBytesPerGrapheme/2)
+	g := &watchmanGoal{TargetID: 1, Text: "Ship it"}
+	for c := range 12 {
+		crit := watchmanCriterion{ID: int64(c + 1), Text: "criterion", Verdict: "unknown", Why: big}
+		for e := range watchmanEvidenceMax {
+			crit.Evidence = append(crit.Evidence, watchmangoal.Evidence{Ref: big[:watchmanEvidenceLimit*2], Label: strconv.Itoa(e)})
+		}
+		for e := range 20 {
+			crit.History = append(crit.History, watchmanCriterionEvent{Verdict: "met", Why: big, By: "judge" + strconv.Itoa(e)})
+		}
+		g.Criteria = append(g.Criteria, crit)
+	}
+	for i := range watchmanDecisionsMax {
+		g.Decisions = append(g.Decisions, watchmanDecision{ItemID: int64(i + 1), Question: big, Choice: big, FeedbackText: big})
+	}
+	encodes := 0
+	real := marshalWatchmanRecord
+	marshalWatchmanRecord = func(r watchmanSessionPayload) ([]byte, error) { encodes++; return real(r) }
+	t.Cleanup(func() { marshalWatchmanRecord = real })
+	b, err := encodeWatchmanSession(watchmanSessionPayload{SessionID: 7, Goal: g,
+		Progress: &watchmanProgress{}, Journal: []watchmanEvent{{Text: big}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > watchmanRecordBudget {
+		t.Fatalf("%d bytes over the budget %d", len(b), watchmanRecordBudget)
+	}
+	if encodes > 2 {
+		t.Errorf("the record was encoded %d times", encodes)
+	}
+}

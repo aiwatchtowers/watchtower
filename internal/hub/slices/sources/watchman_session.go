@@ -321,8 +321,12 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 // decisions go, then the evidence of the criterion that has the most; last,
 // the progress and the journal (the phone says they are unavailable). A record
 // that still does not fit is an error, never one over the budget.
+//
+// Each cut is counted by the encoded size of what it drops, measured once, and
+// the record is encoded again only when the count says it fits (#2732 H5); a
+// count that came out short makes one more cut and encode, until it fits.
 func encodeWatchmanSession(r watchmanSessionPayload) ([]byte, error) {
-	b, err := wire.Marshal(r)
+	b, err := marshalWatchmanRecord(r)
 	if err != nil || len(b) <= watchmanRecordBudget {
 		return b, err
 	}
@@ -335,20 +339,39 @@ func encodeWatchmanSession(r watchmanSessionPayload) ([]byte, error) {
 		}
 		r.Goal = &g
 	}
+	size := len(b)
 	for {
-		b, err := wire.Marshal(r)
-		if err != nil || len(b) <= watchmanRecordBudget {
+		for size > watchmanRecordBudget {
+			cut, ok := shrinkWatchman(&r)
+			if !ok {
+				return nil, fmt.Errorf("the record of session %d is %d bytes with nothing left to cut", r.SessionID, size)
+			}
+			size -= max(cut, 1)
+		}
+		if b, err = marshalWatchmanRecord(r); err != nil || len(b) <= watchmanRecordBudget {
 			return b, err
 		}
-		if !shrinkWatchman(&r) {
-			return nil, fmt.Errorf("the record of session %d is %d bytes with nothing left to cut", r.SessionID, len(b))
-		}
+		size = len(b)
 	}
 }
 
-// shrinkWatchman makes one cut of encodeWatchmanSession; false when none is
-// left.
-func shrinkWatchman(r *watchmanSessionPayload) bool {
+// marshalWatchmanRecord encodes one whole record (a seam: the tests count the
+// encodes).
+var marshalWatchmanRecord = func(r watchmanSessionPayload) ([]byte, error) { return wire.Marshal(r) }
+
+// encodedLen is v's encoded size; 0 when it cannot be encoded (the record's
+// own encode then fails).
+func encodedLen(v any) int {
+	b, err := wire.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+// shrinkWatchman makes one cut of encodeWatchmanSession and returns the bytes
+// it took off the encoded record; false when none is left.
+func shrinkWatchman(r *watchmanSessionPayload) (int, bool) {
 	if g := r.Goal; g != nil {
 		longest := -1
 		for i, c := range g.Criteria {
@@ -358,12 +381,14 @@ func shrinkWatchman(r *watchmanSessionPayload) bool {
 		}
 		if longest >= 0 {
 			h := g.Criteria[longest].History
+			cut := encodedLen(h[1]) + 1 // the event and its comma
 			g.Criteria[longest].History = slices.Delete(h, 1, 2)
-			return true
+			return cut, true
 		}
-		if len(g.Decisions) > 1 {
-			g.Decisions = g.Decisions[:len(g.Decisions)-1]
-			return true
+		if n := len(g.Decisions); n > 1 {
+			cut := encodedLen(g.Decisions[n-1]) + 1
+			g.Decisions = g.Decisions[:n-1]
+			return cut, true
 		}
 		most := -1
 		for i, c := range g.Criteria {
@@ -372,13 +397,25 @@ func shrinkWatchman(r *watchmanSessionPayload) bool {
 			}
 		}
 		if most >= 0 {
+			ev := g.Criteria[most].Evidence
+			cut := len(ev) - 1 // the commas between them
+			for _, e := range ev {
+				cut += encodedLen(e)
+			}
 			g.Criteria[most].Evidence = []watchmangoal.Evidence{}
-			return true
+			return cut, true
 		}
 	}
 	if r.Progress != nil || r.Journal != nil {
+		cut := 0
+		if r.Progress != nil {
+			cut += len(`,"progress":`) + encodedLen(r.Progress)
+		}
+		if r.Journal != nil {
+			cut += len(`,"journal":`) + encodedLen(r.Journal)
+		}
 		r.Progress, r.Journal = nil, nil
-		return true
+		return cut, true
 	}
-	return false
+	return 0, false
 }

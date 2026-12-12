@@ -929,6 +929,17 @@ func TestHubWatchmanFeedback_Refusals(t *testing.T) {
 	}
 }
 
+// The phone that sent the judgement is stored with it: the Mac's courier types
+// a correction only while that phone may type into sessions (#2732 H3).
+func TestHubWatchmanFeedback_RecordsTheDevice(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	item := e.decision("ask", "answered")
+	wantOutcome(t, e.act("watchman_feedback", item, map[string]any{"verdict": "corrected", "text": "Keep it local"}), wire.StatusApplied, "")
+	if got := e.scalar(`SELECT feedback_device FROM watchman_items WHERE id = ?`, item); got != e.device.String() {
+		t.Errorf("feedback_device = %q, want %q", got, e.device.String())
+	}
+}
+
 // A replayed Correct… (a lost echo sent again) writes nothing: the Mac's
 // mark that it reached the session stays, so it is never sent twice (F1).
 func TestHubWatchmanFeedback_ReplayKeepsTheSentMark(t *testing.T) {

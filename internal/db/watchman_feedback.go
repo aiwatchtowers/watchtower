@@ -40,8 +40,9 @@ type WatchmanFeedbackResult struct {
 // WatchmanItemFeedback writes the owner's OK (verdict "ok") or correction
 // (verdict "corrected", text trimmed and required) on item itemID, as the
 // Desktop does. It writes only on a finished twin decision without feedback;
-// otherwise it reports what the row holds.
-func (db *DB) WatchmanItemFeedback(ctx context.Context, itemID int64, verdict, text string, now time.Time) (WatchmanFeedbackResult, error) {
+// otherwise it reports what the row holds. device is the phone that judged
+// (feedback_device; "" = the Mac), written with the judgement only.
+func (db *DB) WatchmanItemFeedback(ctx context.Context, itemID int64, verdict, text, device string, now time.Time) (WatchmanFeedbackResult, error) {
 	text = strings.TrimSpace(text)
 	switch verdict {
 	case "ok":
@@ -56,12 +57,12 @@ func (db *DB) WatchmanItemFeedback(ctx context.Context, itemID int64, verdict, t
 	var out WatchmanFeedbackResult
 	err := db.WithTx(func(tx *sql.Tx) error {
 		// The text column is written only by a correction, as on the Desktop.
-		set := `feedback = 'ok', feedback_at = ?2`
+		set := `feedback = 'ok', feedback_at = ?2, feedback_device = ?4`
 		if verdict == "corrected" {
-			set = `feedback = 'corrected', feedback_text = ?3, feedback_at = ?2`
+			set = `feedback = 'corrected', feedback_text = ?3, feedback_at = ?2, feedback_device = ?4`
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET `+set+`
-			WHERE id = ?1 AND feedback = '' AND `+WatchmanTwinDecisionSQL, itemID, watchmanFeedbackStamp(now), text)
+			WHERE id = ?1 AND feedback = '' AND `+WatchmanTwinDecisionSQL, itemID, watchmanFeedbackStamp(now), text, device)
 		if err != nil {
 			return err
 		}
