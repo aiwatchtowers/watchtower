@@ -45,13 +45,13 @@ body{margin:0;color:var(--ink);font-size:13px;overflow:hidden;
 .modes button.on{background:rgba(255,255,255,.16);color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.35)}
 .tbb{background:rgba(255,255,255,.07);border:0;color:rgba(243,238,247,.8);border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;font-family:inherit}
 .tbb:hover{background:rgba(255,255,255,.12)}
-.main{display:grid;grid-template-columns:minmax(0,1fr) 360px;min-height:0}
-.mapwrap{position:relative;overflow:hidden;min-height:0;background:radial-gradient(60% 60% at 50% 50%,rgba(40,16,58,.55),rgba(8,3,12,.35) 80%)}
-svg#map{width:100%;height:100%;display:block}
+.main{position:relative;min-height:0}
+.mapwrap{position:absolute;inset:0;overflow:hidden;background:radial-gradient(260px 220px at 94% 22%,rgba(181,123,255,.34),transparent 70%),radial-gradient(240px 240px at 90% 82%,rgba(240,146,63,.3),transparent 70%),radial-gradient(200px 200px at 99% 52%,rgba(69,180,230,.24),transparent 70%),radial-gradient(60% 60% at 40% 50%,rgba(40,16,58,.55),rgba(8,3,12,.35) 80%)}
+svg#map{position:absolute;left:0;top:0;bottom:0;width:calc(100% - 380px);height:100%;display:block;overflow:visible}
 svg text{fill:var(--ink);font-family:inherit}
 .back{position:absolute;left:14px;top:14px;background:rgba(60,40,76,.5);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border:0;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.14);color:var(--ink);border-radius:7px;padding:5px 11px;font-size:12px;font-family:inherit;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .3s}
 .back.show{opacity:1;pointer-events:auto}
-.hint{position:absolute;right:14px;bottom:14px;color:rgba(243,238,247,.7);font-size:11.5px;background:rgba(40,24,54,.45);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border-radius:20px;padding:4px 12px;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.1)}
+.hint{position:absolute;right:394px;bottom:14px;color:rgba(243,238,247,.7);font-size:11.5px;background:rgba(40,24,54,.45);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border-radius:20px;padding:4px 12px;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.1)}
 .node{cursor:pointer;transition:transform .9s cubic-bezier(.2,.9,.2,1),opacity .5s}
 .zl{opacity:0;transition:opacity .4s}.node.partner .zl{opacity:1}
 .rel{opacity:0;transition:opacity .5s .5s}.rel.show{opacity:1}
@@ -95,15 +95,19 @@ svg text{fill:var(--ink);font-family:inherit}
 @keyframes spin{to{transform:rotate(360deg)}}
 .pulse{animation:pulse 1.6s ease-out infinite;transform-box:fill-box;transform-origin:center}
 @keyframes pulse{0%{opacity:.7;transform:scale(1)}100%{opacity:0;transform:scale(2.4)}}
-.side{background:rgba(40,24,54,.38);-webkit-backdrop-filter:blur(30px) saturate(160%);backdrop-filter:blur(30px) saturate(160%);border-left:.5px solid rgba(0,0,0,.5);padding:18px 20px 24px;overflow:auto;scrollbar-width:thin;min-height:0}
+.side{position:absolute;top:14px;right:14px;bottom:14px;width:366px;border-radius:20px;padding:20px 22px 24px;overflow:auto;scrollbar-width:none;
+ background:linear-gradient(150deg,rgba(255,255,255,.13) 0%,rgba(255,255,255,.04) 38%,rgba(255,255,255,.02) 62%,rgba(255,255,255,.07) 100%);
+ -webkit-backdrop-filter:blur(22px) saturate(190%) brightness(1.08);backdrop-filter:blur(22px) saturate(190%) brightness(1.08);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 1px 0 0 rgba(255,255,255,.1),inset 0 -1px 0 rgba(255,255,255,.06),inset 0 0 0 .5px rgba(255,255,255,.16),0 24px 60px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.25)}
+.side::-webkit-scrollbar{display:none}
 .side h2{margin:0 0 2px;font-size:19px}
 .tag{display:inline-block;font-size:11px;font-weight:600;border-radius:10px;padding:2px 9px;margin-bottom:8px}
 .hook{font-size:16px;line-height:1.4;margin:6px 0 10px;font-weight:500}
 .lead{font-size:13.5px;line-height:1.5;color:rgba(243,238,247,.82);margin:0 0 8px}
 .k{color:var(--dim);font-size:11px;font-weight:700;margin:16px 0 6px;letter-spacing:.02em}
-.ex{background:rgba(255,255,255,.05);border-left:3px solid var(--acc);padding:10px 12px;border-radius:6px;line-height:1.5;font-size:13px}
+.ex{background:rgba(255,255,255,.06);box-shadow:inset 0 1px 0 rgba(255,255,255,.08);border-left:3px solid var(--acc);padding:10px 12px;border-radius:6px;line-height:1.5;font-size:13px}
 .feats{display:grid;gap:6px}
-.feat{background:rgba(255,255,255,.05);border:.5px solid rgba(255,255,255,.08);border-radius:8px;padding:8px 10px;transition:border-color .3s,background .3s}
+.feat{background:rgba(255,255,255,.06);border:.5px solid rgba(255,255,255,.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.09);border-radius:8px;padding:8px 10px;transition:border-color .3s,background .3s}
 .feat b{display:block;font-size:12.5px;margin-bottom:2px}
 .feat span{color:#c8ccd5;font-size:12.5px;line-height:1.4}
 .feat.hi{border-color:var(--acc);background:rgba(255,168,0,.1)}
@@ -112,12 +116,12 @@ svg text{fill:var(--ink);font-family:inherit}
 .chip{font-size:12px;border-radius:14px;padding:4px 11px;border:0;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.12);background:rgba(255,255,255,.07);color:var(--ink);cursor:pointer}
 .chip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
 .cards{display:grid;gap:8px}
-.card{background:rgba(255,255,255,.05);border:.5px solid rgba(255,255,255,.08);border-radius:10px;padding:10px 12px;cursor:pointer;transition:border-color .2s,transform .2s}
+.card{background:rgba(255,255,255,.06);border:.5px solid rgba(255,255,255,.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.09);border-radius:10px;padding:10px 12px;cursor:pointer;transition:border-color .2s,transform .2s}
 .card:hover{transform:translateX(3px)}
 .card b{display:block;margin-bottom:3px;font-size:13.5px}
 .card span{color:#c8ccd5;font-size:12.5px;line-height:1.4}
 .zones{display:grid;gap:8px}
-.zone{border-radius:10px;padding:10px 12px;cursor:pointer;border:1px solid}
+.zone{border-radius:12px;padding:10px 12px;cursor:pointer;border:.5px solid;box-shadow:inset 0 1px 0 rgba(255,255,255,.1)}
 .zone b{font-size:14px}
 .zone span{display:block;color:#d6d9e0;font-size:12.5px;line-height:1.45;margin-top:3px}
 .btn{background:rgba(255,255,255,.1);border:0;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.1);font-family:inherit;color:var(--ink);border-radius:7px;padding:7px 14px;cursor:pointer;font-size:12.5px}
@@ -589,7 +593,7 @@ function home(){cur={k:'home'};stopFlow();clearPetals();baseLayout();fade(null,n
  <h2>One environment for all of your work</h2>
  <p class="lead" style="margin-top:8px">An IDE puts code, terminal and debugger in one place. An <b>Integrated Agent Environment</b> does it for everything else: the people who talk to you, what your company knows, and the work you and your AI agents do about it.</p>
  <p class="lead">At its heart is a <b>knowledge graph</b> of your work: people, projects and decisions, linked to the messages they came from. The power is in the joins: a message turns into a task, an agent does it, the graph remembers the decision, and the next briefing already knows.</p>
- <div class="k">THREE ZONES</div><div class="zones">${Z.map(z=>`<div class="zone" data-z="${z.id}" style="border-color:${z.hex}55;background:${z.hex}12"><b style="color:${z.hex}">${z.n}</b><span>${esc(z.line)}</span></div>`).join('')}</div>
+ <div class="k">THREE ZONES</div><div class="zones">${Z.map(z=>`<div class="zone" data-z="${z.id}" style="border-color:${z.hex}66;background:linear-gradient(135deg,${z.hex}24,${z.hex}08)"><b style="color:${z.hex}">${z.n}</b><span>${esc(z.line)}</span></div>`).join('')}</div>
  <div class="k">UNDER THE HOOD</div><div class="tech">A Go daemon syncs in the background · a SwiftUI app on the Mac, plus menu bar, iPhone and your terminal · one encrypted SQLite database on this Mac · AI runs through your own Claude or Codex</div>
  <div class="row"><button class="btn p" id="goFlows">See it work together →</button></div>`;
  side.querySelectorAll('.zone').forEach(e=>e.onclick=()=>openZone(e.dataset.z));
