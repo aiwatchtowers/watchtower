@@ -339,6 +339,33 @@ func TestWatchmanArm_RefusesWhatCannotBeArmed(t *testing.T) {
 	assert.Empty(t, armingRows(t))
 }
 
+// A session that finishes (or moves to another workbench) after the arm
+// read it, before the write transaction, is refused there: nothing is
+// armed and the CLI does not report success.
+func TestWatchmanArm_SessionFinishedDuringPreparation(t *testing.T) {
+	for _, change := range []string{
+		`UPDATE terminal_sessions SET finished_at = '2026-11-01T10:00:00.000Z' WHERE id = ?`,
+		`UPDATE terminal_sessions SET project_id = NULL WHERE id = ?`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			wb, _ := watchmanFixture(t)
+			s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+			var path string
+			d := openAgentsTestMain(t, &path)
+			watchmanArmBeforeWrite = func() {
+				_, err := d.Exec(change, s1)
+				require.NoError(t, err)
+			}
+			t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+			r, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json")
+			require.Error(t, err, out)
+			assert.Contains(t, err.Error(), "no longer a running workbench agent session")
+			assert.False(t, r.OK)
+			assert.Empty(t, armingRows(t))
+		})
+	}
+}
+
 func TestWatchmanArm_CheckWritesNothing(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	s1, _ := armSession(t, wb, "claude", nil, false)

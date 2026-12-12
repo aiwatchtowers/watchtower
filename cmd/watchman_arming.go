@@ -539,7 +539,11 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	// transaction, so a refused arm leaves it off.
 	var changed bool
 	var turned watchmangoal.TurnedOn
+	watchmanArmBeforeWrite()
 	err = database.WithTx(func(tx *sql.Tx) (err error) {
+		if err := watchmanStillArmable(tx, rows, workbenches); err != nil {
+			return err
+		}
 		if turned, err = turnOn.WriteTx(tx, now); err != nil {
 			return err
 		}
@@ -566,6 +570,38 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	}
 	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
 	watchmanTurnedOn(cmd, cfg, database, turned, out)
+	return nil
+}
+
+// watchmanArmBeforeWrite runs between the arm's preparation and its write
+// transaction (a test seam for a session finishing in that window).
+var watchmanArmBeforeWrite = func() {}
+
+// watchmanStillArmable reads each session row again inside the arm's write
+// transaction: one that finished, is being deleted or moved off the
+// workbenches the arm was prepared for since watchmanArmRows refuses the
+// whole arm, so the CLI never reports a session armed that no longer runs.
+func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []int64) error {
+	var gone []int64
+	for _, r := range rows {
+		if r.Scope != "session" {
+			continue
+		}
+		var workbench sql.NullInt64
+		err := tx.QueryRow(`SELECT project_id FROM terminal_sessions
+			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL, r.RefID).Scan(&workbench)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			gone = append(gone, r.RefID)
+		case err != nil:
+			return fmt.Errorf("reading session %d: %w", r.RefID, err)
+		case !workbench.Valid || !slices.Contains(workbenches, workbench.Int64):
+			gone = append(gone, r.RefID)
+		}
+	}
+	if len(gone) > 0 {
+		return fmt.Errorf("no longer a running workbench agent session, nothing armed (run it again): %s", idList(gone))
+	}
 	return nil
 }
 
