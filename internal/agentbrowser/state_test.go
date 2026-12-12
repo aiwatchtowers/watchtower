@@ -242,3 +242,45 @@ func exportFiles(t *testing.T, dir string) []string {
 	}
 	return out
 }
+
+// A scratch file the child wrote late for a cancelled tool call is gone
+// once Stop has reaped the child; kept outputs and other files stay.
+func TestStop_SweepsScratchFiles(t *testing.T) {
+	st := newStub(t, nil)
+	s := st.start(t)
+	dir := st.opts.OutputDir
+	late := filepath.Join(dir, scratchFilePrefix+"late.html")
+	kept := filepath.Join(dir, outputFilePrefix+"kept.md")
+	for _, p := range []string{late, kept} {
+		require.NoError(t, os.WriteFile(p, []byte("<p>page</p>"), 0o600))
+	}
+	s.Stop()
+	require.NoFileExists(t, late)
+	require.FileExists(t, kept, "kept outputs are T4's to clear")
+}
+
+// Each sweep takes only its own prefix: the layer's scratch sweep spares
+// kept outputs and exports, the export sweep spares the layer's files.
+func TestSweepsSpareEachOthersFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func() map[string]string {
+		files := map[string]string{}
+		for _, prefix := range []string{scratchFilePrefix, outputFilePrefix, exportFilePrefix} {
+			p := filepath.Join(dir, prefix+"x.dat")
+			require.NoError(t, os.WriteFile(p, []byte("x"), 0o600))
+			files[prefix] = p
+		}
+		return files
+	}
+	files := write()
+	require.NoError(t, removeLeftovers(dir, scratchFilePrefix, ""))
+	require.NoFileExists(t, files[scratchFilePrefix])
+	require.FileExists(t, files[outputFilePrefix])
+	require.FileExists(t, files[exportFilePrefix])
+
+	files = write()
+	require.NoError(t, removeLeftovers(dir, exportFilePrefix, ""))
+	require.NoFileExists(t, files[exportFilePrefix])
+	require.FileExists(t, files[outputFilePrefix])
+	require.FileExists(t, files[scratchFilePrefix])
+}

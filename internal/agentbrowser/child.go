@@ -255,7 +255,7 @@ func (s *Session) launch(ctx context.Context, state []byte) (*child, error) {
 		sf.release()
 		return nil, &LaunchError{Err: err}
 	}
-	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, sweep: s.sweepExports}
+	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, sweep: s.sweepAfterExit}
 	client := mcp.NewClient(&mcp.Implementation{Name: "watchtower-browser", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
@@ -291,6 +291,10 @@ func launchArgs(opts Options, statePath string) []string {
 		"--allowed-origins", strings.Join(opts.AllowedOrigins, ";"),
 		"--output-dir", opts.OutputDir,
 		"--image-responses", "omit",
+		// No implicit snapshot after each action: it would land in a
+		// page-*.yml file in the output dir. The layer asks for a snapshot
+		// (into its own scratch file) when it needs one.
+		"--snapshot-mode", "none",
 	)
 }
 
@@ -581,6 +585,16 @@ func (s *Session) close() {
 		s.opts.closeDone()
 	}
 	close(s.done)
+}
+
+// sweepAfterExit runs once a child is reaped: nothing writes into
+// OutputDir any more, so export leftovers and the tool layer's scratch
+// files a cancelled call left there go.
+func (s *Session) sweepAfterExit() {
+	s.sweepExports()
+	if err := removeLeftovers(s.opts.OutputDir, scratchFilePrefix, ""); err != nil {
+		s.logf("sweeping scratch leftovers: %v", err) // no path: counts and errno only
+	}
 }
 
 // sweepExports removes export leftovers in OutputDir, sparing the export

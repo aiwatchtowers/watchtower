@@ -36,6 +36,7 @@ type fakeChild struct {
 	evalOut   string            // browser_evaluate's result for any other function
 	png       []byte
 	toolErr   map[string]string // tool -> error text (an isError result)
+	linkFor   map[string]bool   // tool -> its "filename" becomes a symlink
 	callErr   error             // every call fails with it
 	onCall    func(tool string) // runs before each answer
 }
@@ -64,6 +65,12 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 		require.True(f.t, filepath.IsAbs(name), "filename %q is not absolute", name)
 		require.Equal(f.t, f.dir, filepath.Dir(name))
 		require.True(f.t, strings.HasPrefix(filepath.Base(name), scratchFilePrefix), name)
+		if f.linkFor[tool] {
+			target := filepath.Join(f.t.TempDir(), "elsewhere")
+			require.NoError(f.t, os.WriteFile(target, data, 0o600))
+			require.NoError(f.t, os.Symlink(target, name))
+			return
+		}
 		require.NoError(f.t, os.WriteFile(name, data, 0o600))
 	}
 	switch tool {
@@ -274,8 +281,24 @@ func TestRead(t *testing.T) {
 
 func TestOuterHTMLFuncQuotesTheSelector(t *testing.T) {
 	assert.Equal(t, "() => document.documentElement.outerHTML", outerHTMLFunc(""))
-	assert.Equal(t, `() => { const el = document.querySelector("a[title=\"x\"]\u003c/script\u003e"); return el ? el.outerHTML : ""; }`,
-		outerHTMLFunc(`a[title="x"]</script>`))
+	fn := outerHTMLFunc(`a[title="x"]</script>`)
+	// json.Marshal quotes it (and escapes <, > as \u003c, \u003e).
+	assert.True(t, strings.HasPrefix(fn, `() => { const el = document.querySelector("a[title=\"x\"]\u003c/script\u003e");`), fn)
+	// A hidden element or ancestor answers the hidden sentinel, never its HTML.
+	for _, check := range []string{`n.hidden`, `n.getAttribute("aria-hidden") === "true"`, `getComputedStyle(n)`,
+		`s.display === "none"`, `s.visibility === "hidden"`, `n = n.parentElement`, `return "` + hiddenSentinel + `"`} {
+		assert.Contains(t, fn, check)
+	}
+}
+
+func TestReadHiddenElement(t *testing.T) {
+	f := &fakeChild{elems: map[string]string{"#menu": hiddenSentinel}}
+	l, _ := newTestLayer(t, f)
+	for _, tool := range []string{"browser_read", "browser_table"} {
+		res := callTool(t, l, tool, map[string]any{"selector": "#menu"})
+		assert.True(t, res.IsError, tool)
+		assert.Equal(t, `no visible element matches the selector "#menu"`, resText(t, res), tool)
+	}
 }
 
 func TestTableTool(t *testing.T) {
@@ -555,4 +578,166 @@ func TestLayerSerialisesHandlers(t *testing.T) {
 	}
 	callTool(t, l, "browser_navigate", map[string]any{"url": "https://example.com"})
 	assert.True(t, held, "a handler runs under the layer's lock")
+}
+
+// Every child reply moves PageURL, the grant's backstop: an eval or a read
+// that navigated, and a refusal that reports a page.
+func TestPageURLFromEveryChildReply(t *testing.T) {
+	f := &fakeChild{evalOut: `"ok"`, html: "<p>x</p>"}
+	l, _ := newTestLayer(t, f)
+	f.url = "https://example.com/after-eval"
+	callTool(t, l, "browser_eval", map[string]any{"js": "location.href = '/after-eval'"})
+	assert.Equal(t, "https://example.com/after-eval", l.PageURL())
+
+	f.url = "https://example.com/after-read"
+	callTool(t, l, "browser_read", nil)
+	assert.Equal(t, "https://example.com/after-read", l.PageURL())
+
+	f.url = "https://example.com/after-refusal"
+	f.toolErr = map[string]string{"browser_evaluate": "boom"}
+	res := callTool(t, l, "browser_eval", map[string]any{"js": "1"})
+	assert.True(t, res.IsError)
+	assert.Equal(t, "https://example.com/after-refusal", l.PageURL())
+
+	f.url = "https://example.com/click-refused"
+	f.toolErr = map[string]string{"browser_click": "no such ref"}
+	res = callTool(t, l, "browser_click", map[string]any{"target": "e1"})
+	assert.True(t, res.IsError)
+	assert.Equal(t, "https://example.com/click-refused", l.PageURL())
+
+	// The outline read after an action reports the page too.
+	f.toolErr = nil
+	f.onCall = func(tool string) {
+		if tool == "browser_evaluate" {
+			f.url = "https://example.com/late-redirect"
+		}
+	}
+	callTool(t, l, "browser_click", map[string]any{"target": "e1"})
+	assert.Equal(t, "https://example.com/late-redirect", l.PageURL())
+}
+
+// What the page causes is a refusal (IsError), never a Go error: Go errors
+// mean the session failed.
+func TestPageCausedFailuresAreRefusals(t *testing.T) {
+	deep := strings.Repeat("<div>", 600) + "x"
+	f := &fakeChild{html: deep, elems: map[string]string{"#t": deep}}
+	l, _ := newTestLayer(t, f)
+
+	for _, tool := range []string{"browser_read", "browser_table"} {
+		res := callTool(t, l, tool, nil)
+		assert.True(t, res.IsError, tool)
+		assert.Contains(t, resText(t, res), "could not be parsed", tool)
+	}
+
+	// After navigation or an action the call stands; only the outline is missing.
+	res := callTool(t, l, "browser_navigate", map[string]any{"url": "https://example.com/docs"})
+	assert.False(t, res.IsError)
+	assert.Contains(t, unwrapped(t, resText(t, res)), "outline unavailable")
+	res = callTool(t, l, "browser_click", map[string]any{"target": "e1"})
+	assert.False(t, res.IsError)
+	assert.Contains(t, unwrapped(t, resText(t, res)), "outline unavailable")
+
+	// A file that is not a regular file (a symlink here) is refused.
+	f.html = "<p>x</p>"
+	f.linkFor = map[string]bool{"browser_evaluate": true}
+	res = callTool(t, l, "browser_eval", map[string]any{"js": "1"})
+	assert.True(t, res.IsError)
+	assert.Equal(t, "the browser's file is not a regular file", resText(t, res))
+	res = callTool(t, l, "browser_click", map[string]any{"target": "e1"})
+	assert.False(t, res.IsError, "the click happened")
+	assert.Contains(t, unwrapped(t, resText(t, res)), "outline unavailable")
+	noScratchLeft(t, f.dir)
+}
+
+func TestReadChildFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	require.NoError(t, os.WriteFile(path, []byte("0123456789"), 0o600))
+
+	data, size, err := readChildFile(path, 4)
+	require.NoError(t, err)
+	assert.Equal(t, "0123", string(data))
+	assert.Equal(t, int64(10), size)
+
+	data, size, err = readChildFile(filepath.Join(dir, "missing"), 4)
+	require.NoError(t, err)
+	assert.Nil(t, data)
+	assert.Zero(t, size)
+
+	var pf *pageFault
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(path, link))
+	_, _, err = readChildFile(link, 4)
+	require.ErrorAs(t, err, &pf)
+	_, _, err = readChildFile(dir, 4)
+	require.ErrorAs(t, err, &pf)
+}
+
+func TestChildFileOverLimitIsARefusal(t *testing.T) {
+	f := &fakeChild{evalOut: strings.Repeat("x", 100)}
+	l, _ := newTestLayer(t, f)
+	l.maxFile = 50
+	res := callTool(t, l, "browser_eval", map[string]any{"js": "1"})
+	assert.True(t, res.IsError)
+	assert.Equal(t, "the browser wrote 100 bytes, over the 50-byte limit", resText(t, res))
+}
+
+func TestNetworkBodies(t *testing.T) {
+	f := &fakeChild{
+		network: "1. [GET] https://example.com/api/a => [200] OK\n2. [GET] https://example.com/api/b => [200] OK",
+		bodies:  map[int]string{1: "\xff\xfe\x00binary", 2: "fine"},
+	}
+	l, _ := newTestLayer(t, f)
+	res := callTool(t, l, "browser_network", map[string]any{"body": true})
+	body := unwrapped(t, resText(t, res))
+	assert.Contains(t, body, "#1 response body: binary, 9 bytes")
+	assert.Contains(t, body, "#2 response body:\nfine")
+
+	// An unreadable body does not sink the list.
+	f.linkFor = map[string]bool{"browser_network_request": true}
+	res = callTool(t, l, "browser_network", map[string]any{"body": true})
+	assert.False(t, res.IsError)
+	body = unwrapped(t, resText(t, res))
+	assert.Contains(t, body, "1. [GET] https://example.com/api/a")
+	assert.Contains(t, body, "#1 response body: unavailable")
+	noScratchLeft(t, f.dir)
+}
+
+func TestLongRefusalGoesToFile(t *testing.T) {
+	long := strings.Repeat("e", 3000)
+	f := &fakeChild{toolErr: map[string]string{"browser_click": long}}
+	l, _ := newTestLayer(t, f)
+	res := callTool(t, l, "browser_click", map[string]any{"target": "e1"})
+	assert.True(t, res.IsError)
+	text := resText(t, res)
+	assert.True(t, strings.HasPrefix(text, "Full output in "), text[:40])
+	assert.Contains(t, text, wrapPage(testNonce, "### Error\n"+long[:inlineLimit-len("### Error\n")]))
+	require.Len(t, outputFiles(t, f.dir), 1)
+}
+
+func TestWaitForTimeIsClamped(t *testing.T) {
+	f := &fakeChild{html: "<p>x</p>"}
+	l, _ := newTestLayer(t, f)
+	callTool(t, l, "browser_wait_for", map[string]any{"time": float64(600), "text": "Done"})
+	assert.Equal(t, map[string]any{"time": float64(maxWaitSeconds), "text": "Done"}, f.callList()[0].Args)
+
+	callTool(t, l, "browser_wait_for", map[string]any{"time": float64(2)})
+	calls := f.callList()
+	assert.Equal(t, map[string]any{"time": float64(2)}, calls[len(calls)-2].Args, "a short wait goes as is")
+}
+
+func TestNegativeIntegerArgsAreRefused(t *testing.T) {
+	f := &fakeChild{html: "<p>x</p>", snapshots: []string{"- button \"A\" [ref=e1]"}}
+	l, _ := newTestLayer(t, f)
+	for tool, args := range map[string]map[string]any{
+		"browser_read":     {"max_chars": float64(-1)},
+		"browser_table":    {"index": float64(-1)},
+		"browser_snapshot": {"depth": float64(-2)},
+		"browser_network":  {"max": float64(-5)},
+	} {
+		res := callTool(t, l, tool, args)
+		assert.True(t, res.IsError, tool)
+		assert.Contains(t, resText(t, res), "must not be negative", tool)
+	}
+	assert.Empty(t, f.callList(), "refused before the child is asked")
 }

@@ -34,6 +34,7 @@ func TestLaunchArgs(t *testing.T) {
 		"--allowed-origins", "https://example.com;https://app.example.com",
 		"--output-dir", "/tmp/out",
 		"--image-responses", "omit",
+		"--snapshot-mode", "none",
 	}, launchArgs(opts, "/tmp/wt-browser-state-1.json"))
 	require.Equal(t, "@playwright/mcp@0.0.87", playwrightMCPPackage)
 

@@ -2,6 +2,7 @@ package agentbrowser
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,5 +149,108 @@ func TestTable(t *testing.T) {
 func TestTableColspanIsBounded(t *testing.T) {
 	tbl, err := parseTable(`<table><tr><td colspan="100000">x</td></tr></table>`, 0)
 	require.NoError(t, err)
-	assert.Len(t, tbl.Rows[0], maxColspan)
+	assert.Len(t, tbl.Rows[0], maxSpan)
+	assert.Empty(t, tbl.Note)
+}
+
+// Spans multiply: many rows each spanning 100000 columns and rows stop at
+// the cell cap, with a note, never building the whole grid.
+func TestTableExpansionIsCapped(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("<table>")
+	for range 100 {
+		b.WriteString(`<tr><td colspan="100000" rowspan="100000">x</td></tr>`)
+	}
+	b.WriteString("</table>")
+	tbl, err := parseTable(b.String(), 0)
+	require.NoError(t, err)
+	cells := 0
+	for _, r := range tbl.Rows {
+		cells += len(r)
+	}
+	assert.LessOrEqual(t, cells, maxTableCells)
+	assert.Equal(t, fmt.Sprintf("table cut at %d cells or %d bytes of text", maxTableCells, maxTableBytes), tbl.Note)
+
+	// Long cell text repeated over a span stops at the byte cap.
+	big := strings.Repeat("y", 4000)
+	tbl, err = parseTable(`<table><tr><td colspan="1000">`+big+`</td></tr></table>`, 0)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(tbl.Rows[0])*len(big), maxTableBytes)
+	assert.NotEmpty(t, tbl.Note)
+
+	md, err := markdown(`<table><tr><td colspan="1000">`+big+`</td></tr></table>`, true, 0)
+	require.NoError(t, err)
+	assert.Contains(t, md, "[table cut at ")
+}
+
+func TestTableRowspan(t *testing.T) {
+	tbl, err := parseTable(`<table><tr><th>Plan</th><th>Seats</th><th>Price</th></tr>
+<tr><td rowspan="2">Team</td><td>5</td><td>$10</td></tr>
+<tr><td>10</td><td>$18</td></tr>
+<tr><td>Solo</td><td colspan="2">Free</td></tr></table>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Plan", "Seats", "Price"}, tbl.Columns)
+	assert.Equal(t, [][]string{{"Team", "5", "$10"}, {"Team", "10", "$18"}, {"Solo", "Free", "Free"}}, tbl.Rows)
+
+	// A middle column spanning rows: the next row's cells go around it.
+	tbl, err = parseTable(`<table><tr><td>a</td><td rowspan="2">B</td><td>c</td></tr><tr><td>d</td><td>e</td></tr></table>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"a", "B", "c"}, {"d", "B", "e"}}, tbl.Rows)
+
+	// A trailing column spanning rows fills a short row's end.
+	tbl, err = parseTable(`<table><tr><td>a</td><td rowspan="2">B</td></tr><tr><td>d</td></tr></table>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"a", "B"}, {"d", "B"}}, tbl.Rows)
+}
+
+// A selected row, cell or section is parsed inside a table, so its cells
+// stay cells.
+func TestTableFragments(t *testing.T) {
+	tbl, err := parseTable(`<tr><td>Basic</td><td>$5</td></tr>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"Basic", "$5"}}, tbl.Rows)
+
+	tbl, err = parseTable(` <TBODY><tr><th>A</th></tr><tr><td>1</td></tr></TBODY>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"A"}, tbl.Columns)
+	assert.Equal(t, [][]string{{"1"}}, tbl.Rows)
+
+	md, err := markdown(`<tr><td>Basic</td><td>$5</td></tr>`, false, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "| Basic | $5 |", md)
+	md, err = markdown(`<td class="x">only</td>`, true, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "only", md)
+	md, err = markdown(`<caption>Prices</caption>`, true, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "Prices", md)
+}
+
+// An anchor around block content keeps its destination on its first text.
+func TestMarkdownBlockAnchor(t *testing.T) {
+	src := `<a href="https://example.com/pricing"><h3>Pricing</h3><p>Plans from $5.</p></a>`
+	md, err := markdown(src, false, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "### [Pricing](https://example.com/pricing)\n\nPlans from $5.", md)
+
+	md, err = markdown(`<a href="https://example.com/x"><div><p>Card text</p></div></a><p>After</p>`, false, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "[Card text](https://example.com/x)\n\nAfter", md)
+
+	md, err = markdown(src, true, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "Pricing\n\nPlans from $5.", md)
+}
+
+// HTML nested past the parser's limit (a page can build it through the
+// DOM) is the page's fault, not the session's.
+func TestDeepHTMLIsAPageFault(t *testing.T) {
+	deep := strings.Repeat("<div>", 600) + "x"
+	var pf *pageFault
+	_, err := markdown(deep, false, 0)
+	require.ErrorAs(t, err, &pf)
+	_, err = pageOutline(deep)
+	require.ErrorAs(t, err, &pf)
+	_, err = parseTable(deep, 0)
+	require.ErrorAs(t, err, &pf)
 }

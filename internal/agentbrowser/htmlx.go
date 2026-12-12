@@ -18,9 +18,17 @@ import (
 // maxOutlineHeadings bounds the headings an outline lists.
 const maxOutlineHeadings = 40
 
-// maxColspan bounds how many columns one cell can span (a page could say
-// colspan="100000").
-const maxColspan = 100
+// maxSpan bounds a cell's colspan and rowspan (a page could say
+// colspan="100000"); browsers clamp colspan at 1000 too.
+const maxSpan = 1000
+
+// A table's expanded grid stops at maxTableCells cells or maxTableBytes
+// bytes of cell text, whichever comes first: spans repeat a cell's text,
+// so a small page can ask for a huge grid.
+const (
+	maxTableCells = 20000
+	maxTableBytes = 1 << 20
+)
 
 // skipped reports whether n and its subtree are not shown to a reader.
 func skipped(n *html.Node) bool {
@@ -80,12 +88,44 @@ func visibleText(n *html.Node) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
+// parseHTML parses a document or an element's outerHTML. A table part
+// (a row, a cell, a section) is put back inside a table first: parsed on
+// its own, its tags would be dropped and its cells run together. A parse
+// failure (HTML nested past the parser's limit, which a page can build
+// through the DOM) is the page's fault.
 func parseHTML(s string) (*html.Node, error) {
+	if pre, post, ok := tableContext(s); ok {
+		s = pre + s + post
+	}
 	doc, err := html.Parse(strings.NewReader(s))
 	if err != nil {
-		return nil, fmt.Errorf("parsing the page's HTML (%d bytes): %w", len(s), err)
+		return nil, &pageFault{fmt.Sprintf("the page's HTML could not be parsed (%d bytes): %v", len(s), err)}
 	}
 	return doc, nil
+}
+
+// tableContext is the markup that has to surround s for s's first tag to
+// parse as a table part.
+func tableContext(s string) (pre, post string, ok bool) {
+	t := strings.TrimLeft(s, " \t\r\n\f")
+	if !strings.HasPrefix(t, "<") {
+		return "", "", false
+	}
+	end := strings.IndexAny(t[1:], " \t\r\n\f/>")
+	if end < 0 {
+		return "", "", false
+	}
+	switch strings.ToLower(t[1 : 1+end]) {
+	case "tr":
+		return "<table><tbody>", "</tbody></table>", true
+	case "td", "th":
+		return "<table><tbody><tr>", "</tr></tbody></table>", true
+	case "tbody", "thead", "tfoot", "caption", "colgroup":
+		return "<table>", "</table>", true
+	case "col":
+		return "<table><colgroup>", "</colgroup></table>", true
+	}
+	return "", "", false
 }
 
 type heading struct {
@@ -230,6 +270,7 @@ type mdWriter struct {
 	line      strings.Builder // inline text not written yet
 	indent    string          // the current list item's indentation
 	marker    string          // the list marker the item's first line still owes
+	href      string          // a block anchor's link, owed to the next text written
 	listDepth int
 }
 
@@ -258,7 +299,36 @@ func (w *mdWriter) flush() {
 	if t == "" {
 		return
 	}
-	w.writeLine(t)
+	w.writeLine(w.linked(t))
+}
+
+// linked makes t the link of a block anchor being walked, once.
+func (w *mdWriter) linked(t string) string {
+	if w.href == "" {
+		return t
+	}
+	t = "[" + t + "](" + w.href + ")"
+	w.href = ""
+	return t
+}
+
+// blockTags are the elements that end a line of text.
+var blockTags = map[string]bool{
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true, "p": true, "div": true,
+	"section": true, "article": true, "header": true, "footer": true, "main": true, "nav": true,
+	"aside": true, "form": true, "figure": true, "figcaption": true, "blockquote": true, "dl": true,
+	"dt": true, "dd": true, "address": true, "details": true, "summary": true, "fieldset": true,
+	"li": true, "ul": true, "ol": true, "pre": true, "table": true, "hr": true, "br": true,
+}
+
+// hasBlock reports whether n holds a block element.
+func hasBlock(n *html.Node) bool {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && (blockTags[c.Data] || hasBlock(c)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *mdWriter) writeLine(t string) {
@@ -320,6 +390,7 @@ func (w *mdWriter) walk(n *html.Node) {
 		w.gap()
 		t := w.capture(n)
 		if t != "" {
+			t = w.linked(t)
 			if !w.plain {
 				t = strings.Repeat("#", int(n.Data[1]-'0')) + " " + t
 			}
@@ -344,14 +415,23 @@ func (w *mdWriter) walk(n *html.Node) {
 			w.text(t)
 		}
 	case "a":
-		t := w.capture(n)
 		href, _ := attr(n, "href")
 		href = strings.TrimSpace(href)
-		if w.plain || t == "" || href == "" || strings.HasPrefix(strings.ToLower(href), "javascript:") {
-			w.text(t)
+		if w.plain || href == "" || strings.HasPrefix(strings.ToLower(href), "javascript:") {
+			w.children(n)
 			return
 		}
-		w.text("[" + t + "](" + href + ")")
+		if hasBlock(n) {
+			// A card: the link goes on the first text written inside it.
+			saved := w.href
+			w.href = href
+			w.children(n)
+			w.href = saved
+			return
+		}
+		if t := w.capture(n); t != "" {
+			w.text("[" + t + "](" + href + ")")
+		}
 	case "table":
 		w.table(n)
 	case "hr":
@@ -396,7 +476,15 @@ func (w *mdWriter) list(n *html.Node) {
 
 func (w *mdWriter) table(n *html.Node) {
 	w.gap()
-	for i, row := range tableRows(n) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == "caption" && !skipped(c) {
+			if t := visibleText(c); t != "" {
+				w.writeLine(t)
+			}
+		}
+	}
+	rows, note := tableRows(n)
+	for i, row := range rows {
 		cells := row.cells
 		if w.plain {
 			w.writeLine(strings.Join(cells, " | "))
@@ -406,6 +494,9 @@ func (w *mdWriter) table(n *html.Node) {
 		if i == 0 && row.header {
 			w.writeLine("|" + strings.Repeat(" --- |", len(cells)))
 		}
+	}
+	if note != "" {
+		w.writeLine("[" + note + "]")
 	}
 	w.gap()
 }
@@ -437,6 +528,7 @@ func rawText(n *html.Node) string {
 type table struct {
 	Columns []string   `json:"columns,omitempty"`
 	Rows    [][]string `json:"rows"`
+	Note    string     `json:"note,omitempty"` // set when the grid was cut
 }
 
 type tableRow struct {
@@ -444,13 +536,17 @@ type tableRow struct {
 	header bool // in <thead>, or every cell a <th>
 }
 
-// tableRows are t's own rows (a nested table's rows stay its own), each
-// cell repeated over its colspan.
-func tableRows(t *html.Node) []tableRow {
-	var rows []tableRow
+// tableRows are t's own rows (a nested table's rows stay its own) as a
+// grid: a cell repeated over its colspan, and over its rowspan into the
+// rows below (whose cells go around it). Over the caps the grid stops and
+// note says so.
+func tableRows(t *html.Node) (rows []tableRow, note string) {
+	var above []spanning // by column: cells reaching down from earlier rows
+	cells, size := 0, 0
+	full := false
 	var walk func(n *html.Node, inHead bool)
 	walk = func(n *html.Node, inHead bool) {
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
+		for c := n.FirstChild; c != nil && !full; c = c.NextSibling {
 			if c.Type != html.ElementNode || skipped(c) {
 				continue
 			}
@@ -458,38 +554,106 @@ func tableRows(t *html.Node) []tableRow {
 			case "table":
 				continue
 			case "tr":
-				rows = append(rows, rowOf(c, inHead))
 			default:
 				walk(c, inHead || c.Data == "thead")
+				continue
+			}
+			row := tableRow{header: true}
+			col := 0
+			put := func(text string) bool {
+				if cells == maxTableCells || size+len(text) > maxTableBytes {
+					full = true
+					return false
+				}
+				cells++
+				size += len(text)
+				row.cells = append(row.cells, text)
+				col++
+				return true
+			}
+			// carry fills the columns covered from above, from col on.
+			carry := func() bool {
+				for col < len(above) && above[col].left > 0 {
+					above[col].left--
+					if !put(above[col].text) {
+						return false
+					}
+				}
+				return true
+			}
+			ok := true
+			for cell := c.FirstChild; cell != nil && ok; cell = cell.NextSibling {
+				if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") || skipped(cell) {
+					continue
+				}
+				if ok = carry(); !ok {
+					break
+				}
+				if cell.Data == "td" {
+					row.header = false
+				}
+				text := visibleText(cell)
+				cs, rs := span(cell, "colspan"), span(cell, "rowspan")
+				for range cs {
+					for len(above) <= col {
+						above = append(above, spanning{})
+					}
+					above[col] = spanning{text, rs - 1}
+					if ok = put(text); !ok {
+						break
+					}
+				}
+			}
+			// Past the row's own cells: columns still covered from above
+			// keep their place, the gaps before them stay empty.
+			for last := lastCovered(above); ok && col <= last; {
+				if above[col].left > 0 {
+					ok = carry()
+				} else {
+					ok = put("")
+				}
+			}
+			row.header = inHead || (row.header && len(row.cells) > 0)
+			if len(row.cells) > 0 {
+				rows = append(rows, row)
 			}
 		}
 	}
 	walk(t, false)
-	return rows
+	if full {
+		note = fmt.Sprintf("table cut at %d cells or %d bytes of text", maxTableCells, maxTableBytes)
+	}
+	return rows, note
 }
 
-func rowOf(tr *html.Node, inHead bool) tableRow {
-	row := tableRow{header: true}
-	for c := tr.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type != html.ElementNode || (c.Data != "td" && c.Data != "th") || skipped(c) {
-			continue
-		}
-		if c.Data == "td" {
-			row.header = false
-		}
-		span := 1
-		if v, ok := attr(c, "colspan"); ok {
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				span = min(max(n, 1), maxColspan)
-			}
-		}
-		text := visibleText(c)
-		for range span {
-			row.cells = append(row.cells, text)
+// spanning is a cell reaching down from an earlier row.
+type spanning struct {
+	text string
+	left int // rows still covered below
+}
+
+// lastCovered is the last column a cell from above still covers (-1 when none).
+func lastCovered(above []spanning) int {
+	for i := len(above) - 1; i >= 0; i-- {
+		if above[i].left > 0 {
+			return i
 		}
 	}
-	row.header = inHead || (row.header && len(row.cells) > 0)
-	return row
+	return -1
+}
+
+// span is a cell's colspan or rowspan, 1 when absent or not a number, at
+// most maxSpan.
+func span(cell *html.Node, key string) int {
+	v, ok := attr(cell, key)
+	if !ok {
+		return 1
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return 1
+	}
+	return min(max(n, 1), maxSpan)
 }
 
 // parseTable is the index-th shown table of an HTML document (0-based, in
@@ -515,10 +679,11 @@ func parseTable(s string, index int) (*table, error) {
 	}
 	walk(doc)
 	if index < 0 || index >= len(tables) {
-		return nil, fmt.Errorf("no table at index %d (the page has %d)", index, len(tables))
+		return nil, &pageFault{fmt.Sprintf("no table at index %d (the page has %d)", index, len(tables))}
 	}
-	t := &table{Rows: [][]string{}}
-	for i, row := range tableRows(tables[index]) {
+	rows, note := tableRows(tables[index])
+	t := &table{Rows: [][]string{}, Note: note}
+	for i, row := range rows {
 		if i == 0 && row.header {
 			t.Columns = row.cells
 			continue

@@ -78,3 +78,34 @@ func TestSnapshotChanges(t *testing.T) {
 	// Duplicates count: a second identical line is an addition.
 	assert.Equal(t, `+ button "Go" [ref=e2]`, snapshotChanges(`- button "Go" [ref=e2]`, "- button \"Go\" [ref=e2]\n- button \"Go\" [ref=e2]"))
 }
+
+// Playwright YAML-quotes a whole key whose name holds ": " (single quotes,
+// ” for a quote; or double quotes with escapes): those controls stay
+// findable and listed.
+func TestQuotedSnapshotKeys(t *testing.T) {
+	snap := readFixture(t, "snapshots", "quoted.yml")
+	got, err := filterSnapshot(snap, "", 0, true)
+	require.NoError(t, err)
+	assert.Equal(t, `- button "Save: draft" [ref=e5] [cursor=pointer]
+- link "Rock 'n' roll: live" [ref=e6] [cursor=pointer]
+- textbox "Note: \"draft\"" [ref=e7]: Draft`, got)
+
+	assert.Equal(t, `- button "Save: draft" [ref=e5] [cursor=pointer]`, findInSnapshot(snap, "save:"))
+	assert.Equal(t, `- link "Rock 'n' roll: live" [ref=e6] [cursor=pointer]`, findInSnapshot(snap, "rock 'n'"))
+
+	sub, err := filterSnapshot(snap, "e6", 0, false)
+	require.NoError(t, err)
+	assert.Equal(t, "- 'link \"Rock ''n'' roll: live\" [ref=e6] [cursor=pointer]':\n  - /url: https://example.com/live", sub)
+}
+
+// depth without scope_ref counts levels from the top of the page, in the
+// interactive-only list too.
+func TestFilterSnapshotDepthWithoutScope(t *testing.T) {
+	snap := readFixture(t, "snapshots", "quoted.yml")
+	got, err := filterSnapshot(snap, "", 1, true)
+	require.NoError(t, err)
+	assert.Contains(t, got, `ref=e5`)
+	got, err = filterSnapshot("- main [ref=e1]:\n  - list [ref=e2]:\n    - button \"Deep\" [ref=e3]", "", 1, true)
+	require.NoError(t, err)
+	assert.Empty(t, got, "e3 is two levels down")
+}

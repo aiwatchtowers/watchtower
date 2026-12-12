@@ -2,6 +2,7 @@ package agentbrowser
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -40,6 +41,7 @@ func parseSnapLine(line string) (snapLine, bool) {
 	if !ok {
 		return snapLine{}, false
 	}
+	content = unquoteKey(content)
 	sl := snapLine{indent: len(line) - len(trimmed), content: content}
 	rest := content
 	end := strings.IndexAny(rest, " :")
@@ -65,6 +67,38 @@ func parseSnapLine(line string) (snapLine, bool) {
 		rest = r[closing+1:]
 	}
 	return sl, true
+}
+
+// unquoteKey decodes a YAML-quoted key at the start of content (Playwright
+// quotes a whole key whose name holds ": " and the like): single quotes
+// with ” for a quote, or double quotes with backslash escapes. What
+// follows the key (":", ": text") is kept as is.
+func unquoteKey(content string) string {
+	if content == "" {
+		return content
+	}
+	switch content[0] {
+	case '\'':
+		var b strings.Builder
+		for i := 1; i < len(content); i++ {
+			if content[i] != '\'' {
+				b.WriteByte(content[i])
+				continue
+			}
+			if i+1 < len(content) && content[i+1] == '\'' {
+				b.WriteByte('\'')
+				i++
+				continue
+			}
+			return b.String() + content[i+1:]
+		}
+	case '"':
+		rest := skipQuoted(content[1:])
+		if key, err := strconv.Unquote(content[:len(content)-len(rest)]); err == nil {
+			return key + rest
+		}
+	}
+	return content
 }
 
 // skipQuoted returns what follows the closing quote of a string whose
