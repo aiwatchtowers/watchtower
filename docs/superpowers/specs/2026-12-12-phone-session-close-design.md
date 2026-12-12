@@ -26,7 +26,7 @@ Out of scope:
 - D2. The phone needs the same grant as Stop: `device.TypingAllowed`. Source: ask #2367.
 - D3. When the cleanup cannot remove everything, the phone shows the reasons and the row stays. The rest is finished on the Mac. Source: ask #2367.
 - D4. A live session can be closed after the confirmation "The agent is working. Stop it and close this session?". Source: ask #2367.
-- D5. The screens are those of the mockup. Source: ask #2371 (design approval; this line is updated with the answer).
+- D5. The screens are those of the mockup (screens 1–6). Source: ask #2371.
 
 ## 2. User flow (mockup screens 1–6)
 
