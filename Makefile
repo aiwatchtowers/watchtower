@@ -249,12 +249,17 @@ mobile-build: mobile-dd-check
 # a stale replica would fail ReplicaWiringTests' exact counts.
 # Signed to run locally with test-only simulated entitlements, not unsigned: storekitd refuses SKTestSession
 # otherwise (StoreKitRelayStoreTests; see WatchtowerMobile/StoreKitTesting.entitlements).
+# A test that runs longer than MOBILE_TEST_LIMIT fails and the run goes on: without a limit one hung test
+# holds the whole run for ever. XCTest rounds the limit up to whole minutes.
+MOBILE_TEST_LIMIT := 120
 mobile-test: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
 	xcodebuild test -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
 		-destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
-		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements" $(MOBILE_XCB) $(MOBILE_ONLY)
+		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements" \
+		-test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
+		-maximum-test-execution-time-allowance $(MOBILE_TEST_LIMIT) $(MOBILE_XCB) $(MOBILE_ONLY)
 
 # Build, boot the simulator, install and launch: the mobile app-dev.
 mobile-run: mobile-dd-check mobile-build
@@ -276,8 +281,9 @@ SHOTS_DIR ?= build/mobile-shots
 # SHOTS_ONLY=spec-review only the Sessions tab with a session in Spec review (board #1945).
 # SHOTS_ONLY=inbox-approval only the Inbox approval card's mockups (inbox-approval-*, mobile Inbox spec §12).
 # SHOTS_ONLY=workchat-agents only the session chat's agents sheet mockups (#2065, P1–P4).
-# SHOTS_ONLY=watchman only the Watchman setup card and section (watchman-*, watchman-settings mockup 4).
+# SHOTS_ONLY=watchman only the Watchman frames (watchman-*: the setup card and section, watchman-settings mockup 4; the project console, watchman-orchestrator "4 · iPhone").
 # SHOTS_ONLY=watchman-mode only the Watchman mode's session screens (watchman-mode-*, watchman-mode mockup 7).
+# SHOTS_ONLY=review-questions only a review with questions answered without a verdict (#1260, P1–P2).
 SHOTS_ONLY ?=
 mobile-shots: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
@@ -285,7 +291,7 @@ mobile-shots: mobile-dd-check
 	mkdir -p "$(SHOTS_DIR)"
 	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" xcodebuild test -project $(MOBILE_PROJ) \
 		-scheme WatchtowerMobile -destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB) \
-		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots)))))))))
+		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots))))))))))
 
 # The Desktop style guide's shots (WatchtowerDesktop/Tests/DesignShots, #719):
 # every DesignShotCatalog entry in light and dark mode as PNGs, written to
@@ -546,15 +552,15 @@ golangci-version-check:
 	@golangci-lint version 2>/dev/null | grep -q 'version $(GOLANGCI_VERSION) ' || \
 		echo "warning: golangci-lint is not v$(GOLANGCI_VERSION) (the CI version); results may differ from CI" >&2
 
-# golangci-lint runs without -trimpath: under it the cgo files cached by another worktree keep
-# `//line` paths into that worktree, and go/packages would open (or fail to open) them (#2403).
+# Without -trimpath go/packages reads the correct cgo sources (#2403).
+# Keep those checkout-specific archives out of the shared Go cache (#2737).
 lint: golangci-version-check
-	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' golangci-lint run ./...
+	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' bash scripts/lint-go.sh ./...
 
 # Inner-loop lint: only issues introduced relative to origin/main.
 # The full `lint` target remains the pre-PR gate.
 lint-diff: golangci-version-check
-	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' golangci-lint run --new-from-rev origin/main ./...
+	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' bash scripts/lint-go.sh --new-from-rev origin/main ./...
 
 # kit-lint-guard covers the Desktop's Views/App, the phone's Features and the
 # shared chat views (WatchtowerChat/Sources/ChatUI); each package's own

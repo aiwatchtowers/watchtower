@@ -4,11 +4,13 @@ import SwiftUI
 /// session (the start sheet with a target picker), the branch (the board counts
 /// beside it on Board only, #1788) and the Sessions | Board segment. Sessions lists
 /// the workbench's sessions split as Now splits them, with the closed asks folded at
-/// the end. On Board, + opens New target.
+/// the end. On Board, + opens New target; on Watchman, ⚙ opens Project setup.
 struct WorkbenchView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case sessions = "Sessions"
         case board = "Board"
+        /// The Watchman's feed and chat on this project (orchestrator spec §5); always there.
+        case watchman = "Watchman"
         /// Only when the workbench has automations (ask #692).
         case automations = "Automations"
 
@@ -25,6 +27,7 @@ struct WorkbenchView: View {
     @State private var addingTarget = false
     @State private var startingSession = false
     @State private var openSession: SessionRoute?
+    @State private var openSetup = false
 
     /// `segment` is for the screenshot tour; the app always opens Sessions.
     init(replica: WorkbenchReplicaModel, writer: BoardWriter, workbenchID: Int64, segment: Segment = .sessions) {
@@ -52,7 +55,16 @@ struct WorkbenchView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             // Automations only runs what the Mac has: nothing to add there.
-            if segment != .automations {
+            if segment == .watchman {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        openSetup = true
+                    } label: {
+                        Label(ProjectSetupText.title, systemImage: "gearshape")
+                    }
+                    .disabled(replica.snapshot.workbench(workbenchID) == nil)
+                }
+            } else if segment != .automations {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if segment == .board {
@@ -68,7 +80,7 @@ struct WorkbenchView: View {
             }
         }
         .sheet(isPresented: $addingTarget) {
-            NewBoardTargetSheet(replica: replica, writer: writer, workbenchID: workbenchID)
+            NewBoardTargetSheet(replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: workbenchID))
         }
         .sheet(isPresented: $startingSession) {
             StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { openSession = SessionRoute(id: $0) }
@@ -76,12 +88,15 @@ struct WorkbenchView: View {
         .navigationDestination(item: $openSession) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
         }
+        .navigationDestination(isPresented: $openSetup) {
+            ProjectSetupScreen(replica: replica, workbenchID: workbenchID)
+        }
     }
 
     /// Automations shows only when the workbench has some.
     private var segments: [Segment] {
         let automations = replica.snapshot.workbench(workbenchID)?.automations ?? []
-        return automations.isEmpty ? [.sessions, .board] : Segment.allCases
+        return automations.isEmpty ? [.sessions, .board, .watchman] : Segment.allCases
     }
 
     private func menu(at date: Date) -> WorkbenchMenuModel? {
@@ -139,6 +154,13 @@ struct WorkbenchView: View {
                     sessions(self.menu(at: context.date) ?? menu)
                 }
             case .board: BoardView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
+            case .watchman:
+                WatchmanSegmentView(
+                    replica: replica, workbenchID: menu.id,
+                    workbenchName: replica.snapshot.workbench(menu.id)?.name ?? "", now: now,
+                    openSession: { openSession = SessionRoute(id: $0) }, openSetup: { openSetup = true })
+                // One project's folds and dialogs never carry into another's.
+                .id(menu.id)
             case .automations: WorkbenchAutomationsView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
             }
         }

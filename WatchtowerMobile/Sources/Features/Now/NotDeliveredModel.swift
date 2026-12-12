@@ -99,8 +99,8 @@ enum ActionSummary {
             return "Run \(quoted(name, or: "an automation"))"
         case .inboxAct:
             return InboxPhoneText.verb(of: item.params).map(InboxPhoneText.inInbox) ?? InboxPhoneText.inboxAction
-        case .watchmanAct:
-            return watchman(item.params, snapshot: snapshot)
+        case .watchmanAct, .tuneTurn:
+            return item.kind == .tuneTurn ? orchestratorTurn(item.params) ?? fallback : watchman(item.params, snapshot: snapshot)
         default:
             return watchmanMode(item, entity: entity, snapshot: snapshot) ?? fallback
         }
@@ -128,11 +128,25 @@ enum ActionSummary {
         }
     }
 
+    /// An orchestrator turn reads as the message it carries; another tune turn keeps the fallback.
+    private static func orchestratorTurn(_ params: [String: JSONValue]) -> String? {
+        guard let turn = try? OrchestratorTurnParams(wireParams: params),
+              turn.contextType == OrchestratorTurnParams.contextTypeName else { return nil }
+        return "Send \(quoted(clipped(oneLine(turn.text)), or: "a message")) to the Watchman"
+    }
+
     private static func watchman(_ params: [String: JSONValue], snapshot: WorkbenchReplicaSnapshot) -> String {
         if let save = try? WatchmanSettingsSetParams(wireParams: params), save.command == WatchmanSettingsSetParams.commandName {
             return "Save Watchman settings for \(quoted(snapshot.workbench(save.params.workbenchID)?.name, or: "a workbench"))"
         }
-        return params["command"] == .string("watchman.merged") ? "Tell Watchman a merge is done" : "A Watchman action"
+        switch params["command"] {
+        case .string(OrchestratorActParams.Command.merged.rawValue): return "Tell Watchman a merge is done"
+        case .string(OrchestratorActParams.Command.undo.rawValue): return "Undo a Watchman action"
+        case .string(OrchestratorActParams.Command.confirm.rawValue): return "Answer a Watchman confirmation"
+        case .string(OrchestratorActParams.Command.clear.rawValue): return "Clear the Watchman chat"
+        case .string(OrchestratorActParams.Command.nowRefresh.rawValue): return "Refresh the Watchman's Now"
+        default: return "A Watchman action"
+        }
     }
 
     /// `owner_ask-109` → 109: everything after the first hyphen.

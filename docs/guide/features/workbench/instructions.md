@@ -61,7 +61,7 @@ The [agent coach](../agent-coach.md) reads what you typed in your recent session
 
 1. Open **Settings → Profile → Instructions**.
 2. Type in **For chats and agents** (the session instructions), **Only in chats** or **Target procedure** and press **Save**. Lines added from chats are listed under **Added from chats**, each with **Open chat**.
-3. To add to one workbench only, open its **…** menu, choose **Agent Settings…** and use **Your instructions — this workbench**.
+3. To add to one workbench only, open its **…** menu, choose **Project Setup…** and use **Your instructions — this workbench**.
 4. Press **Preview what the agent gets…** to see the exact text for an agent and for a chat.
 5. Under the fields a line says suggestions come from the coach. Open a workbench's **Analytics** to accept, edit or decline them; Home shows the newest one as **Coach suggests**, with **Accept**, **Decline** and **Open in Analytics**.
 

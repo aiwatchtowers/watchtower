@@ -299,10 +299,10 @@ final class SessionControlTests: XCTestCase {
 
     /// The courier's line, with the agent read from the terminal center's row alone (no workbench cache).
     private func courierLine(
-        _ session: Int64, control: SessionControl, allowed: @escaping @MainActor () async -> Bool = { true }
+        _ session: Int64, control: SessionControl, mayType: @escaping @MainActor () async -> Bool = { true }
     ) async -> WatchmanJournalViewModel.CourierOutcome {
         await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
-                                   control: control, center: center, allowed: allowed)
+                                   control: control, center: center, mayType: mayType)
     }
 
     /// #2732 S1: the phone's grant revoked during the delivery's own state read types nothing — the grant is read
@@ -366,6 +366,78 @@ final class SessionControlTests: XCTestCase {
         processes[0].host.forced = nil
         let next = await courierLine(session, control: try makeControl())
         XCTAssertNotEqual(next, .cutOff, "the mark is the last try's only")
+    }
+
+    /// #2811 (P1): the phone's grant is revoked while the delivery awaits the session's state: the grant is read
+    /// again after that await, right before the paste, so nothing is typed and the line leaves the queue.
+    func testTheCourierLineIsNotTypedWhenTheGrantIsRevokedDuringTheStateRead() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        var granted = true
+        var grantReads = 0
+        delivery.refreshStates = {
+            granted = false
+            return true
+        }
+
+        let sent = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return granted
+        }
+
+        XCTAssertEqual(sent, .delivered(.noSession))
+        XCTAssertEqual(grantReads, 1, "read after the state read")
+        XCTAssertTrue(typed.isEmpty, "nothing typed once the grant is gone")
+        XCTAssertTrue(delivery.heldKeys(sessionID: session).isEmpty)
+    }
+
+    /// #2811 review: a line the free synchronous checks refuse (a busy agent's gate, a permission prompt) never
+    /// reads the grant — the fresh check is a CLI call, made only for a line that would otherwise go.
+    func testALineTheSynchronousChecksRefuseNeverReadsTheGrant() async throws {
+        let session = try await liveSession(kind: .codex)
+        setState(session, .working)
+        var grantReads = 0
+
+        let busy = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return true
+        }
+        setState(session, .needsApproval)
+        let prompted = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return true
+        }
+
+        XCTAssertEqual(busy, .delivered(.held))
+        XCTAssertEqual(prompted, .delivered(.held))
+        XCTAssertEqual(grantReads, 0, "no grant read for a line that cannot go")
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    /// The session turns to a permission prompt while the grant is read: the synchronous checks run again after
+    /// that await, so the line is held, not typed.
+    func testAPromptShownDuringTheGrantReadHoldsTheLine() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+
+        let sent = await courierLine(session, control: try makeControl()) { [weak self] in
+            self?.setState(session, .needsApproval)
+            return true
+        }
+
+        XCTAssertEqual(sent, .delivered(.held))
+        XCTAssertTrue(typed.isEmpty, "nothing typed over a permission prompt")
+    }
+
+    /// The grant still held after the state read: the line goes as before.
+    func testTheCourierLineGoesWhileTheGrantHolds() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+
+        let sent = await courierLine(session, control: try makeControl()) { true }
+
+        XCTAssertEqual(sent, .delivered(.submitted))
+        XCTAssertFalse(typed.isEmpty)
     }
 
     /// A Codex session that works holds the courier's line, as it holds a phone's (`lineCheck`): nothing typed.

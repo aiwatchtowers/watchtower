@@ -3,6 +3,7 @@ package watchmangoal
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -264,4 +265,130 @@ func TestConversationFor_OnePerTarget(t *testing.T) {
 	assert.Equal(t, id, conv(one))
 	assert.NotEqual(t, id, conv(two))
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = ?`, one))
+}
+
+// clearAt runs ClearTx in its own transaction.
+func clearAt(d *db.DB, target int64, revision int) error {
+	return d.WithTx(func(tx *sql.Tx) error { return ClearTx(context.Background(), tx, target, revision) })
+}
+
+// chatWithDraft opens target's Watchman chat with one message and a queued
+// draft, and returns the conversation and the draft's key.
+func chatWithDraft(t *testing.T, d *db.DB, target int64) (conv int64, draft string) {
+	t.Helper()
+	conv = goalChat(t, d, target)
+	say(t, d, conv, "t1", "user", "first goal", 1)
+	draft = fmt.Sprintf("watchman_goal.%d.%d", target, conv)
+	exec(t, d, `INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'next', 1)`, draft)
+	return conv, draft
+}
+
+// TestGoalClear_DropsTheGoalsChat: one conversation per goal (mode spec
+// §4) — taking a goal away ends its chat and drafts, as deleting the target
+// does (trigger targets_watchman_chat_ad); a later goal starts a new chat.
+func TestGoalClear_DropsTheGoalsChat(t *testing.T) {
+	d, wb := board(t)
+	target, other := newTarget(t, d, wb, 0), newTarget(t, d, wb, 0)
+	g := mustSet(t, d, target, 0, "a")
+	conv, draft := chatWithDraft(t, d, target)
+	keptConv, keptDraft := chatWithDraft(t, d, other)
+
+	require.NoError(t, clearAt(d, target, g.Revision))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, conv))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, draft))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, keptConv), "another target's chat stays")
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, keptDraft))
+
+	mustSet(t, d, target, 0, "b")
+	next := goalChat(t, d, target)
+	assert.NotEqual(t, conv, next, "a new goal starts its own chat")
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, next))
+}
+
+// TestGoalClear_KeepsAChatOlderThanTheGoal: a Watchman chat opened before
+// the goal (watchman_chat_start, a session armed with no goal) is not the
+// goal's: taking the goal away keeps it, its messages and its draft.
+func TestGoalClear_KeepsAChatOlderThanTheGoal(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	conv, draft := chatWithDraft(t, d, target)
+	exec(t, d, `UPDATE chat_conversations SET created_at = ? WHERE id = ?`, float64(testNow.Add(-time.Hour).Unix()), conv)
+	g := mustSet(t, d, target, 0, "a")
+
+	require.NoError(t, clearAt(d, target, g.Revision))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, draft))
+}
+
+// TestGoalClear_FailureKeepsTheChat: a stale clear, or one that fails after
+// the chat delete, leaves the chat as it was.
+func TestGoalClear_FailureKeepsTheChat(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	g := mustSet(t, d, target, 0, "a")
+	conv, draft := chatWithDraft(t, d, target)
+
+	require.ErrorIs(t, clearAt(d, target, g.Revision+1), ErrStale)
+	exec(t, d, `CREATE TRIGGER fail_cleared BEFORE INSERT ON watchman_cleared_goals BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	require.ErrorContains(t, clearAt(d, target, g.Revision), "disk full")
+
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, draft))
+	assert.Equal(t, g, get(t, d, target), "the goal stays too")
+}
+
+// TestGoalShownTarget pins the rule of shownGoalTarget in
+// WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanGoalQueries.swift:
+// under an armed target (the target itself or an ancestor), or when that
+// goal is reached, the nearest target with a goal from the target up;
+// otherwise the target itself.
+func TestGoalShownTarget(t *testing.T) {
+	d, wb := board(t)
+	top := newTarget(t, d, wb, 0)
+	mid := newTarget(t, d, wb, top)
+	leaf := newTarget(t, d, wb, mid)
+	shown := func(target int64) int64 {
+		t.Helper()
+		got, err := ShownGoalTarget(context.Background(), d, target)
+		require.NoError(t, err)
+		return got
+	}
+	armTarget := func(id int64) {
+		exec(t, d, `INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, '2026-12-10T09:00:00Z', 'cli')`, id)
+	}
+
+	mustSet(t, d, top, 0, "a")
+	assert.Equal(t, leaf, shown(leaf), "no armed target: the own target")
+	exec(t, d, `INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 1, '2026-12-10T09:00:00Z', 'cli')`)
+	assert.Equal(t, leaf, shown(leaf), "a session's own arming covers no target")
+
+	armTarget(top)
+	assert.Equal(t, top, shown(leaf), "an armed ancestor: its goal")
+	assert.Equal(t, top, shown(top))
+	mustSet(t, d, mid, 0, "b")
+	assert.Equal(t, mid, shown(leaf), "the nearest goal from the target up")
+	mustSet(t, d, leaf, 0, "c")
+	assert.Equal(t, leaf, shown(leaf), "the own goal first")
+
+	other := newTarget(t, d, wb, 0)
+	armTarget(other)
+	assert.Equal(t, other, shown(other), "armed, no goal on the way up: the own target")
+	assert.Zero(t, shown(0))
+
+	// Reaching the goal deletes its arming; the reached goal stays shown
+	// (its Finish / New goal… card), on its target and under it.
+	exec(t, d, `DELETE FROM watchman_arming WHERE scope = 'target' AND ref_id = ?`, top)
+	exec(t, d, `DELETE FROM watchman_goals WHERE target_id IN (?, ?)`, leaf, mid)
+	assert.Equal(t, leaf, shown(leaf), "neither armed nor reached: the own target")
+	exec(t, d, `UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?`, top)
+	assert.Equal(t, top, shown(leaf), "a reached nearest goal: its goal")
+	mustSet(t, d, mid, 0, "b")
+	assert.Equal(t, leaf, shown(leaf), "only the nearest goal's reach counts")
+	exec(t, d, `DELETE FROM watchman_goals WHERE target_id = ?`, mid)
+	armTarget(top)
+
+	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, leaf, top) // a cycle ends the walk
+	exec(t, d, `DELETE FROM watchman_goals WHERE target_id IN (?, ?)`, leaf, mid)
+	assert.Equal(t, top, shown(leaf))
 }

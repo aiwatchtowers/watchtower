@@ -1,3 +1,4 @@
+import UIKit
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -899,6 +900,185 @@ final class StartSheetWiringTests: XCTestCase {
         draft.clearPick()
         XCTAssertFalse(draft.isUntargeted)
         XCTAssertNil(draft.targetID)
+    }
+
+    // MARK: - Images (phone images plan Task 4)
+
+    /// Answers each upload at once: applied, or refused while `refuses` is set.
+    @MainActor
+    private final class FakeUploads: WorkbenchUploading {
+        var refuses = false
+
+        func upload(_ payload: WorkbenchUploadPayload, file: URL) async -> WorkbenchUploadPayload? {
+            var echo = payload
+            echo.status = refuses ? .failed : .applied
+            return echo
+        }
+    }
+
+    private func stagedImages(_ uploads: FakeUploads? = nil) -> StagedImages {
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: staging) }
+        return StagedImages(
+            workbenchID: DemoSeed.acmeID, hubID: "hub", deviceID: { DemoSeed.device.deviceID }, uploader: uploads ?? FakeUploads(),
+            staging: staging
+        )
+    }
+
+    private func png() throws -> Data {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        return try XCTUnwrap(image.pngData())
+    }
+
+    /// The form as the sheet builds it from its draft and images.
+    private func form(
+        _ draft: StartSessionDraft, _ images: StagedImages, _ fixture: Fixture, typing: Bool = true, loadingPhotos: Bool = false
+    ) throws -> StartSessionFormModel {
+        let replica = try snapshot(fixture.store, grant: grant(typing: typing, start: true))
+        let subject = draft.targetID.map(StartSubject.target) ?? .untargeted(workbenchID: DemoSeed.acmeID)
+        return try XCTUnwrap(StartSessionFormModel(
+            workbenchID: DemoSeed.acmeID, targetID: draft.targetID, untargetedTask: draft.isUntargeted ? draft.brief : nil,
+            hasImages: !images.images.isEmpty, imagesUploaded: images.canSend, loadingPhotos: loadingPhotos, snapshot: replica,
+            grant: replica.grant(for: DemoSeed.device.deviceID), attempt: fixture.starter.attempt(subject),
+            inFlight: fixture.starter.inFlight, now: now
+        ))
+    }
+
+    private func params(_ draft: StartSessionDraft, _ images: StagedImages, typing: Bool = true) -> SessionStartParams {
+        draft.params(
+            workbenchID: DemoSeed.acmeID, mode: .new, grant: StartGrant(grant(typing: typing, start: true)), uploadIDs: images.uploadIDs
+        )
+    }
+
+    /// Start is off while a picked photo loads and while an image uploads or failed; a Retry that lands turns it on.
+    func testStartWaitsForEveryUpload() async throws {
+        let fixture = try await makeFixture()
+        let uploads = FakeUploads()
+        let images = stagedImages(uploads)
+        let draft = StartSessionDraft(target: try target(400))
+        XCTAssertTrue(try form(draft, images, fixture).canStart, "no images: nothing to wait for")
+        XCTAssertFalse(try form(draft, images, fixture, loadingPhotos: true).canStart, "a picked photo is not staged yet")
+        XCTAssertTrue(try form(draft, images, fixture, typing: false, loadingPhotos: true).canStart)
+
+        uploads.refuses = true
+        images.add(.camera(try png()))
+        XCTAssertFalse(try form(draft, images, fixture).canStart, "uploading")
+        await images.settled()
+        XCTAssertFalse(try form(draft, images, fixture).canStart, "failed")
+        XCTAssertTrue(try form(draft, images, fixture, typing: false).canStart, "images are not sent without typing")
+
+        uploads.refuses = false
+        images.retry(id: images.images[0].id)
+        await images.settled()
+        XCTAssertTrue(try form(draft, images, fixture).canStart)
+    }
+
+    /// The ids go with the start; the unedited brief still stays off the wire. Without images, or without the typing
+    /// grant, the key is left out.
+    func testStartParamsCarryUploadIds() async throws {
+        let images = stagedImages()
+        let draft = StartSessionDraft(target: try target(400))
+        XCTAssertNil(try params(draft, images).wireParams()["upload_ids"], "no images: the wire is as before")
+
+        images.add(.pasted([try png(), try png()]))
+        await images.settled()
+        XCTAssertEqual(images.uploadIDs.count, 2)
+        let wire = try params(draft, images).wireParams()
+        XCTAssertEqual(wire["upload_ids"], .array(images.uploadIDs.map(JSONValue.string)))
+        XCTAssertNil(wire["brief"], "images do not replace the tower's work-on prompt")
+        XCTAssertNil(try params(draft, images, typing: false).wireParams()["upload_ids"])
+    }
+
+    /// A start with no target may be images alone.
+    func testAnUntargetedStartWithImagesNeedsNoText() async throws {
+        let fixture = try await makeFixture()
+        let images = stagedImages()
+        let draft = StartSessionDraft(target: nil, untargeted: true)
+        XCTAssertFalse(try form(draft, images, fixture).canStart)
+
+        images.add(.camera(try png()))
+        await images.settled()
+        let model = try form(draft, images, fixture)
+        XCTAssertTrue(model.canStart)
+        XCTAssertNil(model.startCaption)
+        XCTAssertFalse(try form(draft, images, fixture, typing: false).canStart)
+    }
+
+    /// A refused or unknown start keeps the brief and the images: the next Start is a new action with the same ids.
+    func testUploadPendingKeepsDraftForResend() async throws {
+        for reason in [ActionReason.uploadPending, .outcomeUnknown] {
+            let fixture = try await makeFixture()
+            let images = stagedImages()
+            images.add(.camera(try png()))
+            await images.settled()
+            let ids = images.uploadIDs
+            var draft = StartSessionDraft(target: try target(400))
+            draft.brief = "Match the screenshot"
+
+            try await fixture.starter.start(targetID: 400, params: params(draft, images))
+            let first = try XCTUnwrap(fixture.store.pendingActions().first).action
+            try await echo(fixture, .failed, reason: reason)
+            XCTAssertEqual(images.uploadIDs, ids, "\(reason)")
+            let refused = try form(draft, images, fixture)
+            XCTAssertNotNil(refused.progress?.failedRow)
+            XCTAssertTrue(refused.canRetry)
+
+            // Dismiss goes back to the form; Start sends again.
+            try fixture.starter.clear(.target(400))
+            XCTAssertTrue(try form(draft, images, fixture).canStart)
+            try await fixture.starter.start(targetID: 400, params: params(draft, images))
+            let rows = try fixture.store.pendingActions()
+            XCTAssertEqual(rows.count, 1)
+            let second = try XCTUnwrap(rows.first).action
+            XCTAssertNotEqual(second.id, first.id)
+            XCTAssertEqual(second.params, first.params, "the same brief and upload ids")
+        }
+    }
+
+    /// Try again on the refusal resends the row's own upload ids.
+    func testTryAgainResendsTheUploadIds() async throws {
+        let fixture = try await makeFixture()
+        let images = stagedImages()
+        images.add(.camera(try png()))
+        await images.settled()
+        let ids = images.uploadIDs
+        let draft = StartSessionDraft(target: try target(400))
+        try await fixture.starter.start(targetID: 400, params: params(draft, images))
+        try await echo(fixture, .failed, reason: .uploadPending)
+        let row = try XCTUnwrap(try form(draft, images, fixture).progress?.failedRow)
+
+        // The sheet was left meanwhile: its images are gone, the row still names them.
+        images.clear()
+        let retried = try await fixture.starter.retry(row)
+        XCTAssertTrue(retried)
+        let again = try XCTUnwrap(fixture.store.pendingActions().first).action
+        XCTAssertNotEqual(again.id, row.action.id)
+        XCTAssertEqual(try SessionStartParams(wireParams: again.params).uploadIDs, ids)
+    }
+
+    /// The session of an applied start ended with the sheet still open: Start a new one sends the same brief and images.
+    func testAStartAfterAnAppliedOneCarriesTheSameImages() async throws {
+        let fixture = try await makeFixture()
+        let images = stagedImages()
+        images.add(.camera(try png()))
+        await images.settled()
+        var draft = StartSessionDraft(target: try target(400))
+        draft.brief = "Match the screenshot"
+        try await fixture.starter.start(targetID: 400, params: params(draft, images))
+        let first = try XCTUnwrap(fixture.store.pendingActions().first).action
+        try await echo(fixture, .applied, result: ["session_id": .integer(95), "stage": .string("starting")])
+        try await poll({ fixture.starter.attempts[400]?.applied == true }, "the applied observer reached the starter")
+
+        try fixture.starter.clear(.target(400))
+        XCTAssertTrue(try form(draft, images, fixture).canStart)
+        try await fixture.starter.start(targetID: 400, params: params(draft, images))
+        let second = try XCTUnwrap(fixture.store.pendingActions().first { $0.id != first.id }).action
+        XCTAssertEqual(second.params, first.params)
+        XCTAssertEqual(try SessionStartParams(wireParams: second.params).uploadIDs, images.uploadIDs)
+        XCTAssertEqual(images.uploadIDs.count, 1)
     }
 
     // MARK: - Stop

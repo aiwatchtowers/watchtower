@@ -1780,22 +1780,22 @@ final class AppState {
         reactionDictionaryViewModel = vm
     }
 
-    /// `readsFromTower`: the app's Inbox reads the tower (`attachTowerInbox`).
-    func initActionStrip(dbPool: DatabasePool, cliRunner: (any CLIRunnerProtocol)? = nil, readsFromTower: Bool = false) {
-        // A decision on an automation run's proposal wakes the daemon's
-        // automations loop (spec §7.4); the runner resolves per call, like
-        // the feed's own.
+    func initActionStrip(
+        dbPool: DatabasePool,
+        cliRunner: (any CLIRunnerProtocol)? = nil,
+        defaults: UserDefaults = .standard,
+        readsFromTower: Bool = false
+    ) {
         let runner = InstalledCLIRunner()
         let controls = RecipeCustomTrackControls(
             cli: AutomationsCLI(runner: runner),
             direct: DirectCustomTrackControls(tower: screenTower, scanService: TrackScanService(runner: runner)))
         customTrackControls = controls
-        let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner) {
+        let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner, defaults: defaults) {
             guard let runner = ProcessCLIRunner.makeDefault() else { throw CLIRunnerError.binaryNotFound }
             try await AutomationsCLI(runner: runner).wake()
         }
-        // The badge counts the rows this read lists, and the daemon's writes
-        // to them never fire the counts VM's observation; resolved at call time.
+        // Daemon writes do not fire the counts VM's observation.
         vm.onFeedRefreshed = { [weak self] in
             await self?.sidebarCountsViewModel?.refresh()
         }

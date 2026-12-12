@@ -220,7 +220,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			}
 			if p.targetID != nil {
 				out.TargetID = *p.targetID
-				shown, err := watchmangoal.ShownGoalTarget(tx, out.TargetID)
+				shown, err := watchmangoal.ShownGoalTarget(ctx, tx, out.TargetID)
 				if err != nil {
 					return err
 				}

@@ -115,26 +115,30 @@ final class CompanyConnectDriverTests: XCTestCase {
         XCTAssertEqual(draft.company, "Acme")
     }
 
-    func testDraftSaveTakesDenyHostsAndRefusesUnknownKeys() async {
+    func testDraftSaveIgnoresDenyHostsAndRefusesUnknownKeys() async {
         let cli = CompanyScriptedCLI()
-        let (driver, wizard) = make(cli)
-        let saved = await driver.saveDraft(vendor: "slack", fields: ["deny_hosts": "intranet.example.com, Wiki.Example.com"])
-        XCTAssertNil(Self.error(saved))
-        XCTAssertEqual(wizard.draft.denyHosts, ["intranet.example.com", "wiki.example.com"])
-        _ = await driver.saveDraft(vendor: "slack", fields: ["deny_hosts": "wiki.example.com"])
-        XCTAssertEqual(wizard.draft.denyHosts, ["wiki.example.com"], "the list becomes what the agent saved")
+        // A draft saved before the step went still carries its hosts.
+        let (driver, wizard) = await resume(#"{"company":"","services":[],"step":"services","slack":{},"#
+            + #""deny_hosts":["wiki.example.com"]}"#, cli: cli)
+        XCTAssertEqual(wizard.draft.denyHosts, ["wiki.example.com"])
+        // An older agent skill may still send deny_hosts: accepted, neither checked nor applied.
+        let saved = await driver.saveDraft(vendor: "linear", fields: [
+            "deny_hosts": "https://intranet.example.com/x, *", "company": "Acme", "client_id": "lin_client_1"
+        ])
+        XCTAssertNil(Self.error(saved), "a malformed host is not an error")
+        XCTAssertEqual(wizard.draft.company, "Acme")
+        XCTAssertEqual(wizard.draft.linear?.clientID, "lin_client_1")
+        XCTAssertEqual(wizard.draft.denyHosts, ["wiki.example.com"], "ignored: neither replaced nor cleared")
         XCTAssertEqual(savedDrafts(cli).last?["deny_hosts"] as? [String], ["wiki.example.com"])
-
-        let bad = await driver.saveDraft(vendor: "slack", fields: ["deny_hosts": "https://intranet.example.com/x"])
-        XCTAssertEqual(Self.error(bad), .badArgs(CompanySetupWizardModel.denyInvalid))
-        XCTAssertEqual(wizard.draft.denyHosts, ["wiki.example.com"], "a refused save changes nothing")
         let secret = await driver.saveDraft(vendor: "google", fields: ["client_secret": "x"])
-        XCTAssertEqual(Self.error(secret), .badArgs("client_secret is not a google draft field (client_id, company, deny_hosts, services)"))
+        XCTAssertEqual(Self.error(secret), .badArgs("client_secret is not a google draft field (client_id, company, services)"))
+        if case let .badArgs(text)? = Self.error(secret) {
+            XCTAssertFalse(text.contains("deny_hosts"), "an ignored field is not offered to the agent")
+        }
         let service = await driver.saveDraft(vendor: "google", fields: ["services": "google,dropbox"])
         XCTAssertEqual(Self.error(service), .badArgs("dropbox is not a service (slack, google, atlassian, linear, microsoft)"))
 
         // Dropping a service that holds entries is the customer's call on the page.
-        _ = await driver.saveDraft(vendor: "linear", fields: ["client_id": "lin_client_1"])
         let drop = await driver.saveDraft(vendor: "linear", fields: ["services": ""])
         XCTAssertEqual(Self.error(drop), .failed("Linear holds entries in the draft; the customer drops it on the setup wizard's "
             + "Services step"))

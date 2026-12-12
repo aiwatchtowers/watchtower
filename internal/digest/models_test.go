@@ -9,7 +9,7 @@ import (
 )
 
 func TestTierForSource(t *testing.T) {
-	light := []string{SourceLight, "digest.period", "digest.channel_batch", "people.batch", "memory.extract_episodes", "memory.extract_episodes_batch", "memory.extract_email_episodes", prompts.MemoryRenderChannelDigest, prompts.MeetingFollowup, prompts.DictationClean, prompts.ReactionCommand, "catchup.learn", "automation.llm", "instructions.suggest", prompts.WatchmanRelevance}
+	light := []string{SourceLight, "digest.period", "digest.channel_batch", "people.batch", "memory.extract_episodes", "memory.extract_episodes_batch", "memory.extract_email_episodes", prompts.MemoryRenderChannelDigest, prompts.MeetingFollowup, prompts.DictationClean, prompts.ReactionCommand, "catchup.learn", "automation.llm", "instructions.suggest", prompts.WatchmanRelevance, prompts.OrchestratorNow}
 	for _, src := range light {
 		if got := TierForSource(src); got != TierLight {
 			t.Errorf("TierForSource(%q) = %q, want %q", src, got, TierLight)
@@ -48,9 +48,6 @@ func TestTierForSource(t *testing.T) {
 func TestTierForSource_Media(t *testing.T) {
 	if got := TierForSource(prompts.MediaDescribe); got != TierStrong {
 		t.Errorf("TierForSource(media.describe) = %q, want strong", got)
-	}
-	if got := TierForSource(prompts.MediaSummarizeLink); got != TierLight {
-		t.Errorf("TierForSource(media.summarize_link) = %q, want light", got)
 	}
 }
 

@@ -102,7 +102,9 @@ struct BoardTargetDetailView: View {
             }
         }
         .sheet(isPresented: $addingSubTarget) {
-            NewBoardTargetSheet(replica: replica, writer: writer, workbenchID: detail.target.workbenchID, parentID: detail.id)
+            NewBoardTargetSheet(
+                replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: detail.target.workbenchID),
+                parentID: detail.id)
         }
         .sheet(isPresented: $startingSession) {
             StartSessionSheet(workbenchID: detail.target.workbenchID, target: detail.target, fixed: true) { openSession = SessionRoute(id: $0) }

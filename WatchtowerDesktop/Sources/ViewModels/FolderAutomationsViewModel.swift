@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import WatchtowerCore
 
-/// One row of the Agent Settings screen's Automations section (#2596, spec
+/// One row of Project setup's Automations section (#2596, spec
 /// §5): what a bench folder's state reads as. Built by
 /// `FolderAutomationsViewModel.row(folderID:)`; the view only lays it out.
 struct FolderAutomationsRow: Equatable {

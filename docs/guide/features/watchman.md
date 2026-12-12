@@ -72,7 +72,7 @@ replaces: [watchman-hand-over]
 changed: Each hand-over takes an instruction, learning runs first, and a stopped agent is nudged.
 -->
 
-**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, later ones too; **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until you press **Take back**, Watchman answers their asks and spec reviews (and permission prompts in Claude Code sessions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, "Watchman · 2/5 · 6 h", and its own view replaces the terminal.
+**Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, later ones too; **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until you press **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, "Watchman · 2/5 · 6 h", and its own view replaces the terminal.
 
 The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. **Goal and criteria…** and **Instruction…** in the armed button's menu edit them. On "Changed elsewhere", **Reload** shows the newer goal in place of your text.
 
@@ -96,45 +96,19 @@ since: next
 Per project, a design, spec or plan sent for review goes to you (it waits in your asks) or to Watchman. Set it in **Project setup → Who approves**, on the setup card or on the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.
 
 ### Read the night's journal
-<!-- learn
-id: watchman-journal
-title: Read what Watchman decided overnight
-text: Open **Inbox → Watchman** in the morning to see each night's decisions, what waits for you and what it cost.
-area: development
-level: power
-kind: feature
-since: 0.29.0
--->
+<!-- learn: none -->
 
-All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home's "Night: 14 decisions · 2 unsure" line opens it.
-
-- **WAITING FOR YOU**: what Watchman parked for you (a hard limit, a failure, a stopped agent) or handed back because it needs your hands.
-- **Decided**: each decision with what it chose, why, the earlier decisions it leaned on and its confidence (**Unsure** in this version).
-- **Checks nobody ran**: checks a session asked for that Watchman passed on.
-
-Its header shows the span, the Mac's sleep and the cost. A "Deciding: …" line shows what Watchman works on; with the daemon stopped, "Watchman is not running" sits above the last night. A menu narrows it to one workbench.
-
-### OK and Correct…
-<!-- learn
-id: watchman-feedback
-title: Teach Watchman from its night
-text: In **Inbox → Watchman**, press **OK** on a decision you agree with, or **Correct…** to say what you would have decided.
-area: development
-level: power
-kind: feature
-since: 0.29.0
--->
-
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session, or, if it ended, starts a new one on its target (not handed to Watchman); one from the iPhone goes only into a session live on your Mac, if the iPhone may type. If not, you see "Not sent — …" with **Retry**. **Open session** opens it; **Mark done** clears a check or waiting item.
+What Watchman decided, what waits for you and **OK**/**Correct…** live in each workbench's **Watchman** tab, with the project's chat: see [Watchman tab](watchman-tab.md). Home's **Journal ›** opens it; what needs your hands also stays in the Inbox as a **WAITING FOR YOU** card.
 
 ## When it's empty or wrong
 
-- **No night yet** in the journal: no session was handed over yet.
+- **No sessions handed** in the Watchman tab: no session was handed over yet.
 - **Not measured** on a category: too few decisions yet.
 - Finish looks thin: handover asks count as questions. An agent's commit without `Co-Authored-By` can count as yours.
 
 ## Related
 
+- [Watchman tab](watchman-tab.md)
 - [Agent analytics](agent-analytics.md)
 - [Agent coach](agent-coach.md)
 

@@ -642,7 +642,8 @@ package final class EmbeddedChatEngine {
             if let conversationID = store.persistedConversationID {
                 let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
                                                ownerText: request.ownerText, compose: spec.compose,
-                                               expectReply: request.retriesReplyID)
+                                               expectReply: request.retriesReplyID,
+                                               composeArgs: spec.composeArgs)
                 let opened = makeStream(request, turnID: turnID, options: options, persist: persist)
                 ids = try await opened.started()
                 cursor = opened

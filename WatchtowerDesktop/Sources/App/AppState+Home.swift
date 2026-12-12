@@ -90,7 +90,7 @@ extension AppState {
         case .connect(let source): performEmptyStateAction(.connect(source))
         case .turnOn(let featureID): performEmptyStateAction(.turnOn(featureID: featureID))
         case .usageWatchtower: openUsageWatchtower()
-        case .watchmanJournal: openWatchmanJournal(session: nil)
+        case .watchmanJournal: Task { await openWatchmanConsole() }
         case .watchmanTurnOn: Task { await turnOnWatchman() }
         case .calendar: selectedDestination = .calendar
         case .workbenchWaiting(let projectID): openWorkbenchWaiting(projectID: projectID)
@@ -188,7 +188,7 @@ extension AppState {
     static let coachChangedLine = "That proposal changed — showing the next one"
 
     /// Opens workbench `workbench`'s Analytics pane (Home's coach row, the
-    /// Settings pointer, Agent Settings): its Agent Settings screen is
+    /// Settings pointer, Project setup): its Project setup screen is
     /// closed and the pane goes on screen.
     func openCoachInAnalytics(workbench id: Int64) {
         guard let vm = workbenchesViewModel, let project = vm.summaries.first(where: { $0.project.id == id })?.project else {

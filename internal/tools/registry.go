@@ -136,6 +136,11 @@ type Binding struct {
 	// child's gate). ProposeSessionCall requires it and stores it on the row;
 	// only that token claims, finishes or cancels the row. Unused elsewhere.
 	SessionToken string
+	// TurnGate, when set, is asked before any write call is admitted: nil
+	// lets it through, an error refuses it and writes nothing. The
+	// orchestrator chat sets it from its turn's origin and grants (spec
+	// 2026-12-09-watchman-orchestrator-design §6.6); reads never pass it.
+	TurnGate func(tool string, args json.RawMessage) error
 }
 
 // live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
@@ -250,6 +255,22 @@ type Tool struct {
 	// approval is of the resolved action, not of a string that gets
 	// re-interpreted at apply time. Optional; nil leaves args unchanged.
 	Normalize func(ctx context.Context, d *db.DB, args json.RawMessage) (json.RawMessage, error)
+	// NormalizeBound is Normalize for what depends on the binding (the
+	// stored value a chat's setup edit starts from, read in the bound
+	// workbench): it runs once in Propose, after Scope, and its args are the
+	// ones stored and executed. Optional.
+	NormalizeBound func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (json.RawMessage, error)
+	// AskFirst is asked in Propose after the args are normalized: true, or
+	// an error, records the row pending (a Confirm card) whatever the trust
+	// says, so a write toward less control waits for the owner's tap.
+	// Optional.
+	AskFirst func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (bool, error)
+	// ApplyLock, when set, is taken by Apply before it claims the row
+	// executing and let go once the outcome is recorded: whoever settles
+	// the tool's executing rows under the same lock never meets one whose
+	// apply is alive. An error claims nothing (the row stays approved).
+	// Optional.
+	ApplyLock func(ctx context.Context, d *db.DB, row *db.AgentAction) (unlock func(), err error)
 
 	// ValidateBinding runs the argument checks that depend on where the call
 	// comes from (create_target's parent_id, accepted on the inbox surface
@@ -497,6 +518,17 @@ func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 		}
 		out[i] = &chat
 	}
+	if b.Surface == SurfaceOrchestrator {
+		// The console chat's tools work on its own workbench: none offers
+		// workbench_id (orchestratorWorkbench refuses it).
+		for i, t := range out {
+			if s := withoutWorkbenchArg(t.InputSchema); s != t.InputSchema {
+				c := *t
+				c.InputSchema = s
+				out[i] = &c
+			}
+		}
+	}
 	return out, err
 }
 
@@ -680,7 +712,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if err != nil {
 		return Receipt{}, err
 	}
-	trust, auto, err := r.resolveTrust(t, args, b)
+	trust, auto, err := r.resolveTrust(ctx, t, args, b)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -878,6 +910,15 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err != nil {
 		return nil, b, err
 	}
+	if b.TurnGate != nil {
+		if err := b.TurnGate(t.Name, args); err != nil {
+			return nil, b, &ValidationError{Msg: err.Error()}
+		}
+	} else if b.Surface == SurfaceOrchestrator {
+		// The console chat writes only inside an owner's turn whose origin
+		// was read (cmd's checkOrchestratorBinding sets the gate).
+		return nil, b, &ValidationError{Msg: "this turn's origin is unknown, so it only reads"}
+	}
 	if t.ValidateBinding != nil {
 		if err := t.ValidateBinding(b, args); err != nil {
 			return nil, b, err
@@ -893,7 +934,17 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err := t.scope(ctx, r.db, args, b); err != nil {
 		return nil, b, err
 	}
-	if t.AcceptsWorkbenchArg && KnownChatSurface(b.Surface) {
+	if t.NormalizeBound != nil {
+		bound, err := t.NormalizeBound(ctx, r.db, args, b)
+		if err != nil {
+			return nil, b, err
+		}
+		if !json.Valid(bound) {
+			return nil, b, fmt.Errorf("normalize: tool %q returned invalid JSON", t.Name)
+		}
+		args = bound
+	}
+	if t.AcceptsWorkbenchArg && KnownChatSurface(b.Surface) && b.Surface != SurfaceOrchestrator {
 		// A chat row keeps the chat's context, not the workbench's
 		// (newProposalRow): the resolved workbench rides in its args.
 		if args, err = pinWorkbenchArg(args, b.WorkbenchID); err != nil {
@@ -986,7 +1037,8 @@ func directApplyGate(t *Tool, b Binding) error {
 
 // resolveTrust decides how this one call runs. External is always ask —
 // including a ProposeUnderDirectApply tool in a direct-apply session, which is
-// therefore recorded pending and waits for the owner's Approve:
+// therefore recorded pending and waits for the owner's Approve, and so is a
+// call the tool's AskFirst answers true for (or fails on), whatever follows:
 // SetTrust refuses `execute` for an external tool, but db.SetToolTrust does
 // not, and a trust row keyed by tool NAME outlives a tool later being marked
 // External — the read side decides too (AGENT-03). DirectApply is execute for
@@ -995,9 +1047,16 @@ func directApplyGate(t *Tool, b Binding) error {
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
-func (r *Registry) resolveTrust(t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
+func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
 	if !t.runsHere() {
 		return TrustAsk, false, nil // pending, for the process that delivers
+	}
+	if t.AskFirst != nil {
+		// An error asks too: a write that cannot tell whether it loosens
+		// waits for the owner rather than running.
+		if ask, err := t.AskFirst(ctx, r.db, args, b); ask || err != nil {
+			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
+		}
 	}
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)
@@ -1109,6 +1168,10 @@ func bindingOf(row *db.AgentAction) Binding {
 	case WorkbenchContextType:
 		// A malformed id leaves WorkbenchID 0, which every workbench tool refuses.
 		b.WorkbenchID, _ = strconv.ParseInt(row.ContextID, 10, 64)
+	case db.OrchestratorContextType:
+		// The console chat's row keeps its context, the workbench id: its
+		// args never name one (orchestratorWorkbench).
+		b.WorkbenchID, _ = strconv.ParseInt(row.ContextID, 10, 64)
 	case AutomationContextType:
 		// A malformed id leaves AutomationRunID 0: no run, so no grant.
 		b.AutomationRunID, _ = strconv.ParseInt(row.ContextID, 10, 64)
@@ -1184,7 +1247,14 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 		// the action id and the row's own status, not be told the
 		// proposal was never recorded, which risks a duplicate re-propose.
 		if row, rerr := r.db.GetAgentAction(id); rerr == nil && row != nil {
-			return receiptFor(row), nil
+			rc := receiptFor(row)
+			if row.Status == "approved" {
+				// Never claimed (an ApplyLock not taken): nothing ran, and
+				// the model learns why, not a bare "approved". Error stays
+				// empty: it belongs to a failed status (receiptFor).
+				rc.Message = fmt.Sprintf("Action #%d is approved but did not run: %v", id, err)
+			}
+			return rc, nil
 		}
 		return Receipt{}, err
 	}
@@ -1293,6 +1363,13 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 			return nil, fmt.Errorf("#%d: %w", id, err)
 		}
 	}
+	if known, ok := r.Get(row.Tool); ok && known.ApplyLock != nil {
+		unlock, err := known.ApplyLock(ctx, r.db, row)
+		if err != nil {
+			return nil, fmt.Errorf("#%d: %w", id, err)
+		}
+		defer unlock()
+	}
 	if r.beforeClaim != nil {
 		r.beforeClaim(id)
 	}
@@ -1335,6 +1412,12 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	}
 	result, execErr := t.Execute(ctx, r.db, call)
 	if execErr != nil {
+		var re ResultError
+		if errors.As(execErr, &re) {
+			if raw, err := json.Marshal(re.FailureResult()); err == nil {
+				return r.recordFailureResult(id, from, execErr, string(raw))
+			}
+		}
 		return r.recordFailure(id, from, execErr)
 	}
 	resultJSON, err := json.Marshal(result)
@@ -1344,9 +1427,22 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	return r.finishTransition(id, from, "applied", string(resultJSON), "")
 }
 
+// ResultError is an Execute error that carries a result too: a typed
+// refusal the caller acts on (which screen to open). The failed row keeps
+// it in result_json and its receipt in Result.
+type ResultError interface {
+	error
+	FailureResult() any
+}
+
 // recordFailure lands a claimed row in `failed` with cause as its error.
 func (r *Registry) recordFailure(id int64, from []string, cause error) (*db.AgentAction, error) {
-	row, dbErr := r.finishTransition(id, from, "failed", "", cause.Error())
+	return r.recordFailureResult(id, from, cause, "")
+}
+
+// recordFailureResult is recordFailure with the failure's result.
+func (r *Registry) recordFailureResult(id int64, from []string, cause error, resultJSON string) (*db.AgentAction, error) {
+	row, dbErr := r.finishTransition(id, from, "failed", resultJSON, cause.Error())
 	if dbErr != nil {
 		// finishTransition's own CAS can lose a race too (something else
 		// moved the row out of `executing` while Execute was still running) —
@@ -1399,6 +1495,12 @@ func receiptFor(row *db.AgentAction) Receipt {
 	default:
 		rc.Error = row.Error
 		rc.Message = fmt.Sprintf("Action #%d failed (%s): %s", row.ID, row.Tool, row.Error)
+		if row.Status == "failed" && row.ResultJSON != "" {
+			var result any
+			if json.Unmarshal([]byte(row.ResultJSON), &result) == nil {
+				rc.Result = result
+			}
+		}
 	}
 	return rc
 }

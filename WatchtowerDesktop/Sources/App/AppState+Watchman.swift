@@ -4,6 +4,38 @@ import WatchtowerCore
 import WatchtowerInterface
 
 extension AppState {
+    /// The one way to the Watchman's journal (spec 2026-12-09 §4.4, D17):
+    /// the project console — the Watchman pane of a workbench, whose feed
+    /// holds the twin's items with OK / Correct…. `workbenchID` opens that
+    /// workbench; else `session`'s workbench; else the workbench of the
+    /// newest twin item; with none, the plain Workbench tab. Home's
+    /// "Journal ›", the strip menu's Journal and any later caller come here.
+    /// An owner who left for another tab during the read stays there.
+    func openWatchmanConsole(workbenchID: Int64? = nil, session: Int64? = nil) async {
+        let origin = selectedDestination
+        let pool = workbenchesViewModel?.dbPool ?? databaseManager?.dbPool
+        var target = workbenchID
+        if target == nil, let session {
+            target = workbenchesViewModel?.terminalSessions.values.lazy.flatMap { $0 }
+                .first { $0.id == session }?.projectID
+            if target == nil, let pool {
+                target = try? await pool.read { db in
+                    try Int64.fetchOne(db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
+                                       arguments: [session])
+                }
+            }
+        }
+        if target == nil, let pool {
+            target = try? await pool.read(OrchestratorFeedQueries.newestTwinWorkbench)
+        }
+        guard selectedDestination == origin else { return }
+        if let target {
+            navigateToWorkbench(WorkbenchRoute(projectID: target, pane: .watchman))
+        } else {
+            selectedDestination = .workbench
+        }
+    }
+
     /// The arm sheet's session titles and its instruction pre-fill, read
     /// from `watchman_instructions` before each sheet (tuning spec D7), and
     /// the goal's (#2707) with its compare-and-set Save (#2727 §6); the rows
@@ -11,7 +43,9 @@ extension AppState {
     /// followed in the database from here on (spec 2026-12-09-watchman-mode §4).
     func wireWatchmanSheets(dbPool: DatabasePool) {
         watchmanCenter?.observeArming(pool: dbPool)
-        watchmanCenter?.openJournal = { [weak self] in self?.openWatchmanJournal(session: $0) }
+        watchmanCenter?.openJournal = { [weak self] session in
+            Task { await self?.openWatchmanConsole(session: session) }
+        }
         wireWatchmanSessionView(dbPool: dbPool)
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
         watchmanCenter?.readInstruction = { scope in
@@ -73,15 +107,6 @@ extension AppState {
             })
     }
 
-    /// The Inbox's Watchman entry: one session's journal, or the whole one.
-    func openWatchmanJournal(session: Int64?) {
-        watchmanJournal?.filter(session: session.map { id in
-            let title = workbenchesViewModel?.sessionTitle(id) ?? ""
-            return .init(id: id, title: title.isEmpty ? "#\(id)" : title)
-        })
-        openInbox(InboxRoute(entry: .watchman))
-    }
-
     /// What the morning journal's Correct… and Open session reach (spec
     /// §10, D26): the shared `SessionLineDelivery` (PROJ-12) for a live
     /// session, the target's start path for a new one — in the owner's
@@ -112,11 +137,11 @@ extension AppState {
                 let phones = try await MobileHubCLI(runner: ProcessCLIRunner.makeDefault()).phones()
                 return Set(phones.filter(\.typingAllowed).map(\.deviceID))
             },
-            courierDeliver: { [weak self] line, itemID, sessionID, allowed in
+            courierDeliver: { [weak self] line, itemID, sessionID, mayType in
                 guard let self, let delivery = sessionLineDelivery,
                       let control = workbenchesViewModel?.sessionControl else { return .delivered(.noSession) }
                 return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
-                                              control: control, center: terminalCenter, allowed: allowed)
+                                              control: control, center: terminalCenter, mayType: mayType)
             },
             sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) }
         )
@@ -126,8 +151,8 @@ extension AppState {
     /// PROJ-16's condition (2) as a phone's line (`SessionControl.phoneLineGate`, by the agent of the session's row
     /// in `center`, which a launch reattach fills even for a workbench never opened; none = the strict check). A held or
     /// queued line leaves the session's queue: the courier's next sweep tries it again, after it reads the phone's
-    /// grant again. `allowed` (the phone's grant) is read again after the delivery's fresh state read, right before
-    /// the paste; a line cut off mid-way is `.cutOff`, never sent.
+    /// grant again. `mayType` reads that grant once more after the session's state read, right before the paste, so a
+    /// grant revoked during it types nothing (#2811); a line cut off mid-way is `.cutOff`, never sent (#2732 S2).
     static func courierLine(
         _ line: String,
         itemID: Int64,
@@ -135,13 +160,13 @@ extension AppState {
         delivery: SessionLineDelivery,
         control: SessionControl,
         center: TerminalCenter,
-        allowed: @escaping @MainActor () async -> Bool = { true }
+        mayType: @escaping SessionLineDelivery.FreshCheck
     ) async -> WatchmanJournalViewModel.CourierOutcome {
         let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
         let agent: @MainActor () -> AgentKind? = { [weak center] in center?.agent(of: sessionID) }
         let noHeldEvents: (SessionLineDelivery.HeldEvent) -> Void = { _ in }
         let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
-                                              preflight: { _ in await allowed() }, copyingWithoutPaste: false,
+                                              freshCheck: mayType, copyingWithoutPaste: false,
                                               onHeldEvent: noHeldEvents)
         if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
         return sent == .typed && delivery.wasCutOff(key) ? .cutOff : .delivered(sent)

@@ -1023,13 +1023,17 @@ final class OwnerAsksViewModel {
     /// One of the drawer's answer buttons pressed — clicked, or by its key
     /// (`pressKey`): `answer` with its verdict, only while the button is
     /// enabled (`OwnerAskPresentation.canAnswer`), so a disabled one
-    /// changes nothing, not even the draft's verdict. Unstructured: a
-    /// view-bound task cancelled by navigation would surface as a failed
-    /// answer. Returns the answer's task, nil when the button is off.
+    /// changes nothing, not even the draft's verdict. A review's buttons
+    /// pass their verdict, written into the draft here first, none
+    /// included: Send answer (board #1260) clears one an earlier Request
+    /// changes press left. Unstructured: a view-bound task cancelled by navigation would
+    /// surface as a failed answer. Returns the answer's task, nil when the
+    /// button is off.
     @discardableResult
     func press(_ action: OwnerAskPresentation.AnswerAction, on ask: OwnerAsk) -> Task<Void, Never>? {
         let draft = drafts.askDraft(for: ask.id)
         guard OwnerAskPresentation.canAnswer(ask, draft: draft, with: action, answering: isAnswering(ask.id)) else { return nil }
+        if ask.kind == .review { editDraft(ask.id) { $0 = OwnerAskPresentation.draft($0, for: ask, with: action) } }
         return Task { await answer(ask, verdict: action.verdict) }
     }
 
@@ -1063,7 +1067,10 @@ final class OwnerAsksViewModel {
     /// brief delivers it. An ask the agent withdrew meanwhile writes nothing
     /// and keeps the draft. Returns the delivery, nil when nothing was written
     /// (an incomplete draft, an answer already running, a failure).
-    /// A review's buttons pass their `verdict`, set on the draft first.
+    /// A non-nil `verdict` is set on the draft first: `press` has already
+    /// written a button's (nil included), but a caller that answers a
+    /// review directly, with no button (the spec review loop's tests),
+    /// passes its verdict here; nil keeps the draft's.
     @discardableResult
     func answer(_ ask: OwnerAsk, verdict: OwnerAskAnswer.Verdict? = nil) async -> Delivery? {
         if let verdict { editDraft(ask.id) { $0.verdict = verdict } }
@@ -1102,7 +1109,7 @@ final class OwnerAsksViewModel {
             answerErrors[askID] = reason
             return .failed(reason)
         }
-        if let problem = answer.problem(kind: ask.kind, payload: ask.payload) {
+        if let problem = answer.problem(kind: ask.kind, docType: ask.docType, payload: ask.payload) {
             answerErrors[askID] = "This answer cannot be sent: \(problem.message)"
             return .invalid(problem.message)
         }

@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerKit
 
 // MARK: - The replica's screen models (mobile Inbox spec §7)
 

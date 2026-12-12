@@ -4183,7 +4183,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
     fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
     workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
-    owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00222); NULL = not waiting on the owner
+    owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00223); NULL = not waiting on the owner
     owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
     owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
     owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
@@ -4192,6 +4192,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
+CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
 
 -- The stall watch's count per handed session (00212), written only by the
 -- twin worker and pruned with the arming: pings since the last progress (a
@@ -4247,11 +4248,11 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
     pattern    TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    added_via  TEXT CHECK (added_via IN ('chat','cli')),   -- 'chat' | 'cli' | NULL for rows from before 00222
+    added_via  TEXT CHECK (added_via IN ('chat','cli')),   -- 'chat' | 'cli' | NULL for rows from before 00223
     UNIQUE (kind, pattern)
 );
 
--- A project's Watchman settings (00222); a missing row is the default
+-- A project's Watchman settings (00223); a missing row is the default
 -- (auto_merge: all). Keys and values are validated in Go
 -- (db.WatchmanProjectSettingKeys); auto_merge: 'off' | 'umbrella' | 'all',
 -- an unknown stored value reads as 'off'.
@@ -4300,6 +4301,13 @@ CREATE TABLE IF NOT EXISTS watchman_criteria (
     UNIQUE (target_id, pos)
 );
 
+-- The last revision of a goal taken away (00227): a goal set again on the
+-- target starts above it, so a holder of the old revision is stale.
+CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
+    target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    revision  INTEGER NOT NULL
+);
+
 -- Append-only: a criterion's History and the timeline. No FK: the daemon's
 -- upkeep prunes the events of a goal that is gone.
 CREATE TABLE IF NOT EXISTS watchman_criterion_events (
@@ -4345,3 +4353,55 @@ CREATE TABLE IF NOT EXISTS chat_tool_rules (
     created_at TEXT NOT NULL,             -- RFC 3339 UTC
     UNIQUE (tool, pattern)
 );
+
+-- Watchman orchestrator (00225): the Now paragraph of a workbench (one writer,
+-- BuildNow's upsert; no foreign key, DeleteWorkbench and Merge handle the row).
+CREATE TABLE IF NOT EXISTS orchestrator_now (
+    workbench_id INTEGER PRIMARY KEY,
+    body         TEXT NOT NULL,
+    trigger      TEXT NOT NULL,
+    built_at     TEXT NOT NULL,
+    error        TEXT,
+    error_at     TEXT,
+    finished_ids TEXT NOT NULL DEFAULT '[]' -- JSON array of the agent sessions finished when the last good build read; one not finished now was resumed
+);
+
+-- What Undo of an orchestrator action restores; one row per action.
+CREATE TABLE IF NOT EXISTS orchestrator_undo (
+    action_id   INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json  TEXT NOT NULL,
+    undone_at   TEXT
+);
+
+-- The phone's turn keys (turn id hub-<client_key>), apart from the messages so a
+-- resend after a Clear still finds its turn. Deleting the conversation deletes
+-- them; owner_message_id is not a key (the message may be gone).
+CREATE TABLE IF NOT EXISTS orchestrator_turns (
+    turn_id           TEXT PRIMARY KEY,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    owner_message_id  INTEGER NOT NULL,
+    created_at        TEXT NOT NULL,
+    -- The turn's access, read by its MCP child (never from env): origin
+    -- (mac, phone or '' = reads only), grants (JSON), sent_at (RFC 3339, the
+    -- phone's send time; a phone turn older than ten minutes reads only).
+    origin            TEXT NOT NULL DEFAULT '',
+    grants            TEXT NOT NULL DEFAULT '',
+    sent_at           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
+
+-- Who answered an ask from the project's Watchman chat (00226): written in
+-- the answer's own compare-and-set transaction, so a row means the chat's
+-- answer won; the twin's learning sources leave the ask out (D7). action_id
+-- has no foreign key: the provenance outlives a pruned action row.
+CREATE TABLE IF NOT EXISTS orchestrator_answers (
+    ask_id      INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id   INTEGER NOT NULL,
+    answered_at TEXT NOT NULL
+);
+
+-- One orchestrator chat per workbench (context_id = the workbench id).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
+    ON chat_conversations(context_id) WHERE context_type = 'orchestrator';

@@ -107,13 +107,41 @@ final class WatchmanFeedbackModelTests: XCTestCase {
         await model.sending?.value
         let first = try XCTUnwrap(sent.first)
         model.receive(rows: [row(first, .failed, message: "Your tower could not save your judgement — try again")])
-        XCTAssertEqual(model.strayProblems, [], "its decision is on screen")
+        XCTAssertEqual(model.strayProblems(in: 412), [], "its decision is on screen")
 
         model.receive(records: [])
-        XCTAssertEqual(model.strayProblems, [.init(itemID: 7, text: "Your tower could not save your judgement — try again")])
+        XCTAssertEqual(model.strayProblems(in: 412), [.init(itemID: 7, text: "Your tower could not save your judgement — try again")])
         model.dismissProblem(7)
-        XCTAssertEqual(model.strayProblems, [])
+        XCTAssertEqual(model.strayProblems(in: 412), [])
         XCTAssertEqual(dismissed, [first.id])
+    }
+
+    /// A stray refusal belongs to its decision's session: another session's screen does not show it (#2811).
+    func testAStrayShowsOnItsOwnSessionOnly() async throws {
+        model.receive(records: [record()])
+        model.approve(decision)
+        await model.sending?.value
+        let first = try XCTUnwrap(sent.first)
+        model.receive(rows: [row(first, .failed, message: "Refused")])
+        model.receive(records: [])
+        XCTAssertEqual(model.strayProblems(in: 412), [.init(itemID: 7, text: "Refused")])
+        XCTAssertEqual(model.strayProblems(in: 500), [], "another session")
+    }
+
+    /// After a relaunch the row's session is read off a record that showed the decision; a refusal whose session
+    /// nothing tells is shown on every session's screen rather than on none.
+    func testAStrayFromBeforeARelaunchFindsItsSessionInTheRecords() async throws {
+        model.approve(decision)
+        await model.sending?.value
+        let first = try XCTUnwrap(sent.first)
+        let relaunched = WatchmanFeedbackModel(link: .init(
+            send: { _, _, _, _ in }, dismiss: { _ in }, sendError: { _ in "" }, undelivered: { "" }))
+        relaunched.receive(rows: [row(first, .failed, message: "Refused")])
+        XCTAssertEqual(relaunched.strayProblems(in: 500), [.init(itemID: 7, text: "Refused")], "no session known yet")
+        relaunched.receive(records: [record()])
+        relaunched.receive(records: [])
+        XCTAssertEqual(relaunched.strayProblems(in: 412), [.init(itemID: 7, text: "Refused")])
+        XCTAssertEqual(relaunched.strayProblems(in: 500), [], "its session is known now")
     }
 
     func testCorrectionIsTrimmedAndBlankIsNotSent() async throws {

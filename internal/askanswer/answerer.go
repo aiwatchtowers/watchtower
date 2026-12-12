@@ -218,10 +218,13 @@ type AnswerRequest struct {
 
 // Result is an answer's outcome: Stored false when the ask was no longer
 // open for it (nothing written, nothing typed); Delivery, a stored answer's
-// delivery.
+// delivery; SessionID, the session the row named at the write (a stall
+// restart may have moved the ask after the caller read it; 0 = none), the
+// one the delivery went to.
 type Result struct {
-	Stored   bool
-	Delivery string
+	Stored    bool
+	Delivery  string
+	SessionID int64
 }
 
 // answeredAtLayout is owner_asks.answered_at's form.
@@ -281,7 +284,8 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 	}
 	ask := *r.Ask
 	ask.SessionID = session
-	return Result{Stored: true, Delivery: a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
+	return Result{Stored: true, SessionID: session.Int64,
+		Delivery: a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
 }
 
 // writeMarks upserts the answer's spec review marks (an empty UpdatedAt is

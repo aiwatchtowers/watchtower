@@ -5,7 +5,7 @@ import WatchtowerCore
 /// Settings → Profile → Instructions: the owner's texts. "For chats and
 /// agents" (the global session text), "Only in chats" (the chat text and the
 /// lines added from chats), "Target procedure". Per-workbench texts stay in
-/// Agent Settings….
+/// Project Setup….
 struct InstructionsSettingsSection: View {
     @Environment(AppState.self) private var appState
 

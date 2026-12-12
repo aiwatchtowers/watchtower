@@ -1,4 +1,5 @@
 import GRDB
+import os
 import XCTest
 import WatchtowerCore
 import WatchtowerInterface
@@ -14,7 +15,11 @@ final class WatchmanCorrectTests: XCTestCase {
     /// Every call the journal's actions received, in order.
     private final class Recorder: @unchecked Sendable {
         var calls: [String] = []
-        var writes: [WatchmanFeedbackWrite] = []
+        /// Written from the journal's write closure, which may run off the
+        /// main actor (a held correction's `correctionSent`).
+        private let writeLog = OSAllocatedUnfairLock<[WatchmanFeedbackWrite]>(initialState: [])
+        var writes: [WatchmanFeedbackWrite] { writeLog.withLock { $0 } }
+        func record(_ write: WatchmanFeedbackWrite) { writeLog.withLock { $0.append(write) } }
         var lines: [(line: String, itemID: Int64, sessionID: Int64)] = []
         var starts: [(item: Int64, line: String)] = []
         var routes: [WorkbenchRoute] = []
@@ -30,13 +35,12 @@ final class WatchmanCorrectTests: XCTestCase {
         var courierDelivery: SessionLineDelivery.Delivery = .submitted
         /// The courier's line was cut off mid-way (the session host lost): it may be in the prompt.
         var courierCutOff = false
-        /// Runs inside the delivery, before the paste's own grant check (`allowed`), which then runs: the grant
-        /// revoked during the delivery's state read. Nil = the check is not asked (the fake's default).
-        var beforePasteCheck: (() -> Void)?
         /// The session's run now (`Actions.sessionRun`).
         var run: Int? = 1
         /// Runs after each courier line (a grant revoked, a run restarted between two tries).
         var afterCourier: (() -> Void)?
+        /// Runs inside the courier's delivery, before its grant is read again (the session-state await).
+        var duringDelivery: (() -> Void)?
         /// Runs while the courier reads the grants (an owner's Retry, the clock moving on, during that await).
         var duringGrantRead: (@MainActor () async -> Void)?
         /// The journal's clock; nil = the fixed morning.
@@ -94,7 +98,7 @@ final class WatchmanCorrectTests: XCTestCase {
                     recorder.writeFails -= 1
                     throw WriteLocked()
                 }
-                recorder.writes.append(change)
+                recorder.record(change)
                 return writes
             },
             undo: { _ in
@@ -121,15 +125,15 @@ final class WatchmanCorrectTests: XCTestCase {
                 if recorder.typingFails { throw GrantsUnread() }
                 return recorder.typing
             },
-            courierDeliver: { line, itemID, sessionID, allowed in
+            courierDeliver: { line, itemID, sessionID, mayType in
                 recorder.calls.append("courier")
                 recorder.courierLines.append((line, itemID, sessionID))
                 defer { recorder.afterCourier?() }
                 guard live else { return .delivered(.noSession) }
-                if let before = recorder.beforePasteCheck {
-                    before()
-                    guard await allowed() else { return .delivered(.noSession) }
-                }
+                // As `SessionLineDelivery` does: the grant is read again after the session-state await, right
+                // before the paste; refused, the line leaves the queue untyped.
+                recorder.duringDelivery?()
+                guard await mayType() else { return .delivered(.noSession) }
                 return recorder.courierCutOff ? .cutOff : .delivered(recorder.courierDelivery)
             },
             sessionRun: { _ in recorder.run }
@@ -361,7 +365,7 @@ final class WatchmanCorrectTests: XCTestCase {
         let parked = item(1830, outcome: "parked")
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [parked])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
         vm.apply(.success(.init(nights: [night], deciding: [])))
         XCTAssertEqual(vm.page?.waiting.first?.canMarkDone, true)
@@ -383,7 +387,7 @@ final class WatchmanCorrectTests: XCTestCase {
         stall.parkReason = "The agent stopped and did not go on after 3 pings"
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [stall])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         actions.open = { recorder.routes.append($0) }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, calendar: calendar,
                                           actions: actions)
@@ -414,7 +418,7 @@ final class WatchmanCorrectTests: XCTestCase {
         stall.parkReason = "The agent stopped and did not go on after 3 pings"
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [stall])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         actions.open = { recorder.routes.append($0) }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, calendar: calendar,
                                           actions: actions)
@@ -494,7 +498,7 @@ final class WatchmanCorrectTests: XCTestCase {
         failed.errorText = "starting the next session: host busy"
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [failed])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
         vm.apply(.success(.init(nights: [night], deciding: [])))
         XCTAssertEqual(vm.page?.waiting.first?.reason, "starting the next session: host busy")
@@ -817,34 +821,116 @@ final class WatchmanCorrectTests: XCTestCase {
 
     /// Fix 4: Retry only from Not sent; a second tap while it sends starts nothing.
     func testRetryWhileSendingStartsOneSession() async {
-        final class Gate: @unchecked Sendable {
-            var waiting: CheckedContinuation<Void, Never>?
-            var starts = 0
-        }
-        let gate = Gate()
+        let gate = HeldGate()
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"),
                                   decided: [item(feedback: "corrected", feedbackText: "Global.")])
         var actions = WatchmanJournalViewModel.Actions.none
         actions.write = { _ in true }
         actions.startSession = { _, _ in
-            gate.starts += 1
             // Only the first call waits: a regression that starts twice fails
             // the count below instead of hanging.
-            if gate.starts == 1 { await withCheckedContinuation { gate.waiting = $0 } }
+            await gate.pass()
             return 42
         }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
         vm.apply(.success(.init(nights: [night], deciding: [])))
         let first = Task { await vm.retrySend(1826) }
-        for _ in 0..<1000 where gate.waiting == nil { await Task.yield() }
+        let held = await settles { gate.isHolding }
+        XCTAssertTrue(held, "the first send is on its way")
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sending your correction…")
         await vm.retrySend(1826)
-        XCTAssertEqual(gate.starts, 1, "a second Retry while sending does nothing")
-        gate.waiting?.resume()
+        XCTAssertEqual(gate.passes, 1, "a second Retry while sending does nothing")
+        gate.release()
         await first.value
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Started session 42 with your correction")
         await vm.retrySend(1826)
-        XCTAssertEqual(gate.starts, 1, "nothing to retry once it went")
+        XCTAssertEqual(gate.passes, 1, "nothing to retry once it went")
+    }
+
+    /// #2731: a console closed and reopened while its correction is on the
+    /// way gets a new journal; through the app's store it reads Sending, and
+    /// its Retry starts no second session.
+    func testReopenedJournalSeesTheSendInFlight() async {
+        let gate = HeldGate()
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"),
+                                  decided: [item(feedback: "corrected", feedbackText: "Global.")])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { _ in true }
+        actions.startSession = { _, _ in
+            await gate.pass()
+            return 42
+        }
+        let store = WatchmanCorrectionSends()
+        let first = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                             correctionSends: store)
+        first.apply(.success(.init(nights: [night], deciding: [])))
+        let sending = Task { await first.retrySend(1826) }
+        let held = await settles { gate.isHolding }
+        XCTAssertTrue(held, "the first send is on its way")
+
+        let reopened = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                                correctionSends: store)
+        reopened.apply(.success(.init(nights: [night], deciding: [])))
+        XCTAssertEqual(reopened.page?.decided.first?.sendLine, "Sending your correction…")
+        XCTAssertEqual(reopened.page?.decided.first?.sendFailed, false)
+        await reopened.retrySend(1826)
+        XCTAssertEqual(gate.passes, 1, "the reopened console's Retry sends nothing")
+        gate.release()
+        await sending.value
+        XCTAssertEqual(reopened.page?.decided.first?.sendLine, "Started session 42 with your correction")
+    }
+
+    /// #2731: a held correction that goes after its console closed lands in
+    /// the app's store — the journal opened next reads Sent (or Not sent
+    /// with Retry), never a Held left behind — and its send is stored.
+    func testHeldCorrectionFinishesAfterTheConsoleCloses() async {
+        for (event, line) in [(SessionLineDelivery.Delivery.submitted, "Sent to session 3"),
+                              (.noSession, "Not sent — the session stopped before it went")] {
+            let recorder = Recorder()
+            let store = WatchmanCorrectionSends()
+            let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item()])
+            var first: WatchmanJournalViewModel? = journal(night, recorder: recorder, store: store)
+            if let first { await correct(first) }
+            XCTAssertEqual(first?.page?.decided.first?.sendLine,
+                           "Waiting to go into session 3 — it is on a permission prompt")
+            weak var gone = first
+            first = nil
+            XCTAssertNil(gone, "the console's journal is gone")
+            recorder.heldCallback?(.tried(event))
+            if event == .submitted {
+                let stored = await settles { recorder.writes.count == 2 }
+                XCTAssertTrue(stored, "the send is written")
+            }
+
+            let reopened = journal(night, recorder: recorder, store: store)
+            XCTAssertEqual(reopened.page?.decided.first?.sendLine, line)
+            if event == .submitted {
+                XCTAssertEqual(recorder.writes.last, .correctionSent(1826), "the send is stored")
+            } else {
+                XCTAssertEqual(reopened.page?.decided.first?.sendFailed, true, "Retry is offered")
+            }
+        }
+    }
+
+    private func journal(
+        _ night: WatchmanNight,
+        recorder: Recorder,
+        store: WatchmanCorrectionSends
+    ) -> WatchmanJournalViewModel {
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { change in
+            recorder.record(change)
+            return true
+        }
+        actions.isLive = { _ in true }
+        actions.deliver = { _, _, _, onHeld in
+            recorder.heldCallback = onHeld
+            return .held
+        }
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                          correctionSends: store)
+        vm.apply(.success(.init(nights: [night], deciding: [])))
+        return vm
     }
 
     /// Fix 5: Cancel does nothing while the correction is being saved.
@@ -1041,31 +1127,6 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
     }
 
-    /// #2732 S1: the grant is read again right before the paste, after the delivery's state read: one revoked
-    /// during that read types nothing and says why; one that cannot be read then types nothing either.
-    func testAGrantRevokedDuringTheDeliveryTypesNothing() async {
-        let recorder = Recorder()
-        recorder.beforePasteCheck = { recorder.typing = [] }
-        let vm = model([phoneCorrection], recorder: recorder,
-                       unsent: unsentRows([phoneCorrection], recorder: recorder))
-        await vm.deliverUnsent()
-        XCTAssertEqual(recorder.typingReads, 2, "read before the line and again before the paste")
-        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "this iPhone may not type into sessions")])
-        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
-
-        let unread = Recorder()
-        unread.beforePasteCheck = { unread.typingFails = true }
-        let other = model([phoneCorrection], recorder: unread, unsent: unsentRows([phoneCorrection], recorder: unread))
-        await other.deliverUnsent()
-        XCTAssertEqual(unread.writes, [.correctionProblem(1826, "this Mac could not read the iPhone's permissions")])
-
-        let kept = Recorder()
-        kept.beforePasteCheck = {}
-        let granted = model([phoneCorrection], recorder: kept, unsent: unsentRows([phoneCorrection], recorder: kept))
-        await granted.deliverUnsent()
-        XCTAssertEqual(kept.writes, [.correctionSent(1826)], "a grant still held lets it go")
-    }
-
     /// H2: a session without bracketed paste gets nothing from the courier: Not sent with Retry, never "On the
     /// clipboard" (the courier asks for no copy, `copyingWithoutPaste: false`).
     func testWithoutPasteItIsNotSent() async {
@@ -1136,7 +1197,7 @@ final class WatchmanCorrectTests: XCTestCase {
         recorder.courierDelivery = .submitted
         await vm.deliverUnsent()
         XCTAssertEqual(recorder.courierLines.count, 1, "not tried again without the grant")
-        XCTAssertEqual(recorder.typingReads, 2, "read again before the second try")
+        XCTAssertEqual(recorder.typingReads, 3, "read before and inside the first try, and again before the second")
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
 
         let fresh = Recorder()
@@ -1235,6 +1296,44 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.courierLines.map(\.itemID), [1826])
         XCTAssertEqual(recorder.writes, [.correctionSent(1826),
                                          .correctionProblem(1827, "this iPhone may not type into sessions")])
+    }
+
+    /// #2811 (P2): after a relaunch, a phone's correction whose failure was stored shows that reason with Retry and
+    /// is never the courier's again; the owner's Retry still sends it.
+    func testAStoredProblemIsNotSentAgainAfterARelaunch() async {
+        let recorder = Recorder()
+        let failed = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"),
+                          device: "phone-a", problem: "this iPhone may not type into sessions")
+        let vm = model([failed], recorder: recorder, unsent: unsentRows([failed], recorder: recorder))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.courierLines.count, 0, "not printed again")
+        XCTAssertEqual(recorder.writes, [])
+        await vm.retrySend(1826)
+        XCTAssertEqual(recorder.calls, ["deliver", "write"], "the owner's Retry sends it")
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826)])
+    }
+
+    /// #2811 (P1): the grant is revoked while the delivery awaits the session's state: it is read again after that
+    /// await, so the line is Not sent with the grant's reason, never typed.
+    func testAGrantRevokedDuringTheDeliveryTypesNothing() async {
+        let recorder = Recorder()
+        recorder.duringDelivery = { recorder.typing = [] }
+        let vm = model([phoneCorrection], recorder: recorder, unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "this iPhone may not type into sessions")])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
+    }
+
+    /// #2811 (P1): the grants cannot be read inside the delivery: Not sent, grants unread.
+    func testUnreadGrantsDuringTheDeliveryTypeNothing() async {
+        let recorder = Recorder()
+        recorder.duringDelivery = { recorder.typingFails = true }
+        let vm = model([phoneCorrection], recorder: recorder, unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "this Mac could not read the iPhone's permissions")])
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
     }
 
     /// J3 (fix round 3, PROJ-16's held-line rule): a line held in one run of its session is never typed into the

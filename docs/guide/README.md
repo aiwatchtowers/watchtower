@@ -85,7 +85,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Branch review](features/workbench/diff-review.md) — review what a session changed, comment on lines and send the round to the agent
 - [Reviewing a big branch](features/workbench/big-branch-review.md) — chapters at once, danger first, the AI describing each chapter as it goes
 - [Branch reviewer](features/workbench/branch-reviewer.md) — ask an independent, read-only reviewer what breaks on a branch
-- [Methodology](features/workbench/methodology.md) — the workflow file, **Agent Settings…** and the ask guard that shape how agents work
+- [Methodology](features/workbench/methodology.md) — the workflow file, **Project Setup…** and the ask guard that shape how agents work
 - [Your instructions](features/workbench/instructions.md) — standing directions for every agent and AI chat (`remember:` adds one from a chat), a target procedure, and suggestions from what you repeat
 - [Codex](features/workbench/codex.md) — run Codex instead of Claude Code in a workbench
 - [Agent analytics](features/agent-analytics.md) — tokens, cost and tool use of the agent sessions in a workbench, on the Analytics view or from the command line
@@ -94,6 +94,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
 - [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved work (or leaves merging to you), closes tasks that main already covers, starts the next task and tells you when the target is finished
 - [The session's Watchman view](features/watchman-view.md) — in place of the terminal of a session handed over with a goal: a chat with Watchman, the goal's side panel with criteria, decisions and tasks, Progress, and the report when the goal is reached
+- [Watchman tab](features/watchman-tab.md) — a workbench's project console: where the project stands, Watchman's journal, the merge and coach cards, and a chat that starts, stops, hands over and sets up sessions when you tell it to, with undo; the same tab on the iPhone
 
 ## Automations & AI
 
@@ -126,6 +127,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: permission prompts and interrupts](features/iphone-agent-prompts.md) — allow or deny a Claude Code permission prompt and interrupt a working agent from your phone
 - [iPhone: AI chat](features/iphone-chat.md) — ask and read your AI chats from the phone; a turn started there is answered by your Mac. Needs Relay, which isn't in the current version of Watchtower for iPhone
 - [iPhone: the workchat](features/iphone-workbench.md) — follow a session's chat, answer what waits on you and write to the agent from your phone, even while it works
+- [iPhone: images](features/iphone-images.md) — paste or attach pictures to a session line, a new session or a new target from your phone
 - [iPhone: changes that are not delivered](features/iphone-not-delivered.md) — what Waiting to send and Not delivered mean on the phone, Retry and Dismiss All
 - [iPhone: work alerts](features/iphone-alerts.md) — alerts when work stops while you are away from your Mac; tap one to open its ask or session
 - [iPhone: Relay](features/iphone-relay.md) — Relay isn't in the current version of Watchtower for iPhone.
@@ -145,7 +147,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Connect Linear with the assistant](connect/linear.md) — a Linear workspace by sign-in or a personal API key, then the teams to sync
 - [Connect a Quick Connection with the assistant](connect/quick-connections.md) — another tool's MCP server, its key in a secure card, turned on by your confirm
 - [Connect your own Google project with the assistant](connect/own-google-project.md) — the assistant builds your own Google Cloud project for Gmail and Calendar; you copy its secret into a secure card
-- [Set up your company's Slack app with the assistant](connect/company-slack.md) — the company setup in the wizard's order, the company's Slack app created or updated, the link deny list and Publish
+- [Set up your company's Slack app with the assistant](connect/company-slack.md) — the company setup in the wizard's order, the company's Slack app created or updated, and Publish
 - [Set up your company's Google app with the assistant](connect/company-google.md) — the company's Google Cloud project, checked by your sign-in
 - [Set up your company's Atlassian app with the assistant](connect/company-atlassian.md) — the company's Jira and Confluence app in the developer console, checked by your sign-in
 - [Set up your company's Linear app with the assistant](connect/company-linear.md) — the company's Linear OAuth application, checked without a sign-in

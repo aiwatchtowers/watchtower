@@ -545,11 +545,48 @@ final class WatchmanFeedbackPhoneTests: XCTestCase {
         let row = try XCTUnwrap(try hub.row(.watchmanFeedback))
         try hub.publish(WatchmanHub.record(armed: true, goal: true, decisions: []))
         try await hub.refuse(row, reason: nil, message: "Your tower could not save your judgement — try again", code: nil)
-        try await pollBounded({ !feedback.strayProblems.isEmpty }, "the refusal arrived")
-        XCTAssertEqual(feedback.strayProblems, [.init(itemID: 12, text: "Your tower could not save your judgement — try again")])
+        try await pollBounded({ !feedback.strayProblems(in: WatchmanHub.sessionID).isEmpty }, "the refusal arrived")
+        XCTAssertEqual(
+            feedback.strayProblems(in: WatchmanHub.sessionID), [.init(itemID: 12, text: "Your tower could not save your judgement — try again")])
         feedback.dismissProblem(12)
-        XCTAssertEqual(feedback.strayProblems, [])
+        XCTAssertEqual(feedback.strayProblems(in: WatchmanHub.sessionID), [])
         try await pollBounded({ (try? hub.row(.watchmanFeedback)) == nil }, "the row dismissed")
+    }
+
+    /// A judgement refused after a Take back (the record drops the goal, so the screen is the workchat again) still
+    /// shows over the session's screen, read from the feedback model's stored refusal, until Dismiss (#2811).
+    func testARefusalStaysOverTheWorkchatAfterATakeBack() async throws {
+        let hub = try hubWithADecision()
+        let feedback = hub.center.feedback
+        feedback.correct(Self.decision, text: "Drop the v1 reader")
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) != nil }, "the correction queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanFeedback))
+        try hub.publish(WatchmanHub.record(armed: false))
+        XCTAssertEqual(hub.model.screen, .workchat)
+        try await hub.refuse(row, reason: nil, message: "Your tower could not save your judgement — try again", code: nil)
+        try await pollBounded({ !feedback.strayProblems(in: WatchmanHub.sessionID).isEmpty }, "the refusal arrived")
+        let refusal = WatchmanFeedbackModel.StrayProblem(itemID: 12, text: "Your tower could not save your judgement — try again")
+        XCTAssertEqual(WatchmanLines.lines(model: hub.model, feedback: feedback), [.refusal(refusal)])
+        // Handed over again: the Watchman chat's lines carry it too, once.
+        try hub.publish(WatchmanHub.record(armed: true, goal: true, decisions: []))
+        XCTAssertEqual(hub.model.screen, .watchman)
+        XCTAssertEqual(WatchmanLines.lines(model: hub.model, feedback: feedback), [.refusal(refusal)])
+        feedback.dismissProblem(12)
+        XCTAssertEqual(WatchmanLines.lines(model: hub.model, feedback: feedback), [])
+    }
+
+    /// A stray refusal is drawn over its own session only: another session's screen stays clear (#2811).
+    func testARefusalStaysOffAnotherSessionsScreen() async throws {
+        let hub = try hubWithADecision()
+        let feedback = hub.center.feedback
+        feedback.correct(Self.decision, text: "Drop the v1 reader")
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) != nil }, "the correction queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanFeedback))
+        try hub.publish(WatchmanHub.record(armed: false))
+        try await hub.refuse(row, reason: nil, message: "Your tower could not save your judgement — try again", code: nil)
+        try await pollBounded({ !feedback.strayProblems(in: WatchmanHub.sessionID).isEmpty }, "the refusal arrived")
+        let other = hub.center.model(sessionID: WatchmanHub.sessionID + 1)
+        XCTAssertEqual(WatchmanLines.lines(model: other, feedback: feedback), [])
     }
 
     /// The chat draws OK / Correct… under the decision's line only.

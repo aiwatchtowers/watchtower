@@ -683,6 +683,25 @@ final class WorkbenchSessionStripTests: XCTestCase {
         XCTAssertNoThrow(try picker.find(button: "Board"), "the picker itself is there")
     }
 
+    /// The picker offers Files only while a file is open (#2731): never an
+    /// empty Files pane.
+    func testPanePickerOffersFilesOnlyWithAnOpenFile() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        vm.setLayout(Self.split(.board, .analytics), projectID: p)
+        let appState = AppState(workbenchDefaults: AppState.isolatedDefaults)
+        let picker = {
+            try WorkspacePaneView(vm: vm, project: s.project, pane: .board, isSplit: true, isExpanded: false, isHidden: false)
+                .environment(appState)
+                .inspect()
+                .find(ViewType.Menu.self) { try $0.help().string() == "Show something else in this pane" }
+        }
+        XCTAssertThrowsError(try picker().find(button: "Files"))
+
+        vm.codeFiles.open("README.md", root: vm.activeCodeRoot(project: s.project), preview: false)
+        XCTAssertNoThrow(try picker().find(button: "Files"))
+    }
+
     // MARK: - Watchman (spec 2026-12-09-watchman-mode §4)
 
     private static let since = Date(timeIntervalSince1970: 1_796_000_000)

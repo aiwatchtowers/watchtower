@@ -276,6 +276,20 @@ package struct OwnerAsk: FetchableRecord, Identifiable, Equatable, Sendable {
     }
 
     package var isOpen: Bool { status == .open }
+
+    /// Whether an answer may carry no verdict: a review with at least one
+    /// question whose `docType` is none of design, spec and plan (other, or
+    /// empty on a row filed before doc_type existed). Its questions are the
+    /// decision; a design, spec or plan review always needs a verdict.
+    /// Compared exactly, no trimming or case folding: the twin of Go's `asks.VerdictOptional`.
+    package static func verdictOptional(kind: OwnerAskKind, docType: String, payload: OwnerAskPayload) -> Bool {
+        kind == .review && !payload.questions.isEmpty && docType != "design" && docType != "spec" && docType != "plan"
+    }
+
+    /// `verdictOptional` for this ask.
+    package var isVerdictOptional: Bool {
+        Self.verdictOptional(kind: kind, docType: docType, payload: payload)
+    }
 }
 
 /// An ask as a board target's detail card lists it: title and status only.

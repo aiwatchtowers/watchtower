@@ -195,7 +195,7 @@ var displayOnlyReadersAt = map[string]string{
 	// --persist` turn (the DatabaseEmbeddedChatStore twin). It writes that
 	// turn's rows and reads no chat text; embedded chats never carry Slack
 	// connectors (main surface only).
-	"chatstore/embedded.go:BeginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply",
+	"chatstore/embedded.go:beginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply",
 	"chatstore/embedded.go:Apply":         "writes the turn's own reply text and steps",
 	"chatstore/embedded.go:saveActual":    "routing columns of the turn's own reply",
 	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
@@ -244,6 +244,27 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
 	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
+	// The orchestrator chat's retention and its workbench delete/merge (#2731): deletes and
+	// existence checks on conversation rows, no text read.
+	"db/orchestrator.go:DeleteOrchestratorHistoryBefore": "retention: deletes old messages of orchestrator chats, no text read",
+	"db/orchestrator.go:deleteWorkbenchOrchestratorTx":   "deletes a workbench's orchestrator chat, no text read",
+	"db/orchestrator.go:MergeOrchestratorChatTx":         "re-keys or drops the merged workbench's orchestrator chat, existence check only",
+	// The Watchman tab's feed (#2731): rendered on the Mac and in the phone's
+	// in-memory slice, never stored or handed to a model.
+	"orchestrator/feed.go:ChatOf":       "the orchestrator conversation's id only, no text",
+	"orchestrator/feed.go:feedMessages": "the console feed's messages, display only, like chatengine/feed.go:chatFeedMessageRowsTx",
+	"orchestrator/feed.go:feedActions":  "existence and time of the turn's messages, no text",
+	// The console chat's turn (#2731), like the Watchman chat's.
+	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
+	"chatstore/embedded.go:isConsoleTx":              "reads the turn's conversation context_type to tell a console chat; no text",
+	"chatstore/embedded.go:retriedTurnTx":            "a console Retry reads the named (or newest) reply's turn_id; ids only, no text",
+	"orchestrator/compose.go:ContextID":              "reads a console chat's context_type and context_id (its workbench); no text",
+	"orchestrator/compose.go:history":                "a console turn's own conversation rows replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",
+	"orchestrator/commands.go:RegisterCommands":      "names chat_messages and chat_conversations as the commands' change tables (invalidation keys); reads no row",
+	"orchestrator/commands.go:clear":                 "orchestrator.clear: reads the chat's context_id (its workbench) and deletes its messages; no text read",
+	"orchestrator/commands.go:confirm":               "orchestrator.confirm: an existence count of the action's conversation; no text",
+	"hub/slices/sources/orchestrator.go:Read":        "the orchestrator_chat timer's signature: the orchestrator conversations' ids, no text",
+	"watchmangoal/goal.go:ClearTx":                   "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

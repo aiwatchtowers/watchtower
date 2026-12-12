@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
@@ -277,7 +279,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if o.Tune != nil && mode == policy.MobileAllowed && dbPath != "" {
 		w.tune = newTuneRunner(tuneRunnerConfig{
 			Exe: o.Tune.Exe, Workspace: o.Tune.Workspace, Config: o.Tune.Config, DBPath: dbPath, Provider: o.Tune.Provider,
-			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock,
+			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock, Devices: st,
 		})
 		tune = &sources.TuneFeedOptions{
 			Available: func() bool { on, _ := h.chatAvailable(); return on },
@@ -285,6 +287,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			Turns:     w.tune,
 		}
 	}
+	orch := orchestratorOptions(dbPath)
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
@@ -301,6 +304,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
+		Orchestrator:   orch,
 	})
 	if err != nil {
 		w.close()
@@ -320,11 +324,12 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		}
 		w.chatTimer = &chatTimer{
 			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
-			available: h.chatAvailable, now: clock, publish: h.publishSoon,
+			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
 		}
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
+		w.chatTimer.orch = sources.NewOrchestratorTurnWatch(o.DB, *orch).Read
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
@@ -383,9 +388,10 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 	deps := handlers.Deps{
 		DB: o.DB, Store: st, Sessions: port, RecordingsDir: o.RecordingsDir, Clock: o.Clock, Policy: o.mobileSync,
 		ChatWatches: watches, Sealer: sealer, LateEcho: lateEcho, ServerHost: hubKindOf(o.Desktop) == wire.HubKindServer,
-		Answerer: o.Answerer,
-		Tower:    o.Tower,
-		Watchman: o.Watchman,
+		Answerer:   o.Answerer,
+		Tower:      o.Tower,
+		Watchman:   o.Watchman,
+		UploadsDir: phoneUploadsDir(o),
 	}
 	// Typed nils stay nil interfaces.
 	if set.Sessions != nil {
@@ -464,6 +470,20 @@ func (w *wiring) openWatch(ctx context.Context, main *db.DB, touched, clock func
 	w.watchDB = r
 	w.watch = slices.NewChangeWatch(conn, sources.ChangeTables, touched, clock)
 	w.watchConnClose = conn.Close
+}
+
+// orchestratorOptions wires the orchestrator slices: the Now card reads
+// paused while the background AI is off, and a turn runs while its turn
+// lock is held (none without a database file).
+func orchestratorOptions(dbPath string) *sources.OrchestratorOptions {
+	o := &sources.OrchestratorOptions{
+		Paused: func() bool { return !aiconsent.Current().Allowed() },
+		Logf:   log.Printf,
+	}
+	if dbPath != "" {
+		o.LockPath = func(conv int64) (string, error) { return chatstore.TurnLockPathFor(dbPath, conv) }
+	}
+	return o
 }
 
 // mainFile is the file of the database's main schema; an in-memory database
@@ -681,6 +701,10 @@ func sweepTemps(o Options, st *state.Store) {
 			dirs = append(dirs, chatFilesDir(path))
 		}
 	}
+	// An upload's sealed download or temp copy a crash left.
+	if dir := phoneUploadsDir(o); dir != "" {
+		dirs = append(dirs, dir)
+	}
 	n, err := handlers.SweepRecordingTemps(dirs...)
 	if err != nil {
 		log.Printf("hub: sweeping temp files failed (%s)", errClass(err))
@@ -689,6 +713,40 @@ func sweepTemps(o Options, st *state.Store) {
 		log.Printf("hub: %d temp files of an earlier run removed", n)
 	}
 	pruneRecordingJobs(o, st)
+	sweepPhoneUploads(o)
+}
+
+// phoneUploadsDirName holds the phone's workbench images beside the
+// database (phone image paste spec §3).
+const phoneUploadsDirName = "phone_uploads"
+
+// phoneUploadsDir is the phone uploads folder beside the main database; ""
+// when the database is unknown (workbench uploads are then refused).
+func phoneUploadsDir(o Options) string {
+	if o.DB == nil {
+		return ""
+	}
+	path, err := mainFile(context.Background(), o.DB)
+	if err != nil || path == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(path), phoneUploadsDirName)
+}
+
+// sweepPhoneUploads drops the phone uploads older than
+// handlers.PhoneUploadsKeptFor (at start and on every housekeeping tick).
+func sweepPhoneUploads(o Options) {
+	dir := phoneUploadsDir(o)
+	if dir == "" {
+		return
+	}
+	n, err := handlers.SweepPhoneUploads(dir, o.Clock().Add(-handlers.PhoneUploadsKeptFor))
+	if err != nil {
+		log.Printf("hub: sweeping old phone uploads failed (%s)", errClass(err))
+	}
+	if n > 0 {
+		log.Printf("hub: %d phone uploads older than 7 days removed", n)
+	}
 }
 
 // pruneRecordingJobs drops the recording jobs finished more than 31 days ago

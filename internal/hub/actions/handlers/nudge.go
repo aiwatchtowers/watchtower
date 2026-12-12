@@ -54,15 +54,18 @@ var NudgeTable = map[string][]slices.Kind{
 	// The phone Inbox (mobile Inbox spec §6): a write moves its cards, its
 	// folders' counts and a past brief day's read state.
 	"inbox_act": {slices.KindInboxCard, slices.KindInboxFolder, slices.KindInboxBriefDay},
-	// Watchman's journal card in the Inbox reads the items a gesture moves.
-	"watchman_act": {slices.KindInboxCard, slices.KindInboxFolder},
+	// Watchman's journal card in the Inbox reads the items a gesture moves;
+	// the console's taps move its setup, feed and chat records.
+	"watchman_act": {slices.KindInboxCard, slices.KindInboxFolder,
+		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindOrchestratorChat},
 	// The composer's pickers answer in the echo: nothing to republish
 	// (EchoOnlyKinds).
 	"chat_entity_search": {},
 	"chat_skills_list":   {},
 	// The Inbox Tune chat (#2427): every kind moves the sheet's record.
-	"tune_start":        {slices.KindTuneFeed},
-	"tune_turn":         {slices.KindTuneFeed},
+	"tune_start": {slices.KindTuneFeed},
+	"tune_turn": {slices.KindTuneFeed,
+		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindOrchestratorChat},
 	"tune_cancel":       {slices.KindTuneFeed},
 	"tune_feed_request": {slices.KindTuneFeed},
 	// Watchman mode: a hand-over, or a goal edit of a session armed on no

@@ -58,7 +58,7 @@ enum CompaniesZoneScenes {
         case .portBusy:
             Pres.zone(companies: [acme], errors: [], draft: nil, accounts: threeOfFive, portBusy: true, loading: false)
         case .setupInProgress:
-            Pres.zone(companies: [acme], errors: [], draft: .inProgress(company: "Acme", step: "Atlassian", index: 3, count: 8),
+            Pres.zone(companies: [acme], errors: [], draft: .inProgress(company: "Acme", step: "Atlassian", index: 3, count: 7),
                       accounts: threeOfFive, portBusy: false, loading: false)
         }
         let model: CompaniesZoneModel = switch frame {

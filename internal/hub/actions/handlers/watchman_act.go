@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"watchtower/internal/hub/actions"
@@ -40,10 +41,17 @@ type watchmanCommand struct {
 	idempotent bool
 }
 
-// watchmanCommands are the only tower commands watchman_act calls.
+// watchmanCommands are the only tower commands watchman_act calls. The
+// orchestrator.* rows are the console chat's taps (spec §6.6); undo,
+// confirm and now_refresh are not idempotent in the tower, so a hub stopped
+// before their outcome answers outcome_unknown instead of running them again.
 var watchmanCommands = map[string]watchmanCommand{
-	"watchman.settings_set": {grant: "permissions", idempotent: true},
-	"watchman.merged":       {grant: "permissions", idempotent: true},
+	"watchman.settings_set":    {grant: "permissions", idempotent: true},
+	"watchman.merged":          {grant: "permissions", idempotent: true},
+	"orchestrator.undo":        {grant: "permissions"},
+	"orchestrator.confirm":     {grant: "permissions"},
+	"orchestrator.clear":       {grant: "chat", idempotent: true},
+	"orchestrator.now_refresh": {grant: "chat"},
 }
 
 func watchmanActOptions() actions.KindOptions {
@@ -85,6 +93,13 @@ func (h *Handlers) applyWatchmanAct(ctx context.Context, r actions.Request) acti
 	row, listed := watchmanCommands[command]
 	if !listed {
 		return failed(reasonNotSupported, watchmanUpdateMsg)
+	}
+	// The console chat's taps need the chat on the phone, which only
+	// allowed keeps; #2730's rows go on under workbench_only.
+	if strings.HasPrefix(command, "orchestrator.") {
+		if refused := h.orchestratorRefused(); refused != nil {
+			return *refused
+		}
 	}
 	d, linked, err := h.d.Store.Device(r.Device.String())
 	if err != nil {

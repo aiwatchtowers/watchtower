@@ -1,0 +1,509 @@
+package orchestrator
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/askanswer"
+	"watchtower/internal/asks"
+	"watchtower/internal/db"
+	"watchtower/internal/sessionmsg"
+	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchfolders"
+)
+
+// sessionResult is what a session write returns: Line, the feed's sentence;
+// SessionID, the session it started (the feed's Open #N link) or acted on.
+type sessionResult struct {
+	Line      string `json:"line"`
+	SessionID int64  `json:"session_id,omitempty"`
+	State     string `json:"state,omitempty"`
+	Stopped   int64  `json:"stopped_session_id,omitempty"`
+	MessageID int64  `json:"message_id,omitempty"`
+	Delivery  string `json:"delivery,omitempty"`
+}
+
+// watchmanArgs is start_project_session's hand-over: empty goal or criteria
+// are the target's stored ones.
+type watchmanArgs struct {
+	Goal     string   `json:"goal"`
+	Criteria []string `json:"criteria,omitempty"`
+}
+
+type startArgs struct {
+	TargetID int64         `json:"target_id,omitempty" jsonschema:"the project's target to work on; give this or prompt"`
+	Prompt   string        `json:"prompt,omitempty" jsonschema:"what the session does, when it has no target"`
+	Folder   string        `json:"folder,omitempty" jsonschema:"the project folder's name to start in; empty = the home folder"`
+	Agent    string        `json:"agent,omitempty" jsonschema:"claude or codex; empty = the default agent"`
+	Watchman *watchmanArgs `json:"watchman,omitempty" jsonschema:"hand the new session over to the Watchman with this goal"`
+	Reason   string        `json:"reason"`
+}
+
+func startProjectSessionTool(deps ToolDeps) *tools.Tool {
+	return writeTool("start_project_session",
+		"Start a session in this project: on one of its targets, or with a prompt. It starts at once; the feed links the new session.",
+		deps,
+		func(a *startArgs) error {
+			a.Prompt, a.Folder, a.Agent = strings.TrimSpace(a.Prompt), strings.TrimSpace(a.Folder), strings.TrimSpace(a.Agent)
+			if err := needReason(&a.Reason); err != nil {
+				return err
+			}
+			if a.Watchman != nil {
+				a.Watchman.Goal, a.Watchman.Criteria = strings.TrimSpace(a.Watchman.Goal), trimCriteria(a.Watchman.Criteria)
+			}
+			if a.TargetID <= 0 && a.Prompt == "" {
+				return errors.New("give target_id or prompt")
+			}
+			if a.TargetID < 0 {
+				return errors.New("target_id must be positive")
+			}
+			if a.Agent != "" {
+				if _, err := agentkind.ParseOrRefuse(a.Agent); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		func(ctx context.Context, d *db.DB, a startArgs, wb int64) error {
+			if a.TargetID > 0 {
+				if err := targetIn(ctx, d, wb, a.TargetID); err != nil {
+					return err
+				}
+			}
+			_, err := folderID(ctx, d, wb, a.Folder)
+			return err
+		},
+		runStart)
+}
+
+func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call tools.Call) (any, error) {
+	if deps.Start == nil {
+		return nil, errors.New("no session starter in this process")
+	}
+	wb := call.Binding.WorkbenchID
+	folder, err := folderID(ctx, d, wb, a.Folder)
+	if err != nil {
+		return nil, err
+	}
+	// A hand-over that cannot happen starts nothing: the D22 check and the
+	// turn-on's plan (its estimate) run before the start.
+	var merge string
+	if a.Watchman != nil {
+		if merge, err = handOverReady(d, wb); err != nil {
+			return nil, err
+		}
+		first, err := watchmangoal.FirstTime(d, []int64{wb})
+		if err != nil {
+			return nil, fmt.Errorf("the Watchman could not be turned on; nothing started: %w", err)
+		}
+		if _, err := watchmangoal.PlanTurnOn(ctx, d, deps.HandOver.Git, first); err != nil {
+			return nil, fmt.Errorf("the Watchman could not be turned on; nothing started: %w", err)
+		}
+	}
+	res, err := deps.Start(ctx, StartRequest{WorkbenchID: wb, TargetID: a.TargetID, Brief: a.Prompt, Agent: a.Agent, FolderID: folder})
+	if err != nil {
+		if res.SessionID > 0 {
+			return nil, fmt.Errorf("session #%d failed to start: %w", res.SessionID, err)
+		}
+		return nil, fmt.Errorf("the session did not start: %w", err)
+	}
+	out := sessionResult{Line: fmt.Sprintf("Started session #%d", res.SessionID), SessionID: res.SessionID, State: res.State}
+	if a.Watchman == nil {
+		return out, nil
+	}
+	// The session runs whatever the hand-over says: a failure keeps it and
+	// says why.
+	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, &merge)
+	if err != nil {
+		out.Line = fmt.Sprintf("#%d started, not handed over: %v", res.SessionID, err)
+		return out, nil
+	}
+	out.Line = fmt.Sprintf("Started session #%d and handed it over to the Watchman", res.SessionID) + line
+	return out, nil
+}
+
+// targetIn refuses a target that is not the project's.
+func targetIn(ctx context.Context, q db.Querier, wb, id int64) error {
+	var one int
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM targets WHERE id = ? AND project_id = ?`, id, wb).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notFound("target", id)
+	}
+	if err != nil {
+		return fmt.Errorf("reading target #%d: %w", id, err)
+	}
+	return nil
+}
+
+// folderID is the project's live folder named name (NOCASE, as folder names
+// are unique); "" is the home folder, 0.
+func folderID(ctx context.Context, d *db.DB, wb int64, name string) (int64, error) {
+	if name == "" {
+		return 0, nil
+	}
+	folders, err := d.WorkbenchFolders(ctx, wb, false)
+	if err != nil {
+		return 0, fmt.Errorf("reading the project's folders: %w", err)
+	}
+	names := make([]string, 0, len(folders))
+	for _, f := range folders {
+		if strings.EqualFold(f.Name, name) {
+			return f.ID, nil
+		}
+		names = append(names, f.Name)
+	}
+	return 0, &tools.ValidationError{Msg: fmt.Sprintf("this project has no folder %q (it has: %s)", name, strings.Join(names, ", "))}
+}
+
+type sessionArgs struct {
+	SessionID int64  `json:"session_id" jsonschema:"the project's session"`
+	Reason    string `json:"reason"`
+}
+
+func checkSessionArgs(a *sessionArgs) error {
+	if err := needReason(&a.Reason); err != nil {
+		return err
+	}
+	if a.SessionID <= 0 {
+		return errors.New("session_id is required")
+	}
+	return nil
+}
+
+// sessionIn is the project's agent session id; a shell, a gone row or
+// another project's session is not found.
+func sessionIn(ctx context.Context, d *db.DB, wb, id int64) (*db.TerminalSession, error) {
+	s, ok, err := sessionmsg.LoadSession(ctx, d, id)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // LoadSession names the session
+	}
+	if !ok || !sessionmsg.IsPeer(s, wb) {
+		return nil, notFound("session", id)
+	}
+	return s, nil
+}
+
+// sessionInTx is sessionIn read inside the write's transaction.
+func sessionInTx(ctx context.Context, q db.Querier, wb, id int64) error {
+	var kind string
+	var project sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT kind, project_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, id).Scan(&kind, &project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notFound("session", id)
+	}
+	if err != nil {
+		return fmt.Errorf("reading session #%d: %w", id, err)
+	}
+	if !sessionmsg.IsPeer(&db.TerminalSession{Kind: kind, WorkbenchID: project}, wb) {
+		return notFound("session", id)
+	}
+	return nil
+}
+
+func scopeSession(ctx context.Context, d *db.DB, a sessionArgs, wb int64) error {
+	_, err := sessionIn(ctx, d, wb, a.SessionID)
+	return err
+}
+
+// runOf is the session's running launch: running false when the host lists
+// none or it exited.
+func runOf(ctx context.Context, deps ToolDeps, id int64) (askanswer.LiveRun, bool, error) {
+	if deps.Run == nil || deps.Stop == nil {
+		return askanswer.LiveRun{}, false, errors.New("no session host in this process")
+	}
+	run, ok, err := deps.Run(ctx, id)
+	if err != nil {
+		return run, false, fmt.Errorf("reading #%d's run: %w", id, err)
+	}
+	return run, ok && !run.Exited, nil
+}
+
+// stopLaunch stops the launch run read; a session restarted meanwhile is
+// left running.
+func stopLaunch(ctx context.Context, deps ToolDeps, id int64, run askanswer.LiveRun) error {
+	err := deps.Stop(ctx, id, run.Run)
+	if errors.Is(err, watchmanact.ErrRunChanged) {
+		return fmt.Errorf("#%d was restarted meanwhile; not stopped", id)
+	}
+	if err != nil {
+		return fmt.Errorf("#%d was not stopped: %w", id, err)
+	}
+	return nil
+}
+
+func stopSessionTool(deps ToolDeps) *tools.Tool {
+	return writeTool("stop_session", "Stop a running session of this project.", deps, checkSessionArgs, scopeSession,
+		func(ctx context.Context, _ *db.DB, deps ToolDeps, a sessionArgs, _ tools.Call) (any, error) {
+			run, running, err := runOf(ctx, deps, a.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			if !running {
+				return nil, fmt.Errorf("#%d is not running", a.SessionID)
+			}
+			if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
+				return nil, err
+			}
+			return sessionResult{Line: fmt.Sprintf("Stopped session #%d", a.SessionID), Stopped: a.SessionID}, nil
+		})
+}
+
+func restartSessionTool(deps ToolDeps) *tools.Tool {
+	return writeTool("restart_session",
+		"Restart a session of this project: stop it, then start a new one on the same target in the same worktree.",
+		deps, checkSessionArgs,
+		func(ctx context.Context, d *db.DB, a sessionArgs, wb int64) error {
+			if _, err := sessionIn(ctx, d, wb, a.SessionID); err != nil {
+				return err
+			}
+			target, err := d.SessionTicket(a.SessionID)
+			if err != nil {
+				return err //nolint:wrapcheck // SessionTicket names the session
+			}
+			if target == 0 {
+				return &tools.ValidationError{Msg: fmt.Sprintf("#%d has no target to restart on; start a new session instead", a.SessionID)}
+			}
+			return nil
+		},
+		runRestart)
+}
+
+func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
+	if deps.StartIn == nil {
+		return nil, errors.New("no session starter in this process")
+	}
+	old, err := sessionIn(ctx, d, call.Binding.WorkbenchID, a.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	target, err := d.SessionTicket(a.SessionID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // SessionTicket names the session
+	}
+	wb := call.Binding.WorkbenchID
+	bench, err := d.GetWorkbench(wb)
+	if err != nil {
+		return nil, fmt.Errorf("reading the project: %w", err)
+	}
+	// Where the agent works (the stall restart's rule): read before the stop,
+	// so a place that cannot be read stops nothing.
+	dir, folder, err := watchmanact.RestartPlace(ctx, d, db.ArmedSession{SessionID: a.SessionID, WorkbenchID: wb,
+		Folder: old.FolderPath, WorkbenchFolder: bench.FolderPath, TargetID: target, Kind: old.Kind})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // RestartPlace names what it read
+	}
+	run, running, err := runOf(ctx, deps, a.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if running {
+		// A failed stop starts nothing: two sessions would work one worktree.
+		if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
+			return nil, err
+		}
+	}
+	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\nThe owner restarted session #%d from the project's Watchman chat; pick up from the branch's state.",
+		target, dir, a.SessionID)
+	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
+		Dir: dir, Agent: old.Kind, FolderID: folder})
+	if err != nil {
+		if running {
+			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
+		}
+		return nil, fmt.Errorf("#%d was not running and did not start again: %w", a.SessionID, err)
+	}
+	out := sessionResult{Line: fmt.Sprintf("#%d was not running; started #%d", a.SessionID, id), SessionID: id}
+	if running {
+		out.Line, out.Stopped = fmt.Sprintf("Restarted session #%d as #%d", a.SessionID, id), a.SessionID
+	}
+	// The new session runs; a hand-over that fails leaves the worktree with
+	// the stopped one (as before the restart) and says so.
+	if err := d.HandOverSessionWorktree(a.SessionID, id); err != nil {
+		out.Line += fmt.Sprintf("; its worktree stays with #%d: %v", a.SessionID, err)
+	}
+	return out, nil
+}
+
+type messageArgs struct {
+	SessionID int64  `json:"session_id" jsonschema:"the project's running session"`
+	Text      string `json:"text" jsonschema:"the line to type into the session"`
+	Reason    string `json:"reason"`
+}
+
+func messageSessionTool(deps ToolDeps) *tools.Tool {
+	return writeTool("message_session",
+		"Type a line into a running session of this project. It waits while the owner is typing there and goes in after their line.",
+		deps,
+		func(a *messageArgs) error {
+			if err := needReason(&a.Reason); err != nil {
+				return err
+			}
+			if a.SessionID <= 0 {
+				return errors.New("session_id is required")
+			}
+			a.Text = strings.TrimSpace(a.Text)
+			if a.Text == "" {
+				return errors.New("text is required")
+			}
+			return checkHardLimit(a.Text)
+		},
+		func(ctx context.Context, d *db.DB, a messageArgs, wb int64) error {
+			_, err := sessionIn(ctx, d, wb, a.SessionID)
+			return err
+		},
+		func(ctx context.Context, d *db.DB, deps ToolDeps, a messageArgs, call tools.Call) (any, error) {
+			id, err := queueLine(ctx, d, deps, call.Binding.WorkbenchID, a.SessionID, a.Text)
+			if err != nil {
+				return nil, err
+			}
+			return sessionResult{Line: fmt.Sprintf("Queued for #%d — after your line", a.SessionID), SessionID: a.SessionID, MessageID: id}, nil
+		})
+}
+
+// queueLine queues text for session to (sessionmsg, from the chat) and
+// wakes the deliverer. A refusal reads as its sentence.
+func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string) (int64, error) {
+	id, _, err := sessionmsg.SendFromOwnerChat(ctx, d, deps.liveFunc(), wb, to, text)
+	var refusal *workbenchfolders.Refusal
+	if errors.As(err, &refusal) {
+		return 0, errors.New(refusal.Detail)
+	}
+	if err != nil {
+		return 0, err //nolint:wrapcheck // SendFromOwnerChat names the session
+	}
+	wake(deps.WakeMessages)
+	return id, nil
+}
+
+type answerArgs struct {
+	AskID  int64          `json:"ask_id" jsonschema:"the project's open ask"`
+	Answer map[string]any `json:"answer" jsonschema:"the answer object, as the phone sends it: answers [{id, labels, other}], checklist, note"`
+	Reason string         `json:"reason"`
+}
+
+// openAsk is the project's open ask id, its payload and the answer as it
+// would be stored (normalised and validated as the phone's), or the
+// refusal: not found, already answered, a review, a hard limit.
+func openAsk(d *db.DB, wb int64, a answerArgs) (*db.OwnerAsk, asks.Answer, error) {
+	ask, err := d.GetOwnerAsk(wb, a.AskID)
+	if errors.Is(err, db.ErrAskNotFound) {
+		return nil, asks.Answer{}, notFound("ask", a.AskID)
+	}
+	if err != nil {
+		return nil, asks.Answer{}, fmt.Errorf("reading ask #%d: %w", a.AskID, err)
+	}
+	if ask.Status != "open" {
+		return nil, asks.Answer{}, &tools.ValidationError{Msg: fmt.Sprintf("ask #%d is already answered or closed; nothing changed", a.AskID)}
+	}
+	if ask.Kind == asks.KindReview {
+		return nil, asks.Answer{}, &tools.ValidationError{Msg: "Answer this review on the Mac."}
+	}
+	var payload asks.Payload
+	if err := json.Unmarshal([]byte(ask.Payload), &payload); err != nil {
+		return nil, asks.Answer{}, fmt.Errorf("ask #%d: its payload cannot be read", a.AskID)
+	}
+	raw, err := json.Marshal(a.Answer)
+	if err != nil {
+		return nil, asks.Answer{}, &tools.ValidationError{Msg: "the answer could not be read: " + err.Error()}
+	}
+	given, err := askanswer.DecodeAnswer(raw)
+	if err != nil {
+		return nil, asks.Answer{}, &tools.ValidationError{Msg: "the answer could not be read: " + err.Error()}
+	}
+	answer := askanswer.NormalizeAnswer(given, payload)
+	if problem := askanswer.AnswerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
+		return nil, asks.Answer{}, &tools.ValidationError{Msg: problem.Error()}
+	}
+	if err := checkHardLimit(answerText(answer)); err != nil {
+		return nil, asks.Answer{}, err
+	}
+	return ask, answer, nil
+}
+
+func answerAskTool(deps ToolDeps) *tools.Tool {
+	return writeTool("answer_ask",
+		"Answer an open ask of this project, as the owner would on the phone. The first stored answer wins.",
+		deps,
+		func(a *answerArgs) error {
+			if err := needReason(&a.Reason); err != nil {
+				return err
+			}
+			if a.AskID <= 0 {
+				return errors.New("ask_id is required")
+			}
+			if a.Answer == nil {
+				return errors.New("answer is required")
+			}
+			return nil
+		},
+		func(_ context.Context, d *db.DB, a answerArgs, wb int64) error {
+			_, _, err := openAsk(d, wb, a)
+			return err
+		},
+		runAnswer)
+}
+
+func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call tools.Call) (any, error) {
+	if deps.Answer == nil {
+		return nil, errors.New("no answerer in this process")
+	}
+	wb := call.Binding.WorkbenchID
+	ask, answer, err := openAsk(d, wb, a)
+	if err != nil {
+		return nil, err
+	}
+	// The chat's provenance (D7) is written by the compare-and-set that
+	// stores the answer, so it exists exactly when the chat's answer won.
+	provenance := func(tx *sql.Tx) error {
+		return db.RecordOrchestratorAnswerTx(tx, ask.ID, call.ActionID, deps.now().UTC().Format("2006-01-02T15:04:05Z"))
+	}
+	res, err := deps.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer, Also: provenance})
+	if err != nil {
+		return nil, fmt.Errorf("saving the answer to ask #%d: %w", a.AskID, err)
+	}
+	if !res.Stored {
+		return nil, fmt.Errorf("ask #%d was answered meanwhile; yours was not stored", a.AskID)
+	}
+	out := sessionResult{Line: fmt.Sprintf("Answered ask #%d", a.AskID), Delivery: res.Delivery}
+	if ask.AutomationRunID.Valid {
+		wake(deps.WakeAutomations)
+	}
+	// The session could not take the line now: it goes in after the owner's
+	// line, through the session-message queue (the Answerer's own hold dies
+	// with this process).
+	// To the session the row named at the write, not the one read before:
+	// a stall restart may have carried the ask to its replacement.
+	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
+		id, err := queueLine(ctx, d, deps, wb, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
+		if err != nil {
+			out.Line += fmt.Sprintf("; the line for #%d was not queued: %v", to, err)
+			return out, nil
+		}
+		out.MessageID, out.SessionID = id, to
+		out.Line += fmt.Sprintf("; queued for #%d — after your line", to)
+	}
+	wake(deps.WakeLearner)
+	return out, nil
+}
+
+// answerText is every free text an answer carries, one per line: what the
+// session reads when it opens the answer (the delivery line only points at
+// it).
+func answerText(a asks.Answer) string {
+	parts := []string{a.Note}
+	for _, q := range a.Answers {
+		parts = append(parts, q.Other)
+		parts = append(parts, q.Labels...)
+	}
+	for _, c := range a.Checklist {
+		parts = append(parts, c.Note)
+	}
+	return strings.Join(parts, "\n")
+}

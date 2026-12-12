@@ -1,10 +1,10 @@
 import SwiftUI
 import WatchtowerCore
 
-// Columns edited on the Kanban's header row (#713 AI-14 §1, replacing the
-// Board Columns… sheet). Every edit saves at once through
-// `WorkbenchBoardViewModel.editColumns`; a refusal shows under the header
-// row (`WorkbenchBoardColumnsRefusal`) and the board keeps what was stored.
+// Columns edited in Project setup's Board section (#2731 §4.3; on the
+// Kanban's header row before it, #713 AI-14 §1). Every edit saves at once
+// through `WorkbenchBoardViewModel.editColumns`; a refusal shows under the
+// rows (`WorkbenchBoardColumnsRefusal`) and the board keeps what was stored.
 
 /// A column header's menu — the right-click menu and the hover `…` button.
 /// On a status's implicit column Rename and Description define its first
@@ -61,7 +61,7 @@ struct WorkbenchBoardColumnMenu: View {
     }
 }
 
-/// The `+` at the end of the header row: Add column to a status, and Show
+/// The `+` under Project setup's column rows: Add column to a status, and Show
 /// for a hidden status — the only way back for a hidden empty one, which
 /// has no header to right-click.
 struct WorkbenchBoardAddColumnMenu: View {
@@ -189,7 +189,7 @@ struct WorkbenchBoardColumnDescriptionEditor: View {
     }
 }
 
-/// The last column edit's refusal, under the header row.
+/// The last column edit's refusal, under Project setup's column rows.
 struct WorkbenchBoardColumnsRefusal: View {
     let message: String
     let onClose: () -> Void

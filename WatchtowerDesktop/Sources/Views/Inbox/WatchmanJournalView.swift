@@ -21,6 +21,79 @@ struct WatchmanJournalView: View {
     }
 }
 
+/// The Inbox's Watchman entry since the journal moved to the project
+/// console (spec 2026-12-09 §4.4): only the Waiting for you cards of every
+/// night stay here; what Watchman decided, with OK / Correct…, is in each
+/// project's Watchman tab (`AppState.openWatchmanConsole`).
+struct WatchmanWaitingView: View {
+    @Bindable var model: WatchmanJournalViewModel
+    var readStatus: () async -> Void = {}
+    /// Opens the project console (the journal's new home).
+    var openConsole: () -> Void = {}
+
+    static let movedLine = "What Watchman decided is in each project's Watchman tab."
+    static let openConsoleTitle = "Open the journal"
+    static let nothingWaiting = "Nothing waits for you."
+
+    var body: some View {
+        WatchmanWaitingContent(model: model, openConsole: openConsole)
+            .task { await model.watch(readStatus: readStatus) }
+    }
+}
+
+/// `WatchmanWaitingView`'s layout without its reads (tests, shots).
+struct WatchmanWaitingContent: View {
+    let model: WatchmanJournalViewModel
+    var openConsole: () -> Void = {}
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                    Text(model.waitingTitle.uppercased())
+                        .font(.caption.weight(.semibold))
+                        .tracking(Tracking.caps)
+                        .foregroundStyle(.secondary)
+                    CountBadge(text: "\(model.allWaiting.count)")
+                    Spacer(minLength: Spacing.regular)
+                }
+                if let error = model.actionError {
+                    WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: error)
+                }
+                switch model.phase {
+                case .loading:
+                    HStack(spacing: Spacing.regular) {
+                        ProgressView().controlSize(.small)
+                        Text(model.loadingText).font(.caption).foregroundStyle(.secondary)
+                    }
+                case .failed:
+                    HStack(spacing: Spacing.regular) {
+                        Text(model.readFailedText).font(.callout).foregroundStyle(.secondary)
+                        Button(model.retryTitle) { Task { await model.retry() } }.buttonStyle(.kitQuiet)
+                    }
+                case .empty, .journal:
+                    // "Nothing waits" only once a read said so, never before or after a failed one.
+                    if model.allWaiting.isEmpty {
+                        Text(WatchmanWaitingView.nothingWaiting).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(model.allWaiting) { WatchmanWaitingCard(card: $0, model: model) }
+                HStack(spacing: Spacing.regular) {
+                    Text(WatchmanWaitingView.movedLine).font(.caption).foregroundStyle(.secondary)
+                    Button(WatchmanWaitingView.openConsoleTitle, action: openConsole).buttonStyle(.kitQuiet)
+                }
+                .padding(.top, Spacing.regular)
+            }
+            .padding(Spacing.page)
+            .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .controlSize(.small)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .detailBackground()
+    }
+}
+
 /// The journal's layout without its reads; `scrolls: false` lays every
 /// column out at its full height (the design shots).
 struct WatchmanJournalContent: View {

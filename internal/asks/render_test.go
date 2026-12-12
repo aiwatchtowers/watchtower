@@ -55,3 +55,22 @@ func TestRenderChecklistReadsAsTheOwnersButtons(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// A review answered without a verdict reads as its answers, comments and
+// note: no Verdict line at all, not "Verdict: none".
+func TestRenderOmitsTheVerdictLineWhenThereIsNone(t *testing.T) {
+	f := loadAnswerFixtures(t)["valid_review_questions_no_verdict"]
+	a, err := checkAnswer(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Render(f.Kind, f.Payload, a)
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "Verdict:") {
+			t.Fatalf("a verdict line in:\n%s", got)
+		}
+	}
+	if !strings.Contains(got, "Answers:") || !strings.Contains(got, "Comments:") {
+		t.Fatalf("answers or comments missing:\n%s", got)
+	}
+}

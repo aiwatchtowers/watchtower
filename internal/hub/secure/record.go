@@ -137,9 +137,10 @@ var (
 		"slack_account", "google_account", "jira_account", heartbeatName, "recording_job", "workbench",
 		"workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 		"session_timeline", "permission_request", "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
-		"inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed", "watchman_session", "transport",
+		"inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed", "watchman_session",
+		"orchestrator_feed", "orchestrator_setup", "orchestrator_chat", "transport",
 	}
-	relayKinds = []string{"action", "recording_upload", "chat_attachment", "device", "control"}
+	relayKinds = []string{"action", "recording_upload", "chat_attachment", "workbench_upload", "device", "control", "heartbeat"}
 )
 
 // Sealer is the single sealing choke point: every Record comes from here.

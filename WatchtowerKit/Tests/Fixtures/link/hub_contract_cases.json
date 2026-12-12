@@ -599,6 +599,52 @@
       }
     },
     {
+      "name": "session_start_with_images",
+      "json": {
+        "id": "A11",
+        "kind": "session_start",
+        "entity_id": "415",
+        "params": {
+          "workbench_id": 7,
+          "mode": "new",
+          "plan_first": false,
+          "bring_forward": false,
+          "upload_ids": [
+            "8f1c2b3a-0000-4000-8000-0000000000aa"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 11
+      },
+      "expect": {
+        "id": "A11",
+        "kind": "session_start",
+        "entity_id": "415",
+        "params": {
+          "workbench_id": 7,
+          "mode": "new",
+          "plan_first": false,
+          "bring_forward": false,
+          "upload_ids": [
+            "8f1c2b3a-0000-4000-8000-0000000000aa"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 11
+      },
+      "kit": {
+        "action_seq": 11,
+        "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-11",
+        "status": "pending"
+      }
+    },
+    {
       "name": "unknown_future_key",
       "json": {
         "id": "A9",
@@ -626,6 +672,90 @@
       "kit": {
         "action_seq": 9,
         "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-9",
+        "status": "pending"
+      }
+    },
+    {
+      "name": "session_input_images",
+      "json": {
+        "id": "A12",
+        "kind": "session_input",
+        "entity_id": "31",
+        "params": {
+          "text": "The button overlaps",
+          "upload_ids": [
+            "cccccccc-0000-4000-8000-000000000001",
+            "cccccccc-0000-4000-8000-000000000002"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 12
+      },
+      "expect": {
+        "id": "A12",
+        "kind": "session_input",
+        "entity_id": "31",
+        "params": {
+          "text": "The button overlaps",
+          "upload_ids": [
+            "cccccccc-0000-4000-8000-000000000001",
+            "cccccccc-0000-4000-8000-000000000002"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 12
+      },
+      "kit": {
+        "action_seq": 12,
+        "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-12",
+        "status": "pending"
+      }
+    },
+    {
+      "name": "board_target_create_uploads",
+      "json": {
+        "id": "A10",
+        "kind": "board_target_create",
+        "params": {
+          "workbench_id": 1,
+          "text": "With an image",
+          "priority": "medium",
+          "upload_ids": [
+            "8f1c2b3a-0000-4000-8000-0000000000aa"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 10
+      },
+      "expect": {
+        "id": "A10",
+        "kind": "board_target_create",
+        "params": {
+          "workbench_id": 1,
+          "text": "With an image",
+          "priority": "medium",
+          "upload_ids": [
+            "8f1c2b3a-0000-4000-8000-0000000000aa"
+          ]
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 10
+      },
+      "kit": {
+        "action_seq": 10,
+        "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-10",
         "status": "pending"
       }
     }
@@ -1825,6 +1955,91 @@
       }
     }
   ],
+  "workbench_upload": [
+    {
+      "name": "pending",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "pending",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "pending",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "kit": {
+        "status": "pending"
+      }
+    },
+    {
+      "name": "applied",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "applied",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "applied",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "kit": {
+        "status": "applied"
+      }
+    },
+    {
+      "name": "failed_not_an_image",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "error_message": "Only images (PNG, JPEG, GIF, WebP) can be attached here.",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "reason": "invalid_params",
+        "size": 20480,
+        "status": "failed",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "error_message": "Only images (PNG, JPEG, GIF, WebP) can be attached here.",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "reason": "invalid_params",
+        "size": 20480,
+        "status": "failed",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "kit": {
+        "status": "failed",
+        "reason": "invalid_params"
+      }
+    }
+  ],
   "transport_switched": [
     {
       "name": "switched_with_keybox",
@@ -2225,7 +2440,10 @@
       "action_kind": "watchman_act",
       "slice_kinds": [
         "inbox_card",
-        "inbox_folder"
+        "inbox_folder",
+        "orchestrator_feed",
+        "orchestrator_setup",
+        "orchestrator_chat"
       ]
     },
     {
@@ -2237,7 +2455,10 @@
     {
       "action_kind": "tune_turn",
       "slice_kinds": [
-        "tune_feed"
+        "tune_feed",
+        "orchestrator_feed",
+        "orchestrator_setup",
+        "orchestrator_chat"
       ]
     },
     {

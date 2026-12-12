@@ -361,6 +361,11 @@ package struct ChatSurfaceSpec {
     /// get turns from another process (the phone's, through the hub), so the
     /// engine re-derives its Retry from the newest stored reply.
     package let compose: String?
+    /// Flags appended after `--compose` on every persisted turn of this
+    /// surface (the project chat's `--turn-origin mac`, #2731): static
+    /// surface metadata Go checks against the compose kind. Empty for every
+    /// other surface, whose argv is unchanged.
+    package let composeArgs: [String]
     /// Runs once, only for a turn that streamed to its end (never a stopped
     /// or failed one). A result with no text to show still fails the turn.
     /// Async, so a surface that writes (the target chat's execute-mode
@@ -404,6 +409,7 @@ package struct ChatSurfaceSpec {
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
         historyInPrompt: Bool = true,
         compose: String? = nil,
+        composeArgs: [String] = [],
         postTurn: @escaping @MainActor (ChatPostTurnInput) async -> ChatPostTurnResult = ChatPostTurnResult.identity,
         willSend: @escaping @MainActor (String) -> Bool = { _ in true },
         mayContinue: @escaping @MainActor () -> Bool = { true },
@@ -426,6 +432,7 @@ package struct ChatSurfaceSpec {
         self.turnPrompt = turnPrompt
         self.historyInPrompt = historyInPrompt
         self.compose = compose
+        self.composeArgs = composeArgs
         self.postTurn = postTurn
         self.willSend = willSend
         self.mayContinue = mayContinue

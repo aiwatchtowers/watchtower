@@ -47,9 +47,9 @@ func markGoalsDueOn(q sqlExecer, targetID int64, now time.Time) error {
 }
 
 // judgeWorthy reports whether a target's move from one status to another can
-// change a goal's verdicts: a task is done, or its review ended.
+// change a goal's verdicts: a task is done or dismissed, or its review ended.
 func judgeWorthy(from, to string) bool {
-	return from != to && (to == "done" || from == "in_review")
+	return from != to && (to == "done" || to == "dismissed" || from == "in_review")
 }
 
 // MarkWatchmanGoalsDueAtIdle makes the judge due for the goals over targetID
@@ -91,7 +91,7 @@ func (db *DB) CatchUpWatchmanGoalsDue(ctx context.Context, now time.Time) error 
 		WHERE judge_due_at IS NULL AND reached_at IS NULL AND (
 			EXISTS (SELECT 1 FROM tree JOIN target_status_history h ON h.target_id = tree.id
 				WHERE tree.root = watchman_goals.target_id AND h.changed_at >= watchman_goals.judged_at
-				  AND (h.to_status = 'done' OR h.from_status = 'in_review') AND h.to_status IS NOT h.from_status)
+				  AND (h.to_status IN ('done', 'dismissed') OR h.from_status = 'in_review') AND h.to_status IS NOT h.from_status)
 			OR EXISTS (SELECT 1 FROM tree JOIN watchman_items i ON i.target_id = tree.id
 				WHERE tree.root = watchman_goals.target_id AND i.kind = 'merge' AND i.outcome = 'merged'
 				  AND i.decided_at >= watchman_goals.judged_at)

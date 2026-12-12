@@ -1000,10 +1000,14 @@ One action kind carries Watchman's tower commands (`handlers/watchman_act.go`): 
 the command's generated request. `watchmanCommands` is a closed table command → grant (`permissions` or `chat`) and
 idempotency; `watchman.settings_set` and `watchman.merged` are in it, both `permissions` and idempotent, and a new command
 is one more row. The handler reads the device row at each call and passes the grants it holds in `tower.Origin.Grants`.
+The console chat's taps (#2811, orchestrator spec §6.6) are four more rows: `orchestrator.undo` and `orchestrator.confirm`
+need `permissions`, `orchestrator.clear` and `orchestrator.now_refresh` need `chat`; only `clear` is idempotent, so a hub
+stopped before the outcome of `undo`, `confirm` or `now_refresh` answers `outcome_unknown` instead of running it again.
 
 - **Refusals**, nothing written: a missing grant `device_not_allowed`; an unreadable device row `write_failed`; a command
   outside the table, no tower or `MobileSync` `off` `not_supported`; unreadable params `invalid_params`. The tower's own
-  refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind.
+  refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind for the `watchman.*`
+  rows; any policy but `allowed` refuses an `orchestrator.*` row `not_supported` (the chat on the phone is off).
 - **No result when applied.** The processor repeats a stored outcome without asking the handler, so after a revoke it would
   still hand out what the result held (`prev`, the old goal).
 - **A 10-minute window** (`watchmanActMaxAge`, the whole kind): a save made while the Mac was away is answered `expired`
@@ -1038,6 +1042,22 @@ is one more row. The handler reads the device row at each call and passes the gr
   epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
   keeps its meaning (moves when any kind finished). The phone's use of it is in
   [mobile-companion.md](mobile-companion.md) ("The data's age").
+- **Heartbeat copy** (board #2771). The data zone's `heartbeat` is saved last in a long log, so a phone coming back
+  after a night reads it at the tail of its pull. After each saved restamp (`kind == heartbeat`, payload changed) the
+  publisher's `OnSaved` (composed in `runtime.go`, `onSavedWith`; the session chat's callback still runs first) calls
+  `HeartbeatCopier.Notify(stamp)` with `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`. `Notify` never
+  blocks (it runs under the publisher's cycle lock; a pending notify absorbs the next and the newest stamp wins).
+  `HeartbeatCopier.Run`, one goroutine on the hub's context, calls `Processor.CopyHeartbeat`: for every linked relay
+  phone it seals one record, plain name `heartbeat`, kind `heartbeat`, payload `wire.HeartbeatStamp`
+  (`{"updated_at": …}`), hub → phone in the epoch the phone is known to open (`Config.HeldEpoch`), and saves it into
+  that phone's mailbox as an upsert (`ExpectNone`: one live record per mailbox), one bounded save per phone
+  (`HeartbeatCopyWriteTimeout`). A phone known to open no epoch is skipped, and so is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a phone built before the copy's exception would hold its relay feed on a record it cannot open yet; a current one drops such a copy). Only on the relay route: a paused or
+  standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy. The copy is never the truth: a failed
+  save is logged once per failure streak (`hub: heartbeat copy to mailbox failed`, device-free) and does not stop the
+  other phones: the written ones stand, and only the failed ones wait for the next restamp (at least every `HeartbeatInterval`, 15 min); a restarted hub
+  copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
+  [relay-client.md](relay-client.md) ("Heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
+  `internal/hub/actions/heartbeat_copy_test.go`, `internal/hub/heartbeat_copy_runtime_test.go`.
 
 ## Live link (2026-11-18, #1992)
 
@@ -1159,8 +1179,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
-  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
-  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`, optional `drafted_from` (as on a hand-over: a legacy session's first goal drafted from its target) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed`, `drafted_from`, `drafted_criteria` (string list: the criteria the draft wrote; absent or null marks every new criterion drafted, a non-list is `invalid_params`) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`, optional `drafted_from` (as on a hand-over: a legacy session's first goal drafted from its target), optional `drafted_criteria` (as on a hand-over) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
   | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
   | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
@@ -1198,7 +1218,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **Draft** is one model call the owner asked for (at most 90 s; past the 30 s deadline it is `held`). It fails with
   "Couldn't draft — write them yourself"; a process stop in the middle is `outcome_unknown`, and the phone asks again.
 - **The Watchman chat** is the `watchman_goal` conversation of the goal the record shows
-  (`watchmangoal.ShownGoalTarget`: the session's target, or the armed ancestor whose goal covers it), the Mac's own.
+  (`watchmangoal.ShownGoalTarget`: the session's target, or the armed ancestor whose goal covers it, or the nearest goal once reached), the Mac's own.
   `watchman_chat_start` opens it (`conflict` / `stale` when the shown goal is another target's by now,
   `TestHubWatchmanChat_StartsTheShownGoalsChat`); the record's `progress` is that goal's too; from there it is
   the Tune path: `tune_turn`, `tune_cancel`, `tune_feed_request` and the `tune_feed` record. Its child runs

@@ -34,12 +34,17 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         /// 0: no session.
         package let sessionID: Int64
         package let rounds: [Round]
+        // `serves` and `changes` are decoded to keep Go's golden contract
+        // (internal/watchmangoal/testdata/progress.json); the Mac does not show them.
+        /// The criteria it serves, by id, in the goal's order: those whose judge cited its PR, branch or commits.
+        package let serves: [Int64]
+        package let changes: Changes
 
         package var id: Int64 { targetID }
 
         private enum CodingKeys: String, CodingKey {
             case targetID = "target_id", title, stage, blocked, snoozedUntil = "snoozed_until", now
-            case sinceChange = "since_change_ns", sessionID = "session_id", rounds
+            case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes
         }
 
         package init(from decoder: Decoder) throws {
@@ -53,6 +58,52 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             sinceChange = try Double(box.decodeIfPresent(Int64.self, forKey: .sinceChange) ?? 0) / 1_000_000_000
             sessionID = try box.decodeIfPresent(Int64.self, forKey: .sessionID) ?? 0
             rounds = try box.decodeIfPresent([Round].self, forKey: .rounds) ?? []
+            serves = try box.decodeIfPresent([Int64].self, forKey: .serves) ?? []
+            changes = try box.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
+        }
+    }
+
+    /// A task's changes as the tower has them stored (Go's `watchmangoal.TaskChanges`): its PR as the PR cache last
+    /// saw it, and the heads its review rounds looked at.
+    package struct Changes: Equatable, Sendable, Decodable {
+        /// 0 = no PR known.
+        package let pr: Int64
+        /// merged, open, closed, none, unknown; "" = never checked.
+        package let prState: String
+        package let branch: String
+        package let additions: Int64?
+        package let deletions: Int64?
+        /// Short hashes, newest first.
+        package let commits: [String]
+
+        package var isEmpty: Bool { pr == 0 && branch.isEmpty && additions == nil && deletions == nil && commits.isEmpty }
+
+        package init(
+            pr: Int64 = 0,
+            prState: String = "",
+            branch: String = "",
+            additions: Int64? = nil,
+            deletions: Int64? = nil,
+            commits: [String] = []
+        ) {
+            self.pr = pr
+            self.prState = prState
+            self.branch = branch
+            self.additions = additions
+            self.deletions = deletions
+            self.commits = commits
+        }
+
+        private enum CodingKeys: String, CodingKey { case pr, prState = "pr_state", branch, additions, deletions, commits }
+
+        package init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            pr = try box.decodeIfPresent(Int64.self, forKey: .pr) ?? 0
+            prState = try box.decodeIfPresent(String.self, forKey: .prState) ?? ""
+            branch = try box.decodeIfPresent(String.self, forKey: .branch) ?? ""
+            additions = try box.decodeIfPresent(Int64.self, forKey: .additions)
+            deletions = try box.decodeIfPresent(Int64.self, forKey: .deletions)
+            commits = try box.decodeIfPresent([String].self, forKey: .commits) ?? []
         }
     }
 

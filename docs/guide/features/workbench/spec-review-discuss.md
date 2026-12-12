@@ -49,7 +49,7 @@ since: 0.28.0
 action: nav:projects
 -->
 
-The **Summary** step opens with **In short**: three to five lines on what the document builds, for whom and why. Below them its key points, grouped as **Goals**, **Key decisions**, **What changes for you**, **Not in scope** and **Risks**. Click a point to see the passage it comes from, with **Read the spec** and **Discuss**.
+On the **Summary** step, **In short** follows the ask's own summary: three to five lines on what the document builds, for whom and why. Below them its key points, grouped as **Goals**, **Key decisions**, **What changes for you**, **Not in scope** and **Risks**. Click a point to see the passage it comes from, with **Read the spec** and **Discuss**.
 
 ### Discuss a finding
 <!-- learn
@@ -76,11 +76,11 @@ text: Press **Discuss** by a chapter heading, or **Discuss the document** on Sum
 area: development
 level: next
 kind: feature
-since: next
+since: 0.30.4
 action: nav:projects
 -->
 
-Press **Discuss** next to a chapter heading (**Ask about this chapter**), or **Discuss the document** on **Summary** (**Ask about the document**), to ask about more than one finding. The thread works like a finding's: the assistant can propose a finding and **Add to review** puts it in its chapter. The document thread works even when the reviewer produced no result; a chapter thread needs one.
+Press **Discuss** next to a chapter heading (**Ask about this chapter**), or **Discuss the document** on **Summary** (**Ask about the document**), to ask about more than one finding. The thread works like a finding's: the assistant can propose a finding and **Add to review** puts it in its chapter. The document thread works even when the reviewer produced no result, but then its findings cannot be added to the review; a chapter thread needs a result.
 
 Press **Hide** to fold the thread. A folded card shows **thread · N**, and the thread is still there when you reopen the ask.
 

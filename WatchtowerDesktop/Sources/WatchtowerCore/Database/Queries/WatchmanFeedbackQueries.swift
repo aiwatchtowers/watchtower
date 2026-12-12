@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import WatchtowerInterface
 
 /// The owner's morning feedback on the journal (spec §8.3, §10): the
 /// writers of `watchman_items.check_done_at`, `owner_done_at` and
@@ -15,7 +16,8 @@ package enum WatchmanFeedbackQueries {
     /// check are not the twin's decisions.
     private static let undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"
 
-    /// `WatchmanItem.isJudgeable` in SQL, alias-free.
+    /// `WatchmanItem.isJudgeable` in SQL, alias-free; `WatchmanTwinDecision.isDecision` is the same rule in Swift
+    /// (shared with the phone) for what the screens offer.
     package static let judgeableSQL = "state = 'done' AND kind != 'check' AND outcome IN ('answered', 'approved', 'changes')"
 
     /// OK: the twin's decision stands and becomes a precedent.

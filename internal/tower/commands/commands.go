@@ -5,6 +5,7 @@ package commands
 import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/inboxfeed"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/tower"
 	"watchtower/internal/watchmanact"
 )
@@ -21,6 +22,9 @@ type Deps struct {
 	// executor's wake, the hub's Background); a missing one answers
 	// unsupported for the verbs that need it.
 	Act inboxfeed.ActDeps
+	// Orchestrator is what the orchestrator.* writes need (the registry
+	// with its tools, the Now refresher); a missing one answers unsupported.
+	Orchestrator orchestrator.CommandDeps
 }
 
 // RegisterAll registers every tower command in r.
@@ -33,4 +37,5 @@ func RegisterAll(r *tower.Registry, d Deps) {
 	// Stage 3: the conversation-level chat writes (chat.*).
 	chatstore.RegisterCommands(r)
 	watchmanact.RegisterCommands(r)
+	orchestrator.RegisterCommands(r, d.Orchestrator)
 }

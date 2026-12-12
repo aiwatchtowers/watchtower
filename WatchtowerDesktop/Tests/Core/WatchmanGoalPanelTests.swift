@@ -95,6 +95,56 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// #2811 (X3): the steps of Go's `TestGoalShownTarget` after the reach, read through the panel — only the
+    /// nearest goal's reach shows it, as Go's `watchmangoal.ShownGoalTarget` gives the phone.
+    func testShownGoalAfterTheReachMatchesGo() throws {
+        try queue.write { db in
+            let top = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let mid = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: top)
+            let leaf = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: mid)
+            try TestDatabase.insertWatchmanGoal(db, target: top, verdicts: ["met"])
+            let mine = try session(db, target: leaf)
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: mine), "neither armed nor reached: the own target")
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?",
+                           arguments: [top])
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, top, "a reached nearest goal")
+            try TestDatabase.insertWatchmanGoal(db, target: mid, verdicts: ["open"])
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: mine), "only the nearest goal's reach counts")
+            try TestDatabase.armWatchman(db, "target", top)
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, mid, "armed: the nearest goal")
+        }
+    }
+
+    /// #2811 (P3): the arming poll reads the reached sessions in a fixed number of queries, however many sessions
+    /// run — the same sessions as the nearest-goal rule picks one by one.
+    func testReachedSessionsReadInFixedQueries() throws {
+        try queue.write { db in
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let ownGoal = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: group)
+            try TestDatabase.insertWatchmanGoal(db, target: group, verdicts: ["met"])
+            try TestDatabase.insertWatchmanGoal(db, target: ownGoal, verdicts: ["open"])
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T15:05:00Z' WHERE target_id = ?",
+                           arguments: [group])
+            var reached: Set<Int64> = []
+            for _ in 0..<4 {
+                let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: group)
+                reached.insert(try session(db, target: task))
+            }
+            reached.insert(try session(db, target: group))
+            _ = try session(db, target: ownGoal)
+            _ = try session(db, target: TestDatabase.insertWorkbenchTarget(db, projectID: project))
+            let finished = try session(db, target: group)
+            try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T16:00:00Z' WHERE id = ?",
+                           arguments: [finished])
+
+            var statements = 0
+            db.trace { _ in statements += 1 }
+            defer { db.trace(options: [], nil) }
+            XCTAssertEqual(try WatchmanGoalQueries.reachedSessions(db), reached)
+            XCTAssertLessThanOrEqual(statements, 2, "no query per session")
+        }
+    }
+
     /// Edit opens the goal the view shows: after the reach the arming rows are gone, yet the view keeps the group's
     /// reached goal — the sheet must too, not the session's own target (the panel's rule).
     func testShownSnapshotIsThePanelsGoal() throws {
@@ -182,5 +232,27 @@ final class WatchmanGoalPanelTests: XCTestCase {
             "items":null,"timeline":null}
             """.utf8)
         XCTAssertEqual(try JSONDecoder().decode(WatchmanProgress.self, from: empty).items, [])
+        XCTAssertEqual(progress.items[0].serves, [], "absent: none")
+        XCTAssertTrue(progress.items[0].changes.isEmpty, "absent: none known")
+    }
+
+    /// #2811: what Go emits (`internal/watchmangoal/testdata/progress.json`, `TestProgressJSONGolden`) decodes on the
+    /// Mac whole, the criteria a task serves and its changes included.
+    func testProgressDecodesGosShape() throws {
+        let url = URL(fileURLWithPath: #filePath) // …/WatchtowerDesktop/Tests/Core/<this file>
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("internal/watchmangoal/testdata/progress.json")
+        let progress = try JSONDecoder().decode(WatchmanProgress.self, from: Data(contentsOf: url))
+        let task = try XCTUnwrap(progress.items.first)
+        XCTAssertEqual(task.serves, [11, 13])
+        XCTAssertEqual(task.changes, WatchmanProgress.Changes(
+            pr: 42, prState: "open", branch: "feature/cache", additions: 212, deletions: 38,
+            commits: ["a41c2f0", "9b0e1d3"]))
+        XCTAssertFalse(task.changes.isEmpty)
+        XCTAssertEqual(task.rounds.map(\.end), [nil])
+        XCTAssertEqual(progress.rootSessionID, 9)
     }
 }

@@ -147,7 +147,7 @@ func (j *job) stopPRForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 	card := db.OwnerMergeCard{Base: p.umbrella, Branch: p.branch}
 	if pr != nil {
-		card.PR, card.Base, card.Title, card.HasCI = pr.Number, pr.BaseRef, pr.Title, len(pr.Checks) > 0
+		card.PR, card.PRURL, card.Base, card.Title, card.HasCI = pr.Number, pr.URL, pr.BaseRef, pr.Title, len(pr.Checks) > 0
 	} else {
 		card.Title = j.taskTitle(p)
 	}

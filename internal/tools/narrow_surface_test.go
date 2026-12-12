@@ -17,9 +17,19 @@ import (
 // The narrow rows are pinned (AGENT-04, ask #2332): a new row or name needs
 // the owner's approval.
 func TestNarrowSurfaces_Pinned(t *testing.T) {
-	assert.Equal(t, []string{SurfaceWatchman}, slices.Collect(maps.Keys(narrowSurfaces)))
+	assert.Equal(t, []string{SurfaceOrchestrator, SurfaceWatchman}, slices.Sorted(maps.Keys(narrowSurfaces)))
 	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, NarrowSurfaceTools(SurfaceWatchman))
 	assert.Equal(t, "watchman", SurfaceWatchman)
+	// The project console chat (spec 2026-12-09-watchman-orchestrator-design
+	// §6.2): its reads, then its writes; no connection, no built-in.
+	assert.Equal(t, []string{
+		"list_sessions", "get_agent_session", "list_targets", "get_target", "workbench_board", "list_asks", "get_ask",
+		"search_knowledge", "get_action",
+		"start_project_session", "stop_session", "restart_session", "message_session", "hand_over", "take_back",
+		"set_goal", "move_target", "set_instructions", "set_board_columns", "set_watchman_setting", "add_hard_limit",
+		"set_project_goal", "answer_ask", "undo",
+	}, NarrowSurfaceTools(SurfaceOrchestrator))
+	assert.Equal(t, "orchestrator", SurfaceOrchestrator)
 	assert.False(t, NarrowSurface("main"))
 	assert.Nil(t, NarrowSurfaceTools("main"))
 }

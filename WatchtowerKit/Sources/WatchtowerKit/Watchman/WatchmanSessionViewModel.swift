@@ -452,12 +452,13 @@ public final class WatchmanSessionViewModel {
             typed = (try? WatchmanHandOverParams(wireParams: params)).map {
                 .init(targetID: $0.targetID, revision: $0.revision, goal: $0.goal, criteria: $0.criteria,
                       mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)), reviewPicks: $0.reviews?.byDoc ?? [:],
-                      draftedFrom: $0.draftedFrom)
+                      draftedFrom: $0.draftedFrom, draftedCriteria: Set($0.draftedCriteria ?? []))
             }
         case .watchmanGoalEdit:
             typed = (try? WatchmanGoalEditParams(wireParams: params)).map {
                 .init(targetID: $0.targetID, revision: $0.revision, goal: $0.goal, criteria: $0.criteria,
-                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)))
+                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)),
+                      draftedFrom: $0.draftedFrom, draftedCriteria: Set($0.draftedCriteria ?? []))
             }
         case .watchmanGoalSet:
             typed = (try? WatchmanGoalSetParams(wireParams: params)).map {

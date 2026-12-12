@@ -41,7 +41,7 @@ func TestMigration00224_UpDown(t *testing.T) {
 	assert.Equal(t, 4, countRows(t, d, tables))
 	assert.Equal(t, 1, countRows(t, d, chatIndex))
 	assert.Equal(t, 1, countRows(t, d, chatTrigger))
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 222))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 223))
 	assert.Zero(t, countRows(t, d, tables))
 	assert.Zero(t, countRows(t, d, chatIndex))
 	assert.Zero(t, countRows(t, d, chatTrigger), "the down drops the chat trigger")

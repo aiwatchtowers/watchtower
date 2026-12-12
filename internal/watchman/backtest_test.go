@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
@@ -802,6 +804,97 @@ func TestBacktest_SkipsRoundOutcomesAndReverts(t *testing.T) {
 	_, rows := btRows(t, d, wb)
 	require.Equal(t, 30, rows[CategoryReviewCode].Total)
 	require.Equal(t, BacktestStrong, rows[CategoryReviewCode].Status)
+}
+
+// btAddReviewAsks seeds n answered review asks (payload, answer, docType)
+// one hour apart from start and stores them as review_doc precedents
+// through the real ask source mapping (a verdict-less one gets the category
+// the labeller would give it).
+func btAddReviewAsks(t *testing.T, d *db.DB, wb int64, title string, n int, start time.Time, payload, answer, docType string) {
+	t.Helper()
+	ids := map[int64]bool{}
+	for i := range n {
+		id := seedAsk(t, d, askSeed{wb: wb, kind: "review", title: fmt.Sprintf("%s %d", title, i), docPath: "docs/importer.md",
+			payload: payload, answer: answer, answeredAt: start.Add(time.Duration(i) * time.Hour)})
+		_, err := d.Exec(`UPDATE owner_asks SET doc_type = ? WHERE id = ?`, docType, id)
+		require.NoError(t, err)
+		ids[id] = true
+	}
+	rows, err := d.AnsweredOwnerAsks(wb, nil, false, 1000)
+	require.NoError(t, err)
+	var ps []db.WatchmanPrecedent
+	for _, r := range rows {
+		if !ids[r.ID] {
+			continue
+		}
+		p, ok, err := askPrecedent(wb, r)
+		require.NoError(t, err)
+		require.True(t, ok)
+		p.Category = CategoryReviewDoc
+		ps = append(ps, p)
+	}
+	require.Len(t, ps, n)
+	tx, err := d.Begin()
+	require.NoError(t, err)
+	require.NoError(t, d.UpsertWatchmanPrecedents(tx, ps))
+	require.NoError(t, tx.Commit())
+}
+
+// TestBacktestSkipsAVerdictOptionalReview: a review with questions (a
+// verdict-optional one, with or without a verdict, and a spec or plan one)
+// is learned (a parked question precedent) but never hidden and scored;
+// the review_doc row counts only the reviews without questions.
+func TestBacktestSkipsAVerdictOptionalReview(t *testing.T) {
+	d, wb := btDB(t)
+	btAddReviewAsks(t, d, wb, "Review the importer spec", 30, btT0, `{"focus":[],"questions":[],"checklist":[]}`,
+		`{"answers":[],"checklist":[],"comments":[],"note":"","verdict":"approved"}`, "spec")
+	btAddReviewAsks(t, d, wb, "Review the importer notes", 5, btT0.Add(100*time.Hour), twoQuestionPayload,
+		twoQuestionAnswer(0), "other")
+	// The same kind of review answered with a verdict (Request changes, or
+	// Approve from an older client) is parked by the twin too: left out.
+	withVerdict := strings.Replace(twoQuestionAnswer(0), `"verdict":""`, `"verdict":"changes"`, 1)
+	btAddReviewAsks(t, d, wb, "Review the cache decision", 5, btT0.Add(200*time.Hour), twoQuestionPayload,
+		withVerdict, "other")
+	// A spec or plan review with questions carries its verdict, and the
+	// twin parks it as well (its questions are the owner's): left out.
+	btAddReviewAsks(t, d, wb, "Review the cache spec", 5, btT0.Add(300*time.Hour), twoQuestionPayload,
+		withVerdict, "spec")
+	btAddReviewAsks(t, d, wb, "Review the cache plan", 5, btT0.Add(400*time.Hour), twoQuestionPayload,
+		withVerdict, "plan")
+	gen, judge := &btGen{}, &btJudge{}
+	_, err := Backtest(context.Background(), d, gen, judge, nil, wb, "", btT0.Add(1000*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, gen.decideIn, 30)
+	for _, in := range gen.decideIn {
+		require.NotContains(t, in.Situation, "Review the importer notes", "a verdict-less review is never hidden")
+		require.NotContains(t, in.Situation, "Review the cache decision", "a verdict-optional review with a verdict is never hidden")
+		require.NotContains(t, in.Situation, "Review the cache spec", "a spec review with questions is never hidden")
+		require.NotContains(t, in.Situation, "Review the cache plan", "a plan review with questions is never hidden")
+		require.Contains(t, in.Situation, "Review the importer spec", "a spec review without questions is still scored")
+	}
+	_, rows := btRows(t, d, wb)
+	require.Equal(t, 30, rows[CategoryReviewDoc].Total)
+}
+
+// TestAskOptionsReviewWithoutAVerdictChoice pins askOptions' own review
+// guard, apart from the parked filter that drops such rows first: a review
+// precedent whose choice is not a verdict (a question precedent's picks) is
+// scored as a free answer, never offered approve/changes; one whose choice
+// is a verdict is.
+func TestAskOptionsReviewWithoutAVerdictChoice(t *testing.T) {
+	d, wb := btDB(t)
+	id := seedAsk(t, d, askSeed{wb: wb, kind: "review", title: "Review the importer notes", docPath: "docs/importer.md",
+		payload: twoQuestionPayload, answer: twoQuestionAnswer(0), answeredAt: btT0})
+	p := db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceAsk, SourceKey: strconv.FormatInt(id, 10),
+		Choice: clean("Which cache should the importer use?: sqlite\nShip it today?: no")}
+	opts, err := askOptions(d, p)
+	require.NoError(t, err)
+	require.Nil(t, opts, "a review whose choice is not a verdict has no options")
+
+	p.Choice = asks.VerdictChanges
+	opts, err = askOptions(d, p)
+	require.NoError(t, err)
+	require.Equal(t, []string{asks.VerdictApproved, asks.VerdictChanges}, opts)
 }
 
 // TestBacktest_RoundSituationNeverHidden: with only round outcomes and

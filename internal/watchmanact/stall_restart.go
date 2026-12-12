@@ -293,38 +293,44 @@ func (t *Twin) restartReq(ctx context.Context, s db.ArmedSession) (StartReq, err
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}, nil
 }
 
-// restartPlace is where the replacement starts: the session's folder, or —
-// when its agent moved into a linked worktree of the workbench folder's
-// repository (its recorded working directory, resolved by workbenchgit like
-// the workbench's own folder arguments, so a subdirectory maps to the same
-// subpath of that worktree) — that worktree; and the workbench folder the
-// session was started for (0 = the home folder, only a NULL column). A row or
-// folder that cannot be read is an error; the agent's directory failing to
-// resolve keeps the session's folder.
+// restartPlace is RestartPlace on the twin's database.
 func (t *Twin) restartPlace(ctx context.Context, s db.ArmedSession) (dir string, folderID int64, err error) {
-	row, err := t.d.DB.GetTerminalSession(s.SessionID)
+	return RestartPlace(ctx, t.d.DB, s)
+}
+
+// RestartPlace is where a session replacing s starts (the stall restart and
+// the chat's restart_session): the session's folder, or — when its agent
+// moved into a linked worktree of the workbench folder's repository (its
+// recorded working directory, resolved by workbenchgit like the workbench's
+// own folder arguments, so a subdirectory maps to the same subpath of that
+// worktree) — that worktree; and the workbench folder the session was
+// started for (0 = the home folder, only a NULL column). A row or folder
+// that cannot be read is an error; the agent's directory failing to resolve
+// keeps the session's folder.
+func RestartPlace(ctx context.Context, d *db.DB, s db.ArmedSession) (dir string, folderID int64, err error) {
+	row, err := d.GetTerminalSession(s.SessionID)
 	if err != nil {
 		return "", 0, fmt.Errorf("reading the session's workbench folder: %w", err)
 	}
 	bench := s.WorkbenchFolder
 	if row.WorkbenchFolderID.Valid {
 		folderID = row.WorkbenchFolderID.Int64
-		f, err := t.d.DB.WorkbenchFolderByID(ctx, folderID)
+		f, err := d.WorkbenchFolderByID(ctx, folderID)
 		if err != nil {
 			return "", 0, fmt.Errorf("reading the session's workbench folder %d: %w", folderID, err)
 		}
 		bench = f.FolderPath
 	}
-	return t.agentWorktree(ctx, s, bench), folderID, nil
+	return agentWorktree(ctx, d, s, bench), folderID, nil
 }
 
 // agentWorktree is the linked worktree of bench's repository the session's
 // agent works in, else the session's own folder (also when its directory
 // cannot be read or resolved).
-func (t *Twin) agentWorktree(ctx context.Context, s db.ArmedSession, bench string) string {
-	cwd, err := t.d.DB.TerminalAgentCwd(s.SessionID)
+func agentWorktree(ctx context.Context, d *db.DB, s db.ArmedSession, bench string) string {
+	cwd, err := d.TerminalAgentCwd(s.SessionID)
 	if err != nil {
-		log.Printf("watchman stall: session %d: %v", s.SessionID, err)
+		log.Printf("watchman restart: session %d: %v", s.SessionID, err)
 		return s.Folder
 	}
 	if cwd.Path == "" || cwd.Path == s.Folder || bench == "" {

@@ -23,7 +23,7 @@ final class OwnerAskAnswerValidationTests: XCTestCase {
     private static let checklist = #"{"checklist":[{"id":"1","text":"Launch"},{"id":"2","text":"Quit"},{"id":"3","text":"Undo"}]}"#
 
     private func problem(_ answer: OwnerAskAnswer, for ask: OwnerAsk) -> OwnerAskAnswerProblem? {
-        answer.normalized(for: ask).problem(kind: ask.kind, payload: ask.payload)
+        answer.normalized(for: ask).problem(kind: ask.kind, docType: ask.docType, payload: ask.payload)
     }
 
     func testAReviewNeedsAVerdict() throws {

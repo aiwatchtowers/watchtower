@@ -25,17 +25,6 @@ func (f *fakeImageGen) GenerateWithImage(ctx context.Context, systemPrompt, user
 	return f.out, &digest.Usage{Model: "m"}, nil
 }
 
-// fakeGen is a text-only digest.Generator.
-type fakeGen struct {
-	out, system, user, src string
-}
-
-func (f *fakeGen) Generate(ctx context.Context, systemPrompt, userMessage, _ string) (string, *digest.Usage, string, error) {
-	f.system, f.user = systemPrompt, userMessage
-	f.src, _ = digest.SourceFromContext(ctx)
-	return f.out, &digest.Usage{Model: "m"}, "", nil
-}
-
 func reply(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -132,54 +121,12 @@ func TestDescribeImage_NoHintInPrompt(t *testing.T) {
 	}
 }
 
-func TestSummarizeLink_Shape(t *testing.T) {
-	g := &fakeGen{out: reply(t, map[string]any{
-		"title":   "Release\x00 notes",
-		"summary": strings.Repeat("s", 1500),
-	})}
-	page := strings.Repeat("p", 25000)
-	s, usage, err := SummarizeLink(context.Background(), g, nil, "https://example.com/notes", "Notes\npage", page)
-	if err != nil {
-		t.Fatalf("SummarizeLink: %v", err)
-	}
-	if usage == nil || g.src != prompts.MediaSummarizeLink || g.system != prompts.Defaults[prompts.MediaSummarizeLink] {
-		t.Errorf("call: usage %+v source %q", usage, g.src)
-	}
-	if s.Title != "Release notes" || utf8.RuneCountInString(s.Body) != 1200 {
-		t.Errorf("summary = %q (%d runes), want the clean title and 1200 runes", s.Title, utf8.RuneCountInString(s.Body))
-	}
-	if !strings.Contains(g.user, "https://example.com/notes") || !strings.Contains(g.user, "Notes page") {
-		t.Errorf("user message lacks the url or the cleaned page title: %q", g.user[:200])
-	}
-	if n := strings.Count(g.user, "p"); n > 20000+50 {
-		t.Errorf("page text sent uncapped: %d p's", n)
-	}
-
-	// An empty model title falls back to the page's own title.
-	g.out = `{"title":"","summary":"The page describes a release."}`
-	s, _, err = SummarizeLink(context.Background(), g, nil, "https://example.com/", "Page title", "body")
-	if err != nil || s.Title != "Page title" {
-		t.Errorf("summary = %+v, %v; want the page title as fallback", s, err)
-	}
-
-	for _, out := range []string{"no json", `{"title":"t","summary":""}`, `{"title":"t","summary":"s"} trailing}`} {
-		g.out = out
-		if _, _, err := SummarizeLink(context.Background(), g, nil, "https://example.com/", "", "body"); !errors.Is(err, ErrBadOutput) {
-			t.Errorf("reply %q: err = %v, want ErrBadOutput", out, err)
-		}
-	}
-}
-
 // An extra field the prompt did not ask for does not fail the attempt.
 func TestDescribeImage_ExtraFieldIgnored(t *testing.T) {
 	g := &fakeImageGen{out: `{"title":"t","description":"d","text":"","keys":[],"confidence":0.9}`}
 	d, _, err := DescribeImage(context.Background(), g, nil, "p", "image/png")
 	if err != nil || d.Body != "d" {
 		t.Fatalf("DescribeImage = %+v, %v; want the extra field ignored", d, err)
-	}
-	g2 := &fakeGen{out: `{"title":"t","summary":"s","lang":"en"}`}
-	if _, _, err := SummarizeLink(context.Background(), g2, nil, "https://example.com/", "", "body"); err != nil {
-		t.Fatalf("SummarizeLink with an extra field: %v", err)
 	}
 }
 

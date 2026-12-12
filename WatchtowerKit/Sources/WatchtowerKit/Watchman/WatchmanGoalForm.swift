@@ -253,13 +253,19 @@ public final class WatchmanGoalForm: Identifiable {
         WatchmanHandOverParams(
             targetID: targetID, goal: trimmedGoal, criteria: trimmedCriteria, revision: revision,
             autoMerge: asksMerging ? mergePick?.rawValue : nil,
-            reviews: reviewRows.isEmpty ? nil : WatchmanReviewChoices(sentReviewPicks), draftedFrom: sentDraftedFrom)
+            reviews: reviewRows.isEmpty ? nil : WatchmanReviewChoices(sentReviewPicks), draftedFrom: sentDraftedFrom,
+            draftedCriteria: sentDraftedCriteria)
     }
 
     /// `draftedFrom` while some criterion sent is still one the draft wrote; nil once the owner retyped them all.
     var sentDraftedFrom: Int64? {
         guard let draftedFrom, !Set(trimmedCriteria).isDisjoint(with: draftedCriteria) else { return nil }
         return draftedFrom
+    }
+
+    /// The criteria sent that the draft wrote, with `sentDraftedFrom`; nil without it.
+    var sentDraftedCriteria: [String]? {
+        sentDraftedFrom == nil ? nil : trimmedCriteria.filter(draftedCriteria.contains)
     }
 
     /// What a hand-over sends for the rows: every asked one, picked or pre-filled.
@@ -270,7 +276,8 @@ public final class WatchmanGoalForm: Identifiable {
     var goalEditParams: WatchmanGoalEditParams {
         WatchmanGoalEditParams(
             targetID: targetID, goal: trimmedGoal, criteria: trimmedCriteria, revision: revision,
-            autoMerge: asksMerging ? mergePick?.rawValue : nil, draftedFrom: sentDraftedFrom)
+            autoMerge: asksMerging ? mergePick?.rawValue : nil, draftedFrom: sentDraftedFrom,
+            draftedCriteria: sentDraftedCriteria)
     }
 
     var instructionEditParams: WatchmanInstructionEditParams {

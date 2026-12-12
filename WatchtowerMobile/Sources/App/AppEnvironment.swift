@@ -407,6 +407,7 @@ final class AppEnvironment {
     var chats: ChatsCenter { activeSession.chats }
     var inbox: InboxCenter { activeSession.inbox }
     var watchmanSettings: WatchmanSettingsCenter { activeSession.watchmanSettings }
+    var watchmanChat: WatchmanChatClient { activeSession.watchmanChat }
     var watchmanSessions: WatchmanSessionCenter { activeSession.watchmanSessions }
     var phoneRecordings: PhoneRecordingsModel { activeSession.phoneRecordings }
     /// The held recordings the active hub's Recordings list shows: its own

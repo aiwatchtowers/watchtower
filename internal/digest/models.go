@@ -39,9 +39,6 @@ func TierForSource(source string) Tier {
 		// instructions.suggest: the owner's repeated directions from 14 days of
 		// workbench sessions to a bounded list of short lines Go validates
 		"instructions.suggest",
-		// media.summarize_link: a fetched public page to a ≤1200-rune summary
-		// in a fixed JSON shape (the image twin media.describe stays strong)
-		"media.summarize_link",
 		// watchman.label: up to 20 past owner decisions to one of eight fixed
 		// categories each, a JSON array Go validates (the twin watchman.decide
 		// stays strong)
@@ -51,7 +48,10 @@ func TierForSource(source string) Tier {
 		"watchman.draft",
 		// watchman.relevance: one open task, main's log over its paths and a
 		// fixed JSON verdict Go validates against that log
-		"watchman.relevance":
+		"watchman.relevance",
+		// orchestrator.now: the Watchman tab's Now paragraph — a short
+		// summary of the orchestrator's brief, clipped to 600 characters
+		"orchestrator.now":
 		return TierLight
 	default:
 		// Strong by absence, among others: coach.propose (the agent coach's

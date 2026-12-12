@@ -114,25 +114,45 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 	return n, nil
 }
 
-// PruneWatchmanArming removes arming rows nothing can be decided for any
-// more: a session row whose session is gone, finished or being deleted —
-// unless the session finished normally (still there, not being deleted) and
-// its handover is still the twin's (queued, deciding, or answered
-// "Continue" with its next session still owed) or its merge item is still
-// open (queued, deciding or waiting_fix: the merge step runs after the
-// session ended) — and a target row whose
-// target is gone. A target with no live session stays armed (a new
-// session under it is handed to the twin). n is how many went.
-func (db *DB) PruneWatchmanArming() (n int64, err error) {
-	res, err := db.Exec(`DELETE FROM watchman_arming WHERE
-		(scope = 'session' AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts
-			WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+`)
+// WatchmanSessionArmingPrunedSQL is true for a session-scope watchman_arming
+// row (unaliased) nothing can be decided for any more: its session is gone,
+// finished or being deleted — unless the session finished normally (still
+// there, not being deleted) and its handover is still the twin's (queued,
+// deciding, or answered "Continue" with its next session still owed) or its
+// merge item is still open (queued, deciding or waiting_fix: the merge step
+// runs after the session ended). It binds two positional ?:
+// WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
+// these rows.
+const WatchmanSessionArmingPrunedSQL = wmArmingPrunedHead + wmArmingPrunedTail
+
+// WatchmanSessionArmingPrunedAfterCloseSQL is WatchmanSessionArmingPrunedSQL
+// as upkeep sees it once CloseStaleWatchmanHandovers has run: a held
+// handover (WatchmanHandoverHeld) of a finished session never passes its
+// finish, so it is closed (by upkeep, or by its worker under a live lease)
+// and does not keep the row. A reader that must ignore every row upkeep is
+// about to drop uses it; it binds the same two ?.
+var WatchmanSessionArmingPrunedAfterCloseSQL = wmArmingPrunedHead + ` AND wi.error != ` + watchmanHeldSQL + wmArmingPrunedTail
+
+// wmArmingPrunedHead and wmArmingPrunedTail are the two halves of
+// WatchmanSessionArmingPrunedSQL around the handover branch's own filter.
+const wmArmingPrunedHead = `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
+			WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NULL AND ts.` + NotDeletingSQL + `)
 		 AND NOT (EXISTS (SELECT 1 FROM terminal_sessions ts
-				WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NOT NULL AND ts.`+NotDeletingSQL+`)
+				WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NOT NULL AND ts.` + NotDeletingSQL + `)
 			AND EXISTS (SELECT 1 FROM watchman_items wi
 				WHERE wi.session_id = watchman_arming.ref_id
-				  AND ((wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
-				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))))))
+				  AND ((wi.kind = 'handover'`
+
+const wmArmingPrunedTail = ` AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
+				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix')))))`
+
+// PruneWatchmanArming removes arming rows nothing can be decided for any
+// more: a session row upkeep may drop (WatchmanSessionArmingPrunedSQL) and
+// a target row whose target is gone. A target with no live session stays
+// armed (a new session under it is handed to the twin). n is how many went.
+func (db *DB) PruneWatchmanArming() (n int64, err error) {
+	res, err := db.Exec(`DELETE FROM watchman_arming WHERE
+		(scope = 'session' AND `+WatchmanSessionArmingPrunedSQL+`)
 		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_arming.ref_id))`,
 		WatchmanStartPending, WatchmanStartClaimed)
 	if err != nil {
@@ -165,17 +185,21 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 
 // armedSessionsFrom selects live (not finished, not being deleted) sessions
 // armed directly, or whose ticket sits in the subtree of an armed target.
-const armedSessionsFrom = `
+var armedSessionsFrom = armedSessionsOn(watchmanArmingTable)
+
+func armedSessionsOn(arming string) string {
+	return `
 	WITH RECURSIVE sub(id) AS (
-		SELECT ref_id FROM watchman_arming WHERE scope = 'target'
+		SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
 		UNION
 		SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
 	)
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
 	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'
-	  AND (EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)
+	  AND (EXISTS (SELECT 1 FROM ` + arming + ` a WHERE a.scope = 'session' AND a.ref_id = ts.id)
 	       OR ts.target_id IN (SELECT id FROM sub))`
+}
 
 // WatchmanLiveSessions lists the live workbench agent sessions — the ones
 // that can be armed — by id.

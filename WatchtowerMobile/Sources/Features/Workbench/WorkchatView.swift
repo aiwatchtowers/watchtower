@@ -24,7 +24,7 @@ struct WorkchatView: View {
     @Environment(AppEnvironment.self) private var env
     let replica: WorkbenchReplicaModel
     @State private var chat: SessionChatViewModel
-    @State private var draft = ""
+    @State private var draft = WorkchatDraft()
     @State private var confirmingStop = false
     /// The Bash card whose Allow waits for the confirmation.
     @State private var confirmingAllow: PermissionCardModel?
@@ -146,7 +146,16 @@ struct WorkchatView: View {
         } message: {
             Text(sendError ?? "")
         }
-        .onChange(of: lines, initial: true) { _, rows in chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init)) }
+        .onChange(of: lines, initial: true) { _, rows in
+            chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init))
+            draft.keepSentImages(of: rows.map(\.id) + chat.sentLines.map(\.id))
+        }
+        .onChange(of: session?.workbenchID, initial: true) { _, id in
+            if let id { draft.attach(env.active?.stagedImages(workbenchID: id)) }
+        }
+        .onChange(of: DraftProgress(sentID: draft.sentID, lines: lines, deliveries: env.sessionInputs.lineDeliveries)) { _, now in
+            draft.settle(lines: now.lines, deliveries: now.deliveries)
+        }
         .onAppear {
             chat.appeared()
             if let alertScreen { env.navigation.screenAppeared(alertScreen) }
@@ -251,12 +260,15 @@ struct WorkchatView: View {
                 }
                 dialog(model, hasOwnLines: !lines.isEmpty)
                 ForEach(chat.sentLines) { line in
-                    ChatBubble(role: .owner, text: line.text, caption: env.sessionInputs.lineDeliveries[line.id]?.caption(for: session))
-                        .onAppear { chat.localRowAppeared(.sent(line.id)) }
-                        .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
+                    VStack(alignment: .trailing, spacing: Spacing.small) {
+                        SentImagesRow(images: draft.sentImages[line.id] ?? [])
+                        ChatBubble(role: .owner, text: line.text, caption: env.sessionInputs.lineDeliveries[line.id]?.caption(for: session))
+                    }
+                    .onAppear { chat.localRowAppeared(.sent(line.id)) }
+                    .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
                 }
                 ForEach(lines) { row in
-                    PendingLineView(row: row, onCancel: cancelLine, onDismiss: dismissLine)
+                    PendingLineView(row: row, images: draft.sentImages[row.id] ?? [], onCancel: cancelLine, onDismiss: dismissLine)
                         .onAppear { chat.localRowAppeared(.pending(row.id)) }
                         .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
                 }
@@ -378,10 +390,12 @@ struct WorkchatView: View {
             }
         } else if let bar = state.bar {
             WorkchatComposerBar(
-                text: $draft,
+                text: $draft.text,
                 mode: bar.mode,
-                isSending: env.sessionInputs.inFlight.contains(SessionInputSender.sendKey(sessionID)),
-                note: bar.note
+                isSending: env.sessionInputs.inFlight.contains(SessionInputSender.sendKey(sessionID)) || draft.isWaiting,
+                note: bar.note,
+                images: draft.images,
+                loadingPhotos: $draft.loadingPhotos
             ) { send() }
         }
     }
@@ -420,16 +434,7 @@ struct WorkchatView: View {
     }
 
     private func send() {
-        let text = draft
-        Task {
-            do {
-                if try await env.sessionInputs.send(sessionID: sessionID, text: text), draft == text {
-                    draft = ""
-                }
-            } catch {
-                sendError = BoardWriteText.sendError(error)
-            }
-        }
+        perform { try await draft.send(sessionID: sessionID, through: env.sessionInputs) }
     }
 
     /// A one-tap answer: the pick goes into the ask's draft and is sent as
@@ -620,11 +625,13 @@ private struct MacAwayBannerView: View {
 /// with Dismiss.
 private struct PendingLineView: View {
     let row: SessionInputModel.LineRow
+    let images: [StagedImage]
     let onCancel: (PendingAction) -> Void
     let onDismiss: (PendingAction) -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Spacing.small) {
+            SentImagesRow(images: images).opacity(PhoneOpacity.pending)
             switch row.state {
             case let .waiting(caption):
                 ChatBubble(role: .owner, text: row.text, caption: caption, isPending: true)
@@ -736,4 +743,11 @@ private struct TypingHintBar: View {
 private struct FeedShape: Equatable {
     let entriesEmpty: Bool
     let newestLocalRow: SessionChatViewModel.LocalRow?
+}
+
+/// What can settle the draft's image line: it went out, or its row or delivery changed.
+private struct DraftProgress: Equatable {
+    let sentID: String?
+    let lines: [SessionInputModel.LineRow]
+    let deliveries: [String: SessionInputDelivery]
 }

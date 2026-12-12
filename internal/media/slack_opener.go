@@ -81,7 +81,7 @@ type SlackKeyDetector interface {
 // (keys_json, kept only when verbatim in that text) are run through the key
 // detector as that message's text, so a screenshot naming an issue links
 // it. The model-written title and description never feed it (an invented
-// key links nothing), and neither does a link summary.
+// key links nothing).
 func SlackAfterDescribed(d SlackKeyDetector) func(context.Context, db.MediaItem) error {
 	return func(_ context.Context, it db.MediaItem) error {
 		if it.ParentKind != "slack" || it.Kind != "image" || it.Status != "ok" {

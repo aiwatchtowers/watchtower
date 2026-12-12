@@ -1,6 +1,7 @@
 import XCTest
 import GRDB
 @testable import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// The owner's feedback writes (spec §8.3, §10; WATCHMAN-03): OK, Correct…
@@ -78,6 +79,23 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         }
         let approved = try queue.write { try item($0, kind: "review_code", outcome: "approved") }
         XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: approved) })
+    }
+
+    /// The screen's rule (`WatchmanTwinDecision.isDecision`, the console's "decided" count and
+    /// OK / Correct…) says yes exactly where the write does: a queued or
+    /// deciding item, a parked one and a check are not decisions.
+    func testScreenRuleMatchesTheWrite() throws {
+        let queue = try TestDatabase.create()
+        let cases: [(kind: String, outcome: String, state: String)] = [
+            ("ask", "", "queued"), ("ask", "", "deciding"), ("ask", "parked", "done"), ("ask", "handed", "done"),
+            ("check", "answered", "done"), ("ask", "answered", "done"), ("review_code", "changes", "done")
+        ]
+        for one in cases {
+            let id = try queue.write { try item($0, kind: one.kind, outcome: one.outcome, state: one.state) }
+            let wrote = try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: id) }
+            XCTAssertEqual(WatchmanTwinDecision.isDecision(state: one.state, kind: one.kind, outcome: one.outcome),
+                           wrote, "\(one)")
+        }
     }
 
     /// A leaf Watchman closed as the system (from `prior`), its relevance row and the journal item.
@@ -276,6 +294,26 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         }
         XCTAssertEqual(sweep.fresh.map(\.id), [untried])
         XCTAssertFalse(sweep.fresh.contains { $0.id == tried })
+    }
+
+    /// #2811 (P2): a phone's correction whose failure is already stored is not the courier's after a relaunch (only
+    /// the owner's Retry sends it again); the journal's rows carry the stored reason for its Not sent.
+    func testUnsentCorrectionsLeaveOutOnesWithAStoredProblem() throws {
+        let queue = try TestDatabase.create()
+        let (failed, fresh) = try queue.write { db in (try item(db), try item(db)) }
+        try queue.write { db in
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: failed, text: "Global", now: second.addingTimeInterval(60))
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: fresh, text: "Later", now: second.addingTimeInterval(90))
+            try db.execute(sql: "UPDATE watchman_items SET feedback_device = 'phone-a'")
+            _ = try WatchmanFeedbackQueries.correctionProblem(db, itemID: failed, reason: "no grant")
+        }
+        let since = second
+        let unsent = try queue.read { try WatchmanJournalQueries.unsentCorrections($0, since: since) }
+        XCTAssertEqual(unsent.map(\.id), [fresh])
+        let sweep = try queue.read { try WatchmanJournalQueries.unsentSweep($0, since: since, tried: [], held: []) }
+        XCTAssertEqual(sweep.fresh.map(\.id), [fresh])
+        let held = try queue.read { try WatchmanJournalQueries.unsentSweep($0, since: since, tried: [], held: [failed]) }
+        XCTAssertEqual(held.held.first?.correctionProblem, "no grant", "the journal's rows carry the stored reason")
     }
 
     /// H4: the limit counts only the corrections not tried yet this run, so 21 held or failed ones never hide a

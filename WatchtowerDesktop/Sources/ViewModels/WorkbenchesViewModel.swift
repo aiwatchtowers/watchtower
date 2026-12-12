@@ -77,7 +77,7 @@ final class WorkbenchesViewModel {
     /// Each workbench's latest methodology call: an older call's answer
     /// (a sheet's load still in flight when a picker changed) is dropped.
     @ObservationIgnored private var methodologyCallSeq: [Int64: Int] = [:]
-    /// Agent Settings → "Your instructions": the owner's texts per workbench,
+    /// Project setup → "Your instructions": the owner's texts per workbench,
     /// and the last refusal per field (the sheet keeps its draft on one).
     private(set) var instructions: [Int64: OwnerInstructionsState] = [:]
     private(set) var instructionErrors: [Int64: [InstructionField: String]] = [:]
@@ -288,13 +288,24 @@ final class WorkbenchesViewModel {
     /// spec 2026-10-26-worktree-cleanup-screen §3.1): page state in memory
     /// only, never a `WorkspacePane` or a `WorkspaceLayout` value.
     var cleanupScreens: [Int64: CleanupScreenState] = [:]
-    /// The workbenches whose Agent Settings screen is open (board #1150):
-    /// in memory only, like `cleanupScreens`; one page screen at a time.
-    var agentSettingsScreens: Set<Int64> = []
+    /// The workbenches whose Project setup screen is open (#2731, Agent
+    /// Settings before it, board #1150): in memory only, like
+    /// `cleanupScreens`; one page screen at a time.
+    var projectSetupScreens: Set<Int64> = []
+    /// The section an open Project setup should scroll to, once
+    /// (`takeProjectSetupSection`).
+    var projectSetupSections: [Int64: ProjectSetupSection] = [:]
+    /// The pane Files took the place of (#2731 §4.1), kept while Files is
+    /// on screen: closing the last file brings it back (`settleFilesPane`).
+    var filesReplacedPanes: [Int64: WorkspacePane] = [:]
+    /// The file tab's ✕ met edits whose save was refused (#2731 §4.1), per
+    /// workbench and code root: the header shows the Files pane's refusal
+    /// dialog for the page's root's (`pendingFileCloseRefusals`).
+    var fileCloseRefusals: [Int64: [CodeRoot: FileCloseRefusals]] = [:]
     /// The workbenches whose Decisions screen is open (board #2640): in
-    /// memory only, like `agentSettingsScreens`.
+    /// memory only, like `projectSetupScreens`.
     var decisionsScreens: Set<Int64> = []
-    /// Agent Settings' unsaved instruction text per workbench and field: it
+    /// Project setup's unsaved instruction text per workbench and field: it
     /// outlives the screen (a workbench switch, Esc, ✕) until Save stores
     /// it, and never shows in another workbench's field.
     var agentSettingsDrafts: [Int64: [InstructionField: String]] = [:]
@@ -344,13 +355,14 @@ final class WorkbenchesViewModel {
     /// own view model (Work on It's status, board #499): the Board reloads at
     /// once instead of at its next poll.
     var boardReloads: [Int64: Int] = [:]
-    /// Workbenches whose Board should switch to Kanban once on screen
-    /// (`editColumnsOnKanban`); the Board takes it (`takeKanbanRequest`).
-    var kanbanRequests: Set<Int64> = []
     /// Each workbench's GitHub repository from its `origin` remote, for the
     /// Session view's PR links; `.some(nil)` = read, not on GitHub.
     var gitHubRepositories: [Int64: URL?] = [:]
     @ObservationIgnored var gitHubRepositoryReads: Set<Int64> = []
+    /// A folder's GitHub repository (`origin`), by folder path: a merge
+    /// card's PR lives in the repository its item was queued for.
+    var folderGitHubRepositories: [String: URL?] = [:]
+    @ObservationIgnored var folderGitHubRepositoryReads: Set<String> = []
     /// `git remote get-url origin` of a folder. A seam for tests.
     @ObservationIgnored var readOriginRemote: (URL) async -> String? = { await GitHubRemote.readOrigin(folder: $0) }
     /// Runs `watchtower terminal title` for a session row; nil without a CLI. A seam for tests.
@@ -958,6 +970,7 @@ final class WorkbenchesViewModel {
             codeFiles.forgetRemovedBuffers(workbenchID: id)
             codeFiles.retireWorkbenchRoots(workbenchID: id)
             askLinkTasks.removeValue(forKey: id)?.task.cancel()
+            fileCloseRefusals[id] = nil
             onWorkbenchRemoved?(id)
             // Deleted elsewhere (CLI): never leave its id selected.
             if selectedWorkbenchID == id { selectedWorkbenchID = nil }
@@ -1083,8 +1096,11 @@ final class WorkbenchesViewModel {
     private func showPane(of route: WorkbenchRoute) {
         switch route.pane {
         case .board: layout.show(.board)
-        // The Watchman tab arrives with #2731; the board until then.
-        case .watchman: layout.show(.board)
+        case .watchman:
+            // A page screen (Project setup, Clean Up, Decisions) would
+            // cover the console it opens.
+            closePageScreen(projectID: route.projectID)
+            layout.show(.console)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
@@ -1566,27 +1582,12 @@ final class WorkbenchesViewModel {
         }
     }
 
-    /// The Kanban header row's column write (board #267, #713 AI-14 §1;
+    /// Project setup's column write (#2731 §4.3; board #267, #713 AI-14 §1;
     /// `WorkbenchBoardViewModel.editColumns`): Go replaces the whole
     /// definition or refuses it (nothing written).
     func saveBoardColumns(_ def: WorkbenchBoardColumns, projectID: Int64) async throws -> WorkbenchBoardColumns {
         guard let cli else { throw WorkbenchBoardColumnsError.cliUnavailable }
         return try await cli.setBoardColumns(projectID: projectID, def)
-    }
-
-    /// The header menu's Edit Columns on the Kanban: the Board goes on
-    /// screen in Kanban, where the columns are edited (`takeKanbanRequest`).
-    func editColumnsOnKanban(projectID: Int64) {
-        kanbanRequests.insert(projectID)
-        beginSwitch(projectID: projectID)
-        var updated = layout(projectID: projectID)
-        updated.showWorkbenchView(.board)
-        setLayout(updated, projectID: projectID)
-    }
-
-    /// The Board of `projectID` takes a pending switch to Kanban, once.
-    func takeKanbanRequest(projectID: Int64) -> Bool {
-        kanbanRequests.remove(projectID) != nil
     }
 
     /// A refused definition's own message (Go prints it alone on stderr);

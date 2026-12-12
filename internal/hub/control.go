@@ -968,8 +968,9 @@ func (h *hubRuntime) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 		}
 		if link.Grant(r.Grant) == link.GrantChat {
 			// The chat slices publish only while a phone holds the grant; a
-			// sidecar write changes no watchtower.db row.
-			h.publishSoon(chatKinds...)
+			// sidecar write changes no watchtower.db row. A revoked grant's
+			// records go at once, past a kind's failure backoff.
+			h.publishPastRetry(chatKinds...)
 		}
 		on := r.On
 		return ControlAnswer{OK: true, DeviceID: strings.ToUpper(r.Device), Grant: r.Grant, Allowed: &on}

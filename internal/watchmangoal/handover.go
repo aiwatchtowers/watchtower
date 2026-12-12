@@ -26,8 +26,22 @@ type Deps struct {
 	// with the write lock held. An error of either writes nothing, runs no
 	// effect and is returned as it is. InWrite must not wait for anything.
 	BeforeWrite, InWrite func() error
+	// Check (nil = none) is the caller's own condition, read in the write
+	// transaction after InWrite and before any write: an error writes
+	// nothing, runs no effect and is returned as it is.
+	Check func(tx *sql.Tx) error
 	// Git is the first hand-over's learning estimate (nil = watchman.ExecGit).
 	Git watchman.GitRunner
+	// Now is the clock of the arming writes, read inside the transaction
+	// (nil = time.Now): a take-back's TakenAt and the undo's time limit.
+	Now func() time.Time
+}
+
+func (deps Deps) now() time.Time {
+	if deps.Now == nil {
+		return time.Now()
+	}
+	return deps.Now()
 }
 
 // SyncResult is what the arming effects left behind: the rows are written
@@ -80,6 +94,8 @@ type HandOverRequest struct {
 	// DraftedFrom is the target whose draft filled the sheet, 0 = typed or
 	// drafted from a session without a target (SetRequest.DraftedFrom).
 	DraftedFrom int64
+	// DraftedCriteria are the criteria the draft wrote (SetRequest.DraftedCriteria).
+	DraftedCriteria []string
 }
 
 type HandOverResult struct {
@@ -89,7 +105,11 @@ type HandOverResult struct {
 	// TurnedOn: the first hand-over of the workbench. The caller wakes the
 	// learner when Watchman is set.
 	TurnedOn TurnedOn
-	Sync     SyncResult
+	// ArmingInserted: this hand-over made the session's own arming row;
+	// ArmedAt is that row's armed_at after the write (a re-arm keeps it).
+	ArmingInserted bool
+	ArmedAt        time.Time
+	Sync           SyncResult
 }
 
 // TakeBackResult is the arming row that was removed.
@@ -98,7 +118,13 @@ type TakeBackResult struct {
 	RefID   int64
 	ArmedBy string
 	TakenAt time.Time
-	Sync    SyncResult
+	// CoveredBy is the armed target that still covers the session after the
+	// delete, 0 = none: Watchman keeps working on it.
+	CoveredBy int64
+	// Undoable: UndoTakeBack would take the session as it is now (it
+	// refuses a finished one).
+	Undoable bool
+	Sync     SyncResult
 }
 
 // origins maps who asked to watchman_arming.armed_by and
@@ -129,6 +155,11 @@ func (deps Deps) write(ctx context.Context, fn func(tx *sql.Tx) error) (SyncResu
 	err = deps.DB.WithTx(func(tx *sql.Tx) error {
 		if deps.InWrite != nil {
 			if err := deps.InWrite(); err != nil {
+				return err
+			}
+		}
+		if deps.Check != nil {
+			if err := deps.Check(tx); err != nil {
 				return err
 			}
 		}
@@ -252,7 +283,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 	by := origins[r.Origin]
 	var res HandOverResult
 	res.Sync, err = deps.write(ctx, func(tx *sql.Tx) error {
-		now := time.Now()
+		now := deps.now()
 		s, err := readSession(tx, r.SessionID)
 		if err != nil {
 			return err
@@ -277,7 +308,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 			return err
 		}
 		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy,
-			Revision: r.Revision, DraftedFrom: r.DraftedFrom}, now); err != nil {
+			Revision: r.Revision, DraftedFrom: r.DraftedFrom, DraftedCriteria: r.DraftedCriteria}, now); err != nil {
 			return err
 		}
 		if r.AutoMerge != nil {
@@ -304,7 +335,10 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
-		_, err = db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction)
+		if res.ArmingInserted, err = db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction); err != nil {
+			return err
+		}
+		res.ArmedAt, err = ownArmedAt(tx, r.SessionID)
 		return err
 	})
 	if err != nil {
@@ -359,6 +393,19 @@ func ownArming(tx *sql.Tx, sessionID int64) error {
 		return ErrTakenBack
 	}
 	return nil
+}
+
+// ownArmedAt is the armed_at of sessionID's own arming row, read in tx.
+func ownArmedAt(tx *sql.Tx, sessionID int64) (time.Time, error) {
+	var at string
+	if err := tx.QueryRow(`SELECT armed_at FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, sessionID).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	return t, nil
 }
 
 // stillCovered reports whether an arming covers sessionID now, read in tx.
@@ -538,19 +585,58 @@ func mergeChosen(tx *sql.Tx, workbench int64) error {
 // in the same transaction, then runs the arming effects. The goal, the
 // criteria and the instruction stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
+	return takeBack(ctx, deps, sessionID, nil, origin)
+}
+
+// TakeBackIf is TakeBack only while the session's own arming row is the one
+// armed at armedAt, read in the same transaction: another armed_at (the
+// owner handed it over again since) is ErrStale, no own row ErrNotArmed;
+// either writes nothing. An undo of a hand-over takes back only its own.
+func TakeBackIf(ctx context.Context, deps Deps, sessionID int64, armedAt time.Time, origin string) (TakeBackResult, error) {
+	return takeBack(ctx, deps, sessionID, &armedAt, origin)
+}
+
+func takeBack(ctx context.Context, deps Deps, sessionID int64, armedAt *time.Time, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
 	}
 	var res TakeBackResult
 	sync, err := deps.write(ctx, func(tx *sql.Tx) error {
+		if armedAt != nil {
+			at, err := ownArmedAt(tx, sessionID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
+			}
+			if err != nil {
+				return err
+			}
+			if !at.Equal(*armedAt) {
+				return ErrStale
+			}
+		}
 		a, err := db.DeleteWatchmanArmingTx(tx, "session", sessionID)
 		if err != nil {
 			return err
 		}
 		if a == nil {
+			target, err := coveringTarget(ctx, tx, sessionID)
+			if err != nil {
+				return err
+			}
+			if target != 0 {
+				return &CoveredError{Session: sessionID, Target: target}
+			}
 			return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
 		}
-		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: time.Now()}
+		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: deps.now()}
+		if res.CoveredBy, err = coveringTarget(ctx, tx, sessionID); err != nil {
+			return err
+		}
+		if _, err := readSession(tx, sessionID); err == nil {
+			res.Undoable = true
+		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: res.TakenAt})
 	})
 	if err != nil {
@@ -558,6 +644,14 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 	}
 	res.Sync = sync
 	return res, nil
+}
+
+// coveringTarget is the oldest-armed target that still lets Watchman act for
+// sessionID, 0 = none: db.WatchmanCoveringTargetTx, which runs the twin's
+// own lease, live-session and start rules over each armed target alone.
+// Read after the session's own row is deleted.
+func coveringTarget(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, error) {
+	return db.WatchmanCoveringTargetTx(ctx, tx, sessionID) //nolint:wrapcheck // wrapped in db
 }
 
 // UndoTakeBack puts the arming row of the session's last Take back back,
@@ -577,7 +671,7 @@ func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.
 		if b != nil && !takenAt.IsZero() && !b.TakenAt.Equal(takenAt) {
 			return ErrStale
 		}
-		now := time.Now()
+		now := deps.now()
 		if b == nil || now.Sub(b.TakenAt) > db.WatchmanTakebackKeep {
 			return ErrTooLateToUndo
 		}

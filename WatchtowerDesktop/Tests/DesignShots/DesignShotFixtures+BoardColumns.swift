@@ -6,9 +6,10 @@ import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The Kanban's header row while columns are edited on it (#713 AI-14 §1):
-/// To Do implicit, In Progress split into two defined columns with the
-/// second in rename mode, In Review hidden, and a refused edit under the row.
+/// Project setup's Board section while columns are edited (#2731 §4.3,
+/// #713 AI-14 §1): To Do implicit, In Progress split into two defined
+/// columns with the second in rename mode, In Review hidden, and a refused
+/// edit under the rows.
 @MainActor
 enum BoardColumnsShotFixtures {
     private static var poolPath: String?
@@ -39,10 +40,10 @@ enum BoardColumnsShotFixtures {
             vm.load()
             vm.renamingColumnKey = BoardColumnLayout.key(code)
             vm.columnsError = "“Done” is the name of another status (Done)"
-            return AnyView(WorkbenchBoardKanbanView(
-                board: vm.kanban, vm: vm, selectedTargetID: nil,
-                onSelect: { _ in }, onEnter: { _ in }, onOpenGroup: { _ in }, onMove: { _, _ in false }
-            ).environment(AppState()))
+            return AnyView(ProjectSetupBoardColumns(board: vm)
+                .frame(width: ProjectSetupScreen.maxWidth)
+                .padding(Spacing.page)
+                .environment(AppState()))
         } catch {
             XCTFail("board columns shot fixture failed: \(error)")
             return AnyView(Text("fixture failed: \(String(describing: error))"))

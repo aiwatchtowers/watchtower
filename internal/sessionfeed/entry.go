@@ -63,6 +63,10 @@ const (
 	ViaDelivery = "delivery"
 	// ViaWatchman: a line Watchman typed into the session.
 	ViaWatchman = "watchman"
+	// ViaOrchestrator: a message the project's Watchman chat queued into
+	// the session (OwnerChatPrefix): relayed by the chat, not typed by the
+	// owner.
+	ViaOrchestrator = "orchestrator"
 )
 
 // SubagentRef is the subagent marker payload (filled by the subagent reader).

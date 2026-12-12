@@ -1,38 +1,77 @@
 import SwiftUI
 import WatchtowerKit
 
-/// Over the session's screen: a change on its way ("Sent — waits for your Mac"), a refusal whose sheet is closed (with
-/// Dismiss), what the tower added to a change it made, and the goal-reached card.
+/// Over the session's screen, the Watchman chat and the workchat alike: a change on its way ("Sent — waits for your
+/// Mac"), a refusal whose sheet is closed (with Dismiss), a refused judgement of this session's whose decision no record
+/// shows (with Dismiss), what the tower added to a change it made, and the goal-reached card.
 struct WatchmanLines: View {
     let model: WatchmanSessionViewModel
+    let feedback: WatchmanFeedbackModel
     let onReached: (WatchmanReachedCard.Action) -> Void
 
+    /// One line over the screen.
+    enum Line: Equatable, Identifiable {
+        case waiting(String)
+        case problem(String)
+        /// A judgement refused after its decision left every record (a Take back drops the goal from the record):
+        /// nothing else would show why, so it stays over either screen until Dismiss.
+        case refusal(WatchmanFeedbackModel.StrayProblem)
+        case notice(String)
+
+        /// One line of a kind at most, a refusal per decision.
+        var id: String {
+            switch self {
+            case .waiting: "waiting"
+            case .problem: "problem"
+            case let .refusal(problem): "refusal-\(problem.itemID)"
+            case .notice: "notice"
+            }
+        }
+    }
+
+    /// The lines, in the order they are drawn (the goal-reached card follows them).
+    static func lines(model: WatchmanSessionViewModel, feedback: WatchmanFeedbackModel) -> [Line] {
+        var lines: [Line] = []
+        if let waiting = model.waitingText { lines.append(.waiting(waiting)) }
+        if let problem = model.problem { lines.append(.problem(problem)) }
+        lines += feedback.strayProblems(in: model.sessionID).map(Line.refusal)
+        if let notice = model.notice { lines.append(.notice(notice)) }
+        return lines
+    }
+
     var body: some View {
+        let shown = Self.lines(model: model, feedback: feedback)
         VStack(alignment: .leading, spacing: Spacing.compact) {
-            if let waiting = model.waitingText {
-                Label(waiting, systemImage: "clock").font(TypeScale.meta).foregroundStyle(.secondary)
-            }
-            if let problem = model.problem {
-                line(problem, tone: .red) { model.dismissProblem() }
-            }
-            if let notice = model.notice {
-                line(notice, tone: .gray) { model.dismissNotice() }
-            }
+            ForEach(shown) { draw($0) }
             if let goal = model.reachedGoal {
                 WatchmanReachedCard(goal: goal, progress: model.record?.progress, onAction: onReached)
             }
         }
         .padding(.horizontal, Spacing.large)
-        .padding(.vertical, isEmpty ? 0 : Spacing.compact)
+        .padding(.vertical, isEmpty(shown) ? 0 : Spacing.compact)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar.opacity(isEmpty ? 0 : 1))
+        .background(.bar.opacity(isEmpty(shown) ? 0 : 1))
     }
 
-    private var isEmpty: Bool {
-        model.waitingText == nil && model.problem == nil && model.notice == nil && model.reachedGoal == nil
+    private func isEmpty(_ shown: [Line]) -> Bool { shown.isEmpty && model.reachedGoal == nil }
+
+    @ViewBuilder
+    private func draw(_ line: Line) -> some View {
+        switch line {
+        case let .waiting(text):
+            Label(text, systemImage: "clock").font(TypeScale.meta).foregroundStyle(.secondary)
+        case let .problem(text):
+            dismissible(text, tone: .red) { model.dismissProblem() }
+        case let .refusal(problem):
+            dismissible("\(WatchmanPhoneText.otherDecision)\n\(problem.text)", tone: .red) {
+                feedback.dismissProblem(problem.itemID)
+            }
+        case let .notice(text):
+            dismissible(text, tone: .gray) { model.dismissNotice() }
+        }
     }
 
-    private func line(_ text: String, tone: PhoneTone, dismiss: @escaping () -> Void) -> some View {
+    private func dismissible(_ text: String, tone: PhoneTone, dismiss: @escaping () -> Void) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             Text(text).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
             Button(WatchmanPhoneText.dismiss, action: dismiss).font(.footnote)

@@ -151,19 +151,15 @@ package enum ClosedAskListModel {
             switch answer.verdict {
             case .approved: parts.append(Copy.approved)
             case .changes: parts.append(Copy.changesRequested)
-            case nil: break
+            // A review answered without a verdict carries the picks instead.
+            case nil: parts.append(picks(ask, answer))
             }
             if !answer.comments.isEmpty { parts.append(Copy.comments(answer.comments.count)) }
             let note = oneLine(answer.note)
             if !note.isEmpty { parts.append("“\(note)”") }
-            return parts.joined(separator: " · ")
+            return parts.filter { !$0.isEmpty }.joined(separator: " · ")
         case .question:
-            let order = ask.payload.questions.map(\.id)
-            let sorted = answer.answers.sorted { lhs, rhs in
-                (order.firstIndex(of: lhs.id) ?? Int.max) < (order.firstIndex(of: rhs.id) ?? Int.max)
-            }
-            let picks = sorted.flatMap { $0.labels + [oneLine($0.other)] }.filter { !$0.isEmpty }
-            return picks.joined(separator: "; ")
+            return picks(ask, answer)
         case .check:
             let marks = Dictionary(answer.checklist.map { ($0.id, $0.state) }) { _, last in last }
             return OwnerAskPresentation.checkSummary(ask.payload.checklist, marks: marks)
@@ -171,6 +167,15 @@ package enum ClosedAskListModel {
             // The answer line the agent got (Put on Bench, Not Now, Never).
             return oneLine(answer.note)
         }
+    }
+
+    /// The picked labels and Other texts, in question order, joined by "; ".
+    private static func picks(_ ask: OwnerAsk, _ answer: OwnerAskAnswer) -> String {
+        let order = ask.payload.questions.map(\.id)
+        let sorted = answer.answers.sorted { lhs, rhs in
+            (order.firstIndex(of: lhs.id) ?? Int.max) < (order.firstIndex(of: rhs.id) ?? Int.max)
+        }
+        return sorted.flatMap { $0.labels + [oneLine($0.other)] }.filter { !$0.isEmpty }.joined(separator: "; ")
     }
 
     private static func oneLine(_ text: String) -> String {

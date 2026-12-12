@@ -443,11 +443,12 @@ func publishStoreRefusal(deps companyPublishDeps, err error) *companyPublishResu
 
 // packCompanyBundle is the complete bundle: Google and Atlassian as their
 // checks stored them (a check's sign-in proved them; an edited, unchecked
-// pair stays the stored one), Linear and Microsoft and the deny list from
-// the draft, Slack's ids from the app's setup record. A vendor that is not
-// ticked, or skipped, is left out.
+// pair stays the stored one), Linear and Microsoft from the draft, Slack's
+// ids from the app's setup record. A vendor that is not ticked, or skipped,
+// is left out. The draft's deny hosts are not published: Watchtower opens
+// no link from synced content (KB-04), so link_deny_hosts is left out.
 func packCompanyBundle(name string, d company.Draft, stored companybundle.Bundle, setup db.SlackAppSetup, active func(string) bool) companybundle.Bundle {
-	b := companybundle.Bundle{V: companybundle.Version, Company: name, LinkDenyHosts: d.DenyHosts}
+	b := companybundle.Bundle{V: companybundle.Version, Company: name}
 	if active("slack") {
 		b.Slack = &companybundle.Slack{TeamID: setup.TeamID, ClientID: setup.ClientID}
 	}

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,6 +96,10 @@ type SetRequest struct {
 	// owner_edit events of its criteria (DraftedFromEvidence); anything else
 	// is ignored.
 	DraftedFrom int64
+	// DraftedCriteria are the criteria the draft wrote (trimmed on use): only
+	// those carry the draft mark, not one the owner typed next to them. Nil
+	// (a client older than the list) marks every new criterion.
+	DraftedCriteria []string
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -117,6 +122,41 @@ func GetTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 		return Goal{}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
 	}
 	return g, nil
+}
+
+// ShownGoalTarget is the target whose goal a session on targetID works
+// under, as the Mac and the phone show it: the nearest target with a goal
+// from targetID up when an armed target (targetID itself or an ancestor)
+// covers it or that goal is reached (reaching it deletes the arming, and its
+// card stays shown); otherwise targetID. It mirrors shownGoalTarget in
+// WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanGoalQueries.swift
+// step for step; a parent cycle ends the walk.
+func ShownGoalTarget(ctx context.Context, q db.Querier, targetID int64) (int64, error) {
+	visited := map[int64]bool{}
+	var nearest int64
+	covered := false
+	for id, ok := targetID, true; ok && !visited[id]; {
+		visited[id] = true
+		var hasGoal, reached, armed bool
+		var parent sql.NullInt64
+		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?1),
+			EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?1 AND reached_at IS NOT NULL),
+			EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?1),
+			(SELECT parent_id FROM targets WHERE id = ?1)`, id).Scan(&hasGoal, &reached, &armed, &parent)
+		if err != nil {
+			return 0, fmt.Errorf("reading the goal shown for target %d: %w", targetID, err)
+		}
+		if nearest == 0 && hasGoal {
+			nearest = id
+			covered = covered || reached
+		}
+		covered = covered || armed
+		id, ok = parent.Int64, parent.Valid
+	}
+	if covered && nearest != 0 {
+		return nearest, nil
+	}
+	return targetID, nil
 }
 
 func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
@@ -245,17 +285,26 @@ func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	if err := setGoal(tx, r, goal, now); err != nil {
 		return Goal{}, err
 	}
-	opened := "[]"
-	if r.Revision == 0 && r.DraftedFrom != 0 && r.DraftedFrom == r.TargetID {
-		opened = draftedFromEvidence(r.TargetID)
-	}
-	if err := setCriteria(tx, r.TargetID, criteria, opened, now); err != nil {
+	if err := setCriteria(tx, r.TargetID, criteria, r.openedEvidence, now); err != nil {
 		return Goal{}, fmt.Errorf("setting the criteria of target %d: %w", r.TargetID, err)
 	}
 	if err := MarkJudgeDue(tx, r.TargetID, now); err != nil {
 		return Goal{}, err
 	}
 	return GetTx(context.Background(), tx, r.TargetID)
+}
+
+// openedEvidence is the evidence of a new criterion's owner_edit event: the
+// draft mark for a criterion of a new goal drafted from its own target, when
+// the draft wrote it.
+func (r SetRequest) openedEvidence(text string) string {
+	if r.Revision != 0 || r.DraftedFrom == 0 || r.DraftedFrom != r.TargetID {
+		return "[]"
+	}
+	if r.DraftedCriteria != nil && !slices.ContainsFunc(r.DraftedCriteria, func(c string) bool { return strings.TrimSpace(c) == text }) {
+		return "[]"
+	}
+	return draftedFromEvidence(r.TargetID)
 }
 
 // setGoal is the compare-and-set of the goal row on r.Revision.
@@ -270,7 +319,9 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 		return ErrStale
 	}
 	if err == nil {
-		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4)
+		// A new row carries on above a cleared goal's revision (ClearTx).
+		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
+				1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
 			ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
 				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL,
 				judge_runs = CASE WHEN ?5 THEN MIN(judge_runs, ?6) ELSE judge_runs END`,
@@ -282,9 +333,55 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 	return nil
 }
 
+// ClearTx takes the target's goal away (its criteria cascade; the events
+// are the daemon upkeep's to prune) while it is at revision, else ErrStale.
+// The revision is kept, so a goal set again starts above it. The goal's chat
+// and its queued drafts go too, as trigger targets_watchman_chat_ad drops
+// them with the target: one conversation per goal. The goal's chat is one
+// opened at or after the goal's last write — its birth for the one caller,
+// the orchestrator's undo of a first goal nothing changed since (updated_at
+// has whole seconds, so a chat opened in that second just before counts as
+// the goal's). An older chat (opened before any goal: watchman_chat_start, a
+// session armed without one) is not the goal's and stays whole, with its
+// drafts.
+func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) error {
+	var updated string
+	err := tx.QueryRowContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ? RETURNING updated_at`,
+		targetID, revision).Scan(&updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStale
+	}
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
+	born, err := time.Parse(time.RFC3339, updated)
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
+	// Its messages cascade (chat_messages.conversation_id ON DELETE CASCADE).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)
+		AND created_at >= ?`, db.WatchmanGoalContextType, targetID, float64(born.Unix())); err != nil {
+		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	// The drafts of every chat but the older ones kept (a draft's key ends
+	// in its conversation id).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_drafts
+		WHERE substr(surface_key, 1, length('watchman_goal.' || ?1 || '.')) = 'watchman_goal.' || ?1 || '.'
+		AND substr(surface_key, length('watchman_goal.' || ?1 || '.') + 1) NOT IN (
+			SELECT CAST(id AS TEXT) FROM chat_conversations WHERE context_type = ?2 AND context_id = CAST(?1 AS TEXT))`,
+		targetID, db.WatchmanGoalContextType); err != nil {
+		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_cleared_goals (target_id, revision) VALUES (?, ?)
+		ON CONFLICT(target_id) DO UPDATE SET revision = excluded.revision`, targetID, revision); err != nil {
+		return fmt.Errorf("keeping the revision of target %d's goal: %w", targetID, err)
+	}
+	return nil
+}
+
 // setCriteria replaces the list; a new criterion's owner_edit event carries
-// evidence (JSON) opened.
-func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened string, now time.Time) error {
+// the evidence (JSON) opened gives for its text.
+func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened func(text string) string, now time.Time) error {
 	// Out of the way of UNIQUE (target_id, pos); what stays negative is gone
 	// from the list.
 	if _, err := tx.Exec(`UPDATE watchman_criteria SET pos = -1 - pos WHERE target_id = ?`, targetID); err != nil {
@@ -312,7 +409,7 @@ func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened string, n
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, evidence, by)
-			VALUES (?, ?, ?, 'open', ?, 'owner_edit')`, targetID, id, stamp(now), opened); err != nil {
+			VALUES (?, ?, ?, 'open', ?, 'owner_edit')`, targetID, id, stamp(now), opened(text)); err != nil {
 			return err
 		}
 	}

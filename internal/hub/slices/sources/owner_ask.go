@@ -13,6 +13,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
@@ -98,13 +99,16 @@ type ownerAskPayload struct {
 	Answer          any            `json:"answer,omitempty"`
 	Quick           *askQuick      `json:"quick,omitempty"`
 	SpecReview      *askSpecReview `json:"spec_review,omitempty"`
+	// VerdictOptional is true only on an open review answered by its
+	// questions (asks.VerdictOptional); absent everywhere else.
+	VerdictOptional *bool `json:"verdict_optional,omitempty"`
 }
 
 type askRow struct {
 	id, project                                            int64
 	session, target, previous                              *int64
 	kind, status, withdrawnReason, title, summary, changes string
-	payload, docPath, docSnapshot, answer                  string
+	payload, docPath, docSnapshot, answer, docType         string
 	createdAt, answeredAt, deliveredAt                     string
 }
 
@@ -135,7 +139,8 @@ func (s *ownerAskSource) items(ctx context.Context, tx *sql.Tx) ([]slices.Item, 
 	var all []askRow
 	err = scanRows(ctx, tx, `
 SELECT id, project_id, session_id, target_id, previous_ask_id, kind, status, withdrawn_reason,
-       title, summary, changes, payload, doc_path, doc_snapshot, answer, created_at, answered_at, delivered_at
+       title, summary, changes, payload, doc_path, doc_snapshot, answer, created_at, answered_at, delivered_at,
+       doc_type
 FROM (
     SELECT a.*, ROW_NUMBER() OVER (
         PARTITION BY a.project_id, a.status = 'open'
@@ -150,7 +155,7 @@ ORDER BY id`, []any{sqliteDate(stamp.Add(-askClosedWindow)), askMaxClosedPerWork
 			var r askRow
 			if err := rows.Scan(&r.id, &r.project, &r.session, &r.target, &r.previous, &r.kind, &r.status,
 				&r.withdrawnReason, &r.title, &r.summary, &r.changes, &r.payload, &r.docPath, &r.docSnapshot,
-				&r.answer, &r.createdAt, &r.answeredAt, &r.deliveredAt); err != nil {
+				&r.answer, &r.createdAt, &r.answeredAt, &r.deliveredAt, &r.docType); err != nil {
 				return err
 			}
 			all = append(all, r)
@@ -207,6 +212,7 @@ func askPayload(r askRow, workbenchName string, review *askSpecReview) ownerAskP
 		if clipped {
 			p.DocBytes = &total
 		}
+		p.VerdictOptional = verdictOptional(r, record)
 	}
 	if !isOpen {
 		p.Answer, _ = storedJSON(r.answer, record, "answer")
@@ -216,6 +222,29 @@ func askPayload(r askRow, workbenchName string, review *askSpecReview) ownerAskP
 		p.Quick = quickAnswer(payload)
 	}
 	return p
+}
+
+// verdictOptional is the open review's verdict_optional key: true when
+// asks.VerdictOptional holds for its stored payload, nil otherwise. A
+// payload that does not decode as asks.Payload leaves the key out (the
+// phone then asks for a verdict, as before #1260): malformed JSON is logged
+// by storedJSON, valid JSON of the wrong shape (storedJSON decodes into any
+// and keeps it) is logged here, once per build.
+func verdictOptional(r askRow, record string) *bool {
+	var payload asks.Payload
+	if err := json.Unmarshal([]byte(r.payload), &payload); err != nil {
+		if json.Valid([]byte(r.payload)) {
+			// The decode error's class only: its text can quote the JSON
+			// (FILES-01).
+			log.Printf("hub slices: payload on %s is not an ask payload (%T, %d bytes), verdict_optional left out", record, err, len(r.payload))
+		}
+		return nil
+	}
+	if !asks.VerdictOptional(r.kind, r.docType, payload) {
+		return nil
+	}
+	yes := true
+	return &yes
 }
 
 // storedJSON is a stored JSON column for the wire (OwnerAskSlice.json): ""

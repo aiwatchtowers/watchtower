@@ -6,25 +6,25 @@ import WatchtowerCore
 /// a new review round, on when there is a comment or a note — and
 /// **Approve**, always on: with comments the author applies them and goes
 /// on. Why both are off (an ask question not answered, a long note) sits
-/// to their left.
+/// above them, on its own line, so a narrow drawer never cuts a button.
 struct SpecReviewVerdictButtons: View {
     let model: SpecReviewModel
 
     var body: some View {
         let blocker = model.answerBlocker
-        HStack(spacing: Spacing.regular) {
+        VStack(alignment: .trailing, spacing: Spacing.small) {
             if let blocker {
                 Text(blocker).font(.caption).foregroundStyle(Tone.warning).lineLimit(2)
-                if SpecReviewPresentation.showsGoToMeaning(row: model.row, hasQuestions: model.hasQuestions) {
-                    Button("Go to Summary") { model.phase = .meaning }.buttonStyle(.kitQuiet)
-                }
             }
-            if model.isAnswering { ProgressView().controlSize(.small) }
             HStack(spacing: Spacing.regular) {
-                requestChanges
-                approve
+                if model.isAnswering { ProgressView().controlSize(.small) }
+                HStack(spacing: Spacing.regular) {
+                    requestChanges
+                    approve
+                }
+                .fixedSize()
+                .disabled(blocker != nil || model.isAnswering)
             }
-            .disabled(blocker != nil || model.isAnswering)
         }
         .controlSize(.small)
         .confirmationDialog(

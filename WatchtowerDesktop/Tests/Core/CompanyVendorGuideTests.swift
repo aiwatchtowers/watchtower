@@ -98,8 +98,8 @@ final class CompanyVendorGuideTests: XCTestCase {
         // The app's ConnectionService raw value (CompanySetupMockCopyTests holds them equal).
         XCTAssertEqual(Guide.quickConnectionsService, "quickConnections")
         XCTAssertEqual(Guide.servicesTitle, "What does your company use?")
-        XCTAssertEqual(Guide.servicesBody, "Tick what your company has. Each ticked service gets its own step; the link deny "
-            + "list and Publish always follow.")
+        XCTAssertEqual(Guide.servicesBody, "Tick what your company has. Each ticked service gets its own step; Publish always "
+            + "follows.")
     }
 
     func testEveryVendorNamesItsAdminNeeds() {

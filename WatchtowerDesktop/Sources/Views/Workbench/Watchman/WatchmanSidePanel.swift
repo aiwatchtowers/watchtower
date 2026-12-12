@@ -246,6 +246,12 @@ enum WatchmanMarks {
         }
     }
 
+    /// A review round still open runs (the phone's blue dot); a closed one passed or sent the task back (#2811).
+    static func round(_ round: WatchmanProgress.Round) -> (String, Color) {
+        if round.end == nil { return ("●", Tone.status("blue")) }
+        return round.sentBack ? ("✗", Tone.error) : ("✓", Tone.success)
+    }
+
     static func task(_ item: WatchmanProgress.Item) -> (String, Color) {
         if item.stage == .merged { return ("✓", Tone.success) }
         if item.blocked { return ("✗", Tone.error) }

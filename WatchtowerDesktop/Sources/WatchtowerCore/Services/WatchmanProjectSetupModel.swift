@@ -82,6 +82,8 @@ package final class WatchmanProjectSetupModel {
     /// The card is drawn: it asks, or it still has a failed Save to show
     /// after another device answered or the workbench went away.
     package var showsCard: Bool { needsSetup || holdsCard }
+    /// The last Save failed and its line is still to be read.
+    package var holdsFailedSave: Bool { holdsCard }
 
     /// The card's selected segment: the owner's pick, else the project's own
     /// value, else the pre-fill; nil while the CLI has not answered.

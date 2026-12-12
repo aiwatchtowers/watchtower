@@ -77,6 +77,8 @@ func TestCatchUpWatchmanGoalsDue(t *testing.T) {
 		"nothing moved": {`SELECT 1`, false},
 		"a status written by the Desktop": {`INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor)
 			VALUES (:task, 'in_progress', 'done', '` + at + `', 'owner')`, true},
+		"a dismissal": {`INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor)
+			VALUES (:task, 'todo', 'dismissed', '` + at + `', 'owner')`, true},
 		"a start": {`INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor)
 			VALUES (:task, 'todo', 'in_progress', '` + at + `', 'owner')`, false},
 		"the umbrella merged": {`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, target_id, created_at, decided_at)
@@ -193,6 +195,31 @@ func TestWatchmanReviewConverged_NewerRoundOfTheSameWork(t *testing.T) {
 			got, err := WatchmanReviewConverged(context.Background(), d, wb, "h1")
 			require.NoError(t, err)
 			assert.Equal(t, c.want, got)
+		})
+	}
+}
+
+// Dismissing a goal's last open task can reach the goal, so the judge is
+// due, as for a task done or a review ended; a start is not.
+func TestWatchmanGoalsDueOnStatusChange(t *testing.T) {
+	for _, c := range []struct {
+		from, to string
+		want     bool
+	}{
+		{"todo", "dismissed", true},
+		{"in_progress", "done", true},
+		{"in_review", "in_progress", true},
+		{"todo", "in_progress", false},
+	} {
+		t.Run(c.from+"->"+c.to, func(t *testing.T) {
+			d := openTestDB(t)
+			wb := newTestWorkbench(t, d)
+			root := childTarget(t, d, wb, 0)
+			task := childTarget(t, d, wb, root)
+			setTargetStatusRaw(t, d, task, c.from)
+			judgedGoal(t, d, root)
+			require.NoError(t, d.UpdateTargetStatus(int(task), c.to))
+			assert.Equal(t, c.want, goalDue(t, d, root))
 		})
 	}
 }

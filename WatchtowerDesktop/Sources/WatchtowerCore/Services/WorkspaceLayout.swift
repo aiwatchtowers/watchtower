@@ -24,6 +24,9 @@ package enum WorkspacePane: Codable, Hashable, Sendable {
     /// the place of the terminal and the Workchat until Take back (spec
     /// 2026-12-09-watchman-mode §4, `WorkspaceLayout.reconcile`).
     case sessionWatchman(Int64)
+    /// The project's Watchman tab: the Watchman's feed over the whole
+    /// project, project-wide like the Board (#2731).
+    case console
 }
 
 extension WorkspacePane {
@@ -51,6 +54,8 @@ package enum WorkspaceView: CaseIterable, Sendable {
     case chat
     /// A session's Watchman view.
     case watchman
+    /// The project's Watchman tab (#2731).
+    case console
 
     /// What `pane` shows.
     package init(_ pane: WorkspacePane) {
@@ -63,6 +68,7 @@ package enum WorkspaceView: CaseIterable, Sendable {
         case .changes: self = .changes
         case .sessionChat: self = .chat
         case .sessionWatchman: self = .watchman
+        case .console: self = .console
         }
     }
 
@@ -115,6 +121,9 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     package static let `default` = Self(primary: .board, secondary: nil, expanded: nil, dividerFraction: 0.5)
 
     package var isSplit: Bool { secondary != nil }
+
+    /// The panes in the two slots, whatever is expanded.
+    package var slots: [WorkspacePane] { [primary] + (secondary.map { [$0] } ?? []) }
 
     package var visiblePanes: [WorkspacePane] {
         if let expanded { return [expanded] }
@@ -249,6 +258,18 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         remove(pane)
     }
 
+    /// The last open file closed (#2731 §4.1): Files leaves the page with
+    /// its tab. A split keeps the other pane; a lone Files pane gives its
+    /// place to `fallback`; an expansion on Files goes.
+    package mutating func closeFiles(fallback: WorkspacePane) {
+        if expanded == .files { expanded = nil }
+        if isSplit {
+            remove(.files)
+        } else if primary == .files {
+            primary = fallback
+        }
+    }
+
     /// Whether any pane on screen belongs to a session: the Session tab is on.
     package var isShowingSessionView: Bool {
         visiblePanes.contains { Self.sessionID(ofAny: $0) != nil }
@@ -328,7 +349,7 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     package static func sessionID(ofAny pane: WorkspacePane) -> Int64? {
         switch pane {
         case let .session(id), let .sessionChat(id), let .sessionWatchman(id), let .sessionReport(id), let .changes(id): id
-        case .board, .files, .analytics: nil
+        case .board, .files, .analytics, .console: nil
         }
     }
 

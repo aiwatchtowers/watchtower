@@ -52,6 +52,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
 	"watchtower/internal/oauthclient"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -1075,6 +1076,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
+	// The Watchman tab's Now paragraph (#2731): the same port tells which
+	// sessions run. The refresher goes to the tower's Refresh (Task 8).
+	orchestratorNow := d.SetOrchestratorNow(orchestratorLive(messagePort))
 	// The sweep's relaunch is background work: the reviewer carries its
 	// origin (D20 of #1886).
 	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
@@ -1206,9 +1210,13 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	bg := &towerBackground{}
 	lines, stopLines := chatLineDelivery(ctx, twinLines, d.WatchmanTwinRunning)
 	defer bg.wait()
+	act := towerActDeps(cfg, database, lines, d.WakeAutomations, bg.run)
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
-		Act:              towerActDeps(cfg, database, lines, d.WakeAutomations, bg.run),
+		Act:              act,
+		// The registry inbox.act decides with: it has the orchestrator's
+		// write tools (buildDeliveringRegistry).
+		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh},
 	}, logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
@@ -1749,9 +1757,6 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 	// is workspace-wide (issue_slack_links is deliberately not account-scoped)
 	// and its only mutable state is behind a mutex.
 	keyDetector := newIssueKeyDetector(cfg, database, logger)
-	// One deny source for every account too: a damaged company file is then
-	// logged once, not once per account.
-	deny := linkDenySource(cfg, logger)
 	var orchestrators []*sync.Orchestrator
 	for _, acct := range accounts {
 		token, err := loadSlackToken(ctx, cfg, database, acct.ID)
@@ -1781,7 +1786,6 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 		client.SetLogger(logger)
 		orch := sync.NewOrchestrator(database, client, cfg, acct.ID)
 		orch.SetLogger(logger)
-		orch.SetDenyHosts(deny)
 		orch.SetTokenTeam(token.TeamID)
 		orch.SetTokenScope(token.Scope)
 		if keyDetector != nil {
@@ -2568,17 +2572,9 @@ func linearClientProblem(workspaceDir string, database *db.DB, acct db.LinearAcc
 	return true
 }
 
-// linkDenySource is the link deny list every media path reads afresh: the
-// config, the stored company bundles and the forced MDM one
-// (companyForcedBundle, read at each call).
-func linkDenySource(cfg *config.Config, logger *log.Logger) func() []string {
-	return media.DenySource(cfg, cfg.WorkspaceDir(), func() string { return companyForcedBundle() }, logger)
-}
-
 // newMediaPipeline builds the media describe pass: the owner's uploads open
-// through the local opener (chat_files, project_files only); the run builds
-// its own web fetcher over the synced and denied hosts. Source openers are
-// added as each source records media.
+// through the local opener (chat_files, project_files only); source openers
+// are added as each source records media. It opens no link (KB-04).
 func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator, logger *log.Logger) *media.Pipeline {
 	wd := cfg.WorkspaceDir()
 	local := media.LocalOpener{Roots: []string{filepath.Join(wd, "chat_files"), filepath.Join(wd, "project_files")}}
@@ -2586,9 +2582,17 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 		DB:           database,
 		Gen:          gen,
 		Prompts:      prompts.New(database, nil),
-		DenyHosts:    linkDenySource(cfg, logger),
 		Openers:      map[string]media.Opener{"chat": local, "target": local, "gmail": gmailMediaOpener(cfg, database), "imap": imapMediaOpener(cfg, database, logger)},
 		WorkspaceDir: wd,
 		Logger:       logger,
+	}
+}
+
+// orchestratorLive reads which sessions run off the session host's list,
+// the way the cleanup pass does (liveRows): a host certainly not running
+// means none runs; any other failure leaves the states unknown in the brief.
+func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
+	return func(ctx context.Context) (map[int64]bool, error) {
+		return liveRows(port.Runs(ctx))
 	}
 }

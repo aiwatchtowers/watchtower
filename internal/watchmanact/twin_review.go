@@ -87,7 +87,13 @@ const (
 	reasonReviewHandedBack = "the twin says this review needs the owner"
 	reasonKeptMoving       = "the changes kept moving while Watchman reviewed — the owner reviews them"
 	reasonReviewNotQueued  = "the document's review was never queued — the owner reviews it"
-	changesCommentFallback = "Watchman asks for changes before this can be approved"
+	// reasonDocContextUnread parks a verdict-optional review: its context is
+	// in the document, which the twin's question decide does not read.
+	reasonDocContextUnread = "the decision's context is in a document the twin does not read"
+	// reasonReviewQuestionsOwners parks a spec or plan review with questions:
+	// the twin writes a verdict only, which leaves the questions unanswered.
+	reasonReviewQuestionsOwners = "the review's questions are the owner's"
+	changesCommentFallback      = "Watchman asks for changes before this can be approved"
 	// reviewSituationLimit caps the diff review's situation, in runes.
 	reviewSituationLimit = 16000
 )
@@ -172,8 +178,24 @@ func (j *job) putBack(moved bool) {
 // owner with no model call (reviewIsTwins, WATCHMAN-09), then decides
 // approve or changes (or owner, when the document may change a contract: its
 // fact line is the item's Fact) over the review's findings, and answers the
-// verdict with the twin's marks (AnswerMarks) in one transaction.
+// verdict with the twin's marks (AnswerMarks) in one transaction. A review
+// with questions parks first, before the spec review is read for its
+// findings (a verdict-optional one has none, and a failed read must not turn
+// the park into a retry): verdict-optional, its context is in the document
+// (reasonDocContextUnread); a design, spec or plan review, its questions are
+// the owner's (reasonReviewQuestionsOwners). park itself re-reads the spec
+// review (loopReopened), so a review with questions whose review or author
+// loop is running is released every ReleaseBackoff while the loop runs, and
+// parked once it ends.
 func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
+	if asks.VerdictOptional(asks.KindReview, j.ask.DocType, p) {
+		j.park(ctx, reasonDocContextUnread)
+		return
+	}
+	if len(p.Questions) > 0 {
+		j.park(ctx, reasonReviewQuestionsOwners)
+		return
+	}
 	row, err := readSpecReview(j.t.d.DB, j.ask.ID)
 	switch {
 	case errors.Is(err, db.ErrSpecReviewNotFound):

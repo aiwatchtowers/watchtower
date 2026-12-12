@@ -140,7 +140,8 @@ final class WatchmanCenter {
     /// One per workbench, so a draft and a running Save outlive the view.
     @ObservationIgnored private var setups: [Int64: WatchmanProjectSetupModel] = [:]
 
-    /// The strip menu's Journal: Inbox → Watchman. nil: the item is off.
+    /// The strip menu's Journal: the workbench's Watchman tab
+    /// (`AppState.openWatchmanConsole`). nil: the item is off.
     @ObservationIgnored var openJournal: ((_ session: Int64) -> Void)?
     /// Reads the goal a session's or a target's sheet opens with (`WatchmanGoalQueries`;
     /// `shown`: the one its Watchman view shows). AppState wires the
@@ -939,7 +940,12 @@ final class WatchmanCenter {
         let outcome = await call(["watchman", "goal", "draft"] + source + ["--json"], origin: .owner,
                                  timeout: Self.draftTimeout)
         guard outcome.failure == nil else { return nil }
-        return try? JSONDecoder().decode(WatchmanDraftedGoal.self, from: outcome.stdout)
+        do {
+            return try JSONDecoder().decode(WatchmanDraftedGoal.self, from: outcome.stdout)
+        } catch {
+            NSLog("WatchmanCenter: could not read the drafted goal: %@", error.localizedDescription)
+            return nil
+        }
     }
 
     /// Hand over: `arm --hand-over-file -` with the target and revision the
@@ -1049,7 +1055,16 @@ final class WatchmanCenter {
         if sets.isEmpty { return nil }
         let outcome = await call(["watchman", "settings", "set", "--workbench", String(workbench)]
             + sets.flatMap { ["--set", $0] } + ["--if-unset", "--json"], timeout: Self.editTimeout)
-        let kept = (try? JSONDecoder().decode(WatchmanSettingsSetReply.self, from: outcome.stdout))?.kept ?? [:]
+        // nil: `settings set` ran but its reply could not be read, so what it kept is not known.
+        var kept: [String: String]? = [:]
+        if outcome.failure == nil {
+            do {
+                kept = try JSONDecoder().decode(WatchmanSettingsSetReply.self, from: outcome.stdout).kept ?? [:]
+            } catch {
+                NSLog("WatchmanCenter: could not read the settings set reply: %@", error.localizedDescription)
+                kept = nil
+            }
+        }
         let now = await effectiveAutoMerge(workbench: workbench)
         let mergingLine = askedMerging ? Self.mergingStored(goal, now, outcome.failure) : nil
         let reviewsLine = picks.isEmpty ? nil : Self.reviewsStored(goal, picks, kept: kept, now, outcome.failure)
@@ -1072,20 +1087,22 @@ final class WatchmanCenter {
     }
 
     /// The approvers picked here, read back: another stored (or kept) one
-    /// stops the arm, and the sheet shows what is stored now.
+    /// stops the arm, and the sheet shows what is stored now. `kept` nil:
+    /// the reply could not be read, so the arm stops on that too.
     private static func reviewsStored(
         _ goal: WatchmanArmSheetModel,
         _ picks: [WatchmanReviewDoc: WatchmanReviewer],
-        kept: [String: String],
+        kept: [String: String]?,
         _ now: Result<WatchmanProjectSettings, EditProblem>,
         _ failure: String?
     ) -> String? {
-        let keptOther = picks.contains { doc, pick in kept[doc.key].map { WatchmanReviewer(stored: $0) != pick } ?? false }
+        let keptOther = picks.contains { doc, pick in kept?[doc.key].map { WatchmanReviewer(stored: $0) != pick } ?? false }
         if case let .success(settings) = now, settings.missingReviews.isEmpty {
             let stored = settings.storedReviews
             goal.setReviews(.fixed(stored), preFill: reviewPreFill(settings))
             let differs = keptOther || picks.contains { stored[$0.key] != $0.value }
-            return differs ? WatchmanArmingCopy.reviewsSetElsewhere : nil
+            if differs { return WatchmanArmingCopy.reviewsSetElsewhere }
+            return kept == nil ? WatchmanArmingCopy.saveFailed(WatchmanArmingCopy.replyUnreadable) : nil
         }
         if let failure { return WatchmanArmingCopy.saveFailed(failure) }
         if case let .failure(problem) = now { return WatchmanArmingCopy.reviewsUnread(problem.line) }

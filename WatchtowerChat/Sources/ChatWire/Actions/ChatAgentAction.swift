@@ -144,10 +144,13 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
-    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat.
+    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the project Watchman chat's
+    /// writes (`internal/orchestrator`) are asked again in that chat.
     public static let noRetryTools: Set<String> = [
-        "builtin_tool_call", "propose_inbox_route", "watchman_agent_line", "watchman_goal_set",
-        "watchman_instruction_set"
+        "add_hard_limit", "answer_ask", "builtin_tool_call", "hand_over", "message_session", "move_target",
+        "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
+        "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
+        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
     ]
 
     /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction or an agent's line is approved

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import WatchtowerInterface
 
 /// One wait point Watchman handled for the owner (`watchman_items`, 00202;
 /// Go `db.WatchmanItem`). The journal reads it; only the feedback columns
@@ -55,8 +56,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// The phone that judged it (its hub device id, 00229); "" = this Mac. The courier types only a phone's
     /// correction, and only while that phone may type into sessions.
     package var feedbackDevice: String
-    /// Why the courier did not send the correction (00229), "" = not tried or sent; the journal shows it after a
-    /// relaunch as Not sent with Retry.
+    /// Why the courier did not send a phone's correction (00229); "" = none stored. Cleared when it is sent.
     package var correctionProblem: String
     /// Merge items (00215): the PR head the review approved.
     package var approvedHead: String
@@ -239,7 +239,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// A finished decision of the twin's that OK and Correct… may be written
     /// on (`WatchmanFeedbackQueries.judgeableSQL`).
     package var isJudgeable: Bool {
-        state == "done" && kind != "check" && ["answered", "approved", "changes"].contains(outcome)
+        WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome)
     }
 
     /// The SQL twin of `hasFailedStep` (alias-free columns), built from

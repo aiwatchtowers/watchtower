@@ -64,6 +64,9 @@ public final class WatchmanFeedbackModel {
     /// OK and Correct… stay off until the record shows them judged (or not judgeable), Dismiss or not — a judgement
     /// sent before that is only refused again.
     private var settledElsewhere: Set<Int64> = []
+    /// Each decision's session, from the record that showed it (a decision is judged only from there); kept after
+    /// the record drops the decision (a Take back), so a stray refusal is drawn over its own session only.
+    private var itemSessions: [Int64: Int64] = [:]
     @ObservationIgnored private var echoed: Set<String> = []
     @ObservationIgnored private var dismissedRows: Set<String> = []
     @ObservationIgnored private let link: Link
@@ -182,10 +185,13 @@ public final class WatchmanFeedbackModel {
         }
     }
 
-    /// The refusals of decisions in no record, by item; Dismiss (`dismissProblem`) takes one away.
-    public var strayProblems: [StrayProblem] {
+    /// The refusals of `sessionID`'s decisions in no record, by item; Dismiss (`dismissProblem`) takes one away. A
+    /// refusal whose session nothing here tells (read from the outbox after a relaunch, its decision already gone
+    /// from the records) is among every session's: shown on any screen rather than on none.
+    public func strayProblems(in sessionID: Int64) -> [StrayProblem] {
         entries.compactMap { itemID, entry in
-            guard case let .failed(text) = entry.state, !shownItems.contains(itemID) else { return nil }
+            guard case let .failed(text) = entry.state, !shownItems.contains(itemID),
+                  itemSessions[itemID].map({ $0 == sessionID }) ?? true else { return nil }
             return StrayProblem(itemID: itemID, text: text)
         }
         .sorted { $0.itemID < $1.itemID }
@@ -193,16 +199,20 @@ public final class WatchmanFeedbackModel {
 
     /// The records, on every change: a judgement the record shows needs nothing from here any more.
     public func receive(records: [WatchmanSession]) {
-        shownItems = Set(records.flatMap { $0.goal?.decisions.map(\.itemID) ?? [] })
+        let decisions = records.flatMap { $0.goal?.decisions ?? [] }
+        shownItems = Set(decisions.map(\.itemID))
         for record in records {
-            for decision in record.goal?.decisions ?? [] where !decision.isNew {
-                settledElsewhere.remove(decision.itemID)
+            for decision in record.goal?.decisions ?? [] where itemSessions[decision.itemID] != record.sessionID {
+                itemSessions[decision.itemID] = record.sessionID
             }
-            for decision in record.goal?.decisions ?? [] where !decision.feedback.isEmpty {
-                guard let entry = entries[decision.itemID] else { continue }
-                if case .failed = entry.state { continue }
-                entries[decision.itemID] = nil
-            }
+        }
+        for decision in decisions where !decision.isNew {
+            settledElsewhere.remove(decision.itemID)
+        }
+        for decision in decisions where !decision.feedback.isEmpty {
+            guard let entry = entries[decision.itemID] else { continue }
+            if case .failed = entry.state { continue }
+            entries[decision.itemID] = nil
         }
     }
 

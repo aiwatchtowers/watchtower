@@ -16,10 +16,12 @@ import (
 
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 
@@ -55,6 +57,65 @@ var composeKinds = map[string]composeKind{
 		NotThisKind: inboxtune.ErrNotATuneChat, Compose: inboxtune.Compose},
 	db.WatchmanGoalContextType: {Surface: watchmangoal.ChatSurface, ContextID: watchmanChatTarget,
 		NotThisKind: watchmangoal.ErrNotAGoalChat, Compose: composeWatchmanGoal},
+	db.OrchestratorContextType: {Surface: tools.SurfaceOrchestrator, ContextID: orchestratorContextID,
+		NotThisKind: orchestrator.ErrNotOrchestratorChat, Compose: composeOrchestrator},
+}
+
+func orchestratorContextID(ctx context.Context, d *db.DB, conv int64) (string, error) {
+	return orchestrator.ContextID(ctx, d, conv)
+}
+
+// The origin of a console turn (--turn-origin, --turn-grants,
+// --turn-sent-at): what its tools may write (orchestrator.ParseAccess).
+var aiFlagTurnOrigin, aiFlagTurnGrants, aiFlagTurnSentAt string
+
+// orchestratorTurnAccess is the access `ai query --persist --compose
+// orchestrator` stores with its turn's key, where its MCP child reads it.
+func orchestratorTurnAccess() db.OrchestratorTurnAccess {
+	return db.OrchestratorTurnAccess{Origin: aiFlagTurnOrigin, Grants: aiFlagTurnGrants, SentAt: aiFlagTurnSentAt}
+}
+
+// composeLive is the session host's view a console turn's brief reads
+// (hostRuns on the run's config); runAIQuery sets it. nil: the brief says
+// the session states are unknown.
+var composeLive orchestrator.Live
+
+// orchestratorTurnClock is the one clock reading a console turn's age is
+// judged on: composeOrchestrator takes it (full precision, as the turn row
+// stores it), the turn's row records it as created_at (beginQueryPersist),
+// and the MCP child judges the stored access at that time. The prompt's
+// stale note and the write gate therefore never disagree. Zero until a
+// console turn is composed.
+var orchestratorTurnClock time.Time
+
+// orchestratorTurnNow is the clock orchestratorTurnClock is read from (a
+// test sets it to stand for a compose that took minutes).
+var orchestratorTurnNow = time.Now
+
+// composeOrchestrator composes a console turn. The access judged is the one
+// the turn's row will hold — the flags for a new turn, the retried turn's
+// stored access for a Retry (copyRetriedTurnTx) — and a phone turn sent over
+// ten minutes before orchestratorTurnClock reads only: its prompt says so
+// with the send time (orchestrator.StaleNote), so the reply asks the owner
+// to say it again.
+func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
+	_ func(string, ...any)) (system, prompt string, err error) {
+	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
+	if err != nil {
+		return system, prompt, err
+	}
+	access := orchestratorTurnAccess()
+	if !ownerRow {
+		if access, err = chatstore.RetriedTurnAccess(ctx, d, conv, aiFlagExpectReply); err != nil {
+			return "", "", err
+		}
+	}
+	orchestratorTurnClock = orchestratorTurnNow()
+	if access.Origin == orchestrator.OriginPhone &&
+		orchestrator.TurnOrigin(access.Origin, access.SentAt, orchestratorTurnClock) == orchestrator.OriginStale {
+		prompt += "\n\n" + orchestrator.StaleNote(access.SentAt)
+	}
+	return system, prompt, nil
 }
 
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
@@ -104,6 +165,9 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		if cmd.Flags().Changed("expect-reply") {
 			return errors.New("--expect-reply needs --compose")
 		}
+		if cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at") {
+			return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
+		}
 		return nil
 	}
 	kind, known := composeKinds[aiFlagCompose]
@@ -118,6 +182,9 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		return fmt.Errorf("--compose %s mounts only --tools chat --surface %s", aiFlagCompose, kind.Surface)
 	case aiFlagContextType != "" && aiFlagContextType != aiFlagCompose:
 		return fmt.Errorf("--compose %s needs --context-type %s, got %q", aiFlagCompose, aiFlagCompose, aiFlagContextType)
+	case aiFlagCompose != db.OrchestratorContextType &&
+		(cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at")):
+		return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
 	case cmd.Flags().Changed("read-folder") || cmd.Flags().Changed("read-folder-ask") || cmd.Flags().Changed("read-folder-round"):
 		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", aiFlagCompose)
 	}
@@ -142,12 +209,15 @@ func (r *composeRefusal) Error() string { return r.event.Message }
 // file for any other chat); the caller's BeginEmbedded runs under the lock,
 // which the returned turn holds until release. ctx ending (a Stop) ends the
 // wait and the composing, and lets go of the lock.
-func beginCompose(ctx context.Context, dbPath, text string) (*composedTurn, error) {
+func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) (*composedTurn, error) {
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
+	// The orchestrator's settle below closes approvals
+	// (db.SettleAgentActionsTx): the hook fires for them after its commit.
+	installApprovalHook(cfg, database)
 	kind := composeKinds[aiFlagCompose]
 	contextID, err := kind.ContextID(ctx, database, aiFlagConversation)
 	if err != nil {
@@ -183,6 +253,14 @@ func beginCompose(ctx context.Context, dbPath, text string) (*composedTurn, erro
 	if err != nil {
 		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
 	}
+	if aiFlagCompose == db.OrchestratorContextType {
+		// The previous turn's process is gone (this one holds its lock):
+		// its writes left executing are settled before the new turn reads
+		// the chat. A running Confirm holds the apply lock and is left.
+		if _, err := orchestrator.SettleConversation(ctx, database, filepath.Dir(filepath.Dir(lockPath)), aiFlagConversation); err != nil {
+			stderrLogf("compose: conversation %d: settling interrupted actions: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+		}
+	}
 	turn, err := composeLocked(ctx, database, kind, text)
 	if err != nil {
 		unlock()
@@ -199,6 +277,14 @@ func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text 
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
+	}
+	if !exists && aiFlagCompose == db.OrchestratorContextType {
+		// A console chat's turn key outlives Clear (orchestrator_turns), so
+		// a resend after Clear is found too.
+		_, exists, err = db.OrchestratorTurn(database, aiFlagConversation, aiFlagTurn)
+		if err != nil {
+			return nil, fmt.Errorf("--compose: %w", err)
+		}
 	}
 	if exists {
 		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
