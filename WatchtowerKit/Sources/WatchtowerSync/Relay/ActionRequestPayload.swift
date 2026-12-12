@@ -56,8 +56,9 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// Entity: automation id; params `workbench_id`. Not idempotent: runs a workbench automation now, under the
     /// start-sessions grant (ask #692).
     case automationRun = "automation_run"
-    /// Entity: session id. Idempotent: the Go hub runs the session cleanup and then deletes the row, or keeps it and says why
-    /// in `result` (`outcome`, `summary`, `kept`). Needs the permissions grant.
+    /// Entity: session id. Not idempotent: the hub runs the session cleanup and deletes the row, or keeps it and says
+    /// why in `result` (`outcome`, `summary`, `kept`); a replay after a hub restart answers `outcome_unknown`. Needs
+    /// the typing grant, as `session_stop` does.
     case sessionClose = "session_close"
     // AI chat on the phone (iPhone chat spec §4.5). The typed params live in WatchtowerKit (`Chat*Params`).
     /// No entity; params `client_key`, optional `project_id`, `routing`. Idempotent per `client_key`.
