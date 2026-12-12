@@ -237,6 +237,10 @@
     {
      "name": "Learned Rules",
      "line": "Mute or boost a sender, channel or label; briefs and recaps follow."
+    },
+    {
+     "name": "On your iPhone",
+     "line": "The same inbox in your pocket: approve, reply, hand to an agent."
     }
    ],
    "guide": "docs/guide/features/inbox.md"
@@ -655,7 +659,7 @@
   },
   {
    "id": "meetings",
-   "name": "Meetings & voice",
+   "name": "Meetings",
    "hook": "Walk in prepared, walk out with the decisions already written down.",
    "what": "Calendar puts meetings and recordings on one timeline; Prepare briefs you on the attendees. Record a call and get a local transcript, a recap with action items, and a follow-up draft.",
    "example": "Ten minutes before a 1:1 with Alice, Prepare lists talking points and open items from Slack, Jira and tracks. You Join + Record; afterwards the recap has three action items and a follow-up draft in your voice.",
@@ -687,8 +691,8 @@
      "line": "Copy or save any transcript as a file."
     },
     {
-     "name": "Voice dictation",
-     "line": "Speak into chats and notes, or capture an idea anywhere with ⌃⌥D."
+     "name": "Record from iPhone",
+     "line": "Record a meeting away from your desk; the Mac transcribes it."
     }
    ],
    "guide": "docs/guide/features/meeting-recording.md"
