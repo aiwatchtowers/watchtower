@@ -76,7 +76,7 @@ func ListToolDefs(ctx context.Context, spec ServerSpec) ([]ToolDef, error) {
 	if ct, ok := transport.(*mcp.CommandTransport); ok {
 		// Runs before Close (defers are LIFO), while the leader is still
 		// alive and its group id cannot have been reused.
-		defer KillProcessGroup(ct.Command)
+		defer killProcessGroup(ct.Command)
 	}
 
 	defs := []ToolDef{}
@@ -155,17 +155,15 @@ func stdioTransport(ctx context.Context, spec ServerSpec) (*mcp.CommandTransport
 	return &mcp.CommandTransport{Command: cmd}, stderr
 }
 
-// StdioTransport is the transport ListToolDefs and CallTool start a stdio
-// server with (rich PATH, the spec's env, a neutral cwd, its own process
-// group, killed when ctx ends), for a caller that keeps the session open
-// (the agent browser's @playwright/mcp child). The caller may add
-// ExtraFiles to t.Command before Connect, and stops the server itself:
-// KillProcessGroup(t.Command) while the leader lives, then the session's
-// Close. The returned func appends the head of the server's stderr to an
-// error.
-func StdioTransport(ctx context.Context, spec ServerSpec) (*mcp.CommandTransport, func(error) error) {
-	t, stderr := stdioTransport(ctx, spec)
-	return t, func(err error) error { return withStderr(err, stderr) }
+// StdioCommand is the command ListToolDefs and CallTool start a stdio
+// server with — rich PATH, the spec's env, a neutral cwd, its own process
+// group (killed when ctx ends), a short stderr head buffer — unstarted, for
+// a caller that runs the server itself (the agent browser's @playwright/mcp
+// child). The caller may change its env and stdio before Start and owns
+// the group from then on.
+func StdioCommand(ctx context.Context, spec ServerSpec) *exec.Cmd {
+	t, _ := stdioTransport(ctx, spec)
+	return t.Command
 }
 
 // lookPathIn resolves a bare command name against path the way the vendor
@@ -184,11 +182,9 @@ func lookPathIn(name, path string) string {
 	return name
 }
 
-// KillProcessGroup stops a stdio server's whole process group (a wrapper's
-// children included) once the listing is done, or (the agent browser) when
-// its session stops or its child crashed. Best effort; call it before the
-// leader is reaped, while its group id cannot have been reused.
-func KillProcessGroup(cmd *exec.Cmd) {
+// killProcessGroup stops a stdio server's whole process group (a wrapper's
+// children included) once the listing is done. Best effort.
+func killProcessGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
@@ -200,7 +196,7 @@ func KillProcessGroup(cmd *exec.Cmd) {
 // the call. Best effort; a non-stdio transport has nothing to stop.
 func stopStdioServer(t mcp.Transport) {
 	if ct, ok := t.(*mcp.CommandTransport); ok {
-		KillProcessGroup(ct.Command)
+		killProcessGroup(ct.Command)
 	}
 }
 

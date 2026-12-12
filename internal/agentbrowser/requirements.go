@@ -31,9 +31,21 @@ type requirements struct {
 	ChromeInstalled func() bool
 }
 
+// chromeChannelPath is where Playwright's chrome channel (--browser
+// chrome) launches Google Chrome on macOS: the one path it tries.
+const chromeChannelPath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+// chromeInstalledAt reports whether a regular file is at path.
+func chromeInstalledAt(path string) func() bool {
+	return func() bool {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular()
+	}
+}
+
 // systemRequirements looks on this machine: commands on the same rich PATH
-// the child is started with, Chrome in the standard macOS app locations or
-// as google-chrome on PATH (Linux).
+// the child is started with, Chrome where Playwright's chrome channel
+// looks for it.
 func systemRequirements() requirements {
 	path := claude.RichPATH()
 	lookPath := func(name string) (string, error) {
@@ -55,25 +67,7 @@ func systemRequirements() requirements {
 			}
 			return string(out), nil
 		},
-		ChromeInstalled: func() bool {
-			candidates := []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
-			if home, err := os.UserHomeDir(); err == nil {
-				candidates = append(candidates, filepath.Join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
-			}
-			for _, c := range candidates {
-				if _, err := os.Stat(c); err == nil {
-					return true
-				}
-			}
-			// --browser chrome is the Google Chrome channel: a plain
-			// Chromium does not count.
-			for _, name := range []string{"google-chrome", "google-chrome-stable"} {
-				if _, err := lookPath(name); err == nil {
-					return true
-				}
-			}
-			return false
-		},
+		ChromeInstalled: chromeInstalledAt(chromeChannelPath),
 	}
 }
 

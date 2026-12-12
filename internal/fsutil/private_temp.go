@@ -104,10 +104,10 @@ func openNoBlock(path string) (*os.File, error) {
 const PRBodyTempPrefix = "watchman-pr-body-"
 
 // BrowserStateTempPrefix names the 0600 temp file that hands the agent
-// browser's @playwright/mcp child its storage state (cookies) when the child
-// refuses a /dev/fd pipe; the browser server holds it (HoldTempFile) while
-// the child runs and removes it on stop, and a killed server leaves it for
-// the sweep.
+// browser's @playwright/mcp child its storage state (cookies) — read lazily
+// and again on each Chrome relaunch, so it lives as long as the child; the
+// browser server holds it (HoldTempFile) while the child runs and removes
+// it on stop, and a killed server leaves it for the sweep.
 const BrowserStateTempPrefix = "wt-browser-state-"
 
 // StaleTempPatterns are the temp files that held a prompt, an MCP config or

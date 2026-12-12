@@ -11,31 +11,42 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/proctest"
 )
 
 // stubEnv makes the test binary act as something other than the tests:
 // "child" is the stub @playwright/mcp (a stdio MCP server that exits on
-// stdin EOF), "hold" a grandchild in the stub's process group that never
-// exits on its own, "helper" a browser server that starts a Session on the
-// stub and blocks until it is killed (the host-death test).
+// stdin EOF), "hold" a grandchild that never exits on its own, "helper" a
+// browser server that starts a Session on the stub and blocks until it is
+// killed (the host-death test).
 const stubEnv = "WT_AGENTBROWSER_STUB"
 
 // The stub child's knobs, set through Options.env.
 const (
 	stubLogEnv        = "WT_STUB_LOG"        // JSON lines: one per start and per call
 	stubPidFileEnv    = "WT_STUB_PIDFILE"    // one line per start: "<pid>[ <grandchild pid>]"
-	stubRefuseFDEnv   = "WT_STUB_REFUSE_FD"  // "1": exit at once when the storage state is a /dev/fd path
-	stubGrandchildEnv = "WT_STUB_GRANDCHILD" // "1": start a "hold" grandchild
+	stubGrandchildEnv = "WT_STUB_GRANDCHILD" // "group": a grandchild in the stub's group; "own": in its own group, stopped by the stub on stdin EOF (Playwright closing its detached Chrome)
+	stubIgnoreEOFEnv  = "WT_STUB_IGNORE_EOF" // "1": keep running after stdin EOF
+	stubModeEnv       = "WT_STUB_MODE"       // "stall" (never answers initialize), "fail" (exits with a secret on stderr), "navfail" (browser_navigate is an error)
+	stubModeFromEnv   = "WT_STUB_MODE_FROM"  // the first start (1-based) the mode applies to; default 1
+	stubExportLinkEnv = "WT_STUB_EXPORT_LINK"
+	stubNotifyEnv     = "WT_STUB_NOTIFY" // a FIFO that gets "<event> <tool>" per log line
 )
 
-// exportedState is what the stub's storage-state tool returns.
+// exportedState is what the stub's storage-state tool writes.
 const exportedState = `{"cookies":[{"name":"sid","value":"exported","domain":".example.com"}],"origins":[]}`
+
+// stubSecret is what a failing stub prints on stderr: it must never reach
+// an error's text.
+const stubSecret = "sid=stub-secret-cookie"
 
 // stubEvent is one line of the stub's log.
 type stubEvent struct {
@@ -43,6 +54,7 @@ type stubEvent struct {
 	Args      []string       `json:"args,omitempty"`
 	StatePath string         `json:"state_path,omitempty"`
 	State     string         `json:"state,omitempty"`
+	Env       []string       `json:"env,omitempty"` // PLAYWRIGHT_* entries the stub saw
 	Tool      string         `json:"tool,omitempty"`
 	Input     map[string]any `json:"input,omitempty"`
 }
@@ -52,15 +64,27 @@ func stubFail(format string, args ...any) {
 	os.Exit(2)
 }
 
-func stubLog(ev stubEvent) {
-	f, err := os.OpenFile(os.Getenv(stubLogEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+func stubAppend(path, line string) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		stubFail("opening the log: %v", err)
+		stubFail("opening %s: %v", filepath.Base(path), err)
 	}
 	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		stubFail("writing %s: %v", filepath.Base(path), err)
+	}
+}
+
+func stubLog(ev stubEvent) {
 	line, _ := json.Marshal(ev)
-	if _, err := f.Write(append(line, '\n')); err != nil {
-		stubFail("writing the log: %v", err)
+	stubAppend(os.Getenv(stubLogEnv), string(line))
+	if fifo := os.Getenv(stubNotifyEnv); fifo != "" {
+		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			stubFail("opening the notify fifo: %v", err)
+		}
+		_, _ = fmt.Fprintf(f, "%s %s\n", ev.Event, ev.Tool)
+		_ = f.Close()
 	}
 }
 
@@ -73,13 +97,54 @@ func flagValue(args []string, name string) string {
 	return ""
 }
 
+// stubStartNumber is this start's 1-based number: the pid file's lines so far, plus one.
+func stubStartNumber() int {
+	raw, _ := os.ReadFile(os.Getenv(stubPidFileEnv))
+	return strings.Count(string(raw), "\n") + 1
+}
+
+// stubMode is the mode for this start, "" when it does not apply.
+func stubMode(start int) string {
+	from := 1
+	if v := os.Getenv(stubModeFromEnv); v != "" {
+		from, _ = strconv.Atoi(v)
+	}
+	if start < from {
+		return ""
+	}
+	return os.Getenv(stubModeEnv)
+}
+
+func blockForever() {
+	block := make(chan os.Signal, 1)
+	signal.Notify(block, syscall.SIGUSR1)
+	for {
+		<-block
+	}
+}
+
 // runStubChild is the stub @playwright/mcp.
 func runStubChild() {
 	args := os.Args[1:]
-	statePath := flagValue(args, "--storage-state")
-	if os.Getenv(stubRefuseFDEnv) == "1" && strings.HasPrefix(statePath, "/dev/fd/") {
-		stubFail("storage state must be a regular file")
+	start := stubStartNumber()
+	mode := stubMode(start)
+
+	pids := strconv.Itoa(os.Getpid())
+	var hold *exec.Cmd
+	if g := os.Getenv(stubGrandchildEnv); g != "" {
+		hold = exec.Command(mustExecutable())
+		hold.Env = append(os.Environ(), stubEnv+"=hold")
+		if g == "own" {
+			hold.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		}
+		if err := hold.Start(); err != nil {
+			stubFail("starting the grandchild: %v", err)
+		}
+		pids += " " + strconv.Itoa(hold.Process.Pid)
 	}
+	stubAppend(os.Getenv(stubPidFileEnv), pids)
+
+	statePath := flagValue(args, "--storage-state")
 	var state []byte
 	if statePath != "" {
 		var err error
@@ -87,78 +152,112 @@ func runStubChild() {
 			stubFail("reading the storage state: %v", err)
 		}
 	}
-	stubLog(stubEvent{Event: "start", Args: args, StatePath: statePath, State: string(state)})
-
-	pids := strconv.Itoa(os.Getpid())
-	if os.Getenv(stubGrandchildEnv) == "1" {
-		exe, err := os.Executable()
-		if err != nil {
-			stubFail("%v", err)
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "PLAYWRIGHT_") {
+			env = append(env, kv)
 		}
-		hold := exec.Command(exe)
-		hold.Env = append(os.Environ(), stubEnv+"=hold")
-		if err := hold.Start(); err != nil {
-			stubFail("starting the grandchild: %v", err)
-		}
-		pids += " " + strconv.Itoa(hold.Process.Pid)
 	}
-	f, err := os.OpenFile(os.Getenv(stubPidFileEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		stubFail("opening the pid file: %v", err)
-	}
-	if _, err := f.WriteString(pids + "\n"); err != nil {
-		stubFail("writing the pid file: %v", err)
-	}
-	_ = f.Close()
+	stubLog(stubEvent{Event: "start", Args: args, StatePath: statePath, State: string(state), Env: env})
 
+	switch mode {
+	case "fail":
+		stubFail("refusing to start (%s)", stubSecret)
+	case "stall":
+		buf := make([]byte, 4096)
+		for {
+			if _, err := os.Stdin.Read(buf); err != nil {
+				os.Exit(0) // stdin EOF
+			}
+		}
+	}
+
+	var mu sync.Mutex
+	page := "about:blank"
 	server := mcp.NewServer(&mcp.Implementation{Name: "stub-playwright", Version: "1"}, nil)
-	logged := func(name string, result func() *mcp.CallToolResult) {
+	tool := func(name string, handle func(input map[string]any) (string, bool)) {
 		server.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
 			func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				var input map[string]any
 				_ = json.Unmarshal(req.Params.Arguments, &input)
 				stubLog(stubEvent{Event: "call", Tool: name, Input: input})
-				return result(), nil
+				text, isErr := handle(input)
+				mu.Lock()
+				text += "\n### Page state\n- Page URL: " + page + "\n- Page Title: Example\n"
+				mu.Unlock()
+				return &mcp.CallToolResult{IsError: isErr, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 			})
 	}
-	text := func(s string) func() *mcp.CallToolResult {
-		return func() *mcp.CallToolResult {
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
+	goTo := func(u any) {
+		if s, ok := u.(string); ok {
+			mu.Lock()
+			page = s
+			mu.Unlock()
 		}
 	}
-	logged(NavigateTool, text("navigated"))
-	logged(storageStateTool, text(exportedState))
-	logged("echo", text("echoed"))
-	logged("crash", func() *mcp.CallToolResult { os.Exit(3); return nil }) // dies mid-call
-	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
-		os.Exit(1)
+	tool(NavigateTool, func(in map[string]any) (string, bool) {
+		if mode == "navfail" {
+			return "### Error\nnet::ERR_NAME_NOT_RESOLVED", true
+		}
+		goTo(in["url"])
+		return "### Ran Playwright code\nawait page.goto()", false
+	})
+	tool("click", func(in map[string]any) (string, bool) { goTo(in["lands"]); return "### Result\nclicked", false })
+	tool("echo", func(map[string]any) (string, bool) { return "### Result\nechoed", false })
+	tool("crash", func(map[string]any) (string, bool) { os.Exit(3); return "", false }) // dies mid-call
+	tool("chrome_closed", func(map[string]any) (string, bool) {
+		return "### Error\nError: page.click: Target page, context or browser has been closed", true
+	})
+	server.AddTool(&mcp.Tool{Name: "hang", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			stubLog(stubEvent{Event: "call", Tool: "hang"})
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+	tool(storageStateTool, func(in map[string]any) (string, bool) {
+		name, _ := in["filename"].(string)
+		if name == "" {
+			return "### Error\nno filename", true
+		}
+		if err := os.WriteFile(name, []byte(exportedState), 0o600); err != nil {
+			return "### Error\n" + err.Error(), true
+		}
+		link := name
+		if v := os.Getenv(stubExportLinkEnv); v != "" {
+			link = v
+		}
+		return "### Result\nSaved storage state to [storage-state.json](" + link + ")", false
+	})
+	_ = server.Run(context.Background(), &mcp.StdioTransport{})
+	// stdin EOF, like @playwright/mcp
+	if os.Getenv(stubIgnoreEOFEnv) == "1" {
+		blockForever()
 	}
-	os.Exit(0) // stdin EOF, like @playwright/mcp
+	if hold != nil && os.Getenv(stubGrandchildEnv) == "own" {
+		_ = hold.Process.Kill() // Playwright closes its detached Chrome on exit
+		_ = hold.Wait()
+	}
+	os.Exit(0)
 }
 
-// runHelper is a browser server holding a child (and, with the stub
-// refusing pipes, a storage-state temp file) until it is SIGKILLed.
+// runHelper is a browser server holding a child and its storage-state temp
+// file until it is SIGKILLed.
 func runHelper() {
 	env := map[string]string{}
-	for _, k := range []string{stubLogEnv, stubPidFileEnv, stubRefuseFDEnv} {
+	for _, k := range []string{stubLogEnv, stubPidFileEnv} {
 		env[k] = os.Getenv(k)
 	}
-	_, err := Start(context.Background(), Options{
+	if _, err := Start(context.Background(), Options{
 		AllowedOrigins: []string{"https://example.com"},
 		OutputDir:      os.TempDir(),
 		StorageState:   []byte(`{"cookies":[],"origins":[]}`),
 		command:        mustExecutable(),
 		env:            stubChildEnv(env),
-	})
-	if err != nil {
+	}); err != nil {
 		stubFail("helper: %v", err)
 	}
 	fmt.Println("ready")
-	block := make(chan os.Signal, 1)
-	signal.Notify(block, syscall.SIGUSR1)
-	for {
-		<-block
-	}
+	blockForever()
 }
 
 func mustExecutable() string {
@@ -182,11 +281,9 @@ func TestMain(m *testing.M) {
 	case "child":
 		runStubChild()
 	case "hold":
-		block := make(chan os.Signal, 1)
-		signal.Notify(block, syscall.SIGUSR1)
-		for {
-			<-block
-		}
+		blockForever()
+	case "exit":
+		os.Exit(0)
 	case "helper":
 		runHelper()
 	}
@@ -197,6 +294,9 @@ func TestMain(m *testing.M) {
 type stub struct {
 	logPath, pidPath string
 	opts             Options
+
+	mu   sync.Mutex
+	gone map[int]bool // pids the test saw exit
 }
 
 // newStub points opts at the stub child with knobs; TMPDIR is a fresh
@@ -205,21 +305,35 @@ func newStub(t *testing.T, knobs map[string]string) *stub {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", t.TempDir())
-	st := &stub{logPath: filepath.Join(dir, "stub.log"), pidPath: filepath.Join(dir, "stub.pids")}
+	st := &stub{logPath: filepath.Join(dir, "stub.log"), pidPath: filepath.Join(dir, "stub.pids"), gone: map[int]bool{}}
 	env := map[string]string{stubLogEnv: st.logPath, stubPidFileEnv: st.pidPath}
 	for k, v := range knobs {
 		env[k] = v
 	}
+	out := filepath.Join(dir, "out")
+	require.NoError(t, os.Mkdir(out, 0o700))
 	st.opts = Options{
 		AllowedOrigins: []string{"https://example.com"},
-		OutputDir:      filepath.Join(dir, "out"),
+		OutputDir:      out,
 		command:        mustExecutable(),
 		env:            stubChildEnv(env),
 	}
-	// Runs after the Session's Stop (cleanups are LIFO): whatever a
-	// failing test left of any started group goes.
+	// Runs after the Session's Stop (cleanups are LIFO). A passing test
+	// ended every pid through Stop or saw it exit, and the Session reaped
+	// the leaders, whose ids may already be reused: signal nothing. A
+	// failing test may have left some running: those still alive and not
+	// seen to exit go.
 	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
 		for _, pid := range st.pids(t) {
+			st.mu.Lock()
+			gone := st.gone[pid]
+			st.mu.Unlock()
+			if gone || syscall.Kill(pid, 0) != nil {
+				continue
+			}
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
@@ -234,6 +348,55 @@ func (st *stub) start(t *testing.T) *Session {
 	require.NoError(t, err)
 	t.Cleanup(s.Stop)
 	return s
+}
+
+// waitGone waits (event-driven) for pid to exit and records it.
+func (st *stub) waitGone(t *testing.T, pid int) {
+	t.Helper()
+	proctest.WaitProcessExit(t, pid)
+	st.mu.Lock()
+	st.gone[pid] = true
+	st.mu.Unlock()
+}
+
+// waitAllGone waits for every recorded pid.
+func (st *stub) waitAllGone(t *testing.T) {
+	t.Helper()
+	for _, pid := range st.pids(t) {
+		st.waitGone(t, pid)
+	}
+}
+
+// stubEvents is the stub's notify FIFO: one line per logged event.
+type stubEvents struct{ r *bufio.Reader }
+
+// notify routes the stub's events through a FIFO, so a test can block on
+// "the stub got this far" instead of polling. Set before start.
+func (st *stub) notify(t *testing.T) *stubEvents {
+	t.Helper()
+	fifo := filepath.Join(filepath.Dir(st.logPath), "stub.fifo")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	// O_RDWR: the open does not wait for a writer, and the FIFO never
+	// reads EOF between the stub's writes.
+	f, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	st.opts.env[stubNotifyEnv] = fifo
+	return &stubEvents{r: bufio.NewReader(f)}
+}
+
+// waitFor blocks until the next event matching event (and tool, when not
+// empty); earlier events are skipped.
+func (e *stubEvents) waitFor(t *testing.T, event, tool string) {
+	t.Helper()
+	for {
+		line, err := e.r.ReadString('\n')
+		require.NoError(t, err)
+		ev, tl, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if ev == event && (tool == "" || tl == tool) {
+			return
+		}
+	}
 }
 
 // events reads the stub's log.
@@ -260,6 +423,17 @@ func (st *stub) starts(t *testing.T) []stubEvent {
 	var out []stubEvent
 	for _, ev := range st.events(t) {
 		if ev.Event == "start" {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (st *stub) calls(t *testing.T) []stubEvent {
+	t.Helper()
+	var out []stubEvent
+	for _, ev := range st.events(t) {
+		if ev.Event == "call" {
 			out = append(out, ev)
 		}
 	}
@@ -295,3 +469,21 @@ type fakeClock struct{ now time.Time }
 
 func (c *fakeClock) Now() time.Time          { return c.now }
 func (c *fakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
+
+// fakeTimer is the Session's injected stop-grace timer: armed reports each
+// arming, fire releases every armed timer.
+type fakeTimer struct {
+	armed chan struct{}
+	fired chan time.Time
+}
+
+func newFakeTimer() *fakeTimer {
+	return &fakeTimer{armed: make(chan struct{}, 16), fired: make(chan time.Time)}
+}
+
+func (f *fakeTimer) After(time.Duration) <-chan time.Time {
+	f.armed <- struct{}{}
+	return f.fired
+}
+
+func (f *fakeTimer) Fire() { close(f.fired) }

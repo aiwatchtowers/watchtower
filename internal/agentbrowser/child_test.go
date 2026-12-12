@@ -2,6 +2,8 @@ package agentbrowser
 
 import (
 	"bufio"
+	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/fsutil"
-	"watchtower/internal/proctest"
 )
 
 const initialState = `{"cookies":[{"name":"sid","value":"initial","domain":".example.com"}],"origins":[]}`
@@ -26,44 +27,31 @@ func TestLaunchArgs(t *testing.T) {
 	require.Equal(t, []string{
 		"--yes", "@playwright/mcp@0.0.87",
 		"--browser", "chrome", "--headless", "--isolated",
-		"--storage-state", "/dev/fd/3",
+		"--caps", "storage",
+		"--storage-state", "/tmp/wt-browser-state-1.json",
 		"--allowed-origins", "https://example.com;https://app.example.com",
 		"--output-dir", "/tmp/out",
 		"--image-responses", "omit",
-	}, launchArgs(opts, "/dev/fd/3"))
+	}, launchArgs(opts, "/tmp/wt-browser-state-1.json"))
 	require.Equal(t, "@playwright/mcp@0.0.87", playwrightMCPPackage)
 
 	noState := launchArgs(opts, "")
 	require.NotContains(t, noState, "--storage-state", "no saved state: no flag")
+	require.Contains(t, noState, "storage", "the storage tools load without a state too")
 }
 
-// The child gets launchArgs as its argv, and the storage state over an
-// inherited pipe: nothing touches disk.
-func TestStart_StateThroughPipe(t *testing.T) {
+// The storage state goes over a 0600 temp file held from the sweep for
+// the child's whole life (Playwright reads it lazily, and again when it
+// relaunches Chrome), removed on Stop.
+func TestStart_StateThroughHeldTempFile(t *testing.T) {
 	st := newStub(t, nil)
-	st.opts.StorageState = []byte(initialState)
-	st.start(t)
-
-	starts := st.starts(t)
-	require.Len(t, starts, 1)
-	require.True(t, strings.HasPrefix(starts[0].StatePath, "/dev/fd/"), "state path %q", starts[0].StatePath)
-	require.Equal(t, initialState, starts[0].State)
-	require.Equal(t, launchArgs(st.opts, starts[0].StatePath), starts[0].Args)
-	tmp, err := filepath.Glob(filepath.Join(os.TempDir(), fsutil.BrowserStateTempPrefix+"*"))
-	require.NoError(t, err)
-	require.Empty(t, tmp, "a pipe was accepted: no temp file")
-}
-
-// A child that refuses a pipe gets a 0600 temp file, held from the sweep
-// while it runs and removed on Stop.
-func TestStart_RefusedPipeFallsBackToHeldTempFile(t *testing.T) {
-	st := newStub(t, map[string]string{stubRefuseFDEnv: "1"})
 	st.opts.StorageState = []byte(initialState)
 	s := st.start(t)
 
 	starts := st.starts(t)
-	require.Len(t, starts, 1, "the refused start exits before it logs")
+	require.Len(t, starts, 1)
 	path := starts[0].StatePath
+	require.Equal(t, launchArgs(st.opts, path), starts[0].Args)
 	require.Equal(t, os.TempDir(), filepath.Dir(path))
 	require.True(t, strings.HasPrefix(filepath.Base(path), fsutil.BrowserStateTempPrefix), "temp file %q", path)
 	require.Equal(t, initialState, starts[0].State)
@@ -74,22 +62,48 @@ func TestStart_RefusedPipeFallsBackToHeldTempFile(t *testing.T) {
 	n, err := fsutil.SweepStaleTemp(10*time.Minute, time.Now().Add(11*time.Minute))
 	require.NoError(t, err)
 	require.Zero(t, n, "a held file survives the sweep")
-	require.FileExists(t, path)
+	require.FileExists(t, path, "still there for a lazy read")
 
 	s.Stop()
 	require.NoFileExists(t, path)
 }
 
-// A start that fails without a pipe in play is an error with the child's
-// stderr, not a retry.
-func TestStart_FailureQuotesStderr(t *testing.T) {
-	st := newStub(t, map[string]string{stubLogEnv: "/nonexistent-dir/stub.log"})
+// The child sees none of the parent's PLAYWRIGHT_MCP_* settings: a stray
+// CDP endpoint or config would point it at another browser.
+func TestStart_StripsPlaywrightMCPEnv(t *testing.T) {
+	st := newStub(t, nil)
+	t.Setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "ws://127.0.0.1:9/devtools")
+	t.Setenv("PLAYWRIGHT_MCP_CONFIG", "/nonexistent/config.json")
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", "/nonexistent/browsers")
+	st.start(t)
+
+	starts := st.starts(t)
+	require.Len(t, starts, 1)
+	require.Equal(t, []string{"PLAYWRIGHT_BROWSERS_PATH=/nonexistent/browsers"}, starts[0].Env,
+		"only PLAYWRIGHT_MCP_* goes")
+}
+
+// A failed start carries the child's stderr size and fingerprint in its
+// text, never the stderr itself (it may hold page text or cookies); the
+// raw tail is behind StderrTail for the owner-facing path.
+func TestStart_FailureKeepsStderrOutOfErrorText(t *testing.T) {
+	st := newStub(t, map[string]string{stubModeEnv: "fail"})
 	_, err := Start(testCtx(t), st.opts)
-	require.ErrorContains(t, err, "opening the log")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), stubSecret)
+	require.NotContains(t, err.Error(), "refusing to start")
+	require.Contains(t, err.Error(), "child stderr: ")
+	require.Contains(t, err.Error(), " bytes, sha256:")
+
+	var le *LaunchError
+	require.True(t, errors.As(err, &le))
+	require.Contains(t, le.StderrTail(), stubSecret)
+	st.waitAllGone(t)
 }
 
 // The child dies mid-call: one restart with the last exported state, back
-// to the last URL, and the call says the page state is lost.
+// to the last page, and the call says the page state is lost. The old
+// state file goes, the new one is held.
 func TestCall_CrashRestartsOnceWithLastState(t *testing.T) {
 	st := newStub(t, nil)
 	st.opts.StorageState = []byte(initialState)
@@ -112,9 +126,15 @@ func TestCall_CrashRestartsOnceWithLastState(t *testing.T) {
 	starts := st.starts(t)
 	require.Len(t, starts, 2)
 	require.JSONEq(t, exportedState, starts[1].State, "the restart carries the last export")
-	events := st.events(t)
-	last := events[len(events)-1]
-	require.Equal(t, NavigateTool, last.Tool, "the restart goes back to the last URL")
+	require.NoFileExists(t, starts[0].StatePath, "the crashed child's file is released")
+	require.NotEqual(t, starts[0].StatePath, starts[1].StatePath, "a fresh file per start")
+	require.FileExists(t, starts[1].StatePath)
+	n, err := fsutil.SweepStaleTemp(10*time.Minute, time.Now().Add(11*time.Minute))
+	require.NoError(t, err)
+	require.Zero(t, n, "the new file is held")
+	calls := st.calls(t)
+	last := calls[len(calls)-1]
+	require.Equal(t, NavigateTool, last.Tool, "the restart goes back to the last page")
 	require.Equal(t, page, last.Input["url"])
 
 	res, err := s.Call(ctx, "echo", nil)
@@ -126,6 +146,54 @@ func TestCall_CrashRestartsOnceWithLastState(t *testing.T) {
 	_, err = s.Call(ctx, "crash", nil)
 	require.ErrorIs(t, err, ErrRestarted)
 	require.Len(t, st.starts(t), 3)
+}
+
+// The page to return to is the latest result's Page URL — a click that
+// lands somewhere else counts, not only a navigate.
+func TestCall_RestartReturnsToLastPageURL(t *testing.T) {
+	st := newStub(t, nil)
+	s := st.start(t)
+	ctx := testCtx(t)
+
+	_, err := s.Call(ctx, NavigateTool, map[string]any{"url": "https://example.com/start"})
+	require.NoError(t, err)
+	const landed = "https://example.com/after-click"
+	_, err = s.Call(ctx, "click", map[string]any{"lands": landed})
+	require.NoError(t, err)
+
+	_, err = s.Call(ctx, "crash", nil)
+	require.ErrorIs(t, err, ErrRestarted)
+	calls := st.calls(t)
+	last := calls[len(calls)-1]
+	require.Equal(t, NavigateTool, last.Tool)
+	require.Equal(t, landed, last.Input["url"])
+}
+
+// Chrome dying under a live @playwright/mcp shows up as a tool error, not
+// a dead child: it takes the crash path too, and counts toward the budget.
+func TestCall_BrowserClosedResultCountsAsCrash(t *testing.T) {
+	st := newStub(t, nil)
+	clock := &fakeClock{now: time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)}
+	st.opts.now = clock.Now
+	s := st.start(t)
+	ctx := testCtx(t)
+
+	const page = "https://example.com/page"
+	_, err := s.Call(ctx, NavigateTool, map[string]any{"url": page})
+	require.NoError(t, err)
+	first := st.pids(t)
+
+	_, err = s.Call(ctx, "chrome_closed", nil)
+	require.ErrorIs(t, err, ErrRestarted)
+	require.Len(t, st.starts(t), 2)
+	st.waitGone(t, first[0])
+	calls := st.calls(t)
+	require.Equal(t, page, calls[len(calls)-1].Input["url"])
+
+	clock.Advance(time.Second)
+	_, err = s.Call(ctx, "chrome_closed", nil)
+	require.ErrorIs(t, err, ErrClosed, "second in the window closes")
+	st.waitAllGone(t)
 }
 
 // A second crash inside the window closes the session: no third start.
@@ -146,37 +214,169 @@ func TestCall_SecondCrashInWindowClosesSession(t *testing.T) {
 	_, err = s.Call(ctx, "echo", nil)
 	require.ErrorIs(t, err, ErrClosed)
 	require.Len(t, st.starts(t), 2, "no third start")
-	for _, pid := range st.pids(t) {
-		proctest.WaitProcessExit(t, pid)
-	}
+	st.waitAllGone(t)
 }
 
-// Stop kills the child's whole process group: a grandchild that would
-// outlive a plain stdin close goes too.
-func TestStop_KillsProcessGroup(t *testing.T) {
-	st := newStub(t, map[string]string{stubGrandchildEnv: "1"})
+// A relaunch that fails closes the session, with the cause wrapped.
+func TestCall_RelaunchFailureClosesWithCause(t *testing.T) {
+	st := newStub(t, map[string]string{stubModeEnv: "fail", stubModeFromEnv: "2"})
+	s := st.start(t)
+
+	_, err := s.Call(testCtx(t), "crash", nil)
+	require.ErrorIs(t, err, ErrClosed)
+	var le *LaunchError
+	require.True(t, errors.As(err, &le), "the relaunch's own error is wrapped: %v", err)
+	_, err = s.Call(testCtx(t), "echo", nil)
+	require.ErrorIs(t, err, ErrClosed)
+	st.waitAllGone(t)
+}
+
+// The restarted child cannot open the last page: the call still says
+// restarted, and the session serves.
+func TestCall_NavigateBackFailureStillRestarts(t *testing.T) {
+	st := newStub(t, map[string]string{stubModeEnv: "navfail", stubModeFromEnv: "2"})
+	s := st.start(t)
+	ctx := testCtx(t)
+
+	_, err := s.Call(ctx, NavigateTool, map[string]any{"url": "https://example.com/a"})
+	require.NoError(t, err)
+	_, err = s.Call(ctx, "crash", nil)
+	require.ErrorIs(t, err, ErrRestarted)
+	res, err := s.Call(ctx, "echo", nil)
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+}
+
+// A client-side error (arguments that do not marshal) is not a crash: no
+// restart, the error comes back as is.
+func TestCall_ClientSideErrorIsNotACrash(t *testing.T) {
+	st := newStub(t, nil)
+	s := st.start(t)
+
+	_, err := s.Call(testCtx(t), "echo", map[string]any{"bad": math.Inf(1)})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrRestarted)
+	require.NotErrorIs(t, err, ErrClosed)
+	require.Len(t, st.starts(t), 1, "no restart")
+	_, err = s.Call(testCtx(t), "echo", nil)
+	require.NoError(t, err)
+}
+
+// A replacement that never finishes its handshake does not hold Stop: Stop
+// returns, the stuck call ends with ErrClosed, and the replacement goes.
+func TestStop_CancelsStalledRecovery(t *testing.T) {
+	st := newStub(t, map[string]string{stubModeEnv: "stall", stubModeFromEnv: "2"})
+	events := st.notify(t)
+	s := st.start(t)
+	ctx := testCtx(t)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.Call(ctx, "crash", nil)
+		errc <- err
+	}()
+	// The replacement logs its start before stalling: the call is now
+	// inside the recovery's handshake.
+	events.waitFor(t, "start", "")
+	events.waitFor(t, "start", "")
+	s.Stop()
+	require.ErrorIs(t, <-errc, ErrClosed)
+	st.waitAllGone(t)
+}
+
+// Stop during a call: the call returns ErrClosed at once, not a restart,
+// and Stop does not wait for the call's context. (The stub, busy in the
+// call, ignores stdin EOF, so its end comes from the grace kill.)
+func TestStop_DuringCallReturnsClosed(t *testing.T) {
+	st := newStub(t, nil)
+	timer := newFakeTimer()
+	st.opts.after = timer.After
+	events := st.notify(t)
+	s := st.start(t)
+	ctx := testCtx(t)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.Call(ctx, "hang", nil)
+		errc <- err
+	}()
+	events.waitFor(t, "call", "hang")
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	err := <-errc // before the grace ends
+	require.ErrorIs(t, err, ErrClosed)
+	require.NotErrorIs(t, err, ErrRestarted)
+	<-timer.armed
+	timer.Fire()
+	<-stopped
+	require.Len(t, st.starts(t), 1)
+	st.waitAllGone(t)
+}
+
+// Stop closes the session first: @playwright/mcp closes its browser on
+// stdin EOF, and Chrome is in its own process group (Playwright launches
+// it detached), out of reach of a group kill. The graceful path reaps it
+// with no timer firing.
+func TestStop_GracefulCloseReapsOwnGroupGrandchild(t *testing.T) {
+	st := newStub(t, map[string]string{stubGrandchildEnv: "own"})
+	timer := newFakeTimer()
+	st.opts.after = timer.After
+	s := st.start(t)
+	pids := st.pids(t)
+	require.Len(t, pids, 2, "stub and its detached grandchild")
+
+	s.Stop() // the fake timer never fires: only the graceful path can end
+	s.Stop() // idempotent
+	for _, pid := range pids {
+		st.waitGone(t, pid)
+	}
+	_, err := s.Call(testCtx(t), "echo", nil)
+	require.ErrorIs(t, err, ErrClosed)
+}
+
+// A child that ignores stdin EOF is killed with its group once the grace
+// timer fires — and not before.
+func TestStop_KillsGroupAfterGrace(t *testing.T) {
+	st := newStub(t, map[string]string{stubGrandchildEnv: "group", stubIgnoreEOFEnv: "1"})
+	timer := newFakeTimer()
+	st.opts.after = timer.After
 	s := st.start(t)
 	pids := st.pids(t)
 	require.Len(t, pids, 2, "stub and grandchild")
 
-	s.Stop()
-	s.Stop() // idempotent
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	<-timer.armed
 	for _, pid := range pids {
-		proctest.WaitProcessExit(t, pid)
+		require.NoError(t, syscall.Kill(pid, 0), "pid %d alive before the grace ends", pid)
 	}
-	_, err := s.Call(testCtx(t), "echo", nil)
-	require.ErrorIs(t, err, ErrClosed)
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned before the grace timer fired")
+	default:
+	}
+	timer.Fire()
+	<-stopped
+	for _, pid := range pids {
+		st.waitGone(t, pid)
+	}
 }
 
 // A SIGKILLed browser server cannot stop its child: the child sees stdin
 // EOF and exits, and the held temp file loses its lock, so the next sweep
 // removes it.
 func TestHostDeath_ChildExitsAndSweepRemovesTempFile(t *testing.T) {
-	st := newStub(t, map[string]string{stubRefuseFDEnv: "1"})
+	st := newStub(t, nil)
 
 	helper := exec.Command(mustExecutable())
 	helper.Env = append(os.Environ(), stubEnv+"=helper",
-		stubLogEnv+"="+st.logPath, stubPidFileEnv+"="+st.pidPath, stubRefuseFDEnv+"=1")
+		stubLogEnv+"="+st.logPath, stubPidFileEnv+"="+st.pidPath)
 	helper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := helper.StdoutPipe()
 	require.NoError(t, err)
@@ -184,8 +384,8 @@ func TestHostDeath_ChildExitsAndSweepRemovesTempFile(t *testing.T) {
 	require.NoError(t, helper.Start())
 	waited := false
 	t.Cleanup(func() {
-		_ = syscall.Kill(-helper.Process.Pid, syscall.SIGKILL)
-		if !waited {
+		if !waited { // never signal a reaped leader's group
+			_ = syscall.Kill(-helper.Process.Pid, syscall.SIGKILL)
 			_ = helper.Wait()
 		}
 	})
@@ -205,7 +405,7 @@ func TestHostDeath_ChildExitsAndSweepRemovesTempFile(t *testing.T) {
 	require.NoError(t, helper.Process.Signal(syscall.SIGKILL)) // the helper only, not the child's group
 	_ = helper.Wait()
 	waited = true
-	proctest.WaitProcessExit(t, pids[0])
+	st.waitGone(t, pids[0])
 
 	require.FileExists(t, path, "a killed server cannot remove its file")
 	n, err := fsutil.SweepStaleTemp(10*time.Minute, time.Now().Add(11*time.Minute))

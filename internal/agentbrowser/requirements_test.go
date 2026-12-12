@@ -3,7 +3,9 @@ package agentbrowser
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -60,4 +62,18 @@ func TestCheckRequirements(t *testing.T) {
 
 	err = fakeRequirements(both, "garbage", true).check(ctx)
 	require.ErrorContains(t, err, "garbage", "an unreadable version is refused, naming it")
+}
+
+// Chrome counts only at the path Playwright's chrome channel launches on
+// macOS: a copy elsewhere (~/Applications, a google-chrome on PATH) is one
+// the child would not find.
+func TestChromeInstalledAt(t *testing.T) {
+	require.Equal(t, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", chromeChannelPath)
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "Google Chrome")
+	require.False(t, chromeInstalledAt(exe)(), "nothing there")
+	require.NoError(t, os.WriteFile(exe, nil, 0o700))
+	require.True(t, chromeInstalledAt(exe)())
+	require.False(t, chromeInstalledAt(dir)(), "a directory is not the browser")
 }
