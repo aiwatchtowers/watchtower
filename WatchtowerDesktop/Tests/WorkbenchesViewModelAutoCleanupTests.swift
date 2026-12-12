@@ -642,6 +642,35 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
     }
 
+    /// Work on It reopens the target's session through `startTarget`: a row
+    /// the phone marks after the first read says why on the page.
+    func testWorkOnARowThePhoneMarksAfterTheFirstReadShowsWhy() async throws {
+        let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let target = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: p, text: "Fix it") }
+        let row = try await insertSession(p, targetID: target)
+        await listed(vm, p)
+        let store = try XCTUnwrap(pool)
+        let stamp = Self.hubStamp
+        let reads = WriteCounter()
+        vm.deleteMarkRead = { id in
+            let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+            if reads.next() == 1 {
+                try await store.write { db in
+                    try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [stamp, id])
+                }
+            }
+            return state
+        }
+
+        await vm.workOn(targetID: target, targetText: "Fix it", projectID: p)
+
+        XCTAssertEqual(vm.sessionErrors[p], "This session is being closed from your iPhone.")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is intact")
+    }
+
     /// A second delete of a row whose first cleanup is held: the Desktop's own
     /// mark, so the first job is neither cancelled nor announced as the phone's.
     func testSecondDeleteOfARowAlreadyBeingCleanedDoesNotCancelTheFirst() async throws {

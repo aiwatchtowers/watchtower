@@ -616,7 +616,20 @@ extension WorkbenchesViewModel {
         }
         let candidates = agent.map { picked in found.rows.filter { $0.kind.agent == picked } } ?? found.rows
         if mode == .openExisting, let existing = TerminalSessionPolicy.sessionForTarget(targetID, in: candidates) {
-            return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+            do {
+                return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+            } catch let error as TargetStartError {
+                // Unlike `open`, no caller reports these: the page says why the row did not open.
+                switch error {
+                case .cleaningUp, .closingElsewhere:
+                    reportStartError(error.localizedDescription, projectID: existing.projectID, ticket: ticket)
+                case .closedElsewhere where existing.projectID != nil:
+                    reportStartError(error.localizedDescription, projectID: existing.projectID, ticket: ticket)
+                default:
+                    break
+                }
+                throw error
+            }
         }
         let agent = agent ?? currentDefaultAgent()
         let text = (title ?? found.target.text).trimmingCharacters(in: .whitespacesAndNewlines)
