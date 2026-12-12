@@ -516,13 +516,15 @@ func TestDeviceRecordWritesModelAndVersion(t *testing.T) {
 }
 
 // TestDeviceRecordEmptyAppVersionKeepsStored: an older phone's record names
-// no app version (nor model): the stored ones stay.
+// no app version (nor model): the stored ones stay while the rest of the
+// record (its work-alerts switch) still lands.
 func TestDeviceRecordEmptyAppVersionKeepsStored(t *testing.T) {
 	r := newRig(t)
 	p := r.linkPhone(withFacts("iPhone 17", "0.30.0"))
-	r.rewriteRecord(p, nil)
+	off := true
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.WorkAlertsOff = &off })
 	d, ok, err := r.st.Device(p.id.String())
-	if err != nil || !ok || d.Model != "iPhone 17" || d.AppVersion != "0.30.0" {
-		t.Fatalf("model %q version %q (ok %v, %v)", d.Model, d.AppVersion, ok, err)
+	if err != nil || !ok || d.Model != "iPhone 17" || d.AppVersion != "0.30.0" || !d.WorkAlertsOff {
+		t.Fatalf("model %q version %q work alerts off %v (ok %v, %v)", d.Model, d.AppVersion, d.WorkAlertsOff, ok, err)
 	}
 }

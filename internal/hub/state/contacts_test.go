@@ -3,7 +3,6 @@ package state
 import (
 	"context"
 	"database/sql"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -73,32 +72,24 @@ func TestSavePhoneContactsSkipsUnlinkedDevice(t *testing.T) {
 }
 
 func TestSavePhoneContactsOneTransaction(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "hub")
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openTest(t)
 	linkPlain(t, s, Device{ID: "A"})
 	t1 := time.Unix(1_800_000_000, 0).UTC()
 	if err := s.SavePhoneContacts(t1, map[string]time.Time{"A": t1}); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok, err := s.Meta(MetaPhoneContactAt); err != nil || !ok || v != t1.Format(time.RFC3339) {
-		t.Fatalf("hub_meta = %q (ok %v, %v), want %s", v, ok, err, t1.Format(time.RFC3339))
-	}
-	if got := contactOf(t, s, "A"); !got.Equal(t1) {
-		t.Fatalf("LastContactAt = %v, want %v", got, t1)
-	}
-	if err := s.Close(); err != nil {
+	// The device UPDATE fails after the hub_meta write in the same save: the
+	// meta write must roll back with it.
+	if _, err := s.db.Exec(`CREATE TRIGGER test_contact_abort BEFORE UPDATE OF last_contact_at ON devices
+		BEGIN SELECT RAISE(ABORT, 'test'); END`); err != nil {
 		t.Fatal(err)
 	}
 	t2 := t1.Add(time.Hour)
 	if err := s.SavePhoneContacts(t2, map[string]time.Time{"A": t2}); err == nil {
-		t.Fatal("a closed store's save must fail")
+		t.Fatal("a save whose device update aborts must fail")
 	}
-	s = reopen(t, dir)
-	if v, _, err := s.Meta(MetaPhoneContactAt); err != nil || v != t1.Format(time.RFC3339) {
-		t.Fatalf("hub_meta after a failed save = %q (%v), want unchanged %s", v, err, t1.Format(time.RFC3339))
+	if v, ok, err := s.Meta(MetaPhoneContactAt); err != nil || !ok || v != t1.Format(time.RFC3339) {
+		t.Fatalf("hub_meta after a failed save = %q (ok %v, %v), want unchanged %s", v, ok, err, t1.Format(time.RFC3339))
 	}
 	if got := contactOf(t, s, "A"); !got.Equal(t1) {
 		t.Fatalf("LastContactAt after a failed save = %v, want unchanged %v", got, t1)

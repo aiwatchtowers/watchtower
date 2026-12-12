@@ -184,7 +184,8 @@ type hubRuntime struct {
 	storedContact time.Time
 	// contacts: this run's last admitted contact per phone, keyed by the
 	// uppercase device id; savedContacts: the ones savePhoneContact stored
-	// (desktop_facts.go).
+	// (desktop_facts.go). Not pruned on unlink: bounded by the phones seen in
+	// one run.
 	contacts, savedContacts map[string]time.Time
 	// ckAccount: the iCloud account the bridge last reported (desktop_facts.go).
 	ckAccount transport.Account
