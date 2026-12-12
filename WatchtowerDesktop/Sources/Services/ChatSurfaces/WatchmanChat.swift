@@ -86,6 +86,10 @@ final class WatchmanChat {
     @ObservationIgnored private let remember: RememberCenter?
     @ObservationIgnored private var rememberRead: Set<Int64> = []
     @ObservationIgnored private var viewers = 0
+    /// The notes reads started: only the newest one's answer is shown, so overlapping looks never publish out of order.
+    @ObservationIgnored private var notesReads = 0
+    /// A test seam: runs after a notes read, before its answer is shown.
+    @ObservationIgnored var afterNotesRead: (@MainActor () async -> Void)?
 
     init(
         targetID: Int64,
@@ -173,12 +177,17 @@ final class WatchmanChat {
 
     private func readNotes() async {
         let conversationID = conversationID
+        notesReads += 1
+        let number = notesReads
         do {
             let (marks, items) = try await dbPool.read { db in
                 let marks = try WatchmanGoalQueries.chatMarks(db, conversation: conversationID)
                 let ids = Set(marks.values.compactMap { mark -> Int64? in if case let .decision(id) = mark { id } else { nil } })
                 return (marks, try WatchmanJournalQueries.items(db, ids: ids))
             }
+            await afterNotesRead?()
+            // A later look started meanwhile: its answer is newer than this one.
+            guard number == notesReads else { return }
             let byID = Dictionary(items.map { ($0.id, $0) }) { first, _ in first }
             if marks != self.marks { self.marks = marks }
             if byID != self.items { self.items = byID }
