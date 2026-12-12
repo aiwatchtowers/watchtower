@@ -1150,6 +1150,11 @@ final class WatchmanCenter {
         if failure.contains(WatchmanArmingCopy.changedElsewhere) {
             goal.markStale()
             sheetError = WatchmanArmingCopy.changedElsewhere
+        } else if failure.contains(Self.mergeUnsetRefusal) {
+            // The choice shown was removed meanwhile: the sheet asks, the
+            // shown one picked, and the next confirm sends it.
+            if case let .fixed(choice) = goal.merging { goal.setMerging(.ask, pick: choice) }
+            sheetError = WatchmanArmingCopy.mergingToChoose
         } else if failure.contains(Self.reviewsChangedRefusal) {
             goal.markReviewsStale()
             sheetError = WatchmanArmingCopy.reviewsSetElsewhere
@@ -1164,6 +1169,8 @@ final class WatchmanCenter {
         }
     }
 
+    /// Go's `ErrAutoMergeUnset`: the project's choice of who merges was removed before the arm.
+    static let mergeUnsetRefusal = "Choose who merges first"
     /// How Go's `ErrReviewsChanged` and `ErrReviewsUnset` begin.
     static let reviewsChangedRefusal = "Who approves was set elsewhere"
     static let reviewsUnsetRefusal = "Choose who approves the design, the spec and the plan first"

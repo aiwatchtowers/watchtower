@@ -1588,6 +1588,33 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertEqual(try sentReviews(runner), ["spec": "me", "plan": "watchman"])
     }
 
+    /// The line said who merges; Go found the project's choice removed
+    /// meanwhile (ErrAutoMergeUnset): the sheet asks with the shown choice
+    /// picked, keeps the text, and the next confirm sends the pick.
+    func testMergeChoiceUnsetMeanwhile() async throws {
+        let runner = Runner()
+        runner.reply("settings", Self.approvers(SetupFixtures.allWatchman))
+        runner.reply("arm", #"{"ok":false,"error":"Choose who merges first"}"#, exitCode: 1)
+        let center = center(runner, Store(Self.stored))
+        let model = try await opened(center)
+        XCTAssertEqual(model.merging, .fixed(.umbrella))
+        model.goal = "Typed"
+        await center.confirmShown()
+        XCTAssertEqual(center.sheetError, Copy.mergingToChoose)
+        XCTAssertEqual(model.merging, .ask)
+        XCTAssertEqual(model.mergePick, .umbrella)
+        XCTAssertEqual(model.goal, "Typed")
+
+        runner.reply("settings", WatchmanSetupFixtures.settings(autoMerge: "all", source: "default",
+                                                                reviews: SetupFixtures.allWatchman))
+        runner.reply("arm", #"{"ok":true}"#)
+        await center.confirmShown()
+        XCTAssertNil(center.sheet)
+        let sent = try runner.sent("arm")
+        XCTAssertEqual(sent["auto_merge"] as? String, "umbrella")
+        XCTAssertEqual(sent["goal"] as? String, "Typed")
+    }
+
     func testGoalEditOfArmedSessionAsksNoReviews() async throws {
         let runner = Runner()
         runner.reply("settings", Self.approvers([:]))
