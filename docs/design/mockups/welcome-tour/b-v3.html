@@ -238,15 +238,17 @@ CAT.flows.unshift(
   {at:"chat",dev:"mac",src:[],out:[],save:40,text:"11:15 · In the chat you build a clickable prototype for the designer, from everything gathered so far."},
   {at:"workbench",dev:"mac",src:[],out:["linear"],save:15,text:"11:45 · The plan goes onto your Workbench board as tasks, and on to Linear for the team."},
   {at:"inbox",dev:"iphone",src:[],out:[],save:5,text:"12:00 · Before lunch, Inbox tells you everyone is on it: the designer has the prototype, the team has the tasks. You go to lunch."}]},
- {id:'lead-day',title:'Team lead: a team in sync, a night shift running',payoff:'Three screens instead of ten channels, and the agents work while you sleep.',
-  saved:[['Reading channels','1 h 10 min'],['1:1 prep','20 min'],['Agent hours overnight','6 h']],steps:[
-  {at:'catch-up',dev:'mac',src:['slack','mail'],save:30,text:'09:00 · Catch-up: what happened since you were last in, each item linked to its message.'},
-  {at:'reactions',dev:'iphone',src:['slack'],save:5,text:'10:30 · You react to a Slack message on the iPhone; it becomes an inbox item with the thread.'},
-  {at:'meetings',dev:'mac',src:['calendar'],save:20,text:'12:00 · Before a 1:1, prep shows what this person shipped, promised and asked for.'},
-  {at:'tracks',dev:'mac',save:15,text:'15:00 · Tracks show where two teams drift apart on the same topic.'},
-  {at:'automations',dev:'mac',save:10,text:'19:00 · Automations start the night jobs.'},
-  {at:'workbench',dev:'mac',out:['github'],save:0,text:'Agents work through the board; Watchman answers routine asks the way you would.'},
-  {at:'your-day',dev:'iphone',save:10,text:'08:30 · Morning, on the iPhone: what the agents finished and one ask waiting.'}]});
+ {id:'lead-day',title:'Team lead: a release back on track by noon',payoff:"The team’s channels read for you, a release back on track and a prepared 1:1, all before lunch.",
+  saved:[["Reading channels", "1 h"], ["1:1 prep", "20 min"], ["Release back on track", "by noon"]],steps:[
+  {at:"your-day",dev:"iphone",src:["slack", "mail", "calendar"],out:[],save:10,text:"08:50 · On the way in, Your day on the iPhone: what moved overnight, a release at risk, a 1:1 at eleven."},
+  {at:"catch-up",dev:"mac",src:["slack", "mail"],out:[],save:30,text:"09:00 · Catch-up: what happened in the team’s channels since yesterday, each item linked to its message."},
+  {at:"tracks",dev:"mac",src:["jira"],out:[],save:20,text:"09:20 · Tracks show why the release is at risk: two teams answer the same question differently."},
+  {at:"chat",dev:"mac",src:[],out:[],save:15,text:"09:40 · You ask who owns the blocking piece and what was agreed. The answer cites the threads and the tickets."},
+  {at:"workbench",dev:"mac",src:[],out:["github"],save:30,text:"10:00 · The fix goes onto your Workbench board. Agents design it with you, then build it with your approvals."},
+  {at:"chat",dev:"mac",src:[],out:["slack"],save:15,text:"10:15 · Watchtower drafts a note to both teams with the agreed answer. It goes to Slack after your OK."},
+  {at:"meetings",dev:"mac",src:["calendar"],out:[],save:20,text:"11:00 · Before the 1:1, prep shows what this person shipped, promised and asked for this month."},
+  {at:"reactions",dev:"iphone",src:["slack"],out:[],save:5,text:"11:30 · Between meetings you react to a Slack message on the iPhone; it becomes an inbox item with the thread."},
+  {at:"inbox",dev:"iphone",src:[],out:[],save:5,text:"12:00 · Before lunch, Inbox says the release is back on track: agents on the fix, both teams aligned. You go to lunch."}]});
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const Z=[

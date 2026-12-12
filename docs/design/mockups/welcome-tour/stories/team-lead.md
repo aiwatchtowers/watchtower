@@ -4,22 +4,24 @@ The role stories played on the circle in `b-v3.html`. Each step: the ball flies 
 
 The minutes and the scoreboard lines are an illustration of a typical day, not a measurement; the page says so under the scoreboard.
 
-## 3. Team lead: a team in sync, a night shift running
+## 3. Team lead: a release back on track by noon
 
 | # | Time | Device | Module | Sources | Saved | Text |
 |---|------|--------|--------|---------|-------|------|
-| 1 | 09:00 | Mac | Catch-up | in: Slack, Mail | 30 min | Catch-up: what happened since you were last in, each item linked to its message. |
-| 2 | 10:30 | iPhone | Reactions | in: Slack | 5 min | You react to a Slack message on the iPhone; it becomes an inbox item with the thread. |
-| 3 | 12:00 | Mac | Meetings | in: Calendar | 20 min | Before a 1:1, prep shows what this person shipped, promised and asked for. |
-| 4 | 15:00 | Mac | Tracks | — | 15 min | Tracks show where two teams drift apart on the same topic. |
-| 5 | 19:00 | Mac | Automations | — | 10 min | Automations start the night jobs. |
-| 6 | — | Mac | Workbench | out: GitHub | — | Agents work through the board; Watchman answers routine asks the way you would. |
-| 7 | 08:30 | iPhone | Your day | — | 10 min | Morning, on the iPhone: what the agents finished and one ask waiting. |
+| 1 | 08:50 | iPhone | Your day | in: Slack, Mail, Calendar | 10 min | On the way in, Your day on the iPhone: what moved overnight, a release at risk, a 1:1 at eleven. |
+| 2 | 09:00 | Mac | Catch-up | in: Slack, Mail | 30 min | Catch-up: what happened in the team’s channels since yesterday, each item linked to its message. |
+| 3 | 09:20 | Mac | Tracks | in: Jira | 20 min | Tracks show why the release is at risk: two teams answer the same question differently. |
+| 4 | 09:40 | Mac | Chat | — | 15 min | You ask who owns the blocking piece and what was agreed. The answer cites the threads and the tickets. |
+| 5 | 10:00 | Mac | Workbench | out: GitHub | 30 min | The fix goes onto your Workbench board. Agents design it with you, then build it with your approvals. |
+| 6 | 10:15 | Mac | Chat | out: Slack | 15 min | Watchtower drafts a note to both teams with the agreed answer. It goes to Slack after your OK. |
+| 7 | 11:00 | Mac | Meetings | in: Calendar | 20 min | Before the 1:1, prep shows what this person shipped, promised and asked for this month. |
+| 8 | 11:30 | iPhone | Reactions | in: Slack | 5 min | Between meetings you react to a Slack message on the iPhone; it becomes an inbox item with the thread. |
+| 9 | 12:00 | iPhone | Inbox | — | 5 min | Before lunch, Inbox says the release is back on track: agents on the fix, both teams aligned. You go to lunch. |
 
-**Payoff:** Three screens instead of ten channels, and the agents work while you sleep.
+**Payoff:** The team’s channels read for you, a release back on track and a prepared 1:1, all before lunch.
 
-**What you saved today: 1 h 30 min**
+**What you saved today: 2 h 30 min**
 
-- Reading channels: 1 h 10 min
+- Reading channels: 1 h
 - 1:1 prep: 20 min
-- Agent hours overnight: 6 h
+- Release back on track: by noon
