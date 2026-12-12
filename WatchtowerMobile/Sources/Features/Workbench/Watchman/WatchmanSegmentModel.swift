@@ -47,8 +47,9 @@ enum WatchmanSegmentText {
     static func banner(_ mac: MacReachability, hubName: String, now: Date) -> String? {
         switch mac {
         case .online: nil
-        case let .asleep(lastSeen, _):
-            "\(TowerText.sentenceName(hubName)) is asleep · last seen \(LastSeen.phrase(lastSeen, now: now)). The feed is as of then."
+        case let .asleep(lastSeen, dataAt):
+            "\(TowerText.sentenceName(hubName)) is asleep · last seen \(LastSeen.phrase(lastSeen, now: now))."
+                + " The feed is as of \(LastSeen.phrase(dataAt, now: now))."
         case .offline: "\(TowerText.sentenceName(hubName)) is offline. The feed is as of the last contact."
         }
     }
