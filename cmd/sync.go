@@ -1638,6 +1638,8 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	}
 	o.Watchman = phoneWatchmanDeps(cfg, database, logger)
 	o.Activity = sessionActivity(database, logger.Writer())
+	o.PlanUsageEnabled = planUsageEnabled
+	o.UsageSpend = hubUsageSpend(cfg)
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
 	if interval < time.Minute {

@@ -43,6 +43,10 @@ const (
 	KindOrchestratorFeed  Kind = "orchestrator_feed"
 	KindOrchestratorSetup Kind = "orchestrator_setup"
 	KindOrchestratorChat  Kind = "orchestrator_chat"
+
+	// KindUsage is the tower's plan limits and AI spend (#2819): one
+	// record, usage-tower, published only under "allowed".
+	KindUsage Kind = "usage"
 )
 
 // AllKinds is the Kit's SliceKind.allCases, in its order. A new Kit kind is
@@ -56,6 +60,7 @@ var AllKinds = []Kind{
 	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
 	KindWatchmanSession,
 	KindOrchestratorFeed, KindOrchestratorSetup, KindOrchestratorChat,
+	KindUsage,
 }
 
 // UrgentKinds is what the owner waits for at once (the Swift hub's
