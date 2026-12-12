@@ -25,7 +25,7 @@
 
 ## Review Focus
 
-1. **A relay without the new fields (old deploy) and a hub with them.** Expect: no refusal line, `apns_failures` is `{}` on the relay (known, empty). Pinned in Task 3, `TestApnsFailuresAbsentInAccountState`.
+1. **A relay without the new fields (old deploy) and a hub with them.** Expect: no refusal line, `apns_failures` is `{}` on the relay (known, empty). Pinned in Task 3, `TestPushFailureAbsentInAccountState`.
 2. **The hub restarts while a refusal stands.** Expect: the first status reads `apns_failures: null` until the account read, then the refusal again. Pinned in Task 3, `TestApnsFailuresNullBeforeAccountRead`.
 3. **The hub dies and the status file stays.** Expect: `hub phones` shows no refusal. Pinned in Task 3, `TestReadStatusDeadProcessDropsApnsFailures`.
 4. **A phone in the account state that is not linked to this Mac.** Expect: it is left out of `apns_failures`, like `paying_phones` does. Pinned in Task 3, `TestApnsFailuresOnlyLinkedPhones`.
@@ -48,11 +48,12 @@ Done in `~/IdeaProjects/relay` on its own branch off `origin/main` and its own P
 - Produces: proto `CONTROL_KIND_PUSH_HEALTH_CHANGED = 7`, `SlotHolder.push_failure` (3), `SlotHolder.push_failure_at` (4).
 - `failure` is `""` for `ok`, else the APNs `reason` field, or `status_<code>` when the body has none.
 
-- [ ] **Step 1: Write the failing tests** in `push.test.ts`: `pushHealthNewestWins` (an outcome with an older `at` than the stored one leaves it), `pushHealthSkipsDropToken` (410 / `BadDeviceToken` / `Unregistered` write nothing), `silentPushLeavesPushHealth`, `pushHealthChangeQueuesControl` (first `BadEnvironmentKeyInToken` → one `PUSH_HEALTH_CHANGED` with detail = phone id in each Mac's outbox), `repeatFailureSendsNoControl` (the same failure twice → still one control, `at` moved), `pushHealthClearedByOk` (`ok` after a failure → `failure` `""` and a second control), `pushHealthNotifyRetriedOnNextOutcome` (AccountDO throws once → `notified_failure` unchanged; the next outcome calls again), `accountStateCarriesPushFailure` (`get_account_state` → `push_failure`, `push_failure_at`).
+- [ ] **Step 1: Write the failing tests** in `push.test.ts`: `pushHealthWriteFailureAcksMessage` (the DeviceDO call throws after APNs answered → the consumer logs it and acks the message: no retry, so no second push; the outcome is lost until the next alert push writes again), `pushHealthNewestWins` (an outcome with an older `at` than the stored one leaves it), `pushHealthSkipsDropToken` (410 / `BadDeviceToken` / `Unregistered` write nothing), `silentPushLeavesPushHealth`, `pushHealthChangeQueuesControl` (first `BadEnvironmentKeyInToken` → one `PUSH_HEALTH_CHANGED` with detail = phone id in each Mac's outbox), `repeatFailureSendsNoControl` (the same failure twice → still one control, `at` moved), `pushHealthClearedByOk` (`ok` after a failure → `failure` `""` and a second control), `pushHealthNotifyRetriedOnNextOutcome` (AccountDO throws once → `notified_failure` unchanged; the next outcome calls again), `accountStateCarriesPushFailure` (`get_account_state` → `push_failure`, `push_failure_at`).
 - [ ] **Step 2: Run** `npm test -- push` in `worker/`. Expected: the new cases FAIL.
-- [ ] **Step 3: Implement** the proto change and regenerate; `notePushOutcome` on the DeviceDO (drop older `at`; write; if `failure != notified_failure` call the AccountDO, then set `notified_failure`); `notePushHealth` on the AccountDO (drop older `at`; store on the slot row; enqueue the control for every Mac holding a slot); the two fields in the account state.
+- [ ] **Step 3: Implement** the proto change and regenerate; in the consumer the `notePushOutcome` call sits in its own `try`/`catch` that logs and never rethrows (the push was already sent); `notePushOutcome` on the DeviceDO (drop older `at`; write; if `failure != notified_failure` call the AccountDO, then set `notified_failure`); `notePushHealth` on the AccountDO (drop older `at`; store on the slot row; enqueue the control for every Mac holding a slot); the two fields in the account state.
 - [ ] **Step 4: Run** `npm test` in `worker/` and the repo's proto check. Expected: PASS.
-- [ ] **Step 5: Commit**, open the relay PR, deploy staging after its review (`wrangler deploy --env staging`, the repo's documented command).
+- [ ] **Step 5: Commit**, open the relay PR, merge it after its review.
+- [ ] **Step 6: Deploy** staging (`wrangler deploy --env staging`), check one alert push to a linked phone lands `push_failure` `""` in `get_account_state`, then deploy prod (the relay repo's documented prod command). Both go out before the umbrella PR merges (spec, Order).
 
 ### Task 2: Hub — proto sync and the control
 
@@ -61,14 +62,14 @@ Done in `~/IdeaProjects/relay` on its own branch off `origin/main` and its own P
 **Files:**
 - Modify: `WatchtowerKit/Sources/WatchtowerRelayProto/relay.proto` and the generated Go/Swift via `make relay-proto REF=<Task 1 commit>`.
 - Modify: `internal/hub/transport/transport.go` — `PushHealthChanged` after `SlotAdded` in the `ControlKind` iota.
-- Modify: `internal/hub/transport/relay/transport.go:301` `controlOf` — map the new kind; `pump` (`:275-284`) — read the account at once for it, as for `SlotAdded` (`t.readAccountNow()`), so the status built after the event sees it.
-- Modify: `internal/hub/runtime.go:937` `onControl` — `case transport.PushHealthChanged: h.sup.poke()` (the status refresh; nothing else).
-- Test: `internal/hub/transport/relay/transport_test.go`, `internal/hub/runtime_test.go`.
+- Modify: `internal/hub/transport/relay/transport.go:301` `controlOf` — map the new kind. `pump` keeps its `default` branch for it (`t.refreshAccount()`, the background read every other control takes); no synchronous `readAccountNow`, so a slow relay never holds the event pump.
+- Modify: `internal/hub/paying.go:56` `PayingWatch.Observe` — `transport.PushHealthChanged` joins `EntitlementExpired`/`SlotRemoved` in calling `Recheck` (spec §3). The status picks the new account state up at the supervisor's next refresh (`checkEvery`, 5 s); `onControl` needs no case.
+- Test: `internal/hub/transport/relay/transport_test.go`, `internal/hub/paying_test.go`.
 
 **Interfaces:**
-- Produces: `transport.PushHealthChanged`; after the event the transport's `KnownAccountState()` carries the new `push_failure` fields.
+- Produces: `transport.PushHealthChanged`; after the recheck the transport's `KnownAccountState()` carries the new `push_failure` fields.
 
-- [ ] **Step 1: Write the failing tests**: `TestControlOfPushHealthChanged` (kind maps, detail kept), `TestControlOfSkipsUnknownKind` (kind 99 → `ok == false`; pins the default branch, F5), `TestPushHealthChangedReadsAccountBeforeEvent` (fake client: account state with `push_failure` set; the event's consumer sees it in `KnownAccountState`), `TestPushHealthChangedPokesStatus`.
+- [ ] **Step 1: Write the failing tests**: `TestControlOfPushHealthChanged` (kind maps, detail kept), `TestControlOfSkipsUnknownKind` (kind 99 → `ok == false`; pins the default branch, F5), `TestPushHealthChangedRechecks` (`Observe` with the control → one kick on `PayingWatch`; a `PairingOpened` control → none).
 - [ ] **Step 2: Run** `go test ./internal/hub/transport/relay ./internal/hub -run 'ControlOf|PushHealthChanged'`. Expected: FAIL.
 - [ ] **Step 3: Implement** as listed above.
 - [ ] **Step 4: Run** the same command plus `go test ./internal/hub/transport/...` and `make gen-interface-check`. Expected: PASS.
@@ -82,14 +83,14 @@ Done in `~/IdeaProjects/relay` on its own branch off `origin/main` and its own P
 - Modify: `internal/hub/status.go` — `ApnsFailures map[string]ApnsFailure \`json:"apns_failures"\`` on `Status`, `type ApnsFailure struct { Reason string \`json:"reason"\`; At string \`json:"at"\` }`; the dead-process branch of `ReadStatus` (`:186`) also sets it to nil.
 - Modify: `internal/hub/relayhealth.go` — `relayFacts` returns the map too; new `apnsFailures(active transport.Kind, acct *relayv1.AccountState, known bool, devices []state.Device) map[string]ApnsFailure` beside `payingPhones` with the same nil/empty rules (only linked phones, matched by `RelayDeviceID` as `payingPhones` does).
 - Modify: `internal/hub/hub.go:776` — assign it in `refreshStatus`.
-- Modify: `cmd/hub_link.go` — `ApnsFailure *string \`json:"apns_failure"\``, `ApnsFailureAt *string \`json:"apns_failure_at"\`` on the phone JSON, filled from the status map (`""` when the phone has none; null when the map is null).
+- Modify: `cmd/hub_link.go` — `ApnsFailure *string \`json:"apns_failure"\``, `ApnsFailureAt *string \`json:"apns_failure_at"\`` on the phone JSON, filled from the status map (`""` when the phone has none or the map is unknown — spec §3: a string or `""`).
 - Test: `internal/hub/status_test.go`, `internal/hub/relayhealth_test.go`, `cmd/hub_test.go`.
 
 **Interfaces:**
 - Consumes: `KnownAccountState()` with `SlotHolder.GetPushFailure()`, `GetPushFailureAt()`.
 - Produces: `hub phones --json` keys `apns_failure`, `apns_failure_at` (strings or null). Task 6 decodes them.
 
-- [ ] **Step 1: Write the failing tests**: `TestStatusApnsFailures` (one linked phone with `BadEnvironmentKeyInToken` at 14:05:37 → `{"<id>": {"reason": "BadEnvironmentKeyInToken", "at": "…T14:05:00Z"}}`), `TestApnsFailuresNullBeforeAccountRead`, `TestApnsFailuresAbsentInAccountState` (→ `{}`), `TestApnsFailuresOnlyLinkedPhones`, `TestPushFailureClearedOnRecheck` (failure `""` → phone gone from the map), `TestReadStatusDeadProcessDropsApnsFailures`, `TestHubPhonesApnsFailure` (through the real status file). Extend `TestHubStatusJSONKeys` with `apns_failures` and `TestHubPhonesJSONKeys` with `apns_failure`, `apns_failure_at` — every old key stays.
+- [ ] **Step 1: Write the failing tests**: `TestStatusApnsFailures` (one linked phone with `BadEnvironmentKeyInToken` at 14:05:37 → `{"<id>": {"reason": "BadEnvironmentKeyInToken", "at": "…T14:05:00Z"}}`), `TestApnsFailuresNullBeforeAccountRead`, `TestPushFailureReadAtStart` (F2/F3: a fake account state with a failure is read at hub start, the first status after that read carries it), `TestPushFailureAbsentInAccountState` (→ `{}`), `TestApnsFailuresOnlyLinkedPhones`, `TestPushFailureClearedOnRecheck` (failure `""` → phone gone from the map), `TestReadStatusDeadProcessDropsApnsFailures`, `TestHubPhonesApnsFailure` (through the real status file). Extend `TestHubStatusJSONKeys` with `apns_failures` and `TestHubPhonesJSONKeys` with `apns_failure`, `apns_failure_at` — every old key stays.
 - [ ] **Step 2: Run** `go test ./internal/hub -run 'ApnsFailure|ReadStatus' && go test ./cmd -run 'TestHubStatusJSONKeys|TestHubPhones'`. Expected: FAIL.
 - [ ] **Step 3: Implement** as listed above.
 - [ ] **Step 4: Run** `go test ./internal/hub ./cmd -run 'Hub|Status|Apns|Paying'`, then `make lint-diff`. Expected: PASS.
@@ -162,4 +163,6 @@ Done in `~/IdeaProjects/relay` on its own branch off `origin/main` and its own P
 
 ---
 
-Order: Task 1 → Task 2 → Task 3. Tasks 4 and 5 run in parallel lanes from the start. Task 6 after Tasks 3 and 4. Task 7 last. Umbrella branch: `feature/push-failure-visible`. The relay staging deploy goes out before the umbrella PR merges; the hub works without it (F4).
+Order: Task 1 → Task 2 → Task 3. Tasks 4 and 5 run in parallel lanes from the start: the spec orders T4 → T5, but T5 only sends a field an older hub ignores (F6) and Task 6 waits for T4, so nothing ships against a hub without the column. Task 6 after Tasks 3 and 4. Task 7 last. Umbrella branch: `feature/push-failure-visible`. The relay deploy (staging, then prod, Task 1 Step 6) goes out before the umbrella PR merges; the hub works without it (F4).
+
+Out of scope: pushes arriving with no body (the extension looked up the alert key under an upper-case hub id while a lower-case link stored it, and some of its failure exits logged nothing). That is a separate fix on `fix/push-alert-hubid-case` (target #2857, owner's go in ask #2411), straight into main.
