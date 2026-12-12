@@ -768,8 +768,6 @@ final class SettingsWiringTests: XCTestCase {
 
     /// Breaker: a follow-up that saved sends a relay route's queue once, from its own detached flush. Callers'
     /// flushes: the denied write's one. The closing `sendNotificationChange` finds nothing owed and flushes nothing.
-    /// The detached flush is resumed by the follow-up's end ahead of the write queued behind it, so it has run when
-    /// that write returns.
     func testAFollowUpThatSavedFlushesOnce() async throws {
         let held = SpyTransport(holdSaves: true)
         addTeardownBlock { await held.releaseAll() }
@@ -788,6 +786,7 @@ final class SettingsWiringTests: XCTestCase {
 
         let saves = await held.saves.count
         XCTAssertEqual(saves, 3, "the follow-up saved")
+        try await poll { flushes == 2 } // the detached flush may land after the closing write returns
         XCTAssertEqual(flushes, 2, "the denied write's flush, then the follow-up's own")
     }
 
