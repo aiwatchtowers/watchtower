@@ -66,13 +66,14 @@ struct AskDraft: Equatable {
         )
     }
 
-    /// Whether the Mac will take this answer: a review's verdict; every
+    /// Whether the Mac will take this answer: a review's verdict (none
+    /// needed on one the hub marks verdict-optional, #1260); every
     /// question a label from its options (one unless multi) or an Other
     /// that is not just whitespace; a note on every broken item; the note
     /// within its bound.
     func isAnswerable(for ask: OwnerAsk) -> Bool {
         guard let payload = ask.payload, let answer = answer(for: ask) else { return false }
-        if ask.kind == .review && answer.verdict == nil { return false }
+        if ask.kind == .review && answer.verdict == nil && ask.verdictOptional != true { return false }
         if answer.note.unicodeScalars.count > Self.noteLimit { return false }
         if answer.checklist.contains(where: { $0.state == .broken && $0.note.isEmpty }) { return false }
         return zip(payload.questions, answer.answers).allSatisfy { question, answer in

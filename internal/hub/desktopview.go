@@ -21,8 +21,9 @@ import (
 // only, and only while the Desktop heartbeat is fresh.
 
 // viewKinds are the slices that read the published sessions: the sessions
-// themselves, the workbench counts, the timeline and the work alerts.
-var viewKinds = []slices.Kind{"terminal_session", "workbench", "session_timeline", slices.KindAskAlert}
+// themselves, the workbench counts, the timeline, the work alerts
+// and what Watchman has of each session.
+var viewKinds = []slices.Kind{"terminal_session", "workbench", "session_timeline", slices.KindAskAlert, slices.KindWatchmanSession}
 
 // MaxViewIDs caps each list of a desktop_view (Hidden, DisplayOver); a
 // larger request is refused ErrClassTooManyIDs.

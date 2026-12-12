@@ -29,7 +29,7 @@ final class InboxTuneSession: Identifiable {
     /// The artifact the viewer shows (a reply's artifact button).
     var artifact: ChatArtifactContent?
     @ObservationIgnored private weak var center: ChatsCenter?
-    @ObservationIgnored private var visible = false
+    @ObservationIgnored private(set) var visible = false
     @ObservationIgnored private var starting = false
     /// The last `tune_start` was refused or failed: its reason is the composer's line, and Send starts it again.
     @ObservationIgnored private var startFailed = false
@@ -176,7 +176,7 @@ final class InboxTuneSession: Identifiable {
         if let id = conversation.conversationID { center?.register(composer, for: id) }
     }
 
-    static func content(_ inputs: ChatsGateInputs) -> InboxTuneContent {
+    static func content(_ inputs: ChatsGateInputs, watchman: Bool = false) -> InboxTuneContent {
         guard InboxTune.contentAllowed(grant: inputs.grant) else {
             return .blocked(title: ChatsGateModel.notAllowedTitle,
                             line: ChatsGateModel.notAllowedLine(inputs.host, refusal: inputs.refusal))
@@ -186,7 +186,8 @@ final class InboxTuneSession: Identifiable {
         case .needsUpdate, .turnedOff, .needsRelay, .notAllowed, .unavailable:
             return .blocked(title: gate.title ?? ChatsGateModel.unavailableTitle, line: gate.line ?? "")
         default:
-            guard inputs.heartbeat == nil || inputs.heartbeat?.capabilities?.inboxTuneOn == true else {
+            // A Watchman chat is offered only by a tower that publishes the session's Watchman record.
+            guard watchman || inputs.heartbeat == nil || inputs.heartbeat?.capabilities?.inboxTuneOn == true else {
                 return .blocked(title: ChatsGateModel.unavailableTitle, line: ChatText.unavailableLine(inputs.host))
             }
             return .chat
@@ -196,7 +197,7 @@ final class InboxTuneSession: Identifiable {
     /// The hub's gate moved.
     func follow(_ inputs: ChatsGateInputs) {
         let gate = ChatsGateModel(inputs)
-        let next = Self.content(inputs)
+        let next = Self.content(inputs, watchman: client.watchman != nil)
         if next != content {
             content = next
             if next == .chat {
@@ -243,6 +244,14 @@ final class InboxTuneSession: Identifiable {
             isTurnRunning: conversation.isTurnRunning, partActions: actions, rowActions: rows,
             runningTurnID: conversation.runningTurnID
         )
+    }
+
+    /// This chat's field: a Watchman chat's placeholder names Watchman.
+    var fieldConfig: ChatComposerFieldConfig {
+        guard client.watchman != nil else { return Self.fieldConfig }
+        var config = Self.fieldConfig
+        config.placeholder = WatchmanPhoneText.placeholder
+        return config
     }
 
     /// The composer's field: the placeholder, and Stop only on this phone's own turn (never a dead one).

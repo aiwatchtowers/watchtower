@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -268,7 +270,9 @@ type lineEnv struct {
 	running *Running
 	// unfinished, when set, is shared by every (re)start, as running is.
 	unfinished *Unfinished
-	wb         int64
+	// uploads is the folder of the phone's stored images (upload).
+	uploads string
+	wb      int64
 }
 
 func newLineEnv(t *testing.T) *lineEnv {
@@ -281,7 +285,7 @@ func newLineEnv(t *testing.T) *lineEnv {
 	t.Cleanup(func() { _ = st.Close() })
 	e.store = st
 	le := &lineEnv{env: e, lp: &linePort{fakePort: e.port}, clock: &lineClock{now: time.Now()}, echoes: &lineEchoes{},
-		sealer: &lineSealer{}}
+		sealer: &lineSealer{}, uploads: t.TempDir()}
 	e.linkDevice(true, false, false)
 	e.h = le.register()
 	le.wb = e.workbench()
@@ -298,7 +302,7 @@ func (le *lineEnv) registerWith(sealer LocalSealer) *Handlers {
 		DesktopHost: func() bool { return le.desktop },
 		Clipboard:   func(s string) error { le.clip = append(le.clip, s); return nil },
 		Clock:       le.clock.Now, LateEcho: le.echoes.add, Timeout: le.timeout, Running: le.running,
-		Unfinished: le.unfinished,
+		Unfinished: le.unfinished, UploadsDir: le.uploads,
 	}
 	if sealer != nil {
 		d.Sealer = sealer
@@ -1531,4 +1535,185 @@ func TestAHeldLineThatDoesNotOpenIsDroppedWithAFailedEcho(t *testing.T) {
 	if n := le.heldRows(); n != 0 {
 		t.Fatalf("%d held lines", n)
 	}
+}
+
+// MARK: - Images (phone image paste spec §4)
+
+// upload is an image the env's phone uploaded and the hub stored: its id and
+// its file.
+func (le *lineEnv) upload() (id, path string) {
+	le.t.Helper()
+	le.seq++
+	id = "8f1c2b3a-0000-4000-8000-" + strings.Repeat("0", 12-len(strconv.Itoa(le.seq))) + strconv.Itoa(le.seq)
+	path = filepath.Join(le.uploads, id+".png")
+	if err := os.WriteFile(path, pngBytes, 0o600); err != nil {
+		le.t.Fatal(err)
+	}
+	err := le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		return state.MarkDone(tx, actions.WorkbenchUploadPrefix+id, wire.StatusApplied, appliedUpload(le.device), nil, le.clock.Now())
+	})
+	if err != nil {
+		le.t.Fatal(err)
+	}
+	return id, path
+}
+
+func (le *lineEnv) imageInput(sid int64, text string, ids ...string) actions.Request {
+	return le.action("session_input", entityStr(sid), map[string]any{"text": text, "upload_ids": ids}, le.device)
+}
+
+func wantFiles(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, pngBytes) {
+			t.Fatalf("an upload is not where it was stored: %v", err)
+		}
+	}
+}
+
+func TestSessionInputTypesImagePaths(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "stopped")
+	id1, path1 := le.upload()
+	id2, path2 := le.upload()
+
+	wantLine(t, le.send(le.h, le.imageInput(sid, " look\n", id1, id2)), deliverySubmitted, false)
+
+	wantPastes(t, le, "look "+path1+" "+path2)
+	wantFiles(t, path1, path2)
+}
+
+func TestSessionInputImagesOnlyLine(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "stopped")
+	id, path := le.upload()
+
+	wantLine(t, le.send(le.h, le.imageInput(sid, " ", id)), deliverySubmitted, false)
+	wantPastes(t, le, path)
+
+	// No image either: the message is empty, as without the key.
+	wantOutcome(t, le.send(le.h, le.imageInput(sid, " ")), wire.StatusFailed, reasonInvalidParams)
+	wantPastes(t, le, path)
+}
+
+// The limit counts the composed line: the text, a space and the paths.
+func TestSessionInputComposedLineOver4000IsRefused(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "stopped")
+	id, path := le.upload()
+	fits := strings.Repeat("a", MaxInputLength-1-len(path))
+
+	out := le.send(le.h, le.imageInput(sid, fits+"a", id))
+	wantOutcome(t, out, wire.StatusFailed, reasonInvalidParams)
+	if out.Message != "The message with its images is too long" {
+		t.Fatalf("message %q", out.Message)
+	}
+	wantPastes(t, le)
+	wantFiles(t, path)
+
+	wantLine(t, le.send(le.h, le.imageInput(sid, fits, id)), deliverySubmitted, false)
+	wantPastes(t, le, fits+" "+path)
+}
+
+func TestSessionInputWithAPendingUploadIsRetryable(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "running")
+	id, _ := le.upload()
+
+	out := le.send(le.h, le.imageInput(sid, "look", id, wbUploadID))
+
+	wantOutcome(t, out, wire.StatusFailed, reasonUploadPending)
+	wantPastes(t, le)
+	if n := le.heldRows(); n != 0 {
+		t.Fatalf("%d held lines", n)
+	}
+}
+
+// The composed line is what is held: the next start types it whole.
+func TestSessionInputHeldImageLineSurvivesRestart(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "needs_approval")
+	id, path := le.upload()
+	line := le.imageInput(sid, "look", id)
+	wantOutcome(t, le.send(le.h, line), wire.StatusHeld, inputReasonNeedsApproval)
+
+	after := le.register()
+	le.setState(sid, "stopped")
+	after.DeliverHeld(context.Background())
+
+	wantPastes(t, le, "look "+path)
+	wantFiles(t, path)
+	settled(after)
+	wantEchoes(t, le, line, "applied:submitted")
+	after.DeliverHeld(context.Background())
+	wantPastes(t, le, "look "+path)
+}
+
+// Condition (1) comes before any upload is looked at: a device without the
+// owner's Allow gets device_not_allowed for a stored, a pending and a bad
+// upload alike, and nothing is typed or held.
+func TestProj16_ImagesFromAnUnallowedDeviceTypeNothing(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "stopped")
+	id, path := le.upload()
+	le.setTyping(false)
+
+	for _, upload := range []string{id, wbUploadID, "../x"} {
+		out := le.send(le.h, le.imageInput(sid, "look", upload))
+		wantOutcome(t, out, wire.StatusFailed, reasonDeviceNotAllowed)
+	}
+
+	le.h.DeliverHeld(context.Background())
+	wantPastes(t, le)
+	if n := le.heldRows(); n != 0 {
+		t.Fatalf("%d held lines", n)
+	}
+	wantFiles(t, path)
+}
+
+func TestSessionInputRefusesFiveUploads(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "stopped")
+	var ids []string
+	for range MaxUploadsPerAction + 1 {
+		id, _ := le.upload()
+		ids = append(ids, id)
+	}
+
+	wantOutcome(t, le.send(le.h, le.imageInput(sid, "look", ids...)), wire.StatusFailed, reasonInvalidParams)
+	malformed := le.action("session_input", entityStr(sid), map[string]any{"text": "look", "upload_ids": ids[0]}, le.device)
+	wantOutcome(t, le.send(le.h, malformed), wire.StatusFailed, reasonInvalidParams)
+	wantPastes(t, le)
+	wantLine(t, le.send(le.h, le.imageInput(sid, "look", ids[:4]...)), deliverySubmitted, false)
+}
+
+// A line the hub stopped in the middle of is never typed again by itself;
+// the owner's next Send is a new action with the same uploads.
+func TestSessionInputResendAfterUnknownUsesSameUploads(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "needs_approval")
+	id, path := le.upload()
+	line := le.imageInput(sid, "look", id)
+	le.send(le.h, line)
+	if ok, err := le.h.claimHeld(line.RecordName); !ok || err != nil {
+		t.Fatalf("claim %v %v", ok, err)
+	}
+	after := le.register()
+	le.setState(sid, "stopped")
+	after.DeliverHeld(context.Background())
+	settled(after)
+	wantEchoes(t, le, line, "failed:outcome_unknown")
+	wantPastes(t, le)
+
+	wantLine(t, le.send(after, le.imageInput(sid, "look", id)), deliverySubmitted, false)
+	wantPastes(t, le, "look "+path)
+	wantFiles(t, path)
 }

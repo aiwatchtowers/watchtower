@@ -46,17 +46,25 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
     private let destination: URL
     private let onProgress: @MainActor @Sendable (UpdateDownloadProgress) -> Void
     private let state: OSAllocatedUnfairLock<State>
+    private let now: @Sendable () -> SuspendingClock.Instant
 
-    private init(destination: URL, onProgress: @escaping @MainActor @Sendable (UpdateDownloadProgress) -> Void) {
+    private init(
+        destination: URL,
+        now: @escaping @Sendable () -> SuspendingClock.Instant,
+        onProgress: @escaping @MainActor @Sendable (UpdateDownloadProgress) -> Void
+    ) {
         self.destination = destination
+        self.now = now
         self.onProgress = onProgress
-        state = OSAllocatedUnfairLock(initialState: State(progress: UpdateDownloadProgress(start: .now)))
+        state = OSAllocatedUnfairLock(initialState: State(progress: UpdateDownloadProgress(start: now())))
     }
 
     /// Downloads `request` to `destination` (replacing a file there) and
     /// returns the final byte counts. Throws `Stalled`, `Refused` on a
     /// non-2xx answer (nothing left at `destination`), or the transfer's
-    /// error. Cancelling the calling task cancels the transfer.
+    /// error. Cancelling the calling task cancels the transfer. `now` is the
+    /// clock the stall is measured on; a test passes one that moves only
+    /// with the bytes it serves.
     @discardableResult
     static func download(
         _ request: URLRequest,
@@ -64,10 +72,11 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
         configuration: URLSessionConfiguration = UpdateDownloader.configuration(),
         stallLimit: Duration = UpdateDownloadProgress.stallLimit,
         watchdogTick: Duration = UpdateDownloader.watchdogTick,
+        now: @escaping @Sendable () -> SuspendingClock.Instant = { .now },
         onProgress: @escaping @MainActor @Sendable (UpdateDownloadProgress) -> Void
     ) async throws -> UpdateDownloadProgress {
         try Task.checkCancellation()
-        let downloader = UpdateDownloader(destination: destination, onProgress: onProgress)
+        let downloader = UpdateDownloader(destination: destination, now: now, onProgress: onProgress)
         let response = try await downloader.run(
             request, configuration: configuration, stallLimit: stallLimit, watchdogTick: watchdogTick
         )
@@ -91,11 +100,11 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
         defer { session.finishTasksAndInvalidate() }
         let task = session.downloadTask(with: request)
 
-        let watchdog = Task.detached { [state] in
+        let watchdog = Task.detached { [state, now] in
             while true {
                 do { try await Task.sleep(for: watchdogTick) } catch { return }
                 let stalled = state.withLock { current in
-                    if current.progress.isStalled(at: .now, limit: stallLimit) { current.stalled = true }
+                    if current.progress.isStalled(at: now(), limit: stallLimit) { current.stalled = true }
                     return current.stalled
                 }
                 if stalled {
@@ -141,7 +150,7 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
         totalBytesExpectedToWrite: Int64
     ) {
         let snapshot: UpdateDownloadProgress? = state.withLock { current in
-            current.progress.record(received: totalBytesWritten, expected: totalBytesExpectedToWrite, at: .now)
+            current.progress.record(received: totalBytesWritten, expected: totalBytesExpectedToWrite, at: now())
                 ? current.progress : nil
         }
         guard let snapshot else { return }

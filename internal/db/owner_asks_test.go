@@ -206,6 +206,15 @@ func TestGetOwnerAskByID_AnyWorkbench(t *testing.T) {
 	assert.Equal(t, "spec", a.DocType)
 	_, err = d.GetOwnerAskByID(id + 100)
 	assert.ErrorIs(t, err, ErrAskNotFound)
+
+	m, err := d.GetOwnerAskMetaByID(id)
+	require.NoError(t, err)
+	assert.Equal(t, "", m.DocSnapshot, "the meta read leaves the snapshot out")
+	assert.Equal(t, "spec", m.DocType)
+	assert.Equal(t, "docs/a.md", m.DocPath)
+	assert.Equal(t, "open", m.Status)
+	_, err = d.GetOwnerAskMetaByID(id + 100)
+	assert.ErrorIs(t, err, ErrAskNotFound)
 }
 
 func TestListOwnerAsks_FiltersAndOrders(t *testing.T) {

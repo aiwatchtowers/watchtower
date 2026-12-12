@@ -35,16 +35,20 @@ final class KitFixtureTests: XCTestCase {
     func testRelayRecordKindsAreFrozen() {
         XCTAssertEqual(
             RelayRecordKind.allCases.map(\.rawValue),
-            ["action", "heartbeat", "recording_upload", "chat_attachment", "device", "hello", "control"]
+            [
+                "action", "heartbeat", "recording_upload", "chat_attachment", "workbench_upload", "device", "hello",
+                "control"
+            ]
         )
     }
 
     /// The 15 branch kinds, then `probe`, then the 16 workbench kinds, the 12 chat kinds (pinned in
-    /// WorkbenchMirrorFixtureTests), the phone Inbox's `inbox_act` and the 4 Inbox Tune kinds.
+    /// WorkbenchMirrorFixtureTests), the phone Inbox's `inbox_act`, `watchman_act`, the 4 Inbox Tune kinds
+    /// and the 9 Watchman mode kinds (`watchman_feedback` the ninth).
     func testActionKindsKeepTheBranchKindsPlusProbe() {
         XCTAssertEqual(ActionKind.probe.rawValue, "probe")
         XCTAssertEqual(ActionKind.allCases.firstIndex(of: .probe), 15)
-        XCTAssertEqual(ActionKind.allCases.count, 49)
+        XCTAssertEqual(ActionKind.allCases.count, 59)
     }
 
     func testReasonCodesAreExactlyTheSpecList() {
@@ -57,7 +61,8 @@ final class KitFixtureTests: XCTestCase {
                 "state_unknown", "cannot_type", "claude_not_found", "codex_not_found",
                 "expired", "cancelled", "outcome_unknown",
                 "unsupported_in_poc", "wrong_hub", "write_failed", "not_pending", "not_working",
-                "answer_on_mac", "not_supported", "conversation_busy", "attachment_missing", "changed"
+                "answer_on_mac", "not_supported", "conversation_busy", "attachment_missing", "changed",
+                "upload_pending"
             ]
         )
     }

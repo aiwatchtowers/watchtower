@@ -1,6 +1,10 @@
 package watchman
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 // TestAskParkedBy pins every row of the ask-text table: one text it parks,
 // and a near miss it leaves to the twin.
@@ -121,4 +125,15 @@ func TestMentionsContract(t *testing.T) {
 			t.Errorf("MentionsContract(%q) = %v, want %v", text, got, want)
 		}
 	}
+}
+
+// TestAskLimitsHit: a two-step sentence names both limits, in table order,
+// each once; AskParkedBy still parks on the first.
+func TestAskLimitsHit(t *testing.T) {
+	text := "cut a release and post the notes in the slack channel, then send an email"
+	assert.Equal(t, []HardLimit{LimitRelease, LimitOutward}, AskLimitsHit(text))
+	l, ok := AskParkedBy(text)
+	assert.True(t, ok)
+	assert.Equal(t, LimitRelease, l)
+	assert.Empty(t, AskLimitsHit("rename the helper"))
 }

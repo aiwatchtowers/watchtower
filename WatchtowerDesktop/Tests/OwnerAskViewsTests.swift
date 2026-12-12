@@ -251,7 +251,7 @@ final class OwnerAskViewsTests: XCTestCase {
         XCTAssertFalse(shown.isOpen, "read-only")
         XCTAssertEqual(shown.answer.map(OwnerAskPresentation.answerPicks(from:)), ["a": .init(labels: ["No"])])
         XCTAssertEqual(shown.answer?.note, "later")
-        let action = try XCTUnwrap(OwnerAskPresentation.answerActions(for: shown.kind).first)
+        let action = try XCTUnwrap(OwnerAskPresentation.answerActions(for: shown).first)
         XCTAssertFalse(OwnerAskPresentation.canAnswer(shown, draft: vm.asks.drafts.askDraft(for: closed), with: action, answering: false),
                        "a closed ask takes no answer")
     }

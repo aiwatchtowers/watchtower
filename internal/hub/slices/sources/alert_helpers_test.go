@@ -49,6 +49,7 @@ type askSpec struct {
 	kind, title       string
 	payload, status   string
 	answer, createdAt string
+	docType           string
 }
 
 func seedAsk(t *testing.T, d *db.DB, a askSpec) int64 {
@@ -76,8 +77,8 @@ func seedAsk(t *testing.T, d *db.DB, a askSpec) int64 {
 		docPath = "docs/plan.md"
 	}
 	return execID(t, d, `INSERT INTO owner_asks (project_id, session_id, target_id, kind, title, payload, doc_path,
-		status, answer, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.project, a.session, a.target, a.kind, a.title, a.payload, docPath, a.status, a.answer, a.createdAt)
+		doc_type, status, answer, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.project, a.session, a.target, a.kind, a.title, a.payload, docPath, a.docType, a.status, a.answer, a.createdAt)
 }
 
 // payloadsByKey reads a source and returns each item's payload by item id.

@@ -74,3 +74,12 @@ struct WatchmanCorrectSheet: View {
         Binding(get: { model.correcting?.text ?? "" }, set: { model.correcting?.text = $0 })
     }
 }
+
+extension WatchmanJournalViewModel {
+    /// The Correct… sheet as the view of `origin` (a session, or nil for the
+    /// journal) presents it.
+    func correctSheet(of origin: Int64?) -> Binding<CorrectDraft?> {
+        Binding(get: { self.correcting.flatMap { $0.origin == origin ? $0 : nil } },
+                set: { if $0 == nil, self.correcting?.origin == origin { self.correcting = nil } })
+    }
+}

@@ -66,6 +66,9 @@ type Running struct {
 	done map[runKey]lateOutcome
 	// wg tracks the work run past its deadline and the late echoes.
 	wg sync.WaitGroup
+	// takeBacks is here and not in Handlers: a hand-over past its deadline
+	// outlives the hub that accepted it.
+	takeBacks takeBacks
 	// afterWork (tests) runs when work past its deadline ended, before its
 	// late echo.
 	afterWork func()

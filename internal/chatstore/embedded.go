@@ -44,8 +44,51 @@ type EmbeddedTurn struct {
 // transaction, the owner row (nil ownerText: none) and the reply's empty
 // `partial` row recording provider ("" = NULL). ErrConversationGone when the
 // conversation does not exist, ErrNotEmbedded (nothing written) when it is a
-// main chat.
+// main chat, ErrConsoleNeedsCompose when it is a project console chat (its
+// turns start through BeginOrchestratorTurn only).
 func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string) (*EmbeddedTurn, error) {
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil)
+}
+
+// BeginOrchestratorTurn is BeginEmbedded for a project console chat (`ai
+// query --compose orchestrator`): the owner row's turn key is recorded with
+// the turn's access in the same transaction (spec 2026-12-09 §6.6). A Retry
+// (nil ownerText) records a key of the turn it reruns instead, never with
+// its own access: retryReply is the reply it retries (`--expect-reply`,
+// checked to be the newest under the turn lock; 0 = not given), see
+// copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
+// and its tools do not mount.
+func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply})
+}
+
+// consoleTurn is a console chat turn's key material: the access of a new
+// owner turn, or the reply a Retry reruns.
+type consoleTurn struct {
+	access     db.OrchestratorTurnAccess
+	retryReply int64
+}
+
+// orchestratorTurnTime is a console turn key's created_at
+// (WithOrchestratorTurnTime), else the Store's clock.
+func (s *Store) orchestratorTurnTime() time.Time {
+	if !s.turnAt.IsZero() {
+		return s.turnAt
+	}
+	return s.now()
+}
+
+// ErrConsoleNeedsCompose refuses a turn written into a project console chat
+// other than through BeginOrchestratorTurn: an owner row with no turn key
+// would be replayed as the owner's words.
+var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
+
+// ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
+var ErrNotConsole = errors.New("not a project console chat")
+
+func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	ct *consoleTurn) (*EmbeddedTurn, error) {
 	now := seconds(s.now())
 	et := &EmbeddedTurn{s: s, conv: conv, turnID: turnID}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -58,6 +101,16 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := requireEmbeddedTx(tx, conv); err != nil {
 		return nil, err
 	}
+	console, err := isConsoleTx(tx, conv)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case console && ct == nil:
+		return nil, ErrConsoleNeedsCompose
+	case !console && ct != nil:
+		return nil, ErrNotConsole
+	}
 	if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
@@ -65,6 +118,15 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, fmt.Errorf("inserting the owner message: %w", err)
 		}
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
+			return nil, err
+		}
+		if console {
+			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
+				return nil, err
+			}
+		}
+	} else if console {
+		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
 			return nil, err
 		}
 	}
@@ -80,6 +142,88 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, fmt.Errorf("starting embedded chat turn: %w", err)
 	}
 	return et, nil
+}
+
+// isConsoleTx reports whether conv is a project console chat.
+func isConsoleTx(tx *sql.Tx, conv int64) (bool, error) {
+	var contextType sql.NullString
+	if err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, conv).Scan(&contextType); err != nil {
+		return false, fmt.Errorf("reading chat conversation %d: %w", conv, err)
+	}
+	return contextType.String == db.OrchestratorContextType, nil
+}
+
+// copyRetriedTurnTx records a console Retry's turn key. A Retry that names
+// its reply (`--expect-reply`, the newest under the turn lock) reruns that
+// reply's turn and keeps its access, origin and send time included
+// (decision #62) — whatever text it sends: the owner's queued follow-ups
+// ride along (coordinator ruling, #2731 fix round 3). Without a resolvable
+// reply the turn it reruns is unknown and the Retry reads only: its key
+// anchors to the newest reply's turn with no access (codex-2 P1). It never
+// borrows another turn's grants.
+func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retryReply int64, at time.Time) error {
+	if turnID == "" {
+		return nil
+	}
+	of, named, err := retriedTurnTx(tx, conv, retryReply)
+	if err != nil || of == "" {
+		return err
+	}
+	rec, found, err := db.OrchestratorTurn(tx, conv, of)
+	if err != nil || !found {
+		return err
+	}
+	access := db.OrchestratorTurnAccess{}
+	if named {
+		access = rec.Access
+	}
+	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, access, at)
+}
+
+// RetriedTurnAccess is the access a console Retry of retryReply will record
+// (copyRetriedTurnTx's rule, read before its start commit): the named
+// reply's turn's stored access, else none (reads only).
+func RetriedTurnAccess(ctx context.Context, d *db.DB, conv, retryReply int64) (access db.OrchestratorTurnAccess, err error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return access, fmt.Errorf("reading the retried turn: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	of, named, err := retriedTurnTx(tx, conv, retryReply)
+	if err != nil || of == "" || !named {
+		return access, err
+	}
+	rec, found, err := db.OrchestratorTurn(tx, conv, of)
+	if err != nil || !found {
+		return access, err
+	}
+	return rec.Access, nil
+}
+
+// retriedTurnTx is the turn a Retry anchors to: reply's turn when reply is
+// this chat's reply with a turn key (named), else the newest reply's turn.
+func retriedTurnTx(tx *sql.Tx, conv, reply int64) (turn string, named bool, err error) {
+	var t sql.NullString
+	if reply != 0 {
+		err = tx.QueryRow(`SELECT m.turn_id FROM chat_messages m
+			JOIN orchestrator_turns k ON k.conversation_id = m.conversation_id AND k.turn_id = m.turn_id
+			WHERE m.conversation_id = ? AND m.role = 'assistant' AND m.id = ?`, conv, reply).Scan(&t)
+		if err == nil {
+			return t.String, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, fmt.Errorf("reading the retried turn: %w", err)
+		}
+	}
+	err = tx.QueryRow(`SELECT turn_id FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'
+		ORDER BY id DESC LIMIT 1`, conv).Scan(&t)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("reading the retried turn: %w", err)
+	}
+	return t.String, false, nil
 }
 
 // Done reports whether the turn's end is on disk.
@@ -261,11 +405,11 @@ func EmbeddedTurnExists(ctx context.Context, d *db.DB, conv int64, turnID string
 	return true, nil
 }
 
-// TurnLocksDirName is the folder of the Tune chats' turn locks, beside the
-// database.
+// TurnLocksDirName is the folder of the composed chats' turn locks (Inbox
+// Tune, Watchman), beside the database.
 const TurnLocksDirName = "chat_turns"
 
-// TurnLockPath is an Inbox Tune conversation's turn lock file,
+// TurnLockPath is the turn lock file of an Inbox Tune or Watchman chat,
 // <dbDir>/chat_turns/<conv>.lock: a composed turn's `ai query` child holds
 // its flock until it exits, and fsutil.ProbeLockFile (Swift's
 // ChatTurnLockProbe) reads it as running. The file is kept; chat.delete of
@@ -290,7 +434,7 @@ func TurnLockPathFor(dbFile string, conv int64) (string, error) {
 	return TurnLockPath(filepath.Dir(resolved), conv), nil
 }
 
-// TuneNewestReply is an Inbox Tune chat's newest reply, two ways: the last
+// TuneNewestReply is a composed chat's newest reply, two ways: the last
 // in the chat's own order (created_at, then id — the order the Mac reads
 // an embedded chat's rows in, ChatMessageQueries.fetchByConversation) and
 // the highest id (the last written). 0 = no reply.
@@ -299,18 +443,23 @@ type TuneNewestReply struct {
 	MaxID   int64
 }
 
-// NewestTuneReply reads conversation conv's newest reply for a composed
+// NewestTuneReply is NewestEmbeddedReply of an Inbox Tune chat.
+func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (TuneNewestReply, bool, error) {
+	return NewestEmbeddedReply(ctx, d, conv, TuneContextType)
+}
+
+// NewestEmbeddedReply reads conversation conv's newest reply for a composed
 // Retry's --expect-reply check, under the turn lock, in one statement: the
 // chat's existence and its replies come from one snapshot, so a delete
 // cannot fall between them. found is false when the conversation is gone or
-// is not an Inbox Tune chat; a Tune chat with no reply is found with zeros.
-// It reads ids only.
-func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewestReply, found bool, err error) {
+// is not a wantType chat; one with no reply is found with zeros. It reads
+// ids only.
+func NewestEmbeddedReply(ctx context.Context, d *db.DB, conv int64, wantType string) (newest TuneNewestReply, found bool, err error) {
 	var contextType sql.NullString
 	err = d.QueryRowContext(ctx, `SELECT c.context_type,
-		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'
+		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL+`
 			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 0),
-		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'), 0)
+		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL+`), 0)
 		FROM chat_conversations c WHERE c.id = ?`, conv).Scan(&contextType, &newest.ByOrder, &newest.MaxID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TuneNewestReply{}, false, nil
@@ -318,7 +467,7 @@ func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewe
 	if err != nil {
 		return TuneNewestReply{}, false, fmt.Errorf("looking up the newest reply of %d: %w", conv, err)
 	}
-	if contextType.String != TuneContextType {
+	if contextType.String != wantType {
 		return TuneNewestReply{}, false, nil
 	}
 	return newest, true, nil

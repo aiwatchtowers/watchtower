@@ -3,7 +3,7 @@ import WatchtowerCore
 import ChatUI
 
 /// Spec review, step 1 (spec §7): the ask's own header (its summary, focus
-/// points, what changed on a re-round, its questions to answer), the
+/// points, what changed on a re-round), the
 /// reviewer's summary of the document — brief and theses, spec 2026-11-08
 /// §4 — then does
 /// the document carry the owner's idea — the idea next to the document's

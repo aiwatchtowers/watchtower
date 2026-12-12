@@ -51,7 +51,7 @@ Background AI is one switch above the feature switches: may Watchtower run AI th
 | Feature | Cost | Feeds into |
 |---|---|---|
 | Attention detection (no AI) | None | Briefing |
-| Knowledge search | Medium (images and links) | |
+| Knowledge search | Medium (images) | |
 | Confluence in search (no AI) | None | Knowledge search |
 | Slack Digests | Heavy | Tracks, People Cards, Ideas, Briefing |
 | Stream Digests (mail and Jira) | Medium | Ideas, Attention detection |

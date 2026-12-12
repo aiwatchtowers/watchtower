@@ -161,6 +161,25 @@ public enum ActionToolCatalog {
             destination: "Inbox",
             alwaysAsks: true
         ),
+        // The Watchman chat only (watchman mode D16), AlwaysAsk.
+        "watchman_goal_set": ReactionToolInfo(
+            title: "Change the goal",
+            summary: "Replaces the goal and the criteria Watchman works to",
+            destination: "Watchman",
+            alwaysAsks: true
+        ),
+        "watchman_instruction_set": ReactionToolInfo(
+            title: "Change the instruction",
+            summary: "Replaces your instruction to Watchman for a target or a session",
+            destination: "Watchman",
+            alwaysAsks: true
+        ),
+        "watchman_agent_line": ReactionToolInfo(
+            title: "Send a line to the agent",
+            summary: "Types one line into a session's agent",
+            destination: "Watchman",
+            alwaysAsks: true
+        ),
         // Main chat only (spec 2026-10-16 D5) — External, AlwaysAsk, applied
         // by the chat session itself once approved.
         ConnectorCallProposal.tool: ReactionToolInfo(

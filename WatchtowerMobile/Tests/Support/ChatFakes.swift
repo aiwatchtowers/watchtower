@@ -10,6 +10,7 @@ final class RecordingChatSender {
     struct Sent: Equatable {
         let kind: ActionKind
         let params: [String: JSONValue]
+        var entity: String?
     }
 
     private(set) var sent: [Sent] = []
@@ -18,10 +19,10 @@ final class RecordingChatSender {
     struct Refused: Error {}
 
     var sender: ChatSender {
-        ChatSender { [weak self] kind, params in
+        ChatSender { [weak self] kind, entity, params in
             guard let self else { return "" }
             if self.fails { throw Refused() }
-            self.sent.append(Sent(kind: kind, params: params))
+            self.sent.append(Sent(kind: kind, params: params, entity: entity))
             return "action-\(self.sent.count)"
         }
     }

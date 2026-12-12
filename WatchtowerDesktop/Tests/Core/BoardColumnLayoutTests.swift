@@ -39,6 +39,22 @@ final class BoardColumnLayoutTests: XCTestCase {
         XCTAssertTrue(WorkbenchBoardColumns.empty.isEmpty)
     }
 
+    /// Project setup's Board rows (#2731 §4.3) come from the stored
+    /// definition, not the Kanban on screen: every status, a hidden one
+    /// under its label (its menu offers Show), and Dismissed's own columns.
+    func testEditorColumnsListEveryStatusFromTheDefinition() {
+        var stored = def
+        stored.columns.append(col(14, "dismissed", "Won't do", position: 0))
+        stored.hidden = ["in_review"]
+        let columns = WorkbenchBoardKanban.editorColumns(stored)
+        XCTAssertEqual(columns.map(\.title), ["To Do", "Spec", "Code", "In Review", "Blocked", "Shipped", "Released", "Won't do"])
+        XCTAssertEqual(columns.map(\.columnID), [nil, 10, 11, nil, nil, 12, 13, 14])
+        XCTAssertEqual(columns[2].description, "Writing the code")
+        XCTAssertTrue(columns.allSatisfy(\.cards.isEmpty))
+        XCTAssertEqual(WorkbenchBoardKanban.editorColumns(.empty).map(\.status),
+                       ["todo", "in_progress", "in_review", "blocked", "done", "dismissed"])
+    }
+
     func testDefinedColumnsInStatusOrderThenPosition() {
         let slots = BoardColumnLayout.slots(def, occupiedStatuses: [], showDismissed: false)
         XCTAssertEqual(slotKeys(slots), ["todo", "c10", "c11", "in_review", "blocked", "c12", "c13"])

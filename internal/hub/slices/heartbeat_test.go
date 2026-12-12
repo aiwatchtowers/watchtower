@@ -304,3 +304,26 @@ func TestHeartbeat_CarriesBackgroundAI(t *testing.T) {
 		t.Fatalf("a changed value did not restamp: %s", got)
 	}
 }
+
+// Stamped is the built payload's updated_at, held between restamps (#2771).
+func TestHeartbeat_StampedIsTheLastBuiltUpdatedAt(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	src := HeartbeatSource(HeartbeatFacts{HubID: "h", Clock: func() time.Time { return now }})
+	st, ok := src.(HeartbeatStamper)
+	if !ok {
+		t.Fatal("the heartbeat source is no HeartbeatStamper")
+	}
+	if !st.Stamped().IsZero() {
+		t.Fatalf("stamped %v before the first build", st.Stamped())
+	}
+	var hb wire.Heartbeat
+	if err := json.Unmarshal(onlyItem(t, src).Payload, &hb); err != nil {
+		t.Fatal(err)
+	}
+	built := now
+	now = now.Add(time.Minute)
+	onlyItem(t, src) // unchanged: no restamp
+	if !st.Stamped().Equal(built) || !hb.UpdatedAt.Equal(built) {
+		t.Fatalf("stamped %v, payload %v, want %v", st.Stamped(), hb.UpdatedAt.Time, built)
+	}
+}

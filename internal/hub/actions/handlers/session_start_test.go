@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 )
 
@@ -67,7 +70,7 @@ func wantStarts(t *testing.T, le *lineEnv, want ...StartRequest) {
 	got := le.lp.startCalls()
 	eq := func(a, b StartRequest) bool {
 		return a.Workbench == b.Workbench && a.Agent == b.Agent && a.Place == b.Place && a.Brief == b.Brief &&
-			a.PlanFirst == b.PlanFirst && a.OpenExisting == b.OpenExisting &&
+			a.PlanFirst == b.PlanFirst && a.OpenExisting == b.OpenExisting && slices.Equal(a.Images, b.Images) &&
 			(a.Target == nil) == (b.Target == nil) && (a.Target == nil || *a.Target == *b.Target)
 	}
 	if !slices.EqualFunc(got, want, eq) {
@@ -187,6 +190,121 @@ func TestAStartWithoutATargetIsNamedAfterItsBrief(t *testing.T) {
 	if want := []named{{42, "Add a dark mode toggle"}}; !slices.Equal(got, want) {
 		t.Fatalf("named %v, want %v", got, want)
 	}
+}
+
+// storeStartUpload stores the image wbUploadID as the phone's applied upload
+// and returns its path.
+func (le *lineEnv) storeStartUpload() string {
+	le.t.Helper()
+	le.h.d.UploadsDir = resolveDir(le.t)
+	err := le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		return state.MarkDone(tx, actions.WorkbenchUploadPrefix+wbUploadID, wire.StatusApplied, appliedUpload(le.device), nil, time.Unix(0, 0))
+	})
+	if err != nil {
+		le.t.Fatal(err)
+	}
+	return filepath.Join(le.h.d.UploadsDir, wbUploadID+".jpg")
+}
+
+func startImages(params map[string]any, ids any) map[string]any {
+	params["upload_ids"] = ids
+	return params
+}
+
+// The images reach the port as paths next to the brief, which stays the
+// phone's own text ("" = the work-on prompt), so StartBriefLimit counts the
+// text only and the session is named after it.
+func TestSessionStartAppendsImagePaths(t *testing.T) {
+	le := startEnv(t)
+	path := le.storeStartUpload()
+	target := le.target(le.wb, 0, "Ship it")
+	ids := []string{wbUploadID}
+	longest := strings.Repeat("x", StartBriefLimit)
+
+	wantOutcome(t, le.startOutcome(&target, startImages(startParams(le.wb, "new", false, "Match this"), ids)), wire.StatusApplied, "")
+	wantOutcome(t, le.startOutcome(&target, startImages(startParams(le.wb, "new", true, nil), ids)), wire.StatusApplied, "")
+	wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, longest), ids)), wire.StatusApplied, "")
+	wantOutcome(t, le.startOutcome(&target, startImages(startParams(le.wb, "new", false, nil), []string{})), wire.StatusApplied, "")
+
+	wantStarts(t, le,
+		StartRequest{Workbench: le.wb, Target: &target, Brief: "Match this", Images: []string{path}},
+		StartRequest{Workbench: le.wb, Target: &target, PlanFirst: true, Images: []string{path}},
+		StartRequest{Workbench: le.wb, Brief: longest, Images: []string{path}},
+		StartRequest{Workbench: le.wb, Target: &target})
+}
+
+// Images alone are a task: the session starts and keeps its provisional
+// title, as there is no text to name it after.
+func TestSessionStartImagesOnlyUntargeted(t *testing.T) {
+	le := startEnv(t)
+	path := le.storeStartUpload()
+	le.h.d.NameSession = func(int64, string) { t.Error("named a session after no text") }
+	ids := []string{wbUploadID}
+
+	wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, nil), ids)), wire.StatusApplied, "")
+	wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, "  "), ids)), wire.StatusApplied, "")
+	wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, nil), []string{})), wire.StatusFailed, reasonInvalidParams)
+
+	want := StartRequest{Workbench: le.wb, Images: []string{path}}
+	wantStarts(t, le, want, want)
+}
+
+// A device not allowed to type has no images either: its ids are not even
+// looked up (an upload still on its way answers no upload_pending), and the
+// start is answered as one without them.
+func TestSessionStartImagesIgnoredWithoutTyping(t *testing.T) {
+	le := startEnv(t)
+	le.storeStartUpload()
+	target := le.target(le.wb, 0, "Ship it")
+	le.setTyping(false)
+	pending := []string{"8f1c2b3a-0000-4000-8000-0000000000bb"}
+
+	for _, ids := range [][]string{{wbUploadID}, pending} {
+		plain := le.startOutcome(&target, startParams(le.wb, "new", false, nil))
+		withImages := le.startOutcome(&target, startImages(startParams(le.wb, "new", false, nil), ids))
+		if withImages.Status != plain.Status || withImages.Reason != plain.Reason {
+			t.Fatalf("with images %+v, without %+v", withImages, plain)
+		}
+		wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, "Fix it"), ids)), wire.StatusFailed, reasonDeviceNotAllowed)
+	}
+	wantStarts(t, le)
+}
+
+// An image still on its way starts nothing: the phone sends the start again.
+func TestSessionStartWithAPendingUploadIsRetryable(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+	ids := []string{wbUploadID}
+	targeted := startImages(startParams(le.wb, "new", false, nil), ids)
+
+	wantOutcome(t, le.startOutcome(&target, targeted), wire.StatusFailed, reasonUploadPending)
+	wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, "Fix it"), ids)), wire.StatusFailed, reasonUploadPending)
+	wantStarts(t, le)
+
+	path := le.storeStartUpload()
+	wantOutcome(t, le.startOutcome(&target, targeted), wire.StatusApplied, "")
+	wantStarts(t, le, StartRequest{Workbench: le.wb, Target: &target, Images: []string{path}})
+}
+
+func TestSessionStartRefusesFiveUploads(t *testing.T) {
+	le := startEnv(t)
+	le.storeStartUpload()
+	target := le.target(le.wb, 0, "Ship it")
+	five := slices.Repeat([]string{wbUploadID}, MaxUploadsPerAction+1)
+
+	wantOutcome(t, le.startOutcome(&target, startImages(startParams(le.wb, "new", false, nil), five)), wire.StatusFailed, reasonInvalidParams)
+	wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, "Fix it"), five)), wire.StatusFailed, reasonInvalidParams)
+	wantStarts(t, le)
+}
+
+func TestSessionStartRefusesMalformedUploadIDs(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+	for _, ids := range []any{wbUploadID, []any{7}, map[string]any{}} {
+		wantOutcome(t, le.startOutcome(&target, startImages(startParams(le.wb, "new", false, nil), ids)), wire.StatusFailed, reasonInvalidParams)
+		wantOutcome(t, le.startOutcome(nil, startImages(startParams(le.wb, "new", false, "Fix it"), ids)), wire.StatusFailed, reasonInvalidParams)
+	}
+	wantStarts(t, le)
 }
 
 // #565: a start needs the owner's start grant, typing and the phone's own

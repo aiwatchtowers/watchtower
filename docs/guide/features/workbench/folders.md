@@ -82,7 +82,7 @@ If the folder you add already belongs to another bench, Watchtower offers **Merg
 <!-- learn
 id: folders-automations-local
 title: Keep automations out of git
-text: In **Agent Settings…**, set a folder's **Automations** to **Only on This Mac** so its recipes stay out of git.
+text: In **Project Setup…**, set a folder's **Automations** to **Only on This Mac** so its recipes stay out of git.
 area: automations
 level: power
 kind: feature
@@ -90,7 +90,7 @@ since: 0.30.0
 action: nav:projects
 -->
 
-Recipes in a folder's `.watchtower/automations/` go to git by default. To keep them on this Mac, open **Agent Settings…** from the workbench header: the **Automations** section has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
+Recipes in a folder's `.watchtower/automations/` go to git by default. To keep them on this Mac, open **Project Setup…** from the workbench header: the **Automations** section of **Workflow** has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
 
 **Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. Every checkout of the repository on this Mac shares that file, so the choice applies to all of them. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
 

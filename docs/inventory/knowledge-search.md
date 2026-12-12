@@ -81,7 +81,7 @@ resets.
 **Guard:** `TestKB01_IncrementalEqualsRebuild` (`internal/kb/contracts_test.go`)
 
 **Media sections (2026-10-25, asks #576/#590/#594):** the `ok` rows of
-`media_items` (image descriptions and link summaries, written by the daemon's
+`media_items` (image descriptions, written by the daemon's
 media pass outside `internal/kb`) render as labelled sections of their parent's
 Slack, Gmail, IMAP or Confluence document (`internal/kb/media.go`); chat and
 target items are never indexed. A row becoming or leaving `ok`, changing its
@@ -112,14 +112,14 @@ a scan-floor assertion (≥10 files walked) guards against the test silently
 passing over an empty or wrong directory.
 
 **Media (2026-10-25, asks #576/#590/#594):** the index stays mechanical
-although images and links are now described by a model: the describer lives
+although images are now described by a model: the describer lives
 in `internal/media` (its own daemon phase, `phaseMediaDescribe`, before
 `phaseKnowledgeIndex`), and `internal/kb` only renders the stored rows. The
 import scan's forbidden list adds `internal/media` (with its subpackages) and
 `internal/prompts`. A description is section text, never a title, link or
 section boundary: line breaks fold into spaces and every chunk of it starts
-with its label (`kb.MediaImageLabel` / `kb.MediaLinkLabel`, `(continued)` on
-later pieces). Guards added: `TestKB_DescriptionRenderedAsPlainSectionText`,
+with its label (`kb.MediaImageLabel`, `(continued)` on later pieces; the
+link label went with KB-04's replacement, 2026-12-10). Guards added: `TestKB_DescriptionRenderedAsPlainSectionText`,
 `TestKB_DescriptionCannotForgeLabel`, `TestKB_LongMediaEveryChunkLabelled`.
 
 ## KB-03 — every hit is resolvable
@@ -147,24 +147,24 @@ of their documents is reachable by search and every hit from every source
 resolves.
 
 **Media (2026-10-25, asks #576/#590/#594):** a hit found only through an
-image description or a link summary opens like any other: its document is
+image description opens like any other: its document is
 the parent's, and its chunk anchor is the item's own anchor (the Slack
 message ts, the Confluence heading) or the parent's. Guard added:
 `TestKB03_MediaSectionResolvable` (`internal/kb/media_test.go`).
 
-## KB-04 — link fetching reaches only public, non-secret, non-company pages
+## KB-04 — Watchtower never opens a link from synced content
 
 **Status:** Enforced
 
-**Observable:** A link found in synced content is opened for knowledge only when it is a plain public web page: `http`/`https` on ports 80/443, a host that resolves to a public address (checked at connect time and again on every redirect), no secret-looking query or fragment keys (tokens, keys, signatures, session ids, in any case or nesting), no capability-path words (invite, reset, verify, confirm, unsubscribe, magic and the like), not a host Watchtower already syncs or never opens (`linkrule.SyncedHosts`: Slack, Atlassian, Linear, Gmail, Google Calendar, Docs and Drive), not one of the company's own domains (`OrgDomains`: Google, IMAP/Outlook and the Jira and Linear identities of accounts not removed, public mail providers left out) and not on the owner's deny list. The request ignores proxy environment variables and sends no cookies or auth headers. A refused link is never fetched.
+**Observable:** No `media_items` row of kind `link`, and no image row whose locator is an external `url:`, is ever written: Slack discovery records image files only, Confluence discovery only attachment images (an `<a href>` or an `ac:image` with `ri:url` names no media), mail links were never recorded, and `db.RecordMedia` refuses such a row while recording the rest. Rows an older binary left are deleted by migration 00222 and swept on every daemon media cycle with Knowledge search on (`db.SweepLinkMedia`, before `HasPending`, so an idle cycle sweeps too; a failed sweep writes a `media-describe` `pipeline_runs` row with the error); `ListPendingMedia` never lists one, and a stray link row renders nothing in the index. No non-test Go file under `internal/media` builds or sends an HTTP request, dials or resolves: the only network reads are the source openers, each to its own source's API or file host with that account's credentials. The company deny list (`knowledge.link_fetch_deny_hosts`, a bundle's `link_deny_hosts`) still parses and has no effect.
 
 **Test guards:**
-- Guard: `internal/media/linkrule/linkrule_test.go::TestFetchable_RefusesSecrets`, `TestFetchable_RefusesSyncedHosts`, `TestFetchable_RefusesCapabilityPaths`, `TestFetchable_Ports`; `internal/media/webfetch/fetch_test.go::TestGet_RefusesLoopbackServer`, `TestGet_RefusesNameResolvingToLoopback`, `TestGet_RefusesRedirectToPrivate`, `TestGet_RedirectRerunsCheck`, `TestGet_RefusesNonWebPort`, `TestGet_RefusesNonWebScheme`, `TestGet_IgnoresEnvProxy`, `TestGet_SendsNoCookiesOrAuth`; `internal/media/policy_test.go::TestOrgDomains_FromOwnerAccounts`, `TestOrgDomains_NoAccountsNothing`
-- Supporting: `TestFetchable_AllowsPlain`, `TestFetchable_FixRound1Refusals`, `TestFetchable_CamelCaseAndBrackets`, `TestFetchable_NestedAndAcronymKeys`, `TestFetchable_SessionIDKeys`
+- Guard: `internal/media/kb04_guard_test.go::TestKB04_NoMediaPackageOpensArbitraryURLs` (a source scan over the non-test files under `internal/media`: no `http.Client`/`Transport`/`DefaultClient`/`Get`/`Head`/`Post`/`PostForm`/`NewRequest*`, no `net.Dial*`/`Dialer`/`Lookup*`/`Resolver`; `net/http` itself and `net.ParseIP` stay allowed; the `webfetch` package must not exist); `internal/db/media_test.go::TestRecordMedia_RefusesLinksAndURLImages`; `internal/sync/media_test.go::TestSlackMedia_LinksNeverRecorded`; `internal/confluence/storage_test.go::TestStorageMedia` (a page full of links and external images names no media); `internal/media/confluence_test.go::TestConfluenceRecorder_PageRecordsOnlyAttachmentImages`
+- Supporting: `internal/db/link_media_migration_test.go::TestMigration00222_DropsLinkMedia`; `internal/db/media_test.go::TestSweepLinkMedia`, `TestSweepLinkMedia_CleanTableDoesNotWrite`; `internal/daemon/media_test.go::TestPhaseMediaDescribe_IdleCycleSweepsLinkRows`, `TestPhaseMediaDescribe_SweepsLinksAndDescribesImages`, `TestPhaseMediaDescribe_SweepErrorOnIdleCycleWritesRun`, `TestPhaseMediaDescribe_SweepErrorWithPendingStillDescribes`; `internal/kb/media_test.go::TestKB_StrayLinkRowRendersNothing`
 
-**Why locked:** Fetching a link leaks that it was seen and can act on it (a one-time login, an invite) or read the company's intranet from the owner's machine. These rules are the owner's security decisions A–D (asks #590, #598) for images and links becoming knowledge (#471, #474).
+**Why locked:** Opening a link from synced content turns any message someone posts into outbound traffic from the owner's Mac (an EDR incident when a colleague named a domain on an IOC list), a zero-click path into a native image parser for whatever a link answers with, and a signal to the link's owner that it was read, for little search value. The owner turned link opening off entirely (target #1251, ask #1168).
 
-**Locked since:** 2026-10-25
+**Locked since:** 2026-10-25 (as link-fetch rules); replaced 2026-12-10 (ask #1168)
 
 ## Read-only-ness
 
@@ -178,6 +178,7 @@ DEV-01.
 
 ## Changelog
 
+- 2026-12-10 (no-link-fetch, board #1250/#1251, spec `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md`, **KB-04 replaced, owner approved in ask #1168**): "link fetching reaches only public, non-secret, non-company pages" becomes the stricter "Watchtower never opens a link from synced content" — `internal/media/webfetch`, `linkrule.Fetchable`, `media.OrgDomains`/`RefusedHosts`/`DenyHosts`/`DenySource` and the `media.summarize_link` prompt are deleted, and with them the old KB-04 guards `TestFetchable_*`, `TestGet_*` and `TestOrgDomains_*` (their code is gone; deletion approved in ask #1168). New guards as listed under KB-04. KB-01..03: the media extensions stay for images; their link-summary wording and `kb.MediaLinkLabel` are dropped, no guard relaxed. Feature note: `docs/features/media-knowledge.md`.
 - 2026-10-25 (v0.25.0 release audit, **KB-04 added, owner approved in ask #607**): the link-fetch safety rules of #471/#474 are a contract; guards as listed under KB-04. No existing guard changed.
 - 2026-10-25 (images and links become knowledge, board #907, spec `docs/superpowers/specs/2026-10-25-media-knowledge-design.md`, **KB-01..03 extended, owner approved in asks #576, #590 and #594**): image descriptions and link summaries render as labelled sections of their parent document (KB-01, re-rendered through `kb_dirty` triggers of migration 00156); the describer stays outside the index and the KB-02 import scan forbids `internal/media` and `internal/prompts` too; a media-only hit resolves and anchors (KB-03). The model-facing reader line (`kb.MediaReaderLine`) is in the main system prompt, the `search_knowledge` description and the workbench skill. Guards added as listed under each contract, plus `TestPromptBlocks_MediaSectionsAreData` (`internal/chat`), `TestSearchKnowledgeDescription_MediaSectionsAreData` (`internal/tools`), `TestWorkbenchSkill_MediaSectionsAreData` (`internal/devpack`). No guard relaxed. Feature note: `docs/features/media-knowledge.md`.
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	hubwire "watchtower/internal/hub/wire"
 )
@@ -656,6 +657,20 @@ func sealGoVectors(t *testing.T) goSealedFile {
 	ks.keyboxTo = nil
 	add("keyboxRelayKX", ClassKeybox, r, err, kxFrame, "DataZone", fixtureHubID)
 
+	// The heartbeat copy in the phone's mailbox (#2771): plain name and kind
+	// "heartbeat", only the stamp in the payload.
+	hbPayload, err := hubwire.Marshal(hubwire.HeartbeatStamp{UpdatedAt: hubwire.Time{Time: time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hbFrame := InnerFrame{Kind: "heartbeat", ID: "heartbeat", Payload: hbPayload}
+	hbWire, err := s.WireName(ZoneRelay, hbFrame.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = s.ToPhone("RelayZone", dev, hbWire, hbFrame.Kind, hbFrame.ID, hbFrame.Payload)
+	add("heartbeatCopy", ClassRelayToPhone, r, err, hbFrame, "RelayZone", fixtureHubID)
+
 	// The relay push: no zone record, the AAD names AlertPushWireName in the
 	// data zone (the Kit's AlertOpener.open(wireName: "alert-push", …)).
 	push := WorkAlertFields{Event: "ask", Key: "ask-42", WorkbenchID: 7, WorkbenchName: "Acme", SessionID: int64p(9),
@@ -775,6 +790,11 @@ func TestSealer_RefusesUnknownKinds(t *testing.T) {
 		if _, err := s.Data("dz", kind+"-1", "", []byte(`{}`), nil, ""); err != nil {
 			t.Errorf("%s refused: %v", kind, err)
 		}
+	}
+	// The heartbeat copy in a relay phone's mailbox (#2771).
+	hbWire, _ := s.WireName(ZoneRelay, "heartbeat")
+	if _, err := s.ToPhone("mb", ks.k.deviceID, hbWire, "heartbeat", "heartbeat", []byte(`{}`)); err != nil {
+		t.Errorf("relay heartbeat refused: %v", err)
 	}
 }
 

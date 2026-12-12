@@ -79,9 +79,8 @@ func syncedScanQuery(table, refExpr, textExpr string) string {
 // mediaScanQuery is the syncedScanQuery shape over described media items
 // (described_at is their marker, empty until described). Only an ok image
 // with a knowledge key yields text — the text read off it and its kept keys
-// (keys_json), never the model's own title or description (Ruling 12); a
-// link summary is the page's own words and never links anything, but every
-// row moves the cursor. The ref is the row's kb_ref and the kind its
+// (keys_json), never the model's own title or description (Ruling 12); any
+// other row yields none but still moves the cursor. The ref is the row's kb_ref and the kind its
 // kb_source (the parent document's source).
 const mediaScanQuery = `SELECT rowid, described_at, kb_ref, kb_source,
 	CASE WHEN kind = 'image' AND status = 'ok' AND kb_ref != ''

@@ -99,8 +99,53 @@ enum ActionSummary {
             return "Run \(quoted(name, or: "an automation"))"
         case .inboxAct:
             return InboxPhoneText.verb(of: item.params).map(InboxPhoneText.inInbox) ?? InboxPhoneText.inboxAction
+        case .watchmanAct, .tuneTurn:
+            return item.kind == .tuneTurn ? orchestratorTurn(item.params) ?? fallback : watchman(item.params, snapshot: snapshot)
         default:
-            return fallback
+            return watchmanMode(item, entity: entity, snapshot: snapshot) ?? fallback
+        }
+    }
+
+    /// The Watchman mode's kinds (hand-over, its edits, take back, its undo, the goal, a decision's judgement); nil for any other kind.
+    private static func watchmanMode(_ item: OutboxItem, entity: Int64?, snapshot: WorkbenchReplicaSnapshot) -> String? {
+        switch item.kind {
+        case .watchmanHandOver:
+            return "Hand \(session(entity, snapshot)) to Watchman"
+        case .watchmanGoalEdit:
+            return "Change Watchman's goal on \(session(entity, snapshot))"
+        case .watchmanInstructionEdit:
+            return "Change Watchman's instruction on \(session(entity, snapshot))"
+        case .watchmanTakeBack:
+            return "Take back \(session(entity, snapshot))"
+        case .watchmanUndoTakeBack:
+            return "Hand \(session(entity, snapshot)) back to Watchman"
+        case .watchmanGoalSet:
+            return "Set the goal of \(target(entity, snapshot))"
+        case .watchmanFeedback:
+            return item.params["verdict"] == .string("corrected") ? "Correct a Watchman decision" : "OK a Watchman decision"
+        default:
+            return nil
+        }
+    }
+
+    /// An orchestrator turn reads as the message it carries; another tune turn keeps the fallback.
+    private static func orchestratorTurn(_ params: [String: JSONValue]) -> String? {
+        guard let turn = try? OrchestratorTurnParams(wireParams: params),
+              turn.contextType == OrchestratorTurnParams.contextTypeName else { return nil }
+        return "Send \(quoted(clipped(oneLine(turn.text)), or: "a message")) to the Watchman"
+    }
+
+    private static func watchman(_ params: [String: JSONValue], snapshot: WorkbenchReplicaSnapshot) -> String {
+        if let save = try? WatchmanSettingsSetParams(wireParams: params), save.command == WatchmanSettingsSetParams.commandName {
+            return "Save Watchman settings for \(quoted(snapshot.workbench(save.params.workbenchID)?.name, or: "a workbench"))"
+        }
+        switch params["command"] {
+        case .string(OrchestratorActParams.Command.merged.rawValue): return "Tell Watchman a merge is done"
+        case .string(OrchestratorActParams.Command.undo.rawValue): return "Undo a Watchman action"
+        case .string(OrchestratorActParams.Command.confirm.rawValue): return "Answer a Watchman confirmation"
+        case .string(OrchestratorActParams.Command.clear.rawValue): return "Clear the Watchman chat"
+        case .string(OrchestratorActParams.Command.nowRefresh.rawValue): return "Refresh the Watchman's Now"
+        default: return "A Watchman action"
         }
     }
 

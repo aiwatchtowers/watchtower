@@ -17,7 +17,6 @@ import (
 
 	"watchtower/internal/chatsandbox"
 	"watchtower/internal/db"
-	"watchtower/internal/media/webfetch"
 	"watchtower/internal/shellread"
 )
 
@@ -646,7 +645,7 @@ func (b *BuiltinContext) decideFetch(c Call) Decision {
 		return deny("WebFetch has no url")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || !webfetch.IsWebScheme(u.Scheme) || u.Hostname() == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return deny("WebFetch url %q is not an http(s) address", raw)
 	}
 	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(u.Hostname(), "."))

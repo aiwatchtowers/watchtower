@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"watchtower/internal/asks"
@@ -32,6 +33,8 @@ const questions = `{"questions":[{"id":"a","question":"Flag?","options":[{"label
 
 // fakePort is a session-host with scripted answers that records every line.
 type fakePort struct {
+	// answer, when set, holds Deliver until it is closed or ctx ends.
+	answer    chan struct{}
 	mu        sync.Mutex
 	live      map[int64]LiveRun
 	liveErr   error
@@ -67,6 +70,16 @@ func (p *fakePort) Live(_ context.Context, id int64) (LiveRun, bool, error) {
 func (p *fakePort) Deliver(ctx context.Context, r DeliverRequest) (DeliverResult, error) {
 	if p.onDeliver != nil {
 		p.onDeliver(r)
+	}
+	if p.answer != nil {
+		select {
+		case <-p.answer:
+		case <-ctx.Done(): // the client closes its connection
+			if p.err != nil {
+				return DeliverResult{}, p.err
+			}
+			return DeliverResult{}, ctx.Err()
+		}
 	}
 	check := r.Check(ctx)
 	p.mu.Lock()
@@ -590,6 +603,32 @@ func TestAnswerer_DeliverLineHeldInMemoryOnly(t *testing.T) {
 	}
 }
 
+// A line's own check is asked again when the held line goes out: refused, the
+// line is dropped for good and never typed.
+func TestAnswerer_HeldLineDroppedByItsCheck(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.port.start(s.session)
+	e.hooksReport(s.session, "approval")
+	ok := true
+	still := func() bool { return ok }
+
+	if got, _ := e.a.DeliverLineUnsure(context.Background(), s.session, "Merge it", still); got != DeliveryHeld {
+		t.Fatalf("delivery = %q, want held", got)
+	}
+	e.hooksReport(s.session, "waiting")
+	ok = false
+	e.a.DeliverHeld(context.Background())
+	if got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "Merge it", still); got != DeliveryDropped || unsure {
+		t.Fatalf("delivery = %q (unsure %v), want dropped", got, unsure)
+	}
+	ok = true
+	e.a.DeliverHeld(context.Background())
+	if lines := e.port.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %+v, want the dropped line never typed", lines)
+	}
+}
+
 // A one-shot line the session cannot take now (a permission prompt) comes
 // back held and is dropped: a later delivery pass sends nothing.
 func TestAnswerer_DeliverLineOnceNeverQueued(t *testing.T) {
@@ -942,7 +981,7 @@ func TestAnswerer_DeliverLineUnsure(t *testing.T) {
 			s := e.seedAsk()
 			e.port.start(s.session)
 			e.port.result, e.port.err = c.result, c.err
-			got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "x")
+			got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "x", nil)
 			if got != DeliveryNoSession || unsure != c.unsure {
 				t.Fatalf("delivery = %q unsure %v, want no_session unsure %v", got, unsure, c.unsure)
 			}
@@ -978,4 +1017,168 @@ func TestAnswerer_DeliversToTheSessionTheAskHasAtTheWrite(t *testing.T) {
 	if len(lines) != 1 || lines[0].SessionID != replacement {
 		t.Fatalf("delivered = %+v, want one line into session %d", lines, replacement)
 	}
+}
+
+// settled runs DeliverLineSettled until it is held or over; get waits for its
+// outcome ("<delivery> <unsure>"). Inside a synctest bubble.
+func (e *env) settled(ctx context.Context, session int64, still func() bool) (get func() string) {
+	out := make(chan string, 1)
+	go func() {
+		d, unsure := e.a.DeliverLineSettled(ctx, session, "Run the tests", still)
+		out <- fmt.Sprint(d, " ", unsure)
+	}()
+	synctest.Wait()
+	return func() string {
+		synctest.Wait()
+		select {
+		case s := <-out:
+			return s
+		default:
+			return "waiting"
+		}
+	}
+}
+
+// DeliverLineSettled: a held line answers nothing until a later pass ends it,
+// with that pass's outcome.
+func TestAnswerer_SettledWaitsForTheHeldLine(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(*env, *bool)
+		want  string
+		typed int
+	}{
+		{"submitted", func(*env, *bool) {}, "submitted false", 1},
+		{"dropped by its check", func(_ *env, ok *bool) { *ok = false }, "dropped false", 0},
+		{"session gone", func(e *env, _ *bool) { clear(e.port.live) }, "no_session false", 0},
+		{"lost after the paste", func(e *env, _ *bool) {
+			e.port.result = DeliverResult{Outcome: DeliverNoSession, Reason: DeliverLostAfterPaste}
+		}, "no_session true", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t)
+				s := e.seedAsk()
+				e.port.start(s.session)
+				e.hooksReport(s.session, "approval")
+				ok := true
+				get := e.settled(t.Context(), s.session, func() bool { return ok })
+				e.a.DeliverHeld(t.Context()) // still on the prompt: held again
+				if got := get(); got != "waiting" {
+					t.Fatalf("outcome = %q, want none while held", got)
+				}
+				e.hooksReport(s.session, "waiting")
+				c.setup(e, &ok)
+				e.a.DeliverHeld(t.Context())
+				if got := get(); got != c.want {
+					t.Fatalf("outcome = %q, want %q", got, c.want)
+				}
+				e.a.DeliverHeld(t.Context())
+				if n := len(e.port.lines()); n != c.typed || heldCount(e.a) != 0 {
+					t.Fatalf("typed %d (want %d), held %d", n, c.typed, heldCount(e.a))
+				}
+			})
+		})
+	}
+}
+
+// The end of ctx takes a held line out: it is never typed after the caller
+// was told so.
+func TestAnswerer_SettledStopTakesTheHeldLineOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		s := e.seedAsk()
+		e.port.start(s.session)
+		e.hooksReport(s.session, "approval")
+		ctx, stop := context.WithCancel(t.Context())
+		get := e.settled(ctx, s.session, nil)
+		stop()
+		if got := get(); got != "held false" {
+			t.Fatalf("outcome = %q, want held", got)
+		}
+		e.hooksReport(s.session, "waiting")
+		e.a.DeliverHeld(t.Context())
+		if len(e.port.lines()) != 0 || heldCount(e.a) != 0 {
+			t.Fatalf("lines = %+v held = %d, want nothing left", e.port.lines(), heldCount(e.a))
+		}
+		// A caller that starts after the stop leaves nothing in the queue.
+		e.hooksReport(s.session, "approval")
+		if got := e.settled(ctx, s.session, nil)(); got != "held false" || heldCount(e.a) != 0 {
+			t.Fatalf("outcome = %q held = %d after the stop", got, heldCount(e.a))
+		}
+	})
+}
+
+// ctx ends while a try is at the session host, the line's first or a pass's:
+// the try goes on and its outcome is the answer; a line the host gives back
+// then is not kept. A host that stays silent for StopBudget ends the wait.
+func TestAnswerer_SettledStopDuringATry(t *testing.T) {
+	notSent := fmt.Errorf("dial: %w", ErrDeliverNotSent)
+	for _, c := range []struct {
+		name    string
+		result  string
+		err     error // the host's failure, also when ctx ended the try
+		answers bool  // the host answers a second after the stop
+		want    string
+		after   time.Duration
+	}{
+		{"submitted", DeliverSubmitted, nil, true, "submitted false", time.Second},
+		{"given back", DeliverHeld, nil, true, "held false", time.Second},
+		{"host failed", "", errors.New("eof"), true, "no_session true", time.Second},
+		{"silent", "", nil, false, "stopped true", StopBudget},
+		{"silent, never sent", "", notSent, false, "held false", StopBudget},
+	} {
+		for _, first := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, first try %v", c.name, first), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					e := newEnv(t)
+					s := e.seedAsk()
+					e.port.start(s.session)
+					e.port.result, e.port.err = DeliverResult{Outcome: c.result}, c.err
+					e.port.answer = make(chan struct{})
+					ctx, stop := context.WithCancel(t.Context())
+					var get func() string
+					if first {
+						e.hooksReport(s.session, "waiting")
+						get = e.settled(ctx, s.session, nil)
+					} else {
+						e.hooksReport(s.session, "approval")
+						get = e.settled(ctx, s.session, nil)
+						e.hooksReport(s.session, "waiting")
+						go e.a.DeliverHeld(ctx) // the twin's pass stops with the daemon too
+					}
+					synctest.Wait()
+					stop()
+					time.Sleep(c.after - time.Millisecond)
+					if got := get(); got != "waiting" {
+						t.Fatalf("outcome = %q before the try ended", got)
+					}
+					time.Sleep(time.Millisecond)
+					if c.answers {
+						close(e.port.answer)
+					}
+					if got := get(); got != c.want || heldCount(e.a) != 0 {
+						t.Fatalf("outcome = %q held = %d, want %q", got, heldCount(e.a), c.want)
+					}
+				})
+			})
+		}
+	}
+}
+
+// ctx ends between the line's own check and the try: nothing goes out.
+func TestAnswerer_SettledStopBeforeTheTry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		s := e.seedAsk()
+		e.port.start(s.session)
+		e.hooksReport(s.session, "waiting")
+		ctx, stop := context.WithCancel(t.Context())
+		if got := e.settled(ctx, s.session, func() bool { stop(); return true })(); got != "held false" {
+			t.Fatalf("outcome = %q, want held", got)
+		}
+		if len(e.port.lines()) != 0 || heldCount(e.a) != 0 {
+			t.Fatalf("lines = %+v held = %d, want nothing", e.port.lines(), heldCount(e.a))
+		}
+	})
 }

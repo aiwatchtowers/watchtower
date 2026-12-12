@@ -133,22 +133,25 @@ func TestStorageFallbackScansJiraKeys(t *testing.T) {
 	assert.Equal(t, []string{"PROJ-42"}, keys)
 }
 
-// TestStorageMedia pins what a page records: its attachment and external
-// images and its public links, each anchored at its enclosing heading; an
-// external image or link Fetchable refuses (a signed URL, the synced
-// Atlassian site, mailto, an in-page anchor) and another page's attachment
-// are never recorded.
+// TestStorageMedia pins what a page records: its attachment images only,
+// each anchored at its enclosing heading. Links (<a href>) and external
+// images (ac:image with ri:url) are never recorded (KB-04: Watchtower never
+// opens a link from synced content), and neither is another page's
+// attachment.
 func TestStorageMedia(t *testing.T) {
 	raw, err := os.ReadFile("testdata/storage/media.xhtml")
 	require.NoError(t, err)
 	got := StorageMedia(string(raw))
 	assert.Equal(t, []extsync.MediaRef{
-		{Kind: "link", Locator: "url:https://example.com/guide", URL: "https://example.com/guide?utm_source=x"},
 		{Kind: "image", Locator: "att:chart.png", Name: "chart.png"},
-		{Kind: "image", Locator: "url:https://images.example.org/diagram.png", URL: "https://images.example.org/diagram.png", Anchor: "Release-plan"},
-		{Kind: "link", Locator: "url:https://docs.example.net/spec", URL: "https://docs.example.net/spec", Anchor: "Release-plan"},
 		{Kind: "image", Locator: "att:table shot.png", Name: "table shot.png", Anchor: "Release-plan"},
 	}, got)
+
+	// A page full of links and external images names no media.
+	links := StorageMedia(`<p><a href="https://example.com/a">a</a> <a href="https://docs.example.net/spec">s</a></p>` +
+		`<h2>More</h2><p><ac:image><ri:url ri:value="https://images.example.org/d.png" /></ac:image>` +
+		`<ac:link><ri:page ri:content-title="Other" /></ac:link></p>`)
+	assert.Empty(t, links)
 
 	// One image named twice records once, at its first place.
 	twice := StorageMedia(`<p><ac:image><ri:attachment ri:filename="a.png" /></ac:image></p>` +
@@ -197,11 +200,11 @@ func TestStorageToSections_Unchanged(t *testing.T) {
 // anchor): an anchor always names a stored section.
 func TestStorageMedia_AnchorOnlyAtKeptSections(t *testing.T) {
 	body := `<h2>Kept</h2><p>short <ac:image><ri:attachment ri:filename="k.png" /></ac:image></p>` +
-		`<h2>Cut</h2><p>` + strings.Repeat("long text ", 50) + `<a href="https://example.com/c">c</a></p>`
+		`<h2>Cut</h2><p>` + strings.Repeat("long text ", 50) + `<ac:image><ri:attachment ri:filename="c.png" /></ac:image></p>`
 	r := convertStorage(body, 10) // "Kept\nshort" fits; "Cut" is dropped whole
 	require.Equal(t, "[truncated]", r.sections[len(r.sections)-1].Text)
 	assert.Equal(t, []extsync.MediaRef{
 		{Kind: "image", Locator: "att:k.png", Name: "k.png", Anchor: "Kept"},
-		{Kind: "link", Locator: "url:https://example.com/c", URL: "https://example.com/c"},
+		{Kind: "image", Locator: "att:c.png", Name: "c.png"},
 	}, r.media)
 }

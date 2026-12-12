@@ -217,9 +217,10 @@ struct SessionStatusPopover: View {
     }
 
     /// The session's Workchat is already a pane: the action would only swap
-    /// the panes (the strip's mode button disables the same case).
+    /// the panes (the strip's mode button disables the same case). Nor is
+    /// there one to show while Watchman has the session.
     static func workchatOnScreen(sessionID: Int64, layout: WorkspaceLayout) -> Bool {
-        layout.visiblePanes.contains(.sessionChat(sessionID))
+        layout.visiblePanes.contains(.sessionChat(sessionID)) || layout.isWithWatchman(sessionID)
     }
 
     private func row(_ text: String,

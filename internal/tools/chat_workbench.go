@@ -78,6 +78,11 @@ func chatContextWorkbench(d *db.DB, contextType, contextID string, hint int64) (
 		// "<workbench>:<branch>" or "<workbench>:f<folder>:<branch>": no ask.
 		id, _ := parseRowID(contextField(contextID, 0))
 		return id, nil
+	case db.OrchestratorContextType:
+		// The workbench's own console chat: its context id is the workbench;
+		// a deleted one fails the call in workbenchArgOf.
+		id, _ := parseRowID(contextID)
+		return id, nil
 	case "", chatContextAutomationDraft:
 		return hint, nil
 	}

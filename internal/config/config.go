@@ -124,9 +124,9 @@ type KnowledgeConfig struct {
 	// into ext_* for the index). Mechanical, no AI; does nothing until a
 	// space is selected.
 	Connectors KnowledgeConnectorsConfig `mapstructure:"connectors"`
-	// LinkFetchDenyHosts are hosts (subdomains included) whose links the
-	// media pass never fetches. They add to the company bundles' lists,
-	// never replace them.
+	// LinkFetchDenyHosts is still parsed so an existing config loads, and
+	// read by nothing: Watchtower opens no link from synced content
+	// (KB-04), so there is nothing left to deny.
 	LinkFetchDenyHosts []string `mapstructure:"link_fetch_deny_hosts"`
 }
 

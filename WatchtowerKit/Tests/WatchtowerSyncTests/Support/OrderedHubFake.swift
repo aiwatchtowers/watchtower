@@ -198,6 +198,25 @@ actor OrderedHubFake {
         return try await inner.save([ConditionalSave(record: record, expect: expect)]).first
     }
 
+    /// The hub's heartbeat copy in this phone's mailbox (#2771), sealed h2p in the current epoch as the Go hub writes
+    /// it; returns its wire name.
+    @discardableResult
+    func writeHeartbeatCopy() async throws -> String {
+        let wire = try hub.wireName(plain: "heartbeat", zone: .relay)
+        let frame = InnerFrame(
+            kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat", payload: Data("{\"updated_at\":1700000000}".utf8))
+        let epoch = try keys.currentEpoch()
+        let envelope = try EnvelopeSealer.sealSymmetric(
+            frame, envelopeClass: .relayToPhone, key: try keys.relayKey(.hubToPhone, deviceID: device, epoch: epoch),
+            hubID: hubID, senderID: hubID, epoch: epoch, seq: try keys.nextSeq(),
+            context: EnvelopeContext(zone: .relay, wireName: wire), signer: nil)
+        let record = CloudRecord(
+            recordName: wire, zone: .relay, kind: WireKind.envelope, modifiedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            payload: envelope)
+        _ = try await inner.save([ConditionalSave(record: record, expect: .none)])
+        return wire
+    }
+
     /// The hub's control with this phone's and this hub's ids, as the Go hub writes it.
     func control(_ kind: ControlKind, seq: UInt64? = nil, deviceID: String? = nil, hubID: String? = nil) -> ControlPayload {
         ControlPayload(

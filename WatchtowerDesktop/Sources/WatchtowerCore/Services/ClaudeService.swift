@@ -50,15 +50,23 @@ package struct ChatQueryPersist: Equatable, Sendable {
     /// CLI refuses the turn (reason `stale_retry`, nothing written) when a
     /// newer reply is in the conversation once it holds the turn lock.
     package let expectReply: Int64?
+    /// The surface's flags after `--compose` (`ChatSurfaceSpec.composeArgs`).
+    package let composeArgs: [String]
 
     package init(
-        conversationID: Int64, turnID: String, ownerText: String?, compose: String? = nil, expectReply: Int64? = nil
+        conversationID: Int64,
+        turnID: String,
+        ownerText: String?,
+        compose: String? = nil,
+        expectReply: Int64? = nil,
+        composeArgs: [String] = []
     ) {
         self.conversationID = conversationID
         self.turnID = turnID
         self.ownerText = ownerText
         self.compose = compose
         self.expectReply = expectReply
+        self.composeArgs = composeArgs
     }
 }
 

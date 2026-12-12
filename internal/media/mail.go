@@ -15,8 +15,8 @@ import (
 	"watchtower/internal/imap"
 )
 
-// Mail images (Gmail and IMAP). Mail links are never recorded, fetched or
-// summarized; only image parts are described.
+// Mail images (Gmail and IMAP). Mail links are never recorded or opened
+// (KB-04); only image parts are described.
 
 const (
 	// mailInlineJunkMax: an inline image (Content-ID, recorded with the

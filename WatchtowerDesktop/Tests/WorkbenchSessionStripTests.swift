@@ -682,4 +682,229 @@ final class WorkbenchSessionStripTests: XCTestCase {
         XCTAssertThrowsError(try picker.find(button: "Branch review"))
         XCTAssertNoThrow(try picker.find(button: "Board"), "the picker itself is there")
     }
+
+    /// The picker offers Files only while a file is open (#2731): never an
+    /// empty Files pane.
+    func testPanePickerOffersFilesOnlyWithAnOpenFile() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        vm.setLayout(Self.split(.board, .analytics), projectID: p)
+        let appState = AppState(workbenchDefaults: AppState.isolatedDefaults)
+        let picker = {
+            try WorkspacePaneView(vm: vm, project: s.project, pane: .board, isSplit: true, isExpanded: false, isHidden: false)
+                .environment(appState)
+                .inspect()
+                .find(ViewType.Menu.self) { try $0.help().string() == "Show something else in this pane" }
+        }
+        XCTAssertThrowsError(try picker().find(button: "Files"))
+
+        vm.codeFiles.open("README.md", root: vm.activeCodeRoot(project: s.project), preview: false)
+        XCTAssertNoThrow(try picker().find(button: "Files"))
+    }
+
+    // MARK: - Watchman (spec 2026-12-09-watchman-mode §4)
+
+    private static let since = Date(timeIntervalSince1970: 1_796_000_000)
+
+    /// A center that has `id`, six hours in; with a goal, 2/5 of it met.
+    /// The view model holds it weakly: keep it.
+    private func watchman(
+        _ vm: WorkbenchesViewModel, has id: Int64?, goal: Bool = true, ownRow: Bool = true, targets: [Int64] = []
+    ) -> WatchmanCenter {
+        let arming: WatchmanArmedState.Arming = targets.isEmpty ? .direct(since: Self.since) : .viaTarget(since: Self.since)
+        let state = WatchmanArmedState(arming: arming, ownRow: ownRow, targets: targets,
+                                       goal: goal ? .init(met: 2, total: 5) : nil)
+        let center = WatchmanCenter(runner: FakeCLIRunner(), clock: { Self.since.addingTimeInterval(6 * 3600) },
+                                    armings: id.map { [$0: state] } ?? [:])
+        vm.watchman = center
+        return center
+    }
+
+    private func toggleTitles(_ sut: WorkbenchSessionStrip) throws -> [String] {
+        try sut.inspect().findAll(ViewType.Toggle.self).map(Self.title)
+    }
+
+    func testArmedStripHasOneDoubleWatchmanButton() async throws {
+        let (vm, s) = try await loaded()
+        let id = s.first.id
+        let center = watchman(vm, has: id)
+        var layout = WorkspaceLayout.default
+        layout.show(.session(id))
+        vm.setLayout(layout, projectID: s.project.id)
+        XCTAssertEqual(vm.layout(projectID: s.project.id).visiblePanes, [.sessionWatchman(id)])
+
+        let sut = strip(vm, s.project, .sessionWatchman(id))
+        XCTAssertEqual(try toggleTitles(sut), ["Report"], "no Terminal/Workchat button (nothing to review here)")
+        let menu = try sut.inspect().find(WatchmanArmControl.self).find(ViewType.Menu.self)
+        XCTAssertNoThrow(try menu.labelView().find(text: "Watchman · 2/5 · 6 h"))
+        let items = try menu.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
+        XCTAssertEqual(items, ["Goal and criteria…", "Instruction…", "Journal", "Take back"])
+        center.readGoalSnapshot = { scope, _ in
+            WatchmanGoalSnapshot(scope: scope, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
+        }
+        try menu.find(button: "Goal and criteria…").tap()
+        await untilObserved { center.sheet != nil }
+        XCTAssertEqual(center.sheet?.scope, .session(id))
+        XCTAssertEqual(center.sheet?.content.mode, .goal)
+        XCTAssertEqual(center.sheet?.goal?.goal, "Ship it")
+        withExtendedLifetime(center) {}
+    }
+
+    /// The armed button is as wide as the two it replaces with their gap.
+    func testStripGroupWidthConstant() async throws {
+        let (vm, s) = try await loaded()
+        let id = s.first.id
+        func width(_ pane: WorkspacePane) -> CGFloat {
+            let sut = strip(vm, s.project, pane).fixedSize()
+            return NSHostingController(rootView: sut).sizeThatFits(in: CGSize(width: 4000, height: 100)).width
+        }
+        let free = watchman(vm, has: nil)
+        let unarmed = width(.session(id))
+        let held = watchman(vm, has: id)
+        XCTAssertEqual(width(.sessionWatchman(id)), unarmed, accuracy: 0.5)
+        withExtendedLifetime((free, held)) {}
+    }
+
+    /// Armed without a goal (handed over before goals): the terminal and
+    /// its mode button stay, the button says since when.
+    func testLegacyGoallessKeepsPhase2Pane() async throws {
+        let (vm, s) = try await loaded()
+        let id = s.first.id
+        let center = watchman(vm, has: id, goal: false)
+        vm.setLayout(Self.split(.session(id), .files), projectID: s.project.id)
+        XCTAssertEqual(vm.layout(projectID: s.project.id).visiblePanes, [.session(id), .files])
+        let sut = strip(vm, s.project, .session(id))
+        XCTAssertEqual(try toggleTitles(sut), ["Workchat", "Report"])
+        let since = WatchmanArmingCopy.stripArmed(since: Self.since)
+        XCTAssertTrue(since.hasPrefix("Watchman · since "))
+        XCTAssertEqual(try sut.inspect().find(WatchmanArmControl.self).find(ViewType.Menu.self).accessibilityLabel().string(),
+                       since)
+        withExtendedLifetime(center) {}
+    }
+
+    func testPanePickerOffersWatchmanForAHeldSession() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        vm.setLayout(Self.split(.board, .files), projectID: p)
+        let id = try XCTUnwrap(vm.sessionViewTarget(projectID: p))
+        let center = watchman(vm, has: id)
+        let picker = try filesPicker(vm, s.project)
+        XCTAssertThrowsError(try picker.find(button: "Workchat"))
+        try picker.find(button: "Watchman").tap()
+        await untilObserved { vm.layout(projectID: p).visiblePanes != [.board, .files] }
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.board, .sessionWatchman(id)])
+        withExtendedLifetime(center) {}
+    }
+
+    /// The session is deleted elsewhere while its Watchman view is open:
+    /// the pane goes with it.
+    func testSessionDeletedWithItsWatchmanPaneOpen() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        let center = watchman(vm, has: s.first.id)
+        vm.setLayout(Self.split(.session(s.first.id), .files), projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).primary, .sessionWatchman(s.first.id))
+        try await pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [s.first.id]) }
+        await vm.loadSessions(projectID: p)
+        XCTAssertFalse(vm.layout(projectID: p).visiblePanes.contains { WorkspaceLayout.sessionID(ofAny: $0) == s.first.id })
+        withExtendedLifetime(center) {}
+    }
+
+    /// The Branch review of a session Watchman has opens neither its
+    /// terminal nor its Workchat: both are behind the Watchman view.
+    func testReviewOfAHeldSessionLinksToNoTerminalOrWorkchat() async throws {
+        let (vm, s) = try await loaded()
+        let id = s.first.id
+        func identity() -> ReviewSessionIdentity {
+            WorkspacePaneView(vm: vm, project: s.project, pane: .changes(id), isSplit: false, isExpanded: false, isHidden: false)
+                .reviewIdentity(sessionID: id)
+        }
+        XCTAssertNotNil(identity().openWorkchat)
+        let center = watchman(vm, has: id)
+        XCTAssertNil(identity().openTerminal)
+        XCTAssertNil(identity().openWorkchat)
+        withExtendedLifetime(center) {}
+    }
+
+    /// A session held through its targets has no Take back of its own: its
+    /// Watchman view names each target and opens it on the Board. With no goal
+    /// (#2732): a goal's view names them in its side panel instead.
+    func testWatchmanViewLinksToEveryTargetThatCoversTheSession() async throws {
+        let (vm, s) = try await loaded()
+        let (p, id) = (s.project.id, s.first.id)
+        let view = SessionWatchmanView(vm: vm, projectID: p, sessionID: id)
+        let direct = watchman(vm, has: id, goal: false)
+        XCTAssertNoThrow(try view.inspect().find(text: "Watchman has this session"))
+        XCTAssertThrowsError(try view.inspect().find(ViewType.Button.self))
+
+        let covered = watchman(vm, has: id, goal: false, ownRow: false, targets: [7, 4])
+        vm.setLayout(Self.split(.session(id), .files), projectID: p)
+        XCTAssertNoThrow(try view.inspect().find(text: "Handed over through #7 and #4 — take #7 and #4 back on their panels"))
+        for target: Int64 in [7, 4] {
+            try view.inspect().find(button: "Open #\(target) on the board").tap()
+            XCTAssertEqual(vm.boardFocus[p], target)
+        }
+        XCTAssertTrue(vm.layout(projectID: p).visiblePanes.contains(.board))
+        withExtendedLifetime((direct, covered)) {}
+    }
+
+    /// ⌃`'s help and the hint over the Watchman view name what the session
+    /// on screen is taken back with.
+    func testToggleHelpAndHintNameTheTarget() async throws {
+        let (vm, s) = try await loaded()
+        let (p, id) = (s.project.id, s.first.id)
+        center.start(s.first, fresh: true)
+        center.answerHints[id] = .copied
+        let view = SessionWatchmanView(vm: vm, projectID: p, sessionID: id)
+        let ways = [(false, "Take #7 back on its panel first."),
+                    (true, "Take back both this session and #7 (on its panel) first.")]
+        for (ownRow, way) in ways {
+            let watchman = watchman(vm, has: id, ownRow: ownRow, targets: [7])
+            vm.setLayout(Self.split(.session(id), .files), projectID: p)
+            XCTAssertEqual(vm.workchatToggleHelp(projectID: p), way)
+            XCTAssertNoThrow(try view.inspect().find(text: "\(way) \(OwnerAsksViewModel.answerCopiedNote)"))
+            withExtendedLifetime(watchman) {}
+        }
+    }
+
+    /// Two held sessions side by side: the help speaks of the one ⌃` picks,
+    /// not of the one focused last.
+    func testToggleHelpSpeaksOfTheSessionTheShortcutPicks() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let goal = WatchmanArmedState.Progress(met: 0, total: 1)
+        let watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [
+            one: WatchmanArmedState(arming: .viaTarget(since: nil), targets: [7], goal: goal),
+            two: WatchmanArmedState(arming: .direct(since: nil), ownRow: true, goal: goal)
+        ])
+        vm.watchman = watchman
+        vm.setLayout(Self.split(.session(one), .session(two)), projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(one), .sessionWatchman(two)])
+        center.focus(one)
+        XCTAssertEqual(vm.visibleSession(projectID: p), .session(two))
+        XCTAssertNil(vm.workchatTogglePane(projectID: p))
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), WatchmanArmingCopy.toggleHeldHelp)
+        withExtendedLifetime(watchman) {}
+    }
+
+    /// ⌃`'s help names Watchman only while the item is off because of it.
+    func testToggleHelpNamesWatchmanOnlyWhenItTurnsTheItemOff() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let shell = try await addShell(to: s.project, vm: vm)
+        let watchman = watchman(vm, has: one)
+        vm.setLayout(Self.split(.session(one), .files), projectID: p)
+        XCTAssertNil(vm.workchatTogglePane(projectID: p))
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), "Watchman has this session — Take back to switch")
+
+        vm.setLayout(Self.split(.session(one), .session(two)), projectID: p)
+        XCTAssertNotNil(vm.workchatTogglePane(projectID: p), "the other session still switches")
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), "")
+
+        vm.setLayout(Self.split(.session(one), .session(shell.id)), projectID: p)
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatTogglePane(projectID: p), "a focused shell has no Workchat")
+        XCTAssertEqual(vm.workchatToggleHelp(projectID: p), "")
+        withExtendedLifetime(watchman) {}
+    }
 }

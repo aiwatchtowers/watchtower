@@ -2,6 +2,7 @@ package watchman
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -40,17 +41,30 @@ var askLimits = []struct {
 // question + choice after (spec §4). A behavior contract or a guard test is
 // not a row: the twin decides it (ask #2196; MentionsContract).
 func AskParkedBy(text string) (HardLimit, bool) {
+	hits := AskLimitsHit(text)
+	if len(hits) == 0 {
+		return "", false
+	}
+	return hits[0], true
+}
+
+// AskLimitsHit is every hard limit a text names, in table order, each once:
+// AskParkedBy's first is enough to park, while a caller refusing only some
+// limits needs them all, or an earlier row (a release) would hide a later
+// one (a Slack message) in a two-step sentence.
+func AskLimitsHit(text string) []HardLimit {
 	plain := markdownMarks.Replace(text)
+	var hits []HardLimit
 	for _, l := range askLimits {
 		// Both forms: the plain one so "into `main`" or "**master**" match,
 		// the raw one so identifiers with "_" (send_slack_message, a guard
 		// test's name) still do.
 		match := func(t string) bool { return l.re.MatchString(t) && (l.and == nil || l.and.MatchString(t)) }
-		if match(plain) || match(text) {
-			return l.limit, true
+		if (match(plain) || match(text)) && !slices.Contains(hits, l.limit) {
+			hits = append(hits, l.limit)
 		}
 	}
-	return "", false
+	return hits
 }
 
 // contractRes name a behavior contract or a guard test in an ask's text: a

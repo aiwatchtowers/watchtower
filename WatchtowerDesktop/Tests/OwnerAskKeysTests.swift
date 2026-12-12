@@ -33,14 +33,22 @@ final class OwnerAskKeysTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeVM(_ kind: String, payload: String) async throws -> (WorkbenchesViewModel, OwnerAsk) {
+    /// `docType` is stored on the ask; `withCLI: false` keeps a spec review's
+    /// drawer on its classic answer bar (the spec review screen needs the CLI).
+    private func makeVM(
+        _ kind: String, payload: String, docType: String? = nil, withCLI: Bool = true
+    ) async throws -> (WorkbenchesViewModel, OwnerAsk) {
         let project = project
         let id = try await pool.write { db in
-            try TestDatabase.insertOwnerAsk(db, projectID: project, kind: kind, payload: payload,
-                                            docPath: kind == "review" ? "docs/plan.md" : "")
+            let id = try TestDatabase.insertOwnerAsk(db, projectID: project, kind: kind, payload: payload,
+                                                     docPath: kind == "review" ? "docs/plan.md" : "")
+            if let docType {
+                try db.execute(sql: "UPDATE owner_asks SET doc_type = ? WHERE id = ?", arguments: [docType, id])
+            }
+            return id
         }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "OwnerAskKeysTests-\(UUID().uuidString)"))
-        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: withCLI ? WorkbenchCLI(runner: FakeCLIRunner()) : nil, defaults: defaults)
         await vm.asks.load(projectID: project)
         return (vm, try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == id }))
     }
@@ -127,11 +135,31 @@ final class OwnerAskKeysTests: XCTestCase {
         XCTAssertEqual(stored?.answer?.verdict, .changes, "never inferred from the draft: the key names the verdict")
     }
 
-    /// A review whose question is unanswered: Approve is off, so ⌘↩
-    /// changes nothing — not even the draft's verdict.
-    func testADisabledApproveTakesNoKey() async throws {
+    /// A review whose question is unanswered: its primary button (Send
+    /// answer, as its doc is no spec or plan — board #1260) and Request
+    /// changes are off, so ⌘↩ and ⌘⇧↩ change nothing — not even the
+    /// draft's verdict.
+    func testADisabledSendAnswerAndRequestChangesTakeNoKey() async throws {
         let (vm, ask) = try await makeVM("review", payload: Self.questions)
+        XCTAssertTrue(ask.isVerdictOptional)
+        XCTAssertTrue(try button(vm, ask, "Send answer").isDisabled())
+        XCTAssertTrue(try button(vm, ask, "Request changes").isDisabled())
+        let note = try XCTUnwrap(try editors(vm, ask).last)
+        note.onSubmit?()
+        note.onShiftSubmit?()
+        try await assertNothingSent(vm, ask)
+        XCTAssertNil(vm.asks.drafts.askDraft(for: ask.id).verdict)
+    }
+
+    /// A spec review whose question is unanswered keeps Approve (it needs
+    /// a verdict, board #1260); on its classic answer bar Approve and
+    /// Request changes are off, so ⌘↩ and ⌘⇧↩ change nothing — not even
+    /// the draft's verdict.
+    func testADisabledApproveTakesNoKey() async throws {
+        let (vm, ask) = try await makeVM("review", payload: Self.questions, docType: "spec", withCLI: false)
+        XCTAssertFalse(ask.isVerdictOptional)
         XCTAssertTrue(try button(vm, ask, "Approve").isDisabled())
+        XCTAssertTrue(try button(vm, ask, "Request changes").isDisabled())
         let note = try XCTUnwrap(try editors(vm, ask).last)
         note.onSubmit?()
         note.onShiftSubmit?()

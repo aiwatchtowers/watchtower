@@ -117,7 +117,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .panels: ["PanelSplit", "PanelSplitWidth", "PanelResizeHandle", "panelSurface", "panelTab",
                        "panelListStyle", "workspaceListStyle", "clearPlainList"]
         case .popover: ["popoverSurface"]
-        case .paneChrome: ["KitPaneHeader", "KitPaneStrip", "KitStripToggle"]
+        case .paneChrome: ["KitPaneHeader", "KitPaneStrip", "KitStripToggle", "kitStrip", "StripButton"]
         }
     }
 

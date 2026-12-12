@@ -110,6 +110,23 @@ public enum PasteTokens {
         Set(matches(in: text).filter { kinds[$0.number] == $0.kind }.map(\.number))
     }
 
+    /// What to insert for a paste token `label` at `range` of `text`: the label, on its own line when it would
+    /// otherwise touch another token-shaped text — a line break before it when a token ends right before `range`
+    /// (spaces and tabs between them aside), and after it when one starts right after. Several documents pasted
+    /// one after another then stack a line each instead of running together on one line.
+    public static func insertion(_ label: String, at range: NSRange, in text: String) -> String {
+        let all = matches(in: text)
+        let string = text as NSString
+        var start = range.location
+        while start > 0, [" ", "\t"].contains(string.substring(with: NSRange(location: start - 1, length: 1))) {
+            start -= 1
+        }
+        let end = NSMaxRange(range)
+        let tokenBefore = start > 0 && all.contains { NSMaxRange($0.range) == start }
+        let tokenAfter = all.contains { $0.range.location == end }
+        return (tokenBefore ? "\n" : "") + label + (tokenAfter ? "\n" : "")
+    }
+
     /// The numbers of every token-shaped text in `text`, live or typed.
     public static func numbers(in text: String) -> Set<Int> {
         Set(matches(in: text).map(\.number))

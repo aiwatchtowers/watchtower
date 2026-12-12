@@ -1,4 +1,22 @@
 [
+  "add_hard_limit",
+  "answer_ask",
   "builtin_tool_call",
-  "propose_inbox_route"
+  "hand_over",
+  "message_session",
+  "move_target",
+  "propose_inbox_route",
+  "restart_session",
+  "set_board_columns",
+  "set_goal",
+  "set_instructions",
+  "set_project_goal",
+  "set_watchman_setting",
+  "start_project_session",
+  "stop_session",
+  "take_back",
+  "undo",
+  "watchman_agent_line",
+  "watchman_goal_set",
+  "watchman_instruction_set"
 ]

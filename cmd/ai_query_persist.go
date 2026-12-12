@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/logredact"
 )
 
@@ -60,24 +61,43 @@ type queryTurn interface {
 	Done() bool
 }
 
+// orchestratorStoreOptions are a console turn's Store options: its key
+// records the clock its compose judged the turn's age on
+// (orchestratorTurnClock), where the MCP child judges it again. Only the
+// key: the Store keeps the real clock for the streamed rows' flush cadence,
+// step durations and updated_at.
+func orchestratorStoreOptions() []chatstore.Option {
+	if aiFlagCompose != db.OrchestratorContextType || orchestratorTurnClock.IsZero() {
+		return nil
+	}
+	return []chatstore.Option{chatstore.WithOrchestratorTurnTime(orchestratorTurnClock)}
+}
+
 // beginQueryPersist writes the turn's starting rows and answers `started`.
 func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w io.Writer) (*queryPersist, error) {
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
 	}
-	store := chatstore.New(database, db.ChatLeaseDesktop, "")
-	et, err := store.BeginEmbedded(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider)
+	store := chatstore.New(database, db.ChatLeaseDesktop, "", orchestratorStoreOptions()...)
+	var et *chatstore.EmbeddedTurn
+	if aiFlagCompose == db.OrchestratorContextType {
+		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
+			orchestratorTurnAccess(), aiFlagExpectReply)
+	} else {
+		et, err = store.BeginEmbedded(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider)
+	}
 	if err != nil {
 		_ = database.Close()
 		return nil, fmt.Errorf("--persist: your message wasn't sent because it couldn't be saved: %w", err)
 	}
 	if aiFlagCompose != "" {
-		// A composed Tune turn titles an untitled chat at its end (any status),
-		// and its owner row's remember line is stored and its outcome
-		// recorded before started, so a client reads it at started.
+		// A composed turn titles an untitled chat at its end (any status). A
+		// Tune owner row's remember line is stored and its outcome recorded
+		// before started, so a client reads it at started; a Watchman chat
+		// writes nothing without the owner's Approve.
 		et.TitleIfEmpty = true
-		if et.OwnerID != 0 && aiQueryOwnerText != nil {
+		if aiFlagCompose == inboxtune.ContextType && et.OwnerID != 0 && aiQueryOwnerText != nil {
 			rememberComposed(store, database, aiFlagConversation, et.OwnerID, *aiQueryOwnerText)
 		}
 	}

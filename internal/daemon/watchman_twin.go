@@ -132,11 +132,16 @@ func (d *Daemon) watchmanTwinGenerator(ctx context.Context) digest.Generator {
 	return digest.WithCallTimeout(watchmanGeneratorFactory(config.RoutingSnapshot(ctx, d.config)), digest.DaemonAICallTimeout)
 }
 
+// WatchmanTwinRunning reports whether the twin worker runs, so a line its
+// Answerer holds is tried again: false before Run starts it, once it stops,
+// and in a daemon without one.
+func (d *Daemon) WatchmanTwinRunning() bool { return d.watchmanTwinOn.Load() }
+
 // startWatchmanTwin runs the twin worker beside the sync loop: once at start,
 // then on every Watchman wake (a wait point's writer) and every cycle's
 // nudge, without waiting for the cycle; and every watchmanStallTick the
-// stall watch (CheckStalls) on the same goroutine, so it never overlaps a
-// pass's held-line retries. The returned stop cancels it and waits for the
+// held-line retries and the stall watch (CheckStalls) on the same goroutine,
+// so they never overlap a pass. The returned stop cancels it and waits for the
 // items still deciding (killed instead, their leases expire).
 func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 	if d.watchmanTwin == nil || d.db == nil {
@@ -167,7 +172,9 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 			}
 		}
 	}()
+	d.watchmanTwinOn.Store(true)
 	return func() {
+		d.watchmanTwinOn.Store(false)
 		cancel()
 		<-done
 		<-relDone
@@ -224,8 +231,11 @@ func (d *Daemon) wakeWatchmanRelevance() {
 }
 
 // awaitWatchmanTwinPass waits for the next pass's reason — a Watchman wake
-// or a cycle's nudge — running the stall watch on each tick meanwhile;
-// false once ctx ends.
+// or a cycle's nudge — and on each tick meanwhile tries the held lines again
+// and runs the stall watch. A paused sync runs no cycle and an agent that
+// left its prompt wakes nothing, so the tick is all a held line has then.
+// Neither calls the model, so background AI does not gate them. False once
+// ctx ends.
 func (d *Daemon) awaitWatchmanTwinPass(ctx context.Context, tick <-chan time.Time) bool {
 	for {
 		select {
@@ -236,6 +246,7 @@ func (d *Daemon) awaitWatchmanTwinPass(ctx context.Context, tick <-chan time.Tim
 		case <-d.watchmanTwinCycle:
 			return true
 		case <-tick:
+			d.watchmanTwin.DeliverHeld(ctx)
 			d.watchmanTwin.CheckStalls(ctx)
 		}
 	}

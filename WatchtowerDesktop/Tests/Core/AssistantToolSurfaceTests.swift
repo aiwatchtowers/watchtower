@@ -26,12 +26,17 @@ final class AssistantToolSurfaceTests: XCTestCase {
         XCTAssertEqual(AssistantToolSurface.label(for: "brand_new"), "brand_new")
     }
 
-    /// `tools.SurfaceInboxTuning` (spec 2026-11-28 §4) is the last chat surface,
-    /// as Go's `TestChatSurfaces_PinnedOrder` pins it; the retired Analytics
-    /// tuning chat (#1135) is gone from the list.
+    /// The order Go's `TestChatSurfaces_PinnedOrder` pins: the four surfaces
+    /// that share the full tool set, then `tools.SurfaceWatchman`, which mounts
+    /// three tools only (AGENT-04, ask #2332), then `tools.SurfaceOrchestrator`,
+    /// the project console's closed set (#2731); the retired Analytics tuning
+    /// chat (#1135) is gone from the list.
     func testChatSurfacesMatchGo() {
-        XCTAssertEqual(AssistantToolSurface.chatSurfaces, ["main", "target", "automation_editor", "inbox_tuning"])
+        XCTAssertEqual(AssistantToolSurface.chatSurfaces,
+                       ["main", "target", "automation_editor", "inbox_tuning", "watchman", "orchestrator"])
         XCTAssertEqual(AssistantToolSurface.label(for: "inbox_tuning"), "Inbox Tune")
+        XCTAssertEqual(AssistantToolSurface.label(for: "watchman"), "Watchman")
+        XCTAssertEqual(AssistantToolSurface.label(for: "orchestrator"), "Project console")
     }
 
     /// Dual path: Go's `tools.ChatSurfaces()` is pinned to the same fixture.

@@ -16,7 +16,7 @@ final class WatchmanGoalSectionTests: XCTestCase {
     }
 
     private func section(_ editing: WatchmanEditingData, refusal: WatchmanGoalRefusal? = nil) -> WatchmanGoalSection {
-        WatchmanGoalSection(row: row, several: false, editing: editing, save: { _ in .saved }, refusal: refusal)
+        WatchmanGoalSection(workbench: row.workbench, editing: editing, save: { _ in .saved }, refusal: refusal)
     }
 
     /// Built before the goal is read: no field. Once the goal is in, the
@@ -77,7 +77,7 @@ final class WatchmanGoalSectionTests: XCTestCase {
     func testSaveButtonSavesToTheWorkbenchTheFieldWasOpenedFor() async throws {
         let (requests, sink) = AsyncStream<WatchmanGoalSave>.makeStream()
         let editing = WatchmanEditingData(goals: [1: "goal of 1", 2: "goal of 2"])
-        let section = WatchmanGoalSection(row: row, several: true, editing: editing) { sink.yield($0); return .saved }
+        let section = WatchmanGoalSection(workbench: row.workbench, editing: editing) { sink.yield($0); return .saved }
         try section.inspect().find(button: "Save").tap()
         var next = requests.makeAsyncIterator()
         let request = await next.next()
@@ -130,6 +130,38 @@ final class WatchmanGoalSectionTests: XCTestCase {
         XCTAssertEqual(draft.text(stored: "x"), "x")
 
         XCTAssertNil(WatchmanGoalDraft(workbench: 1).refusal, "a fresh field has no banner")
+    }
+
+    @MainActor
+    private final class HeldDraft {
+        var draft: WatchmanGoalDraft
+        init(_ draft: WatchmanGoalDraft) { self.draft = draft }
+    }
+
+    /// Reload failed under the banner: Retry finishes it, so the field shows
+    /// the goal it read. A Retry with no banner on screen keeps the text.
+    func testRetryAfterAFailedReloadDropsTheRefusedDraft() async {
+        var draft = WatchmanGoalDraft(workbench: 1)
+        draft.edit("my edit", stored: "the goal")
+        let typed = draft
+        draft.apply(.refused(.changed))
+        let refused = draft
+        let held = HeldDraft(draft)
+        let field = Binding(get: { held.draft }, set: { held.draft = $0 })
+
+        let failed = await WatchmanGoalSection.reload(field, stored: "the goal") { _ in false }
+        XCTAssertFalse(failed)
+        XCTAssertEqual(held.draft, refused)
+        let retried = await WatchmanGoalSection.reload(field, stored: "the goal") { $0 == 1 }
+        XCTAssertTrue(retried)
+        XCTAssertEqual(held.draft, WatchmanGoalDraft(workbench: 1))
+
+        held.draft = refused
+        _ = await WatchmanGoalSection.reload(field, stored: nil) { _ in true }
+        XCTAssertEqual(held.draft, refused, "the banner was not on screen")
+        held.draft = typed
+        _ = await WatchmanGoalSection.reload(field, stored: "the goal") { _ in true }
+        XCTAssertEqual(held.draft, typed, "nothing was refused")
     }
 
     /// While the goal reloads (its slot in `saving`) the field and Save are

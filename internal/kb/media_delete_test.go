@@ -47,24 +47,25 @@ func TestSrcdel02_TombstoneDeletesMediaAndMarksParent(t *testing.T) {
 	d := db.OpenTestDB(t)
 	seedSlack(t, d)
 	seedSlackMedia(t, d)
+	strayLinkRow(t, d) // a legacy link row an older binary left on the same message
 	runKB(t, d)
 	thread := slackThreadRef("1:C1", "1758000000.000100")
 	require.Contains(t, docText(t, d, thread), MediaImageLabel)
 	require.NotZero(t, chunksWith(t, d, "Payment failed"))
+	require.Equal(t, 1, mediaRowsOf(t, d, `slack_channel_id = '1:C1' AND slack_ts = '1758000100.000200' AND kind = 'link'`))
 
 	n, err := d.TombstoneSlackMessages([]db.SlackMessageKey{{ChannelID: "1:C1", TS: "1758000100.000200"}})
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	assert.Zero(t, mediaRowsOf(t, d, `slack_channel_id = '1:C1' AND slack_ts = '1758000100.000200'`),
-		"the tombstone deletes the message's media rows")
+		"the tombstone deletes the message's media rows, the legacy link row included")
 	assert.True(t, hasDirty(t, d, "slack", thread), "the thread document is marked in the same write")
 
 	runKB(t, d)
 	got := docText(t, d, thread)
 	assert.NotContains(t, got, MediaImageLabel)
-	assert.NotContains(t, got, MediaLinkLabel)
 	assert.Zero(t, chunksWith(t, d, "Payment failed"), "no document shows the description")
-	assert.Zero(t, chunksWith(t, d, "example domain"), "no document shows the link summary")
+	assert.Zero(t, chunksWith(t, d, "example domain"), "no link-summary text remains")
 	assert.Zero(t, dirtyCount(t, d))
 }
 

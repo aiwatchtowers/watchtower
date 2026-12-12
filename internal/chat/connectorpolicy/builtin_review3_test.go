@@ -224,9 +224,9 @@ func TestReview4_RR_CaseFoldedAlias(t *testing.T) {
 	}
 }
 
-// Gate fix (LLMTRANSPORT-01): the scheme check and the default port come
-// from webfetch and the port table, with the same answers: each scheme's
-// own default port only, nothing but http(s).
+// Gate fix (LLMTRANSPORT-01): the scheme check (http or https only) and the
+// default port (the port table) give each scheme's own default port only,
+// nothing but http(s).
 func TestGateFix_FetchDefaultPortPerScheme(t *testing.T) {
 	h := newBuiltinHome(t)
 	p := h.policy(h.repo, rule("WebFetch", "example.com"))

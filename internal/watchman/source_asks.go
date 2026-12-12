@@ -14,9 +14,13 @@ import (
 // asksSource learns from answered owner asks. A review ask is a review_doc
 // decision (its verdict, its comments as the owner's words); a question or
 // check ask is left unlabelled (Category "") for the runner's labeller. A
-// dismissed ask is no decision and is left out; a row that cannot be read
-// (payload or answer JSON, a review with no verdict, no answered_at) is
-// skipped, logged by id and counted (SkipCounter). The cursor moves past both.
+// review with questions (a verdict-optional one, asks.VerdictOptional, with
+// or without a verdict; a spec or plan one, with its verdict) is a question
+// precedent flagged parked: retrieval sees it, the backtest never scores
+// it. A dismissed ask is no decision and is left out; a row that cannot be
+// read (payload or answer JSON, any other review with no verdict, no
+// answered_at) is skipped, logged by id and counted (SkipCounter). The
+// cursor moves past both.
 //
 // Handover asks (finish_session's handover_ask_id) carry no mark in the
 // database: the id is only checked and echoed by finish_session, and the ask
@@ -83,14 +87,32 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 	head := joinNonEmpty("\n", r.Title, r.Summary, r.Changes)
 	switch r.Kind {
 	case asks.KindReview:
-		if answer.Verdict == "" {
-			return db.WatchmanPrecedent{}, false, errors.New("review answer has no verdict")
-		}
-		p.Category = CategoryReviewDoc
 		doc := "Review of " + r.DocPath
 		if r.DocType != "" {
 			doc += " (" + r.DocType + ")"
 		}
+		// A verdict-optional review maps as a question precedent whether or
+		// not the owner also gave a verdict (Request changes, or Approve from
+		// an older client): the twin parks every such review, so a precedent
+		// learned from now on never becomes a backtest candidate (#1260).
+		// Rows learned before #1260 keep their old mapping (the source
+		// cursor is past them, there is no relearn) and leave the backtest
+		// only by ageing out of its newest-30 window.
+		if asks.VerdictOptional(r.Kind, r.DocType, payload) {
+			reviewQuestionPrecedent(&p, r, doc, payload, answer)
+			break
+		}
+		if answer.Verdict == "" {
+			return db.WatchmanPrecedent{}, false, errors.New("review answer has no verdict")
+		}
+		// A spec or plan review with questions carries a verdict, but the
+		// twin parks it too (its questions are the owner's): a parked
+		// question precedent, never a review_doc candidate (#1260).
+		if len(payload.Questions) > 0 {
+			reviewQuestionPrecedent(&p, r, doc, payload, answer)
+			break
+		}
+		p.Category = CategoryReviewDoc
 		p.Situation = joinNonEmpty("\n", doc, head, focusText(payload.Focus), r.DocSnapshot)
 		p.Choice = answer.Verdict
 		p.OwnerWords = joinNonEmpty("\n", answer.Note, commentsText(answer.Comments))
@@ -105,6 +127,24 @@ func askPrecedent(workbenchID int64, r db.WatchmanAskRow) (db.WatchmanPrecedent,
 	}
 	p.Situation, p.Choice, p.OwnerWords = clean(p.Situation), clean(p.Choice), clean(p.OwnerWords)
 	return p, true, nil
+}
+
+// reviewQuestionPrecedent maps a review with questions (verdict-optional,
+// asks.VerdictOptional, or a spec or plan review) as a question precedent:
+// the document line and the questions, the owner's picks (then the
+// verdict, when one was given), then the comments and the note; the
+// labeller sets its category. The twin parks every review with questions,
+// so it is flagged a parked decision: retrieval still sees it, the
+// backtest (db.WatchmanBacktestCandidates) never scores it.
+func reviewQuestionPrecedent(p *db.WatchmanPrecedent, r db.WatchmanAskRow, doc string, payload asks.Payload, answer asks.Answer) {
+	p.Situation = joinNonEmpty("\n", doc, AskSituation(r.Title, r.Summary, r.Changes, payload.Questions))
+	p.Choice, p.OwnerWords = questionChoice(payload.Questions, answer.Answers)
+	if answer.Verdict != "" {
+		p.Choice = joinNonEmpty("\n", p.Choice, "Verdict: "+answer.Verdict)
+	}
+	p.OwnerWords = joinNonEmpty("\n", p.OwnerWords, commentsText(answer.Comments), answer.Note)
+	yes := true
+	p.IsDecision, p.Parked = &yes, &yes
 }
 
 // AskSituation is a question ask's text as a precedent's situation holds it

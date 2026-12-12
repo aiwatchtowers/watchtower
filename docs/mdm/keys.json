@@ -63,7 +63,7 @@
     "key": "CompanyBundle",
     "type": "string",
     "default": "not set: no company",
-    "effect": "The company bundle (the same code a company link carries): the company's app for every connector and its link deny list. Shows Connect all without a link; wins over a stored bundle of the same company and never deletes accounts."
+    "effect": "The company bundle (the same code a company link carries): the company's app for every connector. Shows Connect all without a link; wins over a stored bundle of the same company and never deletes accounts."
   },
   {
     "key": "AllowAtlassianAPIToken",

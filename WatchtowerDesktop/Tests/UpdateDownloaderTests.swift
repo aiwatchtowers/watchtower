@@ -9,19 +9,21 @@ import WatchtowerCore
 /// cancellation run against a real `URLSession` without a network.
 private final class UpdateStubProtocol: URLProtocol, @unchecked Sendable {
     /// Answers `status`, then `body` in `chunks` pieces `interval` apart;
-    /// `announceLength` sends a Content-Length.
+    /// `announceLength` sends a Content-Length; `beforeChunk` runs just
+    /// before each piece is handed over.
     struct Answer {
         var status = 200
         var body: Data
         var chunks = 1
         var interval: Duration = .zero
         var announceLength = true
+        var beforeChunk: @Sendable () -> Void = {}
     }
 
     enum Behavior {
         case answer(Answer)
-        /// Never answers.
-        case silent
+        /// Never answers; `onStart` runs once the transfer has reached the server.
+        case silent(onStart: @Sendable () -> Void = {})
     }
 
     static let host = "update-stub.invalid"
@@ -46,8 +48,16 @@ private final class UpdateStubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
             return
         }
-        guard case .answer(let answer) = behavior else { return }
+        let answer: Answer
+        switch behavior {
+        case .silent(let onStart):
+            onStart()
+            return
+        case .answer(let canned):
+            answer = canned
+        }
         let (body, chunks, interval) = (answer.body, answer.chunks, answer.interval)
+        let beforeChunk = answer.beforeChunk
         let headers = answer.announceLength ? ["Content-Length": "\(body.count)"] : [:]
         guard let response = HTTPURLResponse(
             url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: headers
@@ -59,18 +69,49 @@ private final class UpdateStubProtocol: URLProtocol, @unchecked Sendable {
         let size = max(1, (body.count + chunks - 1) / chunks)
         let pieces = stride(from: 0, to: body.count, by: size).map { body.subdata(in: $0..<min($0 + size, body.count)) }
         let step = Double(interval.components.attoseconds) / 1e18 + Double(interval.components.seconds)
-        for (index, piece) in pieces.enumerated() {
-            DispatchQueue.global().asyncAfter(deadline: .now() + step * Double(index)) { [self] in
-                guard !stopped.withLock({ $0 }) else { return }
-                client?.urlProtocol(self, didLoad: piece)
-                if index == pieces.count - 1 { client?.urlProtocolDidFinishLoading(self) }
-            }
+        DispatchQueue.global().async { [self] in
+            send(pieces, from: 0, interval: step, beforeChunk: beforeChunk)
         }
-        if pieces.isEmpty { client?.urlProtocolDidFinishLoading(self) }
+    }
+
+    // A real response delivers its chunks in order. Schedule the next one
+    // only after delivery so a busy executor cannot reorder the callbacks.
+    private func send(_ pieces: [Data], from index: Int, interval: Double, beforeChunk: @escaping @Sendable () -> Void) {
+        guard !stopped.withLock({ $0 }) else { return }
+        if index < pieces.count {
+            beforeChunk()
+            client?.urlProtocol(self, didLoad: pieces[index])
+        }
+        let next = index + 1
+        if next < pieces.count {
+            DispatchQueue.global().asyncAfter(deadline: .now() + interval) { [self] in
+                send(pieces, from: next, interval: interval, beforeChunk: beforeChunk)
+            }
+        } else {
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
     override func stopLoading() {
         stopped.withLock { $0 = true }
+    }
+}
+
+/// The trickle test's clock: it moves only when the stub serves a piece and
+/// counts its reads, so the stub can hold a piece until the watchdog has looked.
+private struct FakeClock {
+    var now: SuspendingClock.Instant
+    var pieces = 0
+    var reads = 0
+    var waiter: (semaphore: DispatchSemaphore, reads: Int)?
+
+    mutating func read() -> SuspendingClock.Instant {
+        reads += 1
+        if let waiter, reads >= waiter.reads {
+            waiter.semaphore.signal()
+            self.waiter = nil
+        }
+        return now
     }
 }
 
@@ -101,34 +142,53 @@ struct UpdateDownloaderTests {
 
     @Test("a transfer that gets no bytes is cancelled by the watchdog and throws Stalled")
     func silentTransferStalls() async throws {
-        let (request, unregister) = UpdateStubProtocol.register(.silent)
+        let (request, unregister) = UpdateStubProtocol.register(.silent())
         defer { unregister() }
         let (file, cleanup) = destination()
         defer { cleanup() }
-        let started = ContinuousClock.now
+        // Only the watchdog throws Stalled (the session's own timeout is a URLError), so no clock is needed: one
+        // would also count the wait for a main actor shared with the whole run.
         await #expect(throws: UpdateDownloader.Stalled.self) {
             try await UpdateDownloader.download(
                 request, to: file, configuration: configuration(),
                 stallLimit: .milliseconds(300), watchdogTick: .milliseconds(50)
             ) { _ in }
         }
-        #expect(started.duration(to: .now) < .seconds(20))
     }
 
     @Test("a slow transfer that keeps delivering bytes is never cancelled")
     func tricklingTransferCompletes() async throws {
+        // The stall is measured on a clock that moves 15 ms per piece served
+        // and stands still in between, so a runner that freezes the process
+        // for seconds cannot fake a silence: forty pieces are 0.6 s of
+        // transfer under a 0.5 s stall limit, and only the bytes keep it alive.
+        // A false stall would need the delegate 34 pieces behind the stub. The
+        // last piece waits for three more clock reads (no piece is recorded
+        // meanwhile, so they are the watchdog's): the watchdog must look past
+        // the first 0.5 s, which a deadline on the whole transfer would fail.
+        let clock = OSAllocatedUnfairLock(initialState: FakeClock(now: .now))
+        let tick: @Sendable () -> Void = {
+            let hold: DispatchSemaphore? = clock.withLock { fake in
+                fake.now = fake.now.advanced(by: .milliseconds(15))
+                fake.pieces += 1
+                guard fake.pieces == 40 else { return nil }
+                fake.waiter = (DispatchSemaphore(value: 0), fake.reads + 3)
+                return fake.waiter?.semaphore
+            }
+            hold?.wait()
+        }
         let (request, unregister) = UpdateStubProtocol.register(
-            .answer(.init(body: body, chunks: 10, interval: .milliseconds(100)))
+            .answer(.init(body: body, chunks: 40, interval: .milliseconds(10), beforeChunk: tick))
         )
         defer { unregister() }
         let (file, cleanup) = destination()
         defer { cleanup() }
-        // A second of transfer under a 0.5 s stall limit: only the bytes
-        // keep it alive.
         let final = try await UpdateDownloader.download(
             request, to: file, configuration: configuration(),
-            stallLimit: .milliseconds(500), watchdogTick: .milliseconds(50)
-        ) { _ in }
+            stallLimit: .milliseconds(500), watchdogTick: .milliseconds(10),
+            now: { clock.withLock { $0.read() } },
+            onProgress: { _ in }
+        )
         #expect(try Data(contentsOf: file) == body)
         #expect(final.received == Int64(body.count))
     }
@@ -189,7 +249,7 @@ struct UpdateDownloaderTests {
 
     @Test("an already-cancelled caller returns at once")
     func alreadyCancelledCallerReturns() async throws {
-        let (request, unregister) = UpdateStubProtocol.register(.silent)
+        let (request, unregister) = UpdateStubProtocol.register(.silent())
         defer { unregister() }
         let (file, cleanup) = destination()
         defer { cleanup() }
@@ -202,22 +262,23 @@ struct UpdateDownloaderTests {
         #expect(throws: CancellationError.self) { try result.get() }
     }
 
-    @Test("cancelling the caller mid-transfer cancels it promptly, never a stall")
+    @Test("cancelling the caller mid-transfer cancels the transfer, never a stall")
     func cancelMidTransferReturns() async throws {
-        let (request, unregister) = UpdateStubProtocol.register(.silent)
+        let (reached, reachedServer) = AsyncStream<Void>.makeStream()
+        let (request, unregister) = UpdateStubProtocol.register(.silent { reachedServer.yield() })
         defer { unregister() }
         let (file, cleanup) = destination()
         defer { cleanup() }
         let config = configuration()
-        let started = ContinuousClock.now
         let task = Task {
             try await UpdateDownloader.download(request, to: file, configuration: config) { _ in }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        var arrivals = reached.makeAsyncIterator()
+        _ = await arrivals.next()
         task.cancel()
         let result = await task.result
-        #expect(throws: (any Error).self) { try result.get() }
-        if case .failure(let error) = result { #expect(!(error is UpdateDownloader.Stalled)) }
-        #expect(started.duration(to: .now) < .seconds(20))
+        // The transfer's own cancellation: the watchdog throws Stalled, the session's timeout is `.timedOut`.
+        let error = #expect(throws: URLError.self) { try result.get() }
+        #expect(error?.code == .cancelled)
     }
 }

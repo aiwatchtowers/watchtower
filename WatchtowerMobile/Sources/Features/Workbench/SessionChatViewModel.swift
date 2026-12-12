@@ -261,15 +261,35 @@ final class SessionChatViewModel {
         let id: String
         let text: String
         let sentAt: Date
+        var uploadIDs: [String] = []
+        /// `text` stands for the images ("2 images"): the owner typed nothing.
+        var imagesOnly = false
 
         /// The feed shows it once an owner entry with its text is dated at or
-        /// after the send.
+        /// after the send. A line with images is there as its text and the
+        /// uploads' paths, or the image markers the agent records for them.
         func isShown(in chat: SessionChat) -> Bool {
-            chat.entries.contains {
-                $0.kind == .owner
-                    && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    && ($0.at ?? .distantPast) >= sentAt
+            chat.entries.contains { entry in
+                entry.kind == .owner && (entry.at ?? .distantPast) >= sentAt && matches(entry.text)
             }
+        }
+
+        private func matches(_ entry: String) -> Bool {
+            guard uploadIDs.isEmpty else {
+                let hasMarker = entry.range(of: Self.imageMarker, options: .regularExpression) != nil
+                return (hasMarker || uploadIDs.allSatisfy(entry.contains)) && withoutImages(entry) == (imagesOnly ? "" : withoutImages(text))
+            }
+            return entry.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        /// Claude Code's "[Image #1]" and the feed's "[image]" (the Desktop's `WorkchatOutgoing`).
+        private static let imageMarker = #"\[(?:Image #\d+|image)\]"#
+
+        /// `text` without image markers and this line's upload paths (`…/<upload id>.<ext>`, quoted or not), whitespace collapsed.
+        private func withoutImages(_ text: String) -> String {
+            let paths = uploadIDs.map { #"\S*/"# + NSRegularExpression.escapedPattern(for: $0) + #"\.\w+["']?"# }
+            let bare = ([Self.imageMarker] + paths).reduce(text) { $0.replacingOccurrences(of: $1, with: " ", options: .regularExpression) }
+            return bare.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
     }
 
@@ -502,6 +522,8 @@ final class SessionChatViewModel {
         let text: String
         let sentAt: Date
         let failed: Bool
+        let uploadIDs: [String]
+        let imagesOnly: Bool
 
         /// nil for anything but a text line (a Finish request has no bubble).
         init?(_ row: SessionInputModel.LineRow) {
@@ -509,6 +531,8 @@ final class SessionChatViewModel {
             id = row.id
             text = row.text
             sentAt = row.pending.createdAt
+            uploadIDs = row.uploadIDs
+            imagesOnly = !row.uploadIDs.isEmpty && row.pending.action.params["text"] == .string("")
             if case .failed = row.state { failed = true } else { failed = false }
         }
 
@@ -517,6 +541,8 @@ final class SessionChatViewModel {
             self.text = text
             self.sentAt = sentAt
             self.failed = failed
+            uploadIDs = []
+            imagesOnly = false
         }
     }
 
@@ -526,7 +552,9 @@ final class SessionChatViewModel {
     func noteOutgoing(_ rows: [Outgoing]) {
         let current = Set(rows.map(\.id))
         for row in rows {
-            tracked[row.id] = row.failed ? nil : SentLine(id: row.id, text: row.text, sentAt: row.sentAt)
+            tracked[row.id] = row.failed ? nil : SentLine(
+                id: row.id, text: row.text, sentAt: row.sentAt, uploadIDs: row.uploadIDs, imagesOnly: row.imagesOnly
+            )
         }
         for (id, line) in tracked where !current.contains(id) {
             tracked[id] = nil

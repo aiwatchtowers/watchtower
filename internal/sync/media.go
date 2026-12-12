@@ -10,8 +10,6 @@ import (
 	goslack "github.com/slack-go/slack"
 
 	"watchtower/internal/db"
-	"watchtower/internal/media"
-	"watchtower/internal/media/linkrule"
 	watchtowerslack "watchtower/internal/slack"
 )
 
@@ -19,17 +17,18 @@ import (
 // calls one account's cycle spends on search matches that shared a file but came without it.
 const maxSlackFileLookups = 20
 
-// Media kinds a Slack message's re-upsert replaces.
+// Media kinds a Slack message's re-upsert replaces. Discovery records no
+// link (KB-04); "link" stays in both so a re-upsert drops a link row an
+// older binary left on the message.
 var (
 	slackReplaceAll   = []string{"image", "link"}
 	slackReplaceLinks = []string{"link"}
 )
 
 // slackMediaPlan is what discovery reads once per Run (or backfill chunk):
-// the refused-host set links are checked against and media_state.start_at.
+// media_state.start_at.
 type slackMediaPlan struct {
-	refused map[string]bool
-	start   time.Time
+	start time.Time
 }
 
 // resetMediaPlan makes the next mediaPlan call read the plan afresh; Run and
@@ -43,7 +42,7 @@ func (o *Orchestrator) resetMediaPlan() {
 // mediaPlan returns the plan, read on the first call after resetMediaPlan
 // and reused by every later page and thread of the run; nil (logged once)
 // when it cannot be read, and the run then records no media at all.
-func (o *Orchestrator) mediaPlan(ctx context.Context) *slackMediaPlan {
+func (o *Orchestrator) mediaPlan() *slackMediaPlan {
 	o.planMu.Lock()
 	defer o.planMu.Unlock()
 	if o.planRead {
@@ -55,16 +54,7 @@ func (o *Orchestrator) mediaPlan(ctx context.Context) *slackMediaPlan {
 		o.logger.Printf("warning: media discovery skipped for this sync: %v", err)
 		return nil
 	}
-	deny := media.DenyHosts(o.config, nil)
-	if o.denyHosts != nil {
-		deny = o.denyHosts()
-	}
-	refused, err := media.RefusedHosts(ctx, o.db, deny)
-	if err != nil {
-		o.logger.Printf("warning: media discovery skipped for this sync: %v", err)
-		return nil
-	}
-	o.plan = &slackMediaPlan{refused: refused, start: start}
+	o.plan = &slackMediaPlan{start: start}
 	return o.plan
 }
 
@@ -75,12 +65,12 @@ func (p *slackMediaPlan) isNew(ts string) bool {
 	return err == nil && !at.Before(p.start)
 }
 
-// slackMediaFound returns the images and links of one Slack message: image
-// files (locator = file id; an external or non-hosted file is recorded
-// skipped_type with no URL, so it is never downloaded) and the message's
-// links that Fetchable accepts (locator and content key url:<normalized>).
-// A Slack tombstone has none.
-func slackMediaFound(text, subtype string, files []goslack.File, refused map[string]bool) []db.MediaFound {
+// slackMediaFound returns the images of one Slack message: its image files
+// (locator = file id; an external or non-hosted file is recorded
+// skipped_type with no URL, so it is never downloaded). The message's links
+// are never recorded (KB-04: Watchtower never opens a link from synced
+// content). A Slack tombstone has none.
+func slackMediaFound(subtype string, files []goslack.File) []db.MediaFound {
 	if subtype == "tombstone" {
 		return nil
 	}
@@ -98,15 +88,6 @@ func slackMediaFound(text, subtype string, files []goslack.File, refused map[str
 			mf.FetchURL = cmp.Or(f.URLPrivateDownload, f.URLPrivate)
 		}
 		out = append(out, mf)
-	}
-	for _, raw := range linkrule.SlackLinks(text) {
-		norm, ok := linkrule.Fetchable(raw, refused)
-		if !ok || seen["url:"+norm] {
-			continue
-		}
-		loc := "url:" + norm
-		seen[loc] = true
-		out = append(out, db.MediaFound{Kind: "link", Locator: loc, ContentKey: loc})
 	}
 	return out
 }

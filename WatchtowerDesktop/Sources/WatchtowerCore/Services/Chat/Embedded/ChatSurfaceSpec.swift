@@ -361,6 +361,11 @@ package struct ChatSurfaceSpec {
     /// get turns from another process (the phone's, through the hub), so the
     /// engine re-derives its Retry from the newest stored reply.
     package let compose: String?
+    /// Flags appended after `--compose` on every persisted turn of this
+    /// surface (the project chat's `--turn-origin mac`, #2731): static
+    /// surface metadata Go checks against the compose kind. Empty for every
+    /// other surface, whose argv is unchanged.
+    package let composeArgs: [String]
     /// Runs once, only for a turn that streamed to its end (never a stopped
     /// or failed one). A result with no text to show still fails the turn.
     /// Async, so a surface that writes (the target chat's execute-mode
@@ -387,6 +392,9 @@ package struct ChatSurfaceSpec {
     /// child only: the connect run's socket and token, which never go in
     /// argv. Read when each turn starts; empty on every other surface.
     package let extraEnvironment: @MainActor () -> [String: String]
+    /// A row another process wrote into the chat that is no reply (Watchman's notes, Go's `NotWatchmanNoteSQL`):
+    /// the newest reply — its Retry, `--expect-reply`, the feed's latest-reply actions — skips it.
+    package let isNote: @Sendable (ChatMessageRecord) -> Bool
 
     package init(
         key: EmbeddedChatKey,
@@ -401,6 +409,7 @@ package struct ChatSurfaceSpec {
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
         historyInPrompt: Bool = true,
         compose: String? = nil,
+        composeArgs: [String] = [],
         postTurn: @escaping @MainActor (ChatPostTurnInput) async -> ChatPostTurnResult = ChatPostTurnResult.identity,
         willSend: @escaping @MainActor (String) -> Bool = { _ in true },
         mayContinue: @escaping @MainActor () -> Bool = { true },
@@ -408,7 +417,8 @@ package struct ChatSurfaceSpec {
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
         proposedProvider: @escaping @MainActor () -> String? = { nil },
-        extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] }
+        extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
+        isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false }
     ) {
         self.key = key
         self.persistence = persistence
@@ -422,6 +432,7 @@ package struct ChatSurfaceSpec {
         self.turnPrompt = turnPrompt
         self.historyInPrompt = historyInPrompt
         self.compose = compose
+        self.composeArgs = composeArgs
         self.postTurn = postTurn
         self.willSend = willSend
         self.mayContinue = mayContinue
@@ -430,5 +441,6 @@ package struct ChatSurfaceSpec {
         self.runOptions = runOptions
         self.proposedProvider = proposedProvider
         self.extraEnvironment = extraEnvironment
+        self.isNote = isNote
     }
 }

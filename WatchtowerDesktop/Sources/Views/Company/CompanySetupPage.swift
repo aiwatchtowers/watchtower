@@ -154,8 +154,6 @@ struct CompanySetupPage: View {
                 get: { selection[vendor] ?? 0 },
                 set: { selection[vendor] = $0 }
             ))
-        case .denyList:
-            CompanySetupDenyListStep(model: model)
         case .publish:
             CompanySetupPublishStep(model: model)
         }

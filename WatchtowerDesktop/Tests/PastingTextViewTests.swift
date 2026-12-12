@@ -245,6 +245,37 @@ final class PastingTextViewTests: XCTestCase {
         XCTAssertEqual(text, long)
     }
 
+    func testSecondInlineTextPasteGoesOnItsOwnLine() async throws {
+        let long = String(repeating: "x\n", count: PasteClassifier.longTextThreshold / 2)
+        pasteboard.setString(long, forType: .string)
+        let view = makeInlineView(label: "[Pasted text #2 +5000 lines]")
+        view.string = "[Pasted text #1 +5000 lines]"
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+
+        view.paste(nil)
+
+        let expected = "[Pasted text #1 +5000 lines]\n[Pasted text #2 +5000 lines]"
+        let inserted = await eventually { view.string == expected }
+        XCTAssertTrue(inserted, view.string)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: (expected as NSString).length, length: 0))
+    }
+
+    func testInlinePasteBeforeATokenBreaksAfterItAndKeepsTheCaretOnItsLine() async throws {
+        let long = String(repeating: "x\n", count: PasteClassifier.longTextThreshold / 2)
+        pasteboard.setString(long, forType: .string)
+        let label = "[Pasted text #2 +5000 lines]"
+        let view = makeInlineView(label: label)
+        view.string = "[Pasted text #1 +5000 lines]"
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+
+        view.paste(nil)
+
+        let inserted = await eventually { view.string == label + "\n[Pasted text #1 +5000 lines]" }
+        XCTAssertTrue(inserted, view.string)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: (label as NSString).length, length: 0),
+                       "caret after the label, before the line break")
+    }
+
     func testInlineShortTextAndFinderFilesPasteAsBefore() {
         pasteboard.setString("hello", forType: .string)
         let view = makeInlineView(label: "[Pasted text #1 +1 lines]")

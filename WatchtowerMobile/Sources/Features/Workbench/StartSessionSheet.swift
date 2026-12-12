@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
@@ -10,7 +11,8 @@ import WatchtowerSync
 /// owner's task as the first message. A target that already has a session offers
 /// Open it or Start a new one. Once sent, the sheet follows the Mac:
 /// Sent to your tower → Starting <agent> → Open session. The progress lives in `SessionStarter`, so the sheet can be
-/// left and reopened.
+/// left and reopened. The images of the brief (phone images mockup 5) are the sheet's own: a target switch and a sent
+/// start keep them (Start a new one sends them again), leaving the sheet drops them.
 struct StartSessionSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
@@ -20,6 +22,11 @@ struct StartSessionSheet: View {
     let onOpenSession: (Int64) -> Void
     @State private var draft: StartSessionDraft
     @State private var sendError: String?
+    @State private var images: StagedImages?
+    /// The camera's full-screen cover hides the sheet without closing it.
+    @State private var camera = false
+    /// Photos picked from the library are still loading: not staged yet.
+    @State private var loadingPhotos = false
 
     init(workbenchID: Int64, target: WorkbenchTarget?, fixed: Bool, onOpenSession: @escaping (Int64) -> Void) {
         self.workbenchID = workbenchID
@@ -50,6 +57,9 @@ struct StartSessionSheet: View {
                     workbenchID: workbenchID,
                     targetID: draft.targetID,
                     untargetedTask: draft.isUntargeted ? draft.brief : nil,
+                    hasImages: images?.images.isEmpty == false,
+                    imagesUploaded: images?.canSend ?? true,
+                    loadingPhotos: loadingPhotos,
                     snapshot: env.workbenchReplica.snapshot,
                     grant: env.workbenchReplica.snapshot.grant(for: env.linkedDevice?.deviceID),
                     attempt: subject.flatMap(starter.attempt),
@@ -79,6 +89,11 @@ struct StartSessionSheet: View {
                 Text(sendError ?? "")
             }
         }
+        .onAppear {
+            if images == nil { images = env.activeSession.stagedImages(workbenchID: workbenchID) }
+        }
+        // Cancelled, swiped away or done: the images go with the draft.
+        .onDisappear { if !camera { images?.clear() } }
     }
 
     @ViewBuilder
@@ -117,22 +132,9 @@ struct StartSessionSheet: View {
                         .accessibilityLabel("Intent: \(intent)")
                 }
                 if model.isUntargeted {
-                    SheetField(label: SessionStartText.taskLabel) {
-                        TextEditor(text: $draft.brief)
-                            .frame(minHeight: PhoneMetrics.minTouch * 3)
-                            .scrollContentBackground(.hidden)
-                            .disabled(!model.grant.typingAllowed)
-                            .accessibilityLabel(SessionStartText.taskLabel)
-                    }
+                    briefField(SessionStartText.taskLabel, model)
                 } else if model.target != nil {
-                    SheetField(label: "Brief the session gets") {
-                        TextEditor(text: $draft.brief)
-                            .frame(minHeight: PhoneMetrics.minTouch * 3)
-                            .scrollContentBackground(.hidden)
-                            .disabled(!model.grant.typingAllowed)
-                            .foregroundStyle(model.grant.typingAllowed ? .primary : .secondary)
-                            .accessibilityLabel("Brief the session gets")
-                    }
+                    briefField("Brief the session gets", model)
                     if let caption = model.briefCaption {
                         Text(caption).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.small)
                     }
@@ -152,6 +154,39 @@ struct StartSessionSheet: View {
         }
         .background(Color(.systemBackground))
         .safeAreaInset(edge: .bottom, spacing: 0) { formButtons(model) }
+    }
+
+    /// The task or brief box: from a phone allowed to type, its images above the text and the photo and camera buttons
+    /// on its bottom edge (phone images mockup 5); read-only otherwise.
+    @ViewBuilder
+    private func briefField(_ label: String, _ model: StartSessionFormModel) -> some View {
+        if model.grant.typingAllowed, let images {
+            SheetField(label: label) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    WorkbenchImageStrip(images: images)
+                    PastingTextField(
+                        text: $draft.brief, placeholder: label, lineLimit: 3...8, minHeight: PhoneMetrics.minTouch * 3,
+                        onPasteImages: paste)
+                    Divider()
+                    ImageAddMenu(
+                        remaining: images.remaining, allowsFiles: false, asButtons: true, cameraShown: $camera, loading: $loadingPhotos
+                    ) { images.add($0) }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            if let note = images.refusal ?? images.limitMessage {
+                Text(note).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.small)
+            }
+        } else {
+            SheetField(label: label) {
+                TextEditor(text: $draft.brief)
+                    .frame(minHeight: PhoneMetrics.minTouch * 3)
+                    .scrollContentBackground(.hidden)
+                    .disabled(true)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(label)
+            }
+        }
     }
 
     /// Workbench and agent as plain label rows (fixed facts, not inputs —
@@ -351,6 +386,8 @@ struct StartSessionSheet: View {
 
     // MARK: - Actions
 
+    private func paste(_ pasted: [Data]) { images?.add(.pasted(pasted)) }
+
     private func openIt(_ model: StartSessionFormModel) {
         switch model.openIt {
         case let .show(sessionID)?:
@@ -364,7 +401,7 @@ struct StartSessionSheet: View {
     }
 
     private func start(_ mode: SessionStartParams.Mode, _ model: StartSessionFormModel) {
-        let params = draft.params(workbenchID: model.workbenchID, mode: mode, grant: model.grant)
+        let params = draft.params(workbenchID: model.workbenchID, mode: mode, grant: model.grant, uploadIDs: images?.uploadIDs ?? [])
         switch model.subject {
         case let .target(id)?:
             run { try await starter.start(targetID: id, params: params) }

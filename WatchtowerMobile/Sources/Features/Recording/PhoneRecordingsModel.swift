@@ -129,7 +129,7 @@ struct PhoneRecordingsSnapshot: Equatable {
             return jobs
         }
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
-            try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
+            try ReplicaStore.heartbeat(from: db, store: store)
         }
         return snapshot
     }

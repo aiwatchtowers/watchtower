@@ -2,7 +2,7 @@ import SwiftUI
 import WatchtowerCore
 
 /// The wizard's step rail (company screens spec §2.2): Services, one row per
-/// ticked service, Link deny list, Publish — each with its mark and word; the
+/// ticked service, Publish — each with its mark and word; the
 /// current step is the selected row, a reached step is clickable, and
 /// **Change services** sits under it from the second step on.
 struct CompanySetupRail: View {

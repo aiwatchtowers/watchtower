@@ -2,11 +2,11 @@ import Foundation
 import GRDB
 import WatchtowerCore
 
-/// Columns edited on the Kanban's header row (#713 AI-14 §1, replacing the
-/// Board Columns… sheet): every edit applies one `BoardColumnsDraft`
+/// Columns edited in Project setup's Board section (#2731 §4.3; on the
+/// Kanban's header row before it, #713 AI-14 §1): every edit applies one `BoardColumnsDraft`
 /// operation to the stored definition and saves the whole definition at
 /// once. A refusal — the draft's own check or Go's — leaves the stored
-/// definition as it was and shows under the header row.
+/// definition as it was and shows under the rows.
 extension WorkbenchBoardViewModel {
     /// The stored definition as a draft, for the header menus' enabled
     /// states (`canAdd`, `canMove`, `canHide`).
@@ -63,6 +63,16 @@ extension WorkbenchBoardViewModel {
             columnsError = WorkbenchesViewModel.boardColumnsMessage(error)
             return false
         }
+    }
+
+    /// Project setup's Board rows (#2731 §4.3): the stored definition's.
+    var editorColumns: [WorkbenchBoardKanban.Column] { WorkbenchBoardKanban.editorColumns(boardColumns) }
+
+    /// A Project setup row dropped on another of its status: it takes
+    /// that one's place. Another status's row changes nothing.
+    @discardableResult
+    func dropColumn(_ columnID: Int64, onto target: Int64) async -> Bool {
+        await editColumns { $0.move(columnID, onto: target); return nil }
     }
 
     /// What Delete Column asks before it goes: "N cards move to …", nil for

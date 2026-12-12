@@ -164,7 +164,11 @@ func TestApprovalHook_DaemonThatCannotWakeIsNotLogged(t *testing.T) {
 // changes an approval. A new caller elsewhere must install the hook: the
 // workbench merge settles chat proposals (internal/workbenchfolders/merge.go,
 // db.SettleAgentActionsTx) and its one caller, `workbench merge`, installs it
-// (TestWorkbenchMergeTellsNeedsApprovalOfClosedProposals).
+// (TestWorkbenchMergeTellsNeedsApprovalOfClosedProposals). The orchestrator
+// settles a gone turn's executing actions (internal/orchestrator/settle.go,
+// db.SettleAgentActionsTx): its callers are the daemon (its in-process hook)
+// and `ai query --compose orchestrator`, whose beginCompose installs it
+// (TestOrchestratorTurn_SettleTellsNeedsApproval).
 func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	writers := map[string]bool{"InsertAgentAction": true, "InsertInboxButtonProposal": true,
 		"TransitionAgentAction": true, "DismissAgentAction": true, "ApproveAgentActionWithArgs": true,
@@ -172,6 +176,9 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	allowed := func(path, writer string) bool {
 		if path == "internal/workbenchfolders/merge.go" {
 			return writer == "SettleAgentActionsTx" // the merge's close only
+		}
+		if path == "internal/orchestrator/settle.go" {
+			return writer == "SettleAgentActionsTx" // the interrupted-action settle only
 		}
 		return strings.HasPrefix(path, "internal/db/") || strings.HasPrefix(path, "internal/tools/") || path == "cmd/actions.go" ||
 			path == "internal/inboxfeed/act.go" || path == "internal/inboxfeed/act_approval.go"
@@ -204,4 +211,5 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	assert.Contains(t, callers, "internal/inboxfeed/act_approval.go")
 	assert.Contains(t, callers, "internal/tools/registry.go")
 	assert.Contains(t, callers, "internal/workbenchfolders/merge.go")
+	assert.Contains(t, callers, "internal/orchestrator/settle.go")
 }

@@ -52,8 +52,8 @@ Feature notes: `agent-actions.md`, `automations.md`, `built-in-automations.md`,
 Inventory: AGENT-01…07, AUTO-01…03, AUTO-06, AUTO-07, READ-01, READ-02, CHAT-02,
 CHAT-05, LIVE-01, EXT-05, MEM-01, MEM-08, QC-02, DEV-01, WATCHMAN-01…04.
 
-Entry points: synced message, mail, issue and page bodies; image descriptions and
-fetched link summaries (`internal/media`); meeting transcripts; external MCP tool
+Entry points: synced message, mail, issue and page bodies; image descriptions
+(`internal/media`); meeting transcripts; external MCP tool
 results; recipe text the owner did not write (workbench `.watchtower/automations/`).
 
 Sinks: the tool registry (`internal/tools`, `buildToolRegistry`) and its write tools
@@ -256,8 +256,6 @@ Outbound requests whose target an attacker can influence.
 
 Paths:
 ```
-internal/media/webfetch/
-internal/media/linkrule/
 internal/media/
 internal/netsec/
 internal/mcpoauth/discovery.go
@@ -273,16 +271,20 @@ Feature notes: `media-knowledge.md`, `quick-connections.md`,
 
 Inventory: KB-04, EXT-01, EXT-03.
 
-Entry points: links in synced messages and pages; image URLs; owner-added MCP server
-URLs and their OAuth metadata; IMAP/CalDAV hosts.
+Entry points: file and attachment references in synced messages, pages and mail;
+owner-added MCP server URLs and their OAuth metadata; IMAP/CalDAV hosts. Links in
+synced content are not an entry point: Watchtower never opens one (KB-04).
 
-Sinks: `webfetch.Fetcher.Get` (redirects, dial), media downloads, credentialed
-clients.
+Sinks: media downloads by the source openers only (`internal/media/openers.go`,
+`slack_opener.go`, `confluence.go`, `mail.go`: each to its own source's API or file
+host with that account's credentials), credentialed clients.
 
-Strongest control: `linkrule.Fetchable` (ports 80/443, secret params/paths, synced and
-company hosts denied — KB-04) and a dialer `Control` that checks every resolved
-address against public ranges (`webfetch/addr.go`), including on redirects;
-`netsec` refuses a secret over cleartext except to loopback.
+Strongest control: no link from synced content is ever opened — discovery records
+none and `db.RecordMedia` refuses link and `url:` image rows, and a source scan fails
+any non-test file under `internal/media` that makes an HTTP request, dials or
+resolves (KB-04, `TestKB04_NoMediaPackageOpensArbitraryURLs`); the Slack opener sends
+the token only to the account's own Slack file hosts; `netsec` refuses a secret over
+cleartext except to loopback.
 
 ## data-lifecycle
 

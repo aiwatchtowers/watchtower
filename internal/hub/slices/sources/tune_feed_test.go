@@ -212,6 +212,18 @@ func TestTuneFeed_RefusesANonTuneConversation(t *testing.T) {
 	}
 }
 
+// The Watchman chat is served through the same record.
+func TestTuneFeed_ServesTheWatchmanChat(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, conv)
+	r.seed.turn(conv, "hub-K1", "How far?", "Two criteria left", "complete")
+	r.watch(conv)
+	if got, ok := r.records(t)[idStr(conv)]; !ok || len(got.Feed.Messages) != 2 {
+		t.Fatalf("record %+v", got)
+	}
+}
+
 func TestTuneFeed_RunningFollowsTheLock(t *testing.T) {
 	r := newTuneRig(t)
 	conv := r.seed.conversation("7")

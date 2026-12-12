@@ -61,33 +61,24 @@ struct SpecReviewFindingCard: View {
     }
 
     /// An As agreed finding as one row: chip, text, quiet Discuss and Not
-    /// useful, and a disclosure for its quotes. Once marked, the usual
-    /// controls take the buttons' place.
+    /// useful, and a disclosure for its quotes. Text that does not fit the
+    /// row goes below it at full width, never squeezed between the chip and
+    /// the buttons. Once marked, the usual controls take the buttons' place.
     private var compact: some View {
         let mark = model.marks[finding.key]?.state
         let unmarked = mark == nil || mark == .viewed
         return VStack(alignment: .leading, spacing: Spacing.regular) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                Button { quotesOpen.toggle() } label: {
-                    Image(systemName: quotesOpen ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: IconSize.chevron)
+            // One line beside the chip when it fits; a text with a line
+            // break never goes inline, where its first line would hide the rest.
+            ViewThatFits(in: .horizontal) {
+                if !text.contains(where: \.isNewline) {
+                    compactHead(showsButtons: unmarked && !commenting, inlineText: true)
                 }
-                .buttonStyle(.plain)
-                .help(quotesOpen ? "Hide the quotes" : "Show the quotes")
-                .accessibilityLabel(quotesOpen ? "Hide the quotes" : "Show the quotes")
-                HStack(spacing: Spacing.small) { chipViews(.asAgreed) }
-                Text(text).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Spacing.small)
-                if unmarked && !commenting {
-                    HStack(spacing: Spacing.compact) {
-                        ForEach(SpecReviewCardActions.buttons(for: .asAgreed, commentOnly: model.isLoop), id: \.self) {
-                            compactButton($0)
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(model.isAnswering)
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    compactHead(showsButtons: unmarked && !commenting, inlineText: false)
+                    Text(text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, IconSize.chevron + Spacing.compact)
                 }
             }
             if quotesOpen {
@@ -116,6 +107,32 @@ struct SpecReviewFindingCard: View {
         .padding(.vertical, Spacing.regular)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+    }
+
+    private func compactHead(showsButtons: Bool, inlineText: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+            Button { quotesOpen.toggle() } label: {
+                Image(systemName: quotesOpen ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: IconSize.chevron)
+            }
+            .buttonStyle(.plain)
+            .help(quotesOpen ? "Hide the quotes" : "Show the quotes")
+            .accessibilityLabel(quotesOpen ? "Hide the quotes" : "Show the quotes")
+            HStack(spacing: Spacing.small) { chipViews(.asAgreed) }.fixedSize()
+            if inlineText { Text(text).lineLimit(1) }
+            Spacer(minLength: Spacing.small)
+            if showsButtons {
+                HStack(spacing: Spacing.compact) {
+                    ForEach(SpecReviewCardActions.buttons(for: .asAgreed, commentOnly: model.isLoop), id: \.self) {
+                        compactButton($0)
+                    }
+                }
+                .controlSize(.small)
+                .disabled(model.isAnswering)
+            }
+        }
     }
 
     /// The card's quotes, source first; identified by position (two can share a label).

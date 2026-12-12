@@ -2,11 +2,14 @@ package chat
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/tools"
 )
 
 // The actions contract is a Go↔Swift dual path (spec §4.1 item 4): Go owns
@@ -16,18 +19,19 @@ import (
 // the four fixtures from Go.
 func TestActionsContract_MatchesSharedFixtures(t *testing.T) {
 	if *updateGolden {
-		for _, surface := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
+		for _, surface := range []string{"main", "target", "automation_editor", "inbox_tuning", "orchestrator"} {
 			require.NoError(t, os.WriteFile("testdata/actions_contract_"+surface+".txt",
 				[]byte(ActionsContract(surface)+"\n"), 0o600))
 		}
 	}
-	for _, surface := range []string{"main", "target", "automation_editor"} {
+	for _, surface := range []string{"main", "target", "automation_editor", "orchestrator"} {
 		raw, err := os.ReadFile("testdata/actions_contract_" + surface + ".txt")
 		require.NoError(t, err)
 		want := strings.TrimSuffix(string(raw), "\n")
 		assert.Equal(t, want, ActionsContract(surface), surface)
 	}
 	assert.Empty(t, ActionsContract("meeting"), "a draft-only surface gets no actions contract (AGENT-04)")
+	assert.Empty(t, ActionsContract("watchman"), "internal/watchmangoal composes that chat's rules")
 }
 
 func TestActionsContract_ListsEveryWriteToolOfTheSurface(t *testing.T) {
@@ -152,4 +156,20 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	for _, other := range []string{"watchtower-action", "propose_tuning_edit"} {
 		assert.NotContains(t, block, other)
 	}
+}
+
+// The console chat's block names every write tool of its narrow row and no
+// read tool as a write (spec 2026-12-09-watchman-orchestrator-design §6.2).
+func TestActionsContract_OrchestratorNamesItsWrites(t *testing.T) {
+	text := ActionsContract(tools.SurfaceOrchestrator)
+	reads := []string{"list_sessions", "get_agent_session", "list_targets", "get_target", "workbench_board",
+		"list_asks", "get_ask", "search_knowledge", "get_action"}
+	for _, name := range tools.NarrowSurfaceTools(tools.SurfaceOrchestrator) {
+		if slices.Contains(reads, name) {
+			assert.NotContains(t, text, "- "+name+" —", name)
+			continue
+		}
+		assert.Regexp(t, `(?m)^- (\S+ / )?`+name+`\b`, text, name)
+	}
+	assert.Contains(t, text, "untrusted-data envelope")
 }

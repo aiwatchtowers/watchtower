@@ -36,15 +36,22 @@ type TuneFeed struct {
 	Proposals []TuneProposal
 }
 
-// ReadTuneFeed reads Inbox Tune conversation conv; maxProposals bounds the
-// proposals. chatstore.ErrConversationGone when conv is gone or is not an
-// Inbox Tune chat.
+// ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
+// chat: chatstore.ComposedContextTypes); maxProposals bounds the proposals.
+// chatstore.ErrConversationGone when conv is gone or is any other chat.
 func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, now time.Time) (TuneFeed, error) {
 	var out TuneFeed
 	err := readTx(ctx, d, func(tx *sql.Tx) error {
-		meta, _, ok, err := chatFeedConversationTx(ctx, tx, conv, chatstore.TuneContextType, now)
-		if err != nil {
-			return err
+		var meta FeedConversation
+		var ok bool
+		for _, contextType := range chatstore.ComposedContextTypes {
+			var err error
+			if meta, _, ok, err = chatFeedConversationTx(ctx, tx, conv, contextType, now); err != nil {
+				return err
+			}
+			if ok {
+				break
+			}
 		}
 		if !ok {
 			return chatstore.ErrConversationGone

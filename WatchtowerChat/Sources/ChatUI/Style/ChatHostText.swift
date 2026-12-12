@@ -10,17 +10,21 @@ public struct ChatHostText: Equatable, Sendable {
     public var chooseSlackWorkspace: String
     /// A chat's built-in call whose args reached this device clipped: it offers no Allow here, so say where to answer.
     public var builtinCallCut: String
+    /// A Watchman proposal whose args reached this device clipped: no Approve here.
+    public var proposalCut: String
 
     public init(
         messageCut: String,
         artifactCut: String,
         chooseSlackWorkspace: String,
-        builtinCallCut: String = "This call is too long to show in full here — answer it where it is shown whole."
+        builtinCallCut: String = "This call is too long to show in full here — answer it where it is shown whole.",
+        proposalCut: String = "This proposal is too long to show in full here — answer it where it is shown whole."
     ) {
         self.messageCut = messageCut
         self.artifactCut = artifactCut
         self.chooseSlackWorkspace = chooseSlackWorkspace
         self.builtinCallCut = builtinCallCut
+        self.proposalCut = proposalCut
     }
 
     /// The lines with the machine's name in a sentence ("Acme Mac", "your tower").
@@ -29,7 +33,8 @@ public struct ChatHostText: Equatable, Sendable {
             messageCut: "This message is cut here; the whole text is on \(hostName).",
             artifactCut: "This artifact is cut here; the whole text is on \(hostName).",
             chooseSlackWorkspace: "Choose a workspace on \(hostName) before approving",
-            builtinCallCut: "This call is too long to show in full here — answer it on \(hostName)."
+            builtinCallCut: "This call is too long to show in full here — answer it on \(hostName).",
+            proposalCut: "This proposal is too long to show in full here — answer it on \(hostName)."
         )
     }
 

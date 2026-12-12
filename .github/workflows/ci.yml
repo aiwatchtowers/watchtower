@@ -151,7 +151,7 @@ jobs:
               - 'docs/guide/reference/keyboard-shortcuts.md'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
-              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,ideas,inbox,inboxfeed,instructions,jira,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman}/testdata/**'
+              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,ideas,inbox,inboxfeed,instructions,jira,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/tower/api/testdata/**'
               - 'internal/db/schema.sql'
@@ -247,7 +247,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
     env:
       # No -trimpath for golangci-lint: cgo files cached by another checkout keep //line paths into it (#2403).
-      GOFLAGS: ""
+      GOFLAGS: -trimpath=false
     steps:
       - uses: actions/checkout@v4
 
@@ -264,6 +264,14 @@ jobs:
       - name: Install libssl-dev
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
+
+      # The runner clears RUNNER_TEMP between jobs. Without -trimpath, Go
+      # otherwise retains a separate set of lint archives per runner checkout.
+      - name: Isolate the self-hosted lint build cache
+        if: runner.environment == 'self-hosted'
+        run: |
+          lint_cache=$(mktemp -d "$RUNNER_TEMP/watchtower-go-lint.XXXXXXXX")
+          printf 'GOCACHE=%s\n' "$lint_cache" >> "$GITHUB_ENV"
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v7
@@ -820,13 +828,13 @@ jobs:
       # Three concurrent xctest processes (six on the Mac's 16 cores) over
       # round-robin slices of the test classes (see the script): serially the
       # suite took ~5 min (2026-10-13).
-      # LANE_TIMEOUT: the script kills a lane hung past it and prints its log
-      # (the step's own timeout would kill the script with every log unread).
-      # One phase of lanes; a lane's 10 minutes fit the step's 25.
+      # The watchdog stops an over-budget lane and prints its log. GitHub's
+      # three lanes were still finishing tests at the 600s cutoff (#2737).
+      # Give them 15 minutes within the 25-minute step. Six local lanes keep 10.
       - name: Test
         timeout-minutes: 25
         env:
-          LANE_TIMEOUT: "600"
+          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '900' }}
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}

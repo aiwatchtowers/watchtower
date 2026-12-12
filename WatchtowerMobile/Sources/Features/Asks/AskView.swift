@@ -28,6 +28,13 @@ struct AskView: View {
         ))
     }
 
+    /// On a model already in use: the screenshot tour opens a form on the
+    /// page it walked to.
+    init(replica: WorkbenchReplicaModel, model: AskViewModel) {
+        self.replica = replica
+        _model = State(initialValue: model)
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             if let form = model.form(snapshot: replica.snapshot, now: context.date),
@@ -61,10 +68,27 @@ struct AskView: View {
         env.activeHubID.map { .ask(hubID: $0, askID: model.askID) }
     }
 
+    /// The scroll anchor at the top of the form: the header with the page
+    /// counter, the question right under it.
+    private static let formTop = "ask-form-top"
+
     private func content(_ form: AskFormModel, ask: OwnerAsk) -> some View {
+        ScrollViewReader { proxy in
+            scrollingForm(form, ask: ask)
+                // Next question and Previous sit in the pinned bar; on a long
+                // review the owner may be far down the document, so a page
+                // change brings the new question into view (#1260).
+                .onChange(of: model.page) {
+                    withAnimation { proxy.scrollTo(Self.formTop, anchor: .top) }
+                }
+        }
+    }
+
+    private func scrollingForm(_ form: AskFormModel, ask: OwnerAsk) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.large) {
                 AskHeaderView(form: form)
+                    .id(Self.formTop)
                 if let context = form.agentContext {
                     // A new round or a new message starts folded.
                     AskAgentContextView(context: context)
@@ -300,8 +324,10 @@ struct AskStatusRow: View {
     }
 }
 
-/// Send (or Next question on a question page that is not the last), or
-/// Request changes and Approve on a review (mockup 10); the footer.
+/// Send (or Next question on a question page that is not the last, and
+/// Previous after the first, on a review's questions too), or
+/// Request changes and Approve on a review (mockup 10) — Request changes and
+/// Send answer on a verdict-optional one (#1260); the footer.
 private struct AskSendBar: View {
     let form: AskFormModel
     let ask: OwnerAsk
@@ -310,7 +336,7 @@ private struct AskSendBar: View {
     var body: some View {
         VStack(spacing: 0) {
             actions
-            if let page = form.question, page.index > 0, form.review == nil {
+            if form.hasPreviousQuestion {
                 Button(AskText.previous) { model.previous() }
                     .frame(minHeight: PhoneMetrics.minTouch)
             }
@@ -325,7 +351,7 @@ private struct AskSendBar: View {
     @ViewBuilder private var actions: some View {
         if form.review != nil {
             reviewBar
-        } else if let page = form.question, !page.isLast {
+        } else if let page = form.question, form.hasNextQuestion {
             PrimaryActionBar(primary: BarAction(title: AskText.next) { model.next(of: page.count) })
         } else {
             PrimaryActionBar(primary: BarAction(title: AskText.send, isEnabled: form.canSend) {
@@ -335,11 +361,18 @@ private struct AskSendBar: View {
     }
 
     /// A review's bar (#1787): the note always in view above Request
-    /// changes · Approve, riding over the keyboard; Request changes waits
-    /// for a note or a comment and says so.
+    /// changes · Approve (· Send answer on a verdict-optional review, which
+    /// sends the answers with no verdict), riding over the keyboard; Request
+    /// changes waits for a note or a comment and says so. A review with more
+    /// than one question pages them like a question ask: Next question here,
+    /// Previous under the bar (#1260).
     private var reviewBar: some View {
         BottomActionBar {
             VStack(alignment: .leading, spacing: Spacing.regular) {
+                if let page = form.question, form.hasNextQuestion {
+                    Button(AskText.next) { model.next(of: page.count) }
+                        .buttonStyle(SecondaryActionStyle())
+                }
                 AskNoteField(form: form, model: model, lines: 1...4)
                 if let hint = form.requestChangesHint {
                     Text(hint).font(TypeScale.meta).foregroundStyle(.secondary)
@@ -356,12 +389,12 @@ private struct AskSendBar: View {
         Button(AskText.requestChanges) { verdict(.changes) }
             .buttonStyle(SecondaryActionStyle())
             .disabled(!form.canRequestChanges)
-        Button(AskText.approve) { verdict(.approved) }
+        Button(form.reviewPrimaryTitle) { verdict(form.isVerdictOptional ? nil : .approved) }
             .buttonStyle(ProminentActionStyle())
-            .disabled(!form.canSendVerdict)
+            .disabled(!form.canSendReviewPrimary)
     }
 
-    private func verdict(_ verdict: OwnerAskAnswer.Verdict) {
+    private func verdict(_ verdict: OwnerAskAnswer.Verdict?) {
         Task { await model.review(verdict, ask) }
     }
 }

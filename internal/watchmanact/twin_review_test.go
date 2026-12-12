@@ -577,12 +577,18 @@ func TestTwin_ReviewCodeNoChangesDropsItem(t *testing.T) {
 // its document and queues its review_doc item.
 func (e *twinEnv) reviewAsk(snapshot string) (askID, itemID int64) {
 	e.t.Helper()
+	return e.reviewAskOf(snapshot, `{}`, "plan")
+}
+
+// reviewAskOf is reviewAsk with payload and docType as the ask's.
+func (e *twinEnv) reviewAskOf(snapshot, payload, docType string) (askID, itemID int64) {
+	e.t.Helper()
 	e.must(e.db.WithTx(func(tx *sql.Tx) error {
 		var err error
 		askID, _, err = e.db.InsertOwnerAsk(tx, db.OwnerAsk{
 			WorkbenchID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
 			TargetID: sql.NullInt64{Int64: e.target, Valid: true}, Kind: asks.KindReview, Title: "Review the export plan",
-			Payload: `{}`, DocPath: "docs/plan.md", DocSnapshot: snapshot, DocType: "plan",
+			Payload: payload, DocPath: "docs/plan.md", DocSnapshot: snapshot, DocType: docType,
 		})
 		return err
 	}))
@@ -744,6 +750,84 @@ func TestTwin_ReviewDocLoopReopenedReleases(t *testing.T) {
 	}
 	if status, _ := e.askAnswer(askID); status != "open" {
 		t.Fatalf("ask = %s, want open", status)
+	}
+}
+
+const twoQuestions = `{"questions":[{"id":"a","question":"Which store?","options":[{"label":"SQLite"},{"label":"Files"}]},` +
+	`{"id":"b","question":"Keep the cache?","options":[{"label":"Yes"},{"label":"No"}]}]}`
+
+// wantParkedUntouched checks the item parked with reason, the ask open with
+// no answer and no marks, and no model call.
+func (e *twinEnv) wantParkedUntouched(askID, itemID int64, reason string) {
+	e.t.Helper()
+	it := e.item(itemID)
+	if it.State != "done" || it.Outcome != OutcomeParked || it.ParkReason != reason {
+		e.t.Fatalf("item = %s/%q park %q (error %q), want parked with %q", it.State, it.Outcome, it.ParkReason, it.Error, reason)
+	}
+	a, err := e.db.GetOwnerAskByID(askID)
+	e.must(err)
+	if a.Status != "open" || a.Answer != "" {
+		e.t.Fatalf("ask = %s answer %q, want open and unanswered", a.Status, a.Answer)
+	}
+	if m := e.marks(askID); len(m) != 0 {
+		e.t.Fatalf("marks = %+v, want none", m)
+	}
+	if n := e.decideCalls(); n != 0 {
+		e.t.Fatalf("%d model calls, want none", n)
+	}
+}
+
+// A verdict-optional review (questions, doc_type other) is parked for the
+// owner: its context is in the document the twin's decide does not read.
+func TestTwinParksAVerdictOptionalReview(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAskOf(planDoc, twoQuestions, "other")
+	e.run()
+	e.wantParkedUntouched(askID, itemID, reasonDocContextUnread)
+}
+
+// A spec review with questions is parked: the twin's verdict would leave
+// the questions unanswered and the ask unreadable.
+func TestTwinParksASpecReviewWithQuestions(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAskOf(planDoc, oneQuestion, "spec")
+	e.specReview(askID, "done", "", specResult(t))
+	e.run()
+	e.wantParkedUntouched(askID, itemID, reasonReviewQuestionsOwners)
+}
+
+// A spec review with questions whose review is still running is released
+// by the park's loop re-read (loopReopened), no attempt spent and nothing
+// written, and parked once the review ends.
+func TestTwinReleasesASpecReviewWithQuestionsWhileItsLoopRuns(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAskOf(planDoc, oneQuestion, "spec")
+	e.specReview(askID, "running", "", "")
+	e.run()
+	if it := e.item(itemID); it.State != "queued" || it.Outcome != "" || it.Attempts != 0 {
+		t.Fatalf("item = %s/%q attempts %d, want released", it.State, it.Outcome, it.Attempts)
+	}
+	if a, err := e.db.GetOwnerAskByID(askID); err != nil || a.Status != "open" || a.Answer != "" {
+		t.Fatalf("ask = %+v (%v), want open and unanswered", a, err)
+	}
+	e.specReview(askID, "done", "", specResult(t))
+	e.pastBackoff()
+	e.run()
+	e.wantParkedUntouched(askID, itemID, reasonReviewQuestionsOwners)
+}
+
+// The park comes before the spec review is read: a read that fails (not
+// NotFound) still parks a verdict-optional review instead of failing it.
+func TestTwinParksBeforeReadingTheSpecReview(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAskOf(planDoc, twoQuestions, "other")
+	was := readSpecReview
+	t.Cleanup(func() { readSpecReview = was })
+	readSpecReview = func(*db.DB, int64) (*db.SpecReview, error) { return nil, errors.New("spec review unreadable") }
+	e.run()
+	e.wantParkedUntouched(askID, itemID, reasonDocContextUnread)
+	if it := e.item(itemID); it.Attempts > 1 {
+		t.Fatalf("attempts = %d, want the park on the first", it.Attempts)
 	}
 }
 

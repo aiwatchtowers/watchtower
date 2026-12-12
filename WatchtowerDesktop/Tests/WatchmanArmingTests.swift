@@ -1,4 +1,5 @@
 import DesignKit
+import GRDB
 import SwiftUI
 import ViewInspector
 import XCTest
@@ -22,6 +23,10 @@ private final class ArmingRunner: CLIRunnerProtocol, @unchecked Sendable {
     /// The same for the next arm (not a check).
     private var armGate: AsyncGate?
     let armEntered = AsyncGate()
+
+    /// What the CLI writes, run before a verb returns; gets the verb's args.
+    private var write: (@Sendable ([String]) -> Void)?
+    func onVerb(_ write: @escaping @Sendable ([String]) -> Void) { lock.withLock { self.write = write } }
 
     init(status: String) { statusJSON = status }
 
@@ -71,6 +76,7 @@ private final class ArmingRunner: CLIRunnerProtocol, @unchecked Sendable {
             armEntered.release()
             await gate.wait()
         }
+        lock.withLock { write }?(args)
         return lock.withLock {
             calls.append(args)
             let key = args.contains("--check") ? "check" : args[1]
@@ -98,8 +104,30 @@ final class WatchmanArmingTests: XCTestCase {
 
     private func center(_ runner: ArmingRunner) async -> WatchmanCenter {
         let center = WatchmanCenter(runner: runner)
+        // A session with its goal, in no project: the sheet drafts nothing
+        // and asks for no settings (`WatchmanArmSheetTests` has those).
+        center.readGoalSnapshot = { scope, _ in
+            WatchmanGoalSnapshot(scope: scope, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
+        }
+        center.readTrayStandings = { Dictionary(uniqueKeysWithValues: (1...100).map { ($0, .ready(mergesMain: false)) }) }
         await center.load()
         return center
+    }
+
+    /// The confirmed hand-over of a session: its goal travels on stdin.
+    private static func handOver(_ id: Int64) -> [String] {
+        ["watchman", "arm", "--session", String(id), "--hand-over-file", "-", "--json"]
+    }
+
+    /// What that stdin holds; the instruction's key only when it is passed.
+    private static func handOverBody(instruction: String? = nil) -> NSDictionary {
+        var body: [String: Any] = ["target_id": 9, "goal": "Ship it", "criteria": ["Tests pass"], "revision": 3]
+        body["instruction"] = instruction
+        return body as NSDictionary
+    }
+
+    private static func json(_ text: String?) throws -> NSDictionary {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(text).utf8)) as? NSDictionary)
     }
 
     /// A workbench not learned: the sheet shows the estimate, the D21 line
@@ -119,7 +147,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(runner.verbs, [["watchman", "arm", "--session", "5", "--check", "--json"]])
         let sheet = try XCTUnwrap(center.sheet)
         XCTAssertEqual(sheet.scope, .session(5))
-        XCTAssertEqual(sheet.content.title, "Hand acme-api to Watchman?")
+        XCTAssertEqual(sheet.content.title, "Hand #5 to Watchman?")
         XCTAssertEqual(sheet.content.mode, .firstTime)
         let lines = sheet.content.lines.map(\.text)
         XCTAssertTrue(lines.contains(Copy.analyticsLine))
@@ -131,8 +159,9 @@ final class WatchmanArmingTests: XCTestCase {
         runner.setStatus(Self.sessionArmed)
         await center.confirmShown()
         XCTAssertNil(center.sheet)
-        // An untouched empty field: no instruction flag.
-        XCTAssertEqual(runner.verbs.filter { !$0.contains("--check") }, [["watchman", "arm", "--session", "5", "--json"]])
+        XCTAssertEqual(runner.verbs.filter { !$0.contains("--check") }, [Self.handOver(5)])
+        // An untouched empty field: no instruction.
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody())
         XCTAssertEqual(WatchmanArmControl.arming(.session(5), in: center.lastStatus), .armed)
         // The reply's D21 line stays visible under the control.
         XCTAssertEqual(center.armNotices[.session(5)], Copy.analyticsLine)
@@ -157,7 +186,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertNil(center.sheet)
         XCTAssertEqual(Array(runner.invocations.suffix(3)), [
             ["watchman", "arm", "--session", "5", "--check", "--json"],
-            ["watchman", "arm", "--session", "5", "--json"],
+            Self.handOver(5),
             ["watchman", "status", "--json"]
         ])
         XCTAssertEqual(WatchmanArmControl.arming(.session(5), in: center.lastStatus), .armed)
@@ -526,8 +555,8 @@ final class WatchmanArmingTests: XCTestCase {
              "armed":[{"scope":"target","id":4},{"scope":"session","id":9}],
              "armed_sessions":[{"id":9,"target":4},{"id":8,"target":4}]}
             """#)
-        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(9), in: status), Copy.viaTargetHelp(target: 4, direct: true))
-        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(8), in: status), Copy.viaTargetHelp(target: 4, direct: false))
+        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(9), in: status), Copy.viaTargetHelp(targets: [4], direct: true))
+        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(8), in: status), Copy.viaTargetHelp(targets: [4], direct: false))
     }
 
     /// Every running session is armed only as an explicit set: an empty
@@ -598,11 +627,11 @@ final class WatchmanArmingTests: XCTestCase {
              "armed":[{"scope":"target","id":4},{"scope":"session","id":9}],
              "armed_sessions":[{"id":9,"target":4},{"id":8,"target":4}]}
             """#)
-        XCTAssertEqual(WatchmanArmControl.directUnderTarget(.session(9), in: status), 4)
-        XCTAssertNil(WatchmanArmControl.directUnderTarget(.session(8), in: status))
-        XCTAssertFalse(Copy.viaTargetHelp(target: 4, direct: true).contains("this session here"))
-        XCTAssertTrue(Copy.viaTargetHelp(target: 4, direct: true).contains("Take back here removes the direct hand-over"))
-        XCTAssertEqual(Copy.takeBackDirectHelp(target: 4),
+        XCTAssertEqual(WatchmanArmControl.directUnderTargets(.session(9), in: status), [4])
+        XCTAssertEqual(WatchmanArmControl.directUnderTargets(.session(8), in: status), [])
+        XCTAssertFalse(Copy.viaTargetHelp(targets: [4], direct: true).contains("this session here"))
+        XCTAssertTrue(Copy.viaTargetHelp(targets: [4], direct: true).contains("Take back here removes the direct hand-over"))
+        XCTAssertEqual(Copy.takeBackDirectHelp(targets: [4]),
                        "Takes back only this session's own hand-over; #4 still hands it to Watchman")
     }
 
@@ -630,7 +659,7 @@ final class WatchmanArmingTests: XCTestCase {
         await center.handTo(.session(1), workbench: "acme")
         XCTAssertEqual(center.sheet?.sessions, [1])
         await center.confirmShown()
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "1", "--json"])
+        XCTAssertEqual(runner.verbs.last, Self.handOver(1))
 
         // Learned, no warning: the short sheet, still without --only.
         let learned = real.replacingOccurrences(of: #""first_time": true"#, with: #""first_time": false"#)
@@ -641,7 +670,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.content.mode, .short)
         await center.confirmShown()
         XCTAssertNil(center.sheet)
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "1", "--json"])
+        XCTAssertEqual(runner.verbs.last, Self.handOver(1))
         await center.handTo(.target(4), workbench: "acme")
         await center.confirmShown()
         XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--target", "4", "--json"])
@@ -691,8 +720,8 @@ final class WatchmanArmingTests: XCTestCase {
 
     private static let learnedCheck = #"{"ok":true,"first_time":false,"sessions":[5]}"#
 
-    /// Hand over with text: `arm --session N --instructions-file -`, the
-    /// text on stdin; the next sheet pre-fills it.
+    /// Hand over with text: `arm --session N --hand-over-file -`, the text
+    /// on stdin with the goal; the next sheet pre-fills it.
     func testHandOverWithTextGoesOnStdin() async throws {
         let runner = ArmingRunner(status: Self.unarmed)
         runner.reply("check", Self.learnedCheck)
@@ -702,8 +731,9 @@ final class WatchmanArmingTests: XCTestCase {
         runner.setStatus(Self.armedWith(5, instructions: "ship task 3 only"))
         await center.confirmShown("ship task 3 only")
         XCTAssertNil(center.sheet)
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--instructions-file", "-", "--json"])
-        XCTAssertEqual(runner.stdinCalls.map(\.text), ["ship task 3 only"])
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(runner.stdinCalls.count, 1)
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(instruction: "ship task 3 only"))
         XCTAssertEqual(center.instructions[.session(5)], "ship task 3 only")
 
         // Taken back, handed over again: the stored text pre-fills (D7).
@@ -713,7 +743,7 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "ship task 3 only")
     }
 
-    /// A single scope's empty field passes the flag only when the owner
+    /// A single scope's empty field passes the instruction only when the owner
     /// emptied a stored text; an untouched empty field passes none.
     func testEmptyFieldClearsOnlyAStoredText() async throws {
         let runner = ArmingRunner(status: Self.armedWith(5, instructions: "ship task 3 only"))
@@ -725,14 +755,14 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "ship task 3 only")
         XCTAssertEqual(center.sheet?.stored, "ship task 3 only")
         await center.confirmShown("  \n")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--instructions-file", "-", "--json"])
-        XCTAssertEqual(runner.stdinCalls.last?.text, "", "an empty file clears it")
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(instruction: ""), "an empty text clears it")
 
         await center.handTo(.session(6), workbench: "acme-api")
         XCTAssertEqual(center.sheet?.instruction, "")
         await center.confirmShown("")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "6", "--json"])
-        XCTAssertEqual(runner.stdinCalls.count, 1)
+        XCTAssertEqual(runner.verbs.last, Self.handOver(6))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody())
 
         typealias Center = WatchmanCenter
         XCTAssertEqual(Center.instructionFlag("x", stored: "", tray: false), "x")
@@ -782,7 +812,8 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "")
         XCTAssertNil(center.sheet?.stored)
         await center.confirmShown("")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--json"], "no flag: nothing cleared")
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(), "no instruction: nothing cleared")
 
         await center.editInstruction(.target(4))
         XCTAssertNil(center.sheet?.stored)
@@ -817,8 +848,8 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(center.sheet?.instruction, "old text")
         XCTAssertNil(center.sheet?.stored)
         await center.confirmShown("")
-        XCTAssertEqual(runner.verbs.last, ["watchman", "arm", "--session", "5", "--json"], "no flag: nothing cleared")
-        XCTAssertEqual(runner.stdinCalls.count, 0)
+        XCTAssertEqual(runner.verbs.last, Self.handOver(5))
+        XCTAssertEqual(try Self.json(runner.stdinCalls.last?.text), Self.handOverBody(), "no instruction: nothing cleared")
     }
 
     /// One sheet per open: a second press while the read runs does
@@ -1099,7 +1130,8 @@ final class WatchmanArmingTests: XCTestCase {
         await center.confirmShown("ship task 3 only")
         XCTAssertNil(center.sheet)
         XCTAssertNil(center.sheetError)
-        XCTAssertEqual(runner.stdinCalls.map(\.text), ["ship task 3 only", "ship task 3 only"])
+        let sent = Self.handOverBody(instruction: "ship task 3 only")
+        XCTAssertEqual(try runner.stdinCalls.map { try Self.json($0.text) }, [sent, sent])
     }
 
     /// While a confirm runs the sheet's buttons wait and the confirm shows
@@ -1185,6 +1217,395 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(runner.verbs.count, checks, "no recheck, no arm")
         XCTAssertNotNil(center.sheet)
     }
+
+    // MARK: - Take back and Undo (spec 2026-12-09-watchman-mode §4)
+
+    /// A center that follows a database with one agent session, armed with
+    /// a goal of 1/2. The runner writes the row as the CLI would.
+    nonisolated private static let takenAt = "2026-12-09T02:00:00.123456789Z"
+
+    private struct Held {
+        let center: WatchmanCenter
+        let runner: ArmingRunner
+        let pool: DatabasePool
+        let time: StepSleep
+        let session: Int64
+        let target: Int64
+    }
+
+    private func held(viaTarget: Bool = false) async throws -> Held {
+        let (pool, path) = try TestDatabase.createPool()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        let (session, target) = try await pool.write { db -> (Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met", "open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: target)
+            try TestDatabase.armWatchman(db, viaTarget ? "target" : "session", viaTarget ? target : session)
+            return (session, target)
+        }
+        let runner = ArmingRunner(status: Self.unarmed)
+        runner.onVerb { args in
+            try? pool.write { db in
+                if args[1] == "disarm" { try Self.disarm(db, session) }
+                if args.contains("--undo-take-back") { try TestDatabase.armWatchman(db, "session", session) }
+            }
+        }
+        runner.reply("disarm", #"{"ok":true,"armed":[],"error":"","taken_at":"\#(Self.takenAt)"}"#)
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: runner) { try await time.sleep($0) }
+        center.observeArming(pool: pool)
+        await untilObserved { center.armings != nil }
+        return Held(center: center, runner: runner, pool: pool, time: time, session: session, target: target)
+    }
+
+    nonisolated private static func disarm(_ db: Database, _ session: Int64) throws {
+        try db.execute(sql: "DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?", arguments: [session])
+    }
+
+    nonisolated private static func disarmTarget(_ db: Database, _ target: Int64) throws {
+        try db.execute(sql: "DELETE FROM watchman_arming WHERE scope = 'target' AND ref_id = ?", arguments: [target])
+    }
+
+    private func control(_ held: Held) -> WatchmanArmControl {
+        WatchmanArmControl(center: held.center, scope: .session(held.session), workbench: "acme", style: .strip)
+    }
+
+    func testTakeBackUndoRearms() async throws {
+        let h = try await held()
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [])
+        XCTAssertEqual(h.center.takeBackToast,
+                       WatchmanTakeBackToast(sessionID: h.session, phase: .offered, takenAt: Self.takenAt))
+        let bar = WatchmanTakeBackBar(center: h.center)
+        XCTAssertNoThrow(try bar.inspect().find(text: "Session is yours"))
+
+        try bar.inspect().find(button: "Undo").tap()
+        await untilObserved { h.center.takeBackToast == nil }
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        let id = String(h.session)
+        XCTAssertEqual(h.runner.verbs, [["watchman", "disarm", "--session", id, "--json"],
+                                        ["watchman", "arm", "--undo-take-back", "--taken-at", Self.takenAt,
+                                         "--session", id, "--json"]])
+        XCTAssertTrue(h.center.armingHere.isEmpty)
+    }
+
+    func testUndoRefusalShown() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        h.runner.onVerb { _ in }
+        h.runner.reply("arm", #"{"ok":false,"armed":[],"error":"Too late to undo"}"#, exitCode: 1)
+        do {
+            try await h.center.undoTakeBack(sessionID: h.session)
+            XCTFail("a refused Undo throws")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Too late to undo")
+        }
+        XCTAssertEqual(h.center.heldSessions, [], "the session stays the owner's")
+        let bar = WatchmanTakeBackBar(center: h.center)
+        XCTAssertNoThrow(try bar.inspect().find(text: "Too late to undo"))
+        XCTAssertThrowsError(try bar.inspect().find(button: "Undo"))
+        await h.time.pass(WatchmanCenter.toastDuration)
+        await untilObserved { h.center.takeBackToast == nil }
+    }
+
+    /// The Undo's reply is lost but its row is back: it worked.
+    func testUndoThatLandedDespiteAnErrorIsDone() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        h.runner.reply("arm", "", exitCode: 1, stderr: "killed")
+        try await h.center.undoTakeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNil(h.center.takeBackToast)
+    }
+
+    /// Another client handed the session over first: the row is there, but
+    /// this Undo was refused, and the bar says so.
+    func testUndoRefusedWhileAnotherClientRearmedIsShown() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        h.runner.reply("arm", #"{"ok":false,"armed":[],"error":"Already with Watchman"}"#, exitCode: 1)
+        do {
+            try await h.center.undoTakeBack(sessionID: h.session)
+            XCTFail("a refused Undo throws")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Already with Watchman")
+        }
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNoThrow(try WatchmanTakeBackBar(center: h.center).inspect().find(text: "Already with Watchman"))
+    }
+
+    /// Undo armed the session again but its guard may be missing: the strip
+    /// says what the reply warns of, as after any hand-over.
+    func testUndoShowsTheRepliesWarnings() async throws {
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        let json = #"{"ok":true,"armed":[],"hooks_warning":"hooks are not installed","sidecar_error":"disk full"}"#
+        h.runner.reply("arm", json)
+        try await h.center.undoTakeBack(sessionID: h.session)
+        XCTAssertNil(h.center.takeBackToast)
+        let reply = try JSONDecoder().decode(WatchmanArmReply.self, from: Data(json.utf8))
+        let notice = try XCTUnwrap(Copy.armedNotice(reply))
+        XCTAssertTrue(notice.contains("hooks are not installed") && notice.contains(Copy.sidecarNote), notice)
+        XCTAssertNoThrow(try control(h).inspect().find(text: notice))
+    }
+
+    /// The Take back's reply is lost (the CLI was killed) but the row is
+    /// gone: it worked, but nothing names the Take back an Undo would put
+    /// back, so none is offered (the last one can be another client's).
+    func testTakeBackWithoutTakenAtOffersNoUndo() async throws {
+        let h = try await held()
+        h.runner.reply("disarm", "", exitCode: -1)
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [])
+        XCTAssertEqual(h.center.takeBackToast, WatchmanTakeBackToast(sessionID: h.session, phase: .offered))
+        XCTAssertNil(h.center.armNotices[.session(h.session)])
+        let bar = WatchmanTakeBackBar(center: h.center)
+        XCTAssertNoThrow(try bar.inspect().find(text: "Session is yours"))
+        XCTAssertThrowsError(try bar.inspect().find(button: "Undo"))
+        let calls = h.runner.verbs.count
+        try await h.center.undoTakeBack(sessionID: h.session)
+        XCTAssertEqual(h.runner.verbs.count, calls)
+    }
+
+    /// A finished session whose merge Watchman still has: its own row stays,
+    /// so Take back does; its terminal and Workchat are not replaced, and no
+    /// Undo is offered (Go refuses it for a finished session).
+    func testFinishedSessionKeepsTakeBackAndItsPanes() async throws {
+        let h = try await held()
+        try await h.pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                           arguments: [h.session])
+        }
+        await untilObserved { h.center.heldSessions?.isEmpty == true }
+        XCTAssertTrue(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.takeBack))
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNil(h.center.takeBackToast)
+    }
+
+    /// `held()`, its target armed too, and the session finished.
+    private func finishedUnderArmedTarget() async throws -> Held {
+        let h = try await held()
+        try await h.pool.write { db in
+            try TestDatabase.armWatchman(db, "target", h.target)
+            try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                           arguments: [h.session])
+        }
+        await untilObserved {
+            let state = h.center.armedState(sessionID: h.session)
+            return state.isFinished && state.targets == [h.target]
+        }
+        return h
+    }
+
+    /// The armed target still lets Watchman merge for a finished session:
+    /// the menu says so before Take back and a notice after it, when the
+    /// session itself shows no mark any more.
+    func testFinishedSessionUnderAnArmedTargetNamesItBeforeAndAfterTakeBack() async throws {
+        let h = try await finishedUnderArmedTarget()
+        XCTAssertEqual(h.center.heldSessions, [], "it keeps its terminal")
+        XCTAssertNoThrow(try control(h).inspect().find(text: "Also handed over through #\(h.target): take it back on its panel too"))
+
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNil(h.center.takeBackToast, "no Undo for a finished session")
+        let notice = "#\(h.target) is still handed over: take it back on its panel too, or Watchman keeps working on it"
+        XCTAssertEqual(h.center.armNotice(.session(h.session)), notice)
+        XCTAssertNoThrow(try control(h).inspect().find(text: notice))
+    }
+
+    /// The same when the reply is lost, or another client took the session
+    /// back first: the row is gone and the target still covers it.
+    func testFinishedSessionNamesItsTargetWhateverTheReply() async throws {
+        let replies = ["", #"{"ok":false,"error":"the session was not handed to Watchman"}"#]
+        for reply in replies {
+            let h = try await finishedUnderArmedTarget()
+            h.runner.reply("disarm", reply, exitCode: 1)
+            try await h.center.takeBack(sessionID: h.session)
+            XCTAssertEqual(h.center.armNotice(.session(h.session)), Copy.targetsStillArmed([h.target]), reply)
+            XCTAssertNil(h.center.takeBackToast, reply)
+        }
+    }
+
+    /// A parent and its child are both armed: each lets Watchman merge by
+    /// itself. The menu and the notice name both; the notice follows the
+    /// arming until neither is left, and the command's own line stays.
+    func testTheNoticeAfterTakeBackFollowsTheTargetsStillArmed() async throws {
+        let h = try await finishedUnderArmedTarget()
+        let scope = WatchmanArmScope.session(h.session)
+        let parent = try await h.pool.write { db -> Int64 in
+            let project = try XCTUnwrap(try Int64.fetchOne(db, sql: "SELECT project_id FROM targets WHERE id = ?",
+                                                           arguments: [h.target]))
+            let parent = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try db.execute(sql: "UPDATE targets SET parent_id = ? WHERE id = ?", arguments: [parent, h.target])
+            try TestDatabase.armWatchman(db, "target", parent, at: "2026-12-09T04:00:00Z")
+            return parent
+        }
+        await untilObserved { h.center.armedState(sessionID: h.session).targets == [h.target, parent] }
+        XCTAssertNoThrow(try control(h).inspect().find(text: Copy.alsoThroughTargets([h.target, parent])))
+
+        h.runner.reply("disarm", #"{"ok":true,"sidecar_error":"disk full","taken_at":"\#(Self.takenAt)"}"#)
+        try await h.center.takeBack(sessionID: h.session)
+        let both = "\(Copy.targetsStillArmed([h.target, parent]))\n\(Copy.takeBackSidecarNote)"
+        XCTAssertEqual(h.center.armNotice(scope), both)
+        XCTAssertNoThrow(try control(h).inspect().find(text: both))
+
+        try await h.pool.write { try Self.disarmTarget($0, h.target) }
+        let one = "\(Copy.targetsStillArmed([parent]))\n\(Copy.takeBackSidecarNote)"
+        await untilObserved { h.center.armNotice(scope) == one }
+        try await h.pool.write { try Self.disarmTarget($0, parent) }
+        await untilObserved { h.center.armNotice(scope) == Copy.takeBackSidecarNote }
+    }
+
+    /// The target was taken back while the session's Take back ran: the
+    /// notice does not name it.
+    func testATargetTakenBackMeanwhileIsNotNamed() async throws {
+        let h = try await finishedUnderArmedTarget()
+        let (pool, session, target) = (h.pool, h.session, h.target)
+        h.runner.onVerb { _ in
+            try? pool.write { db in
+                try Self.disarm(db, session)
+                try Self.disarmTarget(db, target)
+            }
+        }
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertNil(h.center.armNotice(.session(h.session)))
+    }
+
+    /// The session finished while its Take back ran: its armed target keeps
+    /// the merge, so the notice names it and nothing says it is the owner's.
+    func testASessionFinishedDuringTakeBackNamesItsTarget() async throws {
+        let h = try await held()
+        try await h.pool.write { try TestDatabase.armWatchman($0, "target", h.target) }
+        await untilObserved { h.center.armedState(sessionID: h.session).targets == [h.target] }
+        let (pool, session) = (h.pool, h.session)
+        h.runner.onVerb { _ in
+            try? pool.write { db in
+                try Self.disarm(db, session)
+                try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                               arguments: [session])
+            }
+        }
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.armNotice(.session(h.session)), Copy.targetsStillArmed([h.target]))
+        XCTAssertNil(h.center.takeBackToast)
+    }
+
+    /// Take back failed with the row still there: only the failure shows.
+    func testFailedTakeBackOfAFinishedSessionSaysOnlyWhy() async throws {
+        let h = try await finishedUnderArmedTarget()
+        h.runner.onVerb { _ in }
+        h.runner.reply("disarm", "", exitCode: 1, stderr: "error: opening database: locked")
+        do {
+            try await h.center.takeBack(sessionID: h.session)
+            XCTFail("a failed Take back throws")
+        } catch {
+            XCTAssertEqual(h.center.armNotice(.session(h.session)), error.localizedDescription)
+        }
+        XCTAssertEqual(h.center.armedState(sessionID: h.session).targets, [h.target])
+    }
+
+    /// The longest text of each state fits its button, measured with the
+    /// button's font: full in a whole pane, without "Watchman · " in a split.
+    func testTheLongestLabelOfEachStateFitsTheArmedButton() throws {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let ages: [Int] = (0..<60).map { $0 * 60 } + (1..<48).map { $0 * 3600 } + (2..<100).map { $0 * 86_400 }
+        var goals: [String] = []
+        // A goal has at most 12 criteria.
+        for met in 0...12 {
+            for age in ages {
+                let since = now.addingTimeInterval(-Double(age))
+                goals.append(Copy.stripGoal(.init(met: met, total: 12), since: since, now: now))
+            }
+        }
+        let states: [String: [String]] = [
+            "goal": goals,
+            "learning": (0..<100).map { Copy.stripLearning(percent: $0) },
+            "since": (0..<1440).map { Copy.stripArmed(since: now.addingTimeInterval(Double($0) * 60)) }
+        ]
+        func textWidth(_ text: String) -> CGFloat {
+            NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]).size().width
+        }
+        for (state, texts) in states {
+            let longest = try XCTUnwrap(texts.max { textWidth($0) < textWidth($1) })
+            for (isCompact, room) in [(false, StripButton.doubleWidth), (true, StripButton.iconDoubleWidth)] {
+                let label = WatchmanArmControl.armedLabel(longest, isCompact: isCompact) { Image(systemName: WatchmanStyle.icon) }
+                    .font(KitStripButtonStyle.font(tinted: true))
+                    .lineLimit(1)
+                    .fixedSize()
+                let width = NSHostingController(rootView: label).sizeThatFits(in: CGSize(width: 4000, height: 100)).width
+                XCTAssertLessThanOrEqual(width + 2 * KitStripButtonStyle.padding, room, "\(state), compact \(isCompact): \(longest)")
+            }
+        }
+    }
+
+    func testTargetArmedSessionHasNoTakeBack() async throws {
+        let h = try await held(viaTarget: true)
+        XCTAssertEqual(h.center.heldSessions, [h.session], "it shows its Watchman view")
+        let sut = control(h)
+        XCTAssertNoThrow(try sut.inspect().find(button: "Journal"))
+        XCTAssertThrowsError(try sut.inspect().find(button: Copy.takeBack))
+        // Its own row too: Take back drops the row, the target keeps the
+        // session, and nothing says it is the owner's.
+        try await h.pool.write { try TestDatabase.armWatchman($0, "session", h.session) }
+        await untilObserved { h.center.armedState(sessionID: h.session).ownRow }
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.takeBack))
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNil(h.center.takeBackToast)
+    }
+
+    /// The CLI fails: the pane stays Watchman's and the strip says why.
+    func testTakeBackFailureKeepsThePaneAndShowsTheError() async throws {
+        let h = try await held()
+        h.runner.onVerb { _ in }
+        h.runner.reply("disarm", "", exitCode: 1, stderr: "error: opening database: locked")
+        do {
+            try await h.center.takeBack(sessionID: h.session)
+            XCTFail("a failed Take back throws")
+        } catch {
+            XCTAssertNoThrow(try control(h).inspect().find(text: error.localizedDescription))
+        }
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNil(h.center.takeBackToast)
+        XCTAssertTrue(h.center.armingHere.isEmpty)
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.takeBack))
+    }
+
+    /// The phone or the daemon deleted the row first: this Take back's
+    /// refusal is no error, and there is nothing of ours to undo.
+    func testTakeBackLostToAnotherWriterIsQuiet() async throws {
+        let h = try await held()
+        h.runner.reply("disarm", #"{"ok":false,"error":"session \#(h.session) was not handed to Watchman"}"#, exitCode: 1)
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.heldSessions, [])
+        XCTAssertNil(h.center.takeBackToast)
+        XCTAssertNil(h.center.armNotices[.session(h.session)])
+    }
+
+    /// The bar goes after its 8 seconds. After a restart it is not back:
+    /// the session is the owner's, with no Undo.
+    func testTakeBackBarGoesAfterEightSecondsAndWithARestart() async throws {
+        XCTAssertEqual(WatchmanCenter.toastDuration, .seconds(8))
+        let h = try await held()
+        try await h.center.takeBack(sessionID: h.session)
+        let restarted = WatchmanCenter(runner: h.runner) { try await h.time.sleep($0) }
+        restarted.observeArming(pool: h.pool)
+        await untilObserved { restarted.armings != nil }
+        XCTAssertEqual(restarted.heldSessions, [])
+        XCTAssertNil(restarted.takeBackToast)
+
+        XCTAssertNotNil(h.center.takeBackToast)
+        await h.time.pass(WatchmanCenter.toastDuration)
+        await untilObserved { h.center.takeBackToast == nil }
+        XCTAssertEqual(h.center.heldSessions, [])
+    }
 }
 
 /// How many instruction reads a test's reader served.
@@ -1200,7 +1621,7 @@ private actor ReadCounter {
     func count(_ scope: WatchmanArmScope) -> Int { counts[scope] ?? 0 }
 }
 
-private extension WatchmanCenter {
+extension WatchmanCenter {
     /// Hand over (or Save) on the sheet on screen now, with `instruction`
     /// in its field.
     func confirmShown(_ instruction: String = "") async {

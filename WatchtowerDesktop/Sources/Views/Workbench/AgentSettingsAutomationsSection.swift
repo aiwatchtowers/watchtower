@@ -1,7 +1,7 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Agent Settings' "Automations" section (#2596, spec §5): one row per live
+/// Project setup's "Automations" section (was Agent Settings') (#2596, spec §5): one row per live
 /// bench folder, the main one first — In Git / Only on This Mac, what git
 /// does with the folder's recipes, and **Remove from Git…** for recipes an
 /// exclude cannot hide. Every change runs `watchtower workbench folder

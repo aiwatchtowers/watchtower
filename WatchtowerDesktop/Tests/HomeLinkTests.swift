@@ -102,6 +102,66 @@ final class HomeLinkTests: XCTestCase {
         XCTAssertEqual(appState.selectedDestination, .home)
     }
 
+    /// An app on Home with workbenches acme-web (the latest session) and
+    /// acme-api; `seed` false leaves the database empty.
+    private func appOnHome(seed: Bool = true) async throws -> (app: AppState, web: Int64, api: Int64) {
+        let (pool, path) = try TestDatabase.createPool()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        var ids: (web: Int64, api: Int64) = (0, 0)
+        if seed {
+            ids = try await pool.write { db in
+                let api = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
+                let web = try TestDatabase.insertWorkbench(db, name: "acme-web", folder: "/tmp/acme-web")
+                for (id, active) in [(api, "2026-12-01T10:00:00Z"), (web, "2026-12-09T10:00:00Z")] {
+                    try db.execute(
+                        sql: """
+                            INSERT INTO terminal_sessions (project_id, kind, title, folder_path, last_active_at)
+                            VALUES (?, 'shell', 'Invoice PDF', '/tmp/acme', ?)
+                            """,
+                        arguments: [id, active])
+                }
+                return (web, api)
+            }
+        }
+        let appState = AppState.isolated()
+        appState.initWorkbenches(
+            dbPool: pool, cliRunner: FakeCLIRunner(), notifier: RecordingWorkbenchNotifier(),
+            sessionNotifier: RecordingSessionNotifier())
+        addTeardownBlock { @MainActor in
+            appState.workbenchesViewModel?.stop()
+            appState.workbenchNotificationCenter?.stop()
+        }
+        appState.selectedDestination = .home
+        return (appState, ids.web, ids.api)
+    }
+
+    /// Watchman's Turn On opens the Watchman pane of the workbench used last:
+    /// the one opened in this run, else the one with the latest session.
+    func testTurnOnOpensTheMostRecentWorkbenchsWatchman() async throws {
+        let (appState, web, api) = try await appOnHome()
+        await appState.turnOnWatchman()
+        XCTAssertEqual(landing(appState), Landing(
+            destination: .workbench, workbenchRoute: WorkbenchRoute(projectID: web, pane: .watchman)))
+
+        appState.workbenchesViewModel?.selectedWorkbenchID = api
+        appState.selectedDestination = .home
+        appState.openHomeLink(.watchmanTurnOn)
+        for _ in 0..<2000 where appState.selectedDestination == .home { await Task.yield() }
+        XCTAssertEqual(landing(appState), Landing(
+            destination: .workbench, workbenchRoute: WorkbenchRoute(projectID: api, pane: .watchman)))
+    }
+
+    func testTurnOnWithoutWorkbenchOpensWorkbenches() async throws {
+        let (appState, _, _) = try await appOnHome(seed: false)
+        await appState.turnOnWatchman()
+        XCTAssertEqual(landing(appState), Landing(destination: .workbench))
+
+        let early = AppState.isolated()
+        early.selectedDestination = .home
+        await early.turnOnWatchman()
+        XCTAssertEqual(landing(early), Landing(destination: .workbench), "before the Workbench tab exists")
+    }
+
     /// Connect opens the Connections tab on the source; a source naming
     /// several opens the overview. Settings stays shut.
     func testConnectOpensConnections() {

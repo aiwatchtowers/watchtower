@@ -206,12 +206,9 @@ func (j *job) closeHeld(ctx context.Context, ask *db.OwnerAsk, err error) {
 // learning, it closes owner_first, superseded or goes with no model call
 // (handle, closeHeld for a held handover). A handover beside the twin's own
 // earlier answer is not: it would be decided, so it waits for the learning.
-// A read error is not closed (the item stays queued).
-func (t *Twin) ownerClosed(it db.WatchmanItem) bool {
-	if it.RefKind != "ask" {
-		return false
-	}
-	ask, err := t.d.DB.GetOwnerAskByID(it.RefID)
+// ask and err are the lease filter's one read of the ask (readLeaseAsk); a
+// read error is not closed (the item stays queued).
+func (t *Twin) ownerClosed(it db.WatchmanItem, ask *db.OwnerAsk, err error) bool {
 	switch {
 	case errors.Is(err, db.ErrAskNotFound):
 		return true
@@ -340,10 +337,14 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 		j.park(ctx, askLimitReason(l))
 		return false
 	}
-	if j.labelParks(ctx, watchman.Redact(text)) {
+	if j.labelParks(ctx, watchman.Redact(text)) || j.reviewLeftToOwner(ctx) {
 		return false
 	}
-	it.WorkbenchID, it.Situation, it.DecidedBefore = j.it.WorkbenchID, situation, j.now()
+	if it.Situation != "" { // the goal's criteria not met, for the model only; first, past any clip
+		it.Situation += "\n\n"
+	}
+	it.Situation += situation
+	it.WorkbenchID, it.DecidedBefore = j.it.WorkbenchID, j.now()
 	it.Fact, it.Contract = fact, fact != ""
 	it.ItemID, it.SessionID = j.it.ID, j.it.SessionID
 	dec, err := j.t.d.Decide(ctx, it)
@@ -430,9 +431,11 @@ func providerRefused(f *providers.Failure) bool {
 // prompt: denies it, decided by watchman) and finishes the item parked; a
 // review — of a document (its ask takes no text answer) or of a diff (no
 // ask) — keeps waiting for the owner, the item finished parked all the same
-// and the session told (finishParked). A document review whose author loop
-// reopened meanwhile is released instead (loopReopened), decided again once
-// the loop ends.
+// and the session told (finishParked). A document review whose spec review
+// is busy (queued, running or its author loop open: a loop that reopened
+// meanwhile, or a spec or plan review with questions, which parks before
+// decideReviewDoc's busy check) is released instead (loopReopened), every
+// ReleaseBackoff, and decided again once the loop ends.
 func (j *job) park(ctx context.Context, reason string) {
 	if j.it.Kind == "review_doc" && j.loopReopened() {
 		j.release()

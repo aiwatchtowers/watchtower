@@ -49,7 +49,7 @@ since: 0.28.0
 action: nav:projects
 -->
 
-On the **Summary** step, **In short** follows the ask's own summary and questions: three to five lines on what the document builds, for whom and why. Below them its key points, grouped as **Goals**, **Key decisions**, **What changes for you**, **Not in scope** and **Risks**. Click a point to see the passage it comes from, with **Read the spec** and **Discuss**.
+On the **Summary** step, **In short** follows the ask's own summary: three to five lines on what the document builds, for whom and why. Below them its key points, grouped as **Goals**, **Key decisions**, **What changes for you**, **Not in scope** and **Risks**. Click a point to see the passage it comes from, with **Read the spec** and **Discuss**.
 
 ### Discuss a finding
 <!-- learn

@@ -112,7 +112,7 @@ package final class CompaniesZoneModel {
     static func inProgress(_ draft: CompanyDraft) -> CompanySetupDraftRef {
         typealias Wizard = CompanySetupWizardModel
         let ticked = CompanyVendor.allCases.filter { draft.services.contains($0.rawValue) }
-        let steps: [Wizard.Step] = [.services] + ticked.map(Wizard.Step.vendor) + [.denyList, .publish]
+        let steps: [Wizard.Step] = [.services] + ticked.map(Wizard.Step.vendor) + [.publish]
         let step = Wizard.Step(draftName: draft.step).flatMap { steps.contains($0) ? $0 : nil } ?? .services
         return .inProgress(company: draft.company, step: Wizard.railName(step),
                            index: steps.firstIndex(of: step) ?? 0, count: steps.count)

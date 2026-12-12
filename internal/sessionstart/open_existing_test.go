@@ -165,4 +165,5 @@ func TestOpenExistingOnAnUnknownKindIsRefused(t *testing.T) {
 		Agent: string(agentkind.Claude)})
 	require.NoError(t, err)
 	assert.NotEqual(t, newer, got.SessionID)
+	w.launched(got.SessionID)
 }

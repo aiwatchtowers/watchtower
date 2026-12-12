@@ -18,6 +18,8 @@ import WatchtowerSync
 /// - the feed: the `tune_feed` record, asked for with `tune_feed_request open` and again every 60 s while shown;
 /// - every other operation answers `unsupported` without sending (no regenerate, edit, branches, pages, pickers,
 ///   attachments, routing or row actions).
+/// A session's Watchman chat runs on the same client: it opens with `watchman_chat_start` for the session and its target
+/// (one chat per target on the Mac), then the turns, Stop and the feed are the Tune kinds'.
 /// A send is kept in `chat_outgoing` until its turn is applied (CHAT-01's phone half, as the main chat's): a kill
 /// gives the text back on the next launch, and a refusal after a relaunch comes back as the Tune chat's draft.
 @MainActor
@@ -25,7 +27,14 @@ import WatchtowerSync
 final class TuneChatClient: ChatClient {
     static let repeatInterval: Duration = RelayChatClient.repeatInterval
 
+    /// The session whose Watchman chat this is, and its target.
+    struct WatchmanChat: Equatable {
+        let sessionID: Int64
+        let targetID: Int64
+    }
+
     let folderID: Int64
+    let watchman: WatchmanChat?
     @ObservationIgnored private weak var center: ChatsCenter?
     @ObservationIgnored private let actions: ChatSender
     @ObservationIgnored private let sender: ChatSendCoordinator
@@ -52,9 +61,16 @@ final class TuneChatClient: ChatClient {
         var goneOn: ChatFeed?
     }
 
-    init(center: ChatsCenter, folderID: Int64, deviceID: String?, sleep: @escaping @Sendable (Duration) async throws -> Void) {
+    init(
+        center: ChatsCenter,
+        folderID: Int64,
+        watchman: WatchmanChat? = nil,
+        deviceID: String?,
+        sleep: @escaping @Sendable (Duration) async throws -> Void
+    ) {
         self.center = center
         self.folderID = folderID
+        self.watchman = watchman
         self.deviceID = deviceID
         self.sleep = sleep
         actions = center.sender
@@ -248,12 +264,18 @@ final class TuneChatClient: ChatClient {
         return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
     }
 
-    /// `tune_start`: the newest Tune chat, or a new one in the sheet's folder.
+    /// `tune_start`: the newest Tune chat, or a new one in the sheet's folder. A Watchman chat: the target's, made on
+    /// the first start (`watchman_chat_start`).
     private func start() async -> ChatEcho {
-        await answer(of: TuneStartParams(folderID: folderID, new: false, clientKey: startKey)) { result in
+        let read: ([String: JSONValue]?) -> ChatEchoResult? = { result in
             guard case let .integer(id)? = result?["conversation_id"] else { return nil }
             return .conversation(id: id)
         }
+        guard let watchman else {
+            return await answer(of: TuneStartParams(folderID: folderID, new: false, clientKey: startKey), result: read)
+        }
+        let entity = SliceKind.terminalSession.recordName(id: String(watchman.sessionID))
+        return await answer(of: WatchmanChatStartParams(targetID: watchman.targetID), entity: entity, result: read)
     }
 
     /// `tune_turn`, kept in `chat_outgoing` until applied. The applied answer carries no turn id for the model to
@@ -277,8 +299,12 @@ final class TuneChatClient: ChatClient {
         }
     }
 
-    private func answer<P: ActionParams>(of params: P, result: ([String: JSONValue]?) -> ChatEchoResult?) async -> ChatEcho {
-        switch await sender.request(params) {
+    private func answer<P: ActionParams>(
+        of params: P,
+        entity: String? = nil,
+        result: ([String: JSONValue]?) -> ChatEchoResult?
+    ) async -> ChatEcho {
+        switch await sender.request(params, entity: entity) {
         case let .applied(values):
             guard let read = result(values) else { return .refused(code: "internal", message: ChatSendCoordinator.couldNotSend) }
             return .applied(read)

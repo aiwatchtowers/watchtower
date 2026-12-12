@@ -549,3 +549,32 @@ func watchmanSessionFeed(database *db.DB) func(ctx context.Context, sessionID in
 		return lines, nil
 	}
 }
+
+// watchmanTestOutputMax bounds the test output one judge run searches.
+const watchmanTestOutputMax = 2 << 20
+
+// watchmanTestOutput reads the test runs of the sessions and their edits, from
+// their transcripts (the goal judge checks a test it is told passed). A
+// session that is gone is left out; one that cannot be read fails the whole
+// read, for it may hold the edit that makes a run stale.
+func watchmanTestOutput(database *db.DB) func(ctx context.Context, sessions []int64) (sessionfeed.TestEvidence, error) {
+	return func(ctx context.Context, sessions []int64) (sessionfeed.TestEvidence, error) {
+		var convs []sessionfeed.Conversation
+		for _, id := range sessions {
+			sess, err := sessionagent.LoadSession(database, id)
+			if err == nil {
+				var cs []sessionfeed.Conversation
+				if cs, err = sessionFeedConversations(ctx, database, sess); err == nil {
+					convs = append(convs, cs...)
+				}
+			}
+			if ctx.Err() != nil {
+				return sessionfeed.TestEvidence{}, ctx.Err()
+			}
+			if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+				return sessionfeed.TestEvidence{}, fmt.Errorf("session %d: %w", id, err)
+			}
+		}
+		return sessionfeed.TestOutput(ctx, convs, watchman.Redact, watchmanTestOutputMax)
+	}
+}

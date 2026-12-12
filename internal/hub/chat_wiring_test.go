@@ -247,10 +247,13 @@ func TestChatTimer_RepublishesTimeOnlyChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// It goes past a kind's failure backoff (grantMoved), not the debounce.
+	var moved []hubslices.Kind
+	tm.grantMoved = func(k ...hubslices.Kind) { moved = append(moved, k...) }
 	r.published = nil
 	tm.check()
-	if !r.publishedChat() {
-		t.Fatal("a grant toggled in the sidecar: no publish")
+	if !slices.Contains(moved, hubslices.KindOrchestratorChat) || !slices.Contains(moved, hubslices.KindChatList) || r.publishedChat() {
+		t.Fatalf("a grant toggled in the sidecar: past the backoff %v, published %v", moved, r.published)
 	}
 
 	// The capability changes (the transport switches off the relay).

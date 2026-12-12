@@ -105,6 +105,46 @@ final class PushLaunchSocketTests: XCTestCase {
         XCTAssertTrue(has(bed, session, "second"), "the rest lands at the pull's end")
     }
 
+    /// #2771: the Mac's mailbox copy of its heartbeat stamp, read while the data pull still waits on its second page:
+    /// the Mac shows online and the freshness line says the load instead of "not sending updates".
+    func testTheMailboxCopyShowsTheMacAliveWhileTheDataStillLoads() async throws {
+        let gate = DataPageGate()
+        let bed = try await Bed.make(self, on: .relay, relayHTTP: gate.wrap) { _ in NoSocketDialer() }
+        addTeardownBlock { gate.release() }
+        let session = try bed.session()
+        await session.waitForBoot()
+        let dataAt = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 3 * 3_600).rounded(.down))
+        try await bed.publishRelayHeartbeat(updatedAt: dataAt)
+        _ = await session.refresh(.pull)
+        XCTAssertEqual(session.heartbeat?.updatedAt, dataAt, "the night's last heartbeat")
+
+        var limits = bed.fake.limits
+        limits.changesPageBytes = 1
+        bed.fake.limits = limits
+        try await bed.publishBriefings(["first", "second"], on: .relay)
+        let copyAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        try await bed.writeHeartbeatCopy(updatedAt: copyAt)
+
+        gate.holdSecondPage()
+        let fetch = Task { await session.refresh(.pull) }
+        try await pollBounded({ gate.isHolding }, "the pull asked for its second data page")
+        try await pollBounded({ session.heartbeat?.updatedAt == copyAt }, "the mailbox copy is read while the data pull waits")
+        // The snapshot the screens draw from, read by its own observation.
+        try await pollBounded(
+            { session.workbenchReplica.snapshot.heartbeat?.updatedAt == copyAt }, "the copy reaches the screens while the data pull waits")
+
+        let now = Date()
+        let beat = try XCTUnwrap(session.workbenchReplica.snapshot.heartbeat)
+        XCTAssertEqual(beat.dataUpdatedAt, dataAt, "the data's own stamp untouched")
+        XCTAssertEqual(MacReachability.of(heartbeat: beat, linked: true, now: now), .online)
+        let line = ReplicaFreshness(
+            heartbeat: beat, linked: true, relayUnansweredSince: nil, loadProgressAt: session.loadProgressAt, now: now)
+        XCTAssertEqual(line?.state, .catchingUp)
+
+        gate.release()
+        _ = await fetch.value
+    }
+
     func testAForegroundLaunchConnectsAsToday() async throws {
         let bed = try await Bed.make(self, on: .relay)
         let session = try bed.session()
@@ -295,7 +335,7 @@ private final class DataReadGate: @unchecked Sendable {
 }
 
 /// The relay's HTTP with a data zone's second page read held, once armed, until `release()` (#2758).
-private final class DataPageGate: @unchecked Sendable {
+final class DataPageGate: @unchecked Sendable {
     private let lock = NSLock()
     private var reads: Int?
     private var waiter: CheckedContinuation<Void, Never>?
@@ -352,12 +392,5 @@ private final class DataPageGate: @unchecked Sendable {
         func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
             try await inner.get(url, to: file, maxBytes: maxBytes, headers: headers)
         }
-    }
-}
-
-/// A relay socket that never opens: every op goes over HTTPS.
-private struct NoSocketDialer: RelaySocketDialer {
-    func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
-        throw URLError(.cannotConnectToHost)
     }
 }

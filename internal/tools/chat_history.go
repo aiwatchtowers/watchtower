@@ -91,7 +91,8 @@ type chatArtifactRow struct {
 // boundConversation is the conversation the session is bound to. A session
 // bound to none, to one since deleted, or to an isolated thread is refused
 // rather than shown an empty chat: code questions, spec review threads,
-// tuning chats and branch reviewer threads stay in their own card
+// tuning chats, branch reviewer threads and Watchman chats stay in their
+// own card
 // (TestCodeQuestionGuard_NoGoToolReadsChatHistory).
 func boundConversation(ctx context.Context, d *db.DB, call Call) (int64, error) {
 	id := call.Binding.ConversationID
@@ -100,7 +101,7 @@ func boundConversation(ctx context.Context, d *db.DB, call Call) (int64, error) 
 	}
 	var isolated bool
 	err := d.QueryRowContext(ctx, `SELECT COALESCE(context_type, '') IN
-  ('code_question', 'spec_review_thread', 'owner_ask_explain', 'session_decision_discuss', 'analytics_tuning', 'inbox_tuning', 'review_reviewer')
+  ('code_question', 'spec_review_thread', 'owner_ask_explain', 'session_decision_discuss', 'analytics_tuning', 'inbox_tuning', 'review_reviewer', 'watchman_goal')
 FROM chat_conversations WHERE id = ?`, id).Scan(&isolated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, &ValidationError{Msg: fmt.Sprintf("chat conversation %d no longer exists", id)}

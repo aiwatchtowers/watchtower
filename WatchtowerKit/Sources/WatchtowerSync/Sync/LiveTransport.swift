@@ -15,7 +15,11 @@ public protocol LiveTransport: CloudSyncTransport, Sendable {
     func setEngineFetchedHandler(_ handler: (@Sendable () -> Void)?) async
     /// Fired after each page a pull stored, while the pull may still have pages to read (#2758): what came so far can
     /// reach the screens before a long backlog ends. `setEngineFetchedHandler`'s signal still comes at the pull's end.
-    func setPageBufferedHandler(_ handler: (@Sendable () -> Void)?) async
+    /// Fired for every zone's page, with that zone (#2771: a mailbox page carries the Mac's heartbeat copy).
+    func setPageBufferedHandler(_ handler: (@Sendable (CloudZoneID) -> Void)?) async
+    /// Fired after each attachment a pull downloaded past the ground it already reported (#2771): a page of large
+    /// files can take minutes before it is stored, and the phone shows the load still moving meanwhile.
+    func setProgressHandler(_ handler: (@Sendable () -> Void)?) async
     /// The app became active (live link R6): bring the live connection up before the return's fetch reads.
     func wake() async
 }
@@ -25,5 +29,8 @@ extension LiveTransport {
     public func wake() async {}
 
     /// No pages to announce: CloudKit's fetch runs end in one `setEngineFetchedHandler` signal.
-    public func setPageBufferedHandler(_ handler: (@Sendable () -> Void)?) async {}
+    public func setPageBufferedHandler(_ handler: (@Sendable (CloudZoneID) -> Void)?) async {}
+
+    /// No downloads within a page to report: CloudKit fetches assets with their records.
+    public func setProgressHandler(_ handler: (@Sendable () -> Void)?) async {}
 }

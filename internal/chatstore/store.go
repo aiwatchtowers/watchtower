@@ -69,6 +69,7 @@ type Store struct {
 	owner     db.ChatLeaseOwner
 	ownerID   string
 	now       func() time.Time
+	turnAt    time.Time
 	title     func(conv int64)
 	preferred string
 
@@ -85,6 +86,12 @@ type Option func(*Store)
 
 // WithClock replaces time.Now (tests drive the flush cadence with it).
 func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = now } }
+
+// WithOrchestratorTurnTime is when a console turn's key is recorded
+// (orchestrator_turns.created_at): the clock its compose judged the turn's
+// age on, so its MCP child judges it on the same reading. Only that column;
+// the turn's rows and their flush cadence keep the Store's clock.
+func WithOrchestratorTurnTime(at time.Time) Option { return func(s *Store) { s.turnAt = at } }
 
 // WithTitleHook is called after a finalize that leaves the conversation with
 // its first complete answer and a prefix title (Swift

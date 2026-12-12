@@ -199,7 +199,7 @@ extension MacAgentActionCard {
 
     /// The Inbox row's buttons for `action`: the card's own presses. A row approves plainly, so where the card's
     /// Approve needs more — the Slack workspace pick, the automation editor of a `save_automation`, a session call no
-    /// session holds — Approve stays on the native card behind **Edit…** / **Open Draft**. `offersRetry` false (a
+    /// session holds, a Watchman proposal's whole text (the row cuts it to two lines) — Approve stays on the native card behind **Edit…** / **Open Draft**. `offersRetry` false (a
     /// target button's row with a newer row of the same button): no Retry, as the native card's `offersRetry`.
     static func rowButtons(
         for action: AgentAction, sessionHolds: Bool, offersRetry: Bool = true
@@ -218,7 +218,7 @@ extension MacAgentActionCard {
             ConnectorCallProposal.canApprove(action, sessionHolds: sessionHolds)
                 && ConnectorCallProposal(action: action) != nil
         case let .slack(slack): slack.canApprove(text: slack.text, pick: nil)
-        case .plain: true
+        case .plain: !ChatAgentAction.watchmanTools.contains(action.tool)
         case .none: false
         }
         // A chat's built-in call takes no edits (Go refuses a patch): its row opens the card read-only instead.

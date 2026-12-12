@@ -40,10 +40,20 @@ public enum ActionEffectKinds {
         "chat_entity_search": [],
         "chat_skills_list": [],
         "inbox_act": ["inbox_card", "inbox_folder", "inbox_brief_day"],
+        "watchman_act": ["inbox_card", "inbox_folder", "orchestrator_feed", "orchestrator_setup", "orchestrator_chat"],
         "tune_start": ["tune_feed"],
-        "tune_turn": ["tune_feed"],
+        "tune_turn": ["tune_feed", "orchestrator_feed", "orchestrator_setup", "orchestrator_chat"],
         "tune_cancel": ["tune_feed"],
-        "tune_feed_request": ["tune_feed"]
+        "tune_feed_request": ["tune_feed"],
+        "watchman_hand_over": ["watchman_session", "terminal_session", "workbench", "workbench_target"],
+        "watchman_take_back": ["watchman_session"],
+        "watchman_undo_take_back": ["watchman_session"],
+        "watchman_goal_set": ["watchman_session"],
+        "watchman_goal_edit": ["watchman_session", "terminal_session", "workbench", "workbench_target"],
+        "watchman_instruction_edit": ["watchman_session"],
+        "watchman_chat_start": ["tune_feed"],
+        "watchman_goal_draft": [],
+        "watchman_feedback": ["watchman_session"]
     ]
 
     public static func kinds(for actionKind: String) -> [String] {

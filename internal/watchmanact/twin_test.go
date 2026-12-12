@@ -31,6 +31,8 @@ type twinSessions struct {
 	mu    sync.Mutex
 	live  map[int64]bool
 	lines []askanswer.DeliverRequest
+	// onLive runs inside Live: before a line's last checks.
+	onLive func()
 	// onDeliver runs inside Deliver, after the answer's commit.
 	onDeliver func()
 	// outcome is what Deliver answers ("" = submitted).
@@ -45,6 +47,9 @@ type twinSessions struct {
 func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.onLive != nil {
+		s.onLive()
+	}
 	if !s.live[id] {
 		return askanswer.LiveRun{}, false, nil
 	}
@@ -436,6 +441,100 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			t.Fatalf("acted for a taken-back session: %d calls, %d owed, fetches %d → %d", m.calls, owed, fetches, m.gh.called("git fetch"))
 		}
 	})
+	// Armed, but the owner merges on this project (auto_merge off, or umbrella
+	// for a merge into main): no merge is called, however often the item runs.
+	for _, mode := range []string{"off", "umbrella"} {
+		t.Run("armed but "+mode+"/no merge call", func(t *testing.T) {
+			m := newMergeEnv(t)
+			m.autoMerge(mode)
+			for range 3 {
+				m.run()
+				m.wantAtGate()
+				m.advance(ownerMergeDefer)
+			}
+		})
+	}
+	// "Do not merge" goes only into a session still handed to Watchman, each
+	// receiver judged by itself: the item's own, and the one started to make
+	// the merge.
+	for name, c := range map[string]struct {
+		takeBack func(m *fixStartEnv) int64
+		told     func(m *fixStartEnv) int64
+	}{
+		"item's session taken back": {func(m *fixStartEnv) int64 { return m.session }, func(*fixStartEnv) int64 { return 601 }},
+		"fix session taken back":    {func(*fixStartEnv) int64 { return 601 }, func(m *fixStartEnv) int64 { return m.session }},
+	} {
+		t.Run(name+"/no stop line", func(t *testing.T) {
+			for _, held := range []bool{false, true} {
+				m := newFixStartEnv(t)
+				m.task()
+				m.run() // starts fix session 601
+				m.fixSessionUp()
+				m.port.mu.Lock()
+				m.port.live[m.session] = true
+				m.port.mu.Unlock()
+				takeBack := func() {
+					_, err := m.db.Exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, c.takeBack(m))
+					m.must(err)
+					_, err = m.db.DeleteWatchmanArming("session", c.takeBack(m))
+					m.must(err)
+				}
+				if !held {
+					takeBack()
+				}
+				m.autoMerge("off")
+				m.advance(mergeDefer)
+				if held { // both sessions at a permission prompt until after the take back
+					_, err := m.db.Exec(`UPDATE terminal_sessions SET agent_state = 'approval'`)
+					m.must(err)
+				}
+				m.run()
+				m.wantAtGate()
+				if held {
+					takeBack()
+					_, err := m.db.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting'`)
+					m.must(err)
+					m.twin.DeliverHeld(t.Context())
+				}
+				if got := m.toldToStop(); len(got) != 1 || got[0] != c.told(m) {
+					t.Fatalf("held %v: told %v, want only session %d", held, got, c.told(m))
+				}
+			}
+		})
+	}
+	// A fix line held by the session's prompt is not typed after a Take back,
+	// and does not count as made: handed over again, it is asked again.
+	for name, setup := range map[string]func(m *mergeEnv){
+		"merge":    func(m *mergeEnv) { m.task() },
+		"CI":       func(m *mergeEnv) { m.set(func(g *fakeGH) { g.pr.Rollup = redCI() }) },
+		"conflict": func(m *mergeEnv) { m.set(func(g *fakeGH) { g.pr.Mergeable = "CONFLICTING" }) },
+	} {
+		t.Run("taken back/no held "+name+" line", func(t *testing.T) {
+			m := newMergeEnv(t)
+			setup(m)
+			m.deliver(askanswer.DeliverHeld)
+			m.run()
+			if it := m.full(m.itemID); it.State != "waiting_fix" || m.port.delivered() != 1 {
+				t.Fatalf("item = %s, %d lines offered: want waiting_fix, 1", it.State, m.port.delivered())
+			}
+			m.disarm()
+			m.deliver(askanswer.DeliverSubmitted)
+			m.twin.DeliverHeld(t.Context())
+			if n := m.port.delivered(); n != 1 {
+				t.Fatalf("typed into a taken-back session: %q", m.lines()[1:])
+			}
+			m.arm()
+			m.advance(2 * fixWaitMax)
+			for range 2 {
+				m.run()
+				m.advance(mergeDefer)
+			}
+			if it := m.full(m.itemID); it.State != "waiting_fix" || it.FixRequests != 1 || m.port.delivered() != 2 {
+				t.Fatalf("handed over again: item = %s (%s), %d requests, %d lines: want asked once more",
+					it.State, it.ParkReason, it.FixRequests, m.port.delivered())
+			}
+		})
+	}
 	// The control for the relevance rows: the same target, armed, is checked.
 	r := newRelEnv(t)
 	r.leaf("Add the export", "")

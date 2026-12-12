@@ -2,9 +2,11 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,17 +104,198 @@ func TestLiveContext_SessionInstructions(t *testing.T) {
 // returns the session_instructions the model read.
 func sessionInstructionsOf(t *testing.T, e *twinEnv) string {
 	t.Helper()
+	got, logs := sessionInstructionsAndLogs(t, e)
+	if len(logs) != 0 {
+		t.Fatalf("logs = %q, want no failed read", logs)
+	}
+	return got
+}
+
+func sessionInstructionsAndLogs(t *testing.T, e *twinEnv) (got string, logs []string) {
+	t.Helper()
+	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 	gen := &replyGenerator{reply: sqliteReply}
-	_, err := LiveDecide(context.Background(), e.db, gen, nil, nil, nil, watchman.Item{
+	_, err := LiveDecide(context.Background(), e.db, gen, nil, nil, logf, watchman.Item{
 		WorkbenchID: e.wb, SessionID: e.session, ItemID: 1, Category: "design",
 		Situation: "Which store?", Options: []string{"SQLite", "Files"}, DecidedBefore: time.Now(),
 	})
 	e.must(err)
-	var got string
-	if err := json.Unmarshal(decidePayload(t, gen.users[0])["session_instructions"], &got); err != nil {
-		t.Fatal(err)
+	e.must(json.Unmarshal(decidePayload(t, gen.users[0])["session_instructions"], &got))
+	return got, logs
+}
+
+// benchRepo makes the workbench's folder, where its sessions work, a git
+// repository on main.
+func benchRepo(t *testing.T, e *twinEnv) string {
+	t.Helper()
+	wb, err := e.db.GetWorkbench(e.wb)
+	e.must(err)
+	gitInit(t, wb.FolderPath)
+	return wb.FolderPath
+}
+
+const ownerMergesLine = "The owner merges this session's work; the agent does not merge it."
+
+// The twin's merge line follows the project's auto_merge and where the
+// session's branch lands; without a setting Watchman merges, as before.
+func TestSessionInstructions_MergeLine(t *testing.T) {
+	const onMain, underUmbrella, umbrellaItself = "main", "umbrella", "the umbrella itself"
+	const onDevelop, defaultUnknown = "a default branch named develop", "umbrella, the default branch unknown"
+	for _, c := range []struct{ mode, base, want string }{
+		{"off", onMain, ownerMergesLine},
+		{"off", underUmbrella, ownerMergesLine},
+		{"umbrella", underUmbrella, mergeFact},
+		{"umbrella", onMain, ownerMergesLine},
+		{"umbrella", umbrellaItself, ownerMergesLine},
+		{"umbrella", onDevelop, ownerMergesLine},
+		{"umbrella", defaultUnknown, ownerMergesLine},
+		{"all", onMain, mergeFact},
+		{"all", underUmbrella, mergeFact},
+		{"", onMain, mergeFact},
+	} {
+		t.Run(c.mode+" into "+c.base, func(t *testing.T) {
+			e := newTwinEnv(t)
+			if c.mode != "" {
+				_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "auto_merge", c.mode, time.Now())
+				e.must(err)
+			}
+			root := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "Billing")
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, e.target)
+			e.must(err)
+			branch := map[string]string{onMain: "main", underUmbrella: "feature/billing", umbrellaItself: "feature/billing",
+				onDevelop: "develop", defaultUnknown: "feature/billing"}[c.base]
+			dir := benchRepo(t, e)
+			switch c.base {
+			case defaultUnknown:
+			case onDevelop:
+				gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+			default:
+				gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			}
+			_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, root)
+			e.must(err)
+			if c.base == umbrellaItself {
+				_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, e.target)
+				e.must(err)
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
+			e.must(err)
+			if c.base == defaultUnknown {
+				got, logs := sessionInstructionsAndLogs(t, e)
+				if got != c.want || len(logs) != 1 || !strings.Contains(logs[0], "origin/HEAD") {
+					t.Fatalf("session_instructions = %q, logs = %q, want %q and one line on origin/HEAD", got, logs, c.want)
+				}
+				return
+			}
+			if got := sessionInstructionsOf(t, e); got != c.want {
+				t.Fatalf("session_instructions = %q, want %q", got, c.want)
+			}
+		})
 	}
-	return got
+}
+
+// Under umbrella the line follows the branch the session's checkout is on, as
+// the merge gate does, not the one its target records; a checkout that names
+// no work branch (the default branch, a detached HEAD) leaves the recorded one.
+func TestSessionInstructions_MergeLineFollowsCheckout(t *testing.T) {
+	const umbrella, detached = "feature/billing", ""
+	for _, c := range []struct{ name, checkout, recorded, want string }{
+		{"on the umbrella, a task recorded", umbrella, "task/export", ownerMergesLine},
+		{"on the umbrella, nothing recorded", umbrella, "", ownerMergesLine},
+		{"on a task, the umbrella recorded", "task/export", umbrella, mergeFact},
+		{"on the default branch, the umbrella recorded", "main", umbrella, ownerMergesLine},
+		{"on the default branch, a task recorded", "main", "task/export", mergeFact},
+		{"detached, the umbrella recorded", detached, umbrella, ownerMergesLine},
+		{"detached, a task recorded", detached, "task/export", mergeFact},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "auto_merge", "umbrella", time.Now())
+			e.must(err)
+			root := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "Billing")
+			_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, umbrella, root)
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE targets SET parent_id = ?, branch = ? WHERE id = ?`, root, c.recorded, e.target)
+			e.must(err)
+			dir := benchRepo(t, e)
+			gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			switch c.checkout {
+			case "main":
+			case detached:
+				gitCmd(t, dir, "checkout", "-q", "--detach")
+			default:
+				gitCmd(t, dir, "checkout", "-q", "-b", c.checkout)
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
+			e.must(err)
+			if got := sessionInstructionsOf(t, e); got != c.want {
+				t.Fatalf("session_instructions = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The branch is the one a review of the session would read: that of the
+// worktree its agent works in, and on the default branch the nearest one its
+// target or a parent records.
+func TestSessionInstructions_MergeLineFollowsReviewPlace(t *testing.T) {
+	const umbrella, task = "feature/billing", "task/export"
+	for _, c := range []struct{ name, folder, agent, recorded, want string }{
+		{"folder on the umbrella, agent on a task", umbrella, task, task, mergeFact},
+		{"folder on a task, agent on the umbrella", task, umbrella, umbrella, ownerMergesLine},
+		{"on the default branch, only the parent records one", "main", "", "", ownerMergesLine},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "auto_merge", "umbrella", time.Now())
+			e.must(err)
+			root := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "Billing")
+			_, err = e.db.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, umbrella, root)
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE targets SET parent_id = ?, branch = ? WHERE id = ?`, root, c.recorded, e.target)
+			e.must(err)
+			dir := benchRepo(t, e)
+			gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			gitCmd(t, dir, "branch", umbrella)
+			gitCmd(t, dir, "branch", task)
+			if c.folder != "main" {
+				gitCmd(t, dir, "checkout", "-q", c.folder)
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
+			e.must(err)
+			if c.agent != "" {
+				agentDir := filepath.Join(t.TempDir(), "agent")
+				gitCmd(t, dir, "worktree", "add", "-q", agentDir, c.agent)
+				_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ? WHERE id = ?`,
+					agentDir, db.AgentStateStamp(time.Now()), e.session)
+				e.must(err)
+			}
+			if got := sessionInstructionsOf(t, e); got != c.want {
+				t.Fatalf("session_instructions = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The setting cannot be read: the twin is told the owner merges, one line is
+// logged, and the item is still decided.
+func TestSessionInstructions_SettingsReadErrorOwnerMerges(t *testing.T) {
+	e := newTwinEnv(t)
+	_, err := e.db.Exec(`ALTER TABLE watchman_project_settings RENAME TO watchman_project_settings_gone`)
+	e.must(err)
+	gen := &replyGenerator{reply: sqliteReply}
+	logs := e.liveDecide(gen)
+	_, itemID := e.question("Which store?")
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	var got string
+	e.must(json.Unmarshal(decidePayload(t, gen.users[0])["session_instructions"], &got))
+	if got != ownerMergesLine {
+		t.Fatalf("session_instructions = %q, want the owner's line", got)
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "auto_merge") {
+		t.Fatalf("logs = %q, want one line on auto_merge", *logs)
+	}
 }
 
 // The instructions cannot be read: the item is decided without them, a log

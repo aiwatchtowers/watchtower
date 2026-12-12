@@ -22,7 +22,7 @@ final class NowTermRowTests: XCTestCase {
         RelayBannerModel.banner(
             availability: .available(try RelayOrigin("https://relay.example.com")), phase: .free(ended: true),
             unconfirmedPurchase: false, updateRequired: false, wasPaying: true, route: .hostedRelay(macDeviceID: "mac"),
-            relayOnly: true, hubOnRelayAt: nil, unansweredSince: nil, request: nil, pressRefusal: nil, lastUpdate: nil,
+            relayOnly: true, hubOnRelayAt: nil, unansweredSince: nil, request: nil, pressRefusal: nil, heartbeat: nil,
             macName: link.macName, now: now, link: link, termHold: .none)
     }
 
@@ -57,7 +57,7 @@ final class NowTermRowTests: XCTestCase {
         let update = RelayBannerModel.banner(
             availability: .available(try RelayOrigin("https://relay.example.com")), phase: .free(ended: true),
             unconfirmedPurchase: true, updateRequired: true, wasPaying: true, route: .hostedRelay(macDeviceID: "mac"),
-            relayOnly: true, hubOnRelayAt: nil, unansweredSince: nil, request: nil, pressRefusal: nil, lastUpdate: nil,
+            relayOnly: true, hubOnRelayAt: nil, unansweredSince: nil, request: nil, pressRefusal: nil, heartbeat: nil,
             macName: "Work Mac", now: Term.past, link: work.link, termHold: .refusedRow)
         XCTAssertEqual(update?.text, "Update Watchtower from the App Store to keep using Relay.")
         let rows = NowTermRow.rows(links: [work], activeHubID: "work", activeBanner: update, hold: .refusedRow, now: Term.past)

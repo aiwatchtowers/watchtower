@@ -126,6 +126,12 @@ public struct OwnerAsk: SliceMirror, Identifiable {
     public let answer: OwnerAskAnswer?
     public let quick: Quick?
     public let specReview: SpecReviewLine?
+    /// true on an open review that may be answered without a verdict (it
+    /// carries questions); the key is absent otherwise, and from an older
+    /// Mac's slice. The hub reads it from the stored payload, so it can be
+    /// true while `payloadClipped` is set and `payload` is nil: do not assume
+    /// the questions are present.
+    public let verdictOptional: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     // convertFromSnakeCase maps "*_id" -> "*Id" (lowercase d).
     enum CodingKeys: String, CodingKey {
@@ -138,6 +144,7 @@ public struct OwnerAsk: SliceMirror, Identifiable {
         case previousAskID = "previousAskId"
         case createdAt, answeredAt, deliveredAt, title, titleClipped, summary, summaryClipped, changes, changesClipped
         case payload, payloadClipped, docPath, docPathClipped, docSnapshot, docClipped, docBytes, answer, quick, specReview
+        case verdictOptional
     }
 
     public init(from decoder: Decoder) throws {
@@ -172,6 +179,7 @@ public struct OwnerAsk: SliceMirror, Identifiable {
         answer = try c.decodeIfPresent(OwnerAskAnswer.self, forKey: .answer)
         quick = try c.decodeIfPresent(Quick.self, forKey: .quick)
         specReview = try c.decodeIfPresent(SpecReviewLine.self, forKey: .specReview)
+        verdictOptional = try c.decodeIfPresent(Bool.self, forKey: .verdictOptional)
     }
 }
 

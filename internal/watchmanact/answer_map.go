@@ -67,7 +67,7 @@ func answerFromDecision(p asks.Payload, dec watchman.Decision) (asks.Answer, err
 			ans.Answers = append(ans.Answers, questionAnswer(q, byQuestion[q.ID]))
 		}
 	}
-	if err := asks.ValidateAnswer(asks.KindQuestion, p, ans); err != nil {
+	if err := asks.ValidateAnswer(asks.KindQuestion, "", p, ans); err != nil {
 		return asks.Answer{}, fmt.Errorf("%w: %w", errUnmappable, err)
 	}
 	return ans, nil

@@ -10,7 +10,7 @@ import XCTest
 /// Design-only scenes for Watchman (#1824, spec
 /// `docs/superpowers/specs/2026-11-16-watchman-design.md` §2, §10, §11).
 /// The `journal-*` (the Correct… sheet too), `home-row`,
-/// `settings-*`, `strip-*`, `target-panel-*` and `arm-first-time` frames draw
+/// `setup-*`, `strip-*`, `target-panel-*` and `arm-first-time` frames draw
 /// the real views on fixture data; `tray-menu` draws the native menu as it
 /// reads, in the real copy; the rest are design-only (the strings are
 /// `WatchmanMockCopy`).
@@ -29,27 +29,22 @@ enum WatchmanShotFixtures {
         case homeRow = "home-row"
         case stripArmed = "strip-armed"
         case stripUnarmed = "strip-unarmed"
+        case stripArmedDouble = "strip-armed-double"
         case armFirstTime = "arm-first-time"
-        case settingsResults = "settings-results"
-        case settingsNeverRun = "settings-never-run"
-        case settingsRunning = "settings-running"
-        case settingsFailed = "settings-failed"
         case trayMenu = "tray-menu"
         case targetPanelArmed = "target-panel-armed"
         case targetPanelUnarmed = "target-panel-unarmed"
-        case settingsNotLearned = "settings-not-learned"
-        case settingsRelabelling = "settings-relabelling"
         case journalNotRunning = "journal-not-running"
         case journalNightUnsure = "journal-night-unsure"
-        case settingsAddLimit = "settings-add-limit"
-        case settingsProfileEdit = "settings-profile-edit"
         case journalMerge = "journal-merge"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
-        case settingsGoal = "settings-goal"
-        case settingsGoalError = "settings-goal-error"
-        case settingsGoalChanged = "settings-goal-changed"
-        case settingsGoalBenchGone = "settings-goal-bench-gone"
+        case setupCard = "setup-card"
+        case setupCardArmed = "setup-card-armed"
+        case setupCardNarrow = "setup-card-narrow"
+        case setupSection = "setup-section"
+        case setupSectionNotLearning = "setup-section-not-learning"
+        case setupSectionEditing = "setup-section-editing"
 
         /// A zero height means "as tall as the content".
         var size: NSSize {
@@ -60,14 +55,14 @@ enum WatchmanShotFixtures {
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
             case .homeRow: NSSize(width: 420, height: 0)
-            case .stripArmed, .stripUnarmed: NSSize(width: 760, height: 0)
+            case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
-            case .settingsResults, .settingsNeverRun, .settingsRunning, .settingsFailed, .settingsRelabelling,
-                 .settingsAddLimit, .settingsProfileEdit, .settingsGoal, .settingsGoalError, .settingsGoalChanged,
-                 .settingsGoalBenchGone: NSSize(width: 640, height: 0)
+            case .setupCard, .setupCardArmed: NSSize(width: 760, height: 0)
+            case .setupCardNarrow: NSSize(width: 480, height: 0)
+            case .setupSection, .setupSectionNotLearning,
+                 .setupSectionEditing: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
             case .targetPanelArmed, .targetPanelUnarmed: NSSize(width: 380, height: 0)
-            case .settingsNotLearned: NSSize(width: 640, height: 0)
             }
         }
 
@@ -96,52 +91,38 @@ enum WatchmanShotFixtures {
             case .homeRow: HomeRowShot()
             case .stripArmed: WatchmanArmingShotFixture.strip(armed: true)
             case .stripUnarmed: WatchmanArmingShotFixture.strip(armed: false)
+            case .stripArmedDouble: WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 2, total: 5))
             case .armFirstTime: ArmSheetShot()
-            case .settingsResults:
-                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing())
-            case .settingsAddLimit:
-                WatchmanSettingsShot(
-                    json: WatchmanStatusFixtures.results,
-                    editing: WatchmanStatusFixtures.editing(errors: [.limits: WatchmanShotFixtures.addLimitError]),
-                    draft: .limit(kind: .tool, pattern: "create jira issue"))
-            case .settingsProfileEdit:
-                WatchmanSettingsShot(
-                    json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(),
-                    draft: .entry(workbench: 1, key: "ux_text", text: WatchmanShotFixtures.profileDraft))
-            case .settingsNeverRun: WatchmanSettingsShot(json: WatchmanStatusFixtures.neverRun, editing: WatchmanStatusFixtures.editing())
-            case .settingsRunning: WatchmanSettingsShot(json: WatchmanStatusFixtures.running, editing: WatchmanStatusFixtures.editing())
-            case .settingsFailed: WatchmanSettingsShot(json: WatchmanStatusFixtures.failed, editing: WatchmanStatusFixtures.editing())
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
-            case .settingsNotLearned: WatchmanSettingsShot(json: WatchmanStatusFixtures.learning)
-            case .settingsRelabelling: WatchmanSettingsShot(json: WatchmanStatusFixtures.relabelling, editing: WatchmanStatusFixtures.editing())
-            case .settingsGoal:
-                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
-                    goals: [1: WatchmanShotFixtures.goal], goalSavedAt: [1: WatchmanShotFixtures.goalSavedAt]))
-            case .settingsGoalError:
-                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
-                    errors: [.goal(workbench: 1): WatchmanSettingsCopy.saveFailed(WatchmanShotFixtures.goalSaveError)],
-                    goals: [1: WatchmanShotFixtures.goal]))
-            case .settingsGoalChanged:
-                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
-                    goals: [1: WatchmanShotFixtures.goal]), goalRefusals: [1: .changed])
-            case .settingsGoalBenchGone:
-                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
-                    goals: [1: WatchmanShotFixtures.goal]), goalRefusals: [1: .benchGone])
+            case .setupCard, .setupCardNarrow:
+                WatchmanSetupShot(settings: WatchmanSetupFixtures.settings(reviews: [:]),
+                                  rows: WatchmanSetupFixtures.rows(reviews: [:])) {
+                    WatchmanProjectSetupCardContent(model: $0)
+                }
+            case .setupCardArmed:
+                WatchmanSetupShot(
+                    settings: WatchmanSetupFixtures.settings(
+                        armed: true, preFill: "all", hint: WatchmanSetupFixtures.armedHint, reviews: [:],
+                        reviewPreFill: WatchmanSetupFixtures.allWatchman, reviewHint: WatchmanSetupFixtures.reviewArmedHint),
+                    rows: WatchmanSetupFixtures.rows(reviews: [:])
+                ) {
+                    WatchmanProjectSetupCardContent(model: $0)
+                }
+            case .setupSection: WatchmanSetupShot.section(WatchmanStatusFixtures.results)
+            case .setupSectionNotLearning: WatchmanSetupShot.section(WatchmanStatusFixtures.notLearned)
+            case .setupSectionEditing:
+                WatchmanSetupShot.section(
+                    WatchmanStatusFixtures.results, editsGoal: true,
+                    draft: WatchmanRuleDraft(key: "ux_text", text: WatchmanShotFixtures.ruleDraft))
             }
         }
     }
 
-    /// The goal frames' stored project goal, its save time and a refused save.
-    static let goal = "Finish the ticket: green CI, merged PR, board done.\n"
-        + "Changes to behavior contracts are mine: choose owner for them."
-    static let goalSavedAt = Date(timeIntervalSince1970: 1_765_182_720)
-    static let goalSaveError = "refused under an AI agent (CLAUDECODE is set)"
-    /// The add-limit frame's line: a tool name with blanks, refused before the CLI.
-    static let addLimitError = WatchmanSettingsCopy.limitToolBlanks
-    /// The profile-edit frame's draft: ux_text's learned lines and one more.
-    static let profileDraft = "Shipped button titles stay unless the guide page changes too.\n"
+    static let goal = "Never touch billing without asking me. Prefer small PRs."
+    /// The editing frame's draft: ux_text's learned lines and one more.
+    static let ruleDraft = "Shipped button titles stay unless the guide page changes too.\n"
         + "Say what happened and what to do; no apologies, no exclamation marks.\n"
         + "Name the button after what it does."
 
@@ -411,16 +392,25 @@ enum WatchmanArmingShotFixture {
     }
 
     /// A center that holds the status and answers each reread with it.
-    private static func center(_ json: String) -> WatchmanCenter {
-        let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data(json.utf8)), status: WatchmanStatusFixtures.status(json))
+    /// With `armings` the sessions stand as they say, six hours in.
+    private static func center(_ json: String, armings: [Int64: WatchmanArmedState]? = nil) -> WatchmanCenter {
+        let now = (armings?.values.compactMap(\.since).first ?? Date()).addingTimeInterval(6 * 3600)
+        let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data(json.utf8)), clock: { now },
+                                    status: WatchmanStatusFixtures.status(json), armings: armings)
         kept.append(center)
         return center
     }
 
     /// The real `WorkbenchSessionStrip` of an agent session; `instructions`
     /// is its stored instruction (the chip's tooltip); `learning` (written,
-    /// estimated) has Watchman still learning its workbench.
-    static func strip(armed: Bool, instructions: String = "", learning: (written: Int, estimated: Int)? = nil) -> AnyView {
+    /// estimated) has Watchman still learning its workbench; with `goal`
+    /// the session is in Watchman mode.
+    static func strip(
+        armed: Bool,
+        instructions: String = "",
+        learning: (written: Int, estimated: Int)? = nil,
+        goal: WatchmanArmedState.Progress? = nil
+    ) -> AnyView {
         do {
             let (pool, path) = try TestDatabase.createPool()
             poolPaths.append(path)
@@ -441,12 +431,20 @@ enum WatchmanArmingShotFixture {
                     + #""analytics_on":true,"running":false,"#
                     + #""learning":{"written":\#(learning.written),"estimated":\#(learning.estimated),"done":false}}]"#
             } ?? "[]"
+            // A branch to review: the mockup's strip has its Review button.
+            if goal != nil { vm.gitStatus[project.id] = WorkbenchGitStatus(branch: "fix/login", dirty: true, changes: 3) }
+            let armings = goal.map { goal in
+                let since = AutomationDates.parse("2026-11-17T01:40:00Z")
+                return [session.id: WatchmanArmedState(arming: .direct(since: since), ownRow: true, goal: goal)]
+            }
             vm.watchman = center(statusJSON(armed: armed, scope: .session, id: session.id, sessions: [session.id],
-                                            instructions: instructions, workbenches: rows))
+                                            instructions: instructions, workbenches: rows),
+                                 armings: armings)
             kept.append(vm)
             return AnyView(VStack(spacing: 0) {
-                WorkbenchSessionStrip(vm: vm, project: project, pane: .session(session.id), sessionID: session.id,
-                                      isSplit: false, isExpanded: false)
+                WorkbenchSessionStrip(vm: vm, project: project,
+                                      pane: goal == nil ? .session(session.id) : .sessionWatchman(session.id),
+                                      sessionID: session.id, isSplit: false, isExpanded: false)
                 Rectangle().fill(.separator).frame(height: Stroke.hairline)
                 Color.clear.frame(height: Spacing.hero)
             }
@@ -511,22 +509,51 @@ private struct ArmSheetShot: View {
     }
 }
 
-// MARK: - Settings → Watchman
+// MARK: - Project setup
 
-/// The real Settings → Profile → Watchman section (`WatchmanSettingsContent`)
-/// on a `watchman status --json` fixture per state.
-private struct WatchmanSettingsShot: View {
-    let json: String
-    var editing = WatchmanEditingData()
-    var draft: WatchmanSettingsDraft?
-    var goalRefusals: [Int64: WatchmanGoalRefusal] = [:]
+/// The real setup card or Watchman section on a model that has read acme-web.
+private struct WatchmanSetupShot<Content: View>: View {
+    let model: WatchmanProjectSetupModel
+    let content: (WatchmanProjectSetupModel) -> Content
+
+    init(
+        settings json: String,
+        rows: WatchmanProjectRows = WatchmanSetupFixtures.rows(),
+        @ViewBuilder content: @escaping (WatchmanProjectSetupModel) -> Content
+    ) {
+        model = WatchmanProjectSetupModel(
+            workbenchID: 1, runner: ScriptedSetupRunner(settings: json), rows: rows,
+            settings: try? JSONDecoder().decode(WatchmanProjectSettings.self, from: Data(json.utf8))
+        ) { _ in rows }
+        self.content = content
+    }
 
     var body: some View {
-        WatchmanSettingsContent(state: .of(WatchmanStatusFixtures.status(json)), editing: editing, draft: draft,
-                                goalRefusals: goalRefusals)
+        content(model)
             .padding(Spacing.page)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .detailBackground()
+    }
+}
+
+extension WatchmanSetupShot where Content == WatchmanProjectSettingsContent {
+    /// The section of a set-up project, on the first workbench of `status`.
+    static func section(_ status: String, editsGoal: Bool = false, draft: WatchmanRuleDraft? = nil) -> Self {
+        let status = WatchmanStatusFixtures.status(status)
+        let goal = WatchmanShotFixtures.goal
+        return WatchmanSetupShot(
+            settings: WatchmanSetupFixtures.settings(
+                autoMerge: "umbrella", source: "project", learningLine: "Agrees with you on 86% · backtest 6 Dec",
+                reviews: WatchmanSetupFixtures.mockupReviews),
+            rows: WatchmanSetupFixtures.rows(autoMerge: "umbrella", goal: goal, reviews: WatchmanSetupFixtures.mockupReviews)
+        ) { model in
+            WatchmanProjectSettingsContent(
+                model: model, row: status.workbenches.first,
+                phase: status.workbenches.first.map { WatchmanWorkbenchPhase.of($0, learningHere: false, backtestHere: false) }
+                    ?? .notLearned,
+                editing: WatchmanStatusFixtures.editing(goals: [1: goal]),
+                draft: draft, editsGoal: editsGoal)
+        }
     }
 }
 

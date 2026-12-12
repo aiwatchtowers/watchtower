@@ -486,6 +486,37 @@ extension RelayFeedTests {
         }
     }
 
+    /// #2771: the hub's heartbeat copy that opens is neither handled nor deleted by a drain, and the drain still
+    /// completes around it; everything else goes as before.
+    func testADrainKeepsAnOpenableHeartbeatCopy() async throws {
+        let rig = try await OrderedRig.make()
+        let copy = try await rig.hub.writeHeartbeatCopy()
+        let switched = await rig.hub.control(.transportSwitched)
+        try await rig.hub.writeControl(switched)
+
+        let outcome = try await rig.feed.drainMailbox(over: rig.phone) { _ in true }
+
+        XCTAssertEqual(outcome, .drained)
+        let left = try await rig.mailboxNames()
+        XCTAssertEqual(left, [copy], "the control goes, the copy stays")
+    }
+
+    /// #2771: a copy in an epoch the phone does not hold yet (pending) or never will (gone) does not hold the drain.
+    func testADrainIsNotHeldByAPendingOrGoneHeartbeatCopy() async throws {
+        for (held, hubEpoch) in [([UInt32(1)], UInt32(2)), ([2, 3], 1)] {
+            let rig = try await OrderedRig.make()
+            try EphemeralLink.make(rig.keys, epochs: held)
+            rig.hub.keys.currentEpochValue = hubEpoch
+            let copy = try await rig.hub.writeHeartbeatCopy()
+
+            let outcome = try await rig.feed.drainMailbox(over: rig.phone) { _ in true }
+
+            XCTAssertEqual(outcome, .drained, "held \(held), copy in \(hubEpoch)")
+            let left = try await rig.mailboxNames()
+            XCTAssertEqual(left, [copy], "held \(held), copy in \(hubEpoch)")
+        }
+    }
+
     /// An `applied` echo the drain settles fires `onActionApplied` once, as a poll does (review round 1, F9).
     func testADrainFiresOnActionAppliedForASettledEcho() async throws {
         let fired = expectation(description: "onActionApplied")

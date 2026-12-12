@@ -1,17 +1,20 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
 
 // The twin's work items (00202, spec §6): one row per wait point, queued by
 // the writers of the wait, leased by the twin worker, finished in the same
-// transaction as the answer. Go never writes the feedback columns (Desktop only).
+// transaction as the answer. Nothing here writes the feedback columns: only the
+// owner does, from the Desktop's journal or the phone (WatchmanItemFeedback).
 
 // WatchmanItem is one wait point and the twin's handling of it.
 type WatchmanItem struct {
@@ -55,6 +58,14 @@ type WatchmanItem struct {
 	// WorkbenchFolderID is a merge item's repository, read once at queue
 	// time (0 = the home folder).
 	WorkbenchFolderID int64
+	// Owner-merge (00223, #2730): since when the merge waits for the owner
+	// because the project's auto_merge stops it (nil = it does not), the
+	// card's facts as the last pass saw them, and the owner's pending gesture
+	// with when he made it (zero = none). Written by watchman_owner_merge.go
+	// only.
+	OwnerMergeSince *time.Time
+	OwnerMergeCard  *OwnerMergeCard
+	OwnerMergeAsk   OwnerMergeAsk
 }
 
 // WatchmanOutcome is what a finished item records.
@@ -70,6 +81,8 @@ type WatchmanOutcome struct {
 type WatchmanExtraLimit struct {
 	ID            int64
 	Kind, Pattern string
+	// AddedVia is where the owner added it: chat or cli ("" = before 00223).
+	AddedVia string
 }
 
 const (
@@ -79,7 +92,8 @@ const (
 		lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category,
 		unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at,
 		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0),
-		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at, COALESCE(workbench_folder_id, 0)`
+		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at, COALESCE(workbench_folder_id, 0),
+		owner_merge_since, owner_merge_card, COALESCE(owner_merge_ask, ''), COALESCE(owner_merge_ask_at, '')`
 )
 
 func wmNullTime(t *time.Time) any {
@@ -110,14 +124,15 @@ func wmParseNullTime(s sql.NullString) (*time.Time, error) {
 func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error) {
 	var it WatchmanItem
 	var sess, tgt, round sql.NullInt64
-	var lease, notBefore, decided, fbAt, checkDone, fixAt sql.NullString
+	var lease, notBefore, decided, fbAt, checkDone, fixAt, ownerSince, ownerCard sql.NullString
 	var prec, created string
 	var unsure int
 	if err := sc.Scan(&it.ID, &it.WorkbenchID, &sess, &tgt, &it.Kind, &it.RefKind, &it.RefID, &it.State, &it.Outcome, &it.Attempts,
 		&lease, &notBefore, &it.Question, &it.Choice, &it.Rationale, &prec, &it.Confidence, &it.Importance, &it.Category,
 		&unsure, &it.ParkReason, &it.Delivery, &round, &it.CostUSD, &it.Error, &created, &decided,
 		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves,
-		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt, &it.WorkbenchFolderID); err != nil {
+		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt, &it.WorkbenchFolderID,
+		&ownerSince, &ownerCard, &it.OwnerMergeAsk.Ask, &it.OwnerMergeAsk.At); err != nil {
 		return nil, err
 	}
 	it.SessionID, it.TargetID, it.RoundID = sess.Int64, tgt.Int64, round.Int64
@@ -134,9 +149,19 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 	for _, f := range []struct {
 		in  sql.NullString
 		out **time.Time
-	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}, {fixAt, &it.FixRequestedAt}} {
+	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}, {fixAt, &it.FixRequestedAt}, {ownerSince, &it.OwnerMergeSince}} {
 		if *f.out, err = wmParseNullTime(f.in); err != nil {
 			return nil, err
+		}
+	}
+	if ownerCard.Valid && ownerCard.String != "" {
+		// A garbled card must not stop the queue: it reads as none, and the
+		// next pass rewrites it.
+		var card OwnerMergeCard
+		if err := json.Unmarshal([]byte(ownerCard.String), &card); err != nil {
+			slog.Warn("watchman: unreadable owner-merge card", "item", it.ID, "err", err)
+		} else {
+			it.OwnerMergeCard = &card
 		}
 	}
 	return &it, nil
@@ -251,6 +276,13 @@ func (db *DB) SettleWatchmanHandoversTx(tx *sql.Tx, sessionID, askID int64, now 
 	return n > 0, err
 }
 
+// watchmanHeldCanFinishSQL is true for a watchman_items row (unaliased)
+// whose session can still pass a finish — live and not being deleted — so a
+// held handover of it may still be released; one whose session cannot is
+// closed by CloseStaleWatchmanHandovers and never leased.
+const watchmanHeldCanFinishSQL = `EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = watchman_items.session_id
+		AND ts.finished_at IS NULL AND ts.` + NotDeletingSQL + `)`
+
 // CloseStaleWatchmanHandovers closes superseded every held handover whose
 // session will not pass a finish any more: it ended without one, is being
 // deleted or is gone, or is no longer armed (daemon upkeep, every cycle).
@@ -261,9 +293,7 @@ func (db *DB) CloseStaleWatchmanHandovers(now time.Time) (int64, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded', error = '', decided_at = ?1, lease_until = NULL
 		WHERE kind = 'handover' AND error = ?2
 		  AND (state = 'queued' OR (state = 'deciding' AND lease_until < ?1))
-		  AND (NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = watchman_items.session_id
-		                   AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+`)
-		       OR NOT `+watchmanHandoverArmed+`)`, nowS, WatchmanHandoverHeld)
+		  AND (NOT `+watchmanHeldCanFinishSQL+` OR NOT `+watchmanHandoverArmed+`)`, nowS, WatchmanHandoverHeld)
 	if err != nil {
 		return 0, fmt.Errorf("closing stale watchman handovers: %w", err)
 	}
@@ -623,7 +653,8 @@ func (db *DB) CountDecidingWatchmanItemsExcept(now time.Time, kinds ...string) (
 
 // FinishWatchmanItemTx records the outcome inside tx (the answer's transaction)
 // while the item is still deciding under the lease the caller holds; false
-// when the lease is stale and nothing was written.
+// when the lease is stale and nothing was written. A merge item's owner-merge
+// columns are dropped with it.
 func (db *DB) FinishWatchmanItemTx(tx *sql.Tx, id int64, lease time.Time, o WatchmanOutcome) (bool, error) {
 	prec := o.PrecedentIDs
 	if prec == nil {
@@ -639,7 +670,7 @@ func (db *DB) FinishWatchmanItemTx(tx *sql.Tx, id int64, lease time.Time, o Watc
 	}
 	res, err := tx.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, choice = ?, rationale = ?, confidence = ?,
 			importance = ?, category = ?, park_reason = ?, delivery = ?, error = ?, precedent_ids = ?, round_id = ?,
-			cost_usd = cost_usd + ?, decided_at = ?, lease_until = NULL
+			cost_usd = cost_usd + ?, decided_at = ?, lease_until = NULL, `+dropOwnerMerge+`
 		WHERE id = ? AND state = 'deciding' AND lease_until = ?`,
 		o.Outcome, o.Choice, o.Rationale, o.Confidence, o.Importance, o.Category, o.ParkReason, o.Delivery, o.Error,
 		string(precJSON), wmNullID(o.RoundID), o.CostUSD, wmTime(decided), id, wmTime(lease))
@@ -651,12 +682,14 @@ func (db *DB) FinishWatchmanItemTx(tx *sql.Tx, id int64, lease time.Time, o Watc
 }
 
 // RequeueWatchmanItem hands a deciding item back to the queue, not before
-// notBefore, keeping errText; false when the lease is stale.
-func (db *DB) RequeueWatchmanItem(id int64, lease time.Time, notBefore time.Time, errText string) (bool, error) {
+// notBefore, keeping errText; false when the lease is stale. The attempt judged
+// nothing, so a merge item's owner-merge card and gesture stay (served and now:
+// ownerMergeNotBefore).
+func (db *DB) RequeueWatchmanItem(id int64, lease time.Time, notBefore time.Time, errText string, served OwnerMergeAsk, now time.Time) (bool, error) {
 	// A handover promoted and held meanwhile keeps its hold.
-	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, not_before = ?,
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, `+ownerMergeNotBefore+`,
 			error = CASE WHEN kind = 'handover' AND error = ? THEN error ELSE ? END
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), WatchmanHandoverHeld, errText, id, wmTime(lease))
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, served.Ask, served.At, wmTime(now), wmTime(notBefore), WatchmanHandoverHeld, errText, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("requeueing watchman item %d: %w", id, err)
 	}
@@ -681,11 +714,13 @@ func (db *DB) DropWatchmanItem(id int64, lease time.Time) (bool, error) {
 // a release that repeats (a kind changed, a read that failed) cannot spin
 // the twin's wake-on-finish: the worker stopped (shutdown) or the item
 // changed under it. costUSD, what the released attempt's calls cost, is
-// added to the item's cost. False when the lease is stale.
-func (db *DB) ReleaseWatchmanItem(id int64, lease time.Time, costUSD float64, notBefore time.Time) (bool, error) {
+// added to the item's cost. The attempt judged nothing, so a merge item's
+// owner-merge card and gesture stay (served and now: ownerMergeNotBefore).
+// False when the lease is stale.
+func (db *DB) ReleaseWatchmanItem(id int64, lease time.Time, costUSD float64, notBefore time.Time, served OwnerMergeAsk, now time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
-			cost_usd = cost_usd + ?, not_before = ?
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, costUSD, wmTime(notBefore), id, wmTime(lease))
+			cost_usd = cost_usd + ?, `+ownerMergeNotBefore+`
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, costUSD, served.Ask, served.At, wmTime(now), wmTime(notBefore), id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("releasing watchman item %d: %w", id, err)
 	}
@@ -698,16 +733,21 @@ func (db *DB) ReleaseWatchmanItem(id int64, lease time.Time, costUSD float64, no
 // something outside the twin (a spec review still running, the owner
 // writing review comments), or — moved — its diff moved after the
 // decision, counted in moves (never in attempts). costUSD, what the
-// attempt's calls cost, is added to the item's cost. False when the lease
-// is stale.
-func (db *DB) DeferWatchmanItem(id int64, lease, notBefore time.Time, costUSD float64, moved bool) (bool, error) {
+// attempt's calls cost, is added to the item's cost. fresh gives every spent
+// attempt back, not only this one: the pass succeeded, so failures before it
+// no longer count. A merge item that waits
+// here is off the owner-merge gate: its card and gesture are dropped (served
+// and now: ownerMergeNotBefore). False when the lease is stale.
+func (db *DB) DeferWatchmanItem(id int64, lease, notBefore time.Time, costUSD float64, moved, fresh bool, served OwnerMergeAsk, now time.Time) (bool, error) {
 	move := 0
 	if moved {
 		move = 1
 	}
-	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
-			not_before = ?, cost_usd = cost_usd + ?, moves = COALESCE(moves, 0) + ?
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), costUSD, move, id, wmTime(lease))
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL,
+			attempts = CASE WHEN ? THEN 0 ELSE MAX(attempts - 1, 0) END,
+			`+ownerMergeNotBefore+`, cost_usd = cost_usd + ?, moves = COALESCE(moves, 0) + ?,
+			`+dropOwnerMerge+`
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, fresh, served.Ask, served.At, wmTime(now), wmTime(notBefore), costUSD, move, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("deferring watchman item %d: %w", id, err)
 	}
@@ -782,6 +822,7 @@ func (db *DB) SetWatchmanItemError(id int64, was, errText string) (bool, error) 
 // error was no longer was or the item is no longer armed.
 func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, claimed bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
+		//nolint:gosec // G202: watchmanStartArmed is a constant predicate built once from a constant table name; every value is a bound arg.
 		res, err := tx.Exec(`UPDATE watchman_items SET error = ?, attempts = attempts + 1
 			WHERE id = ? AND state = 'done' AND error = ? AND `+watchmanStartArmed,
 			errText, id, was)
@@ -816,36 +857,56 @@ const (
 	WatchmanStartClaimed = "next session starting"
 )
 
-// watchmanArmedTargets is every target an armed target covers (its subtree).
-const watchmanArmedTargets = `WITH RECURSIVE sub(id) AS (
-			SELECT ref_id FROM watchman_arming WHERE scope = 'target'
+// watchmanArmingTable is the arming relation the twin's rules read. The
+// rules are built over a relation name (…On) so WatchmanCoveringTargetTx can
+// run the very same rules over one target's arming alone.
+const watchmanArmingTable = "watchman_arming"
+
+// watchmanArmedTargetsOn is every target an armed target in arming covers
+// (its subtree).
+func watchmanArmedTargetsOn(arming string) string {
+	return `WITH RECURSIVE sub(id) AS (
+			SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
 			UNION
 			SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
 		) SELECT id FROM sub`
+}
 
 // watchmanHandoverArmed is a watchman_items row's arming as a handover
 // reads it, finished session or not: its session's own arming row, or an
 // armed target covering the item's target or its session's target. It is
 // never NULL: a NULL session or target (none, or a session gone) is not
 // armed, so NOT of it holds too (CloseStaleWatchmanHandovers).
-const watchmanHandoverArmed = `COALESCE(watchman_items.session_id IN (SELECT ref_id FROM watchman_arming WHERE scope = 'session')
-	OR watchman_items.target_id IN (` + watchmanArmedTargets + `)
+var watchmanHandoverArmed = watchmanHandoverArmedOn(watchmanArmingTable)
+
+func watchmanHandoverArmedOn(arming string) string {
+	return `COALESCE(watchman_items.session_id IN (SELECT ref_id FROM ` + arming + ` WHERE scope = 'session')
+	OR watchman_items.target_id IN (` + watchmanArmedTargetsOn(arming) + `)
 	OR (SELECT ts.target_id FROM terminal_sessions ts WHERE ts.id = watchman_items.session_id AND ts.` + NotDeletingSQL + `)
-		IN (` + watchmanArmedTargets + `), 0)`
+		IN (` + watchmanArmedTargetsOn(arming) + `), 0)`
+}
 
 // watchmanItemArmedSQL is the lease's arming rule on a watchman_items row
 // (unaliased): a handover and a merge outlive their session (finish_session
 // ends it before the PR's CI is through), so they are armed by the session's
 // arming row or a target (watchmanHandoverArmed); every other kind needs a
 // live armed session.
-const watchmanItemArmedSQL = `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmed + `
-	ELSE watchman_items.session_id IN (SELECT id FROM (` + armedSessionsFrom + `)) END)`
+var watchmanItemArmedSQL = watchmanItemArmedOn(watchmanArmingTable)
+
+func watchmanItemArmedOn(arming string) string {
+	return `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmedOn(arming) + `
+	ELSE watchman_items.session_id IN (SELECT id FROM (` + armedSessionsOn(arming) + `)) END)`
+}
 
 // watchmanStartArmed authorises starting a handover's next session on the
 // item's target (its destination): the session's own arming row, or an armed
 // target covering that destination — never the source session's target.
-const watchmanStartArmed = `(watchman_items.session_id IN (SELECT ref_id FROM watchman_arming WHERE scope = 'session')
-	OR watchman_items.target_id IN (` + watchmanArmedTargets + `))`
+var watchmanStartArmed = watchmanStartArmedOn(watchmanArmingTable)
+
+func watchmanStartArmedOn(arming string) string {
+	return `(watchman_items.session_id IN (SELECT ref_id FROM ` + arming + ` WHERE scope = 'session')
+	OR watchman_items.target_id IN (` + watchmanArmedTargetsOn(arming) + `))`
+}
 
 // WatchmanStartArmed reports whether the twin may start the next session of
 // a handover of session on target (its destination): the session armed
@@ -865,6 +926,106 @@ func (db *DB) WatchmanStartArmed(sessionID, targetID int64) (bool, error) {
 		return false, fmt.Errorf("checking watchman start arming of session %d / target %d: %w", sessionID, targetID, err)
 	}
 	return n > 0, nil
+}
+
+// watchmanItemOpenSQL is a watchman_items row (unaliased) the twin still
+// acts on as the lease scans it: queued, waiting_fix or deciding. A held
+// handover counts only while its session can still pass the finish that
+// releases it (watchmanHeldCanFinishSQL); the lease skips it while its ask
+// waits (watchmanNotHeld) and upkeep closes it once the session cannot
+// finish (CloseStaleWatchmanHandovers). An ask-bound item counts only while
+// its ask is the twin's to answer (twin handle): open, or — for a handover —
+// answered by the twin as a question (watchmanAskWaitsSQL); one the owner
+// answered or withdrew, or that is gone, closes with no decision.
+var watchmanItemOpenSQL = `watchman_items.state IN ('queued', 'waiting_fix', 'deciding')
+	AND NOT (watchman_items.kind = 'handover' AND watchman_items.error = ` + watchmanHeldSQL + ` AND NOT ` + watchmanHeldCanFinishSQL + `)
+	AND (watchman_items.ref_kind <> 'ask' OR EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id
+		AND (a.status = 'open' OR (watchman_items.kind = 'handover' AND ` + watchmanAskWaitsSQL + `))))`
+
+// watchmanStartOwedSQL is a watchman_items row (unaliased) that owes its
+// handover's next session's start (?2, ?3: WatchmanStartPending,
+// WatchmanStartClaimed).
+const watchmanStartOwedSQL = `watchman_items.kind = 'handover' AND watchman_items.state = 'done' AND watchman_items.error IN (?2, ?3)`
+
+// watchmanSessionActsOn is true when the arming in relation arming lets the
+// twin act for session ?1, by the rules it acts under: a live session it
+// decides for (armedSessionsFrom), an open item it leases
+// (watchmanItemArmedSQL) or a handover's owed start it claims
+// (watchmanStartArmed). The items are only the candidates in JSON array ?4
+// (watchmanCoverCandidatesTx), read by id.
+func watchmanSessionActsOn(arming string) string {
+	return `EXISTS (SELECT 1 FROM (` + armedSessionsOn(arming) + ` AND ts.id = ?1))
+	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.id IN (SELECT value FROM json_each(?4))
+		AND watchman_items.session_id = ?1 AND ` + watchmanItemOpenSQL + ` AND ` + watchmanItemArmedOn(arming) + `)
+	OR EXISTS (SELECT 1 FROM watchman_items WHERE watchman_items.id IN (SELECT value FROM json_each(?4))
+		AND watchman_items.session_id = ?1 AND ` + watchmanStartOwedSQL + ` AND ` + watchmanStartArmedOn(arming) + `)`
+}
+
+// WatchmanCoveringTargetTx is the oldest-armed target whose arming alone
+// still lets the twin act for sessionID (0 = none), read in tx: each
+// candidate target is run through the twin's own rules
+// (watchmanSessionActsOn) as the only arming row, so the answer cannot drift
+// from what the twin does. Call it after the session's own row is gone. The
+// work is bounded by the session: its open items and owed starts are read
+// once, and only the armed targets at or above their targets or the
+// session's are tried (every rule covers a target's subtree, so no other
+// can count). It parses no timestamp, so a bad row elsewhere does not stop a
+// Take back.
+func WatchmanCoveringTargetTx(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, error) {
+	items, targets, err := watchmanCoverCandidatesTx(ctx, tx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	q := `WITH one_arming(scope, ref_id) AS (SELECT 'target', ?5) SELECT ` + watchmanSessionActsOn("one_arming")
+	for _, id := range targets {
+		var acts bool
+		if err := tx.QueryRowContext(ctx, q, sessionID, WatchmanStartPending, WatchmanStartClaimed, items, id).Scan(&acts); err != nil {
+			return 0, fmt.Errorf("reading whether target %d covers session %d: %w", id, sessionID, err)
+		}
+		if acts {
+			return id, nil
+		}
+	}
+	return 0, nil
+}
+
+// watchmanCoverCandidatesTx reads what WatchmanCoveringTargetTx tries, in
+// two reads: items, the JSON array of sessionID's open items and owed
+// starts; targets, the armed targets at or above those items' targets or
+// the session's own (not being deleted), oldest-armed first.
+func watchmanCoverCandidatesTx(ctx context.Context, tx *sql.Tx, sessionID int64) (items string, targets []int64, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(json_group_array(watchman_items.id), '[]') FROM watchman_items
+		WHERE watchman_items.session_id = ?1 AND ((`+watchmanItemOpenSQL+`) OR (`+watchmanStartOwedSQL+`))`,
+		sessionID, WatchmanStartPending, WatchmanStartClaimed).Scan(&items)
+	if err != nil {
+		return "", nil, fmt.Errorf("reading the open work of session %d: %w", sessionID, err)
+	}
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE seed(id) AS (
+			SELECT target_id FROM terminal_sessions WHERE id = ?1 AND target_id IS NOT NULL AND `+NotDeletingSQL+`
+			UNION
+			SELECT target_id FROM watchman_items WHERE id IN (SELECT value FROM json_each(?2)) AND target_id IS NOT NULL
+		), up(id) AS (
+			SELECT id FROM seed
+			UNION
+			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
+		)
+		SELECT ref_id FROM watchman_arming WHERE scope = 'target' AND ref_id IN (SELECT id FROM up)
+		ORDER BY armed_at, ref_id`, sessionID, items)
+	if err != nil {
+		return "", nil, fmt.Errorf("listing the armed targets above session %d: %w", sessionID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return "", nil, fmt.Errorf("listing the armed targets above session %d: %w", sessionID, err)
+		}
+		targets = append(targets, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", nil, fmt.Errorf("listing the armed targets above session %d: %w", sessionID, err)
+	}
+	return items, targets, nil
 }
 
 // WatchmanItemArmed reports whether the twin may still act for an item of
@@ -921,7 +1082,7 @@ func (db *DB) AddWatchmanGap(start, end time.Time) error {
 
 // WatchmanExtraLimits lists the owner's added limits, oldest first.
 func (db *DB) WatchmanExtraLimits() ([]WatchmanExtraLimit, error) {
-	rows, err := db.Query(`SELECT id, kind, pattern FROM watchman_extra_limits ORDER BY id`)
+	rows, err := db.Query(`SELECT id, kind, pattern, COALESCE(added_via, '') FROM watchman_extra_limits ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman extra limits: %w", err)
 	}
@@ -929,7 +1090,7 @@ func (db *DB) WatchmanExtraLimits() ([]WatchmanExtraLimit, error) {
 	var out []WatchmanExtraLimit
 	for rows.Next() {
 		var l WatchmanExtraLimit
-		if err := rows.Scan(&l.ID, &l.Kind, &l.Pattern); err != nil {
+		if err := rows.Scan(&l.ID, &l.Kind, &l.Pattern, &l.AddedVia); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -937,17 +1098,24 @@ func (db *DB) WatchmanExtraLimits() ([]WatchmanExtraLimit, error) {
 	return out, rows.Err()
 }
 
-// AddWatchmanExtraLimit adds a limit; the same (kind, pattern) again returns its id.
-func (db *DB) AddWatchmanExtraLimit(kind, pattern string) (int64, error) {
-	if _, err := db.Exec(`INSERT INTO watchman_extra_limits (kind, pattern, created_at) VALUES (?, ?, ?)
-		ON CONFLICT(kind, pattern) DO NOTHING`, kind, pattern, wmTime(time.Now())); err != nil {
-		return 0, fmt.Errorf("adding watchman extra limit: %w", err)
+// AddWatchmanExtraLimit adds a limit the owner gave via (chat or cli); the
+// same (kind, pattern) again returns its id with created false, and the first
+// add's via is kept.
+func (db *DB) AddWatchmanExtraLimit(kind, pattern, via string) (id int64, created bool, err error) {
+	if via != "chat" && via != "cli" {
+		return 0, false, fmt.Errorf("watchman extra limit added via %q, want chat or cli", via)
 	}
-	var id int64
+	switch err := db.QueryRow(`INSERT INTO watchman_extra_limits (kind, pattern, created_at, added_via) VALUES (?, ?, ?, ?)
+		ON CONFLICT(kind, pattern) DO NOTHING RETURNING id`, kind, pattern, wmTime(time.Now()), via).Scan(&id); {
+	case err == nil:
+		return id, true, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, false, fmt.Errorf("adding watchman extra limit: %w", err)
+	}
 	if err := db.QueryRow(`SELECT id FROM watchman_extra_limits WHERE kind = ? AND pattern = ?`, kind, pattern).Scan(&id); err != nil {
-		return 0, fmt.Errorf("reading watchman extra limit: %w", err)
+		return 0, false, fmt.Errorf("reading watchman extra limit: %w", err)
 	}
-	return id, nil
+	return id, false, nil
 }
 
 // DeleteWatchmanExtraLimit removes one added limit; false when it was gone.

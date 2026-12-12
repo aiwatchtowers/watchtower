@@ -238,7 +238,7 @@ func TestWatchmanStatus_JSONKeysPinned(t *testing.T) {
 	assert.Equal(t, []string{"done", "written"}, mapKeys(src["ask"]))
 
 	// An armed session: its row carries the session's own instruction.
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	_, out, err = armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--instructions-file", instructionFile(t, "ship task 3 only"))
 	require.NoError(t, err, out)
 	out, err = runWatchman(t, "status", "--json")

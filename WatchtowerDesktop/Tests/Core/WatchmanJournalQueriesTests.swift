@@ -29,21 +29,133 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         cost: Double = 0,
         question: String = "Q",
         parkReason: String = "",
-        error: String = ""
+        error: String = "",
+        session: Int64? = nil,
+        target: Int64? = nil,
+        rationale: String = ""
     ) throws -> Int64 {
         let ref = try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(ref_id), 0) + 1 FROM watchman_items") ?? 1
         try db.execute(sql: """
             INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, unsure, feedback,
-                check_done_at, cost_usd, question, park_reason, error, created_at)
-            VALUES (?, ?, 'ask', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                check_done_at, cost_usd, question, park_reason, error, created_at,
+                session_id, target_id, rationale)
+            VALUES (?, ?, 'ask', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [workbench, kind, ref, state, outcome, unsure, feedback, checkDone, cost, question,
-                             parkReason, error, created])
+                             parkReason, error, created, session, target, rationale])
         return db.lastInsertedRowID
     }
 
     private func nights(_ queue: DatabaseQueue, limit: Int = 10) throws -> [WatchmanNight] {
         let calendar = calendar
         return try queue.read { try WatchmanJournalQueries.nights($0, limit: limit, calendar: calendar) }
+    }
+
+    private func session(_ db: Database, workbench: Int64, target: Int64? = nil) throws -> Int64 {
+        let id = try TerminalSessionQueries.create(db, .init(
+            projectID: workbench, kind: .claude, title: "one", folderPath: "/tmp/acme",
+            claudeSessionID: UUID().uuidString.lowercased())).id
+        try TestDatabase.setSessionTarget(db, session: id, target: target)
+        return id
+    }
+
+    /// The ◈ menu's Journal: one session's nights only, and the limit counts its nights, not those of the others.
+    func testNightsFilterBySession() throws {
+        let queue = try TestDatabase.create()
+        let (mine, other) = try queue.write { db -> (Int64, Int64) in
+            let wb = try TestDatabase.insertWorkbench(db)
+            let (mine, other) = try (session(db, workbench: wb), session(db, workbench: wb))
+            try item(db, workbench: wb, created: "2026-11-14T01:00:00Z", question: "mine, older", session: mine)
+            try item(db, workbench: wb, created: "2026-11-15T01:00:00Z", question: "other's night", session: other)
+            try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", question: "mine", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:10:00Z", question: "other", session: other)
+            try item(db, workbench: wb, created: "2026-11-16T01:20:00Z", question: "nobody's")
+            return (mine, other)
+        }
+        let calendar = calendar
+        try queue.read { db in
+            let nights = try WatchmanJournalQueries.nights(db, limit: 2, session: mine, calendar: calendar)
+            XCTAssertEqual(nights.map { $0.decided.map(\.question) }, [["mine"], ["mine, older"]])
+            XCTAssertEqual(try WatchmanJournalQueries.nights(db, limit: 9, session: other, calendar: calendar).count, 2)
+            XCTAssertEqual(try WatchmanJournalQueries.nights(db, limit: 9, session: 999, calendar: calendar).count, 0)
+            XCTAssertEqual(try WatchmanJournalQueries.nights(db, limit: 9, calendar: calendar).first?.decided.count, 3)
+        }
+    }
+
+    /// The side panel's decisions: the goal's subtree, by target or else by session; the owner's merges are none.
+    func testDecisionsOfAGoal() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, parentID: goal)
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let mine = try session(db, workbench: wb, target: goal)
+            let child = try session(db, workbench: wb, target: task)
+            let stranger = try session(db, workbench: wb, target: other)
+            try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", feedback: "ok", question: "ok'd", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:01:00Z", question: "child", session: child, target: task)
+            try item(db, workbench: wb, created: "2026-11-16T01:02:00Z", kind: "merge", outcome: "merged",
+                     question: "merged", session: mine, rationale: "checks passed")
+            for rationale in WatchmanJournalQueries.ownerMerges {
+                try item(db, workbench: wb, created: "2026-11-16T01:03:00Z", kind: "merge", outcome: "merged",
+                         question: "owner's merge", session: mine, rationale: rationale)
+            }
+            try item(db, workbench: wb, created: "2026-11-16T01:04:00Z", question: "elsewhere", session: stranger)
+            try item(db, workbench: wb, created: "2026-11-16T01:05:00Z", question: "moved", session: mine, target: other)
+            try item(db, workbench: wb, created: "2026-11-16T01:06:00Z", outcome: "parked", question: "waits", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:07:00Z", outcome: "owner_first", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:08:00Z", state: "queued", outcome: "", session: mine)
+            let read = try WatchmanJournalQueries.decisions(db, target: goal, session: mine, workbench: wb)
+            XCTAssertEqual(read.items.map(\.question), ["merged", "child", "ok'd"])
+            XCTAssertEqual([read.total, read.new], [3, 1], "a merge takes no OK, so it is never new")
+            XCTAssertEqual(try WatchmanJournalQueries.items(db, ids: [read.items[0].id]).map(\.question), ["merged"])
+        }
+    }
+
+    /// Left for you on the reached card: the goal's items that wait for the owner — parked or handed with no
+    /// feedback, a failed step — by Go's `WatchmanWaitingClause`; a settled one, Mark done or another goal's is none.
+    func testWaitingOfAGoal() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, parentID: goal)
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let mine = try session(db, workbench: wb, target: goal)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["met"])
+            try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", outcome: "parked", question: "parked",
+                     session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:01:00Z", outcome: "handed", question: "handed",
+                     target: task)
+            try item(db, workbench: wb, created: "2026-11-16T01:02:00Z", kind: "handover", question: "failed step",
+                     error: "starting the next session: host busy", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:03:00Z", outcome: "parked", feedback: "ok",
+                     question: "judged", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:04:00Z", question: "answered", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:05:00Z", outcome: "parked", question: "elsewhere",
+                     target: other)
+            let done = try item(db, workbench: wb, created: "2026-11-16T01:06:00Z", outcome: "parked",
+                                question: "marked done", session: mine)
+            XCTAssertTrue(try WatchmanFeedbackQueries.ownerDone(db, itemID: done))
+            XCTAssertEqual(try WatchmanJournalQueries.waiting(db, target: goal, session: mine, workbench: wb)
+                .map(\.question), ["failed step", "handed", "parked"])
+            let snapshot = try XCTUnwrap(WatchmanSessionSnapshot.read(db, session: mine))
+            XCTAssertEqual(snapshot.waiting.map(\.question), ["failed step", "handed", "parked"],
+                           "the session's view reads them with its goal")
+            // Opened from Left for you, each says why it waits — the failed start's error, never "Answered".
+            XCTAssertEqual(snapshot.waiting.map(WatchmanSessionCopy.outcome), [
+                "The next session did not start: starting the next session: host busy",
+                WatchmanJournalCopy.waitingReason(snapshot.waiting[1]),
+                WatchmanJournalCopy.waitingReason(snapshot.waiting[2])
+            ])
+        }
+    }
+
+    /// The owner's merges are named by Go's constants.
+    func testOwnerMergeRationalesMatchGo() throws {
+        let cmdDir = WatchmanStartMarkersTests.goGolden.deletingLastPathComponent().deletingLastPathComponent()
+        let go = try String(contentsOf: cmdDir.appendingPathComponent("watchman_autofinish.go"), encoding: .utf8)
+        for rationale in WatchmanJournalQueries.ownerMerges { XCTAssertTrue(go.contains("= \"\(rationale)\""), rationale) }
     }
 
     /// 11:59 local belongs to the night before; 12:00 local starts a new one.

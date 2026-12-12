@@ -1,5 +1,6 @@
-// Package media turns images and web links found in synced content into
-// knowledge: a stored description or summary the search index renders.
+// Package media turns images found in synced content into knowledge: a
+// stored description the search index renders. It never opens a link
+// (KB-04).
 package media
 
 import (
@@ -25,13 +26,11 @@ import (
 var ErrBadOutput = errors.New("media: the model's reply is not the expected JSON")
 
 // Caps on what is stored, in runes, applied after control characters are
-// stripped; and on the page text sent to the model.
+// stripped.
 const (
 	maxTitleRunes       = 120
 	maxDescriptionRunes = 4000
 	maxImageTextRunes   = 4000
-	maxSummaryRunes     = 1200
-	maxPageTextRunes    = 20000
 	maxKeys             = 50
 	maxKeyRunes         = 200
 )
@@ -49,11 +48,6 @@ const describeUserMessage = "Describe the attached image. Reply with the JSON ob
 type Description struct {
 	Title, Body, Text string
 	Keys              []string
-}
-
-// Summary is a fetched page's stored summary.
-type Summary struct {
-	Title, Body string
 }
 
 // DescribeImage describes the image at path (one of the media types the
@@ -93,38 +87,6 @@ func DescribeImage(ctx context.Context, g digest.ImageGenerator, store *prompts.
 		}
 	}
 	return d, usage, nil
-}
-
-// SummarizeLink summarizes a fetched public page with the
-// media.summarize_link prompt (light tier). title is the page's own title,
-// the fallback when the reply names none; text is capped before sending.
-func SummarizeLink(ctx context.Context, g digest.Generator, store *prompts.Store, url, title, text string) (Summary, *digest.Usage, error) {
-	system := resolvePrompt(store, prompts.MediaSummarizeLink)
-	pageTitle := capRunes(cleanLine(title), maxTitleRunes)
-	user := "Page address: " + cleanLine(url) + "\nPage title: " + pageTitle +
-		"\n\n=== PAGE TEXT ===\n" + capRunes(cleanText(text), maxPageTextRunes)
-	raw, usage, _, err := g.Generate(digest.WithSource(ctx, prompts.MediaSummarizeLink), system, user, "")
-	if err != nil {
-		return Summary{}, usage, err
-	}
-	var reply struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
-	}
-	if err := decodeStrict(raw, &reply); err != nil {
-		return Summary{}, usage, err
-	}
-	s := Summary{
-		Title: capRunes(cleanLine(reply.Title), maxTitleRunes),
-		Body:  capRunes(cleanText(reply.Summary), maxSummaryRunes),
-	}
-	if s.Body == "" {
-		return Summary{}, usage, fmt.Errorf("%w: empty summary", ErrBadOutput)
-	}
-	if s.Title == "" {
-		s.Title = pageTitle
-	}
-	return s, usage, nil
 }
 
 func resolvePrompt(store *prompts.Store, id string) string {

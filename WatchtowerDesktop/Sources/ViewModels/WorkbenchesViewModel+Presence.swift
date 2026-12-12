@@ -17,7 +17,7 @@ extension WorkbenchesViewModel {
     /// workspace hides every pane: `.other`.
     func ownerPresenceScreen() -> OwnerPresenceCenter.Screen {
         guard selectedStandaloneID == nil, let projectID = selectedWorkbench?.id else { return .other }
-        // A page screen (Clean Up, Agent Settings, Decisions) covers the
+        // A page screen (Clean Up, Project setup, Decisions) covers the
         // workspace: the layout's panes stay in the tree but out of sight.
         guard !pageCovered(projectID: projectID) else { return .other }
         var shown = layout(projectID: projectID).visiblePanes.compactMap(WorkspaceLayout.sessionID(of:))
