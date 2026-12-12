@@ -241,7 +241,9 @@ func TestAgent07_OrchestratorConfirmIsPhoneOwnerOnly(t *testing.T) {
 }
 
 // TestAgent07_OrchestratorUndoClearNeedDesktop: over the socket undo and
-// clear run only for the signed Desktop; a terminal's call changes nothing.
+// clear run only for the signed Desktop; over the hub only for a paired
+// phone holding the `permissions` (undo) or `chat` (clear) grant. A
+// terminal's call, and a phone's without that grant, change nothing.
 func TestAgent07_OrchestratorUndoClearNeedDesktop(t *testing.T) {
 	fx := newCmdFx(t)
 	fx.setSetting("auto_merge", "umbrella")
@@ -258,6 +260,18 @@ func TestAgent07_OrchestratorUndoClearNeedDesktop(t *testing.T) {
 			assert.Equal(t, msgs, fx.messages())
 			assert.Equal(t, "off", fx.setting("auto_merge"))
 			assert.Empty(t, fx.refreshs)
+		})
+	}
+	// A phone without the command's own grant: another grant does not do.
+	for name, c := range map[string]struct {
+		undo, clear tower.Origin
+	}{"no grants": {cmdPhone(), cmdPhone()}, "the other grant": {cmdPhone("chat"), cmdPhone("permissions")}} {
+		t.Run("phone, "+name, func(t *testing.T) {
+			requireRefusedWith(t, fx.do(c.undo, "orchestrator.undo", map[string]any{"workbench_id": fx.wb, "action_id": act}), api.CodeNotPermitted)
+			requireRefusedWith(t, fx.do(c.clear, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}), api.CodeNotPermitted)
+			assert.Equal(t, actions, fx.count(`SELECT COUNT(*) FROM agent_actions`))
+			assert.Equal(t, msgs, fx.messages())
+			assert.Equal(t, "off", fx.setting("auto_merge"))
 		})
 	}
 
@@ -282,6 +296,17 @@ func TestAgent07_OrchestratorUndoClearNeedDesktop(t *testing.T) {
 	// Another workbench's action is not found.
 	requireRefusedWith(t, fx.do(cmdDesktop, "orchestrator.undo", map[string]any{"workbench_id": newWorkbench(t, fx.d), "action_id": act}),
 		api.CodeNotFound)
+
+	// A paired phone with the grant: undo with `permissions`, clear with `chat`.
+	again := fx.applied("set_watchman_setting", map[string]any{"key": "auto_merge", "value": "off"})
+	resp = fx.do(cmdPhone("permissions"), "orchestrator.undo", map[string]any{"workbench_id": fx.wb, "action_id": again})
+	requireOK(t, resp)
+	require.NoError(t, json.Unmarshal(resp.Result, &res))
+	assert.Equal(t, api.OrchestratorUndoResult{Applied: true, Text: "Undone"}, res)
+	assert.Equal(t, "umbrella", fx.setting("auto_merge"))
+	require.Positive(t, fx.messages())
+	requireOK(t, fx.do(cmdPhone("chat"), "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
+	assert.Equal(t, 0, fx.messages())
 }
 
 // TestOrchestratorCommands_HubNeedsGrant: each write, called over the hub
