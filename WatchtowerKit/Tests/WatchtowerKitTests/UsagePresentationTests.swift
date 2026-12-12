@@ -213,7 +213,8 @@ final class UsagePresentationTests: XCTestCase {
 
     func testAPIKeyClaudeLeftOutOfLine() {
         let s = snapshot([unavailable("claude", "unsupported_auth"), codex(fetched: at(13, 58), week: 33)])
-        assertLine(s, nil, "◔ Codex 5h 18% · week 33% · today $3.20", .normal)
+        // Spec line 86: Codex reads as its most restrictive bucket, with or without a fresh Claude beside it.
+        assertLine(s, nil, "◔ Codex 33% · today $3.20", .normal)
         XCTAssertEqual(tile(s).0, "Codex 33%")
         let card = UsagePresentation.providerCard(s.plans[0], context())
         XCTAssertEqual(card.title, "Claude")
@@ -277,7 +278,7 @@ final class UsagePresentationTests: XCTestCase {
 
     func testStaleHundredIsShortAndUntoned() {
         let s = snapshot([claude(fetched: at(13, 40), session: 100), codex(fetched: at(13, 58), week: 33)])
-        assertLine(s, nil, "◔ Claude 100% as of 13:40 · Codex 5h 18% · week 33% · today $3.20", .normal)
+        assertLine(s, nil, "◔ Claude 100% as of 13:40 · Codex 33% · today $3.20", .normal)
     }
 
     // MARK: - Apps tile
@@ -489,6 +490,33 @@ final class UsagePresentationTests: XCTestCase {
         let missing = Plan(provider: "acme", title: "Acme", tool: "Acme CLI", state: "unavailable",
                            reason: "cli_missing", fetchedAt: nil)
         XCTAssertEqual(UsagePresentation.providerCard(missing, context()).statusLine, "Acme CLI isn't installed on the Mac.")
+        // With a primary window the same "Acme" takes the primary form: its 30 % window, not the higher 70 %.
+        let primaryAcme = Plan(provider: "acme", title: "Acme", tool: "Acme CLI", state: "ok", fetchedAt: at(13, 58),
+                               limits: [
+                                   Limit(key: "a_5h", label: "5 hours", windowMins: 300, percent: 30,
+                                         resetsAt: at(17, 10), primary: true),
+                                   Limit(key: "a_extra", label: "Extra", windowMins: 1_440, percent: 70,
+                                         resetsAt: at(0, 0, day: 13))
+                               ])
+        assertLine(snapshot([primaryAcme]), nil, "◔ Acme 5h 30% · today $3.20", .normal)
+        XCTAssertEqual(tile(snapshot([primaryAcme])).0, "Acme 30%")
+    }
+
+    func testPlanWithoutPrimaryWindowsShowsTheBucketNearestItsHit() {
+        // A Claude answering with only model-scoped windows: the 10 % bucket projected to hit first
+        // is the one shown, not a "5h · week" form of the others.
+        let scoped = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", fetchedAt: at(13, 58),
+                          limits: [
+                              Limit(key: "a", label: "5 hours", windowMins: 300, percent: 20, resetsAt: at(17, 10),
+                                    projectionState: "will_hit", hitAt: at(16, 50)),
+                              Limit(key: "b", label: "5 hours · Opus", windowMins: 300, percent: 10, resetsAt: at(17, 10),
+                                    projectionState: "will_hit", hitAt: at(15, 0)),
+                              Limit(key: "c", label: "Weekly", windowMins: 10_080, percent: 30,
+                                    resetsAt: at(11, 0, day: 17))
+                          ])
+        let s = snapshot([scoped])
+        XCTAssertEqual(line(s)?.0, "◔ Claude 10% · today $3.20")
+        XCTAssertEqual(tile(s).0, "Claude 10%")
     }
 
     func testElapsedResetIsLeftOutOfTheLine() {
