@@ -91,6 +91,7 @@ type Options struct {
 
 	exportReplied func() // test hook: an export's reply arrived, its file not read yet
 	closeWaiting  func() // test hook: a later close is about to wait for the first
+	closeDone     func() // test hook: the first close is about to close s.done
 }
 
 // LaunchError is a child that did not start. Its text carries the child's
@@ -140,9 +141,9 @@ type Session struct {
 	state     []byte    // the state at open, replaced by each export
 	lastURL   string    // the page of the latest successful result
 	lastCrash time.Time // zero until the first crash
-	// exporting is the export file a call is reading (set under callMu
-	// around the call): a child's stop sweep spares it, the export
-	// removes it itself.
+	// exporting is the export file a call is reading: set under callMu
+	// once the reply arrived, cleared before the call removes it. A
+	// child's stop sweep spares it.
 	exporting string
 }
 
@@ -494,9 +495,6 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	s.exporting = name
-	s.mu.Unlock()
 	defer func() {
 		// Unmark first: a sweep after this sees the name as a leftover,
 		// so a file the child writes after the remove is still collected.
@@ -512,6 +510,12 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	if res.IsError {
 		return nil, fmt.Errorf("exporting the storage state: the browser refused (%d bytes of error)", len(resultText(res)))
 	}
+	// The reply is in: from here this call reads and removes the file
+	// itself, so a stop sweep spares it. Before the reply the sweep takes
+	// it (it runs once the child is reaped, so nothing writes it again).
+	s.mu.Lock()
+	s.exporting = name
+	s.mu.Unlock()
 	if s.opts.exportReplied != nil {
 		s.opts.exportReplied()
 	}
@@ -557,6 +561,9 @@ func (s *Session) close() {
 		c.stop()
 	}
 	s.launches.Wait()
+	if s.opts.closeDone != nil {
+		s.opts.closeDone()
+	}
 	close(s.done)
 }
 

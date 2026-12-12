@@ -31,14 +31,17 @@ const stubEnv = "WT_AGENTBROWSER_STUB"
 
 // The stub child's knobs, set through Options.env.
 const (
-	stubLogEnv        = "WT_STUB_LOG"         // JSON lines: one per start and per call
-	stubPidFileEnv    = "WT_STUB_PIDFILE"     // one line per start: "<pid>[ <grandchild pid>]"
-	stubGrandchildEnv = "WT_STUB_GRANDCHILD"  // "group": a grandchild in the stub's group; "own": in its own group, stopped by the stub on stdin EOF (Playwright closing its detached Chrome)
-	stubIgnoreEOFEnv  = "WT_STUB_IGNORE_EOF"  // "1": keep running after stdin EOF
-	stubModeEnv       = "WT_STUB_MODE"        // "stall" (never answers initialize), "fail" (exits with a secret on stderr), "navfail" (browser_navigate is an error)
-	stubModeFromEnv   = "WT_STUB_MODE_FROM"   // the first start (1-based) the mode applies to; default 1
-	stubExportLateEnv = "WT_STUB_EXPORT_LATE" // "1": the storage-state call never answers; the file is written on stdin EOF, after the caller gave up
-	stubNotifyEnv     = "WT_STUB_NOTIFY"      // a FIFO that gets "<event> <tool>" per log line
+	stubLogEnv        = "WT_STUB_LOG"        // JSON lines: one per start and per call
+	stubPidFileEnv    = "WT_STUB_PIDFILE"    // one line per start: "<pid>[ <grandchild pid>]"
+	stubGrandchildEnv = "WT_STUB_GRANDCHILD" // "group": a grandchild in the stub's group; "own": in its own group, stopped by the stub on stdin EOF (Playwright closing its detached Chrome)
+	stubIgnoreEOFEnv  = "WT_STUB_IGNORE_EOF" // "1": keep running after stdin EOF
+	stubModeEnv       = "WT_STUB_MODE"       // "stall" (never answers initialize), "fail" (exits with a secret on stderr), "navfail" (browser_navigate is an error)
+	stubModeFromEnv   = "WT_STUB_MODE_FROM"  // the first start (1-based) the mode applies to; default 1
+	// stubExportLateEnv: the storage-state call never answers. "1": the
+	// file is written on stdin EOF, after the caller gave up; "early": it
+	// is written at once, before the (never sent) reply.
+	stubExportLateEnv = "WT_STUB_EXPORT_LATE"
+	stubNotifyEnv     = "WT_STUB_NOTIFY" // a FIFO that gets "<event> <tool>" per log line
 )
 
 // exportedState is what the stub's storage-state tool writes.
@@ -223,15 +226,20 @@ func runStubChild() {
 			return nil, ctx.Err()
 		})
 	var lateExport string
-	if os.Getenv(stubExportLateEnv) == "1" {
+	if late := os.Getenv(stubExportLateEnv); late != "" {
 		server.AddTool(&mcp.Tool{Name: storageStateTool, InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				var input map[string]any
 				_ = json.Unmarshal(req.Params.Arguments, &input)
+				name, _ := input["filename"].(string)
+				if late == "early" { // on disk before the call event
+					_ = os.WriteFile(name, []byte(exportedState), 0o600)
+				} else {
+					mu.Lock()
+					lateExport = name
+					mu.Unlock()
+				}
 				stubLog(stubEvent{Event: "call", Tool: storageStateTool, Input: input})
-				mu.Lock()
-				lateExport, _ = input["filename"].(string)
-				mu.Unlock()
 				<-ctx.Done()
 				return nil, ctx.Err()
 			})

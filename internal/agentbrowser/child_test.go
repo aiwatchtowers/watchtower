@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -422,6 +423,16 @@ func TestStop_ConcurrentStopsBothWait(t *testing.T) {
 
 	parked := make(chan struct{}, 1)
 	s.opts.closeWaiting = func() { parked <- struct{}{} }
+	// The first closer is held right before it closes s.done: the second
+	// must still be blocked then, whatever the scheduling.
+	firstAtDone, releaseFirst := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+	t.Cleanup(release)
+	s.opts.closeDone = func() {
+		close(firstAtDone)
+		<-releaseFirst
+	}
 
 	first := make(chan error, 1)
 	go func() {
@@ -440,6 +451,17 @@ func TestStop_ConcurrentStopsBothWait(t *testing.T) {
 		t.Fatalf("the second Stop returned while the child lived (kill: %v)", err)
 	}
 	timer.Fire()
+	select {
+	case <-firstAtDone: // the child is reaped; s.done not closed yet
+	case <-t.Context().Done():
+		t.Fatal("test context ended before the first Stop finished")
+	}
+	select {
+	case err := <-second:
+		t.Fatalf("the second Stop returned before the first finished (kill: %v)", err)
+	default:
+	}
+	release()
 	require.ErrorIs(t, <-first, syscall.ESRCH)
 	require.ErrorIs(t, <-second, syscall.ESRCH)
 }

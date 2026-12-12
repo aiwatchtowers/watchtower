@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -83,6 +84,9 @@ func TestExportState_RemovesLeftoversFirst(t *testing.T) {
 func TestExportState_StopSweepSparesTheActiveExport(t *testing.T) {
 	st := newStub(t, nil)
 	replied, resume := make(chan struct{}), make(chan struct{})
+	var resumeOnce sync.Once
+	release := func() { resumeOnce.Do(func() { close(resume) }) }
+	t.Cleanup(release) // a failed assertion never leaves the export parked
 	st.opts.exportReplied = func() {
 		close(replied)
 		<-resume
@@ -98,15 +102,57 @@ func TestExportState_StopSweepSparesTheActiveExport(t *testing.T) {
 		state, err := s.ExportState(testCtx(t))
 		done <- result{state, err}
 	}()
-	<-replied
+	select {
+	case <-replied:
+	case r := <-done:
+		t.Fatalf("the export returned before its reply hook (err: %v)", r.err)
+	case <-t.Context().Done():
+		t.Fatal("test context ended before the reply")
+	}
 	s.Stop() // the child is gone and its leftovers swept
-	close(resume)
-	r := <-done
+	release()
+	var r result
+	select {
+	case r = <-done:
+	case <-t.Context().Done():
+		t.Fatal("test context ended before the export returned")
+	}
 	require.NoError(t, r.err)
 	require.JSONEq(t, exportedState, string(r.state))
 	left, err := os.ReadDir(st.opts.OutputDir)
 	require.NoError(t, err)
 	require.Empty(t, left)
+}
+
+// Stop during an export whose reply has not come, with the file already
+// on disk: the export is not reading it, so Stop's sweep (after the child
+// is reaped, when nothing can write it again) collects it. Nothing is left
+// when Stop returns.
+func TestExportState_StopBeforeReplyLeavesNoFile(t *testing.T) {
+	st := newStub(t, map[string]string{stubExportLateEnv: "early"})
+	timer := newFakeTimer()
+	st.opts.after = timer.After
+	events := st.notify(t)
+	s := st.start(t)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.ExportState(testCtx(t))
+		errc <- err
+	}()
+	events.waitFor(t, "call", storageStateTool) // the file is written
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	<-timer.armed // the stub is busy in the handler and ignores EOF
+	timer.Fire()
+	<-stopped
+	left, err := filepath.Glob(filepath.Join(st.opts.OutputDir, exportFilePrefix+"*"))
+	require.NoError(t, err)
+	require.Empty(t, left, "no export file once Stop returned")
+	require.ErrorIs(t, <-errc, ErrClosed)
 }
 
 // The sweep lists OutputDir itself, so a dir name with glob
