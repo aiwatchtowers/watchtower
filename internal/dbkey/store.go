@@ -164,12 +164,18 @@ func (s *Store) load(dir string, sc Sidecar) ([]byte, error) {
 	defer clear(blob)
 	key, err := s.kc.Unwrap(group, SETagPrefix+sc.KeyID, blob)
 	if err != nil {
-		if errors.Is(err, ErrLocked) || errors.Is(err, ErrNoEntitlement) || errors.Is(err, ErrKeyMissing) {
+		switch {
+		case errors.Is(err, ErrLocked), errors.Is(err, ErrNoEntitlement), errors.Is(err, ErrKeyMissing):
+			return nil, err
+		case errors.Is(err, ErrUnwrapRejected):
+			// A present blob that does not open: it was wrapped on another
+			// Secure Enclave or by a replaced SE key.
+			return nil, fmt.Errorf("%w: unwrap: %w", ErrKeyMissing, err)
+		case errors.Is(err, ErrKeychain):
 			return nil, err
 		}
-		// A present blob that does not open: its SE key is gone or it was
-		// wrapped on another Secure Enclave.
-		return nil, fmt.Errorf("%w: unwrap: %w", ErrKeyMissing, err)
+		// An unknown failure is never key loss.
+		return nil, fmt.Errorf("%w: unwrap: %w", ErrKeychain, err)
 	}
 	if len(key) != KeyLen {
 		clear(key)

@@ -33,8 +33,8 @@ func TestFakeKeychain_WrapNeedsItsOwnSEKey(t *testing.T) {
 	if err != nil || !bytes.Equal(got, plain) {
 		t.Fatalf("Unwrap under its own tag = %x, %v; want the plain key", got, err)
 	}
-	if _, err := f.Unwrap(group, tagB, blob); err == nil {
-		t.Fatal("Unwrap under another tag: want an error")
+	if _, err := f.Unwrap(group, tagB, blob); !errors.Is(err, dbkey.ErrUnwrapRejected) {
+		t.Fatalf("Unwrap under another tag = %v, want ErrUnwrapRejected", err)
 	}
 
 	f.Wipe()
@@ -45,8 +45,8 @@ func TestFakeKeychain_WrapNeedsItsOwnSEKey(t *testing.T) {
 	if err := f.CreateSEKey(group, tagA); err != nil {
 		t.Fatalf("CreateSEKey after Wipe: %v", err)
 	}
-	if _, err := f.Unwrap(group, tagA, blob); err == nil {
-		t.Fatal("Unwrap with a recreated SE key: want an error")
+	if _, err := f.Unwrap(group, tagA, blob); !errors.Is(err, dbkey.ErrUnwrapRejected) {
+		t.Fatalf("Unwrap with a recreated SE key = %v, want ErrUnwrapRejected", err)
 	}
 }
 

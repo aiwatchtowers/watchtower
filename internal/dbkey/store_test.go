@@ -703,11 +703,36 @@ func TestExisting_Errors(t *testing.T) {
 				writeFile(t, dir, dbkey.SidecarFile, sidecarJSON(t, testKeyID, dbkey.KindMac))
 				return dbkey.NewStore(f)
 			}},
-		{name: "unwrap fails", want: dbkey.ErrKeyMissing,
+		{name: "unwrap rejected", want: dbkey.ErrKeyMissing,
 			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {
 				seedMac(t, f, dir, testKeyID)
-				f.Fail("Unwrap", &dbkey.OSStatusError{Op: "Unwrap", Status: -26275})
+				f.Fail("Unwrap", fmt.Errorf("%w: %w", dbkey.ErrUnwrapRejected, &dbkey.OSStatusError{Op: "unwrap", Status: -50}))
 				return dbkey.NewStore(f)
+			}},
+		// Any other Unwrap failure (here the SE key lookup) is a Keychain
+		// error, never key loss: only a rejected blob offers Start fresh.
+		{name: "unwrap os status", want: dbkey.ErrKeychain,
+			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {
+				seedMac(t, f, dir, testKeyID)
+				f.Fail("Unwrap", &dbkey.OSStatusError{Op: "find SE key", Status: -25291})
+				return dbkey.NewStore(f)
+			},
+			check: func(t *testing.T, _ *dbkeytest.FakeKeychain, err error) {
+				var st *dbkey.OSStatusError
+				if errors.Is(err, dbkey.ErrKeyMissing) || !errors.As(err, &st) || st.Status != -25291 {
+					t.Fatalf("want the OSStatusError carried and no key loss, got %v", err)
+				}
+			}},
+		{name: "unwrap unknown error", want: dbkey.ErrKeychain,
+			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {
+				seedMac(t, f, dir, testKeyID)
+				f.Fail("Unwrap", errors.New("something unexpected"))
+				return dbkey.NewStore(f)
+			},
+			check: func(t *testing.T, _ *dbkeytest.FakeKeychain, err error) {
+				if errors.Is(err, dbkey.ErrKeyMissing) {
+					t.Fatalf("an unknown error reads as key loss: %v", err)
+				}
 			}},
 		{name: "SE key wiped", want: dbkey.ErrKeyMissing,
 			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {

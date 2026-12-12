@@ -3,7 +3,6 @@
 package dbkey
 
 /*
-#cgo CFLAGS: -Wno-deprecated-declarations
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
 #include <stdlib.h>
 #include <string.h>
@@ -38,8 +37,14 @@ static const wt_dbkey_const wt_dbkey_consts[] = {
 	{"kSecAttrApplicationTag", &kSecAttrApplicationTag},
 	{"kSecPrivateKeyAttrs", &kSecPrivateKeyAttrs},
 	{"kSecUseDataProtectionKeychain", &kSecUseDataProtectionKeychain},
+// Deprecated since macOS 11 with no replacement for "fail, never prompt"
+// (LAContext.interactionNotAllowed needs LocalAuthentication); the gate
+// verified these two.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	{"kSecUseAuthenticationUI", &kSecUseAuthenticationUI},
 	{"kSecUseAuthenticationUIFail", &kSecUseAuthenticationUIFail},
+#pragma clang diagnostic pop
 	{"kSecReturnData", &kSecReturnData},
 	{"kSecReturnRef", &kSecReturnRef},
 	{"kSecReturnAttributes", &kSecReturnAttributes},
@@ -172,7 +177,9 @@ static CFDataRef wt_dbkey_encrypt(SecKeyRef priv, const void *plain, int n, CFIn
 	CFErrorRef err = NULL;
 	CFDataRef out = SecKeyCreateEncryptedData(pub, WT_DBKEY_ALG, in, &err);
 	CFRelease(pub);
-	// Free buf only if nothing kept the CFData that points at it.
+	// Free buf only if nothing kept the CFData that points at it. The retain
+	// count is advisory API; if Security ever kept the CFData, buf is leaked
+	// (not zeroed) rather than freed under it — a use-after-free is worse.
 	int sole = CFGetRetainCount(in) == 1;
 	CFRelease(in);
 	if (sole) {
@@ -282,6 +289,7 @@ static int wt_dbkey_app_identifier(char *buf, int cap) {
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -295,8 +303,10 @@ const (
 	errSecMissingEntitlement    = -34018
 )
 
-// secCalls counts every call into a SecItem*/SecKey* entry point; tests read
-// it to prove a path reaches none.
+// secCalls counts every call into a SecItem*/SecKey* entry point, made in
+// the Go wrappers just before the C call (importPrivateKeyX963, which never
+// reaches the Keychain, is not counted). Only tests read it, to prove a path
+// reaches none.
 var secCalls atomic.Int64
 
 func secCall() { secCalls.Add(1) }
@@ -479,7 +489,13 @@ func unwrapWithKey(priv C.SecKeyRef, blob []byte) ([]byte, error) {
 	secCall()
 	out := C.wt_dbkey_decrypt(priv, unsafe.Pointer(&blob[0]), C.int(len(blob)), &code)
 	if out == 0 {
-		return nil, statusErr("unwrap", int32(code))
+		err := statusErr("unwrap", int32(code))
+		if errors.Is(err, ErrLocked) || errors.Is(err, ErrNoEntitlement) {
+			return nil, err
+		}
+		// The key was found and refused the blob: the only Unwrap failure
+		// the store reads as key loss.
+		return nil, fmt.Errorf("%w: %w", ErrUnwrapRejected, err)
 	}
 	defer C.CFRelease(C.CFTypeRef(out))
 	return cfBytes(out), nil

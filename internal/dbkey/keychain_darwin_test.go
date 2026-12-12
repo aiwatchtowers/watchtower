@@ -171,8 +171,8 @@ func TestECIESFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer releaseKey(otherKey)
-	if _, err := unwrapWithKey(otherKey, blob); !errors.Is(err, ErrKeychain) {
-		t.Errorf("unwrap with another key = %v, want an ErrKeychain status", err)
+	if _, err := unwrapWithKey(otherKey, blob); !errors.Is(err, ErrUnwrapRejected) {
+		t.Errorf("unwrap with another key = %v, want ErrUnwrapRejected", err)
 	}
 }
 

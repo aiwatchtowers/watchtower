@@ -27,6 +27,11 @@ var (
 	ErrKeychain = errors.New("dbkey: keychain error")
 	// ErrUnsupported: this platform has no Keychain.
 	ErrUnsupported = errors.New("dbkey: no keychain on this platform")
+	// ErrUnwrapRejected: a Keychain backend's Unwrap found the SE key, but the
+	// blob did not open under it (wrapped on another Secure Enclave, or by an
+	// SE key since replaced). It is the only Unwrap failure the store reads as
+	// ErrKeyMissing; callers see it wrapped in ErrKeyMissing.
+	ErrUnwrapRejected = errors.New("dbkey: the wrapped key does not open under this Secure Enclave key")
 	// ErrCreateBusy: another process held dbkey.lock past the wait.
 	ErrCreateBusy = errors.New("dbkey: another process is creating the database key")
 )
