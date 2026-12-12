@@ -101,7 +101,7 @@ type hubRuntime struct {
 	// afterStatusRead is a test seam: run by notificationsOffChanged between
 	// reading the status and notifying.
 	afterStatusRead func()
-	stuck stuckRotationNote // the daily stuck-rotation log line
+	stuck           stuckRotationNote // the daily stuck-rotation log line
 	// readersFailLog keeps a readers sync that fails on every link upkeep
 	// to one line per logreason.RepeatEvery and reason (#1873).
 	readersFailLog *logreason.Limiter
