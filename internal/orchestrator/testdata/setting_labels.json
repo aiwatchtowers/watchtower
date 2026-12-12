@@ -1,0 +1,33 @@
+{
+  "titles": {
+    "auto_merge": "Who merges",
+    "review_design": "Who approves the design",
+    "review_plan": "Who approves the plan",
+    "review_spec": "Who approves the spec"
+  },
+  "defaults": {
+    "auto_merge": "all",
+    "review_design": "watchman",
+    "review_plan": "watchman",
+    "review_spec": "watchman"
+  },
+  "labels": {
+    "auto_merge": {
+      "all": "Watchman, main included",
+      "off": "you",
+      "umbrella": "Watchman, into the umbrella"
+    },
+    "review_design": {
+      "me": "you",
+      "watchman": "Watchman"
+    },
+    "review_plan": {
+      "me": "you",
+      "watchman": "Watchman"
+    },
+    "review_spec": {
+      "me": "you",
+      "watchman": "Watchman"
+    }
+  }
+}

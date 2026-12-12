@@ -530,6 +530,18 @@ func undoLimit(ctx context.Context, d *db.DB, deps ToolDeps, u db.OrchestratorUn
 type undoArgs struct {
 	ActionID int64  `json:"action_id" jsonschema:"the action of this chat to undo"`
 	Reason   string `json:"reason"`
+	// Setting is the setting change the undo makes, filled in by Watchtower
+	// (NormalizeBound) so the Confirm hash covers what a phone shows even
+	// after the undone row left its record window.
+	Setting *undoSetting `json:"setting,omitempty" jsonschema:"filled in by Watchtower; leave it empty"`
+}
+
+// undoSetting is a setting undo's change: From the value it leaves, Value the
+// one it restores ("" = no row, the default).
+type undoSetting struct {
+	Key   string `json:"key"`
+	From  string `json:"from"`
+	Value string `json:"value"`
 }
 
 func undoTool(deps ToolDeps) *tools.Tool {
@@ -573,6 +585,22 @@ func undoTool(deps ToolDeps) *tools.Tool {
 			return &tools.ValidationError{Msg: err.Error()}
 		}
 		return undoOfConversation(ctx, d, b, a.ActionID)
+	}
+	t.NormalizeBound = func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) (json.RawMessage, error) {
+		var a undoArgs
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, err //nolint:wrapcheck // Normalize wrote it
+		}
+		a.Setting = nil // a setting the model sent is not taken
+		u, _, err := undoRow(ctx, d, b.WorkbenchID, a.ActionID)
+		if err == nil && u.Kind == "set_watchman_setting" {
+			var before, after settingState
+			if err := decodeUndo(u, &before, &after); err != nil {
+				return nil, err
+			}
+			a.Setting = &undoSetting{Key: after.Key, From: after.Value, Value: before.Value}
+		}
+		return json.Marshal(a)
 	}
 	t.AskFirst = func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) (bool, error) {
 		var a undoArgs

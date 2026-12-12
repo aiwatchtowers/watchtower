@@ -125,6 +125,8 @@ struct WatchmanSegmentContent: View {
     @Binding var draft: String
     @State private var openDays: Set<String> = []
     @State private var askingClear = false
+    /// Undo links tapped after their window closed: the line says nothing changed.
+    @State private var lateUndos: Set<Int64> = []
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -174,7 +176,7 @@ struct WatchmanSegmentContent: View {
             HStack {
                 Text("Now · \(now.time)").font(TypeScale.kind).foregroundStyle(.secondary)
                 Spacer()
-                if state.composer == .open {
+                if state.chatTaps {
                     Button(now.refreshing ? WatchmanSegmentText.refreshing : WatchmanSegmentText.refresh) {
                         actions.tap(.nowRefresh(requestID: UUID().uuidString, workbenchID: workbenchID))
                     }
@@ -266,7 +268,10 @@ struct WatchmanSegmentContent: View {
                 case .available:
                     Button(WatchmanSegmentText.undo) {
                         // The window may have closed since the last redraw: the tower would refuse it.
-                        guard action.undoUntil.map({ Date() < $0 }) ?? true else { return }
+                        if WatchmanSegmentState.lateUndo(until: action.undoUntil, now: Date()) != nil {
+                            lateUndos.insert(action.actionID)
+                            return
+                        }
                         actions.tap(.undo(requestID: UUID().uuidString, workbenchID: workbenchID, actionID: action.actionID))
                     }
                     .font(.subheadline)
@@ -309,7 +314,7 @@ struct WatchmanSegmentContent: View {
                 }
                 .font(.subheadline)
             }
-            if let failure = action.tapFailure {
+            if let failure = action.tapFailure ?? (lateUndos.contains(action.actionID) ? WatchmanSegmentText.undoTooLate : nil) {
                 Text(failure).font(TypeScale.meta).foregroundStyle(.red)
             }
         }
@@ -399,24 +404,28 @@ struct WatchmanSegmentContent: View {
     private var composer: some View {
         switch state.composer {
         case let .off(line):
-            Text(line)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Spacing.large)
-                .background(.bar)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                if let failure = state.clearFailure, state.chatTaps {
+                    Text(failure).font(TypeScale.meta).foregroundStyle(.red)
+                }
+                HStack(spacing: Spacing.regular) {
+                    // Clear chat is a tap, not a turn: it stays while the tower cannot run one.
+                    if state.chatTaps { moreMenu }
+                    Text(line)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(Spacing.large)
+            .background(.bar)
         case .open:
             VStack(alignment: .leading, spacing: Spacing.small) {
                 if let failure = state.clearFailure {
                     Text(failure).font(TypeScale.meta).foregroundStyle(.red)
                 }
                 HStack(spacing: Spacing.regular) {
-                    Menu {
-                        Button(WatchmanSegmentText.clearChat, role: .destructive) { askingClear = true }
-                            .disabled(state.clearSending)
-                    } label: {
-                        Image(systemName: "ellipsis.circle").accessibilityLabel("More")
-                    }
+                    moreMenu
                     TextField(WatchmanSegmentText.composerPlaceholder, text: $draft, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.roundedBorder)
@@ -432,6 +441,15 @@ struct WatchmanSegmentContent: View {
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
             .background(.bar)
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button(WatchmanSegmentText.clearChat, role: .destructive) { askingClear = true }
+                .disabled(state.clearSending)
+        } label: {
+            Image(systemName: "ellipsis.circle").accessibilityLabel("More")
         }
     }
 

@@ -229,14 +229,22 @@ final class WatchmanChatClient {
     /// The outbox's rows, in full, on every change.
     func receive(rows: [PendingAction]) {
         var present: Set<String> = []
-        // A resend killed before it cleared the failed row leaves two rows of one key: the live one stands.
+        // A resend killed before it cleared the failed row leaves two rows of one key: the live one stands, else
+        // the newest failure (the outbox lists rows oldest first).
         let liveKeys = Set(rows.compactMap { row in
             row.state == .failed ? nil : OrchestratorTurnParams(action: row.action)?.clientKey
         })
+        var newestFailed: [String: PendingAction] = [:]
+        for row in rows where row.state == .failed && !replacing.contains(row.id) {
+            guard let key = OrchestratorTurnParams(action: row.action)?.clientKey else { continue }
+            if let kept = newestFailed[key], kept.createdAt > row.createdAt { continue }
+            newestFailed[key] = row
+        }
         for row in rows {
             if let turn = OrchestratorTurnParams(action: row.action), let workbenchID = turn.workbenchID {
                 if replacing.contains(row.id) { continue }
-                if row.state == .failed, liveKeys.contains(turn.clientKey) {
+                if row.state == .failed,
+                   liveKeys.contains(turn.clientKey) || newestFailed[turn.clientKey]?.id != row.id {
                     link.dismiss(row.id)
                     continue
                 }

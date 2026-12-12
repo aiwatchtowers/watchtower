@@ -399,6 +399,11 @@ func TestOrchestratorUndo_LooseningFromChatNeedsConfirm(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pending", rc.Status)
 	assert.Equal(t, "umbrella", fx.setting("auto_merge"))
+	// The pending undo carries the change it makes, under the Confirm hash: a
+	// phone shows it after the undone row left its record window.
+	var args string
+	require.NoError(t, fx.d.QueryRow(`SELECT args_json FROM agent_actions WHERE id = ?`, rc.ActionID).Scan(&args))
+	assert.JSONEq(t, fmt.Sprintf(`{"action_id":%d,"reason":%q,"setting":{"key":"auto_merge","from":"umbrella","value":"all"}}`, id, reasonOfArgs(t, args)), args)
 	row := fx.approve(rc.ActionID)
 	assert.Equal(t, "applied", row.Status, row.Error)
 	assert.Equal(t, "all", fx.setting("auto_merge"))
@@ -770,4 +775,13 @@ func TestOrchestratorUndo_FirstGoalArmingQueryUsesIndexes(t *testing.T) {
 			assert.Contains(t, line, "idx_watchman_items_session (session_id=?", joined)
 		}
 	}
+}
+
+func reasonOfArgs(t *testing.T, args string) string {
+	t.Helper()
+	var a struct {
+		Reason string `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(args), &a))
+	return a.Reason
 }

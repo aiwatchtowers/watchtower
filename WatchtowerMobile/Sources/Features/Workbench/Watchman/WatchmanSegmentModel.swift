@@ -6,13 +6,14 @@ import WatchtowerSync
 enum WatchmanSegmentText {
     static let composerPlaceholder = "Message the Watchman…"
     static let policyOff = "Your organization turned the chat on iPhone off"
-    static let answerFailed = "The Watchman could not answer — send it again"
+    static let answerFailed = "The Watchman could not answer. Check the actions above before you send it again"
     static let unreadableChange = "This change can't be shown here — Cancel it, or confirm it on the tower"
     static let earlierActions = "Earlier actions (chat cleared)"
     static let empty = "Nothing from the Watchman yet."
     static let checking = "Checking…"
     static let undo = "undo"
     static let undone = "undone"
+    static let undoTooLate = "Too old — nothing changed"
     static let refresh = "Refresh"
     static let clearChat = "Clear chat"
     static let clearQuestion = "Clear the chat with the Watchman?"
@@ -103,9 +104,13 @@ enum WatchmanSettingChange {
         return titles[key] == nil ? nil : ["me": "you", "watchman": "Watchman"][value]
     }
 
+    /// An empty side is no stored row: the first choice reads as one, and a return to no choice names the default
+    /// it brings back.
     static func line(key: String, from: String, to: String) -> String? {
         guard let title = titles[key], let old = label(key, from), let new = label(key, to) else { return nil }
-        return "\(title): \(old) → \(new)"
+        let before = from.isEmpty ? "not chosen yet" : old
+        let after = to.isEmpty ? "not chosen (\(new))" : new
+        return "\(title): \(before) → \(after)"
     }
 
     private struct Args: Decodable {
@@ -113,9 +118,17 @@ enum WatchmanSettingChange {
         var value: String?
         var from: String?
         var actionID: Int64?
+        /// An undo's own change, which the tower fills in under the Confirm hash.
+        var setting: Setting?
+
+        struct Setting: Decodable {
+            var key: String
+            var from: String?
+            var value: String
+        }
 
         enum CodingKeys: String, CodingKey {
-            case key, value, from
+            case key, value, from, setting
             case actionID = "action_id"
         }
     }
@@ -129,7 +142,12 @@ enum WatchmanSettingChange {
             guard let key = args.key, let value = args.value else { return nil }
             return line(key: key, from: args.from ?? "", to: value)
         case "undo":
-            guard let id = args.actionID, let undone = actions[id], undone.tool == "set_watchman_setting",
+            guard let id = args.actionID else { return nil }
+            // The hashed change the tower put in; else the undone row, while the record still holds it.
+            if let setting = args.setting {
+                return line(key: setting.key, from: setting.from ?? "", to: setting.value).map { "Undo #\(id) · \($0)" }
+            }
+            guard let undone = actions[id], undone.tool == "set_watchman_setting",
                   let old = decode(undone.argsJSON), let key = old.key, let value = old.value,
                   let change = line(key: key, from: value, to: old.from ?? "")
             else { return nil }
@@ -299,6 +317,8 @@ struct WatchmanSegmentState: Equatable {
     let banner: String?
     let now: NowCard?
     let composer: Composer
+    /// Clear chat and Refresh: taps, not turns.
+    let chatTaps: Bool
     let days: [Day]
     let more: Bool
     let clearSending: Bool
@@ -312,6 +332,7 @@ struct WatchmanSegmentState: Equatable {
     init(_ inputs: Inputs) {
         let chatShown = inputs.grant == .allowed && !inputs.policyOff
         let chat = chatShown ? inputs.chat : nil
+        chatTaps = chatShown
         banner = WatchmanSegmentText.banner(inputs.mac, hubName: inputs.hubName, now: inputs.now)
         composer = if inputs.policyOff {
             .off(WatchmanSegmentText.policyOff)
@@ -343,6 +364,12 @@ struct WatchmanSegmentState: Equatable {
             if case let .action(action) = row, action.undo == .available { action.undoUntil } else { nil }
         }
         nextUndoDeadline = undoDeadlines.min()
+    }
+
+    /// An undo tapped after its window closed, before the redraw hid it: nothing is sent, this line says so.
+    static func lateUndo(until: Date?, now: Date) -> String? {
+        guard let until, now >= until else { return nil }
+        return WatchmanSegmentText.undoTooLate
     }
 
     /// The composer's line when the tower cannot run a turn; nil while it can, or before its heartbeat came (a

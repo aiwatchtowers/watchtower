@@ -132,6 +132,10 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         let read = state(Fixture.inputs(towerChatOff: ChatText.relayLine))
         XCTAssertEqual(read.composer, .off(ChatText.relayLine))
         XCTAssertFalse(messages(read).isEmpty, "the chat stays readable")
+        XCTAssertTrue(read.chatTaps, "Clear chat and Refresh are taps, not turns: they stay")
+        XCTAssertFalse(state(Fixture.inputs(policyOff: true)).chatTaps)
+        XCTAssertFalse(state(Fixture.inputs(grant: .off)).chatTaps)
+        XCTAssertTrue(state(Fixture.inputs()).chatTaps)
     }
 
     /// The setup card stands over the feed until who merges is set on this project.
@@ -207,6 +211,14 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         let before = Fixture.now.addingTimeInterval(-30) // 14:01:30
         XCTAssertEqual(actions(state(Fixture.inputs(chat: chat, now: before))).first?.undo, .available)
         XCTAssertEqual(actions(state(Fixture.inputs(chat: chat))).first?.undo, WatchmanSegmentState.ActionRow.Undo.none)
+    }
+
+    /// An undo tapped after its window closed (before the redraw hid it) sends nothing and says so.
+    func testLateUndoTapSaysSo() throws {
+        let until = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-12T14:01:38Z"))
+        XCTAssertNil(WatchmanSegmentState.lateUndo(until: until, now: until.addingTimeInterval(-1)))
+        XCTAssertNil(WatchmanSegmentState.lateUndo(until: nil, now: until))
+        XCTAssertEqual(WatchmanSegmentState.lateUndo(until: until, now: until), "Too old — nothing changed")
     }
 
     /// The view wakes at the window's end, not at the next minute: the state names the nearest open deadline.
@@ -357,8 +369,8 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         let cards = actions(state(Fixture.inputs(chat: chat)))
         XCTAssertEqual(cards.map(\.confirm), ["f00d", "beef"], "Cancel needs the hash")
         XCTAssertEqual(cards.map(\.change), [nil, nil])
-        XCTAssertEqual(WatchmanSettingChange.line(key: "review_spec", from: "", to: "me"), "Who approves the spec: Watchman → you",
-                       "an empty from is the default in force")
+        XCTAssertEqual(WatchmanSettingChange.line(key: "review_spec", from: "", to: "me"), "Who approves the spec: not chosen yet → you",
+                       "an empty from is no choice yet")
     }
 
     /// An undo that turns a setting back shows which change it reverses.
@@ -369,11 +381,44 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
             Fixture.action(4, at: "2026-12-12T14:00:00Z", tool: "undo", status: "pending", sha: "c0de",
                            args: #"{"action_id":3,"reason":"back"}"#),
             Fixture.action(5, at: "2026-12-12T14:00:10Z", tool: "undo", status: "pending", sha: "c0df",
-                           args: #"{"action_id":77,"reason":"gone"}"#)
+                           args: #"{"action_id":77,"reason":"gone"}"#),
+            // The hub trimmed #90 from the record: the undo's own (hashed) arguments carry the change.
+            Fixture.action(6, at: "2026-12-12T14:00:20Z", tool: "undo", status: "pending", sha: "c0e0",
+                           args: #"{"action_id":90,"reason":"back","setting":{"key":"auto_merge","from":"umbrella","value":"all"}}"#)
         ], chat: true)
         let cards = actions(state(Fixture.inputs(chat: chat)))
-        XCTAssertEqual(cards.dropFirst().map(\.change), ["Undo #3 · Who merges: you → Watchman, main included", nil],
-                       "an undo whose action is not in the record does not read")
+        XCTAssertEqual(cards.dropFirst().map(\.change), [
+            "Undo #3 · Who merges: you → Watchman, main included", nil,
+            "Undo #90 · Who merges: Watchman, into the umbrella → Watchman, main included"
+        ], "an undo without its change, whose action is not in the record, does not read")
+    }
+
+    /// A first choice of a setting reads as one, not "X → X"; an undo back to no choice names the default it brings.
+    func testFirstChoiceIsNotXToX() {
+        XCTAssertEqual(WatchmanSettingChange.line(key: "auto_merge", from: "", to: "all"),
+                       "Who merges: not chosen yet → Watchman, main included")
+        XCTAssertEqual(WatchmanSettingChange.line(key: "auto_merge", from: "off", to: ""),
+                       "Who merges: you → not chosen (Watchman, main included)")
+    }
+
+    /// The phone's titles, labels and defaults are Go's (`internal/orchestrator/testdata/setting_labels.json`, which
+    /// Go checks against its own tables). Read from the checkout through `#filePath`: the simulator only.
+    func testSettingLabelsMatchTheTower() throws {
+        struct Golden: Decodable {
+            let titles: [String: String]
+            let defaults: [String: String]
+            let labels: [String: [String: String]]
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let golden = try JSONDecoder().decode(
+            Golden.self, from: Data(contentsOf: repo.appendingPathComponent("internal/orchestrator/testdata/setting_labels.json")))
+        XCTAssertEqual(WatchmanSettingChange.titles, golden.titles)
+        XCTAssertEqual(WatchmanSettingChange.defaults, golden.defaults)
+        for (key, values) in golden.labels {
+            for (value, label) in values {
+                XCTAssertEqual(WatchmanSettingChange.label(key, value), label, "\(key)=\(value)")
+            }
+        }
     }
 
     /// "Open #60" opens the session on the phone.
@@ -431,11 +476,14 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         await client.send(text: "status?", workbenchID: Fixture.workbenchID)
         let chat = Fixture.record([
             Fixture.message(3, at: "2026-12-12T13:58:00Z", text: "and now?"),
-            Fixture.action(1, at: "2026-12-12T12:00:00Z", result: #"{"line":"Restarted #59"}"#, cleared: true)
+            Fixture.action(1, at: "2026-12-12T12:00:00Z", result: #"{"line":"Restarted #59"}"#, cleared: true),
+            // A day after today (a tower clock ahead of the phone's): today is not the last day.
+            Fixture.message(4, at: "2026-12-13T09:00:00Z", text: "from tomorrow")
         ], chat: true)
         let read = state(Fixture.inputs(log: nil, chat: chat, client: client))
         XCTAssertEqual(read.days.filter { $0.id == "2026-12-12" }.count, 1, "one Today: \(read.days.map(\.id))")
-        XCTAssertEqual(messages(read).map(\.text), ["and now?", "status?"])
+        let today = rows(read).compactMap { if case let .message(row) = $0 { row.text } else { nil } }
+        XCTAssertEqual(today, ["and now?", "status?"])
     }
 
     /// An answer that ended on an error says so, in the failure colour, with no empty bubble to read.
@@ -445,7 +493,8 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
             Fixture.message(2, at: "2026-12-12T13:58:05Z", text: "", role: "assistant", status: "error")
         ], chat: true)
         let answer = try XCTUnwrap(messages(state(Fixture.inputs(chat: chat))).last)
-        XCTAssertEqual(answer.status, "The Watchman could not answer — send it again")
+        XCTAssertEqual(answer.status, "The Watchman could not answer. Check the actions above before you send it again",
+                       "a turn can fail after a tool ran")
         XCTAssertTrue(answer.failed)
         XCTAssertFalse(try XCTUnwrap(messages(state(Fixture.inputs())).last).failed)
     }
@@ -542,6 +591,23 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         XCTAssertEqual(messages(state(Fixture.inputs(chat: nil, client: again))).map(\.text), ["restart search index"])
         XCTAssertEqual(again.messages.first?.id, outbox.enqueued[1].id)
         XCTAssertTrue(outbox.dismissed.contains(first.id))
+    }
+
+    /// Send again stored, then failed too, and the old row's dismissal lost to a relaunch: two failed rows of one
+    /// key, neither live. One message shows, from the newest row; the older row is cleared.
+    func testTwoFailedRowsOfOneKeyShowOnce() async throws {
+        let outbox = FakeWatchmanOutbox()
+        let client = WatchmanChatClient(link: outbox.link)
+        await client.send(text: "restart search index", workbenchID: Fixture.workbenchID)
+        let first = try XCTUnwrap(outbox.enqueued.first)
+        client.receive(rows: outbox.rows(failing: [first.id: (.deviceNotAllowed, "refused")]))
+        await client.resend(first.id)
+        let second = try XCTUnwrap(outbox.enqueued.last)
+        let relaunched = WatchmanChatClient(link: outbox.link)
+        relaunched.receive(rows: outbox.rows(failing: [first.id: (.deviceNotAllowed, "refused"), second.id: (.deviceNotAllowed, "still refused")]))
+        XCTAssertEqual(relaunched.messages.map(\.id), [second.id])
+        XCTAssertEqual(messages(state(Fixture.inputs(chat: nil, client: relaunched))).map(\.status), ["still refused"])
+        XCTAssertEqual(outbox.dismissed.last, first.id)
     }
 
     /// Send again whose write fails keeps the failed row and its words: nothing is lost, it can be tried again.

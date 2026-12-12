@@ -545,15 +545,20 @@ public enum OrchestratorFeed {
     /// One total order, also when only some entries carry a key: the time first (the key's leading nanoseconds, else
     /// `at`), then the key ("" first), then the id. With keys on both sides it is the hub's key order.
     static func precedes(_ a: OrchestratorEntry, _ b: OrchestratorEntry) -> Bool {
-        let (ta, tb) = (nanos(a), nanos(b))
+        let (ta, tb) = (time(a), time(b))
         if ta != tb { return ta < tb }
         if a.sortKey != b.sortKey { return a.sortKey < b.sortKey }
         return a.id < b.id
     }
 
-    private static func nanos(_ entry: OrchestratorEntry) -> Int64 {
-        if let head = entry.sortKey.split(separator: ".", maxSplits: 1).first, let ns = Int64(head) { return ns }
-        return Int64((entry.at.timeIntervalSince1970 * 1_000_000).rounded()) * 1000
+    /// Seconds and the nanoseconds within them: no product that can overflow for a far-off `at`.
+    private static func time(_ entry: OrchestratorEntry) -> (Int64, Int64) {
+        if let head = entry.sortKey.split(separator: ".", maxSplits: 1).first, let ns = Int64(head) {
+            return (ns / 1_000_000_000, ns % 1_000_000_000)
+        }
+        let seconds = entry.at.timeIntervalSince1970.rounded(.down)
+        let micros = ((entry.at.timeIntervalSince1970 - seconds) * 1_000_000).rounded()
+        return (Int64(exactly: seconds) ?? (seconds < 0 ? .min : .max), Int64(micros) * 1000)
     }
 }
 

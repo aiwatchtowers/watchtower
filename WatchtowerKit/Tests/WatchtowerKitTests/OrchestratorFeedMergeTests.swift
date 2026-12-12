@@ -132,6 +132,16 @@ final class OrchestratorFeedMergeTests: XCTestCase {
         }
     }
 
+    /// A far-future `at` on an entry without a key orders after the rest instead of overflowing nanoseconds.
+    func testFarFutureTimeDoesNotOverflow() {
+        let entries = [
+            Self.message(1, at: "9999-12-31T00:00:00Z", key: ""),
+            Self.message(2, at: "2026-12-12T10:00:00Z", key: "1797069600000000000.0.00000000000000000002.m2")
+        ]
+        let chat = Self.record(entries, chat: true)
+        XCTAssertEqual(OrchestratorFeed.merge(log: nil, chat: chat).map(\.id), ["m2", "m1"])
+    }
+
     /// The merge card's Open PR link: an http(s) page opens; none, an empty one or another scheme is no link.
     func testMergeCardPRURL() throws {
         func card(_ extra: String) throws -> OrchestratorMerge.Card {
