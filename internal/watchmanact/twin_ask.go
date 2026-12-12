@@ -56,7 +56,10 @@ const (
 	reasonLabelFailed    = "the hard-limit check did not answer"
 	reasonNoTarget       = "the session has no target to continue on"
 	reasonParkForMorning = "the twin left this handover for the morning"
-	refusedPrefix        = "the AI provider refused: "
+	// reasonBrowserGrant parks a browser grant ask (BROWSER-04): only the
+	// owner answers it, so the twin leaves it open, with no model call.
+	reasonBrowserGrant = "a browser grant is the owner's alone"
+	refusedPrefix      = "the AI provider refused: "
 	// pendingStart is a "Continue" handover's error until its next session
 	// started: written with the answer, claimed as startingMark by a start,
 	// cleared when it succeeds, back to pending when it fails (retried by
@@ -155,6 +158,9 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 		j.finishAlone(j.outcome(OutcomeOwnerFirst))
 		return
 	}
+	if !j.notBrowserGrant(ctx) {
+		return
+	}
 	if it.Attempts > MaxAttempts {
 		j.park(ctx, failedReason(it.Error))
 		return
@@ -174,6 +180,31 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 	default:
 		j.decideQuestion(ctx, p)
 	}
+}
+
+// notBrowserGrant is false when the item's ask asks for a browser grant
+// (BROWSER-04), after parking it with its ask left open: the twin never
+// answers one, and never calls a model for it. A failed check fails the
+// attempt (retried); the last attempt parks with the ask left open too, so
+// an unknown ask is never read as "not a grant" nor answered with the
+// failure.
+func (j *job) notBrowserGrant(ctx context.Context) bool {
+	grant, err := j.t.d.DB.IsBrowserGrantAsk(ctx, j.it.RefID)
+	switch {
+	case err != nil:
+		o := j.outcome(OutcomeParked)
+		o.ParkReason = failedReason(watchman.Clip(err.Error(), errorTextLimit))
+		j.parked = &o
+		j.fail(ctx, err)
+		return false
+	case grant:
+		o := j.outcome(OutcomeParked)
+		o.ParkReason = reasonBrowserGrant
+		j.parked = &o
+		j.finishParked(ctx, o)
+		return false
+	}
+	return true
 }
 
 // closeHeld settles a held handover the lease took because its ask no

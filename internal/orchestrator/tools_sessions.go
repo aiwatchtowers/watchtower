@@ -390,8 +390,10 @@ type answerArgs struct {
 
 // openAsk is the project's open ask id, its payload and the answer as it
 // would be stored (normalised and validated as the phone's), or the
-// refusal: not found, already answered, a review, a hard limit.
-func openAsk(d *db.DB, wb int64, a answerArgs) (*db.OwnerAsk, asks.Answer, error) {
+// refusal: not found, already answered, a review, a browser grant (BROWSER-04:
+// the owner's alone; a failed check is an error, never "not a grant"), a hard
+// limit.
+func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAsk, asks.Answer, error) {
 	ask, err := d.GetOwnerAsk(wb, a.AskID)
 	if errors.Is(err, db.ErrAskNotFound) {
 		return nil, asks.Answer{}, notFound("ask", a.AskID)
@@ -404,6 +406,13 @@ func openAsk(d *db.DB, wb int64, a answerArgs) (*db.OwnerAsk, asks.Answer, error
 	}
 	if ask.Kind == asks.KindReview {
 		return nil, asks.Answer{}, &tools.ValidationError{Msg: "Answer this review on the Mac."}
+	}
+	grant, err := d.IsBrowserGrantAsk(ctx, a.AskID)
+	if err != nil {
+		return nil, asks.Answer{}, fmt.Errorf("answer refused: %w", err)
+	}
+	if grant {
+		return nil, asks.Answer{}, &tools.ValidationError{Msg: "Answer this browser grant yourself, on the Mac or the phone."}
 	}
 	var payload asks.Payload
 	if err := json.Unmarshal([]byte(ask.Payload), &payload); err != nil {
@@ -443,8 +452,8 @@ func answerAskTool(deps ToolDeps) *tools.Tool {
 			}
 			return nil
 		},
-		func(_ context.Context, d *db.DB, a answerArgs, wb int64) error {
-			_, _, err := openAsk(d, wb, a)
+		func(ctx context.Context, d *db.DB, a answerArgs, wb int64) error {
+			_, _, err := openAsk(ctx, d, wb, a)
 			return err
 		},
 		runAnswer)
@@ -455,7 +464,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 		return nil, errors.New("no answerer in this process")
 	}
 	wb := call.Binding.WorkbenchID
-	ask, answer, err := openAsk(d, wb, a)
+	ask, answer, err := openAsk(ctx, d, wb, a)
 	if err != nil {
 		return nil, err
 	}
