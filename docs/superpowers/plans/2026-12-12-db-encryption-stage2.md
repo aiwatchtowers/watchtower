@@ -30,9 +30,9 @@ this plan assumes it passes. "If the gate fails" is near the end.
   scratch workspace (`--workspace stage2-check-<n>`) on a signed scratch build
   (Task 18). A repo-built CLI has no entitlement and, after this plan, is
   refused on a `mac` database anyway. Task 18's signed scratch build shares the
-  installed app's access group, so its scratch keys do land in that group:
-  Task 18 deletes every one of them at the end (`db key delete-scratch`, a
-  scratch-only verb, Task 5).
+  installed app's access group, so its scratch keys land in that group and stay
+  there (no delete or prune in v1, spec §11): Task 18 records their key ids on
+  the board, and `db key status` lists them under other keys.
 - **Never delete `WatchtowerDesktop/.build`.** A new worktree copies main's
   `.build` with `cp -c` and removes only the path-bound `ModuleCache`.
 - **Parallel lanes** per the table below, each in its own worktree and branch,
@@ -741,26 +741,6 @@ Behaviour:
     opens it. Never deletes.
   - Final JSON line: `{"ok":true,"set_aside":["…"]}`, with names only, no
     paths.
-- **`watchtower db key delete-scratch [--json]`: scratch builds only** (Task 18's
-  cleanup; spec §11 keeps a prune out of v1, and this verb is not one). Files:
-  `cmd/db_key_scratch.go` and `internal/dbkey/scratch.go`, both
-  `//go:build wt_scratch`, so a build without the tag (every release and every
-  plain `make app`/`make app-dev`) has neither the verb nor the delete path.
-  Data protection Keychain items can be deleted only by a process holding the
-  access group, so neither `security` nor an unentitled tool can clean up after
-  a signed check. The verb:
-  - is refused unless the active workspace name starts with `stage2-check-`,
-    and while that workspace's daemon pid is alive;
-  - collects the key ids named by this workspace's `dbkey.json`,
-    `dbkey.json.pending`, `dbkey.json.unreadable-*` and `dbkey.json.stale-*`,
-    and nothing else (never `OtherKeys`, never another workspace's key). A key
-    id that any non-scratch workspace's `dbkey.json` in the data root also
-    names is refused, with nothing deleted (a live sidecar copied into a
-    scratch folder must not cost the live key);
-  - for each, under `dbkey.lock`, calls `DeleteSEKey` and `DeleteWrapped`,
-    ignoring `ErrKeyMissing`;
-  - prints `{"ok":true,"deleted":["<key id>",…]}` and deletes no file (the
-    folder is removed afterwards by hand).
 - **`workspace init` and `db migrate`** create the key through `db.Open` (Task 3).
   BACKUP-01's three entry points are untouched. Verified by re-running the
   guards.
@@ -781,16 +761,6 @@ Tests:
 - `TestHooks_KeyUnavailableFailOpen` (above).
 - `TestDBKeyStatus_TextAndJSON`, one case per state, with golden lines.
 - `TestDBKeyStatus_NoKeyBytesInOutput`: the dev key's hex and base64 never appear.
-- `TestDeleteScratch_*` (in `cmd/db_key_scratch_test.go`, `//go:build wt_scratch`,
-  run with `go test -tags wt_scratch ./cmd -run TestDeleteScratch` and
-  `go test -tags wt_scratch ./internal/dbkey -run TestScratch`):
-  `RefusesNonScratchWorkspace`, `RefusedWhileDaemonRuns`,
-  `DeletesOnlyThisWorkspaceKeys` (a fake Keychain holding this workspace's key,
-  a set-aside key named here and another workspace's key: the first two go,
-  the third stays), `RefusesKeyNamedByLiveWorkspace`, `IgnoresMissingItems`,
-  `DeletesNoFiles`.
-- `TestDBKey_NoScratchVerbWithoutTag` (untagged): `db key` has no
-  `delete-scratch` subcommand.
 - `TestDBKeyStatus_OtherKeys`: the fake source's `Status` with two other keys
   (one set aside) → the text line with "2 (1 from a database set aside here)"
   and the JSON `other_keys` array; none → no line and `"other_keys":[]`.
@@ -806,8 +776,7 @@ Tests:
   existing partial or unreadable state, and no path or sentence leaks.
 
 Commands: `go test ./cmd -run 'TestRoot_|TestExplainKeyError|TestSyncDaemon_|TestHooks_KeyUnavailable|TestMCP_KeyErrors|TestDBKeyStatus|TestStartFresh|TestWorkspaceInit|TestDBMigrate|TestBackup01|TestDIAG01|TestDiagnostics_'`
-(targeted: `go test ./cmd` is heavy), the two `-tags wt_scratch` runs above,
-`go test ./internal/dbkey ./internal/db`, `make lint-diff`.
+(targeted: `go test ./cmd` is heavy), `go test ./internal/dbkey ./internal/db`, `make lint-diff`.
 Contracts: the `db key status --json` keys (`other_keys` included; Task 7 adds
 `recovery`, `recovery_created_at` and `restored_at`), the `db start-fresh --json` keys, and the sentences
 (Task 13's Swift copy matches them).
@@ -1097,11 +1066,6 @@ Behaviour:
   `Watchtower-CLI-<v>-arm64.zip`, on the signed, notarized branch, after
   `xcrun stapler staple` on the helper bundle. A bundle can be stapled, where a
   bare Mach-O could not.
-- **Scratch tools:** `WATCHTOWER_SCRATCH_TOOLS=1` adds the `wt_scratch` tag
-  to the CLI's `go build` (`-tags codegrammars,wt_scratch`), only with
-  `--dev`. Without `--dev`, the script stops with an error before building.
-  Task 18 builds its scratch app with
-  `WATCHTOWER_SCRATCH_TOOLS=1 make app-dev`.
 - **`install.sh`:** `CLI_PATH` points at the helper's inner executable. An
   existing link to `Contents/MacOS/watchtower` keeps working through the
   compatibility symlink.
@@ -1116,10 +1080,7 @@ verbatim like the existing tests, with stubbed `codesign`/`ditto`/`PlistBuddy`):
 - the merged entitlements carry the profile's app id and no literal team id;
 - a profile without the access group fails the check;
 - the zip holds `Watchtower CLI.app`;
-- `install.sh` links the helper path;
-- `WATCHTOWER_SCRATCH_TOOLS=1` adds `wt_scratch` with `--dev`, and makes a
-  build without `--dev` exit non-zero before `go build`. An unset variable
-  passes no `wt_scratch`.
+- `install.sh` links the helper path.
 
 The existing cloud and relay script tests are updated for the new layout and
 stay green.
@@ -1887,17 +1848,9 @@ manual read against `WRITING.md`.
 Depends on: Task 8, Task 9, Task 13, Task 14, Task 15, Task 15b.
 
 The owner or an agent with the owner watching for dialogs, on a Developer ID +
-profile build (`WATCHTOWER_SCRATCH_TOOLS=1 make app-dev`, which signs with the
-DevID profile and carries Task 5's `db key delete-scratch`), always on
+profile build (`make app-dev`, which signs with the DevID profile), always on
 `--workspace stage2-check-<n>`, never on the live workspace. Results go into the
 feature note's Stage 2 section (team id redacted).
-
-**Every check that makes a real Keychain item deletes it at the end** (the
-last step below): `bin/watchtower --workspace <ws> db key delete-scratch --json`
-for each scratch workspace, on every Mac and user account that ran one, and
-then the folders are removed. In the product, Start fresh keeps the old key on
-purpose (spec §11: the `.unreadable` files may come back). In a scratch
-workspace the cleanup deletes it all the same.
 
 - [ ] `codesign -dv` on the helper bundle: Identifier `watchtower`, the
   entitlements carry the app id and the group. `spctl -a -vv` on the app passes.
@@ -1969,16 +1922,11 @@ workspace the cleanup deletes it all the same.
   above Getting ready. Create Recovery Phrase… opens Settings → System →
   Database with the Prepare sheet. On a second fresh scratch workspace, Not Now
   hides it, and it stays hidden after a relaunch.
-- [ ] **Cleanup (deletes the Keychain items).** On the old Mac, the new Mac
-  and the dry-run account, for every `stage2-check-<n>` made there:
-  1. Stop its daemon.
-  2. Run `bin/watchtower --workspace stage2-check-<n> db key delete-scratch --json`.
-     The `deleted` list must include the key of every set-aside sidecar.
-  3. Remove the folder.
-
-  Then `db key status` on a last scratch workspace lists no
-  `stage2-check` key under other keys. A key that could not be deleted is
-  recorded on the board with its key id.
+- [ ] **Cleanup.** On the old Mac, the new Mac and the dry-run account, record
+  the key id of every `stage2-check-<n>` (its `dbkey.json` and any set-aside
+  sidecar) in the Task 18 report on the board, then stop its daemon and remove
+  the folder. The Keychain items stay (no delete or prune in v1, spec §11);
+  `db key status` lists them under "Other Watchtower keys…".
 
 ## Task 19: phase gate and umbrella gate
 
@@ -1993,9 +1941,6 @@ Controller:
 - `make test-scripts`;
 - `scripts/leak-check.sh` over the umbrella;
 - `make mobile-test` (the Kit's `KeychainBackend` changed visibility only);
-- `go test -tags wt_scratch ./cmd -run TestDeleteScratch` and
-  `go test -tags wt_scratch ./internal/dbkey -run TestScratch` (the tagged
-  scratch verb; no CI job builds that tag);
 - Linux: `GOOS=linux go vet ./internal/dbkey` locally. The Linux tests
   themselves (`TestOpen_NewWorkspacePlaintextOffDarwin` and the `dbkey` cases
   in the `go-linux-arm64` job's step, Task 3) **run only on CI's Go

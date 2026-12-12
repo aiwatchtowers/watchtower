@@ -680,7 +680,8 @@ the owner made.
 - **Encryption doubles as compaction** on the day it runs.
 - **No Keychain prune in v1:** items of set-aside databases stay; `db key status` lists items whose
   key_id matches no sidecar in this workspace. Start fresh keeps the old key on purpose, so a set-aside
-  `.unreadable` database can still be opened if its files come back.
+  `.unreadable` database can still be opened if its files come back. Keys of scratch workspaces from the
+  Stage 2 manual checks stay too; their key ids are recorded on the board.
 
 ## 12. Open questions for the owner
 
