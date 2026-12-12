@@ -18,15 +18,17 @@ import (
 	"watchtower/internal/dbfile"
 )
 
-// databaseFiles are the files whose presence means data exists under the
-// workspace's key.
-var databaseFiles = []string{"watchtower.db", "agentlog.db", "watchtower.db-wal", "agentlog.db-wal"}
+// mainDatabaseFiles are the workspace's databases (dbkey cannot import
+// internal/db, which names them too).
+var mainDatabaseFiles = []string{"watchtower.db", "agentlog.db"}
 
 // setAsidePrefixes name the set-aside sidecars whose keys Status marks.
 var setAsidePrefixes = []string{SidecarFile + ".unreadable-", SidecarFile + ".stale-"}
 
-// stampLayout is the UTC stamp on a set-aside file.
-const stampLayout = "20060102T150405Z"
+// SetAsideStampLayout is the UTC stamp on a set-aside file
+// (dbkey.json.stale-<stamp>; Start fresh's <name>.unreadable-<stamp> uses it
+// too).
+const SetAsideStampLayout = "20060102T150405Z"
 
 // Store reads and creates workspace keys. It caches one copy of each loaded
 // key per directory for the process's life.
@@ -93,12 +95,8 @@ func (s *Store) Existing(dir string) ([]byte, error) {
 // keyFor returns a copy of sc's key, from the cache or loaded and cached.
 // Only a success is cached.
 func (s *Store) keyFor(dir string, sc Sidecar) ([]byte, error) {
-	dir = filepath.Clean(dir)
-	s.mu.Lock()
-	c, ok := s.cache[dir]
-	s.mu.Unlock()
-	if ok && c.keyID == sc.KeyID {
-		return slices.Clone(c.key), nil
+	if key := s.cached(dir, sc.KeyID); key != nil {
+		return key, nil
 	}
 	key, err := s.load(dir, sc)
 	if err != nil {
@@ -109,14 +107,40 @@ func (s *Store) keyFor(dir string, sc Sidecar) ([]byte, error) {
 }
 
 // remember caches a copy of key for dir, zeroing the copy it replaces.
+// cached returns a copy of dir's cached key when it is keyID's, else nil.
+// The copy is made under the lock: remember zeroes a replaced entry.
+func (s *Store) cached(dir, keyID string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.cache[cacheKey(dir)]; ok && c.keyID == keyID {
+		return slices.Clone(c.key)
+	}
+	return nil
+}
+
+// remember caches a copy of key for dir. An entry for the same key id is
+// kept as is (concurrent misses load the same key); an entry for another
+// key id is zeroed and replaced.
 func (s *Store) remember(dir, keyID string, key []byte) {
-	dir = filepath.Clean(dir)
+	dir = cacheKey(dir)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old, ok := s.cache[dir]; ok {
+		if old.keyID == keyID {
+			return
+		}
 		clear(old.key)
 	}
 	s.cache[dir] = cachedKey{keyID: keyID, key: slices.Clone(key)}
+}
+
+// cacheKey is dir as an absolute path, so every spelling of one workspace
+// shares one cache entry.
+func cacheKey(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return filepath.Clean(dir)
 }
 
 // load reads sc's key from its provider.
@@ -202,13 +226,17 @@ func (s *Store) replaceStale(dir string, cause error) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("%w: %w", ErrKeyMissing, cause)
 	}
-	stamp := s.now().UTC().Format(stampLayout)
+	stamp := s.now().UTC().Format(SetAsideStampLayout)
 	if err := os.Rename(filepath.Join(dir, SidecarFile), filepath.Join(dir, SidecarFile+".stale-"+stamp)); err != nil {
 		return nil, fmt.Errorf("dbkey: set aside %s: %w", SidecarFile, err)
 	}
-	err = os.Rename(filepath.Join(dir, RecoveryFile), filepath.Join(dir, RecoveryFile+".stale-"+stamp))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("dbkey: set aside %s: %w", RecoveryFile, err)
+	// The recovery file and a dev key file go with it: a set-aside sidecar
+	// may come back, and the re-mint would overwrite dbkey.dev.
+	for _, name := range []string{RecoveryFile, DevKeyFile} {
+		err := os.Rename(filepath.Join(dir, name), filepath.Join(dir, name+".stale-"+stamp))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("dbkey: set aside %s: %w", name, err)
+		}
 	}
 	if err := syncDir(dir); err != nil {
 		return nil, err
@@ -337,8 +365,11 @@ func (s *Store) Mint(dir string) (*Pending, error) {
 // mintLocked writes the pending file first, then the key material: a crash
 // at any step leaves a pending file that recoverOrMint resolves.
 func (s *Store) mintLocked(dir string) (*Pending, error) {
-	if _, err := os.Stat(filepath.Join(dir, SidecarFile)); err == nil {
+	switch _, err := os.Stat(filepath.Join(dir, SidecarFile)); {
+	case err == nil:
 		return nil, fmt.Errorf("dbkey: %s: %w", SidecarFile, fs.ErrExist)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("dbkey: stat %s: %w", SidecarFile, err)
 	}
 	kind, group, err := s.capability()
 	if err != nil {
@@ -413,6 +444,10 @@ func (s *Store) Status(dir string) Status {
 	return st
 }
 
+// keychainState maps an error to Status.Keychain. The order matters: a
+// damaged sidecar beside a database is ErrKeyMissing wrapping
+// ErrSidecarCorrupt and reports missing, so ErrKeyMissing is tested before
+// ErrSidecarCorrupt.
 func keychainState(err error) string {
 	switch {
 	case err == nil:
@@ -483,13 +518,15 @@ func setAsideKeyIDs(dir string) map[string]bool {
 
 // databasePresent: any database file in dir that is not absent.
 func databasePresent(dir string) (bool, error) {
-	for _, name := range databaseFiles {
-		state, err := dbfile.Classify(filepath.Join(dir, name))
-		if err != nil {
-			return false, err
-		}
-		if state != dbfile.Absent {
-			return true, nil
+	for _, main := range mainDatabaseFiles {
+		for _, name := range []string{main, main + "-wal"} {
+			state, err := dbfile.Classify(filepath.Join(dir, name))
+			if err != nil {
+				return false, err
+			}
+			if state != dbfile.Absent {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
@@ -497,7 +534,7 @@ func databasePresent(dir string) (bool, error) {
 
 // encryptedPresent: an encrypted watchtower.db or agentlog.db in dir.
 func encryptedPresent(dir string) (bool, error) {
-	for _, name := range []string{"watchtower.db", "agentlog.db"} {
+	for _, name := range mainDatabaseFiles {
 		state, err := dbfile.Classify(filepath.Join(dir, name))
 		if err != nil {
 			return false, err

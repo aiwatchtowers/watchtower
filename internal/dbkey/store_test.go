@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -938,5 +939,89 @@ func TestStatus_PendingKeyIsNotOther(t *testing.T) {
 	seedMacItems(t, f, testKeyID, dbkey.KeyLen)
 	if st := s.Status(dir); len(st.OtherKeys) != 0 || st.Kind != "none" {
 		t.Fatalf("Status = %+v, want the pending key left out of other keys", st)
+	}
+}
+
+// TestExisting_ConcurrentOnOneStore: the daemon opens watchtower.db and
+// agentlog.db at once on one Store. Concurrent cache misses and hits must
+// never hand out a zeroed or torn key.
+func TestExisting_ConcurrentOnOneStore(t *testing.T) {
+	for round := range 20 {
+		dir := t.TempDir()
+		f := dbkeytest.NewFakeKeychain(group)
+		want := seedMac(t, f, dir, testKeyID)
+		s := dbkey.NewStore(&slowKeychain{FakeKeychain: f})
+		// Each caller loops, so cache hits interleave with the late misses
+		// that store the same key again.
+		const callers, calls = 16, 50
+		bad := make([]string, callers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for range calls {
+					k, err := s.Existing(dir)
+					if err != nil || !bytes.Equal(k, want) {
+						bad[i] = fmt.Sprintf("Existing = %x, %v", k, err)
+						return
+					}
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i, b := range bad {
+			if b != "" {
+				t.Fatalf("round %d, caller %d: %s; want %x", round, i, b, want)
+			}
+		}
+	}
+}
+
+// slowKeychain spreads the cache misses in time, so they land while other
+// callers are reading the cached key.
+type slowKeychain struct {
+	*dbkeytest.FakeKeychain
+	n atomic.Int64
+}
+
+func (k *slowKeychain) GetWrapped(group, account string) ([]byte, error) {
+	time.Sleep(time.Duration(k.n.Add(1)%8) * 100 * time.Microsecond)
+	return k.FakeKeychain.GetWrapped(group, account)
+}
+
+func TestExisting_CacheKeyIsAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	s, f := newMacStore(t)
+	want := seedMac(t, f, dir, testKeyID)
+	if _, err := s.Existing(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Dir(dir))
+	n := len(f.Calls())
+	if k, err := s.Existing(filepath.Base(dir)); err != nil || !bytes.Equal(k, want) {
+		t.Fatalf("Existing by a relative path = %x, %v", k, err)
+	}
+	if got := f.Calls()[n:]; len(got) != 0 {
+		t.Fatalf("a relative spelling missed the cache: %v", got)
+	}
+}
+
+func TestForNew_StaleDevSidecarKeepsItsKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, dbkey.SidecarFile, []byte(`{"format":`))
+	old := bytes.Repeat([]byte{9}, dbkey.KeyLen)
+	writeFile(t, dir, dbkey.DevKeyFile, old)
+	key, err := newDevStore().ForNew(dir)
+	if err != nil || bytes.Equal(key, old) {
+		t.Fatalf("ForNew = %x, %v; want a fresh key", key, err)
+	}
+	stamp := fixedNow.UTC().Format(dbkey.SetAsideStampLayout)
+	kept, err := os.ReadFile(filepath.Join(dir, dbkey.DevKeyFile+".stale-"+stamp))
+	if err != nil || !bytes.Equal(kept, old) {
+		t.Fatalf("set-aside dev key = %x, %v; want the old key", kept, err)
 	}
 }
