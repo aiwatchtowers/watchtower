@@ -36,7 +36,7 @@ func CallTool(ctx context.Context, spec ServerSpec, tool string, args json.RawMe
 	}
 	defer func() { _ = session.Close() }()
 	if ct, ok := transport.(*mcp.CommandTransport); ok {
-		defer killProcessGroup(ct.Command)
+		defer KillProcessGroup(ct.Command)
 	}
 
 	var arguments any
