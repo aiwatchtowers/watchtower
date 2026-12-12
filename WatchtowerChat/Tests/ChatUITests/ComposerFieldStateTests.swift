@@ -84,11 +84,10 @@ final class ComposerFieldStateTests: XCTestCase {
         let url = "https://example.com/acme/widgets/pull/1169/files?tab=diff"
         for text in ["\u{200B}" + url, url + "\u{200B}", "\u{200B} " + url + " \u{200B}"] {
             var state = ComposerFieldState(bound: "")
-            let insert: String
-            switch state.paste(text: text, inlinePastes: false) {
-            case .plain: insert = text
-            case .chip(let label): insert = label
+            guard case .chip(let insert) = state.paste(text: text, inlinePastes: false) else {
+                return XCTFail("a long link with zero-width edges is a chip")
             }
+            XCTAssertEqual(state.chips.payloads[1], .link(url), "the stored address has no U+200B")
             XCTAssertEqual(state.edited(display: insert), text)
         }
     }

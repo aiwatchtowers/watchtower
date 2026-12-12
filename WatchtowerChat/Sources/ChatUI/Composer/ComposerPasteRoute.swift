@@ -22,15 +22,22 @@ public enum ComposerPasteRoute: Equatable {
     }
 
     /// A paste that is one web address longer than `linkChipLength`, split into the whitespace before it, the
-    /// address and the whitespace after it; nil for anything else. Whitespace is `Character.isWhitespace` throughout,
-    /// so routing, the stored address and the text kept around the label agree.
+    /// address and the whitespace after it; nil for anything else. One rule (`isSpace`) decides the edges and the
+    /// inside alike, so routing, the stored address and the text kept around the label agree.
     public static func linkParts(_ text: String) -> (leading: Substring, url: Substring, trailing: Substring)? {
-        let leading = text.prefix { $0.isWhitespace }
+        let leading = text.prefix(while: isSpace)
         let rest = text.dropFirst(leading.count)
-        let trailingCount = rest.reversed().prefix { $0.isWhitespace }.count
+        let trailingCount = rest.reversed().prefix(while: isSpace).count
         let url = rest.dropLast(trailingCount)
-        guard url.count > linkChipLength, !url.contains(where: \.isWhitespace),
+        guard url.count > linkChipLength, !url.contains(where: isSpace),
               LinkLabel.make(String(url)) != nil else { return nil }
         return (leading, url, rest.suffix(trailingCount))
+    }
+
+    /// Whitespace for a pasted link: Swift's (line breaks included) or Foundation's, which also takes zero-width
+    /// spaces such as U+200B, so none of them ends up inside the stored address.
+    private static func isSpace(_ character: Character) -> Bool {
+        character.isWhitespace
+            || character.unicodeScalars.contains { CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 }
