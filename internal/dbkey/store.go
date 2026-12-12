@@ -106,7 +106,6 @@ func (s *Store) keyFor(dir string, sc Sidecar) ([]byte, error) {
 	return key, nil
 }
 
-// remember caches a copy of key for dir, zeroing the copy it replaces.
 // cached returns a copy of dir's cached key when it is keyID's, else nil.
 // The copy is made under the lock: remember zeroes a replaced entry.
 func (s *Store) cached(dir, keyID string) []byte {
