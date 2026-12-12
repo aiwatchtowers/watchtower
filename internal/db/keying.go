@@ -49,12 +49,12 @@ func currentKeySource() KeySource {
 	return keySource
 }
 
-// ErrWrongKey: a key was found, and the engine says the file is not a
+// ErrWrongKey is a key that was found, and the engine says the file is not a
 // database (SQLITE_NOTADB) on the first read: it is not this file's key, or
 // the file is plaintext.
 var ErrWrongKey = errors.New("the database key does not open this database")
 
-// ErrNoKeySource: an encrypted file met a process that installed no key
+// ErrNoKeySource is an encrypted file met by a process that installed no key
 // source (a cmd path that skipped the wiring, or a tool built on
 // internal/db alone). It wraps no other error: it is not a missing key, so
 // no caller offers Start fresh for it.
@@ -68,8 +68,8 @@ const mainDBFile = "watchtower.db"
 // :memory:, a plaintext file, or a new file (create) that ForNew gives no
 // key; otherwise the connector's Key func, which asks the source's Existing
 // on every new connection. Only an absent file with create asks ForNew; an
-// absent file without create opens as before (and fails, for the openers
-// that never create).
+// absent file without create opens unkeyed, as before (the OpenExisting*
+// openers then fail on it).
 func keyFor(dbPath string, create bool) (func() ([]byte, error), error) {
 	if dbPath == ":memory:" {
 		return nil, nil
@@ -82,6 +82,8 @@ func keyFor(dbPath string, create bool) (func() ([]byte, error), error) {
 	dir := filepath.Dir(dbPath)
 	existing := func() ([]byte, error) { return ks.Existing(dir) }
 	switch state {
+	case dbfile.Plaintext:
+		return nil, nil
 	case dbfile.Encrypted:
 		if ks == nil {
 			return nil, ErrNoKeySource
@@ -101,7 +103,7 @@ func keyFor(dbPath string, create bool) (func() ([]byte, error), error) {
 		clear(key)
 		return existing, nil
 	}
-	return nil, nil
+	return nil, fmt.Errorf("unknown database file state %v", state)
 }
 
 // sidecarKeyFor is keyFor(path, true) for a keyed sidecar, except that a new
@@ -133,9 +135,10 @@ func withKey(c *sqlcipher.Connector, key func() ([]byte, error)) driver.Connecto
 	return keyedConnector{base: c}
 }
 
-// keyedConnector reads sqlite_master on every new keyed connection, so a key
-// that does not open the file fails at the open as ErrWrongKey instead of
-// as SQLITE_NOTADB on whatever statement comes first.
+// keyedConnector marks SQLITE_NOTADB at a keyed connection's open as
+// ErrWrongKey. The engine's open always runs PRAGMAs that read page 1
+// (locking_mode, synchronous), so a key that does not open the file fails
+// there, never on a later statement (TestKeyedConnector_WrongKeyFailsAtConnect).
 type keyedConnector struct{ base driver.Connector }
 
 func (c keyedConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -143,29 +146,10 @@ func (c keyedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, wrongKeyError(err)
 	}
-	if err := probeKey(ctx, conn); err != nil {
-		_ = conn.Close()
-		return nil, wrongKeyError(err)
-	}
 	return conn, nil
 }
 
 func (c keyedConnector) Driver() driver.Driver { return c.base.Driver() }
-
-// probeKey reads sqlite_master on conn: the first page read, which a wrong
-// key fails.
-func probeKey(ctx context.Context, conn driver.Conn) error {
-	q, ok := conn.(driver.QueryerContext)
-	if !ok {
-		return fmt.Errorf("sqlite connection %T cannot query", conn)
-	}
-	rows, err := q.QueryContext(ctx, `SELECT count(*) FROM sqlite_master`, nil)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	return rows.Next(make([]driver.Value, 1))
-}
 
 // wrongKeyError marks SQLITE_NOTADB from a keyed connection as ErrWrongKey.
 func wrongKeyError(err error) error {

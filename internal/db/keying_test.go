@@ -134,7 +134,7 @@ func exportFile(t *testing.T, src string, srcKey []byte, dst string, key []byte)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := ExportEncrypted(ctx, conn, dst, key); err != nil {
 		t.Fatalf("ExportEncrypted: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestOpenExisting_KeyErrorsSurface(t *testing.T) {
 				if !errors.Is(err, tc.target) {
 					t.Fatalf("errors.Is(%v, %v) = false", err, tc.target)
 				}
-				if tc.err == osErr {
+				if errors.Is(tc.err, osErr) {
 					var got *dbkey.OSStatusError
 					if !errors.As(err, &got) || got.Status != osErr.Status {
 						t.Fatalf("errors.As OSStatusError: %v", err)
@@ -654,6 +654,7 @@ func readCopy(t *testing.T, path string, key []byte) (texts string, userVersion 
 	if err != nil {
 		t.Fatalf("reading the copy: %v", err)
 	}
+	defer func() { _ = rows.Close() }()
 	var got []string
 	for rows.Next() {
 		var s string
@@ -662,7 +663,9 @@ func readCopy(t *testing.T, path string, key []byte) (texts string, userVersion 
 		}
 		got = append(got, s)
 	}
-	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
 		t.Fatal(err)
 	}
@@ -677,12 +680,12 @@ func verifyCopy(t *testing.T, src string, srcKey []byte, dst string, key []byte)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	d, err := rawOpen(t, dst, key).Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	return VerifyCopy(ctx, s, d)
 }
 
@@ -725,7 +728,7 @@ func TestExportEncrypted_RoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		if err := ExportEncrypted(ctx, conn, dst, otherDBKey); err == nil {
 			t.Fatal("ExportEncrypted over an existing file succeeded")
 		}
@@ -771,5 +774,49 @@ func TestVerifyCopy_DetectsCountMismatch(t *testing.T) {
 	err := verifyCopy(t, src, nil, dst, testDBKey)
 	if err == nil || !strings.Contains(err.Error(), "messages") {
 		t.Fatalf("VerifyCopy: want a messages count mismatch, got %v", err)
+	}
+}
+
+// The openers that never create never ask for a new key, even for a path
+// with no file.
+func TestOpenExisting_AbsentFileNeverAsksForNew(t *testing.T) {
+	src := newFakeKeySource(testDBKey)
+	useKeySource(t, src)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "watchtower.db")
+	for name, open := range existingOpeners() {
+		t.Run(name, func(t *testing.T) {
+			if d, err := open(path); err == nil {
+				d.Close()
+				t.Fatal("opened a missing file")
+			}
+		})
+	}
+	upgraded := filepath.Join(dir, "upgrade", "watchtower.db")
+	if err := os.MkdirAll(filepath.Dir(upgraded), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunSchemaUpgrade(upgraded); err != nil {
+		t.Fatalf("RunSchemaUpgrade of a new path: %v", err)
+	}
+	if forNew, existing := src.calls(); forNew != 0 || existing != 0 {
+		t.Fatalf("source asked: ForNew %d, Existing %d", forNew, existing)
+	}
+}
+
+// A keyed connection fails at its open with ErrWrongKey, whatever its DSN
+// runs first: here none, so only the connector's own read of sqlite_master
+// meets the wrong key.
+func TestKeyedConnector_WrongKeyFailsAtConnect(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watchtower.db")
+	encryptedFixture(t, path, testDBKey)
+	c := withKey(&sqlcipher.Connector{Path: path}, func() ([]byte, error) { return bytes.Clone(otherDBKey), nil })
+	conn, err := c.Connect(context.Background())
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("Connect with the wrong key succeeded")
+	}
+	if !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("want ErrWrongKey, got %v", err)
 	}
 }
