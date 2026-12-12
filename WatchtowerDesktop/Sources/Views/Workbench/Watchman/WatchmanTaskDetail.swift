@@ -33,7 +33,8 @@ struct WatchmanTaskDetail: View {
             if !item.rounds.isEmpty {
                 WatchmanPanelHeader(title: WatchmanSessionCopy.rounds)
                 ForEach(Array(item.rounds.enumerated().reversed()), id: \.offset) { number, round in
-                    WatchmanPanelRow(mark: round.sentBack ? "✗" : "✓", tone: round.sentBack ? Tone.error : Tone.success,
+                    let mark = WatchmanMarks.round(round)
+                    WatchmanPanelRow(mark: mark.0, tone: mark.1,
                                      text: WatchmanSessionCopy.roundLine(round, number: number + 1,
                                                                          calendar: model.calendar))
                 }
