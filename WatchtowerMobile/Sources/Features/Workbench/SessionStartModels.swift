@@ -38,18 +38,18 @@ enum SessionStartText {
     static let closeConfirmLive = "The agent is working. Stop it and close this session?"
     static let closeStopButton = "Stop and Close"
     static let closeButton = "Close Session"
-    static let closeDetail = "Its worktree and branch are removed only if nothing unsaved or unmerged is left."
-    static let closeWaiting = "Waiting for your Mac…"
+    static let closeDetail = "Its worktree and branch are removed only if the work is saved and merged or pushed."
+    static let closeWaiting = "Waiting for your tower…"
     static let closeClosing = "Closing on your tower…"
     static let closedToast = "Session closed"
     static let closeKeptTitle = "Not closed: work was kept"
     static let closeKeptBody =
-        "The session stays. Commit or push the work, then close it again, or finish it in Clean Up on your Mac."
+        "The session stays. Commit or push the work, then close it again, or clean it up on your tower."
     /// An older tower answers the unknown kind `unsupported_in_poc` (decision #86: the item stays, the refusal says
     /// what to do).
-    static let closeUnsupported = "Update Watchtower on your Mac to close sessions from here."
+    static let closeUnsupported = "Update Watchtower on your tower to close sessions from here."
     /// The hub stopped part-way (spec §6): the tower's Mac finishes the close.
-    static let closeOutcomeUnknown = "The tower stopped during the close. Your Mac finishes it."
+    static let closeOutcomeUnknown = "The tower stopped during the close. Check the session on your tower."
     static let closeFailed = "Your tower could not close the session"
     /// The title over a refused close whose session the tower already hid (`outcome_unknown`).
     static let closeNotConfirmed = "Close not finished"

@@ -20,14 +20,14 @@
 - Mark stamp: `time.Now().UTC().Format(time.RFC3339Nano)`. The hub's clear and DELETE are both `WHERE id=? AND delete_requested_at=?` with that stamp.
 - Copy, exact:
   - "Close Session…", "Close this session?", "The agent is working. Stop it and close this session?", "Stop and Close", "Close Session".
-  - "Its worktree and branch are removed only if nothing unsaved or unmerged is left."
-  - "Close · Sending…", "Close · Waiting for your Mac…", "Close · Closing on your tower…".
+  - "Its worktree and branch are removed only if the work is saved and merged or pushed."
+  - "Close · Sending…", "Close · Waiting for your tower…", "Close · Closing on your tower…".
   - "Session closed", "Not closed: work was kept".
-  - "The session stays. Commit or push the work, then close it again, or finish it in Clean Up on your Mac."
+  - "The session stays. Commit or push the work, then close it again, or clean it up on your tower."
   - "The agent did not stop. Nothing was closed.", "This session is already closing.", "That session no longer exists."
   - "Could not clean up: <error>. Nothing was removed."
   - "This session is being closed from your iPhone.", "This session was closed from your iPhone."
-  - "The tower stopped during the close. Your Mac finishes it."
+  - "The tower stopped during the close. Check the session on your tower."
 - No real wall-clock waits in tests: a fake `Clock` and a fake port. Tests that create git repositories call `gittest.DisableBackgroundGit()` in `TestMain`.
 - Public repo: no live ids, names, paths or emails in tests and fixtures.
 - Never weaken a guard test. Allowlist additions carry a reason line.
@@ -37,7 +37,7 @@
 1. **A close during a Mac Resume.** The row must never be deleted under a live run: a live re-check before the DELETE, and a stamp-conditional DELETE. Test `TestSessionClose_RunAppearsDuringCleanup` and `TestSessionClose_MarkReplacedIsKept` in Task 1.
 2. **A Desktop delete racing a phone close.** Nobody runs the DELETE twice, and the Desktop drops its queue entry when its mark wrote zero rows. Tests `TestSessionClose_DesktopMarkedFirst` (Task 1) and `testCommitSkipsARowMarkedElsewhere` (Task 2).
 3. **A hub stop between mark and decide.** The row stays hidden but is recovered by the Desktop re-queue on hub reconnect. Test `testHubReconnectRequeuesMarkedRows` (Task 2).
-4. **An older tower without the kind.** The dispatcher answers `unsupported`, and the phone shows "Update Watchtower on your Mac to close sessions from here." as a `FailedNotice`. There is no capability mechanism, so the item is not hidden; this deviates from the spec's §7 and is recorded as a decision. Test `testCloseUnsupportedShowsUpdateHint` (Task 4).
+4. **An older tower without the kind.** The dispatcher answers `unsupported`, and the phone shows "Update Watchtower on your tower to close sessions from here." as a `FailedNotice`. There is no capability mechanism, so the item is not hidden; this deviates from the spec's §7 and is recorded as a decision. Test `testCloseUnsupportedShowsUpdateHint` (Task 4).
 5. **A reason code with no group.** Unknown codes count as `couldNot`, and the shared fixture fails both Go and Swift when a new code lacks a group. Tests `TestCloseOutcomeGroupsCoverEveryReasonCode` (Task 1) and `testOutcomeGroupsFixtureMatchesSwift` (Task 2).
 
 ---
@@ -248,7 +248,7 @@
   - `testClosedOutcomePopsAndToasts`.
   - `testKeptOutcomeShowsKeptNoticeWithReasons`: e.g. "Worktree login-crash: uncommitted changes".
   - `testFailedOutcomeShowsFailedNotice`.
-  - `testCloseUnsupportedShowsUpdateHint`: reason `unsupported` gives "Update Watchtower on your Mac to close sessions from here."
+  - `testCloseUnsupportedShowsUpdateHint`: reason `unsupported` gives "Update Watchtower on your tower to close sessions from here."
   - `testCloseExpiredShowsFailure`.
   - `testListContextMenuOffersClose`.
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=SessionCloseWiringTests` (with `OS=26.4` in `MOBILE_DEST`; see the StoreKit note). Expect a FAIL.

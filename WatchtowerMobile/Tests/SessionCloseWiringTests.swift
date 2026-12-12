@@ -120,7 +120,7 @@ final class SessionCloseWiringTests: XCTestCase {
         let live = try actions(11, replica).closeConfirmation
         XCTAssertEqual(live.title, "The agent is working. Stop it and close this session?")
         XCTAssertEqual(live.button, "Stop and Close")
-        XCTAssertEqual(live.detail, "Its worktree and branch are removed only if nothing unsaved or unmerged is left.")
+        XCTAssertEqual(live.detail, "Its worktree and branch are removed only if the work is saved and merged or pushed.")
 
         let ended = try actions(13, replica).closeConfirmation
         XCTAssertEqual(ended.title, "Close this session?")
@@ -147,7 +147,7 @@ final class SessionCloseWiringTests: XCTestCase {
         XCTAssertTrue(sending.stopRows.isEmpty, "a close is not a stop")
 
         let asleep = try actions(11, try snapshot(fixture.store, heartbeatAge: 3_600), starter: fixture.starter)
-        XCTAssertEqual(asleep.closeRows.first?.line, "Close · Waiting for your Mac…")
+        XCTAssertEqual(asleep.closeRows.first?.line, "Close · Waiting for your tower…")
 
         try await echo(fixture, .received)
         let received = try actions(11, try snapshot(fixture.store, heartbeatAge: 3_600), starter: fixture.starter)
@@ -196,7 +196,7 @@ final class SessionCloseWiringTests: XCTestCase {
             "Branch fix/login-crash: not pushed"
         ])
         XCTAssertEqual(
-            notice.body, "The session stays. Commit or push the work, then close it again, or finish it in Clean Up on your Mac.")
+            notice.body, "The session stays. Commit or push the work, then close it again, or clean it up on your tower.")
         XCTAssertTrue(kept.canClose, "closing again is allowed")
         XCTAssertEqual(
             fixture.starter.keptToOpen, [13: 1], "a close from the list opens the session to show the card")
@@ -239,7 +239,7 @@ final class SessionCloseWiringTests: XCTestCase {
         try await fixture.starter.close(sessionID: 11)
         try await echo(fixture, .failed, reason: .unsupportedInPOC, message: "Your tower's Watchtower can't do this yet — update it")
         let refused = try actions(11, try snapshot(fixture.store), starter: fixture.starter)
-        XCTAssertEqual(refused.closeRows.map(\.state), [.failed("Update Watchtower on your Mac to close sessions from here.")])
+        XCTAssertEqual(refused.closeRows.map(\.state), [.failed("Update Watchtower on your tower to close sessions from here.")])
         XCTAssertTrue(refused.canClose)
     }
 
@@ -307,7 +307,7 @@ final class SessionCloseWiringTests: XCTestCase {
         let replica = try snapshot(fixture.store)
         XCTAssertNil(replica.session(99), "the record is gone")
         let rows = SessionActionsModel.closeRows(sessionID: 99, snapshot: replica, now: now)
-        XCTAssertEqual(rows.map(\.state), [.failed("The tower stopped during the close. Your Mac finishes it.")])
+        XCTAssertEqual(rows.map(\.state), [.failed("The tower stopped during the close. Check the session on your tower.")])
         XCTAssertEqual(SessionStartText.closeNotConfirmed, "Close not finished")
         XCTAssertTrue(SessionActionsModel.closeRows(sessionID: 98, snapshot: replica, now: now).isEmpty, "only that session")
     }
