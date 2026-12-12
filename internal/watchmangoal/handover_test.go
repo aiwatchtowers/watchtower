@@ -311,6 +311,35 @@ func TestHandOver_AutoMergeOnlyWhenNotSet(t *testing.T) {
 
 // A new hand-over on a project that has not chosen who merges, without a
 // choice of its own, is refused before anything is written, whoever asks.
+// A batch over several sessions of two projects reads each project's choice
+// once, and still names every session of the project that did not choose.
+func TestWithoutMergeChoice_OneReadPerWorkbench(t *testing.T) {
+	d, chose := board(t)
+	unchosen, err := d.CreateWorkbench("acme-2", t.TempDir())
+	require.NoError(t, err)
+	storeMerge(t, d, chose, "umbrella")
+	var rows []db.WatchmanArming
+	var want []int64
+	for range 3 {
+		rows = append(rows, db.WatchmanArming{Scope: "session", RefID: newSession(t, d, chose, "claude", 0)})
+		id := newSession(t, d, unchosen, "claude", 0)
+		rows = append(rows, db.WatchmanArming{Scope: "session", RefID: id})
+		want = append(want, id)
+	}
+
+	got, err := WithoutMergeChoice(context.Background(), d, rows)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	reads := map[int64]int{}
+	_, err = newHandOversWhere(context.Background(), d, rows, func(wb int64) (bool, error) {
+		reads[wb]++
+		return wb == unchosen, nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]int{chose: 1, unchosen: 1}, reads, "one settings read per workbench")
+}
+
 func TestHandOver_WithoutMergeChoice(t *testing.T) {
 	for origin := range origins {
 		t.Run(origin, func(t *testing.T) {

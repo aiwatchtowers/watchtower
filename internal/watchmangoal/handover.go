@@ -282,7 +282,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 			}
 		}
 		if !covered && !r.OnlyArmed {
-			// Who merges first: the orchestrator's sheet asks it first.
+			// Who merges first: the hand-over sheet asks it first.
 			if err := mergeChosen(tx, s.workbench); err != nil {
 				return err
 			}
@@ -441,18 +441,27 @@ func WithoutMergeChoice(ctx context.Context, q db.Querier, rows []db.WatchmanArm
 		if workbench == 0 {
 			return true, nil // without a workbench nobody chose
 		}
-		settings, err := db.WatchmanEffectiveSettings(q, workbench)
-		return settings.Values["auto_merge"].Source != "project", err
+		// The one row, by its primary key: a row of its own is the
+		// project's choice (Source "project" in WatchmanEffectiveSettings).
+		var chosen bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_project_settings
+			WHERE workbench_id = ? AND key = 'auto_merge')`, workbench).Scan(&chosen); err != nil {
+			return false, fmt.Errorf("reading who merges on workbench %d: %w", workbench, err)
+		}
+		return !chosen, nil
 	})
 }
 
 // newHandOversWhere is the ids of the rows that would be new hand-overs on a
-// workbench (0 = none) lacking says lacks a choice.
+// workbench (0 = none) lacking says lacks a choice. lacking runs once per
+// workbench in one pass: a batch of sessions of one project reads its
+// settings once, under the caller's transaction.
 func newHandOversWhere(ctx context.Context, q db.Querier, rows []db.WatchmanArming, lacking func(workbench int64) (bool, error)) ([]int64, error) {
 	armed, err := db.WatchmanSessionArmings(ctx, q)
 	if err != nil {
 		return nil, err
 	}
+	seen := map[int64]bool{} // workbench → lacks
 	var ids []int64
 	for _, r := range rows {
 		if _, ok := armed[r.RefID]; ok && r.Scope == "session" {
@@ -470,9 +479,12 @@ func newHandOversWhere(ctx context.Context, q db.Querier, rows []db.WatchmanArmi
 		if has {
 			continue
 		}
-		lacks, err := lacking(workbench.Int64)
-		if err != nil {
-			return nil, err
+		lacks, ok := seen[workbench.Int64]
+		if !ok {
+			if lacks, err = lacking(workbench.Int64); err != nil {
+				return nil, err
+			}
+			seen[workbench.Int64] = lacks
 		}
 		if lacks {
 			ids = append(ids, r.RefID)
