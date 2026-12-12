@@ -385,7 +385,7 @@ LIFE.core=(()=>{const g=el('g',{},gLife);const HUB=60;
      const br={zid,id,ref,L,parts,t0:zi*.35+k*.12};B[zid].push(br);ALL.push(br);});});
  /* hub ports: one per bridge, lighting up as each lands */
  const ring=el('circle',{cx:CX,cy:CY,r:HUB+6,fill:'none',stroke:'#dfe6ff','stroke-opacity':0,'stroke-width':1,'stroke-dasharray':'2 6'},g);
- const cap=el('text',{x:CX,y:CY+HUB+44,'text-anchor':'middle','font-size':11,'font-weight':700,opacity:0},g);cap.textContent='One system';cap.style.fill='#dfe6ff';
+ 
  /* travellers: leave a zone over its bridge, pass the hub, enter the next zone as that zone's thing */
  const NEXT={com:'kno',kno:'wor',wor:'com'};const T=[];let last=0,hubFlash=0;
  const shape=(gg,zid)=>{gg.innerHTML='';if(zid==='com'){el('rect',{x:-8,y:-6,width:16,height:12,rx:4,fill:'#162238',stroke:'#4c9bff','stroke-width':1.3},gg);const t=el('text',{x:0,y:3.5,'text-anchor':'middle','font-size':8,'font-weight':700},gg);t.textContent='#';t.style.fill='#4c9bff';}
@@ -399,7 +399,6 @@ LIFE.core=(()=>{const g=el('g',{},gLife);const HUB=60;
      if(k>=1&&!br.landed){br.landed=1;hubFlash=1;}if(t<CORE_MERGE)br.landed=0;});
    const live=t>CORE_MERGE+1.9&&ds===0;
    ring.setAttribute('stroke-opacity',((live?.5:0)*on).toFixed(2));ring.style.strokeDashoffset=-(now/40);
-   cap.setAttribute('opacity',(Math.max(0,Math.min(1,(t-CORE_MERGE-2.2)/.6))*on).toFixed(2));
    hubFlash=Math.max(0,hubFlash-.04);const core=nodeEl('center')?.querySelector('.disc');if(core)core.setAttribute('r',(58+hubFlash*5).toFixed(1));
    if(live&&now-last>170){last=now;spawn();}
    for(let i=T.length-1;i>=0;i--){const x=T[i];x.t+=x.sp;let q;
