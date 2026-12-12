@@ -58,8 +58,7 @@ struct WatchmanSessionView: View {
     }
 
     private var ready: some View {
-        WatchmanReadyPane(model: model, chat: chat, chatFailed: chatFailed, actions: actions, since: state.since,
-                          otherTargets: state.targets.filter { $0 != model.panel?.targetID })
+        WatchmanReadyPane(model: model, chat: chat, chatFailed: chatFailed, actions: actions, state: state)
     }
 
     // MARK: - The chat
@@ -98,7 +97,7 @@ struct WatchmanSessionView: View {
         let chat = chat
         return WatchmanSessionActions(
             showTarget: { vm.showTargetOnBoard($0, projectID: projectID) },
-            editGoal: { Task { await center.editGoal(sessionID: sessionID) } },
+            editGoal: { Task { await center.editGoal(sessionID: sessionID, goal: model.panel?.targetID) } },
             openJournal: { center.openJournal?(sessionID) },
             openReport: { vm.showBesideItsSession(.sessionReport(sessionID), sessionID: sessionID, projectID: projectID) },
             openProject: { center.openProjectSettings?(projectID) },
@@ -115,6 +114,11 @@ struct WatchmanSessionView: View {
                     model.closeProgress()
                     model.focusMessage = message
                 }
+            },
+            delivery: { center.journal?()?.delivery($0) },
+            retrySend: { item in
+                guard let journal = center.journal?() else { return }
+                Task { await journal.retrySend(item) }
             }
         )
     }
@@ -123,8 +127,8 @@ struct WatchmanSessionView: View {
     static func deps(_ center: WatchmanCenter, session: Int64) -> WatchmanSessionViewModel.Deps {
         WatchmanSessionViewModel.Deps(
             read: center.readPanel ?? { _ in nil },
-            progress: { [weak center] workbench, session in
-                await center?.progress(workbench: workbench, session: session)
+            progress: { [weak center] workbench, session, target in
+                await center?.progress(workbench: workbench, session: session, target: target)
                     ?? .failure(WatchmanCenter.EditProblem(line: WatchmanSessionCopy.progressUnreadable))
             },
             ok: { [weak center] item in
@@ -135,7 +139,8 @@ struct WatchmanSessionView: View {
                 guard let journal = center?.journal?() else { return }
                 journal.know([item])
                 journal.beginCorrect(item.id, origin: session)
-            }
+            },
+            item: center.readItem ?? { _ in nil }
         )
     }
 }
@@ -146,8 +151,8 @@ struct WatchmanReadyPane: View {
     let chat: WatchmanChat?
     let chatFailed: Bool
     let actions: WatchmanSessionActions
-    let since: Date?
-    let otherTargets: [Int64]
+    /// How the session stands with Watchman now: the arming rows, reread by the center.
+    let state: WatchmanArmedState
 
     static let panelWidth = PanelSplitWidth(key: "watchman.sessionPanelWidth", range: 240...440, ideal: 300)
 
@@ -156,9 +161,9 @@ struct WatchmanReadyPane: View {
             VStack(spacing: 0) {
                 banners
                 if model.showsProgress {
-                    WatchmanProgressView(model: model, actions: actions, since: since)
+                    WatchmanProgressView(model: model, actions: actions, since: state.since)
                 } else if let chat {
-                    WatchmanChatPane(chat: chat, model: model, actions: actions)
+                    WatchmanChatPane(chat: chat, model: model, actions: actions, state: state)
                 } else if chatFailed {
                     Text(WatchmanSessionCopy.noChat)
                         .font(.callout)
@@ -169,7 +174,7 @@ struct WatchmanReadyPane: View {
                 }
             }
         } panel: {
-            WatchmanSidePanel(model: model, actions: actions, otherTargets: otherTargets)
+            WatchmanSidePanel(model: model, actions: actions, state: state)
         }
     }
 

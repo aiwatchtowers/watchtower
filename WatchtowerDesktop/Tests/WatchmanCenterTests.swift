@@ -887,6 +887,55 @@ final class WatchmanCenterTests: XCTestCase {
         await untilObserved { vm.layout(projectID: project).primary == .sessionChat(session) }
     }
 
+    /// Handed over with the terminal on screen, then the goal is reached: the Watchman view stays with its report,
+    /// in this run and after a restart — the conversion is saved, not made only on read.
+    func testReachedGoalKeepsTheWatchmanViewAcrossARestart() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (project, target, session) = try await pool.write { db -> (Int64, Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: target)
+            return (project, target, session)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WatchmanCenterTests-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) { try await time.sleep($0) }
+        vm.watchman = center
+        var layout = WorkspaceLayout.default
+        layout.show(.session(session))
+        vm.setLayout(layout, projectID: project)
+        center.observeArming(pool: pool)
+        await untilObserved { center.armings != nil }
+
+        let other = try DatabaseQueue(path: path)
+        try await other.write { try TestDatabase.armWatchman($0, "session", session) }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.heldSessions == [session] }
+        // The daemon reaches the goal: it stamps it and drops the arming rows in one transaction.
+        try await other.write { db in
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T16:05:00Z' WHERE target_id = ?",
+                           arguments: [target])
+            try db.execute(sql: "DELETE FROM watchman_arming")
+        }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.reachedSessions == [session] && center.heldSessions?.isEmpty == true }
+        XCTAssertEqual(vm.layout(projectID: project).primary, .sessionWatchman(session), "the report stays on screen")
+
+        let restarted = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let fresh = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) { try await time.sleep($0) }
+        restarted.watchman = fresh
+        fresh.observeArming(pool: pool)
+        await untilObserved { fresh.armings != nil }
+        XCTAssertEqual(restarted.layout(projectID: project).primary, .sessionWatchman(session), "and after a restart")
+        withExtendedLifetime((center, fresh)) {}
+    }
+
     /// The database cannot be read for a while: the Watchman view stays as
     /// last read, and the next good read follows the truth again.
     func testAFailedArmingReadKeepsThePaneAndTheNextOneRecovers() async throws {
@@ -990,6 +1039,23 @@ final class WatchmanCenterTests: XCTestCase {
         XCTAssertEqual(progress.met, 1)
         XCTAssertEqual(runner.invocations.last,
                        ["watchman", "progress", "--workbench", "1", "--session", "42", "--json"])
+    }
+
+    /// An inherited goal is read by its target; the root session's activity comes through.
+    func testProgressOfAnInheritedGoalPassesItsTarget() async throws {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.neverRun)
+        runner.gate.release()
+        runner.setVerbResult(CLICapturedResult(stdout: Data("""
+            {"ok":true,"progress":{"target_id":9,"met":0,"total":1,"merged":0,"tasks":0,"running":1,"rounds_today":0,
+            "decisions":0,"corrections":0,"items":[],"timeline":[],"root_session_id":42,"root_now":"Run the tests"}}
+            """.utf8), exitCode: 0))
+        let center = WatchmanCenter(runner: runner)
+        let progress = try await center.progress(workbench: 1, session: 42, target: 9).get()
+        XCTAssertEqual(progress.targetID, 9)
+        XCTAssertEqual(progress.rootSessionID, 42)
+        XCTAssertEqual(progress.rootNow, "Run the tests")
+        XCTAssertEqual(runner.invocations.last,
+                       ["watchman", "progress", "--workbench", "1", "--session", "42", "--target", "9", "--json"])
     }
 
     /// The CLI ended half-way: its reply cut off reads as no reply, a line — never the raw command.

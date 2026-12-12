@@ -15,6 +15,10 @@ struct WatchmanSessionActions {
     var newGoal: () -> Void = {}
     /// Scrolls the chat to a decision's line; nil when the chat has none for it.
     var inChat: (WatchmanItem) -> (() -> Void)? = { _ in nil }
+    /// Where the decision's correction went (the journal's send line); failed: Retry is offered.
+    var delivery: (WatchmanItem) -> (line: String, failed: Bool)? = { _ in nil }
+    /// Retry: the journal sends the stored correction again.
+    var retrySend: (WatchmanItem) -> Void = { _ in }
 }
 
 /// The side panel of the Watchman view (spec 2026-12-09-watchman-mode §4): a dense status list — goal, criteria,
@@ -22,8 +26,8 @@ struct WatchmanSessionActions {
 struct WatchmanSidePanel: View {
     let model: WatchmanSessionViewModel
     let actions: WatchmanSessionActions
-    /// Every other target the session is handed over through: each keeps its link.
-    let otherTargets: [Int64]
+    /// How the session stands with Watchman now: every target it is handed over through keeps its link.
+    let state: WatchmanArmedState
 
     /// The decisions the panel lists; the journal has the rest.
     static let decisionRows = 8
@@ -81,9 +85,13 @@ struct WatchmanSidePanel: View {
             .kitRow(isSelected: false)
         }
         .buttonStyle(.plain)
-        if !otherTargets.isEmpty {
-            WatchmanPanelHeader(title: WatchmanSessionCopy.otherTargets)
-            ForEach(otherTargets, id: \.self) { target in
+        if let help = WatchmanSessionCopy.handedThroughHelp(state) {
+            WatchmanPanelHeader(title: WatchmanSessionCopy.handedThrough)
+            Text(help)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, Spacing.regular)
+            ForEach(state.targets, id: \.self) { target in
                 WatchmanPanelRow(mark: "◈", text: WatchmanArmingCopy.openTarget(target)) { actions.showTarget(target) }
             }
         }
@@ -119,7 +127,7 @@ struct WatchmanSidePanel: View {
 
     @ViewBuilder private var plan: some View {
         WatchmanPanelHeader(title: WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks),
-                            link: WatchmanSessionCopy.report, action: actions.openReport)
+                            link: WatchmanSessionCopy.report, action: actions.openReport, open: model.openProgress)
         if model.progress == nil {
             WatchmanPanelRow(mark: "○", text: model.progressError ?? WatchmanSessionCopy.progressLoading)
         } else if model.tasks.isEmpty {
@@ -140,13 +148,16 @@ struct WatchmanPanelHeader: View {
     let title: String
     var link: String?
     var action: (() -> Void)?
+    /// The title itself opens something (Plan › opens Progress).
+    var open: (() -> Void)?
 
     var body: some View {
         HStack(spacing: Spacing.compact) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            if let open {
+                Button(action: open) { titleText }.buttonStyle(.plain)
+            } else {
+                titleText
+            }
             Spacer(minLength: Spacing.small)
             if let link, let action {
                 Button(link, action: action)
@@ -158,6 +169,13 @@ struct WatchmanPanelHeader: View {
         .padding(.top, Spacing.medium)
         .padding(.bottom, Spacing.tight)
         .accessibilityAddTraits(.isHeader)
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
     }
 }
 

@@ -178,7 +178,9 @@ package struct WatchmanDecisions: Equatable, Sendable {
 /// What a note Watchman wrote into the goal's chat is (`chat_messages.client_key`, Go's `WatchmanChatKeyPrefix`).
 package enum WatchmanChatMark: Equatable, Sendable {
     case decision(item: Int64)
-    case goalReached
+    /// The goal-reached report; `handedAt` is when the goal was handed over
+    /// (the key's last part, Go's `handedSince`), nil when the key has none.
+    case goalReached(handedAt: Date?)
     case note
 
     package static let prefix = "watchman:"
@@ -190,7 +192,9 @@ package enum WatchmanChatMark: Equatable, Sendable {
         case "item":
             guard let id = parts.dropFirst(2).first.flatMap({ Int64($0) }) else { self = .note; return }
             self = .decision(item: id)
-        case "reached": self = .goalReached
+        case "reached":
+            let since = parts.dropFirst(4).first.flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
+            self = .goalReached(handedAt: since.map { Date(timeIntervalSince1970: TimeInterval($0)) })
         default: self = .note
         }
     }

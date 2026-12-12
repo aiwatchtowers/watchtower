@@ -58,9 +58,11 @@ package enum WatchmanGoalQueries {
         return (goal?["goal"], criteria, goal?["revision"] ?? 0)
     }
 
-    /// `shown`: the goal the session's Watchman view shows, which for one
-    /// under an armed target may be a parent's; otherwise the session's own
-    /// target's, where a hand-over writes. nil: no such agent session.
+    /// `shown`: the goal the session's Watchman view shows (the rule of
+    /// `panel`: the one it just reached, else the one it is held by), which
+    /// for one under an armed target may be a parent's; otherwise the
+    /// session's own target's, where a hand-over writes. nil: no such agent
+    /// session.
     package static func snapshot(_ db: Database, session: Int64, shown: Bool) throws -> WatchmanGoalSnapshot? {
         guard let row = try Row.fetchOne(db, sql: """
             SELECT ts.project_id, ts.target_id, COALESCE(t.text, ts.title) AS text,
@@ -69,7 +71,7 @@ package enum WatchmanGoalQueries {
             WHERE ts.id = ? AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
             """, arguments: [session]) else { return nil }
         let target: Int64 = row["target_id"] ?? 0
-        let goalTarget = shown ? try shownGoalTarget(db, from: target) : target
+        let goalTarget = shown ? try reachedGoal(db, from: target) ?? shownGoalTarget(db, from: target) : target
         let stored = try Self.stored(db, target: goalTarget)
         return WatchmanGoalSnapshot(
             scope: .session(session), workbenchID: row["project_id"], sessionTarget: target, goalTarget: goalTarget,

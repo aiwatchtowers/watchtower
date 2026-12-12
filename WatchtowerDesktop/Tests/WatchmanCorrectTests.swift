@@ -1,3 +1,4 @@
+import GRDB
 import XCTest
 import WatchtowerCore
 import WatchtowerInterface
@@ -209,6 +210,51 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.starts.count, 2)
         XCTAssertEqual(recorder.writes.count, 1, "Retry sends again; it never writes again")
         XCTAssertEqual(recorder.starts.last?.line, recorder.starts.first?.line)
+    }
+
+    /// A decision the session's Watchman view opens shows its correction's delivery from the journal: a
+    /// correction stored but never sent says so, and Retry there sends it. The view's other items are not
+    /// kept once the journal no longer acts on them.
+    func testSessionViewShowsTheJournalsDeliveryAndRetry() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (unsent, plain, session) = try await pool.write { db -> (Int64, Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            var ids: [Int64] = []
+            for (feedback, text) in [("corrected", "Global."), ("", "")] {
+                try db.execute(sql: """
+                    INSERT INTO watchman_items (workbench_id, target_id, session_id, kind, ref_kind, ref_id, state,
+                        outcome, question, choice, created_at, decided_at, feedback, feedback_text)
+                    VALUES (?, 0, ?, 'ask', 'ask', ?, 'done', 'answered', 'Per workbench?', 'Per workbench',
+                        '2026-11-17T02:14:00Z', '2026-11-17T02:15:00Z', ?, ?)
+                    """, arguments: [project, session, ids.count + 1, feedback, text])
+                ids.append(db.lastInsertedRowID)
+            }
+            return (ids[0], ids[1], session)
+        }
+        let items = try await pool.read { try WatchmanJournalQueries.items($0, ids: [unsent, plain]) }
+        let item = try XCTUnwrap(items.first { $0.id == unsent })
+        let other = try XCTUnwrap(items.first { $0.id == plain })
+        let recorder = Recorder()
+        let vm = model([], recorder: recorder)
+        let delivery = vm.delivery(item)
+        XCTAssertEqual(delivery?.line, "Not sent — the app quit before it went")
+        XCTAssertEqual(delivery?.failed, true)
+        XCTAssertNil(vm.delivery(other))
+        await vm.retrySend(item)
+        XCTAssertEqual(recorder.lines.map(\.itemID), [unsent], "Retry from the session view sends the stored text")
+        XCTAssertTrue(recorder.lines.first?.line.hasSuffix("My correction: Global.") == true)
+        XCTAssertEqual(vm.delivery(item)?.failed, false)
+        // A decision the view only showed is dropped at the journal's next read; the one it sent is kept.
+        vm.know([other])
+        await vm.load()
+        vm.openSession(other.id)
+        XCTAssertEqual(recorder.routes, [], "no longer known")
+        vm.openSession(unsent)
+        XCTAssertEqual(recorder.routes, [WorkbenchRoute(projectID: item.workbenchID, pane: .terminal, subjectID: session)])
     }
 
     /// A held line whose session stopped before it went fails with Retry.

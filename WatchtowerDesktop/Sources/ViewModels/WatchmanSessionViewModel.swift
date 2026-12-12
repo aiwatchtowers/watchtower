@@ -30,10 +30,14 @@ final class WatchmanSessionViewModel {
     /// What the view reaches outside itself; tests pass their own.
     struct Deps {
         var read: @Sendable (_ session: Int64) async throws -> WatchmanSessionSnapshot?
-        var progress: @MainActor (_ workbench: Int64, _ session: Int64) async -> Result<WatchmanProgress, WatchmanCenter.EditProblem>
+        /// Progress of the goal on `target`: the session's own, or an ancestor's it inherits.
+        var progress: @MainActor (_ workbench: Int64, _ session: Int64, _ target: Int64)
+            async -> Result<WatchmanProgress, WatchmanCenter.EditProblem>
         /// OK on a decision; nil once stored, else the line to show.
         var ok: @MainActor (_ item: WatchmanItem) async -> String?
         var correct: @MainActor (_ item: WatchmanItem) -> Void
+        /// One item by id: a decision clicked in the chat can be older than the panel's list.
+        var item: @Sendable (_ id: Int64) async throws -> WatchmanItem? = { _ in nil }
         var tick: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
         var now: () -> Date = Date.init
         var calendar: Calendar = .current
@@ -59,6 +63,9 @@ final class WatchmanSessionViewModel {
     /// A decision's OK refused or not saved, by item.
     private(set) var feedbackLines: [Int64: String] = [:]
     private(set) var savingOK: Set<Int64> = []
+    /// A decision opened by id that neither list holds (an older line of
+    /// the chat), reread with the panel while its drill-in is open.
+    private(set) var opened: WatchmanItem?
 
     /// Looks at the goal's chat again (the daemon's notes, the phone's turns): after a change of the goal, and every
     /// `followEvery` ticks. Set by the view once the chat is open.
@@ -90,8 +97,10 @@ final class WatchmanSessionViewModel {
         let session = sessionID
         do {
             let read = try await deps.read(session)
+            let older = try await reread(opened)
             guard number == reads else { return }
             stale = false
+            opened = older
             apply(read)
         } catch {
             guard number == reads else { return }
@@ -117,22 +126,36 @@ final class WatchmanSessionViewModel {
         }
     }
 
-    /// One Progress read at a time; a failure keeps the last good one.
+    /// One Progress read at a time, of the goal the panel shows; a failure
+    /// keeps the last good one. A read that comes back after the panel moved
+    /// to another goal is dropped, and the shown goal read instead.
     func readProgress() async {
-        guard let panel, let workbench = panel.workbenchID, !progressInFlight else { return }
+        guard !progressInFlight else { return }
         progressInFlight = true
-        progressLoading = progress == nil
         defer {
             progressInFlight = false
             progressLoading = false
         }
-        switch await deps.progress(workbench, sessionID) {
-        case let .success(read):
-            progress = read
-            progressError = nil
-        case let .failure(problem):
-            progressError = problem.line
+        while let panel, let workbench = panel.workbenchID {
+            let target = panel.targetID
+            progressLoading = progress == nil
+            let result = await deps.progress(workbench, sessionID, target)
+            guard self.panel?.targetID == target else { continue }
+            switch result {
+            case let .success(read):
+                progress = read
+                progressError = nil
+            case let .failure(problem):
+                progressError = problem.line
+            }
+            return
         }
+    }
+
+    /// The item `held` as it is now; nil when it is gone (or none was held).
+    private func reread(_ held: WatchmanItem?) async throws -> WatchmanItem? {
+        guard let held else { return nil }
+        return try await deps.item(held.id)
     }
 
     private func apply(_ read: WatchmanSessionSnapshot?) {
@@ -142,6 +165,11 @@ final class WatchmanSessionViewModel {
             showsProgress = false
             phase = .legacy
             return
+        }
+        if read.panel.targetID != snapshot?.panel.targetID {
+            // Another goal on screen (an ancestor's reached, the session moved): the old one's tasks are not its.
+            progress = nil
+            progressError = nil
         }
         if read != snapshot { snapshot = read }
         phase = .ready
@@ -161,15 +189,22 @@ final class WatchmanSessionViewModel {
     // MARK: - Rows
 
     func criterion(_ id: Int64) -> WatchmanGoalPanel.Criterion? { panel?.criteria.first { $0.id == id } }
-    func decision(_ id: Int64) -> WatchmanItem? { snapshot?.decisions.items.first { $0.id == id } }
+    func decision(_ id: Int64) -> WatchmanItem? {
+        snapshot?.decisions.items.first { $0.id == id } ?? snapshot?.waiting.first { $0.id == id }
+            ?? opened.flatMap { $0.id == id ? $0 : nil }
+    }
     func task(_ id: Int64) -> WatchmanProgress.Item? { progress?.items.first { $0.targetID == id } }
 
     /// The tasks the panel lists: Progress's, once read.
     var tasks: [WatchmanProgress.Item] { progress?.items ?? [] }
 
-    /// "Agent: running tests · …" over the composer: this session's task, when Go knows what it does.
+    /// "Agent: running tests · …" over the composer: this session's task, or the goal's target itself
+    /// when the session works there (no task, in no total), when Go knows what it does.
     var liveLine: String? {
-        progress?.items.first { $0.sessionID == sessionID }.flatMap { WatchmanSessionCopy.liveLine($0.now) }
+        guard let progress else { return nil }
+        let now = progress.items.first { $0.sessionID == sessionID }?.now
+            ?? (progress.rootSessionID == sessionID ? progress.rootNow : nil)
+        return now.flatMap(WatchmanSessionCopy.liveLine)
     }
 
     /// A decision OK and Correct… are offered on: a real choice, not yet answered.
@@ -177,21 +212,37 @@ final class WatchmanSessionViewModel {
         item.isJudgeable && item.feedback.isEmpty && !item.isAutofinish
     }
 
-    /// Decisions handed to the owner and not settled: the report's "Left for you".
-    var leftForOwner: [WatchmanItem] {
-        (snapshot?.decisions.items ?? []).filter {
-            ["parked", "handed", "owner_first"].contains($0.outcome) && $0.ownerDoneAt == nil
-        }
-    }
+    /// What waits for the owner under the goal (parked, handed back, a failed step): the report's "Left for you".
+    var leftForOwner: [WatchmanItem] { snapshot?.waiting ?? [] }
 
     // MARK: - Navigation
 
     func open(_ route: Route) {
+        if case let .decision(id) = route, decision(id) == nil {
+            Task { await openDecision(id) }
+            return
+        }
         guard routeExists(route) else { return }
+        if route != .decision(opened?.id ?? 0) { opened = nil }
         self.route = route
     }
 
-    func back() { route = .status }
+    /// Opens decision `id` that neither list holds, read by its id; one gone
+    /// (or not read) opens nothing.
+    func openDecision(_ id: Int64) async {
+        do {
+            guard let item = try await deps.item(id) else { return }
+            opened = item
+            route = .decision(id)
+        } catch {
+            NSLog("WatchmanSessionViewModel: reading decision %lld: %@", id, error.localizedDescription)
+        }
+    }
+
+    func back() {
+        route = .status
+        opened = nil
+    }
 
     func openProgress() {
         showsProgress = true

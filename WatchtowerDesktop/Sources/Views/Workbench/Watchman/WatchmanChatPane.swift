@@ -10,6 +10,7 @@ struct WatchmanChatPane: View {
     let chat: WatchmanChat
     let model: WatchmanSessionViewModel
     let actions: WatchmanSessionActions
+    let state: WatchmanArmedState
     @State private var artifact: ChatArtifactContent?
 
     var body: some View {
@@ -66,8 +67,10 @@ struct WatchmanChatPane: View {
             } else {
                 Text(message.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-        case .goalReached:
-            WatchmanReachedCard(model: model, actions: actions, at: message.createdAt)
+        case let .goalReached(handedAt):
+            WatchmanReachedCard(model: model, actions: actions, at: message.createdAt,
+                                report: WatchmanReachedReport(note: message.text, handedAt: handedAt,
+                                                              reachedAt: message.createdAt, state: state))
         default:
             Text(message.text).font(.caption).foregroundStyle(.secondary)
         }
@@ -156,17 +159,17 @@ struct WatchmanReachedCard: View {
     let model: WatchmanSessionViewModel
     let actions: WatchmanSessionActions
     let at: Date
+    let report: WatchmanReachedReport
 
     var body: some View {
         if let panel = model.panel {
             VStack(alignment: .leading, spacing: Spacing.small) {
-                Label(WatchmanSessionCopy.reachedLine(at, calendar: model.calendar), systemImage: WatchmanStyle.icon)
+                Label(WatchmanSessionCopy.reachedLine(at, calendar: model.calendar, report: report), systemImage: WatchmanStyle.icon)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: Spacing.compact) {
                     Text(panel.goal).font(.callout.weight(.semibold))
-                    Text(WatchmanSessionCopy.reachedStats(since: nil, reached: panel.reachedAt ?? at,
-                                                          progress: model.progress,
+                    Text(WatchmanSessionCopy.reachedStats(lasted: report.lasted, progress: model.progress,
                                                           decisions: model.snapshot?.decisions.total ?? 0))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -181,9 +184,11 @@ struct WatchmanReachedCard: View {
                         }
                         .font(.callout)
                     }
-                    left(panel)
+                    left
                     HStack(spacing: Spacing.compact) {
-                        Button(WatchmanSessionCopy.finish, action: actions.finish).buttonStyle(.kitPrimary)
+                        if report.offersFinish {
+                            Button(WatchmanSessionCopy.finish, action: actions.finish).buttonStyle(.kitPrimary)
+                        }
                         Button(WatchmanSessionCopy.newGoal, action: actions.newGoal).buttonStyle(.kitSecondary)
                         Button(WatchmanSessionCopy.progress, action: model.openProgress).buttonStyle(.kitQuiet)
                     }
@@ -196,8 +201,8 @@ struct WatchmanReachedCard: View {
         }
     }
 
-    @ViewBuilder private func left(_ panel: WatchmanGoalPanel) -> some View {
-        let merge = WatchmanSessionCopy.leftMerge(panel.autoMerge)
+    @ViewBuilder private var left: some View {
+        let merge = report.merge
         let decisions = model.leftForOwner
         Text(WatchmanSessionCopy.leftForYou).font(.caption.weight(.semibold)).padding(.top, Spacing.small)
         if merge == nil, decisions.isEmpty {

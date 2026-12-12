@@ -38,9 +38,10 @@ package enum WatchmanSessionCopy {
     package static let noDecisions = "Nothing decided yet"
 
     /// "Plan · 4/7"; "Plan" until Progress was read.
+    /// The Plan header, which opens Progress (spec §6, "from the bar or Plan ›").
     package static func plan(merged: Int?, tasks: Int?) -> String {
-        guard let merged, let tasks else { return "Plan" }
-        return "Plan · \(merged)/\(tasks)"
+        guard let merged, let tasks else { return "Plan ›" }
+        return "Plan · \(merged)/\(tasks) ›"
     }
 
     package static let noTasks = "No tasks under the goal yet"
@@ -227,30 +228,25 @@ package enum WatchmanSessionCopy {
 
     // MARK: Goal reached
 
-    package static func reachedLine(_ date: Date, calendar: Calendar) -> String {
-        "Watchman · \(WatchmanJournalCopy.time(date, calendar: calendar)) · goal reached — the session is yours again"
+    package static func reachedLine(_ date: Date, calendar: Calendar, report: WatchmanReachedReport) -> String {
+        "Watchman · \(WatchmanJournalCopy.time(date, calendar: calendar)) · goal reached — \(report.headline)"
     }
 
     /// "6 h 25 m · 7 tasks merged · 9 decisions"; the parts not known left out.
-    package static func reachedStats(since: Date?, reached: Date, progress: WatchmanProgress?, decisions: Int) -> String {
+    package static func reachedStats(lasted: TimeInterval?, progress: WatchmanProgress?, decisions: Int) -> String {
         var parts: [String] = []
-        if let since { parts.append(duration(reached.timeIntervalSince(since))) }
+        if let lasted { parts.append(duration(lasted)) }
         if let progress { parts.append("\(progress.merged) tasks merged") }
         parts.append(plural(decisions, "decision"))
         return parts.joined(separator: " · ")
     }
 
     package static let leftForYou = "Left for you"
-    /// The merging the project's `auto_merge` leaves to the owner; nil when Watchman merges everything.
-    package static func leftMerge(_ value: String?) -> String? {
-        switch WatchmanMergeChoice(rawValue: value ?? "all") ?? .all {
-        case .off: "merge each task's reviewed branch (project setting)"
-        case .umbrella: "merge the umbrella into the default branch (project setting)"
-        case .all: nil
-        }
+    package static let handedThrough = "Handed over through"
+    /// Under the goal: a session held through targets is taken back on their panels, not here; nil without one.
+    package static func handedThroughHelp(_ state: WatchmanArmedState) -> String? {
+        state.targets.isEmpty ? nil : WatchmanArmingCopy.viaTargetHelp(targets: state.targets, direct: state.ownRow)
     }
-
-    package static let otherTargets = "Also handed over through"
     package static let nothingLeft = "Nothing — every decision is settled"
     package static let finish = "Finish session"
     package static let newGoal = "New goal…"

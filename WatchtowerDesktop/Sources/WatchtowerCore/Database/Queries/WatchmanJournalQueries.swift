@@ -82,14 +82,7 @@ package enum WatchmanJournalQueries {
     package static func decisions(
         _ db: Database, target: Int64, session: Int64, workbench: Int64?
     ) throws -> WatchmanDecisions {
-        let matching = """
-            WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id),
-            matching(id) AS (SELECT id FROM watchman_items WHERE workbench_id IS ?3
-              AND CASE WHEN target_id IS NOT NULL THEN target_id IN (SELECT id FROM sub)
-                ELSE session_id = ?2 OR session_id IN (SELECT ts.id FROM terminal_sessions ts
-                  WHERE ts.project_id IS ?3 AND ts.target_id IN (SELECT id FROM sub) AND ts.delete_requested_at IS NULL) END
-              AND \(decidedSQL))
-            """
+        let matching = matchingSQL(decidedSQL)
         let arguments: StatementArguments = [target, session, workbench]
         let items = try WatchmanItem.fetchAll(db, sql: """
             \(matching) SELECT \(itemColumns)
@@ -102,6 +95,20 @@ package enum WatchmanJournalQueries {
             FROM watchman_items WHERE id IN (SELECT id FROM matching)
             """, arguments: arguments)
         return WatchmanDecisions(items: items, total: counts?["total"] ?? 0, new: counts?["new"] ?? 0)
+    }
+
+    /// What under the goal of `target` waits for the owner, newest first, as
+    /// the side panel's "Left for you" lists it: the rows `decisions` leaves
+    /// out (Go's `WatchmanWaitingClause`), matched the same way.
+    package static func waiting(
+        _ db: Database, target: Int64, session: Int64, workbench: Int64?
+    ) throws -> [WatchmanItem] {
+        try WatchmanItem.fetchAll(db, sql: """
+            \(matchingSQL(WatchmanItem.waitingSQL)) SELECT \(itemColumns)
+            FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
+            LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
+            WHERE i.id IN (SELECT id FROM matching) ORDER BY COALESCE(i.decided_at, i.created_at) DESC, i.id DESC LIMIT \(panelDecisions)
+            """, arguments: [target, session, workbench])
     }
 
     /// The items with these ids: a decision line of the chat can be older
@@ -189,6 +196,20 @@ package enum WatchmanJournalQueries {
     }
 
     // MARK: - Private
+
+    /// The items under target ?1's subtree (by target, or by session ?2 and
+    /// the sessions on the subtree when an item names no target) of
+    /// workbench ?3 that pass `filter`, as a `matching(id)` CTE.
+    private static func matchingSQL(_ filter: String) -> String {
+        """
+        WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id),
+        matching(id) AS (SELECT id FROM watchman_items WHERE workbench_id IS ?3
+          AND CASE WHEN target_id IS NOT NULL THEN target_id IN (SELECT id FROM sub)
+            ELSE session_id = ?2 OR session_id IN (SELECT ts.id FROM terminal_sessions ts
+              WHERE ts.project_id IS ?3 AND ts.target_id IN (SELECT id FROM sub) AND ts.delete_requested_at IS NULL) END
+          AND \(filter))
+        """
+    }
 
     /// Go's `WatchmanDecidedClause AND NOT WatchmanOwnerMergeClause`, alias-free;
     /// `WatchmanItem.waitsForOwner` is its waiting part.

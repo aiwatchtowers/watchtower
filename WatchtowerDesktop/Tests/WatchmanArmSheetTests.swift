@@ -685,6 +685,34 @@ final class WatchmanArmSheetTests: XCTestCase {
 
     // MARK: - Goal and criteria…
 
+    /// Edit on the Watchman view opens the goal the view shows, read from the database: once the arming moved the
+    /// sheet would land on another goal, so it is refused with "Changed elsewhere" and the view rereads.
+    func testEditGoalFromTheViewOpensTheGoalOnScreen() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (group, task, session) = try await pool.write { db -> (Int64, Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: group)
+            try TestDatabase.insertWatchmanGoal(db, target: group, verdicts: ["open"])
+            try TestDatabase.armWatchman(db, "target", group)
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: task)
+            return (group, task, session)
+        }
+        let center = held(Runner())
+        center.readGoalSnapshot = { scope, shown in
+            try await pool.read { try WatchmanGoalQueries.snapshot($0, scope: scope, shown: shown) }
+        }
+        await center.editGoal(sessionID: session, goal: task)
+        XCTAssertNil(center.sheet, "the view still shows the task's goal; the database moved on to the group's")
+        XCTAssertEqual(center.armNotices[.session(session)], Copy.changedElsewhere)
+        await center.editGoal(sessionID: session, goal: group)
+        XCTAssertEqual(center.sheet?.goal?.goal, "Ship it", "the goal on screen")
+    }
+
     /// An armed session's goal: `goal set` with the revision it opened on;
     /// the arming is not touched and nothing is drafted.
     func testEditGoalSavesTheGoalAlone() async throws {

@@ -292,6 +292,7 @@ final class WatchmanJournalViewModel {
         switch result {
         case .success(let next):
             snapshot = next
+            pruneKnown()
             phase = next.nights.isEmpty ? .empty : .journal
         case .failure(let error):
             NSLog("WatchmanJournal: reading the journal: %@", error.localizedDescription)
@@ -505,6 +506,27 @@ final class WatchmanJournalViewModel {
     /// reach them through here, so a correction's delivery outlives the view.
     func know(_ items: [WatchmanItem]) {
         for item in items { known[item.id] = item }
+    }
+
+    /// A session view's decisions stay known only while the journal still acts on them — a correction sheet
+    /// open, or a correction on its way or not sent — and not once its own read has them.
+    private func pruneKnown() {
+        let read = Set(snapshot.nights.lazy.flatMap(\.items).map(\.id)).union(snapshot.deciding.map(\.id))
+        known = known.filter { id, _ in !read.contains(id) && (correcting?.id == id || sends[id] != nil) }
+    }
+
+    /// Where a decision's correction went, for the session's Watchman view: the journal's own send line,
+    /// failed when Retry is offered.
+    func delivery(_ item: WatchmanItem) -> (line: String, failed: Bool)? {
+        guard let line = sendLine(item) else { return nil }
+        if case .failed? = sendState(item) { return (line, true) }
+        return (line, false)
+    }
+
+    /// Retry from the session's Watchman view: the same send as the journal's card.
+    func retrySend(_ item: WatchmanItem) async {
+        if self.item(item.id) == nil { know([item]) }
+        await retrySend(item.id)
     }
 
     /// OK from a session's Watchman view; nil once it is stored, else why

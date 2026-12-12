@@ -95,6 +95,27 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// Edit opens the goal the view shows: after the reach the arming rows are gone, yet the view keeps the group's
+    /// reached goal — the sheet must too, not the session's own target (the panel's rule).
+    func testShownSnapshotIsThePanelsGoal() throws {
+        try queue.write { db in
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: group)
+            try TestDatabase.insertWatchmanGoal(db, target: group, verdicts: ["met"])
+            try TestDatabase.armWatchman(db, "target", group)
+            let mine = try session(db, target: task)
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: mine, shown: true)?.goalTarget, group)
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T15:05:00Z' WHERE target_id = ?",
+                           arguments: [group])
+            try db.execute(sql: "DELETE FROM watchman_arming")
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, group)
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: mine, shown: true)?.goalTarget, group,
+                           "the reached goal the panel shows")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: mine, shown: false)?.goalTarget, task,
+                           "a hand-over still writes on its own target")
+        }
+    }
+
     func testJudgeTrouble() throws {
         try queue.write { db in
             let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
@@ -126,14 +147,17 @@ final class WatchmanGoalPanelTests: XCTestCase {
                     """, arguments: [id, String(target), updated, updated])
             }
             XCTAssertEqual(try WatchmanGoalQueries.conversation(db, target: target), 1, "the last used")
-            for (id, key) in [(1, nil), (2, "turn-1"), (3, "watchman:item:7"), (4, "watchman:reached:2:99"), (5, "watchman:x")] {
+            for (id, key) in [(1, nil), (2, "turn-1"), (3, "watchman:item:7"), (4, "watchman:reached:2:99"), (5, "watchman:x"),
+                              (6, "watchman:reached:3:99:1796880900"), (7, "watchman:reached:3:99:0")] {
                 try db.execute(sql: """
                     INSERT INTO chat_messages (id, conversation_id, role, text, created_at, client_key)
                     VALUES (?, 1, 'assistant', 'x', '2026-12-09T03:00:00Z', ?)
                     """, arguments: [id, key])
             }
             XCTAssertEqual(try WatchmanGoalQueries.chatMarks(db, conversation: 1),
-                           [3: .decision(item: 7), 4: .goalReached, 5: .note])
+                           [3: .decision(item: 7), 4: .goalReached(handedAt: nil), 5: .note,
+                            6: .goalReached(handedAt: Date(timeIntervalSince1970: 1_796_880_900)), 7: .goalReached(handedAt: nil)],
+                           "the hand-over's start rides in the key; an older key has none")
         }
     }
 

@@ -99,6 +99,28 @@ extension WorkbenchesViewModel {
         )
     }
 
+    /// The arming moved: each layout saves the Watchman views its reconcile gives. Converted only on read, a
+    /// session's Watchman view fell back to its terminal once the goal was reached — and after a restart — though
+    /// the report stays in that view (spec D12).
+    func keepWatchmanPanes() {
+        for projectID in Set(layouts.keys).union(terminalSessions.keys) {
+            var stored = layouts[projectID]
+                ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+            let shown = withWatchman(stored)
+            guard (shown.primary, shown.secondary, shown.expanded) != (stored.primary, stored.secondary, stored.expanded)
+            else { continue }
+            // The saved Watchman view replaces the terminal or Workchat that was on screen: record that mode
+            // first, so Take back returns to it as it did while the view was converted only on read. The
+            // primary slot wins over the secondary.
+            for pane in [stored.secondary, stored.primary].compactMap(\.self) {
+                guard let id = WorkspaceLayout.sessionID(of: pane), shown.pane(forSession: id) == .sessionWatchman(id),
+                      pane != .sessionWatchman(id) else { continue }
+                stored.setMode(pane == .sessionChat(id), sessionID: id)
+            }
+            setLayout(stored, projectID: projectID)
+        }
+    }
+
     private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
         guard let held = watchman?.heldSessions else { return layout }
         var layout = layout

@@ -28,6 +28,18 @@ struct WatchmanDecisionDetail: View {
                 WriteErrorBanner(message: line, onClose: nil)
                     .padding(.horizontal, Spacing.regular)
             }
+            if let send = actions.delivery(item) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                    Label(send.line, systemImage: send.failed ? "exclamationmark.triangle.fill" : "paperplane")
+                        .font(.caption)
+                        .foregroundStyle(send.failed ? Tone.warning : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if send.failed {
+                        Button(WatchmanJournalCopy.retry) { actions.retrySend(item) }.buttonStyle(.kitQuiet)
+                    }
+                }
+                .padding(.horizontal, Spacing.regular)
+            }
             WatchmanFeedbackButtons(model: model, item: item, inChat: actions.inChat(item))
                 .padding(Spacing.regular)
         }

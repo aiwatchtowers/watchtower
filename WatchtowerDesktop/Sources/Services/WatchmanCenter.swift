@@ -69,6 +69,9 @@ final class WatchmanCenter {
     /// Live sessions whose goal Watchman reached; their Watchman view stays
     /// on screen with the report (spec D12).
     private(set) var reachedSessions: Set<Int64> = []
+    /// Called after a read changed who Watchman has or whose goal it reached: the workbench layouts save the
+    /// Watchman views this gives (`WorkbenchesViewModel.keepWatchmanPanes`).
+    @ObservationIgnored var armingChanged: (@MainActor () -> Void)?
     /// The time the strip's "6 h" counts to, moved on once a minute.
     private(set) var now: Date
     /// The bar after a Take back: one at a time, the newest. In memory only:
@@ -154,6 +157,9 @@ final class WatchmanCenter {
     /// nil from it: the session has no goal (the phase-2 look). AppState
     /// wires the database; nil: the view says it cannot read.
     @ObservationIgnored var readPanel: (@Sendable (_ session: Int64) async throws -> WatchmanSessionSnapshot?)?
+    /// Reads one decision by its id: a line the panel's capped list no
+    /// longer holds (the chat, Left for you) still opens. nil: not wired.
+    @ObservationIgnored var readItem: (@Sendable (_ id: Int64) async throws -> WatchmanItem?)?
     /// The app's journal, whose OK and Correct… the session view shares.
     @ObservationIgnored var journal: (() -> WatchmanJournalViewModel?)?
     /// The open goal chats, one per goal; nil: the view shows no chat.
@@ -756,7 +762,9 @@ final class WatchmanCenter {
     /// Goal and criteria… on an armed session: the sheet on the goal its
     /// Watchman view shows, by the one-sheet rule of `handTo`. Its Save
     /// (`WatchmanArmSheetModel.save(_:editing:)`) never arms a session.
-    func editGoal(sessionID id: Int64, title: String? = nil) async {
+    /// `goal`: the goal target the view has on screen — a sheet on another
+    /// one (the arming moved since) is refused, the view rereads.
+    func editGoal(sessionID id: Int64, title: String? = nil, goal shownGoal: Int64? = nil) async {
         let scope = WatchmanArmScope.session(id)
         guard sheet == nil, let generation = beginOpening(scope) else { return }
         defer { endOpening(scope, generation) }
@@ -765,6 +773,10 @@ final class WatchmanCenter {
         case let .failure(problem):
             armNotices[scope] = problem.line
         case let .success(snapshot):
+            if let shownGoal, snapshot.goalTarget != shownGoal {
+                armNotices[scope] = WatchmanArmingCopy.changedElsewhere
+                return
+            }
             guard let goal = await goalModel(snapshot, editing: true) else {
                 armNotices[scope] = WatchmanArmingCopy.goalTakenBackNoTarget
                 return
@@ -1248,10 +1260,15 @@ final class WatchmanCenter {
             for id in takenBack where takenBackUnder[id] != nil && takenBackUnder[id] != targets[id] {
                 takenBackUnder[id] = targets[id]
             }
-            if reached != reachedSessions { reachedSessions = reached }
-            guard read != armings else { return }
+            let reachedMoved = reached != reachedSessions
+            if reachedMoved { reachedSessions = reached }
+            guard read != armings else {
+                if reachedMoved { armingChanged?() }
+                return
+            }
             let first = armings == nil
             armings = read
+            armingChanged?()
             if !first { Task { await load() } }
         } catch {
             // Once per outage: the next read is a second away.
@@ -1348,9 +1365,13 @@ final class WatchmanCenter {
     }
 
     /// `watchman progress` of one session's goal: the tasks, their stages and
-    /// today's timeline. A failure is its line; the CLI's own `error` too.
-    func progress(workbench: Int64, session: Int64) async -> Result<WatchmanProgress, EditProblem> {
-        let args = ["watchman", "progress", "--workbench", String(workbench), "--session", String(session), "--json"]
+    /// today's timeline. `target` is the goal's target when the session
+    /// inherits it from an ancestor (nil: the session's own). A failure is
+    /// its line; the CLI's own `error` too.
+    func progress(workbench: Int64, session: Int64, target: Int64? = nil) async -> Result<WatchmanProgress, EditProblem> {
+        var args = ["watchman", "progress", "--workbench", String(workbench), "--session", String(session)]
+        if let target { args += ["--target", String(target)] }
+        args.append("--json")
         let (failure, _, stdout) = await call(args, timeout: Self.editTimeout)
         if let failure { return .failure(EditProblem(line: failure)) }
         do {

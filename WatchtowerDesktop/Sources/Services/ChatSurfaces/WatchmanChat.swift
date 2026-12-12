@@ -52,8 +52,13 @@ enum WatchmanChatSurface {
             },
             emptyHint: emptyHint,
             starterPrompts: [],
-            runOptions: { ChatRunOptions() } // swiftlint:disable:this trailing_closure
+            isNote: isNote
         )
+    }
+
+    /// Watchman's own notes carry no turn: they are no reply.
+    static func isNote(_ message: ChatMessageRecord) -> Bool {
+        message.turnID.isEmpty
     }
 }
 
@@ -125,7 +130,7 @@ final class WatchmanChat {
 
     /// The newest goal-reached report: only that one draws as the report card.
     var reachedMessage: Int64? {
-        marks.filter { $0.value == .goalReached }.keys.max()
+        marks.filter { if case .goalReached = $0.value { true } else { false } }.keys.max()
     }
 
     /// A view of the goal came on screen, or went; the engine is released only when none shows it.
@@ -154,8 +159,8 @@ final class WatchmanChat {
     func follow() async {
         let held = lockHeld(conversationID)
         engine.refresh()
-        // Watchman's own notes carry no turn: they say nothing about who answers.
-        let newest = engine.messages.last { $0.message.isAssistant && !$0.message.turnID.isEmpty }?.id
+        // Watchman's own notes say nothing about who answers (`isNote`).
+        let newest = engine.newestReply?.id
         if engine.isStreaming || !held {
             engine.setTurnHeldElsewhere(false)
         } else if !engine.isStarting {

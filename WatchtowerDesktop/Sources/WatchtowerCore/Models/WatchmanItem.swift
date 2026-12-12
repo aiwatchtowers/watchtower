@@ -230,6 +230,13 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package static let failedStepSQL =
         "(kind = 'handover' AND outcome = 'answered' AND error != '' AND error NOT IN (\(startOwedSQLList)))"
 
+    /// The SQL twin of `waitsForOwner` (alias-free columns): Go's
+    /// `WatchmanWaitingClause`.
+    package static let waitingSQL = """
+        (state = 'done' AND owner_done_at IS NULL AND ((outcome IN ('parked', 'handed') AND feedback = '') \
+        OR \(failedStepSQL)))
+        """
+
     private static let startOwedSQLList = startOwedErrors
         .map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }
         .joined(separator: ", ")

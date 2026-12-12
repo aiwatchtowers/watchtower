@@ -47,6 +47,9 @@ extension AppState {
         watchmanCenter?.readPanel = { session in
             try await dbPool.read { try WatchmanSessionSnapshot.read($0, session: session) }
         }
+        watchmanCenter?.readItem = { id in
+            try await dbPool.read { try WatchmanJournalQueries.items($0, ids: [id]).first }
+        }
         watchmanCenter?.journal = { [weak self] in self?.watchmanJournal }
         let writes = chatWrites
         watchmanCenter?.chats = WatchmanChats(

@@ -142,7 +142,9 @@ final class WorkbenchesViewModel {
     /// Watchman (#1823): the session strip's Watchman button, and which
     /// sessions show their Watchman view (`layout`).
     /// AppState wires its own; nil = a strip without it.
-    @ObservationIgnored weak var watchman: WatchmanCenter?
+    @ObservationIgnored weak var watchman: WatchmanCenter? {
+        didSet { watchman?.armingChanged = { [weak self] in self?.keepWatchmanPanes() } }
+    }
 
     /// A session's title on any workbench (the Watchman arm sheet's list).
     func sessionTitle(_ id: Int64) -> String? {

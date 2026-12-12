@@ -63,7 +63,7 @@ enum WatchmanSessionShotFixtures {
         let progress = try JSONDecoder().decode(WatchmanProgress.self, from: Data(progressJSON(reached: frame == .reached).utf8))
         let model = WatchmanSessionViewModel(sessionID: 42, deps: .init(
             read: { _ in snapshot },
-            progress: { _, _ in .success(progress) },
+            progress: { _, _, _ in .success(progress) },
             ok: { _ in nil },
             correct: { _ in },
             tick: { _ in throw CancellationError() },
@@ -77,7 +77,8 @@ enum WatchmanSessionShotFixtures {
             openSession: { _ in }, openChanges: { _ in }, finish: {}, newGoal: {}, inChat: { _ in nil })
         return AnyView(
             WatchmanReadyPane(model: model, chat: chat, chatFailed: false, actions: actions,
-                              since: date("2026-12-10T09:40:00Z"), otherTargets: [])
+                              state: frame == .reached ? .unarmed
+                                  : WatchmanArmedState(arming: .direct(since: date("2026-12-10T09:40:00Z")), ownRow: true))
                 .environment(\.calendar, utc)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .detailBackground())
@@ -107,7 +108,15 @@ enum WatchmanSessionShotFixtures {
                  "watchman:item:\(item)")
             ]
             if reached {
-                rows.append(("assistant", "Goal reached.", "2026-12-10T16:05:00Z", "watchman:reached:2:1"))
+                // Go's note: the report, what is left to merge, who has the work; the key carries the hand-over's start
+                // (09:40), so the card shows how long it lasted.
+                rows.append(("assistant", """
+                    **Goal reached:** Ship the export window
+
+                    Left for you: `watchman/umbrella-4` holds the work; merge its pull request if it is still open.
+
+                    The work is yours again: finish the session, or give me a new goal.
+                    """, "2026-12-10T16:05:00Z", "watchman:reached:2:1:1796895600"))
             }
             for (role, text, at, key) in rows {
                 try db.execute(sql: """

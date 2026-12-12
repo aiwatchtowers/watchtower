@@ -116,4 +116,26 @@ final class WatchmanSessionChatTests: XCTestCase {
         XCTAssertNil(chat.message(ofItem: 8))
         XCTAssertEqual(chat.reachedMessage, 3, "only the newest report draws as the card")
     }
+
+    /// A turn that failed stays retryable when Watchman writes a note after it: the note is no reply, as in Go's
+    /// `NewestEmbeddedReply` (`--expect-reply`), so Retry and the feed's latest-reply actions stay on the failed reply.
+    func testNoteAfterAFailedTurnKeepsItsRetry() async throws {
+        let chat = try chat()
+        let failed = try await pool.write { db -> Int64 in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: 1, role: "user", text: "Why park it?",
+                                                   turnID: "t1", createdAt: 100)
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: 1, role: "assistant", text: "",
+                                                           status: "error", turnID: "t1", createdAt: 101)
+            try db.execute(sql: "UPDATE chat_messages SET error_code = 'rate_limit', error_message = 'slow' WHERE id = ?",
+                           arguments: [reply])
+            try db.execute(sql: """
+                INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+                VALUES (1, 'assistant', 'Parked: needs you', 102, '', 'watchman:item:7')
+                """)
+            return reply
+        }
+        await chat.follow()
+        XCTAssertEqual(chat.engine.newestReply?.id, failed, "the note is no reply")
+        XCTAssertTrue(chat.engine.canRetry, "the failed turn keeps its Retry behind the note")
+    }
 }

@@ -95,10 +95,14 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
     package let items: [Item]
     /// Today's, newest first.
     package let timeline: [Event]
+    /// The live session on the goal's target itself, 0 without one: no task,
+    /// in no total, but its agent's `rootNow` is a live line.
+    package let rootSessionID: Int64
+    package let rootNow: String
 
     private enum CodingKeys: String, CodingKey {
         case targetID = "target_id", met, total, merged, tasks, running, roundsToday = "rounds_today"
-        case decisions, corrections, items, timeline
+        case decisions, corrections, items, timeline, rootSessionID = "root_session_id", rootNow = "root_now"
     }
 
     package init(from decoder: Decoder) throws {
@@ -115,6 +119,9 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         // Go's nil slice is `null`.
         items = try box.decodeIfPresent([Item].self, forKey: .items) ?? []
         timeline = try box.decodeIfPresent([Event].self, forKey: .timeline) ?? []
+        // Absent from an older CLI's reply.
+        rootSessionID = try box.decodeIfPresent(Int64.self, forKey: .rootSessionID) ?? 0
+        rootNow = try box.decodeIfPresent(String.self, forKey: .rootNow) ?? ""
     }
 }
 

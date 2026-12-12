@@ -112,6 +112,39 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         }
     }
 
+    /// Left for you on the reached card: the goal's items that wait for the owner — parked or handed with no
+    /// feedback, a failed step — by Go's `WatchmanWaitingClause`; a settled one, Mark done or another goal's is none.
+    func testWaitingOfAGoal() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, parentID: goal)
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let mine = try session(db, workbench: wb, target: goal)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["met"])
+            try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", outcome: "parked", question: "parked",
+                     session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:01:00Z", outcome: "handed", question: "handed",
+                     target: task)
+            try item(db, workbench: wb, created: "2026-11-16T01:02:00Z", kind: "handover", question: "failed step",
+                     error: "starting the next session: host busy", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:03:00Z", outcome: "parked", feedback: "ok",
+                     question: "judged", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:04:00Z", question: "answered", session: mine)
+            try item(db, workbench: wb, created: "2026-11-16T01:05:00Z", outcome: "parked", question: "elsewhere",
+                     target: other)
+            let done = try item(db, workbench: wb, created: "2026-11-16T01:06:00Z", outcome: "parked",
+                                question: "marked done", session: mine)
+            XCTAssertTrue(try WatchmanFeedbackQueries.ownerDone(db, itemID: done))
+            XCTAssertEqual(try WatchmanJournalQueries.waiting(db, target: goal, session: mine, workbench: wb)
+                .map(\.question), ["failed step", "handed", "parked"])
+            let snapshot = try XCTUnwrap(WatchmanSessionSnapshot.read(db, session: mine))
+            XCTAssertEqual(snapshot.waiting.map(\.question), ["failed step", "handed", "parked"],
+                           "the session's view reads them with its goal")
+        }
+    }
+
     /// The owner's merges are named by Go's constants.
     func testOwnerMergeRationalesMatchGo() throws {
         let cmdDir = WatchmanStartMarkersTests.goGolden.deletingLastPathComponent().deletingLastPathComponent()
