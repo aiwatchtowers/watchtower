@@ -39,7 +39,10 @@ secret), created_at, files (watchtower.db and agentlog.db: encrypted,
 plaintext or absent), keychain (ok|locked|missing|no_entitlement|unsupported|
 corrupt|error) and other_keys (the Watchtower keys in this Mac's Keychain
 this workspace does not use; set_aside when a set-aside key file here names
-one). Watchtower never deletes those keys.`,
+one). Watchtower never deletes those keys. recovery is the recovery file's
+state (ready|absent|corrupt|other_key), recovery_created_at its creation
+time, and restored_at when a recovery phrase unlocked the database on this
+Mac (empty when not).`,
 	Args: cobra.NoArgs,
 	RunE: runDBKeyStatus,
 }
@@ -54,15 +57,17 @@ func init() {
 // the status lists them.
 var workspaceDBFiles = []string{"watchtower.db", "agentlog.db"}
 
-// dbKeyStatusJSON is `db key status --json`. Task 7 adds recovery,
-// recovery_created_at and restored_at.
+// dbKeyStatusJSON is `db key status --json`.
 type dbKeyStatusJSON struct {
-	Kind      string            `json:"kind"`
-	KeyID     string            `json:"key_id"`
-	CreatedAt string            `json:"created_at"`
-	Files     map[string]string `json:"files"`
-	Keychain  string            `json:"keychain"`
-	OtherKeys []otherKeyJSON    `json:"other_keys"`
+	Kind              string            `json:"kind"`
+	KeyID             string            `json:"key_id"`
+	CreatedAt         string            `json:"created_at"`
+	Files             map[string]string `json:"files"`
+	Keychain          string            `json:"keychain"`
+	OtherKeys         []otherKeyJSON    `json:"other_keys"`
+	Recovery          string            `json:"recovery"`
+	RecoveryCreatedAt string            `json:"recovery_created_at"`
+	RestoredAt        string            `json:"restored_at"`
 }
 
 type otherKeyJSON struct {
@@ -164,6 +169,8 @@ func (r dbKeyReport) json() dbKeyStatusJSON {
 	return dbKeyStatusJSON{
 		Kind: r.status.Kind, KeyID: r.status.KeyID, CreatedAt: r.status.CreatedAt,
 		Files: r.files, Keychain: r.status.Keychain, OtherKeys: others,
+		Recovery: r.status.Recovery, RecoveryCreatedAt: r.status.RecoveryCreatedAt,
+		RestoredAt: r.status.RestoredAt,
 	}
 }
 
@@ -171,7 +178,11 @@ func (r dbKeyReport) text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Database: %s\n", r.databaseLine())
 	if r.status.KeyID != "" {
-		fmt.Fprintf(&b, "Key: %s\n", keyLine(r.status.KeyID, r.status.CreatedAt))
+		line := keyLine(r.status.KeyID, r.status.CreatedAt)
+		if at, ok := dateOf(r.status.RestoredAt); ok {
+			line += ", restored on this Mac " + at + " from a recovery phrase"
+		}
+		fmt.Fprintf(&b, "Key: %s\n", line)
 	}
 	files := make([]string, 0, len(workspaceDBFiles))
 	for _, name := range workspaceDBFiles {
@@ -179,6 +190,9 @@ func (r dbKeyReport) text() string {
 	}
 	fmt.Fprintf(&b, "Files: %s\n", strings.Join(files, " · "))
 	fmt.Fprintf(&b, "Keychain: %s\n", r.keychainLine())
+	if line, ok := r.recoveryLine(); ok {
+		fmt.Fprintf(&b, "Recovery phrase: %s\n", line)
+	}
 	if n := len(r.status.OtherKeys); n > 0 {
 		setAside := 0
 		for _, k := range r.status.OtherKeys {
@@ -220,10 +234,39 @@ func keyLine(keyID, createdAt string) string {
 		short = short[:4]
 	}
 	line := short + "…"
-	if at, err := time.Parse(time.RFC3339, createdAt); err == nil {
-		line += " created " + at.UTC().Format(time.DateOnly)
+	if at, ok := dateOf(createdAt); ok {
+		line += " created " + at
 	}
 	return line
+}
+
+// dateOf is an RFC 3339 time's UTC date.
+func dateOf(rfc3339 string) (string, bool) {
+	at, err := time.Parse(time.RFC3339, rfc3339)
+	if err != nil {
+		return "", false
+	}
+	return at.UTC().Format(time.DateOnly), true
+}
+
+// recoveryLine is the recovery file's state, shown for a key bound to this
+// Mac (the only kind a phrase is for) and for any recovery file present.
+func (r dbKeyReport) recoveryLine() (string, bool) {
+	switch r.status.Recovery {
+	case "ready":
+		if at, ok := dateOf(r.status.RecoveryCreatedAt); ok {
+			return "set up " + at, true
+		}
+		return "set up", true
+	case "corrupt":
+		return "damaged", true
+	case "other_key":
+		return "belongs to another database", true
+	}
+	if r.status.Kind == string(dbkey.KindMac) {
+		return "not set up", true
+	}
+	return "", false
 }
 
 func (r dbKeyReport) keychainLine() string {

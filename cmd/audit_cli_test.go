@@ -245,8 +245,13 @@ var cliNoContentCommands = map[string]bool{
 	"day-plan check-conflicts":        true,
 	"day-plan reset":                  true,
 	"db compact":                      true,
+	"db key recovery create":          true, // The phrase it prints is the owner's secret, not synced content.
+	"db key recovery forget":          true,
+	"db key recovery unlock":          true,
+	"db key status":                   true, // Key metadata only, never key bytes.
 	"db lockstats":                    true,
 	"db migrate":                      true,
+	"db start-fresh":                  true, // Prints the set-aside file names only.
 	"db wipe-llm":                     true,
 	"diagnostics":                     true, // kinds, counts, states and error classes only (DIAG-01)
 	"dictate clean":                   true,

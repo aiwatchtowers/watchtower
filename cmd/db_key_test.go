@@ -225,6 +225,9 @@ func TestDBKeyStatus_TextAndJSON(t *testing.T) {
 				sc = sidecarOf(t, w)
 				want = append([]string{want[0], keyLineOf(t, sc)}, want[1:]...)
 			}
+			if c.kind == "mac" {
+				want = append(want, "Recovery phrase: not set up")
+			}
 			if c.ownKeyOther {
 				want = append(want, "Other Watchtower keys in this Mac's Keychain: 1. Watchtower doesn't delete them.")
 			}
