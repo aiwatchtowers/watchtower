@@ -1206,4 +1206,20 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.courierLines.count, 0, "the retried reason does not make it deliverable")
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
     }
+
+    /// Q2 (fix round 5): a reason whose write failed is never written over a correction the owner's Retry then
+    /// delivered (the reason's CAS sees only `correction_sent_at`, which a failed mark leaves empty).
+    func testARetryThatDeliversDropsTheUnstoredReason() async {
+        let recorder = Recorder()
+        recorder.typing = []
+        recorder.writeFails = 1
+        let vm = model([phoneCorrection], recorder: recorder,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [], "the reason's write failed")
+        await vm.retrySend(1826)
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826)], "no reason written after Retry delivered it")
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sent to session 3")
+    }
 }

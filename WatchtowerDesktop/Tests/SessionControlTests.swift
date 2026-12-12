@@ -66,18 +66,19 @@ final class SessionControlTests: XCTestCase {
         )
     }
 
-    private func liveSession(subfolder: String? = nil) async throws -> Int64 {
+    private func liveSession(subfolder: String? = nil, kind: TerminalSession.Kind = .claude) async throws -> Int64 {
         let acme = subfolder.map { folder.appendingPathComponent($0).path } ?? folder.path
         try FileManager.default.createDirectory(atPath: acme, withIntermediateDirectories: true)
         let session = try await pool.write { db -> TerminalSession in
             let project = try TestDatabase.insertWorkbench(db, folder: acme)
             return try TerminalSessionQueries.create(db, .init(
-                projectID: project, kind: .claude, title: "Ship it", folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                projectID: project, kind: kind, title: "Ship it", folderPath: acme,
+                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
         workbenchID = try XCTUnwrap(session.projectID)
-        center.start(session, fresh: true)
+        center.start(session, fresh: true,
+                     codex: kind == .codex ? CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) : nil)
         XCTAssertTrue(center.liveIDs.contains(session.id))
         return session.id
     }
@@ -296,18 +297,19 @@ final class SessionControlTests: XCTestCase {
 
     // MARK: - The Watchman courier's line (#2732 fix round 4, PROJ-16 (2))
 
-    private func courierLine(_ session: Int64, control: SessionControl, agent: AgentKind?) async -> SessionLineDelivery.Delivery {
+    /// The courier's line, with the agent read from the terminal center's row alone (no workbench cache).
+    private func courierLine(_ session: Int64, control: SessionControl) async -> SessionLineDelivery.Delivery {
         await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
-                                   control: control) { agent }
+                                   control: control, center: center)
     }
 
     /// A Codex session that works holds the courier's line, as it holds a phone's (`lineCheck`): nothing typed.
     func testTheCourierHoldsItsLineForABusyAgent() async throws {
-        let session = try await liveSession()
+        let session = try await liveSession(kind: .codex)
         setState(session, .working)
         let control = try makeControl()
 
-        let sent = await courierLine(session, control: control, agent: .codex)
+        let sent = await courierLine(session, control: control)
 
         XCTAssertEqual(sent, .held)
         XCTAssertTrue(typed.isEmpty, "nothing typed into a working Codex session")
@@ -323,18 +325,20 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(first, .submitted)
         let typedBefore = typed
 
-        let sent = await courierLine(session, control: control, agent: .claude)
+        let sent = await courierLine(session, control: control)
 
         XCTAssertEqual(sent, .held)
         XCTAssertEqual(typed, typedBefore, "nothing more typed")
     }
 
     /// Claude Code takes a line while it works (`takesLineWhileWorking`), so the courier's goes, as a phone's does.
+    /// Fix round 5 (Q1): the agent comes from the terminal center's row, so a session reattached at launch whose
+    /// workbench was never opened (an empty workbench cache) still gets the Workchat check.
     func testTheCourierLineGoesIntoAWorkingClaudeSession() async throws {
         let session = try await liveSession()
         setState(session, .working)
 
-        let sent = await courierLine(session, control: try makeControl(), agent: .claude)
+        let sent = await courierLine(session, control: try makeControl())
 
         XCTAssertEqual(sent, .submitted)
         XCTAssertFalse(typed.isEmpty)

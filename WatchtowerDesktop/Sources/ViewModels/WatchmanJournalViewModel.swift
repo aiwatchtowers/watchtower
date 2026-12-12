@@ -657,7 +657,9 @@ final class WatchmanJournalViewModel {
     }
 
     private func storeUnstoredProblems() async {
-        for (itemID, reason) in unstoredProblems.sorted(by: { $0.key < $1.key }) {
+        for itemID in unstoredProblems.keys.sorted() {
+            // Read again at each: a delivery during an earlier write may have dropped it (`markSent`).
+            guard let reason = unstoredProblems[itemID] else { continue }
             await storeProblem(itemID, reason)
         }
     }
@@ -668,7 +670,8 @@ final class WatchmanJournalViewModel {
             _ = try await actions.write(.correctionProblem(itemID, reason))
             unstoredProblems[itemID] = nil
         } catch {
-            unstoredProblems[itemID] = reason
+            // Kept for the next sweep only while the card still says Not sent: a Retry that went meanwhile is not.
+            if case .failed? = sends[itemID] { unstoredProblems[itemID] = reason } else { unstoredProblems[itemID] = nil }
             NSLog("WatchmanJournal: storing why the correction of item %lld was not sent: %@", itemID,
                   error.localizedDescription)
         }
@@ -747,6 +750,9 @@ final class WatchmanJournalViewModel {
     /// call it Not sent. A failed write is logged; this run still shows
     /// where it went.
     private func markSent(_ itemID: Int64) async {
+        // A reason still waiting for its write would only contradict this send (its CAS sees `correction_sent_at`,
+        // which a failed mark below leaves empty).
+        unstoredProblems[itemID] = nil
         do {
             _ = try await actions.write(.correctionSent(itemID))
         } catch {
