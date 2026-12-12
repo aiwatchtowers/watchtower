@@ -169,6 +169,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 
 - The spec was approved without comments on its open points, so each takes the option the spec recommends, except how to build the screen, which is being discussed with the owner and recorded separately: database encryption badged **Planned** until it ships, and the privacy page's Relay line corrected first; existing installs follow the new-install rule; hidden modules stay dimmed; the **Open** targets as listed; the catalog's stories stay below the role stories. — ask #1246
 - How to build it: option 2, the mockup as a bundled local page in a `WKWebView`, embedded in the main window's content area (not a separate window), with a native toolbar. — conversation
+- **Open** routes beyond the spec's four, approved with the plan: Watchman and Agent insights → Workbench, Meetings → Calendar. — ask #1255
 - The eight catalog stories are retold like the role stories, each with something at stake (a promise forgotten, a duplicate fix, a debate already decided), times, Mac/iPhone, source chips and a saved scoreboard; approved one by one: asks #1240, #1243, #1245, #1247, #1248, #1249, #1250, #1251. Their text lives in `docs/design/mockups/welcome-tour/stories/`.
 
 ### Builder's calls (the owner confirms or overturns them in review)
