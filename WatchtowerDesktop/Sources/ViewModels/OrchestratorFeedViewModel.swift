@@ -367,13 +367,12 @@ final class OrchestratorFeedViewModel {
     }
 
     /// The composer is off while a turn of this chat runs, the phone's too.
-    /// A probe that fails keeps the composer as it was and decides nothing about partial replies (decision #81).
+    /// A probe that fails keeps the composer as it was and decides nothing about partial replies (decision #81);
+    /// the console's tick probes again every few seconds (`tick`), so the next read that succeeds settles it.
     func followTurn() {
-        switch deps.turnRuns(snapshot.conversationID) {
-        case .idle: (composerDisabled, turnUnknown) = (false, false)
-        case .running: (composerDisabled, turnUnknown) = (true, false)
-        case .unknown: turnUnknown = true
-        }
+        let probe = deps.turnRuns(snapshot.conversationID)
+        turnUnknown = probe == .unknown
+        if !turnUnknown { composerDisabled = probe == .running }
         recordSettledPartials()
     }
 
