@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"runtime/debug"
 	"time"
 
@@ -30,6 +31,9 @@ const (
 	// and then forgets the run) is followed by one Live in it, so an agent
 	// that did exit is not reported as not stopping.
 	closeStopVerify = time.Second
+	// closeForgetTimeout bounds the best-effort Forget of a run whose stop
+	// ran out of its share before forgetting it; it is outside closeStopWait.
+	closeForgetTimeout = 2 * time.Second
 	// closeHostCallTimeout bounds each session-host call outside the stop
 	// (the first Live, the live re-check before the DELETE): the host
 	// client honours only a context deadline, and a stalled host must not
@@ -280,9 +284,10 @@ func (h *Handlers) endClosing(sessionID int64) {
 // stop on — StopLaunch with its own exit wait, a re-read after a replaced
 // launch, the exit polls — shares closeStopWait on the hub's Clock (spec:
 // "within 15 s of the stop"). A stalled host ends at that bound, nothing
-// marked. A StopLaunch that ran out of its share (all but closeStopVerify)
-// is followed by one Live in the rest: an exited run goes on, anything else
-// is the agent not stopping. A launch replaced before the stop reached it
+// marked. A StopLaunch that ran out of its share (closeStopShare; a socket
+// deadline counts) is followed by one Live in the rest: an exited run is
+// forgotten on the host and goes on, anything else is the agent not
+// stopping. A launch replaced before the stop reached it
 // is stopped once more; a third one is the owner's (the conflict refusal).
 // stopped false carries the refusal; nothing was marked.
 //
@@ -309,7 +314,11 @@ func (h *Handlers) closeStop(ctx context.Context, sessionID int64, stop bool) (r
 	// StopLaunch waits for the exit itself, past closeHostCallTimeout.
 	deadline := h.d.Clock().Add(closeStopWait)
 	for attempt := 0; ; attempt++ {
-		sctx, cancel := context.WithTimeout(ctx, deadline.Sub(h.d.Clock())-closeStopVerify)
+		share, ok := closeStopShare(deadline.Sub(h.d.Clock()))
+		if !ok {
+			return failed(reasonConflict, closeNotStoppedMessage), false
+		}
+		sctx, cancel := context.WithTimeout(ctx, share)
 		err = h.d.Sessions.StopLaunch(sctx, sessionID, live.Run)
 		stopEnded := sctx.Err() != nil
 		cancel()
@@ -319,8 +328,10 @@ func (h *Handlers) closeStop(ctx context.Context, sessionID int64, stop bool) (r
 		if errors.Is(err, ErrStopNoExit) {
 			return failed(reasonConflict, closeNotStoppedMessage), false
 		}
-		if stopEnded && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return h.closeStopOverrun(ctx, sessionID, deadline)
+		// Out of time: the share's own timer, or the host client's socket
+		// deadline, which can fire first (codex residual P2).
+		if ctx.Err() == nil && (stopEnded && errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)) {
+			return h.closeStopOverrun(ctx, sessionID, live.Run, deadline)
 		}
 		if !errors.Is(err, ErrRunChanged) {
 			return writeFailed("session_close: stopping the session", err, closeStopFailedMessage), false
@@ -329,7 +340,7 @@ func (h *Handlers) closeStop(ctx context.Context, sessionID int64, stop bool) (r
 		// fresh host-call bound (codex re-review 2).
 		live, running, err = h.closeLive(ctx, sessionID, deadline)
 		if err != nil {
-			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			if ctx.Err() == nil && hostTimedOut(err) {
 				return failed(reasonConflict, closeNotStoppedMessage), false
 			}
 			return writeFailed("session_close: reaching the session host", err, sessionHostUnreachableMessage), false
@@ -344,19 +355,57 @@ func (h *Handlers) closeStop(ctx context.Context, sessionID int64, stop bool) (r
 	return h.closeWaitExit(ctx, sessionID, deadline)
 }
 
+// closeStopShare is StopLaunch's part of what is left of the stop's budget:
+// all but closeStopVerify, kept for the read after a stop that runs out —
+// or half of it when less than twice that is left, so a launch replaced
+// near the end still gets its stop (codex residual P3). Nothing left is ok
+// false: the agent did not stop in time.
+func closeStopShare(left time.Duration) (time.Duration, bool) {
+	if left <= 0 {
+		return 0, false
+	}
+	return left - min(closeStopVerify, left/2), true
+}
+
+// hostTimedOut reports a session-host call that ran out of time: its
+// context's deadline or the client's socket deadline.
+func hostTimedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
+}
+
 // closeStopOverrun follows a StopLaunch that ran out of its share of the
 // stop's budget: one Live in what is left of it. An exited or gone run is
-// stopped; a run still there, or no answer in time, is the agent not
-// stopping (never "could not reach").
-func (h *Handlers) closeStopOverrun(ctx context.Context, sessionID int64, deadline time.Time) (actions.Outcome, bool) {
+// stopped — and forgotten on the host, which the stop did not get to; a run
+// still there, or no answer in time, is the agent not stopping (never
+// "could not reach").
+func (h *Handlers) closeStopOverrun(ctx context.Context, sessionID int64, launch uint64, deadline time.Time) (actions.Outcome, bool) {
 	live, running, err := h.closeLive(ctx, sessionID, deadline)
 	if err == nil && (!running || live.Exited) {
+		h.closeForget(ctx, sessionID, launch)
 		return actions.Outcome{}, true
 	}
-	if err != nil && (ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded)) {
+	if err != nil && (ctx.Err() != nil || !hostTimedOut(err)) {
 		return writeFailed("session_close: reaching the session host", err, sessionHostUnreachableMessage), false
 	}
 	return failed(reasonConflict, closeNotStoppedMessage), false
+}
+
+// closeForget drops the stopped launch's exited record from the session
+// host, best-effort under its own closeForgetTimeout (codex residual P2):
+// the production StopLaunch forgets it after the exit, and one that ran out
+// of time first left it there, where it keeps the host from going idle and
+// handing over. A failure is logged; the close goes on either way (the
+// Desktop's pane forgets an exited run it shows too).
+func (h *Handlers) closeForget(ctx context.Context, sessionID int64, launch uint64) {
+	f, ok := h.d.Sessions.(LaunchForgetter)
+	if !ok {
+		return
+	}
+	fctx, cancel := context.WithTimeout(ctx, closeForgetTimeout)
+	defer cancel()
+	if err := f.ForgetLaunch(fctx, sessionID, launch); err != nil {
+		log.Printf("hub handlers: session_close: forgetting session %d's stopped run: %v", sessionID, err)
+	}
 }
 
 // closeHostLive is Live bounded by closeHostCallTimeout.

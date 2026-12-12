@@ -113,6 +113,25 @@ func stopLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID in
 	return nil
 }
 
+// forgetLaunchOn forgets the exited record of the session's launch, the
+// Forget a stopLaunchOn that ran out of time did not get to.
+func forgetLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID int64, launch uint64) error {
+	list, err := c.List(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the session host: %w", err)
+	}
+	for _, info := range list {
+		if info.Scope != scope || info.Row != sessionID || info.Launch != launch || !info.Exited {
+			continue
+		}
+		var he *sessionhost.HostError
+		if err := c.Forget(ctx, info.Row, info.Run); err != nil && !errors.As(err, &he) {
+			return fmt.Errorf("forgetting session %d: %w", sessionID, err)
+		}
+	}
+	return nil
+}
+
 // exited reports whether run is gone or has exited.
 func exited(list []sessionhost.SessionInfo, run sessionhost.SessionInfo) bool {
 	for _, info := range list {

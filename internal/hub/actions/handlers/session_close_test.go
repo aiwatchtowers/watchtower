@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -779,6 +780,126 @@ func TestSessionClose_StopOutOfTimeButExitedCloses(t *testing.T) {
 			t.Fatalf("took %v, past the stop's budget %v", waited, closeStopWait)
 		}
 		ce.wantRowGone(sid)
+	})
+}
+
+// A stop that ran out of its share before its own Forget (codex residual
+// P2): the run read as exited is forgotten on the host, best-effort, so the
+// exited record does not keep the host from going idle.
+func TestSessionClose_OverrunStopForgetsTheExitedRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallStop = true
+		reads := 0
+		ce.lp.stallLive = func() bool {
+			if reads++; reads == 2 {
+				ce.exit(sid)
+			}
+			return false
+		}
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if f := ce.lp.forgetCalls(); len(f) != 1 || f[0] != [2]uint64{uint64(sid), 1} {
+			t.Fatalf("forgets %v, want row %d run 1", f, sid)
+		}
+		ce.wantRowGone(sid)
+	})
+}
+
+// The best-effort Forget has its own bound outside the stop's budget, and
+// neither its error nor its stall changes the close.
+func TestSessionClose_ForgetFailureKeepsTheClose(t *testing.T) {
+	for name, set := range map[string]func(*linePort){
+		"error":   func(p *linePort) { p.forgetErr = errors.New("host refused") },
+		"stalled": func(p *linePort) { p.stallForget = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ce := newCloseEnv(t)
+				sid := ce.liveSession()
+				ce.lp.stallStop = true
+				set(ce.lp)
+				reads := 0
+				ce.lp.stallLive = func() bool {
+					if reads++; reads == 2 {
+						ce.exit(sid)
+					}
+					return false
+				}
+				start := time.Now()
+
+				wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+				if len(ce.lp.forgetCalls()) != 1 {
+					t.Fatalf("forgets %v, want one", ce.lp.forgetCalls())
+				}
+				if waited := time.Since(start); waited > closeStopWait-closeStopVerify+closeForgetTimeout {
+					t.Fatalf("took %v, past the stop share plus the forget bound", waited)
+				}
+				ce.wantRowGone(sid)
+			})
+		})
+	}
+}
+
+// A socket deadline (os.ErrDeadlineExceeded from the host client) can fire
+// before the context's timer (codex residual P2): it is the stop running out
+// of time, so the run's state is read before anything is claimed.
+func TestSessionClose_SocketDeadlineOnStopIsVerified(t *testing.T) {
+	sockErr := fmt.Errorf("listing the session host: %w", os.ErrDeadlineExceeded)
+	t.Run("exited", func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error { ce.exit(sid); return sockErr }
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if len(ce.lp.forgetCalls()) != 1 {
+			t.Fatalf("forgets %v, want one", ce.lp.forgetCalls())
+		}
+		ce.wantRowGone(sid)
+	})
+	t.Run("still running", func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error { return sockErr }
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
+		if n := len(ce.lp.forgetCalls()); n != 0 {
+			t.Fatalf("%d forgets of a running run", n)
+		}
+		ce.wantRowUnmarked(sid)
+	})
+}
+
+// A launch replaced close to the end of the budget, with time still left
+// (codex residual P3): the new run still gets its stop, not a context that
+// has already ended.
+func TestSessionClose_RelaunchNearTheEdgeIsStillStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error {
+			ce.clock.advance(closeStopWait - 800*time.Millisecond)
+			ce.port.mu.Lock()
+			l := ce.port.live[sid]
+			l.Run = 2
+			ce.port.live[sid] = l
+			ce.port.mu.Unlock()
+			return ErrRunChanged
+		}
+		ce.onPoll = func() { ce.exit(sid) }
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if l := ce.lp.launchCalls(); len(l) != 1 || l[0] != 2 {
+			t.Fatalf("launches stopped %v, want the new run 2", l)
+		}
 	})
 }
 
