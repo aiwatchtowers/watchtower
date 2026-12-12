@@ -85,6 +85,63 @@ var plainPrograms = map[string]bool{
 	"zip": true, "unzip": true, "gzip": true, "gunzip": true, "curl": true, "wget": true,
 }
 
+// readOnlyPrograms are the rule patterns whose commands only read files:
+// they change nothing a later part of the line could see (D8), and Read
+// rules reach them (D4, #2874 T2). A pipe filter is here only if it never
+// writes a file.
+var readOnlyPrograms = map[string]bool{
+	"ls": true, "cat": true, "head": true, "tail": true, "wc": true, "grep": true, "stat": true, "file": true,
+	"du": true, "diff": true, "jq": true,
+	"git log": true, "git show": true, "git diff": true, "git status": true, "git blame": true, "git grep": true,
+}
+
+// isReadOnly reports a rule pattern whose commands only read files.
+func isReadOnly(pattern string) bool { return readOnlyPrograms[pattern] }
+
+// writerBesidePath reports a line of several parts where one part can
+// change files (it is not read-only) and another part names a path
+// (D8, ask #2442): the first may move or relink what the second's path
+// points to after the gate placed it, so no rule covers the line.
+func writerBesidePath(parts []bashPart) bool {
+	for i, w := range parts {
+		if isReadOnly(w.pattern) {
+			continue
+		}
+		for j, p := range parts {
+			if j != i && namesPath(p.words) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// namesPath reports a command whose operands may name a path: any word
+// after the program (and after a subcommand program's subcommand) that is
+// not a bare option. An option counts when it carries a value that may be
+// a path: "--out=x", or a short option with a glued value holding a "/"
+// (-C/x). A bare option ("-5", "-la", "--stat") names none, so
+// "go test ./... | tail -5" stays ruled.
+func namesPath(words []string) bool {
+	start := 1
+	if subcommandPrograms[words[0]] {
+		start = 2
+	}
+	for _, w := range words[min(start, len(words)):] {
+		switch {
+		case !strings.HasPrefix(w, "-"):
+			return true
+		case strings.Contains(w, "="):
+			if _, v, _ := strings.Cut(w, "="); v != "" {
+				return true
+			}
+		case !strings.HasPrefix(w, "--") && strings.Contains(w, "/"):
+			return true
+		}
+	}
+	return false
+}
+
 // pipeFilters are the programs a part after a "|" may be ruled for: ones
 // that only read their input and write their output, taking nothing from
 // stdin as code, config, a URL or a file list and writing no file (so not
@@ -735,6 +792,9 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	parts, ok := b.bashRules(line)
 	if !ok {
 		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: each run needs the owner's OK"}
+	}
+	if writerBesidePath(parts) {
+		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: an earlier part may change what a later path points to, so each run needs the owner's OK"}
 	}
 	for _, p := range parts {
 		if !b.bashPathsInScope(p.words, p.dir, false) {

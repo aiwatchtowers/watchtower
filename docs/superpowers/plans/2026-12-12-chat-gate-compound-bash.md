@@ -75,7 +75,7 @@ T1 first. Then two lanes: **A** = T2 → T3 (same file, serial), **B** = T4. T5 
 
 **Interfaces:**
 - Consumes: T1's `bashPart`, `bashRules`, `bashPathsInScope(words, dir, readOnly)`.
-- Produces: `var readOnlyPrograms = map[string]bool{…}` keyed by rule pattern (`"ls"`, `"git log"` …); `func isReadOnly(pattern string) bool`.
+- Consumes (landed in T1 with D8, ask #2442): `var readOnlyPrograms = map[string]bool{…}` keyed by rule pattern (`"ls"`, `"git log"` …, plus `"jq"`); `func isReadOnly(pattern string) bool`. T2 reuses them for D4 and does not redefine them.
 
 - [ ] **Step 1: Write the failing tests.** Fixture: chat folder `W`, sibling folder `R` (both under `t.TempDir()`), Read rule on `R`, Bash rules `git log`, `ls`, `cat`, `make build`.
   - `TestBashRules_CdPlacesFollowingParts`: `cd sub && cat a.txt` (W/sub/a.txt) → Allow; `cd sub && cat ../../outside` → Ask, no keys.

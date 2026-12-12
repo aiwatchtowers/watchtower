@@ -278,3 +278,46 @@ func TestBashRules_FilesFromListRefused(t *testing.T) {
 		}
 	}
 }
+
+// D8 (ask #2442): a part that can change files (any part that is not
+// read-only) next to another part naming a path → card with no Allow
+// always: the earlier part may change what the later path points to.
+// Single commands and all-read-only lines are unaffected.
+func TestBashRules_WriterThenPathRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "git checkout"), rule("Bash", "cat"), rule("Bash", "make build"),
+		rule("Bash", "ls"), rule("Bash", "go test"), rule("Bash", "tail"), rule("Bash", "git log"), rule("Bash", "head"))
+	for _, line := range []string{
+		"git checkout x && cat link",
+		"make build && ls bin/",
+		"cat a.txt && make build",
+		"make build; head -n 5 out.txt",
+	} {
+		d := p.Decide(bash(line))
+		if d.Verdict != Ask || d.AlwaysKeys != nil || d.AlwaysKey != "" ||
+			!strings.HasPrefix(d.Reason, unplainReason) || !strings.Contains(d.Reason, "an earlier part may change what a later path points to") {
+			t.Errorf("%q = %+v; want Ask, no keys, the D8 reason", line, d)
+		}
+	}
+	for _, line := range []string{
+		"go test ./... 2>&1 | tail -5",
+		"git log | head",
+		"make build x",
+		"ls a && cat b | head -3",
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+	// No path in the other part: the missing key is still offered.
+	d := p.Decide(bash("make build && git status"))
+	if d.Verdict != Ask || !slices.Equal(d.AlwaysKeys, []string{AlwaysKey("Bash", "git status")}) {
+		t.Errorf("make build && git status = %+v; want the git status key", d)
+	}
+	for pattern, want := range map[string]bool{"ls": true, "git log": true, "git blame": true, "jq": true,
+		"make build": false, "git checkout": false, "go test": false, "sort": false} {
+		if isReadOnly(pattern) != want {
+			t.Errorf("isReadOnly(%q) = %v; want %v", pattern, !want, want)
+		}
+	}
+}

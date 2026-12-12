@@ -22,6 +22,7 @@ In a chat with tools, almost every Bash command the model writes gets a card wit
 - D5a. `wget` is ruled per host too, only with `--max-redirect=0` in the command (ask #2423).
 - D6. `git log/show/diff/status/blame/grep` are on the read-only list of D4. A Read rule on a folder means the owner also trusts that repository's `.git/config`, which git may run (`core.fsmonitor`, diff and textconv drivers). The screenshot's `cd ~/IdeaProjects/nightwatch && git log …` then runs under the rules (ask #2423).
 - D7. A migration deletes the stored whole-program Bash rules the narrowing makes dead (`rm mv cp chmod ln rmdir tar zip unzip curl wget`) (ask #2425).
+- D8. A part that can change files plus a path in another part → card, no Allow always (ask #2442).
 
 ## Design
 
@@ -38,6 +39,9 @@ In a chat with tools, almost every Bash command the model writes gets a card wit
 The decision for a line:
 
 - any part fails 1–4 → Ask with no Allow always. The reason keeps the prefix `not one plain command a rule may cover`, so the Swift card still shows "Several commands — each run needs your OK.";
+- a part that can change files (its pattern is not on `readOnlyPrograms`, see §3) and another part that names a path (an operand that is not a bare option) → Ask with no Allow always, reason `not one plain command a rule may cover: an earlier part may change what a later path points to…` (D8). `git checkout x && cat link` and `make build && ls bin/` card every run; `go test ./... 2>&1 | tail -5` and `make build && git status` do not, since `tail -5` and `git status` name no path. `readOnlyPrograms` and `isReadOnly` land in T1 for this; T2 reuses them for D4;
+- a part after `|` is ruled only when its program is a pipe filter (`cat head tail wc grep jq`): anything else there may take the pipe's text as code, config, a URL list or a file list (`git apply`, `curl -K -`, `tar -T -`, `zip -@`, `wget -i -`);
+- `--files0-from` (GNU `sort`, `wc`, `du`; any abbreviation down to `--f`) reads file names no word of the line carries → that part has no rule, piped or not;
 - every part ruled and in scope → **Allow**;
 - otherwise → Ask with `AlwaysKeys` = the parts' keys that have no rule yet, deduplicated, in line order. The label is `Allow always “git log”, “head”`; with one key it is today's label.
 
@@ -135,6 +139,9 @@ Writers:
 | `$(`, backtick, subshell, `&`, newline, `>file`, over 8 parts → no rule | T1 | `TestBashRules_HiddenPartsRefused` |
 | `~/x` and `2>/dev/null` match; `~user`, `2> /dev/null`, `>/dev/nullx` do not | T1 | `TestBashRules_TildeAndNullRedirect` |
 | A secret anywhere in a compound line → credentials card, no rule | T1 | `TestBashRules_CompoundSecretMarked` |
+| A part after `\|` is ruled only for a pipe filter | T1 | `TestBashRules_PipeOnlyIntoFilters` |
+| `--files0-from` in any abbreviation → no rule | T1 | `TestBashRules_FilesFromListRefused` |
+| A part that can change files next to a path in another part → card, no Allow always (D8) | T1 | `TestBashRules_WriterThenPathRefused` |
 | `cd <in-scope> && ruled` matches; relative words are placed against the cd folder | T2 | `TestBashRules_CdPlacesFollowingParts` |
 | `cd <Read-ruled folder> && <read-only>` (`git log` included) matches; `&& rm`, `&& make` or `&& git push` there do not | T2 | `TestBashRules_CdOutsideOnlyReadOnly` |
 | A second `cd`, `cd -`, a bare `cd`, `cd x; …`, `cd x \|\| …` → no rule | T2 | `TestBashRules_CdShapesRefused` |
@@ -185,6 +192,7 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 
 ## Limits
 
-- Pipes connect ruled programs: `cat a | curl -T - https://<ruled host>` uploads a file from the chat's folders to a host the owner allowed. That is the same trust as a host rule today.
+- Pipes feed only the pipe filters (`cat head tail wc grep jq`), so `cat a | curl -T - https://<ruled host>` cards every run. A curl part before a pipe still sends what its own words name, as a host rule does today.
+- D8 is coarse: any part that is not read-only counts as a writer, and any operand that is not a bare option counts as a path (`make build && head -n 5 x` cards). A writer that touches nothing the path reaches still cards; that only costs Allow always.
 - Time-of-check on paths, as today.
 - The `unplainChars` belt stays on every part, quotes or not. A curl/wget URL with `?`, `&` or `#`, or any part with a quoted `|`, `;` or `$` (`grep "a|b"`), still gets a card every time. The guide says so.
