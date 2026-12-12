@@ -37,14 +37,18 @@ func TestMigration00224_UpDown(t *testing.T) {
 	const tables = `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
 		AND name IN ('watchman_goals','watchman_criteria','watchman_criterion_events','watchman_takebacks')`
 	const chatIndex = `SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_chat_conversations_watchman_goal'`
+	const chatTrigger = `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'targets_watchman_chat_ad'`
 	assert.Equal(t, 4, countRows(t, d, tables))
 	assert.Equal(t, 1, countRows(t, d, chatIndex))
+	assert.Equal(t, 1, countRows(t, d, chatTrigger))
 	require.NoError(t, gooseDownTo(d.DB, "migrations", 222))
 	assert.Zero(t, countRows(t, d, tables))
 	assert.Zero(t, countRows(t, d, chatIndex))
+	assert.Zero(t, countRows(t, d, chatTrigger), "the down drops the chat trigger")
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM targets WHERE id = ?`, target), "the target stays")
 	require.NoError(t, gooseUpTo(d.DB, "migrations", 224))
 	assert.Equal(t, 4, countRows(t, d, tables))
+	assert.Equal(t, 1, countRows(t, d, chatTrigger))
 }
 
 func TestGoalCascadeOnTargetDelete(t *testing.T) {
