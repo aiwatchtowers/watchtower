@@ -82,6 +82,31 @@ func TestDecisionLine_FromTheSessionsTarget(t *testing.T) {
 	assert.Contains(t, got[0].text, "Which database?")
 }
 
+// #2732 fix round 3: a session being deleted routes no note — its target is
+// not read through it (PROJ-17).
+func TestDecisionLine_NotThroughASessionBeingDeleted(t *testing.T) {
+	e := newTwinEnv(t)
+	setGoalOn(t, e.db, e.target, "a")
+	_, err := e.db.Exec(`CREATE TRIGGER no_chat BEFORE INSERT ON chat_messages BEGIN SELECT RAISE(ABORT, 'later'); END`)
+	e.must(err)
+	_, item := e.question("Which database?")
+	require.Equal(t, 1, e.run())
+	_, err = e.db.Exec(`DROP TRIGGER no_chat`)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE watchman_items SET target_id = NULL WHERE id = ?`, item)
+	e.must(err)
+	require.Empty(t, notes(t, e.db))
+	res, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T09:00:00Z'
+		WHERE id = (SELECT session_id FROM watchman_items WHERE id = ?)`, item)
+	e.must(err)
+	n, err := res.RowsAffected()
+	e.must(err)
+	require.Equal(t, int64(1), n, "the item's session is marked for deletion")
+
+	require.NoError(t, InsertDecisionLine(context.Background(), e.db, item))
+	assert.Empty(t, notes(t, e.db))
+}
+
 func TestDecisionLine_SkippedWithoutGoal(t *testing.T) {
 	e := newTwinEnv(t)
 	_, item := e.question("Which database?")

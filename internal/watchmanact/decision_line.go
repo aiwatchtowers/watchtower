@@ -56,13 +56,14 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 
 // decisionTarget is the target whose goal shows the item's decision: the
 // item's own, else (an ask filed without target_id) the target its session
-// is bound to now; 0 when neither has one.
+// is bound to now; 0 when neither has one. A session being deleted routes
+// no note (PROJ-17).
 func decisionTarget(ctx context.Context, d *db.DB, it db.WatchmanItem) (int64, error) {
 	if it.TargetID != 0 || it.SessionID == 0 {
 		return it.TargetID, nil
 	}
 	var target sql.NullInt64
-	err := d.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ?`, it.SessionID).Scan(&target)
+	err := d.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, it.SessionID).Scan(&target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
