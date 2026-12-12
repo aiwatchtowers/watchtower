@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func (w *world) stranger() *hubtest.Phone {
 func (w *world) contacts() func() []time.Time {
 	var mu sync.Mutex
 	var got []time.Time
-	w.proc.cfg.Contact = func(at time.Time) {
+	w.proc.cfg.Contact = func(_ string, at time.Time) {
 		mu.Lock()
 		got = append(got, at)
 		mu.Unlock()
@@ -397,4 +398,36 @@ func cancelMidApply(t *testing.T, w *world, opts KindOptions) {
 	if n := len(w.callLog()); n != 2 {
 		t.Fatalf("%d handler calls after the next pass, want 2", n)
 	}
+}
+
+// A device record from a phone whose clock runs ahead reports its contact
+// under its own device id at the hub's now, never the phone's later time
+// (#2865: the per-phone last contact).
+func TestDeviceRecordContactUsesClampedTime(t *testing.T) {
+	onShared(t, func(t *testing.T, w *world) {
+		type contact struct {
+			device string
+			at     time.Time
+		}
+		var mu sync.Mutex
+		var got []contact
+		w.proc.cfg.Contact = func(device string, at time.Time) {
+			mu.Lock()
+			got = append(got, contact{device, at})
+			mu.Unlock()
+		}
+		now := w.clock()
+		ahead := wire.Time{Time: now.Add(time.Hour)}
+		d := devicePayload(w.phone, now)
+		d.SeenAt = &ahead
+		if _, err := w.phone.WriteDeviceRecord(d, ""); err != nil {
+			t.Fatal(err)
+		}
+		w.pass()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != 1 || !strings.EqualFold(got[0].device, w.phone.ID().String()) || !got[0].at.Equal(now) {
+			t.Fatalf("contacts %+v, want [{%s %v}]", got, w.phone.ID().String(), now)
+		}
+	})
 }

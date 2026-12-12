@@ -65,7 +65,7 @@ func (p *Processor) handleDeviceRecord(ctx context.Context, b mailbox, rec trans
 		if d.SeenAt != nil {
 			at = d.SeenAt.Time
 		}
-		p.contact(minTime(at, p.cfg.Clock()))
+		p.contact(b.id.String(), minTime(at, p.cfg.Clock()))
 	}
 	if d.LinkNonce != nil && *d.LinkNonce != "" && (d.Unlinked == nil || !*d.Unlinked) {
 		log.Printf("hub: device record of device %s carries a code: a link needs a hello, ignored", b.id)
