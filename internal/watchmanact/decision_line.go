@@ -31,10 +31,14 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 		return err
 	}
 	text := decisionLine(it)
-	if it.State != "done" || text == "" || it.TargetID == 0 {
+	if it.State != "done" || text == "" {
 		return nil
 	}
-	goal, err := db.WatchmanGoalFor(ctx, d, it.TargetID)
+	target, err := decisionTarget(ctx, d, it)
+	if err != nil || target == 0 {
+		return err
+	}
+	goal, err := db.WatchmanGoalFor(ctx, d, target)
 	if err != nil || goal == 0 {
 		return err
 	}
@@ -48,6 +52,24 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 		return fmt.Errorf("the decision line of watchman item %d: %w", itemID, err)
 	}
 	return nil
+}
+
+// decisionTarget is the target whose goal shows the item's decision: the
+// item's own, else (an ask filed without target_id) the target its session
+// is bound to now; 0 when neither has one.
+func decisionTarget(ctx context.Context, d *db.DB, it db.WatchmanItem) (int64, error) {
+	if it.TargetID != 0 || it.SessionID == 0 {
+		return it.TargetID, nil
+	}
+	var target sql.NullInt64
+	err := d.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ?`, it.SessionID).Scan(&target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading the target of session %d: %w", it.SessionID, err)
+	}
+	return target.Int64, nil
 }
 
 // decided shows a finished item's decision in the goal's chat. The item is

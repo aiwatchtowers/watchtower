@@ -59,6 +59,29 @@ func TestDecisionLine_Inserted(t *testing.T) {
 	assert.Len(t, notes(t, e.db), 1, "one line per item")
 }
 
+// An ask filed without target_id still gets its line when its session is
+// bound to a target with a goal.
+func TestDecisionLine_FromTheSessionsTarget(t *testing.T) {
+	e := newTwinEnv(t)
+	setGoalOn(t, e.db, e.target, "a")
+	_, err := e.db.Exec(`CREATE TRIGGER no_chat BEFORE INSERT ON chat_messages BEGIN SELECT RAISE(ABORT, 'later'); END`)
+	e.must(err)
+	_, item := e.question("Which database?")
+	require.Equal(t, 1, e.run())
+	_, err = e.db.Exec(`DROP TRIGGER no_chat`)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE watchman_items SET target_id = NULL WHERE id = ?`, item)
+	e.must(err)
+	require.Zero(t, e.item(item).TargetID)
+	require.Empty(t, notes(t, e.db))
+
+	require.NoError(t, InsertDecisionLine(context.Background(), e.db, item))
+	got := notes(t, e.db)
+	require.Len(t, got, 1)
+	assert.Equal(t, db.WatchmanItemChatKey(item), got[0].key)
+	assert.Contains(t, got[0].text, "Which database?")
+}
+
 func TestDecisionLine_SkippedWithoutGoal(t *testing.T) {
 	e := newTwinEnv(t)
 	_, item := e.question("Which database?")
