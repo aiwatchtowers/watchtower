@@ -125,9 +125,10 @@ func GetTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 }
 
 // ShownGoalTarget is the target whose goal a session on targetID works
-// under, as the Mac and the phone show it: under an armed target (targetID
-// itself or an ancestor), the nearest target with a goal from targetID up;
-// otherwise targetID. It mirrors shownGoalTarget in
+// under, as the Mac and the phone show it: the nearest target with a goal
+// from targetID up when an armed target (targetID itself or an ancestor)
+// covers it or that goal is reached (reaching it deletes the arming, and its
+// card stays shown); otherwise targetID. It mirrors shownGoalTarget in
 // WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanGoalQueries.swift
 // step for step; a parent cycle ends the walk.
 func ShownGoalTarget(ctx context.Context, q db.Querier, targetID int64) (int64, error) {
@@ -136,16 +137,18 @@ func ShownGoalTarget(ctx context.Context, q db.Querier, targetID int64) (int64, 
 	covered := false
 	for id, ok := targetID, true; ok && !visited[id]; {
 		visited[id] = true
-		var hasGoal, armed bool
+		var hasGoal, reached, armed bool
 		var parent sql.NullInt64
 		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?1),
+			EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?1 AND reached_at IS NOT NULL),
 			EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?1),
-			(SELECT parent_id FROM targets WHERE id = ?1)`, id).Scan(&hasGoal, &armed, &parent)
+			(SELECT parent_id FROM targets WHERE id = ?1)`, id).Scan(&hasGoal, &reached, &armed, &parent)
 		if err != nil {
 			return 0, fmt.Errorf("reading the goal shown for target %d: %w", targetID, err)
 		}
 		if nearest == 0 && hasGoal {
 			nearest = id
+			covered = covered || reached
 		}
 		covered = covered || armed
 		id, ok = parent.Int64, parent.Valid

@@ -95,6 +95,26 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// #2811 (X3): the steps of Go's `TestGoalShownTarget` after the reach, read through the panel — only the
+    /// nearest goal's reach shows it, as Go's `watchmangoal.ShownGoalTarget` gives the phone.
+    func testShownGoalAfterTheReachMatchesGo() throws {
+        try queue.write { db in
+            let top = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let mid = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: top)
+            let leaf = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: mid)
+            try TestDatabase.insertWatchmanGoal(db, target: top, verdicts: ["met"])
+            let mine = try session(db, target: leaf)
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: mine), "neither armed nor reached: the own target")
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?",
+                           arguments: [top])
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, top, "a reached nearest goal")
+            try TestDatabase.insertWatchmanGoal(db, target: mid, verdicts: ["open"])
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: mine), "only the nearest goal's reach counts")
+            try TestDatabase.armWatchman(db, "target", top)
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, mid, "armed: the nearest goal")
+        }
+    }
+
     /// #2811 (P3): the arming poll reads the reached sessions in a fixed number of queries, however many sessions
     /// run — the same sessions as the nearest-goal rule picks one by one.
     func testReachedSessionsReadInFixedQueries() throws {

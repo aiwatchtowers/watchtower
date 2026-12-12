@@ -278,13 +278,18 @@ func readHandOver(ctx context.Context, d *db.DB, session int64) (int64, watchman
 	if shown == target.Int64 {
 		return target.Int64, g, goalSource{}, nil
 	}
+	if g.ReachedAt != nil {
+		// Shown because it is reached, not because it covers the session:
+		// a finished goal is never the one handed over.
+		return target.Int64, watchmangoal.Goal{}, goalSource{}, nil
+	}
 	// A copy: the own target has none, revision 0.
 	return target.Int64, watchmangoal.Goal{Goal: g.Goal, Criteria: g.Criteria}, goalSource{target: shown, revision: g.Revision}, nil
 }
 
 // sameShownGoal is watchmangoal.ErrStale unless the goal target shows is
-// still from's, at from's revision, read in tx: a copied goal is never one
-// the owner changed meanwhile.
+// still from's, at from's revision and not reached, read in tx: a copied
+// goal is never one the owner changed, or one reached, meanwhile.
 func sameShownGoal(ctx context.Context, tx *sql.Tx, target int64, from goalSource) error {
 	shown, err := watchmangoal.ShownGoalTarget(ctx, tx, target)
 	if err != nil {
@@ -294,7 +299,7 @@ func sameShownGoal(ctx context.Context, tx *sql.Tx, target int64, from goalSourc
 		return watchmangoal.ErrStale
 	}
 	g, err := watchmangoal.GetTx(ctx, tx, shown)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && g.Revision != from.revision) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (g.Revision != from.revision || g.ReachedAt != nil)) {
 		return watchmangoal.ErrStale
 	}
 	return err //nolint:wrapcheck // names the target

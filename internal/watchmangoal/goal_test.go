@@ -340,8 +340,9 @@ func TestGoalClear_FailureKeepsTheChat(t *testing.T) {
 
 // TestGoalShownTarget pins the rule of shownGoalTarget in
 // WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanGoalQueries.swift:
-// under an armed target (the target itself or an ancestor), the nearest
-// target with a goal from the target up; otherwise the target itself.
+// under an armed target (the target itself or an ancestor), or when that
+// goal is reached, the nearest target with a goal from the target up;
+// otherwise the target itself.
 func TestGoalShownTarget(t *testing.T) {
 	d, wb := board(t)
 	top := newTarget(t, d, wb, 0)
@@ -374,6 +375,18 @@ func TestGoalShownTarget(t *testing.T) {
 	armTarget(other)
 	assert.Equal(t, other, shown(other), "armed, no goal on the way up: the own target")
 	assert.Zero(t, shown(0))
+
+	// Reaching the goal deletes its arming; the reached goal stays shown
+	// (its Finish / New goal… card), on its target and under it.
+	exec(t, d, `DELETE FROM watchman_arming WHERE scope = 'target' AND ref_id = ?`, top)
+	exec(t, d, `DELETE FROM watchman_goals WHERE target_id IN (?, ?)`, leaf, mid)
+	assert.Equal(t, leaf, shown(leaf), "neither armed nor reached: the own target")
+	exec(t, d, `UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?`, top)
+	assert.Equal(t, top, shown(leaf), "a reached nearest goal: its goal")
+	mustSet(t, d, mid, 0, "b")
+	assert.Equal(t, leaf, shown(leaf), "only the nearest goal's reach counts")
+	exec(t, d, `DELETE FROM watchman_goals WHERE target_id = ?`, mid)
+	armTarget(top)
 
 	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, leaf, top) // a cycle ends the walk
 	exec(t, d, `DELETE FROM watchman_goals WHERE target_id IN (?, ?)`, leaf, mid)

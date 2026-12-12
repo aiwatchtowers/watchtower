@@ -1214,7 +1214,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **Draft** is one model call the owner asked for (at most 90 s; past the 30 s deadline it is `held`). It fails with
   "Couldn't draft — write them yourself"; a process stop in the middle is `outcome_unknown`, and the phone asks again.
 - **The Watchman chat** is the `watchman_goal` conversation of the goal the record shows
-  (`watchmangoal.ShownGoalTarget`: the session's target, or the armed ancestor whose goal covers it), the Mac's own.
+  (`watchmangoal.ShownGoalTarget`: the session's target, or the armed ancestor whose goal covers it, or the nearest goal once reached), the Mac's own.
   `watchman_chat_start` opens it (`conflict` / `stale` when the shown goal is another target's by now,
   `TestHubWatchmanChat_StartsTheShownGoalsChat`); the record's `progress` is that goal's too; from there it is
   the Tune path: `tune_turn`, `tune_cancel`, `tune_feed_request` and the `tune_feed` record. Its child runs

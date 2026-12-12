@@ -82,7 +82,7 @@ package enum WatchmanGoalQueries {
             WHERE ts.id = ? AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
             """, arguments: [session]) else { return nil }
         let target: Int64 = row["target_id"] ?? 0
-        let goalTarget = shown ? try reachedGoal(db, from: target) ?? shownGoalTarget(db, from: target) : target
+        let goalTarget = shown ? try shownGoalTarget(db, from: target) : target
         let stored = try Self.stored(db, target: goalTarget)
         return WatchmanGoalSnapshot(
             scope: .session(session), workbenchID: row["project_id"], sessionTarget: target, goalTarget: goalTarget,
@@ -91,16 +91,20 @@ package enum WatchmanGoalQueries {
     }
 
     /// The nearest target with a goal from `target` up when an armed target
-    /// covers it (the rule of `WatchmanArmingQueries`), else `target`.
+    /// covers it (the rule of `WatchmanArmingQueries`) or that goal is
+    /// reached (reaching it deletes the arming, and its card stays shown),
+    /// else `target`. Mirrors Go's `watchmangoal.ShownGoalTarget` step for
+    /// step; a parent cycle ends the walk.
     private static func shownGoalTarget(_ db: Database, from target: Int64) throws -> Int64 {
         var visited: Set<Int64> = []
         var nearest: Int64?
         var covered = false
         var next: Int64? = target
         while let id = next, visited.insert(id).inserted {
-            if nearest == nil, try Bool.fetchOne(
-                db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?)", arguments: [id]) == true {
+            if nearest == nil, let reached = try Bool.fetchOne(
+                db, sql: "SELECT reached_at IS NOT NULL FROM watchman_goals WHERE target_id = ?", arguments: [id]) {
                 nearest = id
+                covered = covered || reached
             }
             covered = try covered || Bool.fetchOne(
                 db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?)",
@@ -113,7 +117,7 @@ package enum WatchmanGoalQueries {
     // MARK: - The session's Watchman view
 
     /// The goal of `session`'s Watchman view: the one it is held by, or the
-    /// one it just reached (`reachedGoal`). nil: the session, its target or
+    /// one it just reached (`shownGoalTarget`). nil: the session, its target or
     /// the goal is gone, and the view has nothing to show.
     package static func panel(_ db: Database, session: Int64) throws -> WatchmanGoalPanel? {
         guard let row = try Row.fetchOne(db, sql: """
@@ -121,7 +125,7 @@ package enum WatchmanGoalQueries {
             WHERE id = ? AND delete_requested_at IS NULL AND kind <> 'shell' AND target_id IS NOT NULL
             """, arguments: [session]) else { return nil }
         let own: Int64 = row["target_id"]
-        let target = try reachedGoal(db, from: own) ?? shownGoalTarget(db, from: own)
+        let target = try shownGoalTarget(db, from: own)
         guard let goal = try Row.fetchOne(db, sql: """
             SELECT goal, revision, reached_at, judge_due_at, judge_failures, judge_runs_day, judge_runs
             FROM watchman_goals WHERE target_id = ?
@@ -160,21 +164,6 @@ package enum WatchmanGoalQueries {
             )
             SELECT session FROM nearest WHERE nth = 1 AND reached_at IS NOT NULL
             """))
-    }
-
-    /// The nearest goal from `target` up, when it is reached.
-    private static func reachedGoal(_ db: Database, from target: Int64) throws -> Int64? {
-        let row = try Row.fetchOne(db, sql: """
-            WITH RECURSIVE up(id, depth) AS (
-              SELECT ?, 0 UNION ALL
-              SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
-              WHERE t.parent_id IS NOT NULL AND up.depth < 64
-            )
-            SELECT up.id, g.reached_at IS NOT NULL AS reached FROM up JOIN watchman_goals g ON g.target_id = up.id
-            ORDER BY up.depth LIMIT 1
-            """, arguments: [target])
-        guard let row, row["reached"] else { return nil }
-        return row["id"]
     }
 
     private static func criteria(_ db: Database, target: Int64) throws -> [WatchmanGoalPanel.Criterion] {

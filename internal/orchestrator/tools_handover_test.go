@@ -709,6 +709,28 @@ func TestOrchestratorHandOver_CoveredTakesTheShownGoal(t *testing.T) {
 	assert.True(t, fx.armed(s))
 }
 
+// TestOrchestratorHandOver_ReachedGoalIsNotCopied: a reached ancestor goal
+// stays shown for the sessions under it, but a hand-over never takes it (nor
+// its revision) as the goal to work under: that goal is finished.
+func TestOrchestratorHandOver_ReachedGoalIsNotCopied(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	parent := newTarget(t, fx.d, fx.wb, "Billing", "in_progress")
+	child := newTarget(t, fx.d, fx.wb, "Billing page", "in_progress")
+	exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	_, err := watchmangoal.Set(context.Background(), fx.d, watchmangoal.SetRequest{TargetID: parent, Goal: "Billing ships",
+		Criteria: []string{"invoices go out"}, By: "owner_ui"})
+	require.NoError(t, err)
+	exec(t, fx.d, `UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?`, parent)
+	s := newSession(t, fx.d, fx.wb, "billing", child)
+
+	target, stored, from, err := readHandOver(context.Background(), fx.d, s)
+	require.NoError(t, err)
+	assert.Equal(t, child, target)
+	assert.Empty(t, stored.Goal)
+	assert.Zero(t, from)
+}
+
 // TestOrchestratorHandOver_UndoRecordsTheArming: the undo row says whether
 // this hand-over made the session's arming row, and its armed_at, so an
 // undo never removes a row another hand-over made.
