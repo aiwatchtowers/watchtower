@@ -64,6 +64,7 @@ var statSize = func(path string) (int64, error) {
 func cacheSizePragma(b CacheBudget, path string) string {
 	kib := int64(engineDefaultCacheSize)
 	switch b {
+	case CacheDefault:
 	case CacheCommand:
 		kib = -cacheCommandBytes / 1024
 	case CacheDaemon:
