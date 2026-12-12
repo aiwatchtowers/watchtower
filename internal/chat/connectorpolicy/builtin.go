@@ -87,24 +87,49 @@ var plainPrograms = map[string]bool{
 
 // readOnlyPrograms are the rule patterns whose commands only read files:
 // they change nothing a later part of the line could see (D8), and Read
-// rules reach them (D4, #2874 T2). A pipe filter is here only if it never
-// writes a file.
+// rules reach them (D4, #2874 T2).
 var readOnlyPrograms = map[string]bool{
 	"ls": true, "cat": true, "head": true, "tail": true, "wc": true, "grep": true, "stat": true, "file": true,
-	"du": true, "diff": true, "jq": true,
+	"du": true, "diff": true,
 	"git log": true, "git show": true, "git diff": true, "git status": true, "git blame": true, "git grep": true,
 }
 
 // isReadOnly reports a rule pattern whose commands only read files.
 func isReadOnly(pattern string) bool { return readOnlyPrograms[pattern] }
 
+// nonWriters change no file and are no read-only program for D4: D8 does
+// not count them as writers.
+var nonWriters = map[string]bool{"echo": true, "pwd": true, "which": true, "date": true, "df": true}
+
+// gitOutputPatterns are the read-only git patterns whose --output writes
+// a file (#2874 T3 refuses it for a rule).
+var gitOutputPatterns = map[string]bool{"git log": true, "git show": true, "git diff": true}
+
+// canWrite reports a part D8 counts as changing files: not read-only and
+// not a nonWriter, or a git log/show/diff with --output in any
+// abbreviation down to "--o".
+func canWrite(p bashPart) bool {
+	if gitOutputPatterns[p.pattern] && slices.ContainsFunc(p.words[2:], func(w string) bool { return longOptionPrefix(w, "--output", 3) }) {
+		return true
+	}
+	return !isReadOnly(p.pattern) && !nonWriters[p.pattern]
+}
+
+// longOptionPrefix reports a word GNU-style option parsing reads as opt:
+// opt or an abbreviation of it at least min bytes long, with or without
+// "=value" (an ambiguous abbreviation only loses Allow always).
+func longOptionPrefix(w, opt string, minLen int) bool {
+	name, _, _ := strings.Cut(w, "=")
+	return len(name) >= minLen && strings.HasPrefix(opt, name)
+}
+
 // writerBesidePath reports a line of several parts where one part can
-// change files (it is not read-only) and another part names a path
-// (D8, ask #2442): the first may move or relink what the second's path
-// points to after the gate placed it, so no rule covers the line.
+// change files (canWrite) and another part names a path (D8, ask #2442):
+// the first may move or relink what the second's path points to after the
+// gate placed it, so no rule covers the line.
 func writerBesidePath(parts []bashPart) bool {
 	for i, w := range parts {
-		if isReadOnly(w.pattern) {
+		if !canWrite(w) {
 			continue
 		}
 		for j, p := range parts {
@@ -116,26 +141,34 @@ func writerBesidePath(parts []bashPart) bool {
 	return false
 }
 
-// namesPath reports a command whose operands may name a path: any word
-// after the program (and after a subcommand program's subcommand) that is
-// not a bare option. An option counts when it carries a value that may be
-// a path: "--out=x", or a short option with a glued value holding a "/"
-// (-C/x). A bare option ("-5", "-la", "--stat") names none, so
-// "go test ./... | tail -5" stays ruled.
+// digitCount is a short option's glued number (-5, -50, -n5, -c10): a
+// count, not a path.
+var digitCount = regexp.MustCompile(`^-[a-zA-Z]?[0-9]+$`)
+
+// namesPath reports a command whose operands may name a path, agreeing
+// with pathCandidates: any word after the program (and after a subcommand
+// program's subcommand) that is not an option, every word after "--", a
+// long option with "=value", and a short option with anything glued to its
+// letter (-fpats, -Oorder, -C/x) unless that is a count (-n5). A bare
+// option ("-l", "--stat", "-") names none, so "go test ./... | tail -5"
+// stays ruled.
 func namesPath(words []string) bool {
 	start := 1
 	if subcommandPrograms[words[0]] {
 		start = 2
 	}
-	for _, w := range words[min(start, len(words)):] {
+	rest := words[min(start, len(words)):]
+	for i, w := range rest {
 		switch {
+		case w == "--":
+			return i+1 < len(rest)
 		case !strings.HasPrefix(w, "-"):
 			return true
-		case strings.Contains(w, "="):
+		case strings.HasPrefix(w, "--"):
 			if _, v, _ := strings.Cut(w, "="); v != "" {
 				return true
 			}
-		case !strings.HasPrefix(w, "--") && strings.Contains(w, "/"):
+		case len(w) > 2 && !digitCount.MatchString(w):
 			return true
 		}
 	}
@@ -148,18 +181,20 @@ func namesPath(words []string) bool {
 // sort -o, uniq's output operand, rg --pre, tar -T -, curl -K -).
 var pipeFilters = map[string]bool{"cat": true, "head": true, "tail": true, "wc": true, "grep": true, "jq": true}
 
-// filesFromPrograms read a list of file names from --files0-from=F (GNU
-// coreutils; F may be "-", stdin): names no word of the line carries, so
-// bashPathsInScope could never place them. The option, in any spelling GNU
-// accepts, keeps the command off a rule.
-var filesFromPrograms = map[string]bool{"sort": true, "wc": true, "du": true}
-
-// filesFromOption reports a word GNU reads as --files0-from: the option or
-// any abbreviation of it down to "--f" (GNU takes a unique prefix; an
-// ambiguous one only loses Allow always), with or without "=value".
-func filesFromOption(w string) bool {
-	name, _, _ := strings.Cut(w, "=")
-	return len(name) >= len("--f") && strings.HasPrefix("--files0-from", name)
+// filesFromOption reports a word by which prog reads a list of file names
+// from a file or stdin, names no word of the line carries, so
+// bashPathsInScope could never place them: --files0-from (GNU sort, wc,
+// du) and file's -f / --files-from, each long option in any abbreviation
+// down to "--f" and a short -f anywhere in a cluster (-bf, -flist).
+func filesFromOption(prog, w string) bool {
+	switch prog {
+	case "sort", "wc", "du":
+		return longOptionPrefix(w, "--files0-from", 3)
+	case "file":
+		return longOptionPrefix(w, "--files-from", 3) ||
+			!strings.HasPrefix(w, "--") && strings.HasPrefix(w, "-") && strings.Contains(w[1:], "f")
+	}
+	return false
 }
 
 // neverRuledSub are program + subcommand pairs that run arbitrary code.
@@ -1000,7 +1035,7 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 		}
 	}
 	prog := words[0]
-	if filesFromPrograms[prog] && slices.ContainsFunc(words[1:], filesFromOption) {
+	if slices.ContainsFunc(words[1:], func(w string) bool { return filesFromOption(prog, w) }) {
 		return "", "", false
 	}
 	if plainPrograms[prog] {

@@ -314,10 +314,63 @@ func TestBashRules_WriterThenPathRefused(t *testing.T) {
 	if d.Verdict != Ask || !slices.Equal(d.AlwaysKeys, []string{AlwaysKey("Bash", "git status")}) {
 		t.Errorf("make build && git status = %+v; want the git status key", d)
 	}
-	for pattern, want := range map[string]bool{"ls": true, "git log": true, "git blame": true, "jq": true,
+	for pattern, want := range map[string]bool{"ls": true, "git log": true, "git blame": true, "jq": false, "pwd": false,
 		"make build": false, "git checkout": false, "go test": false, "sort": false} {
 		if isReadOnly(pattern) != want {
 			t.Errorf("isReadOnly(%q) = %v; want %v", pattern, !want, want)
 		}
+	}
+}
+
+// D8 verify round: every branch of namesPath, and the writers D8 sees.
+func TestBashRules_WriterThenPathBranches(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "git checkout"), rule("Bash", "head"), rule("Bash", "grep"),
+		rule("Bash", "git diff"), rule("Bash", "git log"), rule("Bash", "cat"), rule("Bash", "ls"),
+		rule("Bash", "pwd"), rule("Bash", "echo"), rule("Bash", "make build"), rule("Bash", "tail"))
+	for _, line := range []string{
+		"git checkout evil && head -- -link",      // every word after "--" is a path
+		"git checkout evil && head -- -5",         // even one that reads as a count
+		"git checkout evil && head --file=x",      // "--opt=value"
+		"git checkout evil && grep -fpats",        // a glued value with no "/"
+		"git checkout evil && git diff -Oorder",   // a glued value with no "/", after a subcommand
+		"git checkout evil && ls -C/x",            // a glued value with a "/"
+		"git log --output=out.txt && cat a",       // git --output writes a file
+		"git log --outp out.txt && cat a",         // any abbreviation of it
+		"git diff --o=out.txt | head -3 && cat a", // down to "--o"
+	} {
+		d := p.Decide(bash(line))
+		if d.Verdict != Ask || d.AlwaysKeys != nil || !strings.Contains(d.Reason, "may change what a later path points to") {
+			t.Errorf("%q = %+v; want the D8 card", line, d)
+		}
+	}
+	for _, line := range []string{
+		"make build && head -n5", // a digits-only glued count names no path
+		"make build && tail -50",
+		"make build && head -c10 --", // nothing after "--"
+		"pwd && ls src",              // pwd changes no file
+		"echo hi && cat a",
+		"git log --oneline && cat a", // --oneline is not an abbreviation of --output
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// file -f / --files-from reads file names from a list no word of the line
+// carries, like --files0-from.
+func TestBashRules_FileFilesFromRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "file"))
+	for _, line := range []string{
+		"file -f list.txt", "file -flist.txt", "file -bf list.txt", "file --files-from=list.txt", "file --files-f list.txt",
+	} {
+		if d := p.Decide(bash(line)); d.Verdict == Allow || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a card with no Allow always", line, d)
+		}
+	}
+	if d := p.Decide(bash("file -b a.txt")); d.Verdict != Allow {
+		t.Errorf("file -b a.txt = %+v; want Allow", d)
 	}
 }

@@ -39,9 +39,9 @@ In a chat with tools, almost every Bash command the model writes gets a card wit
 The decision for a line:
 
 - any part fails 1–4 → Ask with no Allow always. The reason keeps the prefix `not one plain command a rule may cover`, so the Swift card still shows "Several commands — each run needs your OK.";
-- a part that can change files (its pattern is not on `readOnlyPrograms`, see §3) and another part that names a path (an operand that is not a bare option) → Ask with no Allow always, reason `not one plain command a rule may cover: an earlier part may change what a later path points to…` (D8). `git checkout x && cat link` and `make build && ls bin/` card every run; `go test ./... 2>&1 | tail -5` and `make build && git status` do not, since `tail -5` and `git status` name no path. `readOnlyPrograms` and `isReadOnly` land in T1 for this; T2 reuses them for D4;
+- a part that can change files (its pattern is not on `readOnlyPrograms`, see §3, nor one of `echo pwd which date df`; a `git log/show/diff` with `--output` in any abbreviation down to `--o` counts as one) and another part that names a path (a word that is not an option, every word after `--`, `--opt=value`, or a short option with a glued value that is not a count: `-fpats`, `-Oorder`, `-C/x`, but not `-n5`) → Ask with no Allow always, reason `not one plain command a rule may cover: an earlier part may change what a later path points to…` (D8). `git checkout x && cat link` and `make build && ls bin/` card every run; `go test ./... 2>&1 | tail -5` and `make build && git status` do not, since `tail -5` and `git status` name no path. `readOnlyPrograms` and `isReadOnly` land in T1 for this; T2 reuses them for D4;
 - a part after `|` is ruled only when its program is a pipe filter (`cat head tail wc grep jq`): anything else there may take the pipe's text as code, config, a URL list or a file list (`git apply`, `curl -K -`, `tar -T -`, `zip -@`, `wget -i -`);
-- `--files0-from` (GNU `sort`, `wc`, `du`; any abbreviation down to `--f`) reads file names no word of the line carries → that part has no rule, piped or not;
+- `--files0-from` (GNU `sort`, `wc`, `du`) and `file -f`/`--files-from` (any long abbreviation down to `--f`, a short `-f` anywhere in a cluster) read file names no word of the line carries → that part has no rule, piped or not;
 - every part ruled and in scope → **Allow**;
 - otherwise → Ask with `AlwaysKeys` = the parts' keys that have no rule yet, deduplicated, in line order. The label is `Allow always “git log”, “head”`; with one key it is today's label.
 
@@ -61,7 +61,7 @@ If the folder is outside the chat's folders (only a Read rule covers it), every 
 
 ### 3. Read rules for read-only programs (D4, D6)
 
-`readOnlyPrograms = ls cat head tail wc grep stat file du diff`, plus the git subcommands `log show diff status blame grep` (D6). A git word that writes a file (`--output`, `-o` …) is still path-checked, so it must land in the chat's folders. `git grep -O<cmd>` / `--open-files-in-pager[=<cmd>]` runs a program the line names: it is on §4's list of code-running options and refuses the rule everywhere, not only in Read-ruled folders. D6 accepts the repository's `.git/config`, never a program named by the model's line.
+`readOnlyPrograms = ls cat head tail wc grep stat file du diff`, plus the git subcommands `log show diff status blame grep` (D6). A git word that writes a file (`--output`, `-o` …) is still path-checked, so it must land in the chat's folders. `git log/show/diff --output` (any abbreviation down to `--o`) writes a file: T1 already counts such a part as a writer for D8, and T3 must refuse it for a rule outright. `git grep -O<cmd>` / `--open-files-in-pager[=<cmd>]` runs a program the line names: it is on §4's list of code-running options and refuses the rule everywhere, not only in Read-ruled folders. D6 accepts the repository's `.git/config`, never a program named by the model's line.
 
 For these programs, a path word is in scope when it is inside the chat's folders (today's rule) **or** `ruleCovers("Read", resolved)` holds. Every other program keeps today's rule: chat's folders only. The hard-link, secret and protected-folder checks run as today.
 
@@ -140,8 +140,8 @@ Writers:
 | `~/x` and `2>/dev/null` match; `~user`, `2> /dev/null`, `>/dev/nullx` do not | T1 | `TestBashRules_TildeAndNullRedirect` |
 | A secret anywhere in a compound line → credentials card, no rule | T1 | `TestBashRules_CompoundSecretMarked` |
 | A part after `\|` is ruled only for a pipe filter | T1 | `TestBashRules_PipeOnlyIntoFilters` |
-| `--files0-from` in any abbreviation → no rule | T1 | `TestBashRules_FilesFromListRefused` |
-| A part that can change files next to a path in another part → card, no Allow always (D8) | T1 | `TestBashRules_WriterThenPathRefused` |
+| `--files0-from`, `file -f`/`--files-from` in any spelling → no rule | T1 | `TestBashRules_FilesFromListRefused`, `TestBashRules_FileFilesFromRefused` |
+| A part that can change files next to a path in another part → card, no Allow always (D8) | T1 | `TestBashRules_WriterThenPathRefused`, `TestBashRules_WriterThenPathBranches` |
 | `cd <in-scope> && ruled` matches; relative words are placed against the cd folder | T2 | `TestBashRules_CdPlacesFollowingParts` |
 | `cd <Read-ruled folder> && <read-only>` (`git log` included) matches; `&& rm`, `&& make` or `&& git push` there do not | T2 | `TestBashRules_CdOutsideOnlyReadOnly` |
 | A second `cd`, `cd -`, a bare `cd`, `cd x; …`, `cd x \|\| …` → no rule | T2 | `TestBashRules_CdShapesRefused` |
@@ -193,6 +193,7 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 ## Limits
 
 - Pipes feed only the pipe filters (`cat head tail wc grep jq`), so `cat a | curl -T - https://<ruled host>` cards every run. A curl part before a pipe still sends what its own words name, as a host rule does today.
-- D8 is coarse: any part that is not read-only counts as a writer, and any operand that is not a bare option counts as a path (`make build && head -n 5 x` cards). A writer that touches nothing the path reaches still cards; that only costs Allow always.
+- D8 is coarse: any part that is not read-only (or `echo pwd which date df`) counts as a writer, and any operand that is not a bare option counts as a path, a glued short-option value too (`make build && head -n 5 x` and `ls -la && make x` card).
+- Until T3 lands, `git log/show/diff --output=<file>` as a single command still gets a rule (its path is scope-checked); T3 adds it to the refused options. A writer that touches nothing the path reaches still cards; that only costs Allow always.
 - Time-of-check on paths, as today.
 - The `unplainChars` belt stays on every part, quotes or not. A curl/wget URL with `?`, `&` or `#`, or any part with a quoted `|`, `;` or `$` (`grep "a|b"`), still gets a card every time. The guide says so.
