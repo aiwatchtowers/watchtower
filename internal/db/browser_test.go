@@ -23,7 +23,7 @@ func newBrowserAsk(t *testing.T, d *DB) (wb, session, ask int64) {
 
 func insertTestGrant(t *testing.T, d *DB, g BrowserGrant) {
 	t.Helper()
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.InsertBrowserGrant(tx, g) }))
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.InsertBrowserGrantTx(tx, g) }))
 }
 
 // The newer updated_at wins a domain's row; an older write changes nothing.
@@ -72,6 +72,37 @@ func TestBrowserLogins_FilterByDomains(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "example.org", got[0].Domain)
+}
+
+// Domains are keys in lower case without a trailing dot: a mixed-case or
+// dotted write, read and delete reach the same row, and a grant's domains
+// are stored the same way.
+func TestBrowserLogins_DomainCaseInsensitive(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "Example.COM.", StorageState: `{"a":1}`, Source: "session", UpdatedAt: t0}))
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "example.com", StorageState: `{"a":2}`, Source: "signin", UpdatedAt: t0.Add(time.Minute)}))
+	require.NoError(t, d.UpsertBrowserLogin(ctx, BrowserLogin{Domain: "App.Example.com", StorageState: "{}", Source: "session", UpdatedAt: t0}))
+
+	got, err := d.BrowserLoginsFor(ctx, []string{"EXAMPLE.com."})
+	require.NoError(t, err)
+	require.Len(t, got, 2, "one row per domain whatever its case")
+	assert.Equal(t, "app.example.com", got[0].Domain)
+	assert.Equal(t, "example.com", got[1].Domain)
+	assert.Equal(t, `{"a":2}`, got[1].StorageState)
+
+	require.NoError(t, d.DeleteBrowserLogin(ctx, "APP.example.COM"))
+	got, err = d.BrowserLoginsFor(ctx, []string{"example.com"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+
+	_, session, ask := newBrowserAsk(t, d)
+	insertTestGrant(t, d, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "inst-a", Domains: []string{"Example.ORG."}, CreatedAt: t0})
+	g, ok, err := d.PendingBrowserGrant(ctx, "inst-a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, []string{"example.org"}, g.Domains)
 }
 
 // A server instance sees only its own grant that has not ended.
@@ -177,7 +208,7 @@ func TestBrowserStore_BusyWriteReturnsError(t *testing.T) {
 		"delete login": func() error { return writer.DeleteBrowserLogin(ctx, "example.com") },
 		"insert grant": func() error {
 			return writer.WithTx(func(tx *sql.Tx) error {
-				return writer.InsertBrowserGrant(tx, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "i", Domains: []string{"example.com"}, CreatedAt: now})
+				return writer.InsertBrowserGrantTx(tx, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "i", Domains: []string{"example.com"}, CreatedAt: now})
 			})
 		},
 		"end grant": func() error { return writer.EndBrowserGrant(ctx, ask, now) },

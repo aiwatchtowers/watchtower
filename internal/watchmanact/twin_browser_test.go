@@ -1,6 +1,7 @@
 package watchmanact
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func (e *twinEnv) grantQuestion() (askID, itemID int64) {
 	e.t.Helper()
 	askID, itemID = e.question("Open a browser on example.com?")
 	e.must(e.db.WithTx(func(tx *sql.Tx) error {
-		return e.db.InsertBrowserGrant(tx, db.BrowserGrant{AskID: askID, SessionID: e.session, ServerInstance: "inst-a",
+		return e.db.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: askID, SessionID: e.session, ServerInstance: "inst-a",
 			Domains: []string{"example.com"}, CreatedAt: time.Now()})
 	}))
 	return askID, itemID
@@ -57,5 +58,40 @@ func TestBROWSER04_CheckErrorFailsClosed(t *testing.T) {
 	e.wantParkedUntouched(askID, itemID, failedReason(it.Error))
 	if len(e.labelled) != 0 {
 		t.Fatalf("label calls = %d, want none", len(e.labelled))
+	}
+}
+
+// The owner answers the grant ask after the twin's lookup said "grant" and
+// before its park commits: the park's transaction rechecks the ask open, so
+// the twin journals owner_first (WATCHMAN-02) and the owner's answer stays.
+func TestBROWSER04_OwnerAnswersBeforeGrantPark(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.grantQuestion()
+	it, err := e.db.LeaseArmedWatchmanItem(time.Now(), LeaseFor, nil)
+	e.must(err)
+	if it == nil || it.ID != itemID {
+		t.Fatalf("leased %+v", it)
+	}
+	j := &job{t: e.twin, parent: context.Background(), it: *it, lease: *it.LeaseUntil}
+	ask, err := e.db.GetOwnerAskByID(askID)
+	e.must(err)
+	j.ask = ask // the lease's read: still open
+	_, err = e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"answers":[{"id":"a","labels":["Allow"],"other":""}]}',
+		answered_at = '2026-12-12T08:00:00Z' WHERE id = ?`, askID)
+	e.must(err)
+	if j.notBrowserGrant(context.Background()) {
+		t.Fatal("notBrowserGrant = true for a grant ask")
+	}
+	got := e.item(itemID)
+	wantOutcome(t, got, OutcomeOwnerFirst)
+	if got.ParkReason != "" {
+		t.Fatalf("park reason = %q, want none", got.ParkReason)
+	}
+	status, ans := e.askAnswer(askID)
+	if status != "answered" || len(ans.Answers) != 1 || len(ans.Answers[0].Labels) != 1 || ans.Answers[0].Labels[0] != "Allow" {
+		t.Fatalf("ask = %s %+v, want the owner's answer", status, ans)
+	}
+	if e.decideCalls() != 0 || len(e.labelled) != 0 {
+		t.Fatalf("decide %d, label %d calls; want none", e.decideCalls(), len(e.labelled))
 	}
 }

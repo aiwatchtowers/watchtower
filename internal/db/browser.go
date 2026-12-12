@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,19 @@ func parseBrowserStamp(s string) (time.Time, error) {
 	return t, nil
 }
 
+// browserDomain is a domain as stored and matched: lower case, with no
+// trailing dot (DNS names are case-insensitive; "example.com." is the same
+// host).
+func browserDomain(d string) string { return strings.TrimSuffix(strings.ToLower(d), ".") }
+
+func browserDomains(ds []string) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = browserDomain(d)
+	}
+	return out
+}
+
 // BrowserLogin is a saved login of one registrable domain (migration 00230):
 // that domain's storage state (cookies and localStorage) as JSON.
 type BrowserLogin struct {
@@ -34,14 +48,14 @@ type BrowserLogin struct {
 
 // UpsertBrowserLogin writes the domain's saved login in one statement. The
 // newer UpdatedAt wins: a write older than the stored row changes nothing
-// (no merge of the two states).
+// (no merge of the two states). The domain is stored as browserDomain.
 func (db *DB) UpsertBrowserLogin(ctx context.Context, l BrowserLogin) error {
 	_, err := db.ExecContext(ctx, `INSERT INTO browser_logins (domain, storage_state, source, updated_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(domain) DO UPDATE SET storage_state = excluded.storage_state, source = excluded.source,
 			updated_at = excluded.updated_at
 		WHERE excluded.updated_at >= browser_logins.updated_at`,
-		l.Domain, l.StorageState, l.Source, browserStamp(l.UpdatedAt))
+		browserDomain(l.Domain), l.StorageState, l.Source, browserStamp(l.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("saving browser login: %w", err)
 	}
@@ -49,12 +63,13 @@ func (db *DB) UpsertBrowserLogin(ctx context.Context, l BrowserLogin) error {
 }
 
 // BrowserLoginsFor returns the saved logins of the given domains and of
-// their subdomains (app.example.com for example.com; never badexample.com).
+// their subdomains (app.example.com for example.com; never badexample.com),
+// matched as browserDomain.
 func (db *DB) BrowserLoginsFor(ctx context.Context, domains []string) ([]BrowserLogin, error) {
 	if len(domains) == 0 {
 		return nil, nil
 	}
-	set, err := json.Marshal(domains)
+	set, err := json.Marshal(browserDomains(domains))
 	if err != nil {
 		return nil, fmt.Errorf("encoding login domains: %w", err)
 	}
@@ -90,9 +105,10 @@ func scanBrowserLogins(rows *sql.Rows) ([]BrowserLogin, error) {
 	return out, nil
 }
 
-// DeleteBrowserLogin removes the domain's saved login.
+// DeleteBrowserLogin removes the domain's saved login (matched as
+// browserDomain).
 func (db *DB) DeleteBrowserLogin(ctx context.Context, domain string) error {
-	if _, err := db.ExecContext(ctx, `DELETE FROM browser_logins WHERE domain = ?`, domain); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM browser_logins WHERE domain = ?`, browserDomain(domain)); err != nil {
 		return fmt.Errorf("deleting browser login: %w", err)
 	}
 	return nil
@@ -110,11 +126,11 @@ type BrowserGrant struct {
 	EndedAt        time.Time
 }
 
-// InsertBrowserGrant records g inside tx, the transaction that inserts its
+// InsertBrowserGrantTx records g inside tx, the transaction that inserts its
 // ask, so the ask is never visible without its grant row (the Watchman
-// refusals key off that row).
-func (db *DB) InsertBrowserGrant(tx *sql.Tx, g BrowserGrant) error {
-	domains, err := json.Marshal(g.Domains)
+// refusals key off that row). Its domains are stored as browserDomain.
+func (db *DB) InsertBrowserGrantTx(tx *sql.Tx, g BrowserGrant) error {
+	domains, err := json.Marshal(browserDomains(g.Domains))
 	if err != nil {
 		return fmt.Errorf("encoding grant domains: %w", err)
 	}

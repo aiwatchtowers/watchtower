@@ -187,20 +187,27 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 // answers one, and never calls a model for it. A failed check fails the
 // attempt (retried); the last attempt parks with the ask left open too, so
 // an unknown ask is never read as "not a grant" nor answered with the
-// failure.
+// failure. Both parks recheck the ask open in their transaction
+// (keepAskOpen): an owner who answered meanwhile is journalled owner_first
+// (WATCHMAN-02).
 func (j *job) notBrowserGrant(ctx context.Context) bool {
 	grant, err := j.t.d.DB.IsBrowserGrantAsk(ctx, j.it.RefID)
 	switch {
 	case err != nil:
+		// Presetting j.parked is load-bearing: it routes fail's last attempt
+		// to finishParked (the ask left open) instead of j.park, which would
+		// answer a possible grant ask with the failure.
 		o := j.outcome(OutcomeParked)
 		o.ParkReason = failedReason(watchman.Clip(err.Error(), errorTextLimit))
 		j.parked = &o
+		j.keepAskOpen = true
 		j.fail(ctx, err)
 		return false
 	case grant:
 		o := j.outcome(OutcomeParked)
 		o.ParkReason = reasonBrowserGrant
 		j.parked = &o
+		j.keepAskOpen = true
 		j.finishParked(ctx, o)
 		return false
 	}

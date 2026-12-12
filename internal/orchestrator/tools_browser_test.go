@@ -17,7 +17,7 @@ func (fx *toolFx) grantAsk(s int64) int64 {
 	fx.t.Helper()
 	ask := newAsk(fx.t, fx.d, fx.wb, s, "Open a browser on example.com?", "pick")
 	require.NoError(fx.t, fx.d.WithTx(func(tx *sql.Tx) error {
-		return fx.d.InsertBrowserGrant(tx, db.BrowserGrant{AskID: ask, SessionID: s, ServerInstance: "inst-a",
+		return fx.d.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: ask, SessionID: s, ServerInstance: "inst-a",
 			Domains: []string{"example.com"}, CreatedAt: time.Now()})
 	}))
 	return ask
