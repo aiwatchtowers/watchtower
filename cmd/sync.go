@@ -998,6 +998,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// The daemon's one connection holds the page cache every cycle reads
 	// through; other long-lived processes let theirs close when idle.
 	database.KeepConnectionWarm()
+	// That cache is sized to the file (64–512 MiB) on an encrypted database,
+	// whose reads the OS cache would decrypt again every cycle (spec §5.5).
+	database.SetCacheBudget(db.CacheDaemon)
 	// The daemon writes its own LLM calls straight to llm_calls; every other
 	// process spools them for phaseLLMLedger to import.
 	llmusage.SetSink(db.LLMCallSink{DB: database})
