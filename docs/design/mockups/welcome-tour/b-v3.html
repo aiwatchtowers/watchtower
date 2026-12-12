@@ -739,6 +739,10 @@ function playFlow(fi){stopFlow();const f=CAT.flows[fi],run={stop:false};flowRun=
  let d=`M${H[0]}`;const acc=[0];const probe=el('path',{fill:'none'},gFlow);
  for(let k=1;k<pts.length;k++){if(pts[k]!==pts[k-1])d+=`Q${ctl(H[k-1],H[k])} ${H[k]}`;probe.setAttribute('d',d);acc.push(probe.getTotalLength());}probe.remove();
  const trail=el('path',{d,fill:'none',stroke:'#ffffff','stroke-opacity':.5,'stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round',filter:'url(#glow)'},gFlow);
+ /* the trail stops at the rim: only the ball goes inside a module */
+ {const df=svg.querySelector('defs');df.querySelector('#trailMask')?.remove();const mk=el('mask',{id:'trailMask',maskUnits:'userSpaceOnUse',x:-200,y:-200,width:1400,height:1300},df);
+  el('rect',{x:-200,y:-200,width:1400,height:1300,fill:'#fff'},mk);[...new Set(ids)].forEach(id=>{const k=ids.indexOf(id);el('circle',{cx:pts[k][0],cy:pts[k][1],r:RR[k]+1,fill:'#000'},mk);});
+  trail.setAttribute('mask','url(#trailMask)');}
  const L=Math.max(1,trail.getTotalLength());trail.style.strokeDasharray=L;trail.style.strokeDashoffset=L;
  const gSrc=el('g',{},gFlow);
  const dot=el('circle',{r:8,fill:'#fff',filter:'url(#glow)'},gFlow);
