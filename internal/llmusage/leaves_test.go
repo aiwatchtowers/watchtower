@@ -24,6 +24,7 @@ var knownNonLLMExec = map[string]string{
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
 	"agentfiles.WorktreeRoots":           "git worktree list",
 	"agentbrowser.systemRequirements":    "node --version probe for the agent browser's requirements, no model call",
+	"agentbrowser.runCommand":            "runs macOS `security find-generic-password` to read a browser's Safe Storage key for the cookie import, no model call",
 	"auth.IsCertTrusted":                 "security verify-cert on the local TLS certificate",
 	"auth.OpenBrowser":                   "opens the OAuth URL in the browser (open / xdg-open)",
 	"auth.TrustCert":                     "security import / add-trusted-cert of the local TLS certificate",
