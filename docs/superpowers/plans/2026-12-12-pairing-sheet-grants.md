@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Before Link the grant box is read-only; grants change only after Link, through the existing `hub allow` (D5).
-- Copy, verbatim: box title "After Link, this phone"; caption "You can allow the rest after Link, here or in Settings → Mobile."; request mark "The phone asks for it"; "Needs typing"; "Loading…"; "Work alerts: on (set on the phone)" / "Work alerts: off (set on the phone)"; "In touch <age> · <model> · Watchtower <version>".
+- Copy, verbatim (mockup frames 1–2): box title "After Link, this phone"; row captions "Sees this Mac's board and sessions", "Chat" with "Ask the AI from the phone", "Typing into sessions", "Starting sessions", "Permission prompts" with "Approve commands, one at a time"; linked step title "Linked <name>", sub-line "It shows this Mac's board and sessions now.", box title "What <name> may do" (the grant rows there keep today's Settings copy); caption "You can allow the rest after Link, here or in Settings → Mobile."; request mark "The phone asks for it"; "Needs typing"; "Loading…"; "Work alerts: on (set on the phone)" / "Work alerts: off (set on the phone)"; "In touch <age> · <model> · Watchtower <version>".
 - Device ids are compared case-insensitively everywhere (`COLLATE NOCASE` in SQL, `caseInsensitiveCompare` in Swift).
 - New JSON keys are additive; Swift decodes them with `decodeIfPresent` (older hub = lines absent).
 - No push state of our own: the Alerts line is today's `alertsLine` until #2837 replaces it.
@@ -38,9 +38,11 @@
 - Modify: `internal/hub/link/hello.go` (`pendingDevice.appVersion`, `pendingColumns`, insert), `internal/hub/link/keybox.go` (pass `Model`, `AppVersion` to `LinkDevice`), `internal/hub/link/device_record.go:200` (UPDATE sets `model`, `app_version`)
 - Modify: `internal/hub/actions/processor.go:57` (`Config.Contact`), `processor.go:636`, `device_record.go:68`, `order.go:336` (pass the device id)
 - Modify: `internal/hub/runtime.go:180-184,379,664-672` (`noteContact`, per-device maps), `internal/hub/desktop_facts.go:162-180` (`savePhoneContact`)
-- Modify: `cmd/hub_link.go:41-74,415-430` (`hubPhoneJSON`, `hubPhone()`), `cmd/hub_link.go:716-745` (`hubPairSAS`)
+- Modify (the `sas` path, end to end): `internal/hub/link/events.go:29` (`PairEvent.TypingRequested`), `internal/hub/link/hello.go:181` (the `EventSAS` emit sets it from the pending request's `typingRequested`; the hello result `out` carries it), `internal/hub/control.go:176-195,425` (control response field `TypingRequested bool \`json:"typing_requested,omitempty"\``, copied from the event), `cmd/hub_link.go:716-745` (`hubPairSAS.TypingRequested`, from the control answer `a`)
+- Modify: `cmd/hub_link.go:41-74,415-430` (`hubPhoneJSON`, `hubPhone()`)
+- Migration note: `pending_devices.app_version` is not named in the spec; it is required so the hello's version reaches `LinkDevice` (keybox reads the pending row), same as `model` today.
 - Modify: `internal/hub/state/columns_test.go` (`sidecarColumns`)
-- Test: `internal/hub/state/contacts_test.go`, `internal/hub/link/relink_facts_test.go`, `internal/hub/link/device_record_test.go`, `internal/hub/desktop_facts_test.go`, `cmd/hub_test.go`, `cmd/hub_link_test.go`
+- Test: `internal/hub/state/contacts_test.go`, `internal/hub/link/relink_facts_test.go`, `internal/hub/link/device_record_test.go`, `internal/hub/link` events test, `internal/hub/control_test.go`, `internal/hub/desktop_facts_test.go`, `cmd/hub_test.go`, `cmd/hub_status_relay_test.go`, `cmd/hub_link_test.go`
 
 **Interfaces:**
 - Produces (consumed by Task 2/3 through JSON only):
@@ -84,9 +86,9 @@
 
 - [ ] **Step 12: Run** `go test ./internal/hub/...` — expect PASS (`desktop_facts_test`, `away_watch_test` unchanged).
 
-- [ ] **Step 13: Write the failing CLI tests.** In `cmd/hub_test.go` extend one `hubPhonesByID` case: a device with model, version, last contact, `work_alerts_off = 1` → the JSON phone has `"model"`, `"app_version"`, `"last_contact_at"` (RFC 3339 UTC), `"work_alerts_off": true`; a bare device has none of the three string keys and `"work_alerts_off": false`. In `cmd/hub_link_test.go` the `sas` line case asserts `"typing_requested": true` for a hello with `TypingRequested`; update whole-line comparisons in `hub_link_test.go` / `hub_pair_tty_test.go`.
+- [ ] **Step 13: Write the failing CLI tests.** `internal/hub/link`: `TestSASEventCarriesTypingRequested` — a hello with `TypingRequested: true` that waits for the owner emits `PairEvent{Kind: EventSAS, TypingRequested: true}`; false for a hello without it. `internal/hub/control_test.go`: the pair stream's sas answer for that event has `"typing_requested": true`. In `cmd/hub_test.go` extend one `hubPhonesByID` case: a device with model, version, last contact, `work_alerts_off = 1` → the JSON phone has `"model"`, `"app_version"`, `"last_contact_at"` (RFC 3339 UTC), `"work_alerts_off": true`; a bare device has none of the three string keys and `"work_alerts_off": false`. In `cmd/hub_link_test.go` the `sas` line case asserts `"typing_requested": true` for a hello with `TypingRequested`; update whole-line comparisons in `hub_link_test.go` / `hub_pair_tty_test.go`. `cmd/hub_status_relay_test.go` (reads phones from `hub status --json`): run it unchanged; it must still pass, since the keys are additive.
 
-- [ ] **Step 14: Run** `go test ./cmd -run 'Hub'` — expect FAIL; then implement in `hubPhoneJSON`/`hubPhone()` (`omitempty` on the three) and `hubPairSAS.TypingRequested` (`json:"typing_requested"`, from the pending request); run again — expect PASS.
+- [ ] **Step 14: Run** `go test ./internal/hub/link ./internal/hub -run 'SASEvent|Pair' && go test ./cmd -run 'Hub'` — expect FAIL; then implement the `sas` path listed under Files (event → control response → `hubPairSAS.TypingRequested`, `json:"typing_requested"`, always present on the line) and `hubPhoneJSON`/`hubPhone()` (`omitempty` on the three strings); run again — expect PASS.
 
 - [ ] **Step 15: Lint and commit.** `make lint-diff` clean. Commit `feat(hub): per-phone model, app version and last contact (#2865)`.
 
@@ -102,20 +104,20 @@
 **Interfaces:**
 - Produces:
   - `MobileHubCLI.Phone`: `model: String?`, `appVersion: String?`, `lastContactAt: Date?`, `workAlertsOff: Bool?` (all `decodeIfPresent`; keys `model`, `app_version`, `last_contact_at`, `work_alerts_off`).
-  - `MobileSettingsModel.PhoneRow`: `var workAlertsLine: HubLine?`, `var inTouchLine: HubLine?`.
+  - `MobileSettingsModel.PhoneRow`: `var workAlertsLine: HubLine?`, `var inTouchLine: HubLine?`, both appended to the existing `indicatorLines` (`MobileSettingsModel+Indicators.swift:120`) after `alertsLine`: `[mailboxLine, updatesLine, undeliveredLine, alertsLine, workAlertsLine, inTouchLine]`. They render where `indicatorLines` render today, above the grant grid (`MobileSettingsView.swift:318`), as mockup frame 3 draws; no second view, so Alerts appears once.
   - `MobileSettingsModel.phoneRow(id: String) -> PhoneRow?` — case-insensitive lookup in the current `.phones` state (nil in any other state).
-  - `struct MobilePhoneStatusLines: View { let row: MobileSettingsModel.PhoneRow }` — alerts, work alerts, in touch, in that order (used by Task 3).
 
 - [ ] **Step 1: Write the failing tests.**
   - `testDecodesDeviceFacts`: JSON with the four keys → fields set; `last_contact_at` `"2026-12-12T10:00:00Z"` decodes to that date.
   - `testDecodesOldHubWithoutFacts`: today's JSON fixture → all four nil, no throw.
   - `testWorkAlertsLine`: `workAlertsOff == true` → "Work alerts: off (set on the phone)"; `false` → "Work alerts: on (set on the phone)"; nil → no line.
   - `testInTouchLineParts`: with `now` fixed: all three → "In touch 5 min ago · iPhone 18 Pro · Watchtower 0.31.0"; only model → "iPhone 18 Pro"; only version and contact → "In touch 5 min ago · Watchtower 0.31.0"; none → nil. The age uses the model's existing relative-time formatter for the Settings rows (find it in `MobileSettingsModel+Copy.swift`; if none, `RelativeDateTimeFormatter` with `.abbreviated` style and the model's injected `now`).
+  - `testIndicatorLinesOrderAndNoDuplicateAlerts`: a row with alerts, work alerts and contact → `indicatorLines` texts are alerts, work alerts, in touch, each once.
   - `testPhoneRowLookupIsCaseInsensitive`: `phoneRow(id: "abc-1")` finds the row `"ABC-1"`.
 
 - [ ] **Step 2: Run** `make test-swift FILTER='MobileSettings|MobileHubCLI'` — expect FAIL.
 
-- [ ] **Step 3: Implement** the fields, the two lines in `withIndicators` next to `alertsLine` (same `HubLine` style, secondary tone), `phoneRow(id:)`, and `MobilePhoneStatusLines` used in `MobilePhoneRow` under the grant grid.
+- [ ] **Step 3: Implement** the fields, the two lines in `withIndicators` next to `alertsLine` (same `HubLine` style, secondary tone), the extended `indicatorLines`, and `phoneRow(id:)`. `MobilePhoneRow` needs no view change: it already renders `indicatorLines` above the grid.
 
 - [ ] **Step 4: Run** `make test-swift FILTER='MobileSettings|MobileHubCLI'` — expect PASS.
 
@@ -134,7 +136,7 @@
 - Test: new `WatchtowerDesktop/Tests/.../PairingSheetGrantsTests.swift`; `MobilePairingModelTests.swift`
 
 **Interfaces:**
-- Consumes: `MobileSettingsModel.phoneRow(id:)`, `MobilePhoneStatusLines` (Task 2); Task 1's `sas` keys `device_id`, `typing_requested`.
+- Consumes: `MobileSettingsModel.phoneRow(id:)`, `PhoneRow.indicatorLines` rendered by the existing `MobileIndicatorLines(lines:)` (Task 2); Task 1's `sas` keys `device_id`, `typing_requested`.
 - Produces:
   - `MobilePairingModel.Step.sas(code: String, phone: String, deviceID: String, typingRequested: Bool)`, `.linked(phone: String, deviceID: String)` (existing associated values kept, new ones added).
   - `struct PairingGrantsPreview: Equatable { let chat, typing, startSessions, permissions: Bool; let typingRequested: Bool; let relink: Bool }` and `static func make(deviceID: String, typingRequested: Bool, stored: MobileSettingsModel.PhoneRow?) -> PairingGrantsPreview` — `stored == nil` → new phone (chat on, rest off); else the stored grants, `startSessions` shown off when typing is off.
@@ -149,11 +151,12 @@
   - `testLinkedRowMissingShowsLoading`: after `linked`, lookup nil → the sheet's linked state reports `grants == nil` ("Loading…"); `onLinked` was called once.
   - `testLinkedRowAppearsOnRefresh`: lookup returns nil then the row after `onLinked` → row shown.
   - `testLinkedRowMatchesIdCaseInsensitively`: `linked` id lower-case, row upper-case → found.
+  - `testGrantFailureShowsInSheet`: on the linked step, Allow… through `MobilePhoneGrantsView` with a hub CLI fake that fails → the sheet shows the same `couldNotChange` error the Settings row shows (reuse the failing fake from `MobileSettingsModelTests`' grant-failure case).
   - In `MobilePairingModelTests`: `testFailedStepShowsNoGrantBox` — the stream ends after `sas` → step `.failed`, no preview.
 
 - [ ] **Step 2: Run** `make test-swift FILTER='MobilePairing|PairingSheetGrants'` — expect FAIL.
 
-- [ ] **Step 3: Implement.** Move the grant `Grid` and Chat switch from `MobilePhoneRow` into `MobilePhoneGrantsView(model:row:)` unchanged (same Allow… confirmation, Revoke, `couldNotChange` error); the row uses it. The sheet's sas step renders `PairingGrantsPreview` read-only under the code (rows: "Sees this Mac's board and sessions" Yes; Chat; Typing into sessions with the blue "The phone asks for it" when requested; Starting sessions with "Needs typing" when typing is off; Permission prompts), then the caption. The linked step calls `onLinked` once, then shows `MobilePhoneGrantsView` + `MobilePhoneStatusLines` for `phoneLookup(deviceID)`, or "Loading…" while nil (it re-renders when the settings model's state changes, since both are `@Observable`). Done stays enabled throughout.
+- [ ] **Step 3: Implement.** Move the grant `Grid` and Chat switch from `MobilePhoneRow` into `MobilePhoneGrantsView(model:row:)` unchanged (same Allow… confirmation, Revoke, `couldNotChange` error); the row uses it. The sheet's sas step renders `PairingGrantsPreview` read-only under the code (rows: "Sees this Mac's board and sessions" Yes; Chat; Typing into sessions with the blue "The phone asks for it" when requested; Starting sessions with "Needs typing" when typing is off; Permission prompts), then the caption. The linked step calls `onLinked` once, then shows, under the title "What <name> may do", `MobilePhoneGrantsView` then `MobileIndicatorLines(lines: row.indicatorLines)` for `phoneLookup(deviceID)` (mockup frame 2 order: grants, then lines), or "Loading…" while nil (it re-renders when the settings model's state changes, since both are `@Observable`). Done stays enabled throughout.
 
 - [ ] **Step 4: Run** `make test-swift FILTER='MobilePairing|MobileSettings|PairingSheetGrants'` — expect PASS (`MobileSettingsChatToggleTests` included in the `MobileSettings` match).
 
