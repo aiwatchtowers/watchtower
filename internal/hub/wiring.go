@@ -305,6 +305,9 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
 		Orchestrator:   orch,
+
+		PlanUsageEnabled: o.PlanUsageEnabled,
+		UsageSpend:       o.UsageSpend,
 	})
 	if err != nil {
 		w.close()

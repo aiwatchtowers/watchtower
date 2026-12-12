@@ -91,6 +91,11 @@ type Config struct {
 	// orchestrator_chat (only under "allowed"; its Grant is the hub state's
 	// AnyChatPhone, its Now this Config's).
 	Orchestrator *OrchestratorOptions
+	// PlanUsageEnabled (nil = enabled) and UsageSpend (nil = no spend) are
+	// the usage source's plan limits setting and AI spend (#2819),
+	// published only under "allowed".
+	PlanUsageEnabled func() (bool, error)
+	UsageSpend       func(ctx context.Context, now time.Time) (UsageSpend, error)
 }
 
 // Set is the hub's sources and what the runtime must start and tell.
@@ -176,6 +181,9 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"meeting_transcripts":       {"calendar_event", "meeting_transcript"},
 	"meeting_recaps":            {"meeting_transcript"},
 	"agent_actions":             {slices.KindChatList, slices.KindChatFeed, slices.KindTuneFeed},
+	"plan_usage_status":         {slices.KindUsage},
+	"codex_plan_usage_status":   {slices.KindUsage},
+	"llm_calls":                 {slices.KindUsage},
 }))
 
 // orchestratorTables are the tables the orchestrator slices read (#2731):
@@ -220,8 +228,9 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 //   - allowed: those plus calendar events, meeting transcripts, recording
 //     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search), the
 //     Inbox (inbox_folder, inbox_card, inbox_brief_day, when InboxFeed is
-//     set) and the orchestrator chat (orchestrator_chat, when Orchestrator
-//     is set): company data, so never under workbench_only;
+//     set), the orchestrator chat (orchestrator_chat, when Orchestrator
+//     is set) and the plan limits and AI spend (usage): company data, so
+//     never under workbench_only;
 //   - any other mode (off, unknown): nothing; unknown modes fail closed on
 //     purpose, so a mistyped policy never widens what the phone sees.
 //
@@ -334,6 +343,7 @@ func All(c Config) (*Set, error) {
 		if c.Orchestrator != nil {
 			set.Sources = append(set.Sources, OrchestratorChat(c.DB, orch))
 		}
+		set.Sources = append(set.Sources, Usage(UsageOptions{DB: c.DB, PlansEnabled: c.PlanUsageEnabled, Spend: c.UsageSpend, Now: now}))
 	}
 	return set, nil
 }
