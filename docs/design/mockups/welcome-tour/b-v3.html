@@ -239,7 +239,7 @@ LIFE.com=(()=>{const g=el('g',{},gLife);const z=Zp('com');const P=[];let last=0;
  /* sources sit just outside the rim; their channels run in across the board to the modules that read them */
  /* loose fibres: every module gathers channels from all along the rim, so each one is long and they tangle a little */
  const SRC=[];const KI={};KIND.forEach((k,ki)=>k[2].forEach(id=>(KI[id]=KI[id]||[]).push(ki)));
- const F=[];z.mods.forEach((id,mi)=>{const[tx,ty]=POS[id];const n=CORE.has(id)?9:6;for(let k=0;k<n;k++){
+ const F=[];z.mods.forEach((id,mi)=>{const[tx,ty]=POS[id];const n=CORE.has(id)?6:4;for(let k=0;k<n;k++){
    const ki=KI[id][k%KI[id].length];const col=KIND[ki][1];
    const ma=Math.atan2(ty-CY,tx-CX)*180/Math.PI;let a,tries=0;do{a=rnd(z.a0+3,z.a1-3);tries++;}while(Math.abs(((a-ma+540)%360)-180)<22&&tries<40);
    const[sx,sy]=pt(R1-3,a);const[c1x,c1y]=pt(R1-rnd(60,120),a+rnd(-8,8));
