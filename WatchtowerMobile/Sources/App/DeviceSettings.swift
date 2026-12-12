@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import os
+import UserNotifications
 import WatchtowerSync
 
 /// This phone's identity once it is linked to a Mac: everything its
@@ -48,6 +49,12 @@ final class DeviceSettings {
         didSet { alertDefaults.set(workAlerts, forKey: Keys.workAlerts) }
     }
 
+    /// iOS notifications are off for Watchtower (the permission is denied): the `device` record's `notifications_off`
+    /// and Settings' line. nil is unknown (never asked, or not read yet). Phone-wide like `workAlerts`: the app
+    /// root hands every hub's settings the same answer (`noteNotificationPermission`). The last answer is kept, so a
+    /// relaunch that reads the same one has nothing to send.
+    private(set) var notificationsOff: Bool? // swiftlint:disable:this discouraged_optional_boolean
+
     /// Why a toggle went back: its write failed. Cleared once that
     /// setting saves; another setting's save leaves it.
     private(set) var lastError: String?
@@ -89,6 +96,7 @@ final class DeviceSettings {
         static let workAlerts = "notifications.workAlerts"
         /// The earlier "New asks" switch: its value carries over once.
         static let legacyNewAskAlerts = "notifications.newAsks"
+        static let notificationsOff = "notifications.off"
         let typingRequested: String
         let startSessions: String
         let permissionsRequested: String
@@ -127,6 +135,7 @@ final class DeviceSettings {
         permissionsRequested = defaults.object(forKey: keys.permissionsRequested) as? Bool
             ?? defaults.object(forKey: unlinked.permissionsRequested) as? Bool ?? false
         workAlerts = Self.loadWorkAlerts(alertDefaults: alertDefaults, legacy: defaults)
+        notificationsOff = alertDefaults.object(forKey: Keys.notificationsOff) as? Bool
     }
 
     /// The phone-wide alerts switch. Without a value of its own it takes the old "New asks" one (from either
@@ -253,12 +262,46 @@ final class DeviceSettings {
     /// since a relay route's save only queues.
     @discardableResult
     func sendWorkAlertsChange() async -> Bool {
-        guard reportsWorkAlertsOff, linkedDevice != nil else { return false }
+        guard reportsWorkAlertsOff else { return false }
+        return await queueOwedWrite("alerts switch")
+    }
+
+    /// The notification permission as the phone read it (at launch and on each return to the foreground). The
+    /// answer maps to `notificationsOff`: denied is true; authorized, provisional and ephemeral are false; not
+    /// determined is unknown, so nothing is said. A different answer is sent in a new `device` record, queued behind the
+    /// other writes, which each send the value current when they run (so a racing toggle never erases it). A failed
+    /// write (the hub is offline, the save is refused) clears the last write's stamp and the next return writes
+    /// again (`touchIfStale`); no error is shown, the permission being the phone's. Unlinked, the answer is only kept
+    /// and the link flow's record carries it. An unchanged answer sends nothing.
+    func noteNotificationPermission(_ status: UNAuthorizationStatus) async {
+        let value: Bool? = switch status { // swiftlint:disable:this discouraged_optional_boolean
+        case .denied: true
+        case .authorized, .provisional, .ephemeral: false
+        case .notDetermined: nil
+        @unknown default: nil
+        }
+        guard value != notificationsOff else { return }
+        let changed = value != nil
+        notificationsOff = value
+        if let value {
+            alertDefaults.set(value, forKey: Keys.notificationsOff)
+        } else {
+            alertDefaults.removeObject(forKey: Keys.notificationsOff)
+        }
+        guard changed, await queueOwedWrite("notification permission") else { return }
+        await sendAfterWrite?()
+    }
+
+    /// Queues a `device` record write behind the others, for a choice that is the phone's own: a failure is logged
+    /// and clears the last write's stamp, so the next return to the foreground sends it. Returns whether a write ran
+    /// (a link is there to write to).
+    private func queueOwedWrite(_ what: String) async -> Bool {
+        guard linkedDevice != nil else { return false }
         let prior = lastWrite
         let write = Task { [weak self] in
             await prior?.value
             guard let self, await writeDeviceRecord() != nil else { return }
-            Self.logger.warning("alerts switch not sent; the next return to the foreground tries again")
+            Self.logger.warning("\(what, privacy: .public) not sent; the next return to the foreground tries again")
             defaults.removeObject(forKey: keys.lastDeviceWrite)
         }
         lastWrite = write
@@ -288,7 +331,8 @@ final class DeviceSettings {
             permissionsRequested: permissionsRequested,
             seenAt: unlinked ? nil : now,
             updatedAt: now,
-            workAlertsOff: reportsWorkAlertsOff && !workAlerts
+            workAlertsOff: reportsWorkAlertsOff && !workAlerts,
+            notificationsOff: notificationsOff
         )
     }
 

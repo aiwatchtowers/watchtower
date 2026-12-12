@@ -460,6 +460,134 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertEqual(typing?.workAlertsOff, true, "any later write keeps saying it")
     }
 
+    private func linkedSettings(_ transport: SpyTransport, defaults: UserDefaults? = nil) throws -> DeviceSettings {
+        let settings = DeviceSettings(
+            transport: try TestPhone.transport(over: transport), defaults: try defaults ?? makeDefaults(), hubID: TestHub.acme
+        )
+        settings.linkedDevice = device
+        return settings
+    }
+
+    /// Denied after authorized: one write saying `true`; the same status again writes nothing.
+    func testNotificationsOffWrittenOnChange() async throws {
+        let transport = SpyTransport()
+        let settings = try linkedSettings(transport)
+        await settings.noteNotificationPermission(.authorized)
+        var writes = try await deviceWrites(transport)
+        XCTAssertEqual(writes.map(\.notificationsOff), [false], "the first answer is written once")
+
+        await settings.noteNotificationPermission(.denied)
+        writes = try await deviceWrites(transport)
+        XCTAssertEqual(writes.map(\.notificationsOff), [false, true])
+        XCTAssertEqual(settings.notificationsOff, true)
+
+        await settings.noteNotificationPermission(.denied)
+        await settings.noteNotificationPermission(.denied)
+        writes = try await deviceWrites(transport)
+        XCTAssertEqual(writes.count, 2, "an unchanged status sends nothing")
+
+        for status in [UNAuthorizationStatus.provisional, .ephemeral] {
+            await settings.noteNotificationPermission(.denied)
+            await settings.noteNotificationPermission(status)
+            XCTAssertEqual(settings.notificationsOff, false, "\(status) lets alerts show")
+        }
+    }
+
+    /// Never asked: unknown, so no write and no key; a relaunch with the same answer writes nothing either.
+    func testNotDeterminedSendsNothing() async throws {
+        let transport = SpyTransport()
+        let defaults = try makeDefaults()
+        let settings = try linkedSettings(transport, defaults: defaults)
+        await settings.noteNotificationPermission(.notDetermined)
+        let saves = await transport.saves
+        XCTAssertTrue(saves.isEmpty)
+        XCTAssertNil(settings.notificationsOff)
+        let payload = try XCTUnwrap(settings.devicePayload())
+        XCTAssertNil(payload.notificationsOff)
+        let bytes = try XCTUnwrap(String(bytes: try RelayCoder.makeEncoder().encode(payload), encoding: .utf8))
+        XCTAssertFalse(bytes.contains("notifications_off"))
+
+        await settings.noteNotificationPermission(.denied)
+        let relaunched = try linkedSettings(transport, defaults: defaults)
+        XCTAssertEqual(relaunched.notificationsOff, true, "the last answer survives a relaunch")
+        await relaunched.noteNotificationPermission(.denied)
+        let after = try await deviceWrites(transport)
+        XCTAssertEqual(after.count, 1, "the relaunch read the same answer: nothing to say")
+    }
+
+    /// A failed write (the hub is offline when the permission changes) is owed to the next foreground, and the
+    /// phone never shows an error for it.
+    func testNotificationsOffRewrittenAfterFailedWrite() async throws {
+        let transport = SpyTransport(failingSaves: [1])
+        let settings = try linkedSettings(transport)
+        await settings.touchIfStale()
+        await settings.noteNotificationPermission(.denied)
+        var saves = await transport.saves
+        XCTAssertEqual(saves.count, 2, "the second save failed")
+        XCTAssertNil(settings.lastError)
+
+        await settings.touchIfStale()
+        saves = await transport.saves
+        XCTAssertEqual(saves.count, 3, "the next foreground writes again")
+        let last = try await deviceWrites(transport).last
+        XCTAssertEqual(last?.notificationsOff, true)
+    }
+
+    /// Any other writer of the record (a toggle) carries the value, so a racing toggle never erases it.
+    func testAToggleWriteCarriesNotificationsOff() async throws {
+        let transport = SpyTransport()
+        let settings = try linkedSettings(transport)
+        await settings.noteNotificationPermission(.denied)
+        await settings.setTypingRequested(true)
+        let last = try await deviceWrites(transport).last
+        XCTAssertEqual(last?.notificationsOff, true)
+    }
+
+    /// The hub reads an absent key as false: a keep-awake touch, a relink record and an unlink record all still say true.
+    func testEveryRewriteWhileOffStillCarriesTheFlag() async throws {
+        let transport = SpyTransport()
+        let defaults = try makeDefaults()
+        let settings = try linkedSettings(transport, defaults: defaults)
+        await settings.noteNotificationPermission(.denied)
+        defaults.removeObject(forKey: "hub.\(TestHub.acme).device.lastWriteAt")
+        await settings.touchIfStale()
+        let touched = try await deviceWrites(transport).last
+        XCTAssertEqual(touched?.notificationsOff, true)
+
+        let relink = settings.devicePayload(for: device, linkNonce: "nonce", unlinked: false, now: Date())
+        XCTAssertEqual(relink.notificationsOff, true)
+        let unlink = settings.devicePayload(for: device, linkNonce: nil, unlinked: true, now: Date())
+        XCTAssertEqual(unlink.notificationsOff, true)
+
+        let fresh = try linkedSettings(SpyTransport(), defaults: defaults)
+        XCTAssertEqual(fresh.devicePayload()?.notificationsOff, true, "a relaunched app, before its read, still says it")
+    }
+
+    /// The line shows only while notifications are off; its copy is the mockup's.
+    func testNotificationsOffBannerShown() async throws {
+        XCTAssertEqual(
+            WorkAlertsCopy.notificationsOff, "Notifications are off for Watchtower in iOS Settings, so alerts can't show."
+        )
+        XCTAssertEqual(WorkAlertsCopy.openSettings, "Open Settings")
+        let settings = try linkedSettings(SpyTransport())
+        XCTAssertFalse(SettingsView.showsNotificationsOffLine(settings))
+        await settings.noteNotificationPermission(.denied)
+        XCTAssertTrue(SettingsView.showsNotificationsOffLine(settings))
+        await settings.noteNotificationPermission(.authorized)
+        XCTAssertFalse(SettingsView.showsNotificationsOffLine(settings))
+    }
+
+    /// The permission is the phone's: every Mac's settings hear it, read when the app becomes active.
+    func testBecomingActiveReadsThePermissionForEveryMac() async throws {
+        let root = try makeMacsRoot([macLink(TestHub.acme, "Acme Mac"), macLink(TestHub.home, "Home Mac")], active: TestHub.acme)
+        root.notificationStatus = { .denied }
+        root.becameActive()
+        await root.notificationNote?.value
+        for hubID in [TestHub.acme, TestHub.home] {
+            XCTAssertEqual(root.env.session(hubID)?.deviceSettings.notificationsOff, true, hubID)
+        }
+    }
+
     /// The spy counts every save call: the in-memory transport collapses
     /// repeated saves of one record name, so it could not see a double write.
     func testTypeIntoSessionsWritesTypingRequestedOnceOnARepeatedToggle() async throws {

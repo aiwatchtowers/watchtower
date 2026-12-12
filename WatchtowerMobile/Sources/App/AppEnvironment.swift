@@ -402,6 +402,15 @@ final class AppEnvironment {
         }
         endWork?()
     }
+    /// The phone-wide notification permission: every hub's settings hear it, each sending it to its own Mac in its
+    /// `device` record when it changed (`DeviceSettings.noteNotificationPermission`, which also sends a relay route's
+    /// queue). One hub at a time.
+    func noteNotificationPermission(_ status: UNAuthorizationStatus) async {
+        for session in sessions.values {
+            await session.deviceSettings.noteNotificationPermission(status)
+        }
+    }
+
     var workbenchReplica: WorkbenchReplicaModel { activeSession.workbenchReplica }
     var calendarReplica: CalendarReplicaModel { activeSession.calendarReplica }
     var chats: ChatsCenter { activeSession.chats }
