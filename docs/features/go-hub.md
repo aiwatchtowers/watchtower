@@ -1000,10 +1000,14 @@ One action kind carries Watchman's tower commands (`handlers/watchman_act.go`): 
 the command's generated request. `watchmanCommands` is a closed table command → grant (`permissions` or `chat`) and
 idempotency; `watchman.settings_set` and `watchman.merged` are in it, both `permissions` and idempotent, and a new command
 is one more row. The handler reads the device row at each call and passes the grants it holds in `tower.Origin.Grants`.
+The console chat's taps (#2811, orchestrator spec §6.6) are four more rows: `orchestrator.undo` and `orchestrator.confirm`
+need `permissions`, `orchestrator.clear` and `orchestrator.now_refresh` need `chat`; only `clear` is idempotent, so a hub
+stopped before the outcome of `undo`, `confirm` or `now_refresh` answers `outcome_unknown` instead of running it again.
 
 - **Refusals**, nothing written: a missing grant `device_not_allowed`; an unreadable device row `write_failed`; a command
   outside the table, no tower or `MobileSync` `off` `not_supported`; unreadable params `invalid_params`. The tower's own
-  refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind.
+  refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind for the `watchman.*`
+  rows; any policy but `allowed` refuses an `orchestrator.*` row `not_supported` (the chat on the phone is off).
 - **No result when applied.** The processor repeats a stored outcome without asking the handler, so after a revoke it would
   still hand out what the result held (`prev`, the old goal).
 - **A 10-minute window** (`watchmanActMaxAge`, the whole kind): a save made while the Mac was away is answered `expired`
@@ -1175,8 +1179,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
-  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
-  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`, optional `drafted_from` (as on a hand-over: a legacy session's first goal drafted from its target) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed`, `drafted_from`, `drafted_criteria` (string list: the criteria the draft wrote; absent or null marks every new criterion drafted, a non-list is `invalid_params`) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`, optional `drafted_from` (as on a hand-over: a legacy session's first goal drafted from its target), optional `drafted_criteria` (as on a hand-over) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
   | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
   | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
