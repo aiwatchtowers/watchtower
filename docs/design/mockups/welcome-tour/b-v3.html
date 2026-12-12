@@ -731,6 +731,11 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   codex:{t:'Codex',c:K,f:['Through the Codex CLI','Reserve: takes over at a limit','Your own subscription']},
   icloud:{t:'iCloud',c:C,f:['Free, your own private iCloud','Off until you turn on Mobile sync','Sealed end to end; Apple sees ciphertext','Pair with a 4-digit code on the Mac','Tens of seconds per change']},
   relay:{t:'Relay',c:A,f:['Under a second; changes show as you tap','Chat with your AI from the phone','Needed for headless towers and Nightwatch','Pushed alerts, one iPhone for up to three Macs','We see sizes and timing, never content','Phones prove themselves with App Attest']},
+  'phone-asks':{t:'Asks',c:C,f:['Everything waiting on you, one tap away','Approve, answer, pick an option','Alerts when an agent needs you']},
+  'phone-wb':{t:'Workbench',c:C,f:['Boards and targets','Live agent sessions','Approve permission prompts, steer, stop']},
+  'phone-cal':{t:'Calendar · recaps',c:C,f:['Your day with prep','Meeting recaps and transcripts']},
+  'phone-rec':{t:'Record',c:C,f:['Record a meeting anywhere','The Mac does the transcript and recap']},
+  'phone-chat':{t:'Chat',c:A,f:['Ask your AI from the phone','The tower runs it; the phone never talks to a provider','Needs the relay']},
   headless:{t:'Linux box · headless',c:W,f:['No UI, runs as a service','Outbound only, listens on no port','Workbench sessions: Claude Code or Codex','Linux and Windows apps are planned']},
   night:{t:'Nightwatch',c:K,f:['Always-on hub','Runs inside a secure enclave','Attestation proves its code first']},
   slack:{t:'Slack',c:C,f:['Mentions, DMs, threads','Read into your Mac','Replies only after you approve']},
@@ -796,14 +801,19 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   /* step 3: devices — sealed links */
   const s3=S(3);
   frame(s3,678,250,200,44+2*42,'CHANNELS · TO IPHONE','E2E',C);
-  [['icloud','☁','iCloud','free · tens of seconds',C,''],['relay','⚡','Relay','live · under 1 s',A,'FAST']].forEach(([id,gl,n,s,c,b],i)=>{const[px,py]=row(s3,688,286+i*42,180,id,gl,n,s,c,'l',b);wire(s3,toCore(px,py,1),c,'lock',i+7);});
+  [['icloud','☁','iCloud','free · tens of seconds',C,''],['relay','⚡','Relay','live · under 1 s',A,'FAST']].forEach(([id,gl,n,s,c,b],i)=>{const[px,py]=row(s3,688,286+i*42,180,id,gl,n,s,c,'l',b);wire(s3,toCore(px,py,1),c,'lock',i+7);
+    /* and on to the iPhone app below */const qy=py,ty=508+i*8;wire(s3,`M868,${qy}C${900+i*10},${qy} ${900+i*10},${ty} 868,${ty}`,c,'lock',i+11);});
+  /* the iPhone app itself */
+  const APP=[['phone-asks','✓','Asks','approve, answer, decide',''],['phone-wb','▤','Workbench','boards, sessions, agents',''],['phone-cal','▦','Calendar · recaps','your day, meeting notes',''],['phone-rec','●','Record','meetings on the go',''],['phone-chat','✦','Chat','your AI, from the phone','RELAY']];
+  frame(s3,678,470,200,44+APP.length*42,'DEVICE · IPHONE APP',String(APP.length).padStart(2,'0'),C);
+  APP.forEach(([id,gl,n,sub,b],i)=>row(s3,688,506+i*42,180,id,gl,n,sub,b?A:C,'l',b));
   /* step 4: always on — towers that never sleep */
   const s4=S(4);
   frame(s4,250,560,400,44+42,'ALWAYS ON · OTHER TOWERS','02',W);
   const p1=row(s4,260,596,186,'headless','▤','Linux box','headless · even a Pi',W,'l','VIA RELAY');const p2=row(s4,454,596,186,'night','⛨','Nightwatch','always-on hub',K,'l');
   const ab=el('g',{transform:'translate(540,646)'},s4);el('rect',{x:0,y:-7,width:110,height:14,rx:2,fill:'#120a1a',stroke:G},ab);T(ab,55,3.3,'✓ ATTESTED · ENCLAVE',{fs:7,mono:1,ls:.6,a:'middle',fill:G,fw:700});
   const dPort=[678,346];/* both reach your phone over the relay */
-  wire(s4,`M650,614 C760,614 640,${dPort[1]} ${dPort[0]},${dPort[1]+12}`,W,'lock',9,'RELAY · SEALED',726,560);
+  wire(s4,`M650,614 C700,614 630,${dPort[1]} ${dPort[0]},${dPort[1]}`,W,'lock',9);
   /* step 5: security — a scan sweeps the host, status LEDs come on */
   const s5=S(5);
   el('rect',{x:244,y:106,width:412,height:412,rx:6,fill:'none',stroke:G,'stroke-width':1.2,'stroke-dasharray':'6 6',class:'perim'},s5);
