@@ -71,6 +71,19 @@ extension WorkbenchesViewModel {
         guard !requeuedAtLaunch, !launchRequeueRunning else { return }
         launchRequeueRunning = true
         defer { launchRequeueRunning = false }
+        await requeueDeletingRows()
+    }
+
+    /// The launch re-queue's body without its once-per-launch guard, also
+    /// run when the hub's control connection comes back after a drop: a hub
+    /// that stopped between marking a phone close and deciding it left the
+    /// row marked and hidden (phone session close spec §5.3, §6). A row the
+    /// view model already knows — queued, running, Not fully cleaned, in
+    /// the Undo batch or waiting for its terminal to end — is skipped, so a
+    /// row is queued once. Each row's mark is read by id and remembered
+    /// (`requeuedMarks`): a row the hub has deleted or kept meanwhile is
+    /// not queued, and a queued one is re-checked before its cleanup starts.
+    func requeueDeletingRows() async {
         await hostReattach?.value
         let rows: [TerminalSession]
         do {
@@ -84,7 +97,18 @@ extension WorkbenchesViewModel {
         launchRequeueFailed = false
         let live = terminalCenter?.liveIDs ?? []
         for row in rows {
-            guard let workbenchID = row.projectID else { continue }
+            guard let workbenchID = row.projectID, !knowsDeletingRow(row.id) else { continue }
+            let state: (exists: Bool, mark: String?)
+            do {
+                state = try await deleteMarkRead(row.id)
+            } catch {
+                // Not queued: it stays marked until the next launch or reconnect.
+                NSLog("WorkbenchesViewModel: reading session %lld's delete mark failed: %@", row.id, error.localizedDescription)
+                continue
+            }
+            // Gone, or unmarked again: the hub decided it. Known meanwhile: another pass queued it.
+            guard state.exists, let mark = state.mark, !knowsDeletingRow(row.id) else { continue }
+            requeuedMarks[row.id] = mark
             if live.contains(row.id) {
                 // Its terminal ends later: then it is cleaned up
                 // (`deletedRowExited`).
@@ -93,6 +117,30 @@ extension WorkbenchesViewModel {
                 enqueueAutoCleanup(sessionID: row.id, workbenchID: workbenchID, title: row.title)
             }
         }
+    }
+
+    /// Whether this view model already owns row `id`'s delete: in the Undo
+    /// batch or its write, queued, running, Not fully cleaned, or waiting
+    /// for its terminal to end.
+    private func knowsDeletingRow(_ id: Int64) -> Bool {
+        closedForCleanup.contains(id) || cleaningAgain.contains(id) || notFullyCleaned[id] != nil
+            || deletingLiveAtLaunch[id] != nil || deletingSessionIDs.contains(id)
+    }
+
+    /// Whether row `id` still carries `mark`: the hub has not deleted it or
+    /// cleared its mark, and nobody else marked it anew. A failed read says
+    /// yes: a database that fails here fails the cleanup's own writes too.
+    private func markStillHeld(_ id: Int64, _ mark: String) async -> Bool {
+        guard let state = try? await deleteMarkRead(id) else { return true }
+        return state.exists && state.mark == mark
+    }
+
+    /// A re-queued row the hub decided (deleted or kept) leaves the queue
+    /// silently: nothing runs, nothing is deleted, nothing shows.
+    private func dropRequeued(_ id: Int64) {
+        autoCleanupTitles[id] = nil
+        requeuedMarks[id] = nil
+        cleaningAgain.remove(id)
     }
 
     /// A row still marked deleted whose terminal was live at launch ended:
@@ -197,6 +245,7 @@ extension WorkbenchesViewModel {
     func clearDeleteRequestForResume(_ session: TerminalSession) async throws {
         let id = session.id
         try refuseResumeWhileCleaningUp(id)
+        try await refuseResumeWhileClosingElsewhere(session)
         autoCleanupBusy.insert(id)
         resumesClearing[id, default: 0] += 1
         defer {
@@ -215,6 +264,48 @@ extension WorkbenchesViewModel {
             clearMark(session.id, workbenchID: workbenchID)
         }
         guard !closedForCleanup.contains(session.id) else { throw TargetStartError.cleaningUp }
+    }
+
+    /// A fresh read of row `session`'s mark (never the lists': they are as old
+    /// as the last reload). Throws `.closingElsewhere` for a marked row that
+    /// is none of this Desktop's own — the hub marked it and has not decided.
+    /// A Not fully cleaned row, a queued one and a row in the Undo batch are
+    /// the Desktop's own; their marks are the Desktop's. A row that is gone
+    /// passes: the open's own read reports it (`.closedElsewhere`).
+    private func refuseResumeWhileClosingElsewhere(_ session: TerminalSession) async throws {
+        let state: (exists: Bool, mark: String?)
+        do {
+            state = try await deleteMarkRead(session.id)
+        } catch {
+            let message = "Could not reopen the session: \(error.localizedDescription)"
+            setSessionError(message, projectID: session.projectID)
+            throw TargetStartError.failed(message)
+        }
+        if state.exists, state.mark != nil, !knowsDeletingRow(session.id) { throw TargetStartError.closingElsewhere }
+    }
+
+    /// The hub deleted row `id` (a phone closed the session, `session_closed`):
+    /// it leaves the panel, the switchers and the layout at once, and a
+    /// terminal view showing it closes — no cleanup (the hub did it), no
+    /// notice. A hidden window gets it at the next `reload`.
+    func dropClosedElsewhere(_ id: Int64) {
+        for projectID in Array(terminalSessions.keys) {
+            guard let session = terminalSessions[projectID]?.first(where: { $0.id == id }) else { continue }
+            movePanelCursorOff(session)
+            terminalSessions[projectID]?.removeAll { $0.id == id }
+            forgetInLayout(id, projectID: projectID)
+        }
+        for projectID in Array(notFullyCleanedRows.keys) { notFullyCleanedRows[projectID]?.removeAll { $0.id == id } }
+        standaloneSessions.removeAll { $0.id == id }
+        if selectedStandaloneID == id { selectedStandaloneID = nil }
+        notFullyCleaned[id] = nil
+        cleaningAgain.remove(id)
+        requeuedMarks[id] = nil
+        deletingLiveAtLaunch[id] = nil
+        forgetProcessState(id)
+        titleAttempts[id] = nil
+        notYetTitledStreak[id] = nil
+        Task { [weak self] in await self?.terminalCenter?.close(sessionID: id) }
     }
 
     /// The quit (`QuitCoordinator`): no background cleanup starts any more,
@@ -284,11 +375,21 @@ extension WorkbenchesViewModel {
     /// decided after the quit stopped the queue.
     private func cleanUpDeleted(_ id: Int64, workbenchID: Int64) async {
         let title = autoCleanupTitles[id] ?? ""
+        if let mark = requeuedMarks[id], await !markStillHeld(id, mark) {
+            dropRequeued(id)
+            return
+        }
         let run = await sessionCleanup?.applyInBackground(sessionID: id, workbenchID: workbenchID)
             ?? .init(runError: CLIRunnerError.binaryNotFound.localizedDescription)
         guard !autoCleanupStopped else { return }
+        // The hub may have decided while the cleanup ran: then it is not finished here.
+        if let mark = requeuedMarks[id], await !markStillHeld(id, mark) {
+            dropRequeued(id)
+            return
+        }
         autoCleanupTitles[id] = nil
         cleaningAgain.remove(id)
+        requeuedMarks[id] = nil
         switch SessionAutoCleanupOutcome.evaluate(result: run.result, title: title, runError: run.runError) {
         case let .clean(notice):
             do {
@@ -320,7 +421,18 @@ extension WorkbenchesViewModel {
     /// `cleanupNoticeDuration` from now.
     private func showCleanupNotice(title: String, result: SessionCleanupPlan) {
         cleanupNoticeEntries.append((title, result))
-        cleanupNotice = SessionCleanupNotice.joined(cleanupNoticeEntries)
+        presentNotice(SessionCleanupNotice.joined(cleanupNoticeEntries))
+    }
+
+    /// The notice of a delete whose row the phone's close marked first: the
+    /// row is the hub's, so it is gone from here with nothing to clean.
+    func showClosedElsewhereNotice() {
+        cleanupNoticeEntries = []
+        presentNotice(SessionCleanupNotice(lead: "Closed from your iPhone", rest: ""))
+    }
+
+    private func presentNotice(_ notice: SessionCleanupNotice?) {
+        cleanupNotice = notice
         cleanupNoticeTask?.cancel()
         let sleep = cleanupNoticeSleep
         cleanupNoticeTask = Task { [weak self] in

@@ -85,11 +85,13 @@ extension WorkbenchesViewModel {
         committingDeletes.formUnion(ids)
         let lists = Self.sessionLists(of: entries)
         let (rows, standalone) = Self.split(entries)
+        var markedElsewhere: [PendingSessionDeletes.Entry] = []
         do {
             if !standalone.isEmpty { try await startSessionDeletes(standalone).value }
             if !rows.isEmpty {
-                try await startDeleteRequests(rows.map(\.sessionID)).value
-                enqueueAutoCleanup(rows)
+                let marked = try await startDeleteRequests(rows.map(\.sessionID)).value
+                enqueueAutoCleanup(rows.filter { marked.contains($0.sessionID) })
+                markedElsewhere = rows.filter { !marked.contains($0.sessionID) }
             }
             committedDeletes.formUnion(ids)
         } catch {
@@ -100,6 +102,9 @@ extension WorkbenchesViewModel {
         // The write settled: the database says it from here (a failed one
         // brings the rows back, so they are no longer gone either).
         committingDeletes.subtract(ids)
+        // A row the phone's close marked first is the hub's to finish.
+        for entry in markedElsewhere { dropClosedElsewhere(entry.sessionID) }
+        if !markedElsewhere.isEmpty { showClosedElsewhereNotice() }
         for list in lists { await loadSessions(projectID: list) }
         for case let projectID? in lists { await asks.load(projectID: projectID) }
     }
@@ -222,7 +227,7 @@ extension WorkbenchesViewModel {
     /// Starts marking `ids` deleted off the main actor, tracked by
     /// `deleteWrites` like a DELETE. A failure is logged here and rethrown.
     @discardableResult
-    private func startDeleteRequests(_ ids: [Int64]) -> Task<Void, any Error> {
+    private func startDeleteRequests(_ ids: [Int64]) -> Task<Set<Int64>, any Error> {
         let write = commitDeleteRequests
         let writes = deleteWrites
         let at = now()
@@ -230,7 +235,7 @@ extension WorkbenchesViewModel {
         return Task.detached {
             defer { writes.leave() }
             do {
-                try await write(ids, at)
+                return try await write(ids, at)
             } catch {
                 NSLog("WorkbenchesViewModel: marking %d session(s) deleted failed: %@", ids.count, error.localizedDescription)
                 throw error

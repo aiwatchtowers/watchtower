@@ -71,6 +71,11 @@ extension WorkbenchesViewModel {
         /// runs (board #1716): it does not resume. Callers drop it
         /// silently, as `inProgress`; the phone is told why.
         case cleaningUp
+        /// The iPhone is closing this session (the hub marked its row and
+        /// has not decided): it does not resume.
+        case closingElsewhere
+        /// The row is gone: the iPhone closed it.
+        case closedElsewhere
     }
 
     /// The selected project's sessions, most recently active first (the
@@ -778,6 +783,12 @@ extension WorkbenchesViewModel {
                 try TerminalSessionQueries.touch(db, id: session.id)
                 return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
             }
+        } catch TerminalSessionQueryError.notFound {
+            // Deleted elsewhere after the checks above (a phone's close
+            // among them): reported on the page, and the caller told why.
+            _ = await failed(session, "Could not open the session", TerminalSessionQueryError.notFound(session.id),
+                             ticket: ticket, background: ticket == nil)
+            throw TargetStartError.closedElsewhere
         } catch {
             throw TargetStartError.failed(
                 await failed(session, "Could not open the session", error, ticket: ticket, background: ticket == nil)
@@ -1864,6 +1875,8 @@ extension WorkbenchesViewModel.TargetStartError: LocalizedError {
         case let .agentNotFound(agent): AgentChoicePresentation.notInstalledHint(agent)
         case let .unsupportedAgent(raw): TerminalSession.Kind.unsupportedMessage(raw)
         case .cleaningUp: "The session is being cleaned up."
+        case .closingElsewhere: "This session is being closed from your iPhone."
+        case .closedElsewhere: "This session was closed from your iPhone."
         }
     }
 }
