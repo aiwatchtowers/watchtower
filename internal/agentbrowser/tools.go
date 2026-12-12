@@ -363,13 +363,17 @@ func (l *Layer) childFile(ctx context.Context, tool string, args map[string]any,
 		return nil, 0, err
 	}
 	data, size, err := readChildFile(name, limit)
-	if errors.Is(err, fs.ErrNotExist) {
-		// A dialog that opened during the tool cut it short: the reply
-		// carries the dialog and no file was written.
-		if modal := resultSection(resultText(res), "Modal state"); modal != "" {
-			l.logf("%s cut short by a dialog (%d bytes)", tool, len(modal))
+	missing := errors.Is(err, fs.ErrNotExist)
+	if missing || (err == nil && size == 0) {
+		// A dialog or file chooser that opened during the tool cut it
+		// short: the reply carries a Modal state section, the file is
+		// missing (or, for a snapshot, written empty).
+		if modal := modalRest(resultText(res)); modal != "" {
+			l.logf("%s cut short by a modal state (%d bytes)", tool, len(modal))
 			return nil, 0, &childRefusal{tool: tool, text: modal, dialog: true}
 		}
+	}
+	if missing {
 		// The child writes no file for a value that is not a string and
 		// falsy (an undefined result, an absent body): no data.
 		return nil, 0, nil
@@ -522,6 +526,23 @@ func passthrough(childTool string, adjust func(map[string]any) map[string]any) h
 		}
 		return l.pageResult(body+o, "md")
 	}
+}
+
+// modalRest is all of a child result after its first "### Modal state"
+// heading outside a ``` fence, to the end ("" when none): a dialog's
+// message can hold its own "### " lines, so the section is not cut there.
+func modalRest(text string) string {
+	lines := strings.Split(text, "\n")
+	fenced := false
+	for i, line := range lines {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
+		}
+		if !fenced && line == "### Modal state" {
+			return strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+		}
+	}
+	return ""
 }
 
 // resultSection is the body of a child result's first "### <title>"

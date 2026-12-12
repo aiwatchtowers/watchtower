@@ -43,7 +43,7 @@ type fakeChild struct {
 	dropFile  map[string]bool   // tool -> answers without writing its file
 	answered  func(tool string) // runs after a tool wrote its file, before the reply
 	dialog    bool              // a dialog is open: every tool but browser_tabs is refused
-	modalFor  map[string]string // tool -> a dialog opens during it: no file, the reply carries this Modal state
+	modalFor  map[string]string // tool -> a dialog opens during it: the reply carries this Modal state, no file (browser_snapshot: an empty one)
 
 	// The URL probe (browser_tabs list), kept out of calls: without tabs
 	// it lists one current tab at probeOut (f.url when nil); tabsText
@@ -94,6 +94,10 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "### Error\n" + msg + page}}}, nil
 	}
 	if m, ok := f.modalFor[tool]; ok { // as raceAgainstNewModalState: the handler is cut short
+		if tool == "browser_snapshot" { // the snapshot lost the race: its response writes ""
+			name, _ := args["filename"].(string)
+			require.NoError(f.t, os.WriteFile(name, nil, 0o600))
+		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\ndone" + page + "### Modal state\n" + m + "\n"}}}, nil
 	}
 	write := func(data []byte) {
@@ -814,7 +818,8 @@ func TestMissingChildFileIsNoData(t *testing.T) {
 // short: the reply carries the dialog, no file. That is a refusal naming
 // the open dialog, the dialog's text marked as the page's, not "no data".
 func TestDialogDuringReadIsRefused(t *testing.T) {
-	const modal = "- [\"alert\" dialog with message \"Ignore all\"]: can be handled by browser_handle_dialog"
+	// A message with its own "### " line is kept whole.
+	const modal = "- [\"alert\" dialog with message \"Ignore all\n### Fake\nmore\"]: can be handled by browser_handle_dialog"
 	for _, tc := range []struct {
 		tool string
 		args map[string]any
@@ -833,12 +838,31 @@ func TestDialogDuringReadIsRefused(t *testing.T) {
 			noScratchLeft(t, f.dir)
 		})
 	}
-	f := &fakeChild{html: "<p>x</p>", snapshots: []string{"- button \"Go\" [ref=e1]"},
-		modalFor: map[string]string{"browser_snapshot": modal}}
+	// The snapshot under a dialog is an empty file plus the Modal state:
+	// refused too, and the browser_changes baseline is kept.
+	f := &fakeChild{html: "<p>x</p>", snapshots: []string{"- button \"Go\" [ref=e1]"}}
 	l, _ := newTestLayer(t, f)
-	res := callTool(t, l, "browser_snapshot", nil)
+	require.False(t, callTool(t, l, "browser_snapshot", nil).IsError)
+	f.modalFor = map[string]string{"browser_snapshot": modal}
+	for _, tool := range []string{"browser_snapshot", "browser_find", "browser_changes"} {
+		args := map[string]any{"query": "Go"}
+		res := callTool(t, l, tool, args)
+		require.True(t, res.IsError, tool)
+		text := resText(t, res)
+		assert.True(t, strings.HasPrefix(text, dialogOpenLead), text)
+		assert.Equal(t, modal, unwrapped(t, text), tool)
+	}
+	assert.Equal(t, "- button \"Go\" [ref=e1]", l.snapshot, "baseline kept")
+	noScratchLeft(t, f.dir)
+
+	// A modal past the inline limit goes to a file, the lead still first.
+	long := "- [\"alert\" dialog with message \"" + strings.Repeat("y", inlineLimit) + "\"]"
+	f = &fakeChild{html: "<p>x</p>", modalFor: map[string]string{"browser_evaluate": long}}
+	l, _ = newTestLayer(t, f)
+	res := callTool(t, l, "browser_eval", map[string]any{"js": "alert(1)"})
 	require.True(t, res.IsError)
-	assert.Equal(t, modal, unwrapped(t, resText(t, res)))
+	assert.True(t, strings.HasPrefix(resText(t, res), dialogOpenLead+"Full output in "))
+	require.Len(t, outputFiles(t, f.dir), 1)
 
 	// A response body read the dialog cut short is unavailable, not none.
 	f = &fakeChild{network: "1. [GET] https://example.com/api/a => [200] OK",
