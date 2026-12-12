@@ -65,14 +65,15 @@ final class WatchmanCorrectTests: XCTestCase {
         feedbackText: String = "",
         feedbackAt: Date? = nil,
         sentAt: Date? = nil,
-        device: String = ""
+        device: String = "",
+        problem: String = ""
     ) -> WatchmanItem {
         WatchmanItem(id: id, workbenchID: 1, workbenchName: "acme-api", sessionID: session, targetID: target,
                      outcome: outcome, question: "Store the window per workbench or global?", choice: "Per workbench",
                      rationale: "You split settings per workbench.", confidence: "low", category: "design",
                      createdAt: date("2026-11-17T02:14:00Z"), decidedAt: date("2026-11-17T02:15:00Z"),
                      feedback: feedback, feedbackText: feedbackText, feedbackAt: feedbackAt, correctionSentAt: sentAt,
-                     feedbackDevice: device)
+                     feedbackDevice: device, correctionProblem: problem)
     }
 
     private func model(
@@ -1077,6 +1078,20 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "its session cannot take a pasted line")])
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — its session cannot take a pasted line")
         XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+    }
+
+    /// #2732 fix round 2 Q1: a phone's correction whose stored reason keeps the sweep off it (R2) shows that reason
+    /// with Retry after a relaunch, inside the courier's window too — never Sending.
+    func testAStoredReasonAfterARelaunchIsNotSentWithRetry() async {
+        let recorder = Recorder()
+        let cut = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"),
+                       device: "phone-a", problem: "the line to session 3 was cut off and may be in its prompt")
+        let vm = model([cut], recorder: recorder)
+        XCTAssertEqual(vm.page?.decided.first?.sendLine,
+                       "Not sent — the line to session 3 was cut off and may be in its prompt")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+        await vm.retrySend(1826)
+        XCTAssertEqual(recorder.lines.first?.line.hasSuffix("My correction: Global."), true)
     }
 
     /// H2: a correction written on this Mac and left unsent (the app quit first) is never the courier's: the card

@@ -906,12 +906,14 @@ final class WatchmanJournalViewModel {
     }
 
     /// This run's send state; else, for a correction stored but never delivered: one written on this Mac is Not
-    /// sent with Retry (never sent on its own); a phone's is Sending while the courier may still take it
+    /// sent with Retry (never sent on its own); a phone's the courier already tried shows its stored reason with
+    /// Retry (the sweep skips it); any other phone's is Sending while the courier may still take it
     /// (`deliverUnsent`), Not sent with Retry once it is older than that.
     private func sendState(_ item: WatchmanItem) -> Send? {
         if let send = sends[item.id] { return send }
         guard item.correctionUnsent else { return nil }
         guard !item.feedbackDevice.isEmpty else { return .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.appQuit)) }
+        if !item.correctionProblem.isEmpty { return .failed(WatchmanJournalCopy.notSent(item.correctionProblem)) }
         if let at = item.feedbackAt, at >= now().addingTimeInterval(-Self.courierWindow) { return .sending }
         return .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.waitedTooLong))
     }

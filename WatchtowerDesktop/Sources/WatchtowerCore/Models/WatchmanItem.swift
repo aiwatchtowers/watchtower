@@ -55,6 +55,9 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// The phone that judged it (its hub device id, 00229); "" = this Mac. The courier types only a phone's
     /// correction, and only while that phone may type into sessions.
     package var feedbackDevice: String
+    /// Why the courier did not send the correction (00229), "" = not tried or sent; the journal shows it after a
+    /// relaunch as Not sent with Retry.
+    package var correctionProblem: String
     /// Merge items (00215): the PR head the review approved.
     package var approvedHead: String
     /// Merge items: why the PR was sent back for a fix, and the head it was
@@ -99,6 +102,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         ownerDoneAt: Date? = nil,
         correctionSentAt: Date? = nil,
         feedbackDevice: String = "",
+        correctionProblem: String = "",
         approvedHead: String = "",
         fixReason: String = "",
         fixHead: String = "",
@@ -136,6 +140,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.ownerDoneAt = ownerDoneAt
         self.correctionSentAt = correctionSentAt
         self.feedbackDevice = feedbackDevice
+        self.correctionProblem = correctionProblem
         self.approvedHead = approvedHead
         self.fixReason = fixReason
         self.fixHead = fixHead
@@ -180,6 +185,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         ownerDoneAt = AutomationDates.parse(row["owner_done_at"])
         correctionSentAt = AutomationDates.parse(row["correction_sent_at"])
         feedbackDevice = row["feedback_device"] ?? ""
+        correctionProblem = row["correction_problem"] ?? ""
         approvedHead = row["approved_head"] ?? ""
         fixReason = row["fix_reason"] ?? ""
         fixHead = row["fix_head"] ?? ""
