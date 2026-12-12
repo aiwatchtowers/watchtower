@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
@@ -70,6 +71,10 @@ func TestMain(m *testing.M) {
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.
 	aiconsenttest.AllowByDefault()
+	// No cmd test (nor the test binary run as the CLI) reaches the real
+	// Keychain: no key source unless a test installs a fake store
+	// (withTestKeyStore), so every file a test creates stays plaintext.
+	keyStore = func() *dbkey.Store { return nil }
 	// The `ai session --listen` stand-in (sync stop's chat tests).
 	if os.Getenv(listenstub.Env) == "1" {
 		listenstub.Main()

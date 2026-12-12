@@ -177,6 +177,11 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent string) string {
 	}
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
+		// A key failure shows its owner sentence, not the opener's text
+		// with the database path.
+		if msg, ok := explainKeyError(err); ok {
+			return briefUnavailable(id, "is unavailable: "+msg)
+		}
 		return briefUnavailable(id, "is unavailable: "+err.Error())
 	}
 	defer database.Close()

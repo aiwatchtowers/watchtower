@@ -33,6 +33,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/dayplan"
 	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/digest"
 	"watchtower/internal/extsync"
 	"watchtower/internal/features"
@@ -680,12 +681,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 		defer unlock()
 	}
 
-	database, err := db.Open(cfg.DBPath())
-	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
-	}
-	defer database.Close()
-
 	// Every log line goes to watchtower.log, which the rotating writer keeps
 	// under maxLogSize while the daemon runs; stderr is added only under
 	// --verbose (see logWriterFor for why a detached child must not get it).
@@ -703,6 +698,20 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := notifyShutdownContext(context.Background(), logger.Printf)
 	defer cancel()
+
+	var database *db.DB
+	if syncFlagDaemon {
+		database, err = openDaemonDatabase(ctx, cfg.DBPath(), logger)
+		if errors.Is(err, errStoppedWaitingForKey) {
+			return nil
+		}
+	} else {
+		database, err = db.Open(cfg.DBPath())
+	}
+	if err != nil {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	defer database.Close()
 
 	// Seed slack_accounts from a pre-multi-account legacy token (config.yaml)
 	// before wiring, so a single-account install keeps syncing without a
@@ -802,6 +811,65 @@ func runSync(cmd *cobra.Command, args []string) error {
 		runPostSyncPipelines(ctx, database, cfg, logger)
 	}
 	return nil
+}
+
+// daemonKeyRetry is how long the daemon waits before it opens its database
+// again while the key is locked (before the first login after a restart).
+// A var for tests.
+var daemonKeyRetry = 30 * time.Second
+
+// errStoppedWaitingForKey: the daemon was stopped while it waited for a
+// locked key, a clean exit.
+var errStoppedWaitingForKey = errors.New("stopped while waiting for the database key")
+
+// openDaemonDatabase opens the daemon's database, after the schema upgrade
+// the root's pre-run deferred on a locked key (schemaUpgradeDeferred). A
+// locked key is retried every daemonKeyRetry, with one log line in all,
+// until ctx ends (errStoppedWaitingForKey). Any other error — every other
+// key failure, db.ErrNoKeySource included — is returned at once and never
+// retried: the daemon exits 1 with its sentence (printFinalError) in
+// daemon.log.
+func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
+	w := keyWait{logger: logger}
+	if schemaUpgradeDeferred.Load() {
+		if err := w.retry(ctx, upgradeSchemaFormat); err != nil {
+			return nil, fmt.Errorf("schema upgrade: %w", err)
+		}
+		schemaUpgradeDeferred.Store(false)
+	}
+	var database *db.DB
+	err := w.retry(ctx, func() (err error) {
+		database, err = db.Open(path)
+		return err
+	})
+	return database, err
+}
+
+// keyWait retries an operation while the database key is locked, logging
+// the wait once.
+type keyWait struct {
+	logger *log.Logger
+	logged bool
+}
+
+// retry runs op until it succeeds or fails with anything but a locked key;
+// ctx ending while it waits is errStoppedWaitingForKey.
+func (w *keyWait) retry(ctx context.Context, op func() error) error {
+	for {
+		err := op()
+		if err == nil || !errors.Is(err, dbkey.ErrLocked) {
+			return err
+		}
+		if !w.logged {
+			w.logger.Printf("%s Retrying every %s.", keySentenceLocked, daemonKeyRetry)
+			w.logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return errStoppedWaitingForKey
+		case <-time.After(daemonKeyRetry):
+		}
+	}
 }
 
 // acquireSyncLock takes the workspace's exclusive sync.lock flock, refusing
