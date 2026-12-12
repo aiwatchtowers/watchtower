@@ -88,12 +88,15 @@ extension WorkbenchesViewModel {
         var markedElsewhere: [PendingSessionDeletes.Entry] = []
         do {
             if !standalone.isEmpty { try await startSessionDeletes(standalone).value }
+            var committed = Set(standalone)
             if !rows.isEmpty {
                 let marked = try await startDeleteRequests(rows.map(\.sessionID)).value
                 enqueueAutoCleanup(rows.filter { marked.contains($0.sessionID) })
                 markedElsewhere = rows.filter { !marked.contains($0.sessionID) }
+                committed.formUnion(marked)
             }
-            committedDeletes.formUnion(ids)
+            // A row the phone's close marked first is the hub's, not ours.
+            committedDeletes.formUnion(committed)
         } catch {
             for list in lists {
                 setSessionError("Could not delete the session: \(error.localizedDescription)", projectID: list)
@@ -219,6 +222,24 @@ extension WorkbenchesViewModel {
                 try await write(ids)
             } catch {
                 NSLog("WorkbenchesViewModel: deleting %d session(s) failed: %@", ids.count, error.localizedDescription)
+                throw error
+            }
+        }
+    }
+
+    /// Starts the DELETE of re-queued row `id` off the main actor, tracked by
+    /// `deleteWrites`: it goes only while the row still carries `mark`. A
+    /// failure is logged here and rethrown. True when the row was deleted.
+    func startMarkedDelete(_ id: Int64, mark: String) -> Task<Bool, any Error> {
+        let write = commitMarkedDelete
+        let writes = deleteWrites
+        writes.enter()
+        return Task.detached {
+            defer { writes.leave() }
+            do {
+                return try await write(id, mark)
+            } catch {
+                NSLog("WorkbenchesViewModel: deleting session %lld failed: %@", id, error.localizedDescription)
                 throw error
             }
         }

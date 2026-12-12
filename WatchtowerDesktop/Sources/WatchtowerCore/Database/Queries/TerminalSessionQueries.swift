@@ -526,4 +526,26 @@ package enum TerminalSessionQueries {
             arguments: [id]
         )
     }
+
+    /// `clearDeleteRequested` only while the row still carries `mark` (the
+    /// value a Resume read): a mark the hub wrote since (a phone close) stays.
+    /// True when this call cleared it.
+    package static func clearDeleteRequested(_ db: Database, id: Int64, ifMark mark: String) throws -> Bool {
+        try db.execute(
+            sql: "UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at = ?",
+            arguments: [id, mark]
+        )
+        return db.changesCount > 0
+    }
+
+    /// Deletes row `id` only while it still carries `mark`: a re-queued
+    /// row's cleanup ends in it, and the hub may have kept or deleted the
+    /// row meanwhile. True when this call deleted it.
+    package static func delete(_ db: Database, id: Int64, ifMark mark: String) throws -> Bool {
+        try db.execute(
+            sql: "DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?",
+            arguments: [id, mark]
+        )
+        return db.changesCount > 0
+    }
 }
