@@ -48,7 +48,8 @@ final class SessionCloseHostedTests: XCTestCase {
     }
 
     /// Review round 2: the session screen reports itself on screen in both modes, so the workbench list's
-    /// refused-close open does not push a second one over a Watchman chat either.
+    /// refused-close open does not push a second one over a Watchman chat either. Round 3: that report does not
+    /// quiet a Watchman session's permission alerts.
     func testSessionScreenReportsItselfInBothModes() async throws {
         let root = try await demo()
         let hubID = try XCTUnwrap(root.env.activeHubID)
@@ -62,8 +63,18 @@ final class SessionCloseHostedTests: XCTestCase {
                 SessionScreenContent(
                     model: model, replica: root.env.workbenchReplica, store: root.env.store, requester: root.env.chatRequests)
             }, env: root.env, linking: root.linking)
-            XCTAssertTrue(host.pump { root.env.navigation.alertOnScreen == screen }, "\(model.screen) reports itself")
-            XCTAssertFalse(WorkbenchView.opensForClose(model.sessionID, open: nil, onScreen: root.env.navigation.alertOnScreen))
+            let navigation = root.env.navigation
+            XCTAssertTrue(host.pump { navigation.sessionScreenOnTop == screen }, "\(model.screen) reports itself")
+            XCTAssertFalse(WorkbenchView.opensForClose(model.sessionID, open: nil, onScreen: navigation.sessionScreenOnTop))
+            // Review round 3: only the workchat, whose permission card asks the same thing, quiets the session's
+            // alerts; the Watchman chat has no card, so a permission request still shows its banner.
+            let options = AlertDestination.foregroundOptions(for: screen, onScreen: navigation.alertOnScreen)
+            if model.screen == .watchman {
+                XCTAssertEqual(options, [.banner, .sound], "the Watchman chat keeps the alert")
+            } else {
+                XCTAssertTrue(host.pump { navigation.alertOnScreen == screen }, "the workchat quiets it")
+                XCTAssertEqual(AlertDestination.foregroundOptions(for: screen, onScreen: navigation.alertOnScreen), [])
+            }
             host.close()
         }
     }

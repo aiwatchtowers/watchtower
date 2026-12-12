@@ -174,7 +174,7 @@ final class SessionCloseWiringTests: XCTestCase {
         XCTAssertEqual(toast.summary, "Removed 1 worktree and 1 branch.")
         XCTAssertTrue(toast.isShown(at: now), "shown now")
         XCTAssertFalse(toast.isShown(at: Date().addingTimeInterval(SessionStarter.toastTime + 1)), "for a few seconds")
-        XCTAssertNil(fixture.starter.keptToOpen, "a close from the session screen opens nothing")
+        XCTAssertTrue(fixture.starter.keptToOpen.isEmpty, "a close from the session screen opens nothing")
         XCTAssertFalse(try actions(11, replica, starter: fixture.starter).isClosed, "only that session")
     }
 
@@ -199,14 +199,14 @@ final class SessionCloseWiringTests: XCTestCase {
             notice.body, "The session stays. Commit or push the work, then close it again, or finish it in Clean Up on your Mac.")
         XCTAssertTrue(kept.canClose, "closing again is allowed")
         XCTAssertEqual(
-            fixture.starter.keptToOpen, CloseToOpen(sessionID: 13, workbenchID: 1), "a close from the list opens the session to show the card")
+            fixture.starter.keptToOpen, [13: 1], "a close from the list opens the session to show the card")
         let pending = try snapshot(fixture.store).pending
         XCTAssertEqual(fixture.starter.sessionToOpen(pending: pending, workbenchID: 1), 13)
         XCTAssertNil(fixture.starter.sessionToOpen(pending: pending, workbenchID: 2), "the picker moved to another workbench")
         XCTAssertNil(fixture.starter.closedToast)
 
         fixture.starter.opened(13)
-        XCTAssertNil(fixture.starter.keptToOpen)
+        XCTAssertTrue(fixture.starter.keptToOpen.isEmpty)
         fixture.starter.dismissKept(sessionID: 13)
         XCTAssertNil(try actions(13, try snapshot(fixture.store), starter: fixture.starter).keptNotice, "Dismiss")
     }
@@ -343,7 +343,7 @@ final class SessionCloseWiringTests: XCTestCase {
         box.echo = closeEcho("a1", outcome: "kept")
         try await starter.close(sessionID: 13, listWorkbenchID: 1)
         XCTAssertEqual(starter.closeResults[13]?.outcome, .kept, "the early echo's result stays")
-        XCTAssertEqual(starter.keptToOpen, CloseToOpen(sessionID: 13, workbenchID: 1), "the early echo still knew it came from the list")
+        XCTAssertEqual(starter.keptToOpen, [13: 1], "the early echo still knew it came from the list")
         XCTAssertNil(starter.closeAttempts[13], "the echo took the attempt")
 
         box.echo = nil
@@ -357,8 +357,40 @@ final class SessionCloseWiringTests: XCTestCase {
         XCTAssertTrue(starter.inFlight.isEmpty)
     }
 
-    private func closeEcho(_ id: String, outcome: String) -> ActionRequestPayload {
-        var echo = ActionRequestPayload(id: id, kind: .sessionClose, entityID: "13", params: [:], createdAt: now)
+    /// Review round 3: kept closes from two workbenches each keep their pending open; opening one leaves the other.
+    func testKeptOpensFromTwoWorkbenchesBothSurvive() async throws {
+        let box = StarterBox()
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        box.starter = starter
+        box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
+        try await starter.close(sessionID: 13, listWorkbenchID: 1)
+        box.echo = closeEcho("a2", outcome: "kept", sessionID: 11)
+        try await starter.close(sessionID: 11, listWorkbenchID: 2)
+        XCTAssertEqual(starter.keptToOpen, [13: 1, 11: 2], "the second result does not overwrite the first")
+        XCTAssertEqual(starter.sessionToOpen(pending: [], workbenchID: 1), 13)
+        XCTAssertEqual(starter.sessionToOpen(pending: [], workbenchID: 2), 11)
+
+        starter.opened(11)
+        XCTAssertNil(starter.sessionToOpen(pending: [], workbenchID: 2), "the handled one goes")
+        XCTAssertEqual(starter.sessionToOpen(pending: [], workbenchID: 1), 13, "the other stays")
+    }
+
+    /// Review round 3: Dismiss on the kept card also drops its pending open, so coming back to the workbench does
+    /// not push a screen without the card.
+    func testDismissKeptDropsThePendingOpen() async throws {
+        let box = StarterBox()
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        box.starter = starter
+        box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
+        try await starter.close(sessionID: 13, listWorkbenchID: 1)
+        XCTAssertEqual(starter.sessionToOpen(pending: [], workbenchID: 1), 13)
+        starter.dismissKept(sessionID: 13)
+        XCTAssertNil(starter.closeResults[13], "the card goes")
+        XCTAssertNil(starter.sessionToOpen(pending: [], workbenchID: 1), "and nothing is opened for it")
+    }
+
+    private func closeEcho(_ id: String, outcome: String, sessionID: Int64 = 13) -> ActionRequestPayload {
+        var echo = ActionRequestPayload(id: id, kind: .sessionClose, entityID: String(sessionID), params: [:], createdAt: now)
         echo.status = .applied
         echo.result = closeResult(outcome, summary: "s", kept: [["kind": "worktree", "name": "a", "reason": "uncommitted_changes"]])
         return echo

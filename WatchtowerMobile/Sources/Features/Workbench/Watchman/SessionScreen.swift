@@ -52,10 +52,10 @@ struct SessionScreenContent: View {
                 watchmanChat
             }
         }
-        // The session as a work alert names it, in either mode: its own alerts stay quiet while it is on top, and
-        // the workbench list does not push it a second time (`WorkbenchView.opensForClose`).
-        .onAppear { if let alertScreen { env.navigation.screenAppeared(alertScreen) } }
-        .onDisappear { if let alertScreen { env.navigation.screenDisappeared(alertScreen) } }
+        // The session on top, in either mode: the workbench list does not push it a second time
+        // (`WorkbenchView.opensForClose`). Only the workchat quiets its alerts (`WorkchatView`).
+        .onAppear { if let alertScreen { env.navigation.sessionScreenAppeared(alertScreen) } }
+        .onDisappear { if let alertScreen { env.navigation.sessionScreenDisappeared(alertScreen) } }
         .safeAreaInset(edge: .top, spacing: 0) {
             WatchmanLines(model: model, feedback: env.watchmanSessions.feedback, onReached: reached)
         }

@@ -60,12 +60,6 @@ struct CloseAttempt: Equatable {
     let listWorkbenchID: Int64?
 }
 
-/// A session the workbench list opens to show how its close ended, in the workbench that sent the close.
-struct CloseToOpen: Equatable {
-    let sessionID: Int64
-    let workbenchID: Int64
-}
-
 /// "Session closed" over the app after the tower closed a session, with the cleanup's summary; shown until
 /// `until` (no timer: the screen's clock reads it).
 struct CloseToast: Equatable {
@@ -100,8 +94,9 @@ final class SessionStarter {
     private(set) var closeResults: [Int64: SessionCloseResult] = [:]
     /// The last close the tower applied as `closed`.
     private(set) var closedToast: CloseToast?
-    /// A close sent from a workbench list came back kept: that list opens the session to show the card.
-    private(set) var keptToOpen: CloseToOpen?
+    /// Session id → the workbench whose list sent its close, which came back kept: that list opens the session to
+    /// show the card. One entry per session, so another workbench's result never overwrites it.
+    private(set) var keptToOpen: [Int64: Int64] = [:]
     /// Session id → this run's latest close, until its echo: the list opens the session of a refused one.
     private(set) var closeAttempts: [Int64: CloseAttempt] = [:]
     /// Keys (`BoardWriter.key`) of the sends still waiting for the outbox.
@@ -357,8 +352,9 @@ final class SessionStarter {
         let entity = Self.sessionRecordName(sessionID)
         let wire = try SessionCloseParams().wireParams()
         let stale = try failedRows(.sessionClose, entity)
-        let previous = (result: closeResults[sessionID], attempt: closeAttempts[sessionID])
+        let previous = (result: closeResults[sessionID], attempt: closeAttempts[sessionID], kept: keptToOpen[sessionID])
         closeResults[sessionID] = nil
+        keptToOpen[sessionID] = nil
         closeAttempts[sessionID] = CloseAttempt(actionID: nil, listWorkbenchID: listWorkbenchID)
         var actionID: String?
         do {
@@ -366,6 +362,7 @@ final class SessionStarter {
         } catch {
             closeResults[sessionID] = previous.result
             closeAttempts[sessionID] = previous.attempt
+            keptToOpen[sessionID] = previous.kept
             throw error
         }
         // Still unnamed unless its echo already came (and took the attempt).
@@ -392,7 +389,7 @@ final class SessionStarter {
         case .closed:
             closedToast = CloseToast(sessionID: sessionID, summary: result.summary, until: now().addingTimeInterval(Self.toastTime))
         case .kept:
-            if let listWorkbenchID { keptToOpen = CloseToOpen(sessionID: sessionID, workbenchID: listWorkbenchID) }
+            if let listWorkbenchID { keptToOpen[sessionID] = listWorkbenchID }
         }
     }
 
@@ -400,22 +397,23 @@ final class SessionStarter {
     /// whose close the tower refused (`pending`: the replica's overlay rows; its failed row is the refusal). Another
     /// workbench's list opens nothing of it.
     func sessionToOpen(pending: [PendingAction], workbenchID: Int64) -> Int64? {
-        if let keptToOpen, keptToOpen.workbenchID == workbenchID { return keptToOpen.sessionID }
+        if let kept = keptToOpen.filter({ $0.value == workbenchID }).keys.min() { return kept }
         let failed = Set(pending.filter { $0.state == .failed && $0.action.kind == .sessionClose }.map(\.id))
         return closeAttempts
             .filter { $0.value.listWorkbenchID == workbenchID && $0.value.actionID.map(failed.contains) == true }
             .keys.min()
     }
 
-    /// The list opened `sessionID` (or found it on screen): nothing more to open for it.
+    /// The list opened `sessionID` (or found it on screen): nothing more to open for it; other sessions' opens stay.
     func opened(_ sessionID: Int64) {
-        if keptToOpen?.sessionID == sessionID { keptToOpen = nil }
+        keptToOpen[sessionID] = nil
         if closeAttempts[sessionID]?.listWorkbenchID != nil { closeAttempts[sessionID] = nil }
     }
 
-    /// Dismiss on the kept card.
+    /// Dismiss on the kept card: the card goes, and so does its pending open, which would push a screen without it.
     func dismissKept(sessionID: Int64) {
         closeResults[sessionID] = nil
+        keptToOpen[sessionID] = nil
     }
 
     /// Dismiss on a failed stop.
