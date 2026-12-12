@@ -1,6 +1,7 @@
 import XCTest
 import GRDB
 @testable import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// The owner's feedback writes (spec §8.3, §10; WATCHMAN-03): OK, Correct…
@@ -80,7 +81,7 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: approved) })
     }
 
-    /// The screen's rule (`isTwinDecision`, the console's "decided" count and
+    /// The screen's rule (`WatchmanTwinDecision.isDecision`, the console's "decided" count and
     /// OK / Correct…) says yes exactly where the write does: a queued or
     /// deciding item, a parked one and a check are not decisions.
     func testScreenRuleMatchesTheWrite() throws {
@@ -92,7 +93,7 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         for one in cases {
             let id = try queue.write { try item($0, kind: one.kind, outcome: one.outcome, state: one.state) }
             let wrote = try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: id) }
-            XCTAssertEqual(WatchmanFeedbackQueries.isTwinDecision(state: one.state, kind: one.kind, outcome: one.outcome),
+            XCTAssertEqual(WatchmanTwinDecision.isDecision(state: one.state, kind: one.kind, outcome: one.outcome),
                            wrote, "\(one)")
         }
     }

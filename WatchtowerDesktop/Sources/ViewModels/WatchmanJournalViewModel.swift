@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import Observation
 import WatchtowerCore
+import WatchtowerInterface
 
 /// The Inbox's Watchman entry (spec §10): the list of nights and the
 /// selected night's journal — Waiting for you, Decided, Checks nobody ran,
@@ -765,12 +766,14 @@ final class WatchmanJournalViewModel {
         courierHeld[item.id] = nil
         sends[item.id] = .sending
         let line = WatchmanJournalCopy.correctionLine(item, text: item.feedbackText)
-        let refusal = CourierRefusal()
+        // Why the grant read inside the delivery refused the line; nil = it went on.
+        var refusal: String?
         let delivery = await actions.courierDeliver(line, item.id, item.sessionID) { [actions] in
-            await refusal.check(item.feedbackDevice, actions.typingDevices)
+            refusal = await Self.grantRefusal(item.feedbackDevice, actions.typingDevices)
+            return refusal == nil
         }
         // The grant went or could not be read during the delivery's state read: nothing was typed (#2811).
-        if let reason = refusal.reason { return await courierFailed(item.id, reason) }
+        if let refusal { return await courierFailed(item.id, refusal) }
         switch delivery {
         case .submitted, .typed:
             if let sent = Self.sentText(delivery, sessionID: item.sessionID) { sends[item.id] = .done(sent) }
@@ -785,24 +788,16 @@ final class WatchmanJournalViewModel {
         }
     }
 
-    /// The grant read again inside the delivery, after its last await (`courierDeliver`'s `mayType`), and why it
-    /// refused the line; nil = it went on.
-    @MainActor
-    private final class CourierRefusal {
-        private(set) var reason: String?
-
-        func check(_ device: String, _ typingDevices: @Sendable () async throws -> Set<String>) async -> Bool {
-            do {
-                guard try await typingDevices().contains(device) else {
-                    reason = WatchmanJournalCopy.phoneMayNotType
-                    return false
-                }
-                return true
-            } catch {
-                NSLog("WatchmanJournal: reading the phones' typing grants: %@", error.localizedDescription)
-                reason = WatchmanJournalCopy.grantsUnread
-                return false
-            }
+    /// The grant read again inside the delivery, after its last await (`courierDeliver`'s `mayType`): why it
+    /// refuses the line, nil = it goes on.
+    private static func grantRefusal(
+        _ device: String, _ typingDevices: @Sendable () async throws -> Set<String>
+    ) async -> String? {
+        do {
+            return try await typingDevices().contains(device) ? nil : WatchmanJournalCopy.phoneMayNotType
+        } catch {
+            NSLog("WatchmanJournal: reading the phones' typing grants: %@", error.localizedDescription)
+            return WatchmanJournalCopy.grantsUnread
         }
     }
 
@@ -1030,7 +1025,7 @@ final class WatchmanJournalViewModel {
         let card = decidedCard(item)
         return FeedState(
             canJudge: item.unsure && card.canJudge
-                && WatchmanFeedbackQueries.isTwinDecision(state: item.state, kind: item.kind, outcome: item.outcome),
+                && WatchmanTwinDecision.isDecision(state: item.state, kind: item.kind, outcome: item.outcome),
             unsure: item.unsure, feedbackLine: card.feedbackLine,
             sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing,
             canMarkDone: item.isCheckNobodyRan)

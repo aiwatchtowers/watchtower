@@ -46,7 +46,7 @@ final class OrchestratorWatchmanItemTests: XCTestCase {
         XCTAssertFalse(judged.owesFeedback)
     }
 
-    /// The Mac's rule (`WatchmanFeedbackQueries.isTwinDecision`): a logged decision, or a finished non-check item
+    /// The Mac's rule (`WatchmanTwinDecision.isDecision`): a logged decision, or a finished non-check item
     /// answered, approved or sent back. A stall's park is journalled unsure (D43) but is not counted unsure.
     func testDecidedMatchesTheMac() {
         typealias Item = OrchestratorWatchmanGroup.Item

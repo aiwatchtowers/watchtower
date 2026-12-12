@@ -424,6 +424,26 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertFalse(vm.composerDisabled)
     }
 
+    /// Decision #81: a failed probe keeps the composer off after a running turn, and the console's next tick probes
+    /// again with no commit in between, so a later idle read turns it back on: never off for good.
+    func testAnUnknownTurnIsProbedAgainOnTheNextTick() async throws {
+        let world = world([])
+        world.stamp = "1-0"
+        let vm = try model(world)
+        await vm.reload()
+        world.turnRunning = true
+        await vm.tick()
+        XCTAssertTrue(vm.composerDisabled)
+        world.turnUnknown = true
+        await vm.tick()
+        await vm.tick()
+        XCTAssertTrue(vm.composerDisabled, "unknown is not idle: the composer stays as it was")
+        world.turnUnknown = false
+        world.turnRunning = false
+        await vm.tick()
+        XCTAssertFalse(vm.composerDisabled, "the next probe that reads idle turns it back on")
+    }
+
     func testClearedActionsFolded() async throws {
         let held = action(19, at: "2026-12-10T09:00:00Z", tool: "stop_session", status: "pending", cleared: true)
         let vm = try model(world([held, action(20, cleared: true), action(21), message(10)]))

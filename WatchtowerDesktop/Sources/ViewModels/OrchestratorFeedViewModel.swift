@@ -367,13 +367,12 @@ final class OrchestratorFeedViewModel {
     }
 
     /// The composer is off while a turn of this chat runs, the phone's too.
-    /// A probe that fails keeps the composer as it was and decides nothing about partial replies (decision #81).
+    /// A probe that fails keeps the composer as it was and decides nothing about partial replies (decision #81);
+    /// the console's tick probes again every few seconds (`tick`), so the next read that succeeds settles it.
     func followTurn() {
-        switch deps.turnRuns(snapshot.conversationID) {
-        case .idle: (composerDisabled, turnUnknown) = (false, false)
-        case .running: (composerDisabled, turnUnknown) = (true, false)
-        case .unknown: turnUnknown = true
-        }
+        let probe = deps.turnRuns(snapshot.conversationID)
+        turnUnknown = probe == .unknown
+        if !turnUnknown { composerDisabled = probe == .running }
         recordSettledPartials()
     }
 
@@ -688,12 +687,12 @@ final class OrchestratorFeedViewModel {
         // rows carry no state: logging one is the decision).
         let decided = group.items.filter {
             $0.source == "decision"
-                || WatchmanFeedbackQueries.isTwinDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
+                || WatchmanTwinDecision.isDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
         }.count
         // Every item is journalled unsure (D43), a park included: count it among the twin's decisions only.
         let unsure = items.filter {
             $0.state?.unsure == true
-                && WatchmanFeedbackQueries.isTwinDecision(state: $0.item.state, kind: $0.item.kind, outcome: $0.item.outcome)
+                && WatchmanTwinDecision.isDecision(state: $0.item.state, kind: $0.item.kind, outcome: $0.item.outcome)
         }.count
         var parts: [String] = []
         if decided > 0 { parts.append("Watchman decided \(decided)") }
