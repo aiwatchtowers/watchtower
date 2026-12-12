@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,19 +194,30 @@ func TestTakeBack_DelayedRestoreKeepsConcurrentHandOversHooks(t *testing.T) {
 	again.Sync = func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
 		return SyncArming(ctx, r.ws, r.d, before, nil)
 	}
+	// One concurrent hand-over only: the seam fires once (the hand-over's own
+	// restore runs it again), so a single goroutine sends on done.
 	done := make(chan error, 1)
+	var once sync.Once
+	fired := false
 	afterRestoreRead = func() {
-		_, held, err := fsutil.TryLockFile(filepath.Join(r.ws, "watchman", "hooks.lock"))
-		assert.NoError(t, err)
-		assert.False(t, held, "the restore decides under the hooks lock")
-		go func() {
-			_, err := watchmangoal.UndoTakeBack(context.Background(), again, r.session, time.Time{})
-			done <- err
-		}()
+		once.Do(func() {
+			fired = true
+			unlock, acquired, err := fsutil.TryLockFile(filepath.Join(r.ws, "watchman", "hooks.lock"))
+			assert.NoError(t, err)
+			if acquired {
+				unlock() // never keep the lock: the restore and the hand-over need it
+			}
+			assert.False(t, acquired, "the restore decides under the hooks lock")
+			go func() {
+				_, err := watchmangoal.UndoTakeBack(context.Background(), again, r.session, time.Time{})
+				done <- err
+			}()
+		})
 	}
 	t.Cleanup(func() { afterRestoreRead = func() {} })
 	_, err := watchmangoal.TakeBack(context.Background(), r.deps, r.session, "owner_ui")
 	require.NoError(t, err)
+	require.True(t, fired, "the take-back's restore ran the seam")
 	require.NoError(t, <-done)
 	assert.Equal(t, HooksDir(r.ws), r.hooksPath(), "the hand-over's hooks stay")
 }
