@@ -90,7 +90,7 @@ public final class PastingTextView: NSTextView {
         case .attachImage:
             guard let image = PastedContent.imageAttachment(from: pasteboard) else { break }
             if let onInlinePaste,
-               ComposerPasteRoute.route(isImage: true, characterCount: 0, inlinePastes: inlinePastes) == .token {
+               ComposerPasteRoute.route(isImage: true, text: "", inlinePastes: inlinePastes) == .token {
                 insertToken(for: .image(image.data, name: image.name), using: onInlinePaste)
                 return
             }
@@ -100,13 +100,13 @@ public final class PastingTextView: NSTextView {
             guard let pdf = PastedContent.pdfData(from: pasteboard) else { break }
             Task { _ = await onPasteData(pdf, PastedContent.pdfName) }
             return
-        case .insertText(let offerAsFile):
+        case .insertText:
             if let onInlinePaste, let text = pasteboard.string(forType: .string),
-               ComposerPasteRoute.route(isImage: false, characterCount: text.count, inlinePastes: inlinePastes) == .token {
+               ComposerPasteRoute.route(isImage: false, text: text, inlinePastes: inlinePastes) == .token {
                 insertToken(for: .text(text), using: onInlinePaste)
                 return
             }
-            pasteText(sender, offerAsFile: offerAsFile)
+            pasteText(sender, offerAsFile: false)
             return
         }
         insertFromPasteboard(sender)
