@@ -20,7 +20,8 @@
         },
         {
           "name": "Database encryption",
-          "status": "planned"
+          "status": "planned",
+          "claim": "db-encryption"
         },
         {
           "name": "Linux app",
@@ -103,11 +104,13 @@
         },
         {
           "name": "iCloud channel",
-          "status": "available-free"
+          "status": "available-free",
+          "claim": "sealed-sync"
         },
         {
           "name": "Relay channel",
-          "status": "available-paid"
+          "status": "available-paid",
+          "claim": "relay-iphone"
         }
       ],
       "security": false
@@ -131,7 +134,8 @@
         },
         {
           "name": "Nightwatch",
-          "status": "planned"
+          "status": "planned",
+          "claim": "nightwatch-enclave"
         }
       ],
       "security": false

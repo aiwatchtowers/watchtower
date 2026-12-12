@@ -16,9 +16,16 @@ final class WelcomeTourRoutesTests: XCTestCase {
         let tour = try WelcomeTourData.load(from: Self.dataFolder)
         XCTAssertFalse(tour.modules.isEmpty)
         for module in tour.modules {
-            let known = SidebarDestination(rawValue: module.opens) != nil
-                || InboxRoute.fromNavHost(module.opens, today: "2026-01-01") != nil
-            XCTAssertTrue(known, "\(module.id) opens \(module.opens), which is no screen")
+            guard let opens = module.opens else { continue } // no screen of its own, no Open
+            let known = SidebarDestination(rawValue: opens) != nil
+                || InboxRoute.fromNavHost(opens, today: "2026-01-01") != nil
+            XCTAssertTrue(known, "\(module.id) opens \(opens), which is no screen")
         }
+        // The spec's routes for modules without a screen of their own.
+        let opens = Dictionary(uniqueKeysWithValues: tour.modules.map { ($0.id, $0.opens) })
+        XCTAssertEqual(opens["people-memory"], "memory")
+        XCTAssertEqual(opens["reactions"], "inbox")
+        XCTAssertEqual(opens["connections"], "connections")
+        XCTAssertEqual(opens["knowledge"], "chat")
     }
 }

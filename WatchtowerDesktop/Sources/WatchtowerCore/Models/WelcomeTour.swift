@@ -12,7 +12,8 @@ package struct WelcomeTourFeature: Codable, Equatable, Sendable {
 }
 
 /// A module of the map. `opens` is where **Open <module>** goes: a
-/// `SidebarDestination` raw value or an Inbox nav host (`InboxRoute.fromNavHost`).
+/// `SidebarDestination` raw value or an Inbox nav host (`InboxRoute.fromNavHost`);
+/// nil for a module with no screen of its own (no Open button).
 package struct WelcomeTourModule: Codable, Equatable, Sendable {
     package let id: String
     package let name: String
@@ -22,7 +23,7 @@ package struct WelcomeTourModule: Codable, Equatable, Sendable {
     package let underTheHood: String
     package let needs: String
     package let features: [WelcomeTourFeature]
-    package let opens: String
+    package let opens: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, hook, what, example, needs, features, opens
@@ -130,6 +131,9 @@ package struct WelcomeTourWhere: Codable, Equatable, Sendable {
 
         package let name: String
         package let status: Status
+        /// The claim this row's badge reports on; the badge must agree
+        /// with the claim's status.
+        package let claim: String?
     }
 
     package struct SecurityItem: Codable, Equatable, Sendable {
@@ -199,7 +203,7 @@ package struct WelcomeTourBundle: Sendable {
     /// Every string of the copy files (catalog, IN/OUT table, stories, where),
     /// with its JSON path: the file name without `.json`, then keys and
     /// indexes, e.g. `catalog.modules[19].under_the_hood`. The claims file
-    /// itself is not copy and is left out.
+    /// itself is not copy and is left out, as is a `claim` field (an id).
     package func allStrings() -> [(path: String, text: String)] {
         strings.map { ($0.path, $0.text) }
     }
@@ -270,7 +274,7 @@ package enum WelcomeTourData {
                 collect(element, path: "\(path)[\(index)]", into: &out)
             }
         case let object as [String: Any]:
-            for key in object.keys.sorted() {
+            for key in object.keys.sorted() where key != "claim" {
                 if let element = object[key] { collect(element, path: "\(path).\(key)", into: &out) }
             }
         default:

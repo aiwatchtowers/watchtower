@@ -73,9 +73,10 @@ final class WelcomeTourDataTests: XCTestCase {
                 continue
             }
             checked += 1
-            // The string says it, or it sits under a title that does (a
-            // callout drawn as "Nightwatch · planned" is the Planned badge).
-            let title = strings[Self.containingObject(of: path) + ".title"] ?? ""
+            // The string says it, or it is a callout fact under a title that
+            // does (a callout drawn as "Nightwatch · planned" is the Planned badge).
+            let title = path.hasPrefix("where.callouts.")
+                ? strings[Self.containingObject(of: path) + ".title"] ?? "" : ""
             XCTAssertTrue(Self.saysPlanned(text) || Self.saysPlanned(title),
                           "\(path) states planned claim \(id) without saying it is planned: \(text)")
         }
@@ -102,6 +103,25 @@ final class WelcomeTourDataTests: XCTestCase {
             XCTAssertTrue(paths.contains(path), "tag \(path) points at no string")
             XCTAssertTrue(claimIDs.contains(id), "tag \(path) names unknown claim \(id)")
         }
+    }
+
+    func testAvailabilityRowsMatchTheirClaims() throws {
+        let tour = try bundle()
+        let status = Dictionary(uniqueKeysWithValues: tour.claims.claims.map { ($0.id, $0.status) })
+        let rows = tour.whereItRuns.chapters.flatMap { $0.availability ?? [] }
+        var checked = Set<String>()
+        for row in rows {
+            guard let id = row.claim else { continue }
+            guard let claimStatus = status[id] else {
+                XCTFail("\(row.name): unknown claim \(id)")
+                continue
+            }
+            checked.insert(id)
+            let badgeSaysAvailable = row.status != .planned
+            XCTAssertEqual(badgeSaysAvailable, claimStatus == .available,
+                           "\(row.name) shows \(row.status.rawValue) but claim \(id) is \(claimStatus.rawValue)")
+        }
+        XCTAssertEqual(checked, ["db-encryption", "nightwatch-enclave", "sealed-sync", "relay-iphone"])
     }
 
     func testStoriesAddUpToTheirScoreboard() throws {
