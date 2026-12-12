@@ -450,9 +450,16 @@ func TestStop_ConcurrentStopsBothWait(t *testing.T) {
 	case err := <-second:
 		t.Fatalf("the second Stop returned while the child lived (kill: %v)", err)
 	}
+	// closeWaiting fires right before the second Stop's <-s.done, and the
+	// first closer is held before close(s.done): with the wait in place,
+	// second cannot deliver before firstAtDone, so this select cannot fail
+	// spuriously. Without the wait, second is deliverable from parked on,
+	// racing the whole grace kill and reap of the stub.
 	timer.Fire()
 	select {
 	case <-firstAtDone: // the child is reaped; s.done not closed yet
+	case err := <-second:
+		t.Fatalf("the second Stop returned before the first finished (kill: %v)", err)
 	case <-t.Context().Done():
 		t.Fatal("test context ended before the first Stop finished")
 	}

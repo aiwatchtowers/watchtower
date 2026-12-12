@@ -438,6 +438,36 @@ func (e *stubEvents) waitFor(t *testing.T, event, tool string) {
 	}
 }
 
+// waitForOr is waitFor that fails fast instead of blocking forever: when
+// abort delivers first (the call under test returned before the stub got
+// there) or the test context ends.
+func (e *stubEvents) waitForOr(t *testing.T, event, tool string, abort <-chan error) {
+	t.Helper()
+	got := make(chan error, 1)
+	go func() { // ends when the FIFO closes at cleanup
+		for {
+			line, err := e.r.ReadString('\n')
+			if err != nil {
+				got <- err
+				return
+			}
+			ev, tl, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+			if ev == event && (tool == "" || tl == tool) {
+				got <- nil
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-got:
+		require.NoError(t, err)
+	case err := <-abort:
+		t.Fatalf("returned before the stub's %s %s event: %v", event, tool, err)
+	case <-t.Context().Done():
+		t.Fatalf("test context ended before the stub's %s %s event", event, tool)
+	}
+}
+
 // events reads the stub's log.
 func (st *stub) events(t *testing.T) []stubEvent {
 	t.Helper()

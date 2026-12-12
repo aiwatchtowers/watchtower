@@ -126,12 +126,21 @@ func TestExportState_StopSweepSparesTheActiveExport(t *testing.T) {
 
 // Stop during an export whose reply has not come, with the file already
 // on disk: the export is not reading it, so Stop's sweep (after the child
-// is reaped, when nothing can write it again) collects it. Nothing is left
-// when Stop returns.
+// is reaped, when nothing can write it again) collects it. The export is
+// held before its own remove until Stop returns, so only the sweep can
+// have removed the file.
 func TestExportState_StopBeforeReplyLeavesNoFile(t *testing.T) {
 	st := newStub(t, map[string]string{stubExportLateEnv: "early"})
 	timer := newFakeTimer()
 	st.opts.after = timer.After
+	held, resume := make(chan struct{}), make(chan struct{})
+	var resumeOnce sync.Once
+	release := func() { resumeOnce.Do(func() { close(resume) }) }
+	t.Cleanup(release)
+	st.opts.exportEnding = func() {
+		close(held)
+		<-resume
+	}
 	events := st.notify(t)
 	s := st.start(t)
 
@@ -140,7 +149,11 @@ func TestExportState_StopBeforeReplyLeavesNoFile(t *testing.T) {
 		_, err := s.ExportState(testCtx(t))
 		errc <- err
 	}()
-	events.waitFor(t, "call", storageStateTool) // the file is written
+	events.waitForOr(t, "call", storageStateTool, errc)
+	written, err := filepath.Glob(filepath.Join(st.opts.OutputDir, exportFilePrefix+"*"))
+	require.NoError(t, err)
+	require.Len(t, written, 1, "the stub wrote the export before the call event")
+
 	stopped := make(chan struct{})
 	go func() {
 		s.Stop()
@@ -148,11 +161,46 @@ func TestExportState_StopBeforeReplyLeavesNoFile(t *testing.T) {
 	}()
 	<-timer.armed // the stub is busy in the handler and ignores EOF
 	timer.Fire()
+	<-held // the export's call failed; its own remove has not run
 	<-stopped
-	left, err := filepath.Glob(filepath.Join(st.opts.OutputDir, exportFilePrefix+"*"))
-	require.NoError(t, err)
-	require.Empty(t, left, "no export file once Stop returned")
+	require.NoFileExists(t, written[0], "Stop's sweep removed the export")
+	release()
 	require.ErrorIs(t, <-errc, ErrClosed)
+}
+
+// Stop between the reply and the export marking its file: the export
+// sees the session closed in the same critical section and returns
+// ErrClosed, never a "missing file" read; nothing is left behind.
+func TestExportState_StopBeforeMarkReturnsClosed(t *testing.T) {
+	st := newStub(t, nil)
+	replied, resume := make(chan struct{}), make(chan struct{})
+	var resumeOnce sync.Once
+	release := func() { resumeOnce.Do(func() { close(resume) }) }
+	t.Cleanup(release)
+	st.opts.exportReplyIn = func() {
+		close(replied)
+		<-resume
+	}
+	s := st.start(t)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.ExportState(testCtx(t))
+		errc <- err
+	}()
+	select {
+	case <-replied:
+	case err := <-errc:
+		t.Fatalf("the export returned before its reply (err: %v)", err)
+	case <-t.Context().Done():
+		t.Fatal("test context ended before the reply")
+	}
+	s.Stop() // sweeps the unmarked file
+	release()
+	require.ErrorIs(t, <-errc, ErrClosed)
+	left, err := os.ReadDir(st.opts.OutputDir)
+	require.NoError(t, err)
+	require.Empty(t, left)
 }
 
 // The sweep lists OutputDir itself, so a dir name with glob

@@ -89,7 +89,9 @@ type Options struct {
 	command string                               // the child's command; "npx" when empty
 	env     map[string]string                    // extra child env (tests)
 
-	exportReplied func() // test hook: an export's reply arrived, its file not read yet
+	exportReplyIn func() // test hook: an export's reply arrived, its file not marked yet
+	exportReplied func() // test hook: an export's reply arrived, its file marked, not read yet
+	exportEnding  func() // test hook: an export returns, before its own remove
 	closeWaiting  func() // test hook: a later close is about to wait for the first
 	closeDone     func() // test hook: the first close is about to close s.done
 }
@@ -496,6 +498,9 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	defer func() {
+		if s.opts.exportEnding != nil {
+			s.opts.exportEnding()
+		}
 		// Unmark first: a sweep after this sees the name as a leftover,
 		// so a file the child writes after the remove is still collected.
 		s.mu.Lock()
@@ -513,7 +518,18 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	// The reply is in: from here this call reads and removes the file
 	// itself, so a stop sweep spares it. Before the reply the sweep takes
 	// it (it runs once the child is reaped, so nothing writes it again).
+	if s.opts.exportReplyIn != nil {
+		s.opts.exportReplyIn()
+	}
+	// One critical section with close's: close marks the session closed
+	// under s.mu before it stops the child (and so before its sweep), so
+	// either Stop came first and this returns ErrClosed, or the mark is
+	// in place before the sweep reads it.
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: during %s", ErrClosed, storageStateTool)
+	}
 	s.exporting = name
 	s.mu.Unlock()
 	if s.opts.exportReplied != nil {
