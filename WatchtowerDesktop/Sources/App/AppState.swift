@@ -419,8 +419,6 @@ final class AppState {
     /// Watchman: arming and Project setup (#1823, #2730), and the Inbox's Watchman entry (the morning journal).
     private(set) var watchmanCenter: WatchmanCenter?
     private(set) var watchmanJournal: WatchmanJournalViewModel?
-    /// Sends the corrections the phone stored (`WatchmanJournalViewModel.deliverUnsentCorrections`), from launch.
-    @ObservationIgnored var watchmanCourier: Task<Void, Never>?
     /// Which workbench session the owner is in (owner asks v2, Part 2),
     /// written for Go's Stop guard and read by the chat question escalation.
     private(set) var ownerPresenceCenter: OwnerPresenceCenter?
@@ -1591,8 +1589,7 @@ final class AppState {
         if watchmanCenter == nil { watchmanCenter = WatchmanCenter(runner: ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()) }
         workbenchesViewModel?.watchman = watchmanCenter
         wireWatchmanSheets(dbPool: manager.dbPool)
-        watchmanJournal = WatchmanJournalViewModel(pool: manager.dbPool, actions: watchmanJournalActions())
-        startWatchmanCourier()
+        watchmanJournal = makeWatchmanJournal(pool: manager.dbPool)
         initAccountPurges(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         initSlackLive(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         startDigestWatcher(dbPool: manager.dbPool)

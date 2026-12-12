@@ -886,8 +886,9 @@ final class WatchmanCorrectTests: XCTestCase {
             return .submitted
         }
         let now = date("2026-11-17T09:00:00Z")
+        let unsent: @Sendable (Date) async throws -> [WatchmanItem] = { _ in [saved] }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, now: { now }, calendar: calendar,
-                                          actions: actions, readUnsent: { _ in [saved] })
+                                          actions: actions, readUnsent: unsent)
         box.vm = vm
         vm.apply(.success(.init(nights: [night], deciding: [])))
         await correct(vm)
@@ -930,7 +931,7 @@ final class WatchmanCorrectTests: XCTestCase {
     func testFailedReadSendsNothing() async {
         struct Broken: Error {}
         let recorder = Recorder()
-        let vm = model([phoneCorrection], recorder: recorder, unsent: { _ in throw Broken() })
+        let vm = model([phoneCorrection], recorder: recorder) { _ in throw Broken() }
         await vm.deliverUnsent()
         XCTAssertEqual(recorder.calls, [])
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sending your correction…")

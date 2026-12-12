@@ -216,6 +216,8 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private let readUnsent: @Sendable (Date) async throws -> [WatchmanItem]
     /// Items whose Correct… is being saved here: Correct… sends them, never the courier.
     @ObservationIgnored private var saving: Set<Int64> = []
+    /// The app's courier task (`startCourier`).
+    @ObservationIgnored private var courier: Task<Void, Never>?
 
     init(
         read: @escaping @Sendable () async throws -> Snapshot,
@@ -240,6 +242,9 @@ final class WatchmanJournalViewModel {
     convenience init(pool: DatabasePool, actions: Actions, calendar: Calendar = .current) {
         var actions = actions
         actions.write = Actions.write(pool)
+        let readUnsent: @Sendable (Date) async throws -> [WatchmanItem] = { since in
+            try await pool.read { try WatchmanJournalQueries.unsentCorrections($0, since: since) }
+        }
         self.init(read: {
             try await pool.read { db in
                 let nights = try WatchmanJournalQueries.nights(db, limit: Self.nightLimit, calendar: calendar)
@@ -248,9 +253,7 @@ final class WatchmanJournalViewModel {
                                 precedents: try WatchmanJournalQueries.precedentTitles(db, ids: ids),
                                 waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db))
             }
-        }, calendar: calendar, pool: pool, actions: actions, readUnsent: { since in
-            try await pool.read { try WatchmanJournalQueries.unsentCorrections($0, since: since) }
-        })
+        }, calendar: calendar, pool: pool, actions: actions, readUnsent: readUnsent)
     }
 
     // MARK: - Reads
@@ -514,6 +517,12 @@ final class WatchmanJournalViewModel {
     nonisolated static let courierWindow: TimeInterval = 86_400
     /// How often the courier looks for a correction the phone stored.
     nonisolated static let courierInterval: Duration = .seconds(30)
+
+    /// Starts the app's courier (`deliverUnsentCorrections`) for as long as the app runs; a second start replaces it.
+    func startCourier() {
+        courier?.cancel()
+        courier = Task { await self.deliverUnsentCorrections() }
+    }
 
     /// Sends every correction no session has had yet — the phone's Correct…, which the tower only stores, and one
     /// this Mac stored but did not send before it quit — every `courierInterval`, until the calling task ends (the
