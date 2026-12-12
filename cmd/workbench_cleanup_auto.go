@@ -2,15 +2,15 @@ package cmd
 
 import (
 	"context"
-	"errors"
-	"io/fs"
+	"fmt"
+	"io"
 	"log"
-	"syscall"
 	"time"
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionstart"
 )
@@ -31,7 +31,7 @@ func sessionCleanupPass(cfg *config.Config, database *db.DB, port *sessionstart.
 			Deps:       cleanupDeps(database),
 			Candidates: sessioncleanup.DBCandidates(database, time.Now),
 			Live: func(ctx context.Context) (map[int64]bool, error) {
-				return liveRows(port.Runs(ctx))
+				return sessioncleanup.LiveRows(port.Runs(ctx))
 			},
 			TryLock: func(repo string) (func(), bool, error) {
 				return fsutil.TryLockFile(sessioncleanup.LockPath(cfg.DBPath(), repo)) //nolint:wrapcheck // names the lock file
@@ -51,21 +51,34 @@ func sessionCleanupPass(cfg *config.Config, database *db.DB, port *sessionstart.
 	}
 }
 
-// liveRows turns the port's live runs into the set of live rows. Only a
-// session host that is certainly not running — no socket file, or nothing
-// listening on it — means no live run; any other failure (a handshake that
-// timed out, a refused protocol) is an error, and the pass applies nothing.
-func liveRows(runs map[int64]time.Time, err error) (map[int64]bool, error) {
-	if errors.Is(err, sessionstart.ErrHostNotRunning) &&
-		(errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
-		return map[int64]bool{}, nil
+// sessionCloseTimeout bounds a phone close's cleanup (a slow git or a
+// stuck worktree removal): the Desktop's limit on its background apply.
+const sessionCloseTimeout = 10 * time.Minute
+
+// daemonSessionClose is the hub's cleanup for a phone close (session_close,
+// phone session close spec §4.1): the auto cleanup's apply of one session
+// (sessioncleanup.ApplyClose), its live list the host's, and the
+// repository lock waited for as the CLI does (another cleanup of the same
+// repository ends first, at most cleanupLockWait). What it keeps comes
+// back by reason; a clean result is no kept item. dbPath keys the lock.
+func daemonSessionClose(database *db.DB, dbPath string) func(context.Context, handlers.CloseRequest) (handlers.CloseResult, error) {
+	return func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error) {
+		ctx, cancel := context.WithTimeout(ctx, sessionCloseTimeout)
+		defer cancel()
+		d := cleanupDeps(database)
+		d.Lock = func(ctx context.Context, repo string) (func(), error) {
+			return waitCleanupLock(ctx, sessioncleanup.LockPath(dbPath, repo), io.Discard, cleanupLockWait)
+		}
+		req := sessioncleanup.Request{WorkbenchID: r.WorkbenchID, SessionID: r.SessionID, LiveSessions: r.Live}
+		res, err := sessioncleanup.ApplyClose(ctx, d, req, r.LiveNow)
+		if err != nil {
+			return handlers.CloseResult{}, fmt.Errorf("cleaning up session %d: %w", r.SessionID, err)
+		}
+		_, kept := sessioncleanup.CloseOutcome(res)
+		out := handlers.CloseResult{Summary: res.Summary, Kept: make([]handlers.CloseItem, 0, len(kept))}
+		for _, k := range kept {
+			out.Kept = append(out.Kept, handlers.CloseItem(k))
+		}
+		return out, nil
 	}
-	if err != nil {
-		return nil, err //nolint:wrapcheck // AutoRun says what it was listing
-	}
-	live := make(map[int64]bool, len(runs))
-	for id := range runs {
-		live[id] = true
-	}
-	return live, nil
 }

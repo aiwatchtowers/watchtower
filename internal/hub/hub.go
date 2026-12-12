@@ -208,6 +208,13 @@ type Options struct {
 	// provisional title, an owner call. nil = the hub names none (the Mac's
 	// title poll does once the session is opened there).
 	SessionTitle func(ctx context.Context, sessionID int64, brief string) error
+	// SessionClose is the daemon's session cleanup for a phone close
+	// (session_close, phone session close spec §4.1): the hub has stopped
+	// the agent and marked the row; this runs the same cleanup as the
+	// Desktop's auto cleanup and returns what it kept. The hub fills Live and
+	// LiveNow from the session host. nil = session_close is not registered
+	// and the phone hides Close.
+	SessionClose func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error)
 	// Watchman is the hand-over to Watchman from the phone: the daemon's
 	// workspace and wake-ups. nil = the watchman_* kinds are refused.
 	Watchman *handlers.WatchmanDeps

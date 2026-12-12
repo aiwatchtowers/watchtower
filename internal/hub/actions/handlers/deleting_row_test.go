@@ -40,3 +40,20 @@ func TestSessionInterrupt_DeletingRowRefused(t *testing.T) {
 		t.Fatalf("interrupts = %v, want none", got)
 	}
 }
+
+func TestSessionClose_DeletingRowRefused(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, deletingStamp, sid)
+
+	got := ce.closeSession(sid)
+
+	wantOutcome(t, got, wire.StatusFailed, reasonNotFound)
+	wantMessage(t, got, closeGoneMessage)
+	if n := len(ce.cleanups()); n != 0 {
+		t.Fatalf("%d cleanups", n)
+	}
+	if m, _ := ce.mark(sid); m != deletingStamp {
+		t.Fatalf("mark %q, want the Desktop's", m)
+	}
+}

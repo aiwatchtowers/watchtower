@@ -39,6 +39,9 @@ const (
 	reasonCannotType       = "cannot_type"
 	reasonOutcomeUnknown   = "outcome_unknown"
 	reasonWriteFailed      = "write_failed"
+	// reasonFailed: the work ran and failed, nothing changed (a session
+	// close whose cleanup could not run).
+	reasonFailed = "failed"
 	// reasonNotSupported: the host or the session's agent cannot do this
 	// for the phone (a recording on a host without the transcriber, a
 	// session kind whose capability row lacks it); the message says what
@@ -230,6 +233,42 @@ type Deps struct {
 	// Watchman is what the hand-over to Watchman from the phone runs on; nil
 	// = the watchman_* kinds are refused not_supported.
 	Watchman *WatchmanDeps
+	// SessionClose runs one session's cleanup for session_close (phone
+	// session close spec §4.1): the Desktop's apply under the repository
+	// lock. nil = session_close is not registered (the phone gets
+	// unsupported and hides Close).
+	SessionClose func(ctx context.Context, r CloseRequest) (CloseResult, error)
+	// SessionClosed (nil = none) is told the workbench and the session a
+	// session_close deleted: the Desktop drops the row from memory.
+	SessionClosed func(workbenchID, sessionID int64)
+}
+
+// CloseRequest is one session_close's cleanup. Live is the session host's
+// live rows read just before it, LiveNow re-reads them at every re-check
+// of the apply (nil with a port that cannot list them).
+type CloseRequest struct {
+	WorkbenchID, SessionID int64
+	Live                   []int64
+	LiveNow                func(context.Context) ([]int64, error)
+}
+
+// CloseResult is a close's cleanup as the handler judges it: Summary is
+// the apply's (sessioncleanup Result.Summary), Kept its kept-on-purpose and
+// could-not items (sessioncleanup.CloseOutcome); none kept is clean. The
+// handlers cannot import sessioncleanup (it reaches them through
+// sessionstart), so the caller converts.
+type CloseResult struct {
+	Summary string
+	Kept    []CloseItem
+}
+
+// CloseItem is one item a close kept, as the phone shows it (the fields
+// of sessioncleanup.KeptItem).
+type CloseItem struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
 }
 
 // Handlers is the registered handler set: its in-memory state (asks being
@@ -254,6 +293,11 @@ type Handlers struct {
 	// lastOpenDropped is the malformed last_open classes already logged
 	// (under mu).
 	lastOpenDropped map[string]bool
+	// closing is the sessions a session_close is running on (under mu).
+	closing map[int64]bool
+	// closePoll waits one poll of a close's stop wait (closeStopPoll);
+	// tests advance their clock instead.
+	closePoll func(context.Context) error
 }
 
 // Register adds every handler kind of this plan to d and returns the set;
@@ -289,7 +333,7 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 		}
 		deps.Answerer = askanswer.New(ad)
 	}
-	h := &Handlers{d: deps, answering: map[int64]bool{}}
+	h := &Handlers{d: deps, answering: map[int64]bool{}, closing: map[int64]bool{}, closePoll: waitClosePoll}
 	// Every line the Answerer submits counts for the phone lines' busy
 	// window; a line the host cannot paste goes to the clipboard on a
 	// desktop host.
@@ -328,6 +372,9 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	}
 	for _, k := range startStopKinds {
 		reg(k, h.sessionStartStop)
+	}
+	if deps.SessionClose != nil {
+		reg(sessionCloseKind, h.sessionClose)
 	}
 	for kind, fn := range h.watchmanKinds() {
 		reg(kind, fn)

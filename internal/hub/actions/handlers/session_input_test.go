@@ -273,6 +273,8 @@ type lineEnv struct {
 	// uploads is the folder of the phone's stored images (upload).
 	uploads string
 	wb      int64
+	// deps, when set, adjusts each (re)start's Deps.
+	deps func(*Deps)
 }
 
 func newLineEnv(t *testing.T) *lineEnv {
@@ -306,6 +308,9 @@ func (le *lineEnv) registerWith(sealer LocalSealer) *Handlers {
 	}
 	if sealer != nil {
 		d.Sealer = sealer
+	}
+	if le.deps != nil {
+		le.deps(&d)
 	}
 	if le.last != nil {
 		// The previous hub stops first, as a runtime does: one writer of
