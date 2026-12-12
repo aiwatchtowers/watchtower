@@ -221,7 +221,8 @@ func TestTwinReviewContext_CarriesNotMetWhy(t *testing.T) {
 			e.must(err)
 		}
 		e.queueReview()
-		e.reviewAsk(planDoc)
+		askID, _ := e.reviewAsk(planDoc)
+		e.specReview(askID, "done", "", specResult(t)) // a plan is filed with its review
 		e.run()
 		require.NotEmpty(t, code)
 		require.NotEmpty(t, doc)

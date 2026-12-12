@@ -86,6 +86,7 @@ const (
 	reasonFindingsUnread   = "the spec review's findings could not be read"
 	reasonReviewHandedBack = "the twin says this review needs the owner"
 	reasonKeptMoving       = "the changes kept moving while Watchman reviewed — the owner reviews them"
+	reasonReviewNotQueued  = "the document's review was never queued — the owner reviews it"
 	changesCommentFallback = "Watchman asks for changes before this can be approved"
 	// reviewSituationLimit caps the diff review's situation, in runes.
 	reviewSituationLimit = 16000
@@ -188,6 +189,17 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 	if !j.reviewIsTwins(ctx) {
 		return
 	}
+	if row == nil && j.reviewExpected() {
+		// ask_owner commits the ask before it queues the review: a scan in
+		// that gap waits, and an ask whose review never got queued (a crash
+		// between the two, a failed queue write) goes to the owner unreviewed.
+		if j.askAge() < reviewQueueGrace {
+			j.deferItem()
+		} else {
+			j.park(ctx, reasonReviewNotQueued)
+		}
+		return
+	}
 	result, loop, err := reviewFindings(row)
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
@@ -227,6 +239,27 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		ans.Comments = base.Comments
 	}
 	j.answer(ctx, &askanswer.AnswerRequest{Answer: ans, Marks: marks}, j.outcome(outcome))
+}
+
+// reviewQueueGrace is how long a spec or plan ask with no spec review row is
+// taken to be between its commit and its review's queue write.
+const reviewQueueGrace = 2 * time.Minute
+
+// reviewExpected: does ask_owner queue an independent review for this ask's
+// document (a spec or a plan, as it classifies them)?
+func (j *job) reviewExpected() bool {
+	kind := specreview.ClassifyDoc(j.ask.DocType, j.ask.DocPath)
+	return kind == specreview.Spec || kind == specreview.Plan
+}
+
+// askAge is how long ago the ask was filed; an unreadable stamp reads as
+// old (the ask is parked, never decided on a guess).
+func (j *job) askAge() time.Duration {
+	at, err := time.Parse(time.RFC3339, j.ask.CreatedAt)
+	if err != nil {
+		return reviewQueueGrace
+	}
+	return j.now().Sub(at)
 }
 
 // readSpecReview reads an ask's spec review (a seam: tests make a later read

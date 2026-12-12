@@ -479,3 +479,40 @@ func TestReviewDoc_LeaseReadsTheAskOnce(t *testing.T) {
 		t.Fatal("the withdrawn question's item is still open, want it gone or closed")
 	}
 }
+
+// A spec or plan ask whose review row is not there yet — ask_owner crashed
+// between the ask's commit and the review's queue write, or the scan caught
+// the gap — is never approved unreviewed: it waits, and once the grace is
+// over it goes to the owner. A design gets no reviewer and is decided.
+func TestReviewDoc_ReviewNotQueuedIsNeverApproved(t *testing.T) {
+	for _, kind := range []string{"spec", "plan", ""} {
+		t.Run("kind="+kind, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.decideFn = approveDoc
+			now := time.Now()
+			e.twin.d.Clock = func() time.Time { return now }
+			path := "docs/superpowers/specs/export-design.md"
+			if kind == "plan" {
+				path = "docs/plans/export.md"
+			}
+			askID, itemID := e.docAsk(kind, path)
+			e.run()
+			if it := e.item(itemID); it.State != "queued" || it.ParkReason != "" {
+				t.Fatalf("item = %s, park %q; want it waiting for the review's queue write", it.State, it.ParkReason)
+			}
+			now = now.Add(reviewQueueGrace + time.Second)
+			e.run()
+			e.wantOwnersPark(askID, itemID, reasonReviewNotQueued)
+			if e.decideCalls() != 0 {
+				t.Fatalf("decide calls = %d, want 0", e.decideCalls())
+			}
+		})
+	}
+	t.Run("design", func(t *testing.T) {
+		e := newTwinEnv(t)
+		e.decideFn = approveDoc
+		_, itemID := e.docAsk("design", "docs/export.md")
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+	})
+}
