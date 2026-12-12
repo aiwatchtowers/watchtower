@@ -366,6 +366,52 @@ func TestWatchmanArm_SessionFinishedDuringPreparation(t *testing.T) {
 	}
 }
 
+// TestWatchmanArm_AllRunningDropsASessionFinishedDuringPreparation (#2732
+// fix round 1 R3): with --all-running --only, a confirmed session that ends
+// between the preparation and the write is reported in dropped and the rest
+// are armed; when every one ended, nothing is armed and all are dropped.
+func TestWatchmanArm_AllRunningDropsASessionFinishedDuringPreparation(t *testing.T) {
+	const finish = `UPDATE terminal_sessions SET finished_at = '2026-11-01T10:00:00.000Z' WHERE id = ?`
+	t.Run("one of two", func(t *testing.T) {
+		wb, _ := watchmanFixture(t)
+		s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		s2, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		watchmanArmBeforeWrite = func() {
+			_, err := d.Exec(finish, s2)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+		only := strconv.FormatInt(s1, 10) + "," + strconv.FormatInt(s2, 10)
+		r, out, err := armCLI(t, "arm", "--all-running", "--only", only, "--json")
+		require.NoError(t, err, out)
+		assert.True(t, r.OK)
+		assert.Equal(t, []int64{s1}, r.Sessions, out)
+		assert.Equal(t, []int64{s2}, r.Dropped, out)
+		rows := armingRows(t)
+		require.Len(t, rows, 1)
+		assert.Equal(t, s1, rows[0].RefID)
+	})
+	t.Run("all of them", func(t *testing.T) {
+		wb, _ := watchmanFixture(t)
+		s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		watchmanArmBeforeWrite = func() {
+			_, err := d.Exec(finish, s1)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+		r, out, err := armCLI(t, "arm", "--all-running", "--only", strconv.FormatInt(s1, 10), "--json")
+		require.Error(t, err, out)
+		assert.False(t, r.OK)
+		assert.Equal(t, errNoConfirmedSession.Error(), r.Error)
+		assert.Equal(t, []int64{s1}, r.Dropped, out)
+		assert.Empty(t, armingRows(t))
+	})
+}
+
 func TestWatchmanArm_CheckWritesNothing(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	s1, _ := armSession(t, wb, "claude", nil, false)

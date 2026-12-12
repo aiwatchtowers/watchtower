@@ -539,10 +539,25 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	// transaction, so a refused arm leaves it off.
 	var changed bool
 	var turned watchmangoal.TurnedOn
+	var gone []int64
 	watchmanArmBeforeWrite()
 	err = database.WithTx(func(tx *sql.Tx) (err error) {
-		if err := watchmanStillArmable(tx, rows, workbenches); err != nil {
+		if gone, err = watchmanStillArmable(tx, rows, workbenches); err != nil {
 			return err
+		}
+		if len(gone) > 0 {
+			// --all-running arms the confirmed sessions still running and
+			// reports the rest as dropped, as the preparation does; any
+			// other arm names its sessions, so it refuses.
+			if !watchmanArmFlagAllRunning {
+				return fmt.Errorf("no longer a running workbench agent session, nothing armed (run it again): %s", idList(gone))
+			}
+			rows = slices.DeleteFunc(rows, func(r db.WatchmanArming) bool {
+				return r.Scope == "session" && slices.Contains(gone, r.RefID)
+			})
+			if len(rows) == 0 {
+				return errNoConfirmedSession
+			}
 		}
 		if turned, err = turnOn.WriteTx(tx, now); err != nil {
 			return err
@@ -559,6 +574,10 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		changed, err = db.ArmWatchmanSetTx(tx, rows, instruction)
 		return err
 	})
+	if len(gone) > 0 && watchmanArmFlagAllRunning {
+		out.Sessions = slices.DeleteFunc(out.Sessions, func(id int64) bool { return slices.Contains(gone, id) })
+		out.Dropped = append(out.Dropped, gone...)
+	}
 	if err != nil {
 		return err
 	}
@@ -578,10 +597,10 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 var watchmanArmBeforeWrite = func() {}
 
 // watchmanStillArmable reads each session row again inside the arm's write
-// transaction: one that finished, is being deleted or moved off the
-// workbenches the arm was prepared for since watchmanArmRows refuses the
-// whole arm, so the CLI never reports a session armed that no longer runs.
-func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []int64) error {
+// transaction and returns the ones that finished, are being deleted or moved
+// off the workbenches the arm was prepared for since watchmanArmRows, so the
+// CLI never reports a session armed that no longer runs.
+func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []int64) ([]int64, error) {
 	var gone []int64
 	for _, r := range rows {
 		if r.Scope != "session" {
@@ -594,15 +613,12 @@ func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []in
 		case errors.Is(err, sql.ErrNoRows):
 			gone = append(gone, r.RefID)
 		case err != nil:
-			return fmt.Errorf("reading session %d: %w", r.RefID, err)
+			return nil, fmt.Errorf("reading session %d: %w", r.RefID, err)
 		case !workbench.Valid || !slices.Contains(workbenches, workbench.Int64):
 			gone = append(gone, r.RefID)
 		}
 	}
-	if len(gone) > 0 {
-		return fmt.Errorf("no longer a running workbench agent session, nothing armed (run it again): %s", idList(gone))
-	}
-	return nil
+	return gone, nil
 }
 
 // watchmanArmGoal puts the goal of a single row's target in out, and unless
