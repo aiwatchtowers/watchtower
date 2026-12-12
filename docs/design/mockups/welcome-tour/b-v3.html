@@ -921,7 +921,7 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   const s4=S(4);
   frame(s4,250,560,400,44+42,'ALWAYS ON · OTHER TOWERS','02',W);
   const p1=row(s4,260,596,186,'headless','▤','Headless tower','any Mac or Linux box',W,'l','RELAY');const p2=row(s4,454,596,186,'night','⛨','Nightwatch','your secure enclave',K,'l','PLANNED');
-  const ab=el('g',{transform:'translate(540,646)'},s4);el('rect',{x:0,y:-7,width:110,height:14,rx:2,fill:'#120a1a',stroke:G},ab);T(ab,55,3.3,'✓ ATTESTED · ENCLAVE',{fs:7,mono:1,ls:.6,a:'middle',fill:G,fw:700});
+  const ab=el('g',{transform:'translate(540,646)'},s4);el('rect',{x:0,y:-7,width:110,height:14,rx:2,fill:'#120a1a',stroke:'#b8a4d6','stroke-dasharray':'3 3'},ab);T(ab,55,3.3,'PLANNED · ENCLAVE',{fs:7,mono:1,ls:.6,a:'middle',fill:'#b8a4d6',fw:700});
   const dPort=[678,346];/* both reach your phone over the relay */
   wire(s4,`M650,614 C700,614 630,${dPort[1]} ${dPort[0]},${dPort[1]}`,W,'lock',9);
   /* step 5: security — a scan sweeps the host, status LEDs come on */
