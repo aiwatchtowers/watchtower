@@ -557,7 +557,7 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 	if oldErr != nil {
 		cascadeErr = errors.Join(cascadeErr, fmt.Errorf("reading target %d's status before its change: %w", id, oldErr))
 	}
-	// A task done, or its review over, makes the judge due for the goals over
+	// A task done or dismissed, or its review over, makes the judge due for the goals over
 	// it (watchman mode spec §5).
 	if judgeWorthy(oldStatus, newStatus) {
 		if err := markGoalsDueOn(q, int64(id), time.Now()); err != nil {
