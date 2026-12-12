@@ -13,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rivo/uniseg"
+
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/watchmanact"
@@ -81,6 +83,7 @@ const (
 	watchmanDecisionGoneMsg       = "This decision is no longer on your tower"
 	watchmanNotJudgeableMsg       = "Only Watchman's own decisions take an OK or a correction"
 	watchmanJudgedMsg             = "You already judged this decision"
+	watchmanCorrectionTooLongMsg  = "Your correction is too long — keep it under 4000 characters"
 	watchmanFeedbackFailedMsg     = "Your tower could not save your judgement — try again"
 	watchmanInstructionTimeoutMsg = "Your tower is slow to answer — check there whether the instruction was saved"
 	watchmanThroughTargetMsg      = "This session was handed to Watchman with its target — take the target back on your tower"
@@ -440,6 +443,9 @@ func (h *Handlers) watchmanFeedback(ctx context.Context, r actions.Request, deps
 	if verdict == "corrected" && strings.TrimSpace(text) == "" {
 		return failed(reasonInvalidParams, "Write what Watchman should have done")
 	}
+	if verdict == "corrected" && (len(text) > watchmanCorrectionBytes || uniseg.GraphemeClusterCount(strings.TrimSpace(text)) > MaxInputLength) {
+		return failed(reasonInvalidParams, watchmanCorrectionTooLongMsg)
+	}
 	if verdict == "ok" {
 		text = ""
 	}
@@ -450,7 +456,7 @@ func (h *Handlers) watchmanFeedback(ctx context.Context, r actions.Request, deps
 	if err != nil {
 		return writeFailed("watchman_feedback", err, watchmanFeedbackFailedMsg)
 	}
-	stored := map[string]any{"feedback": res.Feedback, "feedback_text": res.Text}
+	stored := map[string]any{"feedback": res.Feedback, "feedback_text": clipEchoText(res.Text)}
 	switch {
 	case res.Gone:
 		return failed(reasonNotFound, watchmanDecisionGoneMsg)
@@ -463,6 +469,31 @@ func (h *Handlers) watchmanFeedback(ctx context.Context, r actions.Request, deps
 	default:
 		return conflict("not_judgeable", watchmanNotJudgeableMsg)
 	}
+}
+
+// A correction is a session line's length (MaxInputLength characters) and
+// at most watchmanCorrectionBytes; the text a result echoes back is clipped to
+// watchmanEchoTextBytes on its own, a Mac correction having no cap.
+const (
+	watchmanCorrectionBytes = 4 * MaxInputLength
+	watchmanEchoTextBytes   = 4 * MaxInputLength
+)
+
+// clipEchoText is s within MaxInputLength characters and
+// watchmanEchoTextBytes, cut on a character, with an ellipsis when cut.
+func clipEchoText(s string) string {
+	if len(s) <= watchmanEchoTextBytes && uniseg.GraphemeClusterCount(s) <= MaxInputLength {
+		return s
+	}
+	var b strings.Builder
+	g := uniseg.NewGraphemes(s)
+	for n := 0; n < MaxInputLength-1 && g.Next(); n++ {
+		if b.Len()+len(g.Str())+len("…") > watchmanEchoTextBytes {
+			break
+		}
+		b.WriteString(g.Str())
+	}
+	return b.String() + "…"
 }
 
 // watchmanChatStart is `watchman_chat_start` (entity: the session; params

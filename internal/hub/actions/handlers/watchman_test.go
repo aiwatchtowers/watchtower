@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
@@ -902,6 +903,56 @@ func TestHubWatchmanFeedback_Refusals(t *testing.T) {
 	wantOutcome(t, e.act("watchman_feedback", item, map[string]any{"verdict": "ok"}), wire.StatusFailed, reasonNotPermitted)
 	if e.feedbackOf(item) != "||0" {
 		t.Errorf("written without the grant: %s", e.feedbackOf(item))
+	}
+}
+
+// A replayed Correct… (a lost echo sent again) writes nothing: the Mac's
+// mark that it reached the session stays, so it is never sent twice (F1).
+func TestHubWatchmanFeedback_ReplayKeepsTheSentMark(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	item := e.decision("ask", "answered")
+	params := map[string]any{"verdict": "corrected", "text": "Keep it local"}
+	wantOutcome(t, e.act("watchman_feedback", item, params), wire.StatusApplied, "")
+	e.exec(`UPDATE watchman_items SET correction_sent_at = '2026-12-10T09:00:00Z' WHERE id = ?`, item)
+	before := e.scalar(`SELECT feedback_at FROM watchman_items WHERE id = ?`, item)
+	wantOutcome(t, e.act("watchman_feedback", item, params), wire.StatusApplied, "")
+	if got := e.scalar(`SELECT correction_sent_at || '|' || feedback_at FROM watchman_items WHERE id = ?`, item); got != "2026-12-10T09:00:00Z|"+before {
+		t.Errorf("replay rewrote the item: %s", got)
+	}
+}
+
+// A correction is bounded as a session line is, and the stored text the
+// result echoes is clipped on its own, a long one typed on the Mac too: a
+// result that outgrew the echo would hold the phone's queue (F5).
+func TestHubWatchmanFeedback_BoundedTexts(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	item := e.decision("ask", "answered")
+	long := strings.Repeat("a", MaxInputLength+1)
+	out := e.act("watchman_feedback", item, map[string]any{"verdict": "corrected", "text": long})
+	wantOutcome(t, out, wire.StatusFailed, reasonInvalidParams)
+	if out.Message != watchmanCorrectionTooLongMsg || e.feedbackOf(item) != "||0" {
+		t.Fatalf("result %v, stored %s", out.Result, e.feedbackOf(item))
+	}
+	heavy := strings.Repeat("👨‍👩‍👧‍👦", MaxInputLength) // within the characters, 100 KB
+	wantOutcome(t, e.act("watchman_feedback", item, map[string]any{"verdict": "corrected", "text": heavy}), wire.StatusFailed, reasonInvalidParams)
+
+	edge := strings.Repeat("b", MaxInputLength)
+	out = e.act("watchman_feedback", item, map[string]any{"verdict": "corrected", "text": edge})
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if got, _ := out.Result["feedback_text"].(string); len(got) > watchmanEchoTextBytes || got == "" {
+		t.Errorf("applied echo of %d bytes", len(got))
+	}
+
+	// Corrected on the Mac with no cap: the phone's other verdict is told
+	// what stands, clipped.
+	mac := e.decision("ask", "answered")
+	e.exec(`UPDATE watchman_items SET feedback = 'corrected', feedback_text = ?, feedback_at = '2026-12-10T09:00:00Z' WHERE id = ?`,
+		strings.Repeat("ё", 200_000), mac)
+	out = e.act("watchman_feedback", mac, map[string]any{"verdict": "ok"})
+	wantOutcome(t, out, wire.StatusFailed, reasonConflict)
+	got, _ := out.Result["feedback_text"].(string)
+	if len(got) > watchmanEchoTextBytes || !strings.HasPrefix(got, "ёё") || !utf8.ValidString(got) {
+		t.Errorf("judged echo of %d bytes", len(got))
 	}
 }
 
