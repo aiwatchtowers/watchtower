@@ -45,6 +45,8 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var feedback: String
     /// The owner's correction (`feedback = 'corrected'`).
     package var feedbackText: String
+    /// When the owner judged it, on the Mac or the phone.
+    package var feedbackAt: Date?
     package var checkDoneAt: Date?
     /// The owner marked a waiting (parked, handed) item done.
     package var ownerDoneAt: Date?
@@ -89,6 +91,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         decidedAt: Date? = nil,
         feedback: String = "",
         feedbackText: String = "",
+        feedbackAt: Date? = nil,
         checkDoneAt: Date? = nil,
         ownerDoneAt: Date? = nil,
         correctionSentAt: Date? = nil,
@@ -124,6 +127,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.decidedAt = decidedAt
         self.feedback = feedback
         self.feedbackText = feedbackText
+        self.feedbackAt = feedbackAt
         self.checkDoneAt = checkDoneAt
         self.ownerDoneAt = ownerDoneAt
         self.correctionSentAt = correctionSentAt
@@ -166,6 +170,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         decidedAt = AutomationDates.parse(row["decided_at"])
         feedback = row["feedback"]
         feedbackText = row["feedback_text"] ?? ""
+        feedbackAt = AutomationDates.parse(row["feedback_at"])
         checkDoneAt = AutomationDates.parse(row["check_done_at"])
         ownerDoneAt = AutomationDates.parse(row["owner_done_at"])
         correctionSentAt = AutomationDates.parse(row["correction_sent_at"])

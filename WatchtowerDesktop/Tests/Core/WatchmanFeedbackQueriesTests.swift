@@ -210,4 +210,25 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         XCTAssertEqual(try queue.read { try WatchmanJournalQueries.nights($0, limit: 1).first?.decided.first?.correctionUnsent },
                        false)
     }
+
+    /// The corrections a Mac still owes a session (a phone's Correct…, or one the app could not send): corrected,
+    /// not sent, judged within the window; oldest first, with when it was judged (F1).
+    func testUnsentCorrectionsWithinTheWindow() throws {
+        let queue = try TestDatabase.create()
+        let (old, fresh, sent, okd) = try queue.write { db in
+            (try item(db), try item(db), try item(db), try item(db))
+        }
+        let now = second.addingTimeInterval(86_400)
+        try queue.write { db in
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: old, text: "Too old", now: second.addingTimeInterval(-60))
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: fresh, text: "Global", now: second.addingTimeInterval(60))
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: sent, text: "Gone", now: second.addingTimeInterval(60))
+            _ = try WatchmanFeedbackQueries.correctionSent(db, itemID: sent)
+            _ = try WatchmanFeedbackQueries.ok(db, itemID: okd)
+        }
+        let unsent = try queue.read { try WatchmanJournalQueries.unsentCorrections($0, since: now.addingTimeInterval(-86_400)) }
+        XCTAssertEqual(unsent.map(\.id), [fresh])
+        XCTAssertEqual(unsent.first?.feedbackText, "Global")
+        XCTAssertEqual(unsent.first?.feedbackAt, second.addingTimeInterval(60))
+    }
 }

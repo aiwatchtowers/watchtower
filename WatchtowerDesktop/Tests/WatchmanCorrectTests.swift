@@ -35,13 +35,14 @@ final class WatchmanCorrectTests: XCTestCase {
         outcome: String = "answered",
         feedback: String = "",
         feedbackText: String = "",
+        feedbackAt: Date? = nil,
         sentAt: Date? = nil
     ) -> WatchmanItem {
         WatchmanItem(id: id, workbenchID: 1, workbenchName: "acme-api", sessionID: session, targetID: target,
                      outcome: outcome, question: "Store the window per workbench or global?", choice: "Per workbench",
                      rationale: "You split settings per workbench.", confidence: "low", category: "design",
                      createdAt: date("2026-11-17T02:14:00Z"), decidedAt: date("2026-11-17T02:15:00Z"),
-                     feedback: feedback, feedbackText: feedbackText, correctionSentAt: sentAt)
+                     feedback: feedback, feedbackText: feedbackText, feedbackAt: feedbackAt, correctionSentAt: sentAt)
     }
 
     private func model(
@@ -50,7 +51,8 @@ final class WatchmanCorrectTests: XCTestCase {
         live: Bool = true,
         writes: Bool = true,
         delivery: SessionLineDelivery.Delivery = .submitted,
-        start: Result<Int64, Error> = .success(42)
+        start: Result<Int64, Error> = .success(42),
+        unsent: (@Sendable (Date) async throws -> [WatchmanItem])? = nil
     ) -> WatchmanJournalViewModel {
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: items)
         let actions = WatchmanJournalViewModel.Actions(
@@ -79,7 +81,8 @@ final class WatchmanCorrectTests: XCTestCase {
         )
         let now = date("2026-11-17T09:00:00Z")
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, now: { now },
-                                          calendar: calendar, actions: actions)
+                                          calendar: calendar, actions: actions, readUnsent: unsent ?? { _ in [] },
+                                          tick: Self.ticks(1))
         vm.apply(.success(.init(nights: [night], deciding: [])))
         return vm
     }
@@ -677,14 +680,15 @@ final class WatchmanCorrectTests: XCTestCase {
         }
     }
 
-    /// Fix 2: a correction stored but never delivered (the app quit) is Not
-    /// sent on a fresh journal, with Retry; once delivered it is stored as sent.
+    /// Fix 2 (F1 of #2732): a correction stored but never delivered and older
+    /// than the window this Mac sends in on its own is Not sent on a fresh
+    /// journal, with Retry; once delivered it is stored as sent.
     func testUnsentCorrectionAfterRelaunchOffersRetry() async {
         let recorder = Recorder()
-        let unsent = item(feedback: "corrected", feedbackText: "Global.")
+        let unsent = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-16T08:59:00Z"))
         let vm = model([unsent], recorder: recorder)
         let card = vm.page?.decided.first
-        XCTAssertEqual(card?.sendLine, "Not sent — the app quit before it went")
+        XCTAssertEqual(card?.sendLine, "Not sent — it waited over a day for this Mac")
         XCTAssertEqual(card?.sendFailed, true)
         XCTAssertEqual(card?.feedbackLine, "You corrected: Global.")
         await vm.retrySend(1826)
@@ -777,5 +781,158 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(WatchmanJournalViewModel.startFailure(.cleaningUp, targetID: 7), "the session is being deleted")
         XCTAssertEqual(WatchmanJournalViewModel.startFailure(.unsupportedAgent("gemini"), targetID: 7),
                        "this version cannot start a gemini session")
+    }
+
+    // MARK: - Corrections this Mac sends on its own (F1 of #2732)
+
+    /// What the unsent read returns: the stored rows, less the ones marked sent through `recorder` (as the
+    /// database would), unless `keepsSent` (a mark that did not land).
+    private func unsentRows(
+        _ items: [WatchmanItem], recorder: Recorder, keepsSent: Bool = false, since: SinceBox? = nil
+    ) -> @Sendable (Date) async throws -> [WatchmanItem] {
+        { cutoff in
+            since?.value = cutoff
+            let marked = Set(recorder.writes.compactMap { if case let .correctionSent(id) = $0 { id } else { nil } })
+            return items.filter { keepsSent || !marked.contains($0.id) }
+        }
+    }
+
+    private final class SinceBox: @unchecked Sendable { var value: Date? }
+
+    /// A tick that returns `count` times, then ends the calling task (no wall clock).
+    private static func ticks(_ count: Int) -> @Sendable (Duration) async -> Void {
+        let left = TickCount(count)
+        return { _ in
+            if left.take() { return }
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+    }
+
+    private final class TickCount: @unchecked Sendable {
+        private let lock = NSLock()
+        private var left: Int
+        init(_ left: Int) { self.left = left }
+        func take() -> Bool {
+            lock.withLock {
+                guard left > 0 else { return false }
+                left -= 1
+                return true
+            }
+        }
+    }
+
+    private var phoneCorrection: WatchmanItem {
+        item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"))
+    }
+
+    /// A phone's correction, stored by the tower: until the courier takes it, the card says it is on its way, never
+    /// "Not sent"; a sweep types it into the session once and marks it sent, and a second sweep sends nothing.
+    func testPhoneCorrectionIsDeliveredOnce() async {
+        let recorder = Recorder()
+        let since = SinceBox()
+        let vm = model([phoneCorrection], recorder: recorder,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder, since: since))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sending your correction…")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, false)
+        await vm.deliverUnsent()
+        await vm.deliverUnsent()
+        XCTAssertEqual(since.value, date("2026-11-16T09:00:00Z"), "the window is a day")
+        XCTAssertEqual(recorder.calls, ["deliver", "write"])
+        XCTAssertEqual(recorder.lines.map(\.sessionID), [3])
+        XCTAssertEqual(recorder.lines.first?.line.hasSuffix("My correction: Global."), true)
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826)])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sent to session 3")
+    }
+
+    /// A read that still shows it unsent (the mark did not land, or a replayed phone action left the row as it
+    /// was) sends nothing more this run: the item is this run's already.
+    func testStillUnsentAfterItsSendIsNotSentAgain() async {
+        let recorder = Recorder()
+        let vm = model([phoneCorrection], recorder: recorder,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder, keepsSent: true))
+        await vm.deliverUnsent()
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.lines.count, 1)
+    }
+
+    /// A restart between the save and the send: the next run's courier sends it on its first sweep, one interval
+    /// after launch.
+    func testNextRunSendsAStoredCorrection() async {
+        let recorder = Recorder()
+        let vm = model([phoneCorrection], recorder: recorder,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsentCorrections()
+        XCTAssertEqual(recorder.calls, ["deliver", "write"])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sent to session 3")
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826)])
+    }
+
+    /// The owner's own Correct… on this Mac: a sweep that runs while it is being saved (its row already reads
+    /// unsent) leaves it to Correct…, which sends it once.
+    func testSweepDuringTheSaveDoesNotSendTwice() async {
+        let recorder = Recorder()
+        let saved = item(feedback: "corrected", feedbackText: "Global, one window for all.",
+                         feedbackAt: date("2026-11-17T08:59:00Z"))
+        let box = VMBox()
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item()])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { change in
+            recorder.writes.append(change)
+            if case .correct = change { await box.vm?.deliverUnsent() }
+            return true
+        }
+        actions.deliver = { line, itemID, sessionID, _ in
+            recorder.lines.append((line, itemID, sessionID))
+            return .submitted
+        }
+        let now = date("2026-11-17T09:00:00Z")
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, now: { now }, calendar: calendar,
+                                          actions: actions, readUnsent: { _ in [saved] })
+        box.vm = vm
+        vm.apply(.success(.init(nights: [night], deciding: [])))
+        await correct(vm)
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.lines.count, 1)
+        XCTAssertEqual(recorder.writes, [.correct(1826, "Global, one window for all."), .correctionSent(1826)])
+    }
+
+    @MainActor private final class VMBox { var vm: WatchmanJournalViewModel? }
+
+    /// Its session is gone (deleted, or finished): a new session starts with it, and the card says which.
+    func testGoneSessionGetsANewOne() async {
+        let recorder = Recorder()
+        let vm = model([phoneCorrection], recorder: recorder, live: false,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.calls, ["deliver", "start", "write"])
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826)])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Started session 42 with your correction")
+    }
+
+    /// No session could take it: the card says why with Retry, the next sweep does not try again on its own, and
+    /// Retry does.
+    func testStartFailureIsAnHonestNotSent() async {
+        let recorder = Recorder()
+        let vm = model([phoneCorrection], recorder: recorder, live: false,
+                       start: .failure(WatchmanCorrectionError(reason: "target #1801 is not on a workbench board")),
+                       unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.starts.count, 1)
+        XCTAssertEqual(recorder.writes, [])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — target #1801 is not on a workbench board")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+        await vm.retrySend(1826)
+        XCTAssertEqual(recorder.starts.count, 2)
+    }
+
+    /// A failed read sends nothing and leaves the cards as they were; the next sweep reads again.
+    func testFailedReadSendsNothing() async {
+        struct Broken: Error {}
+        let recorder = Recorder()
+        let vm = model([phoneCorrection], recorder: recorder, unsent: { _ in throw Broken() })
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.calls, [])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sending your correction…")
     }
 }

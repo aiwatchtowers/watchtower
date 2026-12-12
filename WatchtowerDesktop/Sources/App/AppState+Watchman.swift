@@ -38,6 +38,15 @@ extension AppState {
         }
     }
 
+    /// The courier of the corrections no session has had (a phone's Correct…, which the tower only stores, #2732
+    /// F1): the journal's own sweep, held by the app from launch, so a phone correction reaches its session while
+    /// the journal is off screen. A second database open replaces the first courier.
+    func startWatchmanCourier() {
+        watchmanCourier?.cancel()
+        guard let journal = watchmanJournal else { return }
+        watchmanCourier = Task { await journal.deliverUnsentCorrections() }
+    }
+
     /// What the morning journal's Correct… and Open session reach (spec
     /// §10, D26): the shared `SessionLineDelivery` (PROJ-12) for a live
     /// session, the target's start path for a new one — in the owner's

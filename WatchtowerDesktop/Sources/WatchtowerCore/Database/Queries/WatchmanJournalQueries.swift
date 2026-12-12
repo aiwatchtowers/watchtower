@@ -16,11 +16,25 @@ package enum WatchmanJournalQueries {
         i.id, i.workbench_id, p.name AS workbench_name, i.session_id, ts.title AS session_title,
         ts.id IS NOT NULL AS session_exists, i.target_id, i.kind, i.state, i.outcome,
         i.question, i.choice, i.rationale, i.precedent_ids, i.confidence, i.category, i.unsure, i.park_reason,
-        i.delivery, i.error, i.cost_usd, i.created_at, i.decided_at, i.feedback, i.feedback_text, i.check_done_at,
+        i.delivery, i.error, i.cost_usd, i.created_at, i.decided_at, i.feedback, i.feedback_text, i.feedback_at, i.check_done_at,
         i.owner_done_at, i.correction_sent_at,
         i.approved_head, i.fix_reason, i.fix_head, i.fix_requests, i.fix_requested_at,
         \(WatchmanFeedbackQueries.undoEligibleSQL("i")) AS undo_ok
         """
+
+    /// The corrections no session has had yet, judged at `since` or later, oldest first (at most `limit`): a phone's
+    /// Correct… (stored by the tower, never typed), or one this Mac could not send. The app delivers them on its own
+    /// (`WatchmanJournalViewModel.deliverUnsent`); older ones wait for the owner's Retry.
+    package static func unsentCorrections(_ db: Database, since: Date, limit: Int = 20) throws -> [WatchmanItem] {
+        try WatchmanItem.fetchAll(db, sql: """
+            SELECT \(itemColumns)
+            FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
+            LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
+            WHERE i.feedback = 'corrected' AND i.correction_sent_at IS NULL AND i.feedback_at >= ?
+            ORDER BY i.feedback_at, i.id
+            LIMIT ?
+            """, arguments: [AutomationDates.format(since), limit])
+    }
 
     /// The newest `limit` nights that have an item, newest first. A night
     /// runs from 12:00 local to 12:00 the next day; an item belongs to the

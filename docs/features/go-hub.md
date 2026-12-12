@@ -1130,7 +1130,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   goal and on an `owner_edit` history row) is the target the hand-over's draft came from, written as that event's
   evidence `{kind: "target", label: "drafted"}` only for a new goal (`SetRequest.DraftedFrom`, the hand-over's
   `drafted_from` param); 0 or absent = typed, or an older tower. `decisions` are the newest 40 decision lines of the
-  goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement; `judgeable` is
+  goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement and `correction_sent_at` (a correction that reached a session); `judgeable` is
   the Desktop's own predicate (`db.WatchmanTwinDecisionSQL`). A line whose item is gone is left out. An older tower
   sends none of them; the phone then shows no History, tag or buttons.
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
@@ -1174,8 +1174,10 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   another one stored is `conflict` / `judged` ("You already judged this decision"); an item that is not a finished
   twin decision is `conflict` / `not_judgeable`; a gone item `not_found`; a blank correction `invalid_params`. It nudges
   `watchman_session`, is idempotent (not claimed begun) and waits queued while the Mac sleeps. A correction from the
-  phone is only stored: sending it to the session stays the Mac's **Correct…** path, so the Mac journal shows it
-  "Not sent" until then. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
+  phone is only stored here; the Mac app's courier types it into the session (or starts one) on its own within ~30 s
+  while the app runs (watchman.md, Correct…), and the slice's decision carries `correction_sent_at` once it went, so
+  the phone says "Sent to the session". A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
+  and the text a result echoes is clipped to the same limit. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
 
 - **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a
   session taken back meanwhile is `conflict` / `taken_back` and nothing is written, so an edit never hands over again

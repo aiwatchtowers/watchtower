@@ -266,8 +266,8 @@ package enum WatchmanJournalCopy {
         "Started session \(sessionID) with your correction"
     }
 
-    /// A stored correction found unsent on a fresh read.
-    package static let appQuit = "the app quit before it went"
+    /// A stored correction found unsent past the day the app sends one in on its own.
+    package static let waitedTooLong = "it waited over a day for this Mac"
     /// Correct… lost to another judgement of the same decision.
     package static let alreadyJudged = "This decision was already judged; your text is kept here."
 
