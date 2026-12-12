@@ -461,3 +461,23 @@ func TestDesktopWatchHearsBringForward(t *testing.T) {
 		t.Errorf("bring_forward = %s", raw)
 	}
 }
+
+// TestNotificationsOffFlipReachesTheDesktopWatchAsAStatusEvent: the status
+// itself is unchanged, so setStatus stays quiet; the seam sends the event.
+func TestNotificationsOffFlipReachesTheDesktopWatchAsAStatusEvent(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 4)}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	s.setStatus(Status{State: StateRunning})
+	<-w.queue
+	h := &hubRuntime{sup: s}
+	h.notificationsOffChanged("AAAA")
+	select {
+	case a := <-w.queue:
+		if a.Event != EventStatus || a.State != StateRunning {
+			t.Fatalf("event = %+v", a)
+		}
+	default:
+		t.Fatal("no status event")
+	}
+	(&hubRuntime{}).notificationsOffChanged("AAAA") // no supervisor: no panic
+}

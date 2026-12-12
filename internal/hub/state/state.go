@@ -34,7 +34,12 @@ var migrationsFS embed.FS
 const FileName = "hubstate.db"
 
 // Store is a handle on <dir>/hubstate.db.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+	// noNotificationsOff is set by OpenReadOnly over a sidecar the hub has not
+	// migrated to 00021 yet: reads select a literal 0 for the column.
+	noNotificationsOff bool
+}
 
 // Open opens (creating and migrating if needed) <dir>/hubstate.db. The dir
 // is created 0700, or tightened to 0700 when it exists looser; the file is
@@ -124,7 +129,12 @@ func OpenReadOnly(dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening the hub state: %w", err)
 	}
-	return &Store{db: d.DB}, nil
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM pragma_table_info('devices') WHERE name = 'notifications_off'`).Scan(&n); err != nil {
+		_ = d.Close()
+		return nil, fmt.Errorf("opening the hub state: %w", err)
+	}
+	return &Store{db: d.DB, noNotificationsOff: n == 0}, nil
 }
 
 // ensurePrivateDir creates dir 0700, or tightens an existing one to 0700.

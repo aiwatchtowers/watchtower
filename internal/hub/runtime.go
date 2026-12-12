@@ -367,6 +367,8 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	h.center.OnTypingRequest(h.typingRequested)
 	// An upgraded phone's device record named its relay id (Task 23, R22).
 	h.center.OnRelayIDNamed(func(string) { h.relayIDNamed() })
+	// A phone's notification permission flipped: the Desktop re-reads `hub phones`.
+	h.center.OnNotificationsOffChanged(h.notificationsOffChanged)
 	d := actions.NewDispatcher()
 	actions.RegisterProbe(d)
 	if o.Register != nil {
@@ -1566,4 +1568,17 @@ func (n *stuckRotationNote) check(kr *identity.Keyring, st *state.Store, now tim
 	}
 	n.last = now
 	log.Printf("hub: epoch rotation is stuck: epoch %d is %d days old on the relay", cur.Epoch, int(age/(24*time.Hour)))
+}
+
+// notificationsOffChanged tells the Desktop watch a phone's notification
+// permission flipped: the status event, with the status unchanged, makes the
+// model re-read `hub phones` (setStatus alone stays quiet on an equal status).
+func (h *hubRuntime) notificationsOffChanged(string) {
+	if h.sup == nil {
+		return
+	}
+	h.sup.statusMu.Lock()
+	st := h.sup.status
+	h.sup.statusMu.Unlock()
+	h.sup.notifyDesktop(ControlAnswer{Event: EventStatus, OK: true, State: st.State, Reason: st.Reason})
 }

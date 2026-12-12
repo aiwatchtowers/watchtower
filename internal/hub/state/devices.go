@@ -156,15 +156,15 @@ func scanDevice(r rowScanner) (Device, error) {
 }
 
 // Devices lists the linked phones, oldest link first.
-func (s *Store) Devices() ([]Device, error) { return devices(s.db) }
+func (s *Store) Devices() ([]Device, error) { return devices(s.db, s.read()) }
 
 // DevicesTx is Devices inside the caller's transaction (a rotation derives
 // the relay keys of the phones it reads under the write lock it then writes
 // under).
-func DevicesTx(tx *sql.Tx) ([]Device, error) { return devices(tx) }
+func DevicesTx(tx *sql.Tx) ([]Device, error) { return devices(tx, deviceRead) }
 
-func devices(q querier) ([]Device, error) {
-	rows, err := q.Query(`SELECT ` + deviceRead + ` FROM devices ORDER BY linked_at, device_id`)
+func devices(q querier, read string) ([]Device, error) {
+	rows, err := q.Query(`SELECT ` + read + ` FROM devices ORDER BY linked_at, device_id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing devices: %w", err)
 	}
@@ -185,7 +185,7 @@ func devices(q querier) ([]Device, error) {
 
 // Device reads one linked phone; ok is false when it is not linked.
 func (s *Store) Device(id string) (Device, bool, error) {
-	d, err := scanDevice(s.db.QueryRow(`SELECT `+deviceRead+` FROM devices WHERE device_id = ? COLLATE NOCASE`, id))
+	d, err := scanDevice(s.db.QueryRow(`SELECT `+s.read()+` FROM devices WHERE device_id = ? COLLATE NOCASE`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, false, nil
 	}
@@ -391,4 +391,14 @@ func (s *Store) ICloudRoutes() (map[string]bool, error) {
 		out[strings.ToLower(id)] = has
 	}
 	return out, rows.Err()
+}
+
+// read is deviceRead for this handle: a read-only handle over a sidecar the
+// hub has not migrated to 00021 yet cannot select notifications_off, so it
+// reads 0 in its place (the CLI never migrates; the hub's restart does).
+func (s *Store) read() string {
+	if s.noNotificationsOff {
+		return strings.Replace(deviceRead, "notifications_off", "0 AS notifications_off", 1)
+	}
+	return deviceRead
 }

@@ -542,3 +542,32 @@ func TestDeviceRecordWithoutNotificationsOff(t *testing.T) {
 		t.Fatal("an absent key did not clear it")
 	}
 }
+
+// TestNotificationsOffFlipNotifiesOnceAndOnlyOnAFlip: a rewrite where only the
+// flag flips calls the seam once; an identical rewrite calls nothing; the flip
+// back calls it again.
+func TestNotificationsOffFlipNotifiesOnceAndOnlyOnAFlip(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone()
+	var got []string
+	r.c.OnNotificationsOffChanged(func(d string) { got = append(got, d) })
+	on, off := true, false
+	setOn := func(d *wire.DevicePayload) { d.NotificationsOff = &on }
+	setOff := func(d *wire.DevicePayload) { d.NotificationsOff = &off }
+	r.rewriteRecord(p, nil)
+	if len(got) != 0 {
+		t.Fatalf("an unchanged absent flag notified: %v", got)
+	}
+	r.rewriteRecord(p, setOn)
+	if len(got) != 1 || got[0] != strings.ToUpper(p.id.String()) {
+		t.Fatalf("the flip: %v", got)
+	}
+	r.rewriteRecord(p, setOn)
+	if len(got) != 1 {
+		t.Fatalf("an identical rewrite notified: %v", got)
+	}
+	r.rewriteRecord(p, setOff)
+	if len(got) != 2 {
+		t.Fatalf("the flip back: %v", got)
+	}
+}
