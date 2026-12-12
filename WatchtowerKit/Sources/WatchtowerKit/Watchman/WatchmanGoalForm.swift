@@ -107,8 +107,9 @@ public final class WatchmanGoalForm: Identifiable {
 
     init(record: WatchmanSession, purpose: Purpose, targetText: String) {
         self.purpose = purpose
-        targetID = Self.goalTarget(of: record, purpose: purpose)
-        revision = record.goal?.revision ?? 0
+        let targetID = Self.goalTarget(of: record, purpose: purpose)
+        self.targetID = targetID
+        revision = Self.revision(of: record, on: targetID)
         merging = record.merging
         reviews = record.reviews
         reviewsUnreadable = record.reviewsUnreadable
@@ -133,6 +134,12 @@ public final class WatchmanGoalForm: Identifiable {
     /// the session's own target.
     static func goalTarget(of record: WatchmanSession, purpose: Purpose) -> Int64 {
         purpose == .goal ? record.goal?.targetID ?? record.targetID : record.targetID
+    }
+
+    /// The revision of the goal stored on `targetID`: the goal shown when it is stored there, else 0 (a child session
+    /// showing an ancestor's goal has none of its own; the ancestor's revision would make every hand-over stale).
+    static func revision(of record: WatchmanSession, on targetID: Int64) -> Int {
+        record.goal.map { $0.targetID == targetID ? $0.revision : 0 } ?? 0
     }
 
     // MARK: - What the sheet draws
@@ -444,7 +451,7 @@ public final class WatchmanGoalForm: Identifiable {
     private func hasMoved(_ record: WatchmanSession) -> Bool {
         if isTakenBack(record) { return true }
         if purpose == .instruction { return record.instruction != filledInstruction }
-        return Self.goalTarget(of: record, purpose: purpose) != targetID || (record.goal?.revision ?? 0) != revision
+        return Self.goalTarget(of: record, purpose: purpose) != targetID || Self.revision(of: record, on: targetID) != revision
             || (purpose == .handOver && record.armed)
     }
 
@@ -455,7 +462,7 @@ public final class WatchmanGoalForm: Identifiable {
         filledInstruction = record.instruction
         purpose = new
         targetID = Self.goalTarget(of: record, purpose: new)
-        revision = record.goal?.revision ?? 0
+        revision = Self.revision(of: record, on: targetID)
         if let stored = record.goal {
             endDraft(.none)
             filledGoal = stored.text

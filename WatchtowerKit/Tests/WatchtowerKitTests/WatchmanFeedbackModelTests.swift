@@ -53,12 +53,14 @@ final class WatchmanFeedbackModelTests: XCTestCase {
         return action
     }
 
-    private func record(feedback: String = "", text: String = "") -> WatchmanSession {
+    private func record(
+        feedback: String = "", text: String = "", sessionID: Int64 = 412, decisionSession: Int64 = 0
+    ) -> WatchmanSession {
         WatchmanSession(
-            sessionID: 412, targetID: 318, armed: true, since: nil, armedTargetID: 0, instruction: "",
+            sessionID: sessionID, targetID: 318, armed: true, since: nil, armedTargetID: 0, instruction: "",
             goal: .init(
                 targetID: 318, text: "G", revision: 1, criteria: [],
-                decisions: [.init(itemID: 7, messageID: 91, feedback: feedback, feedbackText: text)]),
+                decisions: [.init(itemID: 7, messageID: 91, sessionID: decisionSession, feedback: feedback, feedbackText: text)]),
             merging: .stored(.all), reviews: nil, reviewsUnreadable: false, progress: nil)
     }
 
@@ -126,6 +128,42 @@ final class WatchmanFeedbackModelTests: XCTestCase {
         model.receive(records: [])
         XCTAssertEqual(model.strayProblems(in: 412), [.init(itemID: 7, text: "Refused")])
         XCTAssertEqual(model.strayProblems(in: 500), [], "another session")
+    }
+
+    /// Two sessions sharing a goal both list its decisions: the refusal stays on the decision's own session, named by
+    /// the decision, or (an older tower names none) by the first record that showed it (#2811).
+    func testAStrayOfASharedGoalStaysOnItsDecisionsSession() async throws {
+        model.receive(records: [record(sessionID: 412, decisionSession: 412), record(sessionID: 500, decisionSession: 412)])
+        model.approve(decision)
+        await model.sending?.value
+        let first = try XCTUnwrap(sent.first)
+        model.receive(rows: [row(first, .failed, message: "Refused")])
+        model.receive(records: [])
+        XCTAssertEqual(model.strayProblems(in: 412), [.init(itemID: 7, text: "Refused")])
+        XCTAssertEqual(model.strayProblems(in: 500), [], "the sibling sharing the goal")
+
+        let older = WatchmanFeedbackModel(link: .init(
+            send: { _, _, _, _ in }, dismiss: { _ in }, sendError: { _ in "" }, undelivered: { "" }))
+        older.receive(records: [record(sessionID: 412)])
+        older.receive(records: [record(sessionID: 412), record(sessionID: 500)])
+        older.receive(records: [record(sessionID: 500), record(sessionID: 412)])
+        older.receive(rows: [row(first, .failed, message: "Refused")])
+        older.receive(records: [])
+        XCTAssertEqual(older.strayProblems(in: 412), [.init(itemID: 7, text: "Refused")], "the first record that showed it")
+        XCTAssertEqual(older.strayProblems(in: 500), [])
+    }
+
+    /// A decision whose own session is not among the records (out of the phone's window) stays on the first session
+    /// that showed it, so its refusal can still be seen and dismissed.
+    func testAStrayOfASessionOutOfTheRecordsStaysOnTheSessionThatShowedIt() async throws {
+        model.receive(records: [record(sessionID: 412, decisionSession: 300), record(sessionID: 500, decisionSession: 300)])
+        model.approve(decision)
+        await model.sending?.value
+        let first = try XCTUnwrap(sent.first)
+        model.receive(rows: [row(first, .failed, message: "Refused")])
+        model.receive(records: [])
+        XCTAssertEqual(model.strayProblems(in: 412), [.init(itemID: 7, text: "Refused")])
+        XCTAssertEqual(model.strayProblems(in: 500), [])
     }
 
     /// After a relaunch the row's session is read off a record that showed the decision; a refusal whose session

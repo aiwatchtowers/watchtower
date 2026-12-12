@@ -80,6 +80,25 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(phone.model.form, "its echo is this session's")
     }
 
+    /// A child session with no goal of its own shows its ancestor's reached goal: a hand-over writes the child's
+    /// target, whose goal is absent, so it goes with revision 0, never the ancestor's (#2811).
+    func testHandOverOfAChildShowingItsAncestorsGoalSendsRevisionZero() async throws {
+        let phone = Phone()
+        let record = Phone.record(revision: 2, reachedAt: Date(timeIntervalSince1970: 1_764_000_000), goalTargetID: 300)
+        phone.model.receive(record: record)
+        phone.model.openHandOver(targetText: "Export")
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .handOver)
+        form.goal = "Child goal"
+        form.criteria = [.init(text: "Child criterion")]
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertEqual(phone.last.params["target_id"], .integer(318), "the child's own target")
+        XCTAssertEqual(phone.last.params["revision"], .integer(0), "the child's goal is absent")
+        phone.model.receive(record: record)
+        XCTAssertFalse(form.isStale, "the same record")
+    }
+
     /// Held through its target: it has no arming of its own to take back or to keep an instruction on.
     func testArmedThroughTargetHasNoTakeBack() async throws {
         let phone = Phone()

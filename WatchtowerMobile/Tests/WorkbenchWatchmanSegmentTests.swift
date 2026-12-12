@@ -507,11 +507,13 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(messages(state(Fixture.inputs())).last).failed)
     }
 
-    /// The Mac asleep: a banner with when it was last seen, over the feed as of then.
+    /// The Mac asleep: a banner with when it was last seen and how old the feed is, which can be older (#2811).
     func testLastSeenBanner() {
         let asleep = state(Fixture.inputs(mac: .asleep(lastSeen: Fixture.now.addingTimeInterval(-12 * 60))))
-        XCTAssertEqual(asleep.banner?.hasPrefix("MacBook is asleep · last seen "), true)
-        XCTAssertEqual(asleep.banner?.hasSuffix(". The feed is as of then."), true)
+        XCTAssertEqual(asleep.banner, "MacBook is asleep · last seen 12 min ago. The feed is as of 12 min ago.")
+        let older = state(Fixture.inputs(mac: .asleep(
+            lastSeen: Fixture.now.addingTimeInterval(-12 * 60), dataAt: Fixture.now.addingTimeInterval(-3 * 3_600))))
+        XCTAssertEqual(older.banner, "MacBook is asleep · last seen 12 min ago. The feed is as of 3 h ago.")
         XCTAssertNil(state(Fixture.inputs()).banner)
         XCTAssertFalse(asleep.days.isEmpty, "the feed stays")
     }
