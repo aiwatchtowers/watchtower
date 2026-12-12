@@ -45,7 +45,8 @@ final class WatchmanSessionDecodingTests: XCTestCase {
           "decisions":[{"item_id":7,"message_id":91,"session_id":412,"kind":"ask","outcome":"answered","question":"Which cache?",
             "choice":"SQLite","decided_at":1765000200,"feedback":"","feedback_text":"","judgeable":true},
             {"item_id":6,"message_id":80,"session_id":412,"kind":"permission","outcome":"answered","question":"Run tests?",
-            "choice":"Allow","decided_at":1765000150,"feedback":"corrected","feedback_text":"Ask me first","judgeable":true}]},
+            "choice":"Allow","decided_at":1765000150,"feedback":"corrected","feedback_text":"Ask me first","judgeable":true,
+            "correction_sent_at":1765000300}]},
         "progress":{"target_id":318,"met":1,"total":1,"merged":0,"tasks":1,
           "items":[{"target_id":5,"title":"Atomic","stage":"review","serves":[1],
             "changes":{"pr":42,"pr_state":"OPEN","branch":"wt/5","additions":212,"deletions":38,"commits":["abc1234"]}}],"timeline":[]}}
@@ -56,6 +57,8 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(goal.decisions.first?.decidedAt, Date(timeIntervalSince1970: 1_765_000_200))
         XCTAssertEqual(goal.decisions.map(\.isNew), [true, false])
         XCTAssertEqual(goal.decision(messageID: 80)?.feedbackText, "Ask me first")
+        XCTAssertEqual(goal.decision(messageID: 80)?.correctionSentAt, Date(timeIntervalSince1970: 1_765_000_300))
+        XCTAssertNil(goal.decision(messageID: 91)?.correctionSentAt, "absent until the Mac sends it")
         XCTAssertNil(goal.decision(messageID: 1))
         XCTAssertEqual(goal.criteria.first?.history.map(\.by), ["owner_edit", "judge"])
         XCTAssertEqual(goal.criteria.first?.history.first?.draftedFrom, 318)

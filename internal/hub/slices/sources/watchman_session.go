@@ -161,6 +161,9 @@ type watchmanDecision struct {
 	Feedback     string    `json:"feedback"`
 	FeedbackText string    `json:"feedback_text"`
 	Judgeable    bool      `json:"judgeable"`
+	// CorrectionSentAt is when the Mac sent the correction to a session
+	// (typed into it, or a new one started with it); absent until then.
+	CorrectionSentAt *wire.Time `json:"correction_sent_at,omitempty"`
 }
 
 // watchmanMerging is the project's auto_merge: Source is "project" for its
@@ -286,6 +289,9 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 		w.Question = clipWatchman(watchman.Redact(d.Question), watchmanEvidenceLimit)
 		w.Choice = clipWatchman(watchman.Redact(d.Choice), watchmanEvidenceLimit)
 		w.FeedbackText = clipWatchman(d.Text, watchmanWhyLimit)
+		if d.CorrectionSentAt != nil {
+			w.CorrectionSentAt = &wire.Time{Time: *d.CorrectionSentAt}
+		}
 		out.Decisions = append(out.Decisions, w)
 	}
 	for _, c := range g.Criteria {

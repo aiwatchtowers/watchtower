@@ -80,6 +80,36 @@ final class WatchmanFeedbackModelTests: XCTestCase {
         XCTAssertNil(model.state(of: 7))
     }
 
+    /// A correction is a session line's length at most, as the tower takes it: a longer one is not sent (F5).
+    func testCorrectionOverTheLimitIsNotSent() async throws {
+        XCTAssertTrue(WatchmanFeedbackModel.canSend(correction: String(repeating: "a", count: WatchmanFeedbackModel.correctionLimit)))
+        XCTAssertFalse(WatchmanFeedbackModel.canSend(correction: String(repeating: "a", count: WatchmanFeedbackModel.correctionLimit + 1)))
+        XCTAssertFalse(WatchmanFeedbackModel.canSend(correction: " \n "))
+        // Within the characters, over the bytes the tower takes (a family emoji is 25 bytes).
+        XCTAssertFalse(WatchmanFeedbackModel.canSend(correction: String(repeating: "👨‍👩‍👧‍👦", count: WatchmanFeedbackModel.correctionLimit)))
+        model.correct(decision, text: String(repeating: "a", count: WatchmanFeedbackModel.correctionLimit + 1))
+        await model.sending?.value
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertNil(model.state(of: 7))
+    }
+
+    /// A refusal whose decision has left every record (an older line pushed out, a goal replaced) stays visible
+    /// among the strays until dismissed; one whose decision is shown is not a stray (F7).
+    func testRefusalOfADecisionNoRecordShowsIsAStray() async throws {
+        model.receive(records: [record()])
+        model.approve(decision)
+        await model.sending?.value
+        let first = try XCTUnwrap(sent.first)
+        model.receive(rows: [row(first, .failed, message: "Your tower could not save your judgement — try again")])
+        XCTAssertEqual(model.strayProblems, [], "its decision is on screen")
+
+        model.receive(records: [])
+        XCTAssertEqual(model.strayProblems, [.init(itemID: 7, text: "Your tower could not save your judgement — try again")])
+        model.dismissProblem(7)
+        XCTAssertEqual(model.strayProblems, [])
+        XCTAssertEqual(dismissed, [first.id])
+    }
+
     func testCorrectionIsTrimmedAndBlankIsNotSent() async throws {
         model.correct(decision, text: "   ")
         await model.sending?.value

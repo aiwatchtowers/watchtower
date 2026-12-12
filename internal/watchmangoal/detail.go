@@ -115,6 +115,9 @@ type Decision struct {
 	Text     string `json:"feedback_text"`
 	// Judgeable: OK and Correct… apply (db.WatchmanTwinDecisionSQL).
 	Judgeable bool `json:"judgeable"`
+	// CorrectionSentAt is when the Mac sent the correction to a session
+	// (watchman_items.correction_sent_at); nil until then.
+	CorrectionSentAt *time.Time `json:"correction_sent_at,omitempty"`
 }
 
 // DecisionsTx reads the newest limit decision lines of target's Watchman
@@ -123,7 +126,8 @@ func DecisionsTx(ctx context.Context, tx *sql.Tx, target int64, limit int) ([]De
 	prefix := db.WatchmanChatKeyPrefix + "item:"
 	// #nosec G202 -- db.WatchmanTwinDecisionSQL is a constant predicate; every value is a bound parameter.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, i.id, COALESCE(i.session_id, 0), i.kind, i.outcome, i.question, i.choice,
-			COALESCE(i.decided_at, i.created_at), i.feedback, i.feedback_text, `+db.WatchmanTwinDecisionSQL+`
+			COALESCE(i.decided_at, i.created_at), i.feedback, i.feedback_text, `+db.WatchmanTwinDecisionSQL+`,
+			COALESCE(i.correction_sent_at, '')
 		FROM chat_conversations c
 		JOIN chat_messages m ON m.conversation_id = c.id AND m.client_key LIKE ?3 || '%'
 		JOIN watchman_items i ON i.id = CAST(substr(m.client_key, length(?3) + 1) AS INTEGER)
@@ -136,12 +140,15 @@ func DecisionsTx(ctx context.Context, tx *sql.Tx, target int64, limit int) ([]De
 	out := []Decision{}
 	for rows.Next() {
 		var d Decision
-		var at string
+		var at, sent string
 		if err := rows.Scan(&d.MessageID, &d.ItemID, &d.SessionID, &d.Kind, &d.Outcome, &d.Question, &d.Choice, &at,
-			&d.Feedback, &d.Text, &d.Judgeable); err != nil {
+			&d.Feedback, &d.Text, &d.Judgeable, &sent); err != nil {
 			return nil, fmt.Errorf("reading the decisions of target %d: %w", target, err)
 		}
 		d.DecidedAt, _ = time.Parse(time.RFC3339Nano, at)
+		if t, err := time.Parse(time.RFC3339Nano, sent); err == nil {
+			d.CorrectionSentAt = &t
+		}
 		out = append(out, d)
 	}
 	if err := rows.Err(); err != nil {

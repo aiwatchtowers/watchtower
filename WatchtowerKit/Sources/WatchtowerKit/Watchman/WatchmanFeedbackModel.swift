@@ -58,6 +58,8 @@ public final class WatchmanFeedbackModel {
     public static let kinds: Set<ActionKind> = [.watchmanFeedback]
 
     private var entries: [Int64: Entry] = [:]
+    /// The decisions the records show, by item: a refusal of any other is a stray.
+    private var shownItems: Set<Int64> = []
     @ObservationIgnored private var echoed: Set<String> = []
     @ObservationIgnored private var dismissedRows: Set<String> = []
     @ObservationIgnored private let link: Link
@@ -89,10 +91,21 @@ public final class WatchmanFeedbackModel {
         send(decision, WatchmanFeedbackParams(verdict: .ok))
     }
 
-    /// A blank correction is not sent.
+    /// The most characters a correction has: a session line's (the tower's `MaxInputLength`).
+    public static let correctionLimit = 4000
+    /// The tower's byte cap on a correction (`watchmanCorrectionBytes`).
+    static let correctionBytes = 4 * correctionLimit
+
+    /// Whether `text`, trimmed, can go as a correction: not blank, within the tower's limits.
+    public static func canSend(correction text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.count <= correctionLimit && trimmed.utf8.count <= correctionBytes
+    }
+
+    /// A blank correction, or one over the limits, is not sent.
     public func correct(_ decision: WatchmanSession.Decision, text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard Self.canSend(correction: trimmed) else { return }
         send(decision, WatchmanFeedbackParams(verdict: .corrected, text: trimmed))
     }
 
@@ -154,8 +167,29 @@ public final class WatchmanFeedbackModel {
         }
     }
 
+    /// A refusal whose decision no record shows: nothing else would show it.
+    public struct StrayProblem: Equatable, Sendable {
+        public let itemID: Int64
+        public let text: String
+
+        public init(itemID: Int64, text: String) {
+            self.itemID = itemID
+            self.text = text
+        }
+    }
+
+    /// The refusals of decisions in no record, by item; Dismiss (`dismissProblem`) takes one away.
+    public var strayProblems: [StrayProblem] {
+        entries.compactMap { itemID, entry in
+            guard case let .failed(text) = entry.state, !shownItems.contains(itemID) else { return nil }
+            return StrayProblem(itemID: itemID, text: text)
+        }
+        .sorted { $0.itemID < $1.itemID }
+    }
+
     /// The records, on every change: a judgement the record shows needs nothing from here any more.
     public func receive(records: [WatchmanSession]) {
+        shownItems = Set(records.flatMap { $0.goal?.decisions.map(\.itemID) ?? [] })
         for record in records {
             for decision in record.goal?.decisions ?? [] where !decision.feedback.isEmpty {
                 guard let entry = entries[decision.itemID] else { continue }

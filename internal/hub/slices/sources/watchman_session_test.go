@@ -896,8 +896,17 @@ func TestWatchmanSessionSlice_DecisionsHistoryAndDraftedFrom(t *testing.T) {
 	}
 	d := g.Decisions[0]
 	if d.ItemID != item || d.MessageID == 0 || d.Feedback != "corrected" || d.FeedbackText != "Local" || !d.Judgeable ||
-		!d.DecidedAt.Equal(time.Date(2026, 12, 9, 10, 1, 0, 0, time.UTC)) || d.Question != "Which cache?" {
+		!d.DecidedAt.Equal(time.Date(2026, 12, 9, 10, 1, 0, 0, time.UTC)) || d.Question != "Which cache?" || d.CorrectionSentAt != nil {
 		t.Errorf("decision %+v", d)
+	}
+	// The Mac sent the correction to the session: the phone says so.
+	r.changed("watchman_items", func() {
+		if _, err := r.d.Exec(`UPDATE watchman_items SET correction_sent_at = '2026-12-09T10:05:00Z' WHERE id = ?`, item); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if d := r.record().Goal.Decisions[0]; d.CorrectionSentAt == nil || !d.CorrectionSentAt.Equal(time.Date(2026, 12, 9, 10, 5, 0, 0, time.UTC)) {
+		t.Errorf("sent at %v", d.CorrectionSentAt)
 	}
 }
 

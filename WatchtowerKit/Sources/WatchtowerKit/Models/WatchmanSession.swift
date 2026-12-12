@@ -86,6 +86,9 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         public let feedbackText: String
         /// A finished twin decision: only such a one takes OK or Correct….
         public let judgeable: Bool
+        /// When the Mac sent the correction to a session (typed into it, or a new one started with it); nil until
+        /// then, and from an older tower.
+        public let correctionSentAt: Date?
 
         public var id: Int64 { itemID }
         /// Still waits for the owner's OK or correction.
@@ -102,7 +105,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             decidedAt: Date? = nil,
             feedback: String = "",
             feedbackText: String = "",
-            judgeable: Bool = true
+            judgeable: Bool = true,
+            correctionSentAt: Date? = nil
         ) {
             self.itemID = itemID
             self.messageID = messageID
@@ -115,13 +119,14 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             self.feedback = feedback
             self.feedbackText = feedbackText
             self.judgeable = judgeable
+            self.correctionSentAt = correctionSentAt
         }
 
         enum CodingKeys: String, CodingKey {
             case itemID = "itemId"
             case messageID = "messageId"
             case sessionID = "sessionId"
-            case kind, outcome, question, choice, decidedAt, feedback, feedbackText, judgeable
+            case kind, outcome, question, choice, decidedAt, feedback, feedbackText, judgeable, correctionSentAt
         }
 
         public init(from decoder: Decoder) throws {
@@ -137,6 +142,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
             feedback = try values.decodeIfPresent(String.self, forKey: .feedback) ?? ""
             feedbackText = try values.decodeIfPresent(String.self, forKey: .feedbackText) ?? ""
             judgeable = try values.decodeIfPresent(Bool.self, forKey: .judgeable) ?? false
+            correctionSentAt = try values.decodeIfPresent(Date.self, forKey: .correctionSentAt)
         }
     }
 
