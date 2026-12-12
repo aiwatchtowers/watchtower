@@ -370,13 +370,20 @@ final class SessionLineDelivery {
         // A failed read leaves the last good state, which may miss a
         // permission prompt shown since: hold, and try again on the next
         // read that succeeds (`SessionAgentStateCenter.onRead`).
-        let fresh = await ownRead()
+        var fresh = await ownRead()
         // Its own condition, read after the state read: one that changed
         // during that read (a phone's grant revoked) types nothing.
-        if let preflight, !(await preflight(sessionID)) {
-            NSLog("%@: session %lld: %@ dropped — its own condition no longer holds", key.logSource, sessionID,
-                  key.logNoun)
-            return .noSession
+        if let preflight {
+            guard await preflight(sessionID) else {
+                NSLog("%@: session %lld: %@ dropped — its own condition no longer holds", key.logSource, sessionID,
+                      key.logNoun)
+                return .noSession
+            }
+            // The preflight may be slow (the courier's grant read is a CLI
+            // call): read the state again, so a permission prompt shown
+            // meanwhile is seen — the last await before the paste is a
+            // state read (PROJ-12).
+            fresh = await ownRead()
         }
         // A relaunch during the read is a new run: the line was meant for
         // the one before, whose brief has it (board #387).
@@ -410,6 +417,11 @@ final class SessionLineDelivery {
                                           refresh: reread) { [weak self] in
             self?.mayReturn(key: key, sessionID: sessionID) ?? false
         }
+        return settled(result, key: key, sessionID: sessionID)
+    }
+
+    /// What the host's delivery means for the line.
+    private func settled(_ result: TerminalCenter.HandoffDelivery, key: LineKey, sessionID: Int64) -> Delivery {
         switch result {
         case .submitted:
             lastSubmit[sessionID] = now()

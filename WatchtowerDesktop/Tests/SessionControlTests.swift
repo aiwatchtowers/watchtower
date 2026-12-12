@@ -329,6 +329,31 @@ final class SessionControlTests: XCTestCase {
         XCTAssertTrue(typed.isEmpty, "nothing typed once the grant is gone")
     }
 
+    /// #2732 fix round R1: a permission prompt shown during the grant read (a CLI call of up to 15 s) is seen — the
+    /// state is read again after the preflight, so the last await before the paste is a state read (PROJ-12).
+    func testAPromptShownDuringTheGrantReadHoldsTheCourierLine() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let control = try makeControl()
+        var promptShown = false
+        var order: [String] = []
+        delivery.refreshStates = { [weak self] in
+            order.append("read")
+            if promptShown { self?.setState(session, .needsApproval) }
+            return true
+        }
+
+        let sent = await courierLine(session, control: control) {
+            order.append("grant")
+            promptShown = true
+            return true
+        }
+
+        XCTAssertEqual(sent, .delivered(.held))
+        XCTAssertEqual(order, ["read", "grant", "read"])
+        XCTAssertTrue(typed.isEmpty, "nothing typed over a prompt shown during the grant read")
+    }
+
     /// #2732 S2: a courier line cut off mid-way (the host's `.mayBeTyped`) is `.cutOff`, never a typed one.
     func testTheCourierLineCutOffMidWayIsNotDelivered() async throws {
         let session = try await liveSession()

@@ -25,7 +25,9 @@ package enum WatchmanJournalQueries {
     /// The corrections a phone stored that no session has had yet, judged at `since` or later, oldest first: the
     /// Mac's courier types them into their live sessions (`WatchmanJournalViewModel.deliverUnsent`, #2732 H2).
     /// One written on this Mac (`feedback_device = ''`) is never the courier's: Correct… sends it, and an unsent
-    /// one waits for the owner's Retry. `excluding` (the ones this run already tried) is left out before `limit`
+    /// one waits for the owner's Retry. One with a stored reason (`correction_problem`) was tried by an earlier run
+    /// — a cut-off one may already be in the agent's prompt — so after a relaunch it waits for the owner's Retry
+    /// too (#2732 fix round 1 R2); the held ones are read by id in `unsentSweep`, and a held one stores no reason. `excluding` (the ones this run already tried) is left out before `limit`
     /// counts (H4), so a pile of held or failed ones never hides a newer one.
     package static func unsentCorrections(
         _ db: Database, since: Date, excluding: Set<Int64> = [], limit: Int = 20
@@ -40,7 +42,7 @@ package enum WatchmanJournalQueries {
             FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
             LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
             WHERE i.feedback = 'corrected' AND i.correction_sent_at IS NULL AND i.feedback_at >= ?
-              AND i.feedback_device != '' \(notIn)
+              AND i.feedback_device != '' AND i.correction_problem = '' \(notIn)
             ORDER BY i.feedback_at, i.id
             LIMIT ?
             """, arguments: arguments)
