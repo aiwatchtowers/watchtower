@@ -53,9 +53,9 @@ Target: the whole schema under 3k tokens (guard test on the serialized tool list
 | Tool | What it returns | Backed by |
 |---|---|---|
 | `browser_open(domains[], reason)` | a session id once a grant is approved; else "waits for the owner, ask #N" | grant flow below |
-| `browser_navigate(url)` | final URL, title, an outline: headings, counts of links, forms, tables | child `browser_navigate` + JS outline |
-| `browser_read(selector?, format=markdown\|text, max_chars)` | page or element text as Markdown | child evaluate (JS extraction) |
-| `browser_table(selector?, index?)` | rows as JSON | child evaluate |
+| `browser_navigate(url)` | final URL, title, an outline: headings, counts of links, forms, tables | child `browser_navigate` + the same HTML, Go outline |
+| `browser_read(selector?, format=markdown\|text, max_chars)` | page or element text as Markdown | child evaluate returns the element's HTML; Go converts it (`golang.org/x/net/html`), dropping script/style/hidden nodes |
+| `browser_table(selector?, index?)` | rows as JSON | same HTML, Go table parser |
 | `browser_find(query)` | interactive elements whose name/role/text match, with refs | full snapshot to a file, filtered in Go |
 | `browser_snapshot(scope_ref?, depth?)` | the subtree under a ref (default: interactive elements only) | same, filtered in Go |
 | `browser_changes()` | what changed in the snapshot since the previous call (added/removed lines) | Go line diff over the snapshot text |
@@ -70,16 +70,16 @@ The tool descriptions say plainly: start with `browser_read`/`browser_find`, tak
 
 ## Session grant (D4, D5)
 
-1. `browser_open(domains, reason)` inserts an owner ask (kind question, origin `browser_grant`, bound to the calling session) and returns at once: "waits for the owner, ask #N". The agent ends its turn; the answer reaches the session as the usual typed line.
+1. `browser_open(domains, reason)` first checks the requirements (Node ≥ 20, Chrome); a missing one is an error and no ask is filed. Then it inserts an ordinary owner ask (kind question, origin `agent` — `owner_asks.origin` and the Desktop's ask rendering stay unchanged) bound to the calling terminal session (resolved the way `watchtower mcp --workbench` resolves it, `terminalSessionID`), records it in `browser_grants` (`ask_id` PK, `session_id`, `server_instance` — a random id of this server process, `domains`, `created_at`) and returns at once: "waits for the owner, ask #N". The agent ends its turn; the answer reaches the session as the usual typed line.
 2. The ask lists the domains and the reason and offers: *Allow, saved logins* / *Allow, cookies from Chrome* / *Allow, cookies from Firefox* / *Allow, no cookies* / *Refuse*. The owner may narrow or widen the domain list in "Other" (one domain per line).
-3. On the next `browser_open` call with the same domains the layer reads the answer (`get_ask` path), builds the storage state (saved logins and/or an import, filtered to the granted domains) and starts the child.
-4. A grant lives as long as its session: `browser_close`, the MCP server exiting, or the Claude Code session ending all end it. A new run asks again.
+3. On the next `browser_open` call the layer reads the answer of its own pending grant (`browser_grants` row with this `server_instance`), builds the storage state (saved logins and/or the chosen import, filtered to the granted domains; a failed import continues without cookies and says so) and starts the child.
+4. A grant lives as long as its session: `browser_close`, the MCP server exiting, or the Claude Code session ending all end it. A grant is honoured only by the server instance that filed it, so a restarted server or a new run asks again; `browser_close` marks the row ended.
 
 The only writer of a grant is the owner's answer; the agent can only request one.
 
 ## Saved logins and import (D3)
 
-- **Storage.** Table `browser_logins` (one row per registrable domain: `domain` PK, `storage_state` JSON of that domain's cookies and origins' localStorage, `source` `signin|session|chrome|firefox`, `updated_at`) in the encrypted database. The child gets the merged state through an inherited pipe (`/dev/fd/N`); if `@playwright/mcp` refuses a pipe, a 0600 `wt-browser-state-*` temp file held with `fsutil.HoldTempFile` for the child's run and added to `fsutil.StaleTempPatterns`.
+- **Storage.** Table `browser_grants` (above) and table `browser_logins` (one row per registrable domain: `domain` PK, `storage_state` JSON of that domain's cookies and origins' localStorage, `source` `signin|session|chrome|firefox`, `updated_at`) in the encrypted database. The child gets the merged state through an inherited pipe (`/dev/fd/N`); if `@playwright/mcp` refuses a pipe, a 0600 `wt-browser-state-*` temp file held with `fsutil.HoldTempFile` for the child's run and added to `fsutil.StaleTempPatterns`.
 - **Sign-in.** `browser_login(domain)` starts a second, visible child on the same grant and inserts an ask "Sign in to <domain> in the window, then press Done". On Done the layer exports that child's storage state, writes the domain's row (`source=signin`), closes the window, and the headless child reloads the state.
 - **Session save.** `browser_close(save_logins=true)` exports the state and upserts a row per granted domain (`source=session`).
 - **Firefox import.** Copy `cookies.sqlite` of the default profile (path from `profiles.ini`) to a temp file, read rows for the granted domains, delete the copy.
@@ -95,7 +95,8 @@ Table `browser_audit` (`id`, `session_id`, `ask_id` of the grant, `tool`, `host`
 | Data | Writers | Race and who wins |
 |---|---|---|
 | `browser_logins` row of a domain | session save, sign-in, import (all in the browser server) | two sessions saving the same domain: last `updated_at` wins (single-row upsert, no merge). Sign-in beats an older session save only by time — accepted: both are the owner's real cookies. |
-| grant | the owner's answer only | none: the server reads, never writes it |
+| grant answer | the owner's answer only | none: the server reads it, never writes it |
+| `browser_grants` row | the browser server that filed it (insert, mark ended) | none: one server instance per row |
 | `browser_audit` | the browser server, append only | none |
 | child profile | one child per session (`--isolated`, in memory) | none: no shared profile, so the spike's "Browser is already in use" cannot happen |
 | registration in a folder's `.claude` config | `watchtower browser enable/disable` | two enables: the second replaces the entry with the same one (idempotent) |
@@ -104,15 +105,15 @@ Table `browser_audit` (`id`, `session_id`, `ask_id` of the grant, `tool`, `host`
 
 | Path | Failure | Behaviour | Test |
 |---|---|---|---|
-| child start | Node or Chrome missing | `browser_open` errors naming the missing one; no ask is filed | T2: fake PATH without node |
+| child start | Node (or Node < 20) or Chrome missing | `browser_open` errors naming the missing one; no ask is filed | T2 (`CheckRequirements`), T4 (no ask row) |
 | any tool | Chrome or the child dies mid-call | the layer sees the call fail or the pipe close, restarts the child once with the state saved at open plus the last export, navigates to the last URL, returns an error "browser restarted, page state lost, repeat the action" | T2: stub child that exits mid-call |
 | any tool | second crash within 60 s | session closed with an error; no restart loop | T2: stub that always exits |
-| host exits (Claude Code quits, MCP server killed) | process group stopped | child gone with it; the temp state file (if any) is released and swept; cookies set since the last export are lost | T2: kill the server, assert no child, no file after sweep |
+| host exits (Claude Code quits, MCP server killed) | a SIGKILLed server cannot stop the group | the child's stdin closes and `@playwright/mcp` exits on EOF, taking Chrome with it; the held temp file (if any) loses its lock and the next sweep removes it; cookies set since the last export are lost | T2: SIGKILL a helper server, assert the child exits and the sweep (injected now + 11 min) removes the file |
 | grant | owner refuses or never answers | `browser_open` returns refused / still waiting; nothing runs | T4: answered refuse, open ask |
 | allowlist | redirect outside the grant | back to `about:blank`, error naming the host, audit row `ok=0` | T4: stub page redirecting to another host |
 | sign-in | owner closes the window without Done | the ask stays open; Done then reports "window closed, nothing saved" | T4 |
 | Chrome import | Keychain refused, DB locked, unknown version prefix | error per case; the grant continues without cookies | T5: fixtures for v10, prefixed, unknown |
-| save | DB busy at `browser_close` | write in one short transaction under `busy_timeout`; on failure the error is returned and logged by id, the session still closes | T1 |
+| save | DB busy at `browser_close` | write in one short transaction under `busy_timeout`; on failure the error is returned and logged by id, the child is still stopped and the grant ended | T1 (store error), T4 (session closes) |
 
 ## Prompt injection
 
@@ -124,7 +125,7 @@ Codex sessions (Claude Code only; the Codex MCP config is a follow-up), an MDM p
 
 ## Tasks and the tests that hold each promise
 
-- **T1 Migration + store.** `browser_logins`, `browser_audit`; upsert/read/delete methods; one short write transaction per save. Tests: upsert last-wins, filter by domain set, busy DB error path. Mirror into `schema.sql`, `TestAllTablesExist`, regenerate golden and Desktop test schema.
+- **T1 Migration + store.** `browser_grants`, `browser_logins`, `browser_audit`; upsert/read/delete methods; one short write transaction per save. Tests: upsert last-wins, filter by domain set, busy DB error path. Mirror into `schema.sql`, `TestAllTablesExist`, regenerate golden and Desktop test schema.
 - **T2 Child and recovery** (`internal/agentbrowser`). Launch args, process group, requirements check, one restart then close, temp file hold and sweep pattern. Tests with a stub child binary (reaped in `t.Cleanup`), no wall-clock waits (injected clock for the 60 s window).
 - **T3 Curated tools.** Outline, read, table, find/snapshot filter, changes diff, network filter, output files, the untrusted-content marker. Tests: Go filters and diff on snapshot fixtures from the spike (public pages only), schema budget < 3k tokens, big output goes to a file.
 - **T4 Grant, allowlist, sign-in, audit.** Ask insertion and answer parsing, domain matching, redirect check, sign-in Done flow, audit rows without text. Tests per failure row above; FILES-01 canary for the package.
@@ -133,9 +134,11 @@ Codex sessions (Claude Code only; the Codex MCP config is a follow-up), an MDM p
 
 ## Guard tests touched
 
-- `internal/db`: `TestAllTablesExist` fails until the two tables are added (T1 adds them); `TestSchemaGolden`, `TestDesktopTestSchema` fail until regenerated with `-update` (T1).
+- `internal/db`: `TestAllTablesExist` fails until the three tables are added (T1 adds them); `TestSchemaGolden`, `TestDesktopTestSchema` fail until regenerated with `-update` (T1).
 - `internal/devpack` (`TestSPARE09_*`, `TestSPARE12_*`, `TestWATCHMAN05_*`, the DEV inventory tests): not touched — `InstallWorkbench`/`registerWorkbenchMCP` are unchanged; T6 adds its own registration function next to them.
 - `internal/tools` (`UndecidedReadTools` and the company-data guards over cmd's registries): not touched — the browser tools are not in that registry.
 - `cmd` process-role table test: extended with the new role (T6), not weakened.
 - FILES-01 (`TestFILES01_*`): a new one for `internal/agentbrowser` (T4); existing ones unchanged.
 - Media knowledge ("links are never opened"): unchanged — the agent browser opens pages only by an agent's tool call inside an owner grant; ingestion never calls it.
+- `owner_asks` (`origin` CHECK, Desktop ask rendering): unchanged — the grant is an ordinary `agent` ask, its link lives in `browser_grants`.
+- Inventory: a new `docs/inventory/agent-browser.md` (BROWSER-01 grant lives one server instance, BROWSER-02 allowlist + redirect check, BROWSER-03 audit without page text), entries in `dev-surface.md` (the second MCP server and its registration) and `files.md` (cookies in the database, the `wt-browser-state-*` temp file).
