@@ -293,7 +293,7 @@ No inventory contract changes; `docs/inventory/chat.md` gets a dated note-only l
   `testUndoBringsChipBack` (payload kept), the cache tests of §4.4, `testAppendKeepsUndo`, `testTextDropRoutesLikePaste`.
   Covers D8, D10, D12. Tests: edited→expanded binding; external clear, remainder
   (`testRemainderKeepsChipsOfTextTypedMeanwhile`), dictation append; `testRefusedSendKeepsChips` (driving a
-  `ChatComposerModel` with a refusing fake client); `testFreshFieldShowsRawBoundText`;
+  `ChatComposerModel` with a refusing fake client); `testFreshFieldWithoutKeyShowsRawBoundText`;
   `testOverLimitAttachRemovesChipOnlyWhenTaken`; no ping-pong (external never writes). Covers G3, G4, §4.3, §4.4.
   Depends on: T1.
 - **T3 Mac view** (Desktop/ChatUI macOS; `make test-swift FILTER='PastingTextViewTests|ChatComposerFieldAttachmentTests|ComposerOptionArrowDownTests|WorkchatComposerTests'`).
