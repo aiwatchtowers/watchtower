@@ -89,6 +89,24 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertTrue(Set(Self.named(block)).isSuperset(of: Self.named(AgentToolsContract.promptBlock(surface: .main))))
     }
 
+    /// The Watchman chat's prompt, its tools' rules included, is composed in Go
+    /// (`internal/watchmangoal`): this block is empty, as `chat.ActionsContract`
+    /// returns for it.
+    func testWatchmanHasNoBlock() {
+        XCTAssertEqual(AgentSurface.watchman.rawValue, "watchman")
+        XCTAssertEqual(AgentToolsContract.promptBlock(surface: .watchman), "")
+    }
+
+    /// The project console's block is byte-identical to Go's (#2731): its writes
+    /// act at once, with no approval card, on its own project only.
+    func testOrchestratorMatchesGo() throws {
+        XCTAssertEqual(AgentSurface.orchestrator.rawValue, "orchestrator")
+        let block = AgentToolsContract.promptBlock(surface: .orchestrator)
+        XCTAssertEqual(block, try Self.goFixture("orchestrator"))
+        XCTAssertTrue(block.contains("there is no approval card"))
+        XCTAssertFalse(Self.named(block).contains("send_slack_message"), "the console reaches no connection")
+    }
+
     private static func named(_ block: String) -> [String] {
         block.split(separator: "\n").compactMap { line -> String? in
             guard line.hasPrefix("- "), let dash = line.range(of: " — ") else { return nil }

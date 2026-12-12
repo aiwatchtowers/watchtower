@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,7 +55,7 @@ func TestEmbeddedReplay_MatchesTheSwiftCases(t *testing.T) {
 			if c.Want != nil {
 				want = *c.Want
 			}
-			assert.Equal(t, want, buildEmbeddedReplay(rows, c.Prompt, c.HistoryTools, c.Cap))
+			assert.Equal(t, want, buildEmbeddedReplay(rows, c.Prompt, c.HistoryTools, c.Cap, graphemeCounting))
 		})
 	}
 }
@@ -65,6 +67,19 @@ func TestEmbeddedReplay_UsesTheMainChatCap(t *testing.T) {
 		long[i] = 'x'
 	}
 	got := BuildEmbeddedReplay([]EmbeddedReplayRow{{Role: "assistant", Status: "complete", Text: string(long)}}, "q", false)
-	assert.Equal(t, buildEmbeddedReplay([]EmbeddedReplayRow{{Role: "assistant", Status: "complete", Text: string(long)}}, "q", false, ReplayCapChars), got)
+	assert.Equal(t, buildEmbeddedReplay([]EmbeddedReplayRow{{Role: "assistant", Status: "complete", Text: string(long)}}, "q", false, ReplayCapChars, graphemeCounting), got)
 	assert.NotContains(t, got, string(long), "a message over the cap is cut")
+}
+
+// TestBuildEmbeddedReplayRunes_CapsRunes: the Go-only replay counts and cuts
+// in runes, so a combining accent counts once of its own.
+func TestBuildEmbeddedReplayRunes_CapsRunes(t *testing.T) {
+	long := strings.Repeat("e\u0301", ReplayCapChars) // 2×cap runes, cap clusters
+	got := BuildEmbeddedReplayRunes([]EmbeddedReplayRow{{Role: "assistant", Status: "complete", Text: long}}, "q", false)
+	start := strings.Index(got, "Assistant: ")
+	require.GreaterOrEqual(t, start, 0, got)
+	line, _, _ := strings.Cut(got[start:], "\n")
+	assert.Equal(t, ReplayCapChars-1, utf8.RuneCountInString(line), "cut to the cap in runes")
+	assert.Equal(t, prefixRunes("añb", 2), "añ")
+	assert.Equal(t, prefixRunes("ab", 5), "ab")
 }

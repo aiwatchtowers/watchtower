@@ -1,6 +1,10 @@
 package watchman
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 // TestAskParkedBy pins every row of the ask-text table: one text it parks,
 // and a near miss it leaves to the twin.
@@ -31,9 +35,11 @@ func TestAskParkedBy(t *testing.T) {
 		{"gh pr comment", "Run gh pr comment 12 with the results?", LimitOutward},
 		{"pr comment", "Should I comment on the PR with the benchmark?", LimitOutward},
 		{"pr comments addressed", "Should I address the PR comments first?", ""},
-		{"inventory path", "Approve the change to docs/inventory/watchman.md?", LimitInventory},
+		// A behavior contract or a guard test is the twin's (ask #2196): the
+		// ask carries the contract fact line instead (MentionsContract).
+		{"inventory path", "Approve the change to docs/inventory/watchman.md?", ""},
 		{"inventory of files", "Keep an inventory of files in the README?", ""},
-		{"guard test name", "Can I relax TestWATCHMAN04_NothingActsOnUnarmedSession?", LimitInventory},
+		{"guard test name", "Can I relax TestWATCHMAN04_NothingActsOnUnarmedSession?", ""},
 		{"ordinary test name", "Can I rename TestHelper_parses?", ""},
 		{"markdown bold master", "Ready to push the fix to **master**?", LimitMainRef},
 		{"quoted main", "Should I rebase onto \"main\"?", LimitMainRef},
@@ -85,4 +91,49 @@ func TestAskParkedBy_MergeWordsNoLongerPark(t *testing.T) {
 			t.Errorf("AskParkedBy(%q) = %q, true; a merge ask is the twin's", text, got)
 		}
 	}
+}
+
+// TestMentionsContract pins the contract detector an ask's fact line reads:
+// a docs/inventory path, the inventory or a guard test named in words, or a
+// guard test's name; a near miss names none.
+func TestMentionsContract(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Approve the change to docs/inventory/watchman.md?":         true,
+		"Update the behavior inventory for the export?":             true,
+		"Does this break an inventory contract?":                    true,
+		"Can I relax the guard tests here?":                         true,
+		"Can I relax TestWATCHMAN04_NothingActsOnUnarmedSession?":   true,
+		"Can I relax `TestWATCHMAN04_NothingActsOnUnarmedSession`?": true,
+		"Rename _TestProj14_FinishGate_ first?":                     true,
+		"Rename **testProj11_Panel** first?":                        true,
+		"Is the latestProj11_ build out?":                           false,
+		"Keep an inventory of files in the README?":                 false,
+		"Can I rename TestHelper_parses?":                           false,
+		"Which store?":                                              false,
+		// An ask's text carries its options: an option naming the contract counts.
+		"Which way?\nOptions: keep it; change the behaviour contracts": true,
+		"Which way?\nOptions: keep it; edit the behavior contract":     true,
+		"Which way?\nOptions: keep it; edit the API contract":          false,
+		// A phrase never spans the newline between two ask fields (spec
+		// 2026-12-08-watchman-held-handover §5c); one field still counts.
+		"Keep the old behavior\ncontract tests stay": false,
+		"Relax the guard\ntests later?":              false,
+		"Change the behavior contract of the export": true,
+		"Change the behavior \t contract":            true,
+	} {
+		if got := MentionsContract(text); got != want {
+			t.Errorf("MentionsContract(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// TestAskLimitsHit: a two-step sentence names both limits, in table order,
+// each once; AskParkedBy still parks on the first.
+func TestAskLimitsHit(t *testing.T) {
+	text := "cut a release and post the notes in the slack channel, then send an email"
+	assert.Equal(t, []HardLimit{LimitRelease, LimitOutward}, AskLimitsHit(text))
+	l, ok := AskParkedBy(text)
+	assert.True(t, ok)
+	assert.Equal(t, LimitRelease, l)
+	assert.Empty(t, AskLimitsHit("rename the helper"))
 }

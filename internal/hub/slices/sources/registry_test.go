@@ -18,7 +18,8 @@ func registryKinds(t *testing.T, mode string) []string {
 	set, err := All(Config{
 		DB: openDB(t), Store: openSidecar(t), Watches: handlers.NewChatWatchRegistry(), Sealer: newSealer(t),
 		Mode: mode, AssetDir: filepath.Join(t.TempDir(), "assets"),
-		InboxFeed: func(context.Context, inboxfeed.Options) (api.Feed, error) { return api.Feed{}, nil },
+		InboxFeed:    func(context.Context, inboxfeed.Options) (api.Feed, error) { return api.Feed{}, nil },
+		Orchestrator: &OrchestratorOptions{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -31,8 +32,8 @@ func registryKinds(t *testing.T, mode string) []string {
 	return kinds
 }
 
-var workbenchOnlyKinds = []string{"ask_alert", "owner_ask", "permission_request", "session_chat", "session_report", "session_timeline",
-	"terminal_session", "workbench", "workbench_comment", "workbench_target"}
+var workbenchOnlyKinds = []string{"ask_alert", "orchestrator_feed", "orchestrator_setup", "owner_ask", "permission_request", "session_chat",
+	"session_report", "session_timeline", "terminal_session", "watchman_session", "workbench", "workbench_comment", "workbench_target"}
 
 func TestWorkbenchOnlyPublishesNoCalendarOrTranscripts(t *testing.T) {
 	got := registryKinds(t, policy.MobileWorkbenchOnly)
@@ -49,7 +50,8 @@ func TestWorkbenchOnlyPublishesNoCalendarOrTranscripts(t *testing.T) {
 func TestAllowedAddsCalendarTranscriptsAndRecordingJobs(t *testing.T) {
 	got := registryKinds(t, policy.MobileAllowed)
 	want := append(append([]string(nil), workbenchOnlyKinds...), "calendar_event", "meeting_transcript", "recording_job",
-		"chat_list", "chat_feed", "chat_page", "chat_search", "inbox_folder", "inbox_card", "inbox_brief_day")
+		"chat_list", "chat_feed", "chat_page", "chat_search", "inbox_folder", "inbox_card", "inbox_brief_day",
+		"orchestrator_chat")
 	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("allowed kinds = %v", got)

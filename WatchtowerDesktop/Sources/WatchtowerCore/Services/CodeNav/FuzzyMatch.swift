@@ -85,8 +85,8 @@ package enum FuzzyMatch {
 /// scans contiguous memory instead of thousands of small arrays. A slot is
 /// appended once and killed when its text is gone (the space comes back when the owner
 /// rebuilds it). `tag` is the caller's kind of slot, filtered on in `scanCorpus`.
-package struct FuzzyCorpus {
-    struct Slot {
+package struct FuzzyCorpus: Sendable {
+    struct Slot: Sendable {
         let start: Int
         let length: Int
         let mask: UInt64

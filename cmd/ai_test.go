@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -21,7 +22,19 @@ import (
 	"watchtower/internal/tools"
 )
 
+// pinConfigDefault gives the config flag an absolute default (an exported
+// relative WATCHTOWER_CONFIG_PATH would otherwise add a --config) and
+// restores flagConfig and flagWorkspace after the test.
+func pinConfigDefault(t *testing.T) {
+	t.Helper()
+	t.Setenv("WATCHTOWER_CONFIG_PATH", filepath.Join(t.TempDir(), "config.yaml"))
+	oldConfig, oldWorkspace := flagConfig, flagWorkspace
+	t.Cleanup(func() { flagConfig, flagWorkspace = oldConfig, oldWorkspace })
+	flagConfig, flagWorkspace = defaultConfigPath(), ""
+}
+
 func TestChatMCPArgs_Shape(t *testing.T) {
+	pinConfigDefault(t)
 	aiFlagSurface, aiFlagConversation, aiFlagTurn, aiFlagContextType, aiFlagContextID = "target", 7, "t1", "target", "42"
 	t.Cleanup(func() {
 		aiFlagSurface, aiFlagConversation, aiFlagTurn, aiFlagContextType, aiFlagContextID = "main", 0, "", "", ""
@@ -31,6 +44,47 @@ func TestChatMCPArgs_Shape(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
 	}
+}
+
+// TestChatMCPArgs_CarryConfigScope: the chat's MCP child gets this
+// process's --config and --workspace, so it reads the same workspace's
+// database and host (codex P2 #2731); the defaults add nothing.
+func TestChatMCPArgs_CarryConfigScope(t *testing.T) {
+	pinConfigDefault(t)
+	assert.NotContains(t, chatMCPArgs(), "--config")
+	assert.NotContains(t, chatMCPArgs(), "--workspace")
+
+	flagConfig, flagWorkspace = filepath.Join(t.TempDir(), "config.yaml"), "acme"
+	args := chatMCPArgs()
+	assert.Equal(t, flagConfig, argAfter(args, "--config"))
+	assert.Equal(t, "acme", argAfter(args, "--workspace"))
+}
+
+// TestChatMCPArgs_ConfigPathIsAbsolute: the MCP child starts in another
+// folder, so a relative --config, or a relative WATCHTOWER_CONFIG_PATH
+// default, reaches it as an absolute path (codex-2 P2).
+func TestChatMCPArgs_ConfigPathIsAbsolute(t *testing.T) {
+	oldConfig, oldWorkspace := flagConfig, flagWorkspace
+	t.Cleanup(func() { flagConfig, flagWorkspace = oldConfig, oldWorkspace })
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	want := filepath.Join(cwd, "acme", "config.yaml")
+
+	flagConfig, flagWorkspace = filepath.Join("acme", "config.yaml"), ""
+	assert.Equal(t, want, argAfter(chatMCPArgs(), "--config"), "a relative --config")
+
+	t.Setenv("WATCHTOWER_CONFIG_PATH", filepath.Join("acme", "config.yaml"))
+	flagConfig = defaultConfigPath()
+	assert.Equal(t, want, argAfter(chatMCPArgs(), "--config"), "a relative default")
+}
+
+// TestChatMCPArgs_AbsoluteConfigUntouched: an absolute --config reaches the
+// MCP child as given — not cleaned, so a symlinked folder followed by ".."
+// still names the file this process loaded (codex-3 P3).
+func TestChatMCPArgs_AbsoluteConfigUntouched(t *testing.T) {
+	pinConfigDefault(t)
+	flagConfig = filepath.Join(t.TempDir(), "link") + "/../config.yaml"
+	assert.Equal(t, flagConfig, argAfter(chatMCPArgs(), "--config"))
 }
 
 // TestAIQueryCmd_FlagsBeforeSeparatorReachRunEVerbatim is the cobra-side pin

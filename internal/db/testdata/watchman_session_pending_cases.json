@@ -1,0 +1,74 @@
+[
+  {
+    "name": "a held handover of an open ask is not pending on its own",
+    "session_id": 10,
+    "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "owner_asks": [
+      {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "open"}
+    ],
+    "watchman_items": [
+      {"id": 1, "workbench_id": 1, "session_id": 10, "kind": "handover", "ref_kind": "ask", "ref_id": 1, "state": "queued", "error": "waiting for the session's finish check to pass", "created_at": "2026-12-08T01:00:00Z"}
+    ],
+    "pending": false
+  },
+  {
+    "name": "the deadlock of sessions 374 and 370: held handover, ask delivered with the twin's answer, finish review parked",
+    "session_id": 10,
+    "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "owner_asks": [
+      {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "delivered", "answer": "{\"note\":\"ok\"}"}
+    ],
+    "watchman_items": [
+      {"id": 1, "workbench_id": 1, "session_id": 10, "kind": "ask", "ref_kind": "ask", "ref_id": 1, "state": "done", "outcome": "answered", "created_at": "2026-12-08T00:50:00Z"},
+      {"id": 2, "workbench_id": 1, "session_id": 10, "kind": "handover", "ref_kind": "ask", "ref_id": 1, "state": "queued", "error": "waiting for the session's finish check to pass", "created_at": "2026-12-08T01:00:00Z"},
+      {"id": 3, "workbench_id": 1, "session_id": 10, "kind": "review_code", "ref_kind": "round", "ref_id": 5, "state": "done", "outcome": "parked", "park_reason": "the goal leaves this to the owner", "created_at": "2026-12-08T01:00:00Z"}
+    ],
+    "pending": false
+  },
+  {
+    "name": "a held handover whose finish review is queued is pending",
+    "session_id": 10,
+    "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "owner_asks": [
+      {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "delivered", "answer": "{\"note\":\"ok\"}"}
+    ],
+    "watchman_items": [
+      {"id": 1, "workbench_id": 1, "session_id": 10, "kind": "ask", "ref_kind": "ask", "ref_id": 1, "state": "done", "outcome": "answered", "created_at": "2026-12-08T00:50:00Z"},
+      {"id": 2, "workbench_id": 1, "session_id": 10, "kind": "handover", "ref_kind": "ask", "ref_id": 1, "state": "queued", "error": "waiting for the session's finish check to pass", "created_at": "2026-12-08T01:00:00Z"},
+      {"id": 3, "workbench_id": 1, "session_id": 10, "kind": "review_code", "ref_kind": "round", "ref_id": 5, "state": "queued", "created_at": "2026-12-08T01:00:00Z"}
+    ],
+    "pending": true
+  },
+  {
+    "name": "a held handover whose finish review is deciding is pending",
+    "session_id": 10,
+    "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "owner_asks": [
+      {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "open"}
+    ],
+    "watchman_items": [
+      {"id": 2, "workbench_id": 1, "session_id": 10, "kind": "handover", "ref_kind": "ask", "ref_id": 1, "state": "queued", "error": "waiting for the session's finish check to pass", "created_at": "2026-12-08T01:00:00Z"},
+      {"id": 3, "workbench_id": 1, "session_id": 10, "kind": "review_code", "ref_kind": "session", "ref_id": 10, "state": "deciding", "lease_until": "2026-12-08T01:20:00Z", "created_at": "2026-12-08T01:00:00Z"}
+    ],
+    "pending": true
+  },
+  {
+    "name": "a released handover of an ask the twin answered is pending: the twin is about to decide it",
+    "session_id": 10,
+    "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "owner_asks": [
+      {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "delivered", "answer": "{\"note\":\"ok\"}"}
+    ],
+    "watchman_items": [
+      {"id": 1, "workbench_id": 1, "session_id": 10, "kind": "ask", "ref_kind": "ask", "ref_id": 1, "state": "done", "outcome": "answered", "created_at": "2026-12-08T00:50:00Z"},
+      {"id": 2, "workbench_id": 1, "session_id": 10, "kind": "handover", "ref_kind": "ask", "ref_id": 1, "state": "queued", "created_at": "2026-12-08T01:00:00Z"},
+      {"id": 3, "workbench_id": 1, "session_id": 10, "kind": "review_code", "ref_kind": "round", "ref_id": 5, "state": "done", "outcome": "approved", "created_at": "2026-12-08T01:00:00Z"}
+    ],
+    "pending": true
+  }
+]

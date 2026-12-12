@@ -103,6 +103,16 @@ func TestMain(m *testing.M) {
 			}
 			policy.SetReaderForTesting(func() map[string]any { return forced })
 		}
+		// The clock a console turn's compose reads (orchestratorTurnNow),
+		// fixed to stand for a slow compose (test binary only).
+		if raw := os.Getenv(orchestratorTurnNowEnv); raw != "" {
+			at, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "testmain: %s: %v\n", orchestratorTurnNowEnv, err)
+				os.Exit(1)
+			}
+			orchestratorTurnNow = func() time.Time { return at }
+		}
 		// A composed Tune turn's wait for its turn lock (2 s shipped): the
 		// busy tests answer at once (test binary only).
 		if raw := os.Getenv(composeLockWaitEnv); raw != "" {

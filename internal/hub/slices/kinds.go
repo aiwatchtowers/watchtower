@@ -32,6 +32,17 @@ const (
 	// KindTuneFeed is one watched Inbox Tune chat (#2427, ask #1997):
 	// published like chat_feed, only while the phone watches it.
 	KindTuneFeed Kind = "tune_feed"
+	// KindWatchmanSession is what Watchman has of one session: the arming,
+	// the goal with its criteria, the merging setting (#2732).
+	KindWatchmanSession Kind = "watchman_session"
+
+	// KindOrchestratorFeed, KindOrchestratorSetup and KindOrchestratorChat
+	// are a workbench's orchestrator (#2731): the Watchman's log and the
+	// merge cards, the setup card, and the owner's chat with the Now card
+	// (published only under "allowed", while a phone holds the chat grant).
+	KindOrchestratorFeed  Kind = "orchestrator_feed"
+	KindOrchestratorSetup Kind = "orchestrator_setup"
+	KindOrchestratorChat  Kind = "orchestrator_chat"
 )
 
 // AllKinds is the Kit's SliceKind.allCases, in its order. A new Kit kind is
@@ -43,6 +54,8 @@ var AllKinds = []Kind{
 	"workbench", "workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 	"session_timeline", KindAskAlert, "permission_request", KindSessionChat, KindChatList, KindChatFeed,
 	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
+	KindWatchmanSession,
+	KindOrchestratorFeed, KindOrchestratorSetup, KindOrchestratorChat,
 }
 
 // UrgentKinds is what the owner waits for at once (the Swift hub's

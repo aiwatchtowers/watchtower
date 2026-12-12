@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"strconv"
@@ -128,7 +129,8 @@ type tryResult struct {
 	launch  string
 }
 
-// sessionInput is `session_input` (entity the session id, params {text}),
+// sessionInput is `session_input` (entity the session id, params {text,
+// upload_ids?}: the stored images' paths are typed after the text),
 // `session_finish_request` (the session id; FinishLine) and
 // `session_input_cancel` (entity the original action's id), PROJ-16: a line
 // goes only from a device the owner allowed to type, only to a live board
@@ -193,17 +195,21 @@ func (h *Handlers) sendLine(ctx context.Context, r actions.Request, commit func(
 		return failed(reasonInvalidParams, r.Action.Kind+" needs a session id")
 	}
 	line := FinishLine
+	var uploads []string
 	if r.Action.Kind == "session_input" {
 		text, ok := stringParam(r, "text")
 		if !ok {
 			return failed(reasonInvalidParams, "session_input needs a text")
 		}
+		if !isNull(r, "upload_ids") && json.Unmarshal(r.Action.Params["upload_ids"], &uploads) != nil {
+			return failed(reasonInvalidParams, "upload_ids is not a list of ids")
+		}
 		var sendable bool
 		line, sendable = SanitizeInput(text)
-		if line == "" {
+		if line == "" && len(uploads) == 0 {
 			return failed(reasonInvalidParams, "The message is empty")
 		}
-		if !sendable {
+		if !sendable && len(uploads) == 0 { // with images the composed line is checked, below
 			return failed(reasonInvalidParams, "The message is longer than "+strconv.Itoa(MaxInputLength)+" characters")
 		}
 	}
@@ -219,6 +225,19 @@ func (h *Handlers) sendLine(ctx context.Context, r actions.Request, commit func(
 	}
 	if msg, refused := PhoneRefusal(r.Action.Kind, agent); refused {
 		return failed(reasonNotSupported, msg)
+	}
+	if len(uploads) > 0 {
+		paths, err := ResolveUploads(h.d.Store, h.d.UploadsDir, r.Device, uploads)
+		if err != nil {
+			return uploadRefusal(err)
+		}
+		// The composed line is what is typed and held, so a retry or a
+		// restart needs no upload again.
+		var sendable bool
+		line, sendable = SanitizeInput(line + " " + strings.Join(paths, " "))
+		if !sendable {
+			return failed(reasonInvalidParams, "The message with its images is too long")
+		}
 	}
 	l := phoneLine{req: r, sessionID: sessionID, line: line}
 	res := h.tryLine(ctx, l, nil)

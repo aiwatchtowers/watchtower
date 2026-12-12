@@ -568,7 +568,7 @@ final class WorkbenchOwnerPresenceScreenTests: XCTestCase {
         let shown = OwnerPresenceCenter.Screen(keyWindowShows: .workbenchSession, selectedSession: session.id)
 
         for open in [{ vm.openDecisionsScreen(projectID: self.projectID) },
-                     { vm.openAgentSettingsScreen(projectID: self.projectID) },
+                     { vm.openProjectSetup(projectID: self.projectID) },
                      { vm.openCleanupScreen(projectID: self.projectID).cancel() }] {
             open()
             XCTAssertEqual(vm.ownerPresenceScreen(), .other)

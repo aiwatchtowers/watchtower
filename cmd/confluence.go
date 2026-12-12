@@ -611,9 +611,10 @@ func extSyncOptions(cfg *config.Config, logger *log.Logger, budget time.Duration
 		// Jira keys in stored Confluence text → doc_links (spec §10). Wired
 		// here so the engine stays free of link/Atlassian packages.
 		Relink: confluenceRelink,
-		// Inline images, image attachments and links → media_items, in the
-		// item's write transaction (the media pass describes them).
-		Media: media.ConfluenceRecorder(linkDenySource(cfg, logger)),
+		// Inline attachment images and image attachments → media_items, in
+		// the item's write transaction (the media pass describes them);
+		// links are never recorded (KB-04).
+		Media: media.ConfluenceRecorder(),
 	}
 }
 
@@ -630,7 +631,7 @@ func confluenceRelink(ctx context.Context, q extsync.Queryer, ref string, texts 
 // registers nothing and is logged, once per daemon start.
 func registerConfluenceMedia(p *media.Pipeline, database *db.DB, fetchers map[int64]extsync.Fetcher, logger *log.Logger) {
 	if p == nil {
-		logger.Printf("confluence: no media pass to register with; Confluence images and links stay undescribed")
+		logger.Printf("confluence: no media pass to register with; Confluence images stay undescribed")
 		return
 	}
 	if p.Openers == nil {

@@ -96,8 +96,12 @@ final class OwnerAskDecodingTests: XCTestCase {
 
     /// The folder kind's labels: no plain answer actions (its card answers),
     /// the Put on the Bench icon, the card's primary button as next step.
-    func testFolderKindPresentation() {
-        XCTAssertEqual(OwnerAskPresentation.answerActions(for: .folder), [])
+    func testFolderKindPresentation() throws {
+        let folder = try OwnerAsk(row: Row([
+            "id": 1, "project_id": 1, "level": "full", "origin": "agent", "kind": "folder", "title": "t",
+            "payload": #"{"path":"/tmp/acme/hub"}"#, "status": "open"
+        ]))
+        XCTAssertEqual(OwnerAskPresentation.answerActions(for: folder), [])
         XCTAssertEqual(OwnerAskPresentation.askKindIcon(.folder), "plus.rectangle.on.folder")
         XCTAssertEqual(OwnerAskPresentation.askKindLabel(.folder), "Folder")
         XCTAssertEqual(OwnerAskPresentation.folderNextStep, "Put on Bench")

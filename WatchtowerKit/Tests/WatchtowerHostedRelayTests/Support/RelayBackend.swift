@@ -326,15 +326,12 @@ class HostedRelayScenarioCase: XCTestCase {
         return false
     }
 
-    /// Spins (pumping the fake's clock) until `session`'s socket is live, with no wall-clock cap.
-    func waitUntilLive(_ session: HostedRelaySession) async {
-        while await session.connection?.isLive != true {
-            pump()
-            await Task.yield()
-        }
+    /// Waits until `session`'s socket is live, bounded by `settle`: a socket that never comes up fails by name.
+    func waitUntilLive(_ session: HostedRelaySession, file: StaticString = #filePath, line: UInt = #line) async {
+        await settle("the session's socket is live", file: file, line: line) { await session.connection?.isLive == true }
     }
 
-        enum ScenarioFailure: Error {
+    enum ScenarioFailure: Error {
         case unexpected(String)
     }
 }

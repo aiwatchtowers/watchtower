@@ -77,7 +77,7 @@ final class WorkbenchesViewModel {
     /// Each workbench's latest methodology call: an older call's answer
     /// (a sheet's load still in flight when a picker changed) is dropped.
     @ObservationIgnored private var methodologyCallSeq: [Int64: Int] = [:]
-    /// Agent Settings → "Your instructions": the owner's texts per workbench,
+    /// Project setup → "Your instructions": the owner's texts per workbench,
     /// and the last refusal per field (the sheet keeps its draft on one).
     private(set) var instructions: [Int64: OwnerInstructionsState] = [:]
     private(set) var instructionErrors: [Int64: [InstructionField: String]] = [:]
@@ -139,9 +139,12 @@ final class WorkbenchesViewModel {
     /// The agent coach (#1120): the Analytics pane's proposals. AppState
     /// wires its own; nil = a pane without the coach section.
     @ObservationIgnored weak var coach: CoachCenter?
-    /// Watchman (#1823): the session strip's Hand to Watchman / Take back.
+    /// Watchman (#1823): the session strip's Watchman button, and which
+    /// sessions show their Watchman view (`layout`).
     /// AppState wires its own; nil = a strip without it.
-    @ObservationIgnored weak var watchman: WatchmanCenter?
+    @ObservationIgnored weak var watchman: WatchmanCenter? {
+        didSet { watchman?.armingChanged = { [weak self] in self?.keepWatchmanPanes() } }
+    }
 
     /// A session's title on any workbench (the Watchman arm sheet's list).
     func sessionTitle(_ id: Int64) -> String? {
@@ -235,10 +238,32 @@ final class WorkbenchesViewModel {
     @ObservationIgnored lazy var deletingRowsRead: @Sendable () async throws -> [TerminalSession] = { [dbPool] in
         try await dbPool.read { try TerminalSessionQueries.fetchDeleting($0, projectID: nil) }
     }
-    /// Clears a row's delete request for a Resume. A seam for tests.
-    @ObservationIgnored lazy var clearDeleteRequestWrite: @Sendable (Int64) async throws -> Void = { [dbPool] id in
-        try await dbPool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+    /// A row's `delete_requested_at` read by id (`exists` false: the row is
+    /// gone). A seam for tests.
+    @ObservationIgnored lazy var deleteMarkRead: @Sendable (Int64) async throws -> (exists: Bool, mark: String?) = { [dbPool] id in
+        try await dbPool.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
     }
+    /// The `delete_requested_at` each re-queued row (launch or hub
+    /// reconnect) carried when it was queued: the hub may be deciding a
+    /// close of it, so the cleanup only goes on while the mark is still
+    /// this value (spec 2026-12-12-phone-session-close §5.2). Cleared when
+    /// the row's re-queued run ends.
+    @ObservationIgnored var requeuedMarks: [Int64: String] = [:]
+    /// Clears a row's delete request for a Resume, only while it still
+    /// carries the mark the Resume read; false when it does not (the hub
+    /// marked the row anew). A seam for tests.
+    @ObservationIgnored lazy var clearDeleteRequestWrite: @Sendable (Int64, String) async throws -> Bool = { [dbPool] id, mark in
+        try await dbPool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id, ifMark: mark) }
+    }
+    /// The DELETE of a re-queued row, only while it still carries the mark
+    /// it was queued with; false when it does not (the hub decided). A seam
+    /// for tests.
+    @ObservationIgnored lazy var commitMarkedDelete: @Sendable (Int64, String) async throws -> Bool = { [dbPool] id, mark in
+        try await dbPool.write { try TerminalSessionQueries.delete($0, id: id, ifMark: mark) }
+    }
+    /// Rows the hub closed (`session_closed`) while their background
+    /// cleanup ran: that run ends without a DELETE, a re-mark or a notice.
+    @ObservationIgnored var closedWhileCleaning: Set<Int64> = []
     /// A deleted session whose background cleanup could not remove
     /// everything: its "Not fully cleaned: …" line (`SessionAutoCleanupOutcome`).
     /// In memory: the next launch cleans the row up again.
@@ -285,13 +310,24 @@ final class WorkbenchesViewModel {
     /// spec 2026-10-26-worktree-cleanup-screen §3.1): page state in memory
     /// only, never a `WorkspacePane` or a `WorkspaceLayout` value.
     var cleanupScreens: [Int64: CleanupScreenState] = [:]
-    /// The workbenches whose Agent Settings screen is open (board #1150):
-    /// in memory only, like `cleanupScreens`; one page screen at a time.
-    var agentSettingsScreens: Set<Int64> = []
+    /// The workbenches whose Project setup screen is open (#2731, Agent
+    /// Settings before it, board #1150): in memory only, like
+    /// `cleanupScreens`; one page screen at a time.
+    var projectSetupScreens: Set<Int64> = []
+    /// The section an open Project setup should scroll to, once
+    /// (`takeProjectSetupSection`).
+    var projectSetupSections: [Int64: ProjectSetupSection] = [:]
+    /// The pane Files took the place of (#2731 §4.1), kept while Files is
+    /// on screen: closing the last file brings it back (`settleFilesPane`).
+    var filesReplacedPanes: [Int64: WorkspacePane] = [:]
+    /// The file tab's ✕ met edits whose save was refused (#2731 §4.1), per
+    /// workbench and code root: the header shows the Files pane's refusal
+    /// dialog for the page's root's (`pendingFileCloseRefusals`).
+    var fileCloseRefusals: [Int64: [CodeRoot: FileCloseRefusals]] = [:]
     /// The workbenches whose Decisions screen is open (board #2640): in
-    /// memory only, like `agentSettingsScreens`.
+    /// memory only, like `projectSetupScreens`.
     var decisionsScreens: Set<Int64> = []
-    /// Agent Settings' unsaved instruction text per workbench and field: it
+    /// Project setup's unsaved instruction text per workbench and field: it
     /// outlives the screen (a workbench switch, Esc, ✕) until Save stores
     /// it, and never shows in another workbench's field.
     var agentSettingsDrafts: [Int64: [InstructionField: String]] = [:]
@@ -341,13 +377,14 @@ final class WorkbenchesViewModel {
     /// own view model (Work on It's status, board #499): the Board reloads at
     /// once instead of at its next poll.
     var boardReloads: [Int64: Int] = [:]
-    /// Workbenches whose Board should switch to Kanban once on screen
-    /// (`editColumnsOnKanban`); the Board takes it (`takeKanbanRequest`).
-    var kanbanRequests: Set<Int64> = []
     /// Each workbench's GitHub repository from its `origin` remote, for the
     /// Session view's PR links; `.some(nil)` = read, not on GitHub.
     var gitHubRepositories: [Int64: URL?] = [:]
     @ObservationIgnored var gitHubRepositoryReads: Set<Int64> = []
+    /// A folder's GitHub repository (`origin`), by folder path: a merge
+    /// card's PR lives in the repository its item was queued for.
+    var folderGitHubRepositories: [String: URL?] = [:]
+    @ObservationIgnored var folderGitHubRepositoryReads: Set<String> = []
     /// `git remote get-url origin` of a folder. A seam for tests.
     @ObservationIgnored var readOriginRemote: (URL) async -> String? = { await GitHubRemote.readOrigin(folder: $0) }
     /// Runs `watchtower terminal title` for a session row; nil without a CLI. A seam for tests.
@@ -547,7 +584,9 @@ final class WorkbenchesViewModel {
     /// or the app quits (`delete_requested_at`, board #1716): they leave
     /// every list and wait for their background cleanup. Off the main actor.
     /// A seam for tests.
-    @ObservationIgnored lazy var commitDeleteRequests: @Sendable ([Int64], Date) async throws -> Void = { [dbPool] ids, at in
+    /// Returns the ids it marked: a row already marked (by the hub, for a
+    /// phone close) is not its to clean up.
+    @ObservationIgnored lazy var commitDeleteRequests: @Sendable ([Int64], Date) async throws -> Set<Int64> = { [dbPool] ids, at in
         try await dbPool.write { db in try TerminalSessionQueries.markDeleteRequested(db, ids: ids, at: at) }
     }
 
@@ -583,7 +622,13 @@ final class WorkbenchesViewModel {
     var sessionTargetError: String?
     /// Each workbench's board tree for the row menu's **Session Target ▸**,
     /// read when its session rows come on screen.
-    var sessionTargetRoots: [Int64: [WorkbenchBoardNode]] = [:]
+    var sessionTargetRoots: [Int64: [WorkbenchBoardNode]] = [:] {
+        didSet { sessionTargetIndex = sessionTargetRoots.mapValues(SessionTargetBranch.index) }
+    }
+    /// `sessionTargetRoots` indexed by target id (`SessionTargetBranch.index`),
+    /// built when the tree is read rather than on every render of the place
+    /// lines. Observed: the place lines re-render on a new tree through it.
+    private(set) var sessionTargetIndex: [Int64: [Int64: SessionTargetBranch.Entry]] = [:]
     /// Each workbench's session work links and lane worktrees on disk
     /// (board #987), read with its session list; the row's place line.
     var sessionWork: [Int64: SessionWorkSnapshot] = [:]
@@ -852,6 +897,7 @@ final class WorkbenchesViewModel {
         decisionDiscuss.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
+        asks.heldState = { [weak self] in self?.watchman?.heldState(sessionID: $0) }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in
             self?.showAnsweredSession(sessionID, projectID: projectID, delivery: delivery)
         }
@@ -948,6 +994,7 @@ final class WorkbenchesViewModel {
             codeFiles.forgetRemovedBuffers(workbenchID: id)
             codeFiles.retireWorkbenchRoots(workbenchID: id)
             askLinkTasks.removeValue(forKey: id)?.task.cancel()
+            fileCloseRefusals[id] = nil
             onWorkbenchRemoved?(id)
             // Deleted elsewhere (CLI): never leave its id selected.
             if selectedWorkbenchID == id { selectedWorkbenchID = nil }
@@ -971,6 +1018,14 @@ final class WorkbenchesViewModel {
         } catch {
             switcherError = "Could not load workbenches: \(error.localizedDescription)"
         }
+    }
+
+    /// The workbench on screen last, else (none opened since launch) the one
+    /// with the latest session activity; nil without workbenches.
+    func mostRecentWorkbenchID() async -> Int64? {
+        if let selectedWorkbenchID { return selectedWorkbenchID }
+        await loadSwitcherSummaries()
+        return WorkbenchSwitcherPresentation.ordered(switcherSummaries).first?.id
     }
 
     /// Deletes a project (spec §6.1, Review Focus #5). Order matters: the
@@ -1065,6 +1120,11 @@ final class WorkbenchesViewModel {
     private func showPane(of route: WorkbenchRoute) {
         switch route.pane {
         case .board: layout.show(.board)
+        case .watchman:
+            // A page screen (Project setup, Clean Up, Decisions) would
+            // cover the console it opens.
+            closePageScreen(projectID: route.projectID)
+            layout.show(.console)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
@@ -1088,11 +1148,12 @@ final class WorkbenchesViewModel {
     /// A line the owner must still press or paste (`typed`, `copied`) needs
     /// the terminal; a submitted, held or queued one shows the session in
     /// the mode it was last shown in, and only a terminal takes the keyboard.
+    /// A session Watchman has shows its Watchman view either way.
     func showAnsweredSession(_ sessionID: Int64, projectID: Int64, delivery: SessionLineDelivery.Delivery) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         let ownerActs = delivery == .typed || delivery == .copied
-        let pane: WorkspacePane = ownerActs ? .session(sessionID) : updated.pane(forSession: sessionID)
+        let pane = ownerActs ? updated.offered(.session(sessionID)) : updated.pane(forSession: sessionID)
         updated.show(pane)
         setLayout(updated, projectID: projectID)
         guard pane == .session(sessionID) else { return }
@@ -1545,27 +1606,12 @@ final class WorkbenchesViewModel {
         }
     }
 
-    /// The Kanban header row's column write (board #267, #713 AI-14 §1;
+    /// Project setup's column write (#2731 §4.3; board #267, #713 AI-14 §1;
     /// `WorkbenchBoardViewModel.editColumns`): Go replaces the whole
     /// definition or refuses it (nothing written).
     func saveBoardColumns(_ def: WorkbenchBoardColumns, projectID: Int64) async throws -> WorkbenchBoardColumns {
         guard let cli else { throw WorkbenchBoardColumnsError.cliUnavailable }
         return try await cli.setBoardColumns(projectID: projectID, def)
-    }
-
-    /// The header menu's Edit Columns on the Kanban: the Board goes on
-    /// screen in Kanban, where the columns are edited (`takeKanbanRequest`).
-    func editColumnsOnKanban(projectID: Int64) {
-        kanbanRequests.insert(projectID)
-        beginSwitch(projectID: projectID)
-        var updated = layout(projectID: projectID)
-        updated.showWorkbenchView(.board)
-        setLayout(updated, projectID: projectID)
-    }
-
-    /// The Board of `projectID` takes a pending switch to Kanban, once.
-    func takeKanbanRequest(projectID: Int64) -> Bool {
-        kanbanRequests.remove(projectID) != nil
     }
 
     /// A refused definition's own message (Go prints it alone on stderr);

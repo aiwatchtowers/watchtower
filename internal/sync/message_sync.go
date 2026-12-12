@@ -388,10 +388,10 @@ func (o *Orchestrator) computeOldest(state *db.SyncState, full bool) string {
 }
 
 // upsertMessagePage inserts/updates a page of messages in a single
-// transaction, with each new message's images and links: a re-upsert (an
-// edit, a Slack tombstone) replaces both kinds.
+// transaction, with each new message's images (never its links): a
+// re-upsert (an edit, a Slack tombstone) replaces them.
 func (o *Orchestrator) upsertMessagePage(ctx context.Context, channelID string, messages []goslack.Message) (int, error) {
-	plan := o.mediaPlan(ctx) // read once per run, before the write transaction
+	plan := o.mediaPlan() // read once per run, before the write transaction
 	tx, err := o.db.Begin()
 	if err != nil {
 		return 0, fmt.Errorf("beginning transaction: %w", err)
@@ -449,7 +449,7 @@ func (o *Orchestrator) upsertMessagePage(ctx context.Context, channelID string, 
 			}
 			o.recordSlackMedia(ctx, tx, slackMediaWrite{
 				channelID: channelID, ts: msg.Timestamp, user: watchtowerslack.Namespace(o.accountID, msg.User),
-				found:   slackMediaFound(msg.Text, msg.SubType, msg.Files, plan.refused),
+				found:   slackMediaFound(msg.SubType, msg.Files),
 				replace: slackReplaceAll,
 			})
 		}

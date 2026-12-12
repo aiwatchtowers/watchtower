@@ -217,6 +217,7 @@ final class AppRoot {
         }
         // A demo tour a kill cut short (#174): its files and settings go.
         clearTourLeftovers()
+        StagedImages.clearLeftovers()
         let store = LinkStore(defaults: defaults)
         let keys = try PhoneKeychain.store()
         // F14: reads the device id (works while locked), never creates it.
@@ -452,7 +453,7 @@ final class AppRoot {
     // MARK: - Sessions
 
     /// The link flow's hooks on one hub's session: its link signals, the
-    /// checks after each fetch, its keybox indexed (a rotation, a removal)
+    /// checks after each fetch, its heartbeat's moves, its keybox indexed (a rotation, a removal)
     /// and the unlock (the keybox's epoch keys reconciled with the Keychain,
     /// final review Phone I-1).
     private func wire(_ session: HubSession) {
@@ -468,6 +469,7 @@ final class AppRoot {
                 session?.transportRequester?.resumeAfterFetch()
             }
         }
+        session.onHeartbeatMoved = { [weak self, weak session] in self?.recheckStaleNotice(hubID: hubID, heartbeat: session?.heartbeat) }
         session.onKeyboxChanged = { [weak self] in
             guard let self, !self.isDemo else { return }
             let linking = self.linking
@@ -509,6 +511,7 @@ final class AppRoot {
     private func unwire(_ session: HubSession) {
         session.onLinkSignal = nil
         session.onFetched = nil
+        session.onHeartbeatMoved = nil
         session.onKeyboxChanged = nil
         session.onKeysAvailable = nil
         session.transportSignals.onControl = nil
@@ -533,6 +536,14 @@ final class AppRoot {
         let endWork = startWork?("hub-remove")
         defer { endWork?() }
         await linking.accountChanged()
+    }
+
+    /// The heartbeat of `hubID` moved, maybe while its data still loads (#2771): the day-old notice on screen is judged
+    /// again, for the hub on screen only. It never raises one: a stamp read midway may be followed by a newer one, so
+    /// that waits for the fetch's end (`checkLink`), as do the Mac's Remove and the grants.
+    private func recheckStaleNotice(hubID: String, heartbeat: HeartbeatPayload?) {
+        guard !isDemo, env.activeHubID == hubID, let heartbeat, case .stale = linking.storedNotice else { return }
+        linking.activated(hubID: hubID, heartbeat: heartbeat)
     }
 
     /// After each fetch of `hubID`: its heartbeat noted on its row (flavor,
@@ -561,6 +572,10 @@ final class AppRoot {
         let heartbeat: HeartbeatPayload?
         let reading: Result<Keybox?, Error>?
         do {
+            // The DataZone heartbeat only, never the merged one (`ReplicaStore.heartbeat(from:store:)`, #2771, spec
+            // 2026-12-09-relay-heartbeat-first-design "Phone — app"): the removal check takes a heartbeat newer than the
+            // link as proof the data after linking arrived, and the mailbox's copy of the Mac's stamp proves nothing
+            // about the data zone.
             (heartbeat, reading) = try store.reader.read { db in
                 (
                     try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db),
@@ -576,10 +591,12 @@ final class AppRoot {
         let isActive = env.activeHubID == hubID
         let linking = linking
         let onRelay = row.link.route.cloudKitScope != nil && session.runsOnRelay()
-        linkChecks[hubID] = Task {
+        linkChecks[hubID] = Task { [weak session] in
             if onRelay { await linking.hubRunsOnRelay(hubID) }
             if let keybox { await linking.reconcileKeyboxKeys(hubID: hubID, keybox: keybox) }
-            await linking.evaluate(hubID: hubID, heartbeat: heartbeat, isActive: isActive)
+            // The day-old notice asks whether the Mac is alive: the merged heartbeat, as a switch's `activated` takes,
+            // read now, so a stamp that came since the fetch (`recheckStaleNotice`) is not judged by an older one.
+            await linking.evaluate(hubID: hubID, heartbeat: session?.heartbeat, isActive: isActive)
             switch grant {
             case .absent: await linking.evaluate(hubID: hubID, grant: nil, heartbeat: heartbeat)
             case let .decoded(value): await linking.evaluate(hubID: hubID, grant: value, heartbeat: heartbeat)
@@ -655,6 +672,7 @@ final class AppRoot {
         if let session = env.session(hubID) {
             session.onLinkSignal = nil
             session.onFetched = nil
+            session.onHeartbeatMoved = nil
             session.onKeyboxChanged = nil
             session.onKeysAvailable = nil
             var farewellKept = false

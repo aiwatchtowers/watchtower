@@ -11,8 +11,8 @@ final class WorkbenchCLIFolderTests: XCTestCase {
 
     func testFolderResultDecodesEveryCode() throws {
         let codes = ["already_here", "other_bench", "nested", "not_found", "not_installed", "folder_missing", "folder_removed",
-                     "folder_present", "sessions_running", "last_folder", "limit", "too_long", "not_running", "not_same_workbench", "self",
-                     "declined", "not_allowed", "bad_args"]
+                     "folder_present", "sessions_running", "goal_too_long", "last_folder", "limit", "too_long", "not_running",
+                     "not_same_workbench", "self", "declined", "not_allowed", "bad_args"]
         XCTAssertEqual(Set(WorkbenchRefusalCode.allCases.map(\.rawValue)), Set(codes))
         for code in codes {
             let json = #"{"ok":false,"error_code":"\#(code)","error":"\#(code): no"}"#
@@ -22,6 +22,7 @@ final class WorkbenchCLIFolderTests: XCTestCase {
             XCTAssertEqual(result.error, "\(code): no")
             XCTAssertNil(result.folder)
         }
+        XCTAssertEqual(WorkbenchRefusalCode(rawValue: "goal_too_long"), .goalTooLong, "a merge refused for its goals (#2727)")
         let newer = try JSONDecoder().decode(FolderResult.self, from: Data(#"{"ok":false,"error_code":"later","error":"later: x"}"#.utf8))
         XCTAssertNil(newer.code, "a code this build does not know stays raw")
         XCTAssertEqual(newer.errorCode, "later")

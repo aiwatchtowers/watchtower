@@ -5,7 +5,7 @@ import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The Agent Settings screen (board #1150) under the title row, on a wide
+/// Project setup (#2731, Agent Settings before it, board #1150) under the title row, on a wide
 /// window, with the CLI's pinned answers: the methodology envelope, an
 /// instructions state with one suggestion, and the Automations section
 /// (#2596) over three folders — `acme-app` (main, Only on This Mac, two
@@ -37,7 +37,7 @@ enum AgentSettingsShotFixtures {
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(Stroke.hairlineColor).frame(height: Stroke.hairline)
                 }
-                AgentSettingsScreen(vm: state.vm, project: state.project, automations: state.automations)
+                ProjectSetupScreen(vm: state.vm, project: state.project, automations: state.automations)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .detailBackground()
@@ -88,7 +88,7 @@ enum AgentSettingsShotFixtures {
         XCTAssertNotNil(vm.methodology[project.id], "the methodology state loaded")
         XCTAssertNotNil(vm.instructions[project.id], "the instructions state loaded")
         XCTAssertEqual(automations.rows.count, 3, "every folder's automations state loaded")
-        vm.openAgentSettingsScreen(projectID: project.id)
+        vm.openProjectSetup(projectID: project.id)
         return (vm, project, automations)
     }
 

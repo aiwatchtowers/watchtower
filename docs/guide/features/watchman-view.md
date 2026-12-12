@@ -1,0 +1,50 @@
+# The session's Watchman view
+What you see in place of the terminal while a session with a goal is handed to Watchman: a chat with Watchman, the goal's side panel, and Progress. Handing over is on [Watchman](watchman.md); what it does by itself is on [Watchman finishes the target](watchman-finish.md).
+
+## Why use it
+<!-- learn: none -->
+A handed session used to show a terminal you were not meant to type in. The view shows what the goal needs instead: what is met, what Watchman decided, how the tasks move, and a place to talk to it.
+
+## How it works
+<!-- learn: none -->
+### The chat
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
+
+### The side panel
+- **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.
+- **Done when · 2/5**, with **Edit**: each criterion as met, not met or open. Click one for why, its evidence and its history.
+- **Decisions**, with **Journal ›**: Watchman's latest decisions, the newest marked "new". Click one for the question, the answer, how sure it was, and **In chat ›**.
+- **Plan**, with **Report ›**: the tasks under the goal, with their stage. Click one for what its agent does now, its review rounds and **Diff ›**.
+- **Merging**: who merges, set per project (**Project ›**).
+
+### Progress
+The line under the goal opens the whole picture: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
+
+### Goal reached
+When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
+
+### On the iPhone
+A session handed over with a goal opens a Watchman chat on the phone, with the goal, Progress and the criteria one tap away. **Hand to Watchman** is in the session's **⋯** menu. **OK** and **Correct…** on a decision work there too: the phone sends your judgement, and the first one wins, wherever it was made. A correction is typed into the session only by your Mac, only into the live session, and only while the phone may type into it; until your Mac reports, the phone says "Saved. Your tower sends it to the session when it can."; if your Mac could not send it, the decision says "Not sent — …" with the reason, and you press **Retry** in the journal on your Mac. The automatic send never starts a new session and never touches the clipboard, and each time it tries to send a correction it checks again that the phone may still type into the session.
+
+## Using it
+<!-- learn: none -->
+1. Hand a session over with a goal; its strip reads "Watchman · 2/5 · 6 h" and the view opens.
+2. Read the side panel, open a row for its detail, and ask the chat what you do not see.
+3. Press **OK** or **Correct…** on a decision line, as in the journal.
+
+## When it's empty or wrong
+<!-- learn: none -->
+- "Judging paused until tomorrow": Watchman judged the criteria too many times today; it judges again tomorrow.
+- "Couldn't judge · retry": its last checks failed; it tries again by itself.
+- "Couldn't read the goal again — this may be out of date": the panel shows the last good read; it reads again by itself.
+- "Couldn't read the progress": press **Retry**.
+- "The chat is off": the app could not open the chat; the panel still works.
+- "A Watchman decision no longer shown here" on the phone: your tower refused a judgement after its decision left the chat, or after **Take back**; it stays over the session until **Dismiss**.
+- A session handed over without a goal keeps the plain look: what it was handed over through, and its links.
+
+## Related
+<!-- learn: none -->
+- [Watchman](watchman.md)
+- [Watchman finishes the target](watchman-finish.md)
+
+For developers: docs/features/watchman.md

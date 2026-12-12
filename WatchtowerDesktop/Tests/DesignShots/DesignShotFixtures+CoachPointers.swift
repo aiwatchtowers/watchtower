@@ -43,8 +43,8 @@ enum CoachPointerShotFixtures {
             if settings {
                 block("For chats and agents", InstructionsSettingsSection.coachPointerText)
             } else {
-                block("Session instructions", AgentSettingsScreen.coachPointerText(analyticsOn: true))
-                block("Target procedure", AgentSettingsScreen.coachPointerText(analyticsOn: false))
+                block("Session instructions", ProjectSetupScreen.coachPointerText(analyticsOn: true))
+                block("Target procedure", ProjectSetupScreen.coachPointerText(analyticsOn: false))
             }
         }
         .padding(16)

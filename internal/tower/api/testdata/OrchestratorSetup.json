@@ -1,0 +1,40 @@
+{
+  "workbench_id": 5,
+  "instructions": "Run the billing tests first.",
+  "procedure": "Spec, plan, then tasks.",
+  "columns": [
+    {
+      "id": 1,
+      "title": "Backlog",
+      "status": "todo",
+      "description": "not approved yet"
+    }
+  ],
+  "goal": "The billing page ships.",
+  "watchman": {
+    "settings": {
+      "auto_merge": {
+        "value": "umbrella",
+        "source": "project"
+      }
+    },
+    "review_pre_fill": {
+      "design": "me",
+      "spec": "me",
+      "plan": "watchman",
+      "hint": "as you set it last time"
+    },
+    "last_saved": "umbrella",
+    "armed": true,
+    "pre_fill": "umbrella",
+    "pre_fill_hint": "your last choice",
+    "limits": [
+      {
+        "id": 1,
+        "kind": "command",
+        "pattern": "git push --force"
+      }
+    ],
+    "learning_line": "Learned from 12 of your answers"
+  }
+}

@@ -72,30 +72,36 @@ func (h *Handlers) applyInboxAct(ctx context.Context, r actions.Request) actions
 	}
 	resp := h.d.Tower.Call(ctx, api.Request{V: api.EnvelopeVersion, ID: r.RecordName, Command: "inbox.act", Params: params},
 		tower.Origin{Transport: "hub", Device: r.Device.String()})
-	switch resp.Status {
-	case api.StatusOK:
-		var result map[string]any
-		if len(resp.Result) > 0 {
-			if err := json.Unmarshal(resp.Result, &result); err != nil {
-				// The tower did it: unknown to the phone, never a refusal to retry.
-				return failed(reasonOutcomeUnknown, inboxUnknownMsg)
-			}
-		}
-		return applied(result)
-	case api.StatusRefused:
-		if resp.Refusal == nil {
-			return failed(reasonNotSupported, actions.RefusedMessage)
-		}
-		sentence := resp.Refusal.Sentence
-		if sentence == "" {
-			sentence = actions.RefusedMessage
-		}
-		o := failed(refusalReason(resp.Refusal.Code), sentence)
-		o.Result = map[string]any{"code": string(resp.Refusal.Code)}
-		return o
-	default:
-		return failed(reasonOutcomeUnknown, inboxUnknownMsg)
+	if resp.Status != api.StatusOK {
+		return towerNotDone(resp, inboxUnknownMsg)
 	}
+	var result map[string]any
+	if len(resp.Result) > 0 {
+		if err := json.Unmarshal(resp.Result, &result); err != nil {
+			// The tower did it: unknown to the phone, never a refusal to retry.
+			return failed(reasonOutcomeUnknown, inboxUnknownMsg)
+		}
+	}
+	return applied(result)
+}
+
+// towerNotDone is the outcome of a tower answer that is not ok: a refusal
+// with the tower's sentence and its code in result.code, else outcome_unknown
+// with unknownMsg.
+func towerNotDone(resp api.Response, unknownMsg string) actions.Outcome {
+	if resp.Status != api.StatusRefused {
+		return failed(reasonOutcomeUnknown, unknownMsg)
+	}
+	if resp.Refusal == nil {
+		return failed(reasonNotSupported, actions.RefusedMessage)
+	}
+	sentence := resp.Refusal.Sentence
+	if sentence == "" {
+		sentence = actions.RefusedMessage
+	}
+	o := failed(refusalReason(resp.Refusal.Code), sentence)
+	o.Result = map[string]any{"code": string(resp.Refusal.Code)}
+	return o
 }
 
 // inboxGrant checks the device's grant for an inbox_act that needs one: ok
@@ -121,7 +127,7 @@ func (h *Handlers) inboxGrant(r actions.Request, grant string) (actions.Outcome,
 }
 
 // refusalReason is the wire reason of a tower refusal (the code itself goes
-// in result.code, which the phone's Inbox reads).
+// in result.code, which the phone reads).
 func refusalReason(code api.RefusalCode) string {
 	switch code {
 	case api.CodeNotFound:

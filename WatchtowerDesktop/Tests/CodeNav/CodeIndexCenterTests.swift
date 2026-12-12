@@ -17,6 +17,11 @@ final class CodeIndexCenterTests: XCTestCase {
         var now = Date(timeIntervalSince1970: 1_000_000)
     }
 
+    /// Environment a test adds for the processes started from then on.
+    private final class LaterEnvironment {
+        var extra: [String: String] = [:]
+    }
+
     private var stub: CodeCLIStub!
     private var folder: URL!
     /// The pinned rules file, outside the workbench folder.
@@ -49,17 +54,20 @@ final class CodeIndexCenterTests: XCTestCase {
         _ env: [String: String] = [:],
         executable: String? = nil,
         rulesDebounce: Duration = .milliseconds(500),
-        debounceClock: HandMovedDebounceClock? = nil
+        debounceClock: HandMovedDebounceClock? = nil,
+        fullRunPublishInterval: Duration = .milliseconds(100),
+        later: LaterEnvironment? = nil
     ) -> CodeIndexCenter {
         let path = executable ?? stub.executable.path
         let environment = stub.environment(["STUB_FILES": "one.swift two.swift"].merging(env) { $1 })
         let made = CodeIndexCenter(
-            resolveExecutable: { path }, environment: { environment },
+            resolveExecutable: { path }, environment: { environment.merging(later?.extra ?? [:]) { $1 } },
             debounceNow: { debounceClock?.now ?? .now },
             debounceSleep: { wait in
                 if let debounceClock { try await debounceClock.sleep(for: wait) } else { try await Task.sleep(for: wait) }
             },
-            clock: { [clock] in clock.now }, rulesFile: rulesFile, rulesDebounce: rulesDebounce
+            clock: { [clock] in clock.now }, rulesFile: rulesFile, rulesDebounce: rulesDebounce,
+            fullRunPublishInterval: fullRunPublishInterval
         )
         center = made
         return made
@@ -256,6 +264,65 @@ final class CodeIndexCenterTests: XCTestCase {
         let again = await eventually { self.stub.fullRuns == 2 && index.state == .ready }
         XCTAssertTrue(again)
         XCTAssertEqual(stub.requests, [])
+    }
+
+    /// A full run that exits 0 without its done line (the CLI died quietly):
+    /// the lines still held back for the next publish are in the index, and
+    /// the run is a failure, not "ready". The interval is a minute, so only
+    /// the stream's end can publish what came after the first chunk.
+    func testAnExitWithoutADoneLineKeepsEveryPrintedFileAndFails() async {
+        let center = makeCenter(
+            ["STUB_FILES": "one.swift two.swift three.swift", "STUB_LINE_DELAY": "0.2", "STUB_NO_DONE": "1"],
+            fullRunPublishInterval: .seconds(60)
+        )
+        center.markShown(root: root(7))
+        let index = center.index(for: root(7))
+        let ended = await eventually {
+            if case .failed = index.state { return true }
+            return false
+        }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(index.state, .failed("The index run stopped before it finished."))
+        XCTAssertEqual(index.files, ["one.swift", "two.swift", "three.swift"], "the held lines were published at the end")
+        XCTAssertEqual(index.symbols(named: "full").map(\.path).sorted(), ["one.swift", "three.swift", "two.swift"])
+        XCTAssertEqual(stub.fullRuns, 1, "a stopped run is not retried on its own")
+    }
+
+    /// A full run killed for a newer one (the rules changed) still hands
+    /// over the lines it held when its stream ends: that late batch belongs
+    /// to no current run and must not replace the new run's index.
+    func testASupersededRunsLateBatchDoesNotReplaceTheNewRunsIndex() async throws {
+        let listed = (1...40).map { "f\($0).swift" }.joined(separator: " ")
+        let later = LaterEnvironment()
+        let center = makeCenter(["STUB_FILES": listed, "STUB_LINE_DELAY": "0.2"],
+                                fullRunPublishInterval: .seconds(60), later: later)
+        center.markShown(root: root(7))
+        let index = center.index(for: root(7))
+        let published = await eventually { !index.files.isEmpty }
+        XCTAssertTrue(published)
+        // Nothing more is published for a minute: a line written after the
+        // first batch is held by the first run until its stream ends.
+        let before = index.files
+        let held = await eventually { self.stub.printedLines > before.count }
+        XCTAssertTrue(held)
+        XCTAssertEqual(index.files, before)
+
+        // The second run prints nothing while the test looks.
+        later.extra = ["STUB_FULL_DELAY": "30"]
+        let first = try XCTUnwrap(stub.startedPIDs.first)
+        try writeRules("# changed\n")
+        let restarted = await eventually { self.stub.fullRuns == 2 && killpg(first, 0) != 0 }
+        XCTAssertTrue(restarted)
+
+        // The first run's stream ends with its kill; its held lines arrive
+        // right after. No signal says "that batch was dropped", so look for
+        // a while: an index that changed is the defect.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while ContinuousClock.now < deadline, index.files == before {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(index.files, before, "the superseded run's late batch was dropped")
+        XCTAssertEqual(index.state, .indexing(done: 0, total: before.count), "the new run's progress is its own")
     }
 
     func testAFailingCLIShowsItsStderrAndTheNextShowRetries() async {

@@ -50,7 +50,7 @@ final class WorkchatWiringTests: XCTestCase {
         return WorkchatModel(
             session: session, chat: chat, snapshot: snapshot, input: input,
             permission: PermissionCardModel.card(for: session, in: snapshot, access: access, now: now),
-            mac: .of(heartbeat: snapshot.heartbeat?.updatedAt, linked: true, now: now), now: now, finishDelivery: finish
+            mac: .of(heartbeat: snapshot.heartbeat, linked: true, now: now), now: now, finishDelivery: finish
         )
     }
 
@@ -271,11 +271,15 @@ final class WorkchatWiringTests: XCTestCase {
         let actions = SessionActionsModel(
             session: live, snapshot: replica, inFlight: [], now: now, showsFinish: true, grant: grant(), typingRequested: true
         )
-        XCTAssertEqual(WorkchatModel.menu(actions: actions, targetID: 430), [.stop, .finish, .interrupt, .report, .openTarget(430)])
+        XCTAssertEqual(WorkchatModel.menu(actions: actions, targetID: 430), [.stop, .finish, .interrupt, .report, .openTarget(430), .close])
         XCTAssertEqual(WorkchatMenuItem.report.title, "Report and timeline")
 
         let stopped = try XCTUnwrap(replica.session(15))
         let none = SessionActionsModel(session: stopped, snapshot: replica, inFlight: [], now: now)
         XCTAssertEqual(WorkchatModel.menu(actions: none, targetID: nil), [.report], "a stopped session still has its report")
+        XCTAssertEqual(
+            WorkchatModel.menu(actions: none, targetID: 430, handsOver: true), [.report, .openTarget(430), .handToWatchman],
+            "Hand to Watchman last, only while the tower offers it")
+        XCTAssertEqual(WorkchatMenuItem.handToWatchman.title, "Hand to Watchman")
     }
 }

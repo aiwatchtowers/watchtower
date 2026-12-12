@@ -153,7 +153,7 @@ func TestNewQueryClientWiresEnabledExternalConnections(t *testing.T) {
 }
 
 // Every chat surface mounts the owner's Quick Connections (D11 reversed, asks
-// #2068 and #2078), the codex half limited to the allowed tools (QC-02).
+// #2068 and #2078) but the narrow Watchman chat (ask #2332), the codex half limited to the allowed tools (QC-02).
 func TestNewQueryClientMountsExternalConnectionsOnEveryChatSurface(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "claude"}}
@@ -180,9 +180,10 @@ func TestNewQueryClientMountsExternalConnectionsOnEveryChatSurface(t *testing.T)
 		return c.ExternalServersForTest()
 	}
 
-	for _, surface := range tools.ChatSurfaces() {
+	for _, surface := range tools.AllChatSurfaces() {
 		assert.Len(t, servers(surface), 1, "%s mounts the owner's connections", surface)
 	}
+	assert.Empty(t, servers(tools.SurfaceWatchman), "the Watchman chat has only its three tools (ask #2332)")
 
 	// The codex client (board #594) follows the same rule, limited to the
 	// allowed tools (QC-02).
@@ -202,11 +203,12 @@ func TestNewQueryClientMountsExternalConnectionsOnEveryChatSurface(t *testing.T)
 		}
 		return ""
 	}
-	for _, surface := range tools.ChatSurfaces() {
+	for _, surface := range tools.AllChatSurfaces() {
 		got := override(surface)
 		assert.Contains(t, got, `"trello"={command="npx"`, surface)
 		assert.Contains(t, got, `enabled_tools=["list_boards"]`, surface)
 	}
+	assert.NotContains(t, override(tools.SurfaceWatchman), "trello")
 }
 
 // TestNewQueryClientExternalConnectionsMissingTableDegradesGracefully makes

@@ -28,19 +28,25 @@ extension WorkbenchesViewModel {
     /// not listed): the main list in the saved drag order, the group by
     /// finish time, the on-screen session kept where it was.
     func panelSections(projectID: Int64) -> SessionPanelSections {
+        panelSections(projectID: projectID, withPlaces: true)
+    }
+
+    /// The switcher's and ⌘K's order of a workbench: the panel's main list,
+    /// then every finished session (folded or not). The rows' place lines
+    /// play no part in the split or the order, so they are not worked out
+    /// (the session strip's menu reads this on every render).
+    func panelOrderedSessions(projectID: Int64) -> [TerminalSession] {
+        panelSections(projectID: projectID, withPlaces: false).searchRows.map(\.session)
+    }
+
+    private func panelSections(projectID: Int64, withPlaces: Bool) -> SessionPanelSections {
         let sessions = terminalSessions[projectID] ?? []
         return SessionPanelSections.grouping(
             sessions: sessions, savedOrder: sessionOrder(projectID: projectID), statuses: sessionStatuses,
             liveIDs: terminalCenter?.liveIDs ?? [], now: now(),
             expanded: isFinishedGroupExpanded(projectID: projectID),
-            sticky: panelSticky(projectID: projectID), places: sessionPlaceLabels(sessions)
+            sticky: panelSticky(projectID: projectID), places: withPlaces ? sessionPlaceLabels(sessions) : [:]
         )
-    }
-
-    /// The switcher's and ⌘K's order of a workbench: the panel's main list,
-    /// then every finished session (folded or not).
-    func panelOrderedSessions(projectID: Int64) -> [TerminalSession] {
-        panelSections(projectID: projectID).searchRows.map(\.session)
     }
 
     /// ⌘1…⌘9: the n-th numbered session of the workbench on screen
@@ -55,7 +61,7 @@ extension WorkbenchesViewModel {
         }
         // The panel's numbering: the main list, then the group only while
         // it is open (#480) — the same order as the rows' ⌘N hints.
-        let numbered = panelSections(projectID: projectID).shortcutOrder
+        let numbered = panelSections(projectID: projectID, withPlaces: false).shortcutOrder
         guard n <= numbered.count else { return }
         await showSession(id: numbered[n - 1], ticket: ticket)
     }

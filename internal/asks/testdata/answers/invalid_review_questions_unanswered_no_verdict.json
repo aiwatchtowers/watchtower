@@ -1,0 +1,22 @@
+{
+  "kind": "review",
+  "doc_type": "other",
+  "payload": {
+    "focus": [],
+    "questions": [
+      {"id": "1", "question": "Which storage do we take?",
+       "options": [{"label": "Option A", "recommended": true}, {"label": "Option B"}]},
+      {"id": "2", "question": "Which platforms ship first?", "multi": true,
+       "options": [{"label": "Mac"}, {"label": "Phone"}]}
+    ],
+    "checklist": []
+  },
+  "answer": {
+    "answers": [{"id": "1", "labels": ["Option A"], "other": ""}],
+    "checklist": [],
+    "comments": [],
+    "note": "",
+    "verdict": ""
+  },
+  "error": "answers: question \"2\" has no answer"
+}

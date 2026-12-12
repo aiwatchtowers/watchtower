@@ -64,7 +64,7 @@ public enum ActionSummaryLines {
             return BuiltinCallProposal.lines(for: action) ?? confluenceEditSummaryLines(for: action)
                 ?? waveTwoSummaryLines(for: action)
                 ?? jiraIssueWriteSummaryLines(for: action) ?? linearSummaryLines(for: action)
-                ?? slackSummaryLines(for: action) ?? [action.argsJSON]
+                ?? slackSummaryLines(for: action) ?? watchmanSummaryLines(for: action) ?? [action.argsJSON]
         }
     }
 
@@ -144,6 +144,29 @@ public enum ActionSummaryLines {
             return ["Issue: \(issueKey(action))"] + present([
                 ("title", "Title"), ("priority", "Priority"), ("labels_add", "Add labels"),
                 ("labels_remove", "Remove labels"), ("due_date", "Due"), ("estimate", "Estimate")])
+        default:
+            return nil
+        }
+    }
+
+    /// The Watchman chat's proposals word for word: the goal with every criterion, the instruction with what it is for,
+    /// the line with its session. Go's `inboxfeed.watchmanLines` is its twin. Nil for any other tool.
+    private static func watchmanSummaryLines(for action: ChatAgentAction) -> [String]? {
+        guard ChatAgentAction.watchmanTools.contains(action.tool) else { return nil }
+        let args = action.args
+        func value(_ key: String) -> String { ChatAgentAction.stringValue(args[key]) ?? "?" }
+        switch action.tool {
+        case "watchman_goal_set":
+            let criteria = (args["criteria"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
+            return ["Goal: \(value("goal"))", "Done when:"] + criteria.map { "• \($0)" }
+        case "watchman_instruction_set":
+            let place = "\(value("scope")) #\(value("ref_id"))"
+            guard let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty else {
+                return ["Remove the instruction for \(place)"]
+            }
+            return ["Instruction for \(place):", text]
+        case "watchman_agent_line":
+            return ["To the agent of session #\(value("session_id")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
         default:
             return nil
         }

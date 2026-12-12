@@ -263,7 +263,7 @@ func TestTuneTurn_ResendWithTheSameKeyIsAnsweredWithTheFirstTurn(t *testing.T) {
 	if first.Status != wire.StatusApplied || first.Result["already"] != false || first.Result["turn_id"] != "hub-K1" {
 		t.Fatalf("first: %+v", first)
 	}
-	if got := c.tune.starts[0]; got.Folder != "7" || got.TurnID != "hub-K1" || got.Text != "Why is this here?" || got.Device != c.device.String() {
+	if got := c.tune.starts[0]; got.ContextType != "inbox_tuning" || got.ContextID != "7" || got.TurnID != "hub-K1" || got.Text != "Why is this here?" || got.Device != c.device.String() {
 		t.Fatalf("turn %+v", got)
 	}
 	again := c.runTune("tune_turn", params)

@@ -55,7 +55,7 @@ func briefIgnoredChecksLine(e workbenchmethod.Effective) string {
 	if len(ignored) == 0 {
 		return ""
 	}
-	return briefClip(fmt.Sprintf("Folder rules: %s asks for %s — ignored; only the owner sets a check, in Agent Settings….",
+	return briefClip(fmt.Sprintf("Folder rules: %s asks for %s — ignored; only the owner sets a check, in Project Setup….",
 		workbenchmethod.FileRel, strings.Join(ignored, ", ")), briefLineChars)
 }
 

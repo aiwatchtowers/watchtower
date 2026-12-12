@@ -241,6 +241,26 @@ final class BoardColumnsDraftTests: XCTestCase {
         XCTAssertEqual(titles(draft, "in_progress"), ["Code", "Spec"], "past the edge nothing moves")
     }
 
+    /// Project setup's drag order (#2731 §4.3): a column dropped on another
+    /// of its status takes that one's place; across statuses nothing moves.
+    func testMoveOntoAnotherColumnOfItsStatus() {
+        var draft = BoardColumnsDraft(WorkbenchBoardColumns(columns: [
+            column(1, "todo", "Ready", 0),
+            column(2, "in_progress", "Spec", 0), column(3, "in_progress", "Code", 1), column(4, "in_progress", "Test", 2)
+        ], hidden: []))
+        XCTAssertTrue(draft.canMove(4, onto: 2))
+        XCTAssertFalse(draft.canMove(1, onto: 2), "another status's column")
+        XCTAssertFalse(draft.canMove(2, onto: 2), "onto itself")
+
+        draft.move(4, onto: 2)
+        XCTAssertEqual(titles(draft, "in_progress"), ["Test", "Spec", "Code"])
+        draft.move(4, onto: 3)
+        XCTAssertEqual(titles(draft, "in_progress"), ["Spec", "Code", "Test"])
+        draft.move(1, onto: 2)
+        XCTAssertEqual(titles(draft, "todo"), ["Ready"])
+        XCTAssertEqual(titles(draft, "in_progress"), ["Spec", "Code", "Test"])
+    }
+
     func testDeletingTheLastColumnReturnsTheStatusToImplicit() {
         var draft = BoardColumnsDraft(WorkbenchBoardColumns(
             columns: [column(1, "done", "Shipped", 0), column(2, "done", "Released", 1)], hidden: []

@@ -17,7 +17,6 @@ import (
 
 	"watchtower/internal/extsync"
 	"watchtower/internal/jira"
-	"watchtower/internal/media/linkrule"
 )
 
 // MentionPrefix is the fixed prefix of a user-mention token. The full token
@@ -57,17 +56,16 @@ func StorageToSections(xhtml string, maxRunes int) (sections []extsync.Section, 
 	return r.sections, r.userIDs, r.jiraKeys, r.err
 }
 
-// StorageMedia lists the images and links a storage body names, in
-// document order, each once (its first place), anchored at the
-// HeadingAnchor of its enclosing section (none when that section is cut
-// off by the body cap): an ac:image of a page attachment
-// (ri:attachment ri:filename) is {image, "att:<filename>"}; one of an
-// external URL (ri:url ri:value) is {image, "url:<normalized>", URL} and an
-// <a href> is {link, "url:<normalized>", URL}, both only when
-// linkrule.Fetchable accepts the URL. An attachment of another page (an
-// ri:page or ri:blog-post inside ri:attachment) is not recorded: it cannot
-// be resolved under this page. The fallback path of StorageToSections
-// parses no element, so it names no media.
+// StorageMedia lists the images a storage body names, in document order,
+// each once (its first place), anchored at the HeadingAnchor of its
+// enclosing section (none when that section is cut off by the body cap):
+// an ac:image of a page attachment (ri:attachment ri:filename) is
+// {image, "att:<filename>"}. Links (<a href>) and external images (ri:url)
+// are never named (KB-04: Watchtower never opens a link from synced
+// content). An attachment of another page (an ri:page or ri:blog-post
+// inside ri:attachment) is not recorded: it cannot be resolved under this
+// page. The fallback path of StorageToSections parses no element, so it
+// names no media.
 func StorageMedia(xhtml string) []extsync.MediaRef {
 	return convertStorage(xhtml, 0).media
 }
@@ -338,7 +336,7 @@ func flattenTransparent(nodes []*html.Node) []*html.Node {
 }
 
 // converter accumulates the side outputs (mentioned user ids, Jira issue
-// keys, images and links) discovered while rendering one document.
+// keys, attachment images) discovered while rendering one document.
 type converter struct {
 	userIDs   []string
 	userSeen  map[string]bool
@@ -363,31 +361,18 @@ func (c *converter) addMedia(ref extsync.MediaRef) {
 	c.media = append(c.media, ref)
 }
 
-// addImage records an ac:image: a page attachment by file name, an
-// external image by URL when it is fetchable.
+// addImage records an ac:image of a page attachment by file name; an
+// external image (ri:url) is never recorded.
 func (c *converter) addImage(n *html.Node) {
-	if att := firstChildByTag(n, "ri:attachment"); att != nil {
-		name := attrValue(att, "ri:filename")
-		if name == "" || firstChildByTag(att, "ri:page") != nil || firstChildByTag(att, "ri:blog-post") != nil {
-			return
-		}
-		c.addMedia(extsync.MediaRef{Kind: "image", Locator: "att:" + name, Name: name})
+	att := firstChildByTag(n, "ri:attachment")
+	if att == nil {
 		return
 	}
-	if u := firstChildByTag(n, "ri:url"); u != nil {
-		raw := strings.TrimSpace(attrValue(u, "ri:value"))
-		if norm, ok := linkrule.Fetchable(raw, nil); ok {
-			c.addMedia(extsync.MediaRef{Kind: "image", Locator: "url:" + norm, URL: raw})
-		}
+	name := attrValue(att, "ri:filename")
+	if name == "" || firstChildByTag(att, "ri:page") != nil || firstChildByTag(att, "ri:blog-post") != nil {
+		return
 	}
-}
-
-// addLink records an <a href> when its URL is fetchable.
-func (c *converter) addLink(n *html.Node) {
-	raw := strings.TrimSpace(attrValue(n, "href"))
-	if norm, ok := linkrule.Fetchable(raw, nil); ok {
-		c.addMedia(extsync.MediaRef{Kind: "link", Locator: "url:" + norm, URL: raw})
-	}
+	c.addMedia(extsync.MediaRef{Kind: "image", Locator: "att:" + name, Name: name})
 }
 
 func (c *converter) addUser(id string) {
@@ -503,7 +488,6 @@ func (c *converter) renderBlock(n *html.Node) string {
 		c.addImage(n)
 		return "" // images render no text (spec §7); they are recorded as media
 	case "a":
-		c.addLink(n)
 		return c.renderChildren(n)
 	case "script", "style":
 		return "" // never page content; not worth indexing even if present
@@ -634,7 +618,6 @@ func (c *converter) inlineElement(n *html.Node) string {
 		c.addImage(n)
 		return ""
 	case "a":
-		c.addLink(n)
 		return c.inlineChildren(n)
 	case "script", "style":
 		return "" // never page content; not worth indexing even if present

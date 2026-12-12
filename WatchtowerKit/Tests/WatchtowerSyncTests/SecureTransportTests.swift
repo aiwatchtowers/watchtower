@@ -922,4 +922,225 @@ final class SecureTransportTests: XCTestCase {
         XCTAssertEqual(try opener.openOwnRelay(wireName: sealed.recordName, envelope: resealed.payload).id, "action-a7")
         XCTAssertEqual(try opener.openOwnRelay(wireName: sealed.recordName, envelope: sealed.payload).id, "action-a7")
     }
+
+    // MARK: - The hub's heartbeat copy (#2771)
+
+    private func heartbeatPayload() -> Data { Data("{\"updated_at\":1796805000}".utf8) }
+
+    /// The copy as the Go hub seals it: h2p to the paired phone, kind and plain name `heartbeat`, in `epoch`.
+    private func hubSealedHeartbeat(wireName: String, epoch: UInt32 = 1, seq: UInt64 = 90) throws -> CloudRecord {
+        let frame = InnerFrame(kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat", payload: heartbeatPayload())
+        let envelope = try EnvelopeSealer.sealSymmetric(
+            frame, envelopeClass: .relayToPhone,
+            key: try TestE2E.hub(epoch: epoch).relayKey(.hubToPhone, deviceID: TestE2E.deviceID, epoch: epoch),
+            hubID: TestE2E.hubID, senderID: TestE2E.hubID, epoch: epoch, seq: seq,
+            context: EnvelopeContext(zone: .relay, wireName: wireName), signer: nil)
+        return CloudRecord(recordName: wireName, zone: .relay, kind: WireKind.envelope, modifiedAt: stamp, payload: envelope)
+    }
+
+    /// A phone on an ephemeral link holding epochs 2 and 3: epoch 4 is pending, epoch 1 gone.
+    private func rotatedPhone(inner: InMemoryCloudTransport, rejections: Rejections) throws -> SecureTransport {
+        let store = try TestE2E.phoneStore()
+        try EphemeralLink.make(store, epochs: [2, 3])
+        return try phoneTransport(inner: inner, keys: TestE2E.phone(store: store), rejections: rejections)
+    }
+
+    func testHeartbeatCopyWireNameMatchesTheHub() async throws {
+        struct Case: Decodable {
+            var wireName: String
+            var envelope: String
+        }
+        struct File: Decodable {
+            var epoch: UInt32
+            var cases: [String: Case]
+        }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // WatchtowerSyncTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerKit
+            .deletingLastPathComponent() // repo
+            .appendingPathComponent("internal/hub/secure/testdata/go-sealed.json")
+        let file = try JSONDecoder().decode(File.self, from: Data(contentsOf: url))
+        let item = try XCTUnwrap(file.cases["heartbeatCopy"])
+        let k = try E2EFixtureKeys()
+        let store = try InMemoryPhoneKeyStore(identity: DeviceIdentityKeys(signing: k.devSig, agreement: k.devKX))
+        try store.saveHubLink(HubLinkKeys(
+            hubID: k.hubID.uuidString, hubSigningKey: k.hubSig.publicKey.rawRepresentation,
+            hubAgreementKey: k.hubKX.publicKey.rawRepresentation, linkNonce: k.linkNonce,
+            metaKey: E2EFixtureKeys.metaKeyBytes,
+            epochs: [EpochKeys(epoch: file.epoch, dataKey: Data(repeating: 1, count: 32), alertKey: Data(repeating: 2, count: 32))]))
+        let inner = InMemoryCloudTransport()
+        let phone = SecureTransport(
+            inner: inner,
+            keys: try PhoneKeyProvider(store: store, hubID: k.hubID.uuidString, seq: SeqAllocator(load: { 1 }, store: { _ in })),
+            rollback: InMemoryRollbackGuard())
+
+        let name = try await phone.heartbeatCopyWireName()
+        XCTAssertEqual(name, item.wireName)
+        let again = try await phone.heartbeatCopyWireName()
+        XCTAssertEqual(again, name, "one name per link")
+
+        try await inner.save([CloudRecord(
+            recordName: item.wireName, zone: .relay, kind: WireKind.envelope, modifiedAt: stamp,
+            payload: Data(hex: item.envelope))])
+        let (batch, gone) = try await phone.relayChanges(since: nil)
+        XCTAssertEqual(gone, 0)
+        let copy = try XCTUnwrap(batch.changed.first)
+        XCTAssertEqual(batch.changed.count, 1)
+        XCTAssertEqual(copy.kind, RelayRecordKind.heartbeat.rawValue)
+        XCTAssertEqual(copy.sealed?.envelopeClass, .relayToPhone)
+        XCTAssertEqual(copy.sealed?.senderID, k.hubID)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: copy.payload) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["updated_at"])
+    }
+
+    func testHeartbeatCopyWireNameIsNilWhileTheKeysAreLocked() async throws {
+        let store = try TestE2E.phoneStore()
+        let phone = try phoneTransport(inner: InMemoryCloudTransport(), keys: TestE2E.phone(store: store))
+        store.isLocked = true
+        let locked = try await phone.heartbeatCopyWireName()
+        XCTAssertNil(locked)
+        store.isLocked = false
+        let unlocked = try await phone.heartbeatCopyWireName()
+        XCTAssertEqual(unlocked, KeyDerivation.recordName(metaKey: TestE2E.metaKey, zone: .relay, kind: "heartbeat", id: ""))
+    }
+
+    func testHeartbeatOpensOnlyHubToPhone() async throws {
+        let rejections = Rejections()
+        let inner = InMemoryCloudTransport()
+        let keys = try TestE2E.phone()
+        let phone = try phoneTransport(inner: inner, keys: keys, rejections: rejections)
+        let named = try await phone.heartbeatCopyWireName()
+        let copyName = try XCTUnwrap(named)
+
+        // The phone never seals the kind itself.
+        let plain = CloudRecord(
+            recordName: "heartbeat", zone: .relay, kind: RelayRecordKind.heartbeat.rawValue, modifiedAt: stamp,
+            payload: heartbeatPayload())
+        do {
+            _ = try await phone.seal(plain)
+            XCTFail("expected unknownKind")
+        } catch let error as SecureTransportError {
+            XCTAssertEqual(error, .unknownKind(RelayRecordKind.heartbeat.rawValue))
+        }
+
+        // Sealed phone → hub under this phone's own key: dropped as an unknown kind.
+        let frame = InnerFrame(kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat", payload: heartbeatPayload())
+        let p2h = try EnvelopeSealer.sealSymmetric(
+            frame, envelopeClass: .relayToHub, key: try keys.relayKey(.phoneToHub, deviceID: TestE2E.deviceID, epoch: 1),
+            hubID: TestE2E.hubID, senderID: TestE2E.deviceID, epoch: 1, seq: 5,
+            context: EnvelopeContext(zone: .relay, wireName: copyName), signer: nil)
+        try await inner.save([CloudRecord(recordName: copyName, zone: .relay, kind: WireKind.envelope, modifiedAt: stamp, payload: p2h)])
+        let wrongWay = try await phone.relayChanges(since: nil)
+        XCTAssertTrue(wrongWay.batch.changed.isEmpty)
+        XCTAssertEqual(rejections.values.map(\.reason), ["unknownKind"])
+
+        // A plaintext relay-zone heartbeat under the copy's name never opens.
+        let plainInner = InMemoryCloudTransport()
+        let plainRejections = Rejections()
+        let plainReader = try phoneTransport(inner: plainInner, rejections: plainRejections)
+        try await plainInner.save([CloudRecord(
+            recordName: copyName, zone: .relay, kind: RelayRecordKind.heartbeat.rawValue, modifiedAt: stamp,
+            payload: heartbeatPayload())])
+        let plaintext = try await plainReader.relayChanges(since: nil)
+        XCTAssertTrue(plaintext.batch.changed.isEmpty)
+        XCTAssertEqual(plaintext.epochGone, 0)
+        XCTAssertEqual(plainRejections.values.map(\.wireName), [copyName])
+
+        // The hub's h2p copy opens.
+        let hubInner = InMemoryCloudTransport()
+        let reader = try phoneTransport(inner: hubInner)
+        try await hubInner.save([try hubSealedHeartbeat(wireName: copyName)])
+        let opened = try await reader.relayChanges(since: nil).batch.changed
+        XCTAssertEqual(opened.map(\.kind), [RelayRecordKind.heartbeat.rawValue])
+        XCTAssertEqual(opened.first?.recordName, "heartbeat")
+        XCTAssertEqual(opened.first?.payload, heartbeatPayload())
+    }
+
+    func testAMalformedHeartbeatCopyIsDroppedAndNeverHoldsTheMailbox() async throws {
+        let rejections = Rejections()
+        let inner = InMemoryCloudTransport()
+        let phone = try phoneTransport(inner: inner, rejections: rejections)
+        let named = try await phone.heartbeatCopyWireName()
+        let copyName = try XCTUnwrap(named)
+        var garbage = try hubSealedHeartbeat(wireName: copyName).payload
+        garbage[garbage.count - 1] ^= 0xFF
+        try await inner.save([
+            CloudRecord(recordName: copyName, zone: .relay, kind: WireKind.envelope, modifiedAt: stamp, payload: garbage)
+        ])
+        try await TestE2E.hubTransport(inner: inner).save([action(status: "applied")])
+
+        let (batch, gone) = try await phone.relayChanges(since: nil)
+        XCTAssertEqual(batch.changed.map(\.recordName), ["action-a1"])
+        XCTAssertEqual(gone, 0)
+        XCTAssertEqual(rejections.values.map(\.wireName), [copyName])
+        let scan = try await phone.relayHygieneScan()
+        XCTAssertEqual(scan.opened.map(\.recordName), ["action-a1"])
+        XCTAssertTrue(scan.unopenable.isEmpty, "the hub's copy is never aged out by the phone")
+        XCTAssertEqual(scan.pending, 0)
+    }
+
+    func testHeartbeatInPendingEpochIsDroppedNotWaited() async throws {
+        let rejections = Rejections()
+        let inner = InMemoryCloudTransport()
+        let phone = try rotatedPhone(inner: inner, rejections: rejections)
+        let named = try await phone.heartbeatCopyWireName()
+        let copyName = try XCTUnwrap(named)
+        try await inner.save([try hubSealedHeartbeat(wireName: copyName, epoch: 4)])
+        try await TestE2E.hubTransport(TestE2E.hub(epoch: 3), inner: inner).save([action(status: "applied")])
+
+        let (batch, gone) = try await phone.relayChanges(since: nil)
+        XCTAssertEqual(batch.changed.map(\.recordName), ["action-a1"], "the action behind the copy is read")
+        XCTAssertEqual(gone, 0)
+        XCTAssertEqual(rejections.values.map(\.wireName), [copyName])
+        XCTAssertEqual(rejections.values.map(\.reason), [SecureTransport.heartbeatCopyPendingReason])
+        _ = try await phone.relayChanges(since: nil)
+        XCTAssertEqual(rejections.values.count, 1, "reported once per wire name")
+
+        // Any other record in that epoch still waits for its keybox.
+        try await TestE2E.hubTransport(TestE2E.hub(epoch: 4), inner: inner).save([action("a2", status: "applied")])
+        do {
+            _ = try await phone.relayChanges(since: batch.newToken)
+            XCTFail("expected epochKeysPending")
+        } catch SecureTransportError.epochKeysPending {}
+    }
+
+    func testGoneEpochHeartbeatIsNotCountedAsGone() async throws {
+        let rejections = Rejections()
+        let inner = InMemoryCloudTransport()
+        let phone = try rotatedPhone(inner: inner, rejections: rejections)
+        let named = try await phone.heartbeatCopyWireName()
+        let copyName = try XCTUnwrap(named)
+        try await inner.save([try hubSealedHeartbeat(wireName: copyName, epoch: 1)])
+
+        let copyOnly = try await phone.relayChanges(since: nil)
+        XCTAssertTrue(copyOnly.batch.changed.isEmpty)
+        XCTAssertEqual(copyOnly.epochGone, 0)
+        XCTAssertEqual(rejections.values.map(\.reason), [SecureTransport.epochGoneReason], "dropped and reported")
+
+        // A hub record of the same gone epoch still counts.
+        try await TestE2E.hubTransport(TestE2E.hub(epoch: 1), inner: inner).save([action(status: "applied")])
+        let withAction = try await phone.relayChanges(since: copyOnly.batch.newToken)
+        XCTAssertEqual(withAction.epochGone, 1)
+    }
+
+    func testHygieneScanSkipsAPendingEpochCopy() async throws {
+        let inner = InMemoryCloudTransport()
+        let phone = try rotatedPhone(inner: inner, rejections: Rejections())
+        let named = try await phone.heartbeatCopyWireName()
+        let copyName = try XCTUnwrap(named)
+        try await inner.save([try hubSealedHeartbeat(wireName: copyName, epoch: 4)])
+
+        let scan = try await phone.relayHygieneScan()
+        XCTAssertEqual(scan.pending, 0)
+        XCTAssertTrue(scan.unopenable.isEmpty)
+        XCTAssertTrue(scan.opened.isEmpty)
+
+        // A gone-epoch copy is not listed either; another pending record still is counted.
+        try await inner.save([try hubSealedHeartbeat(wireName: copyName, epoch: 1, seq: 91)])
+        try await TestE2E.hubTransport(TestE2E.hub(epoch: 4), inner: inner).save([action(status: "applied")])
+        let later = try await phone.relayHygieneScan()
+        XCTAssertEqual(later.pending, 1)
+        XCTAssertTrue(later.unopenable.isEmpty)
+    }
 }

@@ -401,20 +401,565 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         XCTAssertEqual(applies(streamer).count, 1, "once the read succeeded, no further re-queue")
     }
 
-    /// Resume clears `delete_requested_at` of a deleting row this launch
-    /// never marked (its launch read failed).
-    func testResumeClearsDeleteRequestWithoutAMark() async throws {
+    // MARK: - Closed from the iPhone (phone session close spec §5.2, §5.3)
+
+    /// A hub-style mark: RFC 3339 with nanoseconds, a value this view model
+    /// never writes.
+    private static let hubStamp = "2026-12-12T10:00:00.123456789Z"
+
+    private func hubMark(_ ids: [Int64], stamp: String = hubStamp) async throws {
+        try await pool.write { db in
+            for id in ids {
+                try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [stamp, id])
+            }
+        }
+    }
+
+    func testSessionClosedEventDropsTheRow() async throws {
+        let (vm, _, streamer) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        XCTAssertEqual(vm.terminalSessions[p]?.map(\.id), [row.id])
+
+        vm.dropClosedElsewhere(row.id)
+        await vm.autoCleanupIdle()
+
+        XCTAssertTrue(vm.terminalSessions[p]?.isEmpty ?? true, "gone from the panel rows")
+        XCTAssertNil(vm.autoCleanupQueue[p], "no cleanup is queued")
+        XCTAssertTrue(vm.closedForCleanup.isEmpty)
+        XCTAssertTrue(streamer.calls.isEmpty)
+        XCTAssertNil(vm.cleanupNotice, "no notice")
+    }
+
+    func testResumeRefusesARowClosingFromThePhone() async throws {
+        let (vm, _, streamer) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        try await hubMark([row.id])
+        XCTAssertNil(vm.notFullyCleaned[row.id])
+        XCTAssertFalse(vm.closedForCleanup.contains(row.id))
+
+        do {
+            try await vm.resume(row)
+            XCTFail("the phone is closing the row")
+        } catch {
+            XCTAssertEqual(error as? WorkbenchesViewModel.TargetStartError, .closingElsewhere)
+            XCTAssertEqual((error as? LocalizedError)?.errorDescription, "This session is being closed from your iPhone.")
+        }
+
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the mark is the hub's, unchanged")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id))
+        XCTAssertTrue(streamer.calls.isEmpty)
+    }
+
+    func testResumeOfAGoneRowSaysClosedElsewhere() async throws {
         let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
         let p = try await workbench()
         let row = try await insertSession(p)
         await listed(vm, p)
-        try await pool.write { try TerminalSessionQueries.markDeleteRequested($0, ids: [row.id], at: Date()) }
-        XCTAssertNil(vm.notFullyCleaned[row.id])
+        try await pool.write { try TerminalSessionQueries.delete($0, id: row.id) }
 
-        try await vm.clearDeleteRequestForResume(row)
+        do {
+            try await vm.resume(row)
+            XCTFail("the row is gone")
+        } catch {
+            XCTAssertEqual(error as? WorkbenchesViewModel.TargetStartError, .closedElsewhere)
+            XCTAssertEqual((error as? LocalizedError)?.errorDescription, "This session was closed.")
+        }
+        XCTAssertFalse(terminals.liveIDs.contains(row.id))
+    }
 
-        let requested = try await deleteRequestedAt(row.id)
-        XCTAssertNil(requested, "the delete request is cleared without an in-memory mark")
+    func testCommitSkipsARowMarkedElsewhere() async throws {
+        let (vm, _, streamer) = makeVM([.success(CleanupFixture.applied)])
+        // The Undo window stays open until the hub's mark is in: an instant
+        // window let the commit race the mark (seen under load).
+        let held = HeldSleep()
+        vm.deleteSleep = { await held.wait($0) }
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        await vm.delete(row)
+        try await hubMark([row.id]) // the phone's close marks it inside the Undo window
+        held.open()
+
+        await vm.deleteCommitTask?.value
+        await vm.autoCleanupIdle()
+
+        XCTAssertTrue(streamer.calls.isEmpty, "no cleanup queued: the hub owns it")
+        XCTAssertTrue(vm.closedForCleanup.isEmpty)
+        XCTAssertTrue(vm.terminalSessions[p]?.isEmpty ?? true, "the row is dropped")
+        XCTAssertEqual(vm.cleanupNotice?.text, "Being closed from your iPhone")
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is untouched")
+    }
+
+    func testHubReconnectRequeuesMarkedRows() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.processRunning)])
+        streamer.holdsCalls = true
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await hubMark([row.id]) // the hub stopped between mark and decision
+
+        await vm.requeueDeletingRows()
+        await streamer.untilHeld(1)
+        await vm.requeueDeletingRows() // queued and running: skipped
+        streamer.release()
+        await vm.autoCleanupIdle()
+        await vm.requeueDeletingRows() // Not fully cleaned now: skipped
+
+        XCTAssertEqual(applies(streamer).count, 1, "queued once")
+        XCTAssertNotNil(vm.notFullyCleaned[row.id])
+    }
+
+    // MARK: - A re-queue never finishes a close the hub decided (ruling A)
+
+    /// Two marked rows re-queued, the first one's apply held: `test` then
+    /// changes the second row in the database and releases the first.
+    private func requeuedPair(
+        _ change: (_ second: Int64) async throws -> Void
+    ) async throws -> (vm: WorkbenchesViewModel, streamer: RepliedCleanupStreamer, first: Int64, second: Int64) {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.processRunning)])
+        streamer.holdsCalls = true
+        let p = try await workbench()
+        let first = try await insertSession(p, title: "First")
+        let second = try await insertSession(p, title: "Second")
+        try await hubMark([first.id, second.id])
+        await vm.requeueDeletingRows()
+        await streamer.untilHeld(1)
+        try await change(second.id)
+        streamer.release()
+        await vm.autoCleanupIdle()
+        return (vm, streamer, first.id, second.id)
+    }
+
+    func testRequeuedRowKeptByTheHubIsNotDeleted() async throws {
+        let (vm, streamer, first, second) = try await requeuedPair { second in
+            // The hub kept it: the mark is cleared.
+            try await self.pool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: second) }
+        }
+
+        XCTAssertEqual(applies(streamer).count, 1, "no cleanup child for the kept row")
+        XCTAssertNotNil(vm.notFullyCleaned[first])
+        XCTAssertNil(vm.notFullyCleaned[second], "not re-marked")
+        XCTAssertFalse(vm.notFullyCleanedRows.values.joined().contains { $0.id == second })
+        let kept = try await stored(second)
+        XCTAssertNotNil(kept, "not deleted")
+        let mark = try await deleteRequestedAt(second)
+        XCTAssertNil(mark, "an ordinary session again")
+        XCTAssertNil(vm.cleanupNotice)
+    }
+
+    func testRequeuedRowClosedByTheHubIsDropped() async throws {
+        let (vm, streamer, _, second) = try await requeuedPair { second in
+            try await self.pool.write { try TerminalSessionQueries.delete($0, id: second) }
+        }
+
+        XCTAssertEqual(applies(streamer).count, 1, "no cleanup for the closed row")
+        XCTAssertNil(vm.notFullyCleaned[second])
+        XCTAssertNil(vm.cleanupNotice, "silent")
+        XCTAssertTrue(vm.closedForCleanup.isEmpty)
+    }
+
+    /// The phone's "may stay hidden until the Mac app next starts": a mark
+    /// the hub wrote (and never decided) is cleaned at launch as any other.
+    func testLaunchPicksUpAStaleHubMark() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await hubMark([row.id], stamp: "2026-12-12T09:59:59.000000001Z")
+
+        await vm.requeueDeletingRowsAtLaunch()
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(applies(streamer).count, 1)
+        let gone = try await stored(row.id)
+        XCTAssertNil(gone, "cleaned and deleted as today")
+    }
+
+    // MARK: - Fix round 1: conditional clears and deletes, visible refusals
+
+    /// A Not fully cleaned row's Resume clears the mark it read, no other:
+    /// the hub marks the row anew right after the read is taken. The real
+    /// conditional writer runs; an unconditional one would clear the hub's mark.
+    func testResumeDoesNotClearAMarkWrittenAfterItsRead() async throws {
+        let (vm, _, _) = makeVM([.success(AutoCleanupFixture.processRunning)])
+        let p = try await workbench()
+        let row = try await markedRow(vm, p)
+        let store = try XCTUnwrap(pool)
+        let stamp = Self.hubStamp
+        let reads = WriteCounter()
+        vm.deleteMarkRead = { id in
+            let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+            if reads.next() == 1 {
+                try await store.write { db in
+                    try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [stamp, id])
+                }
+                return state // the original value, as read before the hub's write
+            }
+            return state
+        }
+
+        do {
+            try await vm.resume(row)
+            XCTFail("the phone marked the row meanwhile")
+        } catch {
+            XCTAssertEqual(error as? WorkbenchesViewModel.TargetStartError, .closingElsewhere)
+        }
+
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the new mark is intact")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id))
+        XCTAssertFalse(vm.autoCleanupBusy.contains(row.id))
+    }
+
+    /// The first read says unmarked, the phone marks the row right after: the
+    /// open's own fetch sees the mark and launches nothing.
+    func testResumeRefusesWhenThePhoneMarksAfterTheFirstRead() async throws {
+        let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        let store = try XCTUnwrap(pool)
+        let stamp = Self.hubStamp
+        let reads = WriteCounter()
+        vm.deleteMarkRead = { id in
+            let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+            if reads.next() == 1 {
+                try await store.write { db in
+                    try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [stamp, id])
+                }
+            }
+            return state
+        }
+
+        do {
+            try await vm.resume(row)
+            XCTFail("the phone marked the row before the open")
+        } catch {
+            XCTAssertEqual(error as? WorkbenchesViewModel.TargetStartError, .closingElsewhere)
+        }
+
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is intact")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
+    }
+
+    /// A Resume of a row still in this Desktop's Undo window, which the phone
+    /// marked meanwhile (codex P2-4): the Desktop wrote no mark of its own,
+    /// so the hub's is not cleared and nothing launches.
+    func testResumeInTheUndoWindowLeavesThePhoneMark() async throws {
+        let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
+        let held = HeldSleep()
+        vm.deleteSleep = { await held.wait($0) }
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        await vm.delete(row)
+        XCTAssertTrue(vm.deletingSessionIDs.contains(row.id), "in the Undo window")
+        let stamp = Self.hubStamp
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [stamp, row.id])
+        }
+
+        do {
+            try await vm.resume(row)
+            XCTFail("the phone's close holds the row")
+        } catch {
+            XCTAssertEqual(error as? WorkbenchesViewModel.TargetStartError, .closingElsewhere)
+        }
+
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is intact")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
+        held.open()
+        // The window's commit finishes inside the test (it skips the row the
+        // hub marked), not on a view model being torn down.
+        await vm.deleteCommitTask?.value
+        let after = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(after, Self.hubStamp, "the commit left the hub's mark too")
+    }
+
+    /// Start fresh on a row the phone marked after the list read it (codex
+    /// P2-5): its write checks the mark in the same transaction, so the agent
+    /// id stays, nothing launches and the hub's mark is intact.
+    func testStartFreshRefusesARowThePhoneMarked() async throws {
+        let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        let stamp = Self.hubStamp
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [stamp, row.id])
+        }
+
+        await vm.startFresh(row)
+
+        XCTAssertEqual(vm.sessionActionErrors[p], "This session is being closed from your iPhone.")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
+        let after = try await stored(row.id)
+        XCTAssertEqual(after?.claudeSessionID, row.claudeSessionID, "the agent id was not reset")
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is intact")
+    }
+
+    /// Work on It reopens the target's session through `startTarget`: a row
+    /// the phone marks after the first read says why on the page.
+    func testWorkOnARowThePhoneMarksAfterTheFirstReadShowsWhy() async throws {
+        let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let target = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: p, text: "Fix it") }
+        let row = try await insertSession(p, targetID: target)
+        await listed(vm, p)
+        let store = try XCTUnwrap(pool)
+        let stamp = Self.hubStamp
+        let reads = WriteCounter()
+        vm.deleteMarkRead = { id in
+            let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+            if reads.next() == 1 {
+                try await store.write { db in
+                    try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?", arguments: [stamp, id])
+                }
+            }
+            return state
+        }
+
+        await vm.workOn(targetID: target, targetText: "Fix it", projectID: p)
+
+        XCTAssertEqual(vm.sessionErrors[p], "This session is being closed from your iPhone.")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is intact")
+    }
+
+    /// A second delete of a row whose first cleanup is held: the Desktop's own
+    /// mark, so the first job is neither cancelled nor announced as the phone's.
+    func testSecondDeleteOfARowAlreadyBeingCleanedDoesNotCancelTheFirst() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
+        streamer.holdsCalls = true
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        await deleteHeld(vm, row, streamer)
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: p, title: row.title)])
+
+        XCTAssertNil(vm.cleanupNotice, "no \"Being closed from your iPhone\"")
+        XCTAssertEqual(vm.autoCleanupQueue[p], [row.id], "the first job stays")
+        streamer.release()
+        await vm.autoCleanupIdle()
+        XCTAssertEqual(applies(streamer).count, 1)
+        let gone = try await stored(row.id)
+        XCTAssertNil(gone, "the first cleanup finished and deleted the row")
+    }
+
+    /// A standalone terminal keeps the plain missing-row text; only a
+    /// workbench session is "closed from your iPhone".
+    func testOpeningAStandaloneRowDeletedElsewhereKeepsTheGenericText() async throws {
+        let (vm, _, _) = makeVM([])
+        await vm.newStandalone(kind: .shell, folder: folder.appendingPathComponent("acme"))
+        let row = try XCTUnwrap(vm.standaloneSessions.first)
+        _ = try await pool.write { try TerminalSessionQueries.delete($0, id: row.id) }
+
+        await vm.open(row)
+
+        XCTAssertEqual(vm.standaloneSessionError, "Could not open the session: Terminal session \(row.id) no longer exists.")
+    }
+
+    /// Clean Up Again runs while a Resume's read is in flight: the Resume
+    /// is refused and the mark stays — never cleared with a cleanup queued.
+    func testCleanUpAgainDuringResumeReadIsRefusedOrWins() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.processRunning)])
+        let p = try await workbench()
+        let row = try await markedRow(vm, p)
+        streamer.holdsCalls = true
+        let gate = WriteGate()
+        let store = try XCTUnwrap(pool)
+        let reads = WriteCounter()
+        vm.deleteMarkRead = { id in
+            _ = reads.next()
+            await gate.wait()
+            return try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+        }
+
+        let resume = Task { try await vm.resume(row) }
+        await waitUntil("the resume is reading") { reads.count >= 1 }
+        vm.cleanUpAgain(row.id)
+        await streamer.untilHeld(1)
+        XCTAssertTrue(vm.closedForCleanup.contains(row.id))
+        gate.open()
+
+        do {
+            _ = try await resume.value
+            XCTFail("a cleanup is queued: no resume")
+        } catch {
+            XCTAssertEqual(error as? WorkbenchesViewModel.TargetStartError, .cleaningUp)
+        }
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertNotNil(mark, "the mark is not cleared under a queued cleanup")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id))
+        streamer.release()
+        await vm.autoCleanupIdle()
+    }
+
+    /// The hub keeps the row after the re-check, inside the apply's last
+    /// moment: the DELETE changes no row, so the row stays, is not re-marked
+    /// and nothing shows.
+    func testRequeuedRowKeptByTheHubAfterTheCheckIsNotDeleted() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await hubMark([row.id])
+        let store = try XCTUnwrap(pool)
+        let reads = WriteCounter()
+        vm.deleteMarkRead = { id in
+            let call = reads.next()
+            let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+            // Reads: the re-queue's, the check before the apply, the one after it.
+            if call == 3 { try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) } }
+            return state
+        }
+
+        await vm.requeueDeletingRows()
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(reads.count, 3)
+        XCTAssertEqual(applies(streamer).count, 1)
+        let kept = try await stored(row.id)
+        XCTAssertNotNil(kept, "the DELETE changed no row")
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertNil(mark, "the hub's decision stands")
+        XCTAssertNil(vm.notFullyCleaned[row.id], "not re-marked")
+        XCTAssertNil(vm.cleanupNotice, "no notice")
+        XCTAssertTrue(vm.closedForCleanup.isEmpty)
+    }
+
+    /// A failed re-read while a re-queued row waits drops it: it stays
+    /// marked until the next launch or reconnect.
+    func testRequeuedRowWhoseReReadFailsIsDropped() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await hubMark([row.id])
+        let store = try XCTUnwrap(pool)
+        let reads = WriteCounter()
+        vm.deleteMarkRead = { id in
+            if reads.next() >= 2 { throw DatabaseError(resultCode: .SQLITE_BUSY) }
+            return try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+        }
+
+        await vm.requeueDeletingRows()
+        await vm.autoCleanupIdle()
+
+        XCTAssertTrue(streamer.calls.isEmpty, "no cleanup on a guess")
+        let kept = try await stored(row.id)
+        XCTAssertNotNil(kept)
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertEqual(mark, Self.hubStamp, "still marked")
+        XCTAssertTrue(vm.closedForCleanup.isEmpty)
+    }
+
+    /// A terminal that ends while the re-queue reads the mark is cleaned up
+    /// now, not parked for an exit that already happened.
+    func testTerminalExitingDuringTheReadIsQueuedNotParked() async throws {
+        let (vm, _, streamer) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        await vm.open(row)
+        XCTAssertTrue(terminals.liveIDs.contains(row.id))
+        try await hubMark([row.id])
+        let store = try XCTUnwrap(pool)
+        let center = try XCTUnwrap(terminals)
+        vm.deleteMarkRead = { id in
+            let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
+            await center.close(sessionID: id)
+            return state
+        }
+
+        await vm.requeueDeletingRows()
+        await vm.autoCleanupIdle()
+
+        XCTAssertNil(vm.deletingLiveAtLaunch[row.id], "not parked")
+        XCTAssertEqual(applies(streamer).count, 1)
+        let gone = try await stored(row.id)
+        XCTAssertNil(gone, "cleaned and deleted")
+    }
+
+    func testSessionClosedEventCancelsAQueuedCleanup() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.processRunning)])
+        streamer.holdsCalls = true
+        let p = try await workbench()
+        let first = try await insertSession(p, title: "First")
+        let second = try await insertSession(p, title: "Second")
+        try await hubMark([first.id, second.id])
+        await vm.requeueDeletingRows()
+        await streamer.untilHeld(1)
+        XCTAssertEqual(vm.autoCleanupQueue[p], [first.id, second.id])
+
+        vm.dropClosedElsewhere(second.id)
+        XCTAssertEqual(vm.autoCleanupQueue[p], [first.id], "the waiting job left the queue")
+        streamer.release()
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(applies(streamer).count, 1, "no cleanup for the closed row")
+        XCTAssertNil(vm.notFullyCleaned[second.id])
+        XCTAssertNil(vm.cleanupNotice)
+    }
+
+    /// The running job of a row the hub closed ends without a DELETE, a
+    /// re-mark or a notice.
+    func testSessionClosedEventDuringAnApplyEndsItQuietly() async throws {
+        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
+        streamer.holdsCalls = true
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await hubMark([row.id])
+        let deletes = WriteCounter()
+        vm.commitSessionDeletes = { _ in _ = deletes.next() }
+        vm.commitMarkedDelete = { _, _ in
+            _ = deletes.next()
+            return true
+        }
+        await vm.requeueDeletingRows()
+        await streamer.untilHeld(1)
+
+        vm.dropClosedElsewhere(row.id)
+        streamer.release()
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(deletes.count, 0, "no DELETE")
+        XCTAssertNil(vm.notFullyCleaned[row.id], "no re-mark")
+        XCTAssertNil(vm.cleanupNotice, "no notice")
+        XCTAssertTrue(vm.closedWhileCleaning.isEmpty)
+    }
+
+    func testSessionClosedEventLeavesGoToSessions() async throws {
+        let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await vm.loadGoToPalette()
+        XCTAssertTrue(vm.goToSessions.contains { $0.id == row.id })
+
+        vm.dropClosedElsewhere(row.id)
+
+        XCTAssertFalse(vm.goToSessions.contains { $0.id == row.id })
+    }
+
+    /// The panel and switcher path (`open`) says why a row did not open.
+    func testOpenOfARowClosingFromThePhoneShowsWhy() async throws {
+        let (vm, _, _) = makeVM([.success(CleanupFixture.applied)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        await listed(vm, p)
+        try await hubMark([row.id])
+
+        await vm.open(row)
+
+        XCTAssertEqual(vm.sessionErrors[p], "This session is being closed from your iPhone.")
+        XCTAssertFalse(terminals.liveIDs.contains(row.id))
     }
 
     // MARK: - Resume
@@ -660,9 +1205,9 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         let row = try await markedRow(vm, p)
         let gate = WriteGate()
         let store = try XCTUnwrap(pool)
-        vm.clearDeleteRequestWrite = { id in
+        vm.clearDeleteRequestWrite = { id, mark in
             await gate.wait()
-            try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+            return try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id, ifMark: mark) }
         }
 
         let resume = Task { try await vm.resume(row) }
@@ -689,9 +1234,9 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         let row = try await markedRow(vm, p)
         let gate = WriteGate()
         let store = try XCTUnwrap(pool)
-        vm.clearDeleteRequestWrite = { id in
+        vm.clearDeleteRequestWrite = { id, mark in
             await gate.wait()
-            try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+            return try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id, ifMark: mark) }
         }
 
         let first = Task { try await vm.resume(row) }
@@ -723,11 +1268,11 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         let gate = WriteGate()
         let store = try XCTUnwrap(pool)
         let writes = WriteCounter()
-        vm.clearDeleteRequestWrite = { id in
+        vm.clearDeleteRequestWrite = { id, mark in
             let call = await writes.next()
             await gate.wait()
             if call == 1 { throw WriteRefusedError() }
-            try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+            return try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id, ifMark: mark) }
         }
 
         let first = Task { try await vm.resume(row) }
@@ -769,7 +1314,7 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         let p = try await workbench()
         let row = try await markedRow(vm, p)
         let gate = WriteGate()
-        vm.clearDeleteRequestWrite = { _ in
+        vm.clearDeleteRequestWrite = { _, _ in
             await gate.wait()
             throw WriteRefusedError()
         }

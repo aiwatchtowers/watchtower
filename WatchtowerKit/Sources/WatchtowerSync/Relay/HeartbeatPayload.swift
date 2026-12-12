@@ -14,7 +14,12 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     /// Cap on `accounts` (the hub publishes at most this many).
     public static let maxAccounts = 20
 
-    public let updatedAt: Date
+    /// The hub's stamp. Read through `ReplicaStore.heartbeat(from:store:)` it is the newer of the data-zone record's
+    /// own and the hub's copy in this phone's mailbox (#2771).
+    public internal(set) var updatedAt: Date
+    /// The data-zone record's own `updatedAt`, not on the wire: equal to `updatedAt` when decoded, kept apart by the
+    /// merged read. A check that needs proof the data zone itself moved (the removal check) reads this one.
+    public internal(set) var dataUpdatedAt: Date
     public let appVersion: String
     /// One UUID per hub install.
     public let hubID: String
@@ -59,7 +64,7 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     public var isMac: Bool { hubKind == nil || hubKind == .mac }
 
     // convertFromSnakeCase maps "hub_id" -> "hubId" (lowercase d) and "background_ai" -> "backgroundAi", so the
-    // CodingKey stringValues must be those to round-trip.
+    // CodingKey stringValues must be those to round-trip. `dataUpdatedAt` is not on the wire.
     enum CodingKeys: String, CodingKey {
         case updatedAt
         case appVersion
@@ -95,9 +100,11 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         hubKind: HubKind? = nil,
         capabilities: HeartbeatCapabilities? = nil,
         stuckSince: Date? = nil,
-        backgroundAI: BackgroundAIStatus? = nil
+        backgroundAI: BackgroundAIStatus? = nil,
+        dataUpdatedAt: Date? = nil
     ) {
         self.updatedAt = updatedAt
+        self.dataUpdatedAt = dataUpdatedAt ?? updatedAt
         self.appVersion = appVersion
         self.hubID = hubID
         self.macName = macName
@@ -118,6 +125,7 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        dataUpdatedAt = updatedAt
         appVersion = try c.decode(String.self, forKey: .appVersion)
         hubID = try c.decode(String.self, forKey: .hubID)
         macName = try c.decode(String.self, forKey: .macName)

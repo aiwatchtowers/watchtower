@@ -334,7 +334,7 @@ private struct NowRelayBanner: View {
             unconfirmedPurchase: center?.unconfirmed != nil, updateRequired: center?.updateRequired ?? false,
             wasPaying: center?.wasPaying ?? false, route: session.route, relayOnly: relayOnly(link, session),
             hubOnRelayAt: link?.hubOnRelayAt, unansweredSince: session.relayUnansweredSince, request: link?.transportRequest,
-            pressRefusal: refused[session.hubID], lastUpdate: session.heartbeat?.updatedAt,
+            pressRefusal: refused[session.hubID], heartbeat: session.heartbeat,
             macName: NowHubName.of(links: linking.links, hubID: session.hubID, hubName: session.hubName), now: now,
             link: link, termHold: center?.termHold ?? .none
         )

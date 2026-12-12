@@ -27,7 +27,7 @@ Spec: `docs/superpowers/specs/2026-11-17-background-ai-consent-design.md` (decis
 
 Every model call is `owner` or `background` (D18):
 
-1. **The ctx wins.** `aiconsent.WithOwnerStarted(ctx)` → owner (executor `manual`/`button`/`dry_run`/`reply` runs, the reaction poll, the daemon-hosted chat title). `aiconsent.WithAdmitted(ctx, unit)` → background, admitted (a cycle phase `phase:<name>`, a claimed run, a reviewer relaunch).
+1. **The ctx wins.** `aiconsent.WithOwnerStarted(ctx)` → owner (executor `manual`/`button`/`dry_run`/`reply` runs, the reaction poll, the daemon-hosted chat title, the hub's title of a session the phone started without a target — `daemonSessionTitle`, #2720). `aiconsent.WithAdmitted(ctx, unit)` → background, admitted (a cycle phase `phase:<name>`, a claimed run, a reviewer relaunch).
 2. **Else the process default** (`aiconsent.InitProcess`, `cmd/root.go`): `sync --daemon` → background; `WATCHTOWER_AI_ORIGIN=background` → background (`WATCHTOWER_AI_ADMITTED=<unit>` → admitted); under `WATCHTOWER_AUTOMATION_RUN_ID` → the run's trigger (`aiconsent.BackgroundTrigger`: `schedule`, `catch_up`, `event`, `sync`), read once at start, a failed lookup → background; everything else → owner.
 
 `aiconsent.Check(ctx)` refuses a background, non-admitted call while the state is not `allowed` with `aiconsent.ErrPaused` ("Background AI is paused"). It runs in every process, in the leaves: `policyCheckedGenerator` / `policyCheckedProvider` (`cmd/provider_policy.go`), the tool-route provider, the one-off and REPL clients, the `agentloop` runner and the `agent()` CLI runner. Callers treat `ErrPaused` as a skip: no `error` row, no "Didn't work yet", no spent attempt (`trackedPipelineRun`, the morning brief, Jira board refresh).

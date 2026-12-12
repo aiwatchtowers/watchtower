@@ -115,7 +115,7 @@ extension HostedRelayTransportTests {
         let zone = dataZone(mac)
         let saved = try await macSaveAll(mac, zone, ["b", "c"])
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 3, records: [saved[1]]))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 3, records: [saved[1]]))
 
         XCTAssertEqual(try changesSinces(zone), [0, 1], "the gap is read from the cursor")
         XCTAssertEqual(try names(store), ["a", "b", "c"])
@@ -128,12 +128,12 @@ extension HostedRelayTransportTests {
         let zone = dataZone(mac)
         let saved = try await macSaveAll(mac, zone, ["b", "c", "d"])
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 4, records: [saved[0], saved[1]]))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 4, records: [saved[0], saved[1]]))
         XCTAssertEqual(try changesSinces(zone), [0, 1], "the last record is below the seq")
         XCTAssertEqual(try names(store), ["a", "b", "c", "d"])
 
         let more = try await macSaveAll(mac, zone, ["e", "f", "g"])
-        await transport.handle(.zoneChanged(zone: zone, seq: 7, records: [more[0], more[2]]))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 7, records: [more[0], more[2]]))
         XCTAssertEqual(try changesSinces(zone), [0, 1, 4], "a hole among the records")
         XCTAssertEqual(try names(store), ["a", "b", "c", "d", "e", "f", "g"])
     }
@@ -150,13 +150,13 @@ extension HostedRelayTransportTests {
         first.envelope = Data("a".utf8)
         first.recordSeq = 1
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 3, records: [first] + saved))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 3, records: [first] + saved))
         XCTAssertEqual(try names(store), ["a", "b", "c"])
         XCTAssertEqual(try store.relayCursor(zone: .data), 3)
         let fetches = log.fetches
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 3, records: saved))
-        await transport.handle(.zoneChanged(zone: zone, seq: 3))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 3, records: saved))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 3))
         XCTAssertEqual(try names(store), ["a", "b", "c"], "nothing twice")
         XCTAssertEqual(log.fetches, fetches, "nothing new: the engine is not told")
         XCTAssertEqual(try changesSinces(zone), [0], "an event at the cursor is already read: no read at all")
@@ -172,15 +172,15 @@ extension HostedRelayTransportTests {
         try await transport.pull(only: [.data])
         XCTAssertEqual(try changesSinces(zone), [0, 1])
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 2))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 2))
         XCTAssertEqual(try changesSinces(zone), [0, 1, 3], "a bare event below the cursor reads")
-        await transport.handle(.zoneChanged(zone: zone, seq: 2, records: [saved[0]]))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 2, records: [saved[0]]))
         XCTAssertEqual(try changesSinces(zone), [0, 1, 3, 3], "so does one with records")
         XCTAssertEqual(try names(store), ["a", "b", "c"], "nothing twice")
 
         // The relay answers that read TOKEN_EXPIRED when the cursor is beyond its zone: the lane resyncs from 0.
         relay.failNext("changes", with: .tokenExpired)
-        await transport.handle(.zoneChanged(zone: zone, seq: 1))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 1))
         XCTAssertEqual(
             Array(try changesFlags(zone).suffix(2)), [ChangesFlag(since: 3, resync: false), ChangesFlag(since: 0, resync: true)])
         XCTAssertEqual(try store.relayCursor(zone: .data), 3)
@@ -200,7 +200,7 @@ extension HostedRelayTransportTests {
         record.recordSeq = 2
         record.attachmentID = attachment
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 2, records: [record]))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 2, records: [record]))
 
         XCTAssertEqual(try changesSinces(zone), [0, 1])
         let event = try XCTUnwrap(try buffered(store, .data).changed.last)
@@ -219,7 +219,7 @@ extension HostedRelayTransportTests {
         record.recordSeq = 2
         record.deleted = true
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 2, records: [record]))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 2, records: [record]))
 
         XCTAssertEqual(try changesSinces(zone), [0, 1])
         XCTAssertEqual(try buffered(store, .data).deletedRecordNames, ["a"])
@@ -255,12 +255,12 @@ extension HostedRelayTransportTests {
             if case .changes(let changes) = request.op { return changes.zone == zone }
             return false
         }
-        let pull = Task { await transport.handle(.zoneChanged(zone: zone, seq: 0)) }
+        let pull = Task { await self.deliver(transport, .zoneChanged(zone: zone, seq: 0)) }
         await eventually { intercepting.holding }
 
         let applied = await transport.applyInline(zone: .data, seq: 2, records: saved)
         XCTAssertFalse(applied, "a pull is in flight")
-        let event = Task { await transport.handle(.zoneChanged(zone: zone, seq: 2, records: saved)) }
+        let event = Task { await self.deliver(transport, .zoneChanged(zone: zone, seq: 2, records: saved)) }
         await settle("the event joined the pull") { await transport.zonesToPull.contains(.data) }
         intercepting.release()
         await pull.value
@@ -277,7 +277,7 @@ extension HostedRelayTransportTests {
         let saved = try await macSaveAll(mac, zone, ["b"])
         try await transport.readFromStart(.data)
 
-        await transport.handle(.zoneChanged(zone: zone, seq: 2, records: saved))
+        await deliver(transport, .zoneChanged(zone: zone, seq: 2, records: saved))
         XCTAssertEqual(try changesFlags(zone), [ChangesFlag(since: 0, resync: true), ChangesFlag(since: 0, resync: true)])
         XCTAssertEqual(try store.relayCursor(zone: .data), 2)
 
@@ -285,7 +285,7 @@ extension HostedRelayTransportTests {
         let phone = await transport.client
         let box = mailbox(mac, phone)
         let hello = try await macSaveAll(mac, box, ["m"])
-        await transport.handle(.zoneChanged(zone: box, seq: 1, records: hello))
+        await deliver(transport, .zoneChanged(zone: box, seq: 1, records: hello))
         XCTAssertEqual(try changesFlags(box), [ChangesFlag(since: 0, resync: true)])
         XCTAssertEqual(try buffered(store, .relay).changed.map(\.recordName), ["m"])
     }

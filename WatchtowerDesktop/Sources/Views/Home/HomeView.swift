@@ -256,7 +256,7 @@ struct HomeContent: View {
                 }
                 WatchmanHomeRow(
                     counts: snapshot.watchman, off: snapshot.watchmanOff, failed: snapshot.watchmanFailed,
-                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) },
+                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanTurnOn) },
                     onRetry: onRetryWatchman)
                     .homeGridSlot(.watchman)
                 // From the first numbers read on; the shown range's numbers,

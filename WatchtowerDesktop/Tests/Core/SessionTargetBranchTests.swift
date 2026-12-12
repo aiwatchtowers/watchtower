@@ -156,6 +156,55 @@ final class SessionTargetBranchTests: XCTestCase {
         XCTAssertEqual(SessionLanes.roots([], runStart: runStart, workbenchFolder: folder, place: .main) { _ in true }, [])
     }
 
+    /// `runRoots` is `roots`' stamp half, worked out once per ledger read:
+    /// distinct normalized roots of the run, sorted; malformed, empty or
+    /// earlier stamps and a missing or malformed run start give none.
+    func testRunRootsPicksThisRunsDistinctRootsOnce() {
+        let records = [
+            record("/tmp/acme/.claude/worktrees/lane-b/", after),
+            record("/tmp/acme/.claude/worktrees/lane-a", runStart),
+            record("/tmp/acme/.claude/worktrees/./lane-a", after),
+            record("/tmp/acme/.claude/worktrees/old", before),
+            record("/tmp/acme/.claude/worktrees/odd", "yesterday"),
+            record("/tmp/acme/.claude/worktrees/blank", "")
+        ]
+        XCTAssertEqual(SessionLanes.runRoots(records, runStart: runStart),
+                       ["/tmp/acme/.claude/worktrees/lane-a", "/tmp/acme/.claude/worktrees/lane-b"])
+        XCTAssertEqual(SessionLanes.runRoots(records, runStart: nil), [])
+        XCTAssertEqual(SessionLanes.runRoots(records, runStart: ""), [])
+        XCTAssertEqual(SessionLanes.runRoots(records, runStart: "2026-11-06T10:00:00Z"), [], "Go's layout only")
+        XCTAssertEqual(SessionLanes.runRoots([], runStart: runStart), [])
+    }
+
+    /// The precomputed path gives what the one-shot `roots` gives, for
+    /// every kind of place (an unknown one included).
+    func testRootsOverRunRootsMatchesTheOneShotRoots() {
+        let records = [
+            record("/tmp/acme", after),
+            record("/tmp/acme/.claude/worktrees/ctl", after),
+            record("/tmp/acme/.claude/worktrees/lane-b", after),
+            record("/tmp/acme/.claude/worktrees/lane-a", runStart),
+            record("/tmp/acme/.claude/worktrees/old", before),
+            record("/tmp/acme/.claude/worktrees/gone", after)
+        ]
+        let places: [SessionPlace] = [
+            .main, .unknown, worktreePlace("/tmp/acme/.claude/worktrees/ctl"),
+            .removed(name: "ctl", path: "/tmp/acme/.claude/worktrees/ctl/src")
+        ]
+        let exists: (String) -> Bool = { !$0.hasSuffix("/gone") }
+        let run = SessionLanes.runRoots(records, runStart: runStart)
+        for place in places {
+            XCTAssertEqual(
+                SessionLanes.roots(runRoots: run, workbenchFolder: folder, resolvedWorkbenchFolder: "/real/acme",
+                                   place: place, exists: exists),
+                SessionLanes.roots(records, runStart: runStart, workbenchFolder: folder,
+                                   resolvedWorkbenchFolder: "/real/acme", place: place, exists: exists),
+                "\(place)"
+            )
+        }
+        XCTAssertEqual(SessionLanes.roots(runRoots: [], workbenchFolder: folder, place: .main) { _ in true }, [])
+    }
+
     // MARK: - Query
 
     func testFetchWorkLinksReadsLinksWorktreesAndTheRunStart() throws {

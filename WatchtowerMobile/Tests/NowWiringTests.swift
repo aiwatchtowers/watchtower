@@ -404,11 +404,24 @@ final class NowWiringTests: XCTestCase {
     }
 
     func testMacReachabilityFollowsTheHeartbeat() {
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: true, now: now.addingTimeInterval(2_099)), .online)
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: true, now: now.addingTimeInterval(-60)), .online, "ahead of the phone's clock")
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: true, now: now.addingTimeInterval(2_100)), .asleep(lastSeen: now))
+        XCTAssertEqual(MacReachability.of(heartbeat: heartbeat(now), linked: true, now: now.addingTimeInterval(2_099)), .online)
+        XCTAssertEqual(
+            MacReachability.of(heartbeat: heartbeat(now), linked: true, now: now.addingTimeInterval(-60)), .online, "ahead of the phone's clock")
+        XCTAssertEqual(MacReachability.of(heartbeat: heartbeat(now), linked: true, now: now.addingTimeInterval(2_100)), .asleep(lastSeen: now))
         XCTAssertEqual(MacReachability.of(heartbeat: nil, linked: true, now: now), .offline)
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: false, now: now), .offline)
+        XCTAssertEqual(MacReachability.of(heartbeat: heartbeat(now), linked: false, now: now), .offline)
+    }
+
+    /// #2771: the Mac asleep by its mailbox stamp, its data older: last seen is the stamp's, "as of" the data's.
+    func testAsOfIsTheDataTimeWhileLastSeenIsTheMergedOne() throws {
+        var snapshot = try demoSnapshot(now: now)
+        let dataAt = now.addingTimeInterval(-3 * 3_600)
+        snapshot.heartbeat = .stamped(now, dataAt: dataAt)
+        let model = model(snapshot, at: now.addingTimeInterval(2_160))
+        XCTAssertEqual(model.chip.text, "Acme Mac · asleep · last seen 36 min ago")
+        XCTAssertEqual(model.mac.asOf, dataAt)
+        XCTAssertEqual(model.working.first?.time, "as of 3 h ago")
+        XCTAssertNil(self.model(snapshot, at: now).mac.asOf, "alive by the stamp: not away, whatever the data's age")
     }
 
     func testTheMacChipFollowsTheHeartbeat() throws {

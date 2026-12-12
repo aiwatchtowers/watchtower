@@ -429,14 +429,22 @@ func TestScanSources_MediaLinksConfluenceURLInKeys(t *testing.T) {
 	require.Len(t, links, 1)
 }
 
-// A link summary is a page's own words: it never creates a link, and the
-// scan still moves past it.
+// A link row an older binary left described (RecordMedia and FinishMedia
+// refuse links now, so it is inserted by direct SQL) never creates a link,
+// and the scan still moves past it.
 func TestScanSources_MediaIgnoresLinkSummaries(t *testing.T) {
 	ctx := context.Background()
 	d := db.OpenTestDB(t)
 	seedSite(t, d)
-	seedDescribedMedia(t, d, "link", "url:https://example.com/a", "ABC-1 "+pageURL+"1001",
-		"The page says ABC-1 is tracked at "+pageURL+"1001", "")
+	exec(t, d, `INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:C1', '1758000100.000200', '1:U2', 'see the page')`)
+	p := db.MediaParent{Kind: "slack", SlackChannelID: "1:C1", SlackTS: "1758000100.000200"}
+	_, err := d.Exec(`INSERT INTO media_items (slack_channel_id, slack_ts, parent_kind, parent_key, scope, content_at,
+			kind, locator, status, title, body, image_text, keys_json, kb_source, kb_ref, described_at)
+		VALUES (?, ?, 'slack', ?, ?, '2025-09-16T00:00:00Z', 'link', 'url:https://example.com/a', 'ok', ?, ?, ?, ?, 'slack', ?, ?)`,
+		p.SlackChannelID, p.SlackTS, p.Key(), p.Scope(), "ABC-1 "+pageURL+"1001",
+		"The page says ABC-1 is tracked at "+pageURL+"1001", "ABC-1 "+pageURL+"1001", `["ABC-1"]`,
+		"slack:1:C1:1758000100.000200", time.Now().UTC().Format("2006-01-02T15:04:05Z"))
+	require.NoError(t, err)
 
 	st, err := scan(ctx, d, scanOptions{batch: 1000, now: time.Now().Add(2 * time.Second)})
 	require.NoError(t, err)

@@ -42,8 +42,14 @@ struct SpecReviewThreadContent {
     var isQueued = false
     /// The thread is being opened (its conversation and the reviewer's data).
     var isOpening = false
+    /// It is read (opened, or read again) and its registration's pass —
+    /// which may bring the author's answer — is not done: Send waits.
+    var isReading = false
     /// Opening the thread failed; **Retry** opens it again.
     var loadError: String?
+    /// Bumped each time the screen itself rewrote the thread's draft (Stop
+    /// put a withdrawn message back): an open composer takes that draft.
+    var draftRestore = 0
     /// The thread chat's approval cards (#2595: a built-in call it holds, a write it proposes), drawn under the
     /// thread's rows; nil before the thread's chat exists.
     var actionFeed: AgentActionFeed?
@@ -81,6 +87,10 @@ struct SpecReviewThreads {
     /// center while it is on screen.
     var shown: (_ key: String) -> Void = { _ in }
     var hidden: (_ key: String) -> Void = { _ in }
+    /// The composer's unsent words, kept by the screen's model: a thread
+    /// drawn again (another page, after a poll) shows them.
+    var draft: (_ key: String) -> String = { _ in "" }
+    var setDraft: (_ key: String, _ text: String) -> Void = { _, _ in }
 }
 
 extension EnvironmentValues {
@@ -120,6 +130,8 @@ struct SpecReviewCardThreadSection: View {
                             visibility = .hidden
                             threads.hide(key)
                         },
+                        initialDraft: threads.draft(key),
+                        onDraftChange: { threads.setDraft(key, $0) },
                         onRetry: { threads.retry(key) },
                         onStop: { threads.stop(key) },
                         onReopen: { threads.open(key) }
@@ -133,6 +145,38 @@ struct SpecReviewCardThreadSection: View {
             .onChange(of: visibility) { _, new in
                 if new.isRequested { threads.open(key) }
             }
+        }
+    }
+}
+
+/// A part of the document with its own Discuss thread (spec 2026-12-08
+/// §4): its heading with **Discuss** at the right, the thread under it. A
+/// chapter's key is `hd:…`, the whole document's `doc`. With no threads on
+/// the screen it is the heading alone.
+struct SpecReviewPartDiscussHeader<Heading: View>: View {
+    let key: String
+    var title = "Discuss"
+    let placeholder: String
+    let help: String
+    @ViewBuilder let heading: () -> Heading
+    @State private var visibility = SpecReviewThreadVisibility.auto
+    @Environment(\.specReviewThreads) private var threads
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                heading()
+                Spacer(minLength: Spacing.regular)
+                if threads != nil {
+                    Button { visibility = .discussed } label: {
+                        Label(title, systemImage: "bubble.left.and.bubble.right")
+                    }
+                    .buttonStyle(.kitSecondary)
+                    .controlSize(.small)
+                    .help(help)
+                }
+            }
+            SpecReviewCardThreadSection(key: key, visibility: $visibility, placeholder: placeholder)
         }
     }
 }
@@ -166,11 +210,21 @@ struct SpecReviewThreadView: View {
     let onSend: (String) -> Bool
     let onAddToReview: (SpecReviewProposedFinding) -> Void
     let onHide: () -> Void
+    /// The unsent words the screen kept for this thread, and where each
+    /// change goes.
+    var initialDraft = ""
+    var onDraftChange: (String) -> Void = { _ in }
     var onRetry: () -> Void = {}
     var onStop: () -> Void = {}
     /// Opens a thread whose opening failed again.
     var onReopen: () -> Void = {}
     @State private var draft = ""
+    /// The last Send was not taken (the thread was reading again): said
+    /// under the field until the owner types or sends again.
+    @State private var refused = false
+
+    /// Said when a Send was not taken; the words stay in the field.
+    static let refusedLine = "Not sent: the discussion is reloading. Send again in a moment."
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -219,20 +273,35 @@ struct SpecReviewThreadView: View {
             }
             if !content.isOrphaned {
                 ChatComposerField(
-                    text: $draft,
+                    text: composerText,
                     isStreaming: content.isReplying || content.isQueued,
-                    config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus),
+                    // While it reads again the owner keeps typing; Send waits.
+                    config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
+                                                    sendBlocked: content.isReading),
                     onSend: send,
                     onStop: onStop
                 )
                 .macComposerStyle()
-                .disabled(content.isOpening || content.loadError != nil)
+                .disabled(content.loadError != nil)
+                if refused {
+                    Text(Self.refusedLine).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(Spacing.regular)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
         .showsActionCards(of: content.actionFeed)
+        // The unsent words outlive this view: kept by the screen.
+        .onAppear { if draft.isEmpty { draft = initialDraft } }
+        // The screen rewrote the draft (Stop put a withdrawn message back):
+        // the open composer shows it. The draft has two writers — the
+        // owner's keystrokes (each one reaches the screen through
+        // `onDraftChange`) and the screen's restore, which puts the
+        // withdrawn text ahead of the screen's copy of what was typed — so
+        // the restored draft already holds every typed word, and replacing
+        // the field with it loses none.
+        .onChange(of: content.draftRestore) { draft = initialDraft }
     }
 
     @ViewBuilder
@@ -271,10 +340,28 @@ struct SpecReviewThreadView: View {
         }
     }
 
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The composer's text: each keystroke goes to the screen too, so a
+    /// page swap in the same update keeps it.
+    var composerText: Binding<String> {
+        Binding(get: { draft }, set: { text in
+            draft = text
+            refused = false
+            onDraftChange(text)
+        })
+    }
+
+    private func send() { submit(draft) }
+
+    /// Sends `text`; once the thread took it the field and the screen's copy
+    /// are cleared at once, so a page swap never brings a sent message back.
+    func submit(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !content.isReplying, !content.isQueued else { return }
-        if onSend(text) { draft = "" }
+        refused = !onSend(text)
+        if !refused {
+            draft = ""
+            onDraftChange("")
+        }
     }
 }
 

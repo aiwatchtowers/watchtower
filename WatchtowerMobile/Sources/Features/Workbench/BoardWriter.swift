@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import WatchtowerKit
 import WatchtowerSync
 
@@ -26,7 +27,10 @@ final class BoardWriter {
     var inFlight: Set<String> { sendGuard.inFlight }
     /// The comments and replies the Mac applied this run, newest last.
     private(set) var postedComments: [PostedComment] = []
+    /// The new targets with images the Mac added this run (action ids): the New target sheet waits for its own.
+    private(set) var appliedCreates: Set<String> = []
 
+    @ObservationIgnored private static let logger = Logger(subsystem: "WatchtowerMobile", category: "BoardWriter")
     @ObservationIgnored private let sendGuard = SendGuard()
     @ObservationIgnored private let enqueue: Enqueue
     @ObservationIgnored private let remove: (String) throws -> Void
@@ -72,8 +76,10 @@ final class BoardWriter {
     }
 
     /// An `applied` echo of a comment or reply: kept with the Mac's
-    /// comment id until the record arrives. Other kinds are not ours.
+    /// comment id until the record arrives. A new target with images: its
+    /// action id. Other kinds are not ours.
     func receiveApplied(_ action: ActionRequestPayload, now: Date = Date()) {
+        if action.kind == .boardTargetCreate, action.params["upload_ids"] != nil { appliedCreates.insert(action.id) }
         guard case let .integer(commentID)? = action.result?["comment_id"],
               let entity = action.entityID.flatMap(Int64.init),
               !postedComments.contains(where: { $0.commentID == commentID }) else { return }
@@ -141,13 +147,23 @@ final class BoardWriter {
         )
     }
 
-    /// Asks the Mac to add the target; an empty title sends nothing (false).
+    /// Asks the Mac to add the target under the action `id`; an empty title sends nothing (false). `failedID`: the
+    /// refused create this one resends, whose row goes once this one is queued.
     @discardableResult
-    func create(_ draft: NewBoardTargetDraft) async throws -> Bool {
+    func create(_ draft: NewBoardTargetDraft, id: String = UUID().uuidString, replacing failedID: String? = nil) async throws -> Bool {
         guard let params = try draft.params(), let title = CommentDraft.trimmed(draft.title) else { return false }
         let expected = PendingOverlay.Expected.create(
             workbenchID: draft.workbenchID, parentID: draft.parentID, title: title, priority: draft.priority)
-        return try await send(BoardTargetCreateParams.actionKind, nil, params, expected: expected, on: nil)
+        guard try await send(BoardTargetCreateParams.actionKind, nil, params, id: id, expected: expected, on: nil) else { return false }
+        // The create is queued: a row that cannot go must not read as a failed send (the owner would add it twice).
+        if let failedID {
+            do {
+                try remove(failedID)
+            } catch {
+                Self.logger.warning("refused create not removed: \(String(describing: type(of: error)), privacy: .public)")
+            }
+        }
+        return true
     }
 
     /// Asks the Mac to run the automation now (ask #692). `confirmed`: the
@@ -235,12 +251,12 @@ final class BoardWriter {
         _ kind: ActionKind,
         _ entity: String?,
         _ params: [String: JSONValue],
+        id: String = UUID().uuidString,
         expected: PendingOverlay.Expected? = nil,
         on entityID: Int64? = nil
     ) async throws -> Bool {
         let tappedAt = now()
         return try await sendGuard.run(Self.key(kind, entity)) {
-            let id = UUID().uuidString
             let overlay = expected.flatMap { overlays?.overlay(actionID: id, entityID: entityID, expected: $0, createdAt: tappedAt) }
             if let overlay { overlays?.add(overlay) }
             do {

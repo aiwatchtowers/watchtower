@@ -44,7 +44,7 @@ struct DesignShot {
 /// rendered over a transparent, white-looking page.
 enum DesignShotCatalog {
     @MainActor static var all: [DesignShot] {
-        PlansShotFixtures.shots + [
+        PlansShotFixtures.shots + OrchestratorConsoleShotFixtures.shots + [
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
@@ -58,7 +58,7 @@ enum DesignShotCatalog {
             DesignShot(name: "workbench-board-cards", size: NSSize(width: 480, height: 280)) {
                 AnyView(DesignShotFixtures.boardCards().padding(12).shotFrame().detailBackground())
             },
-            DesignShot(name: "workbench-kanban-columns", size: NSSize(width: 1380, height: 220)) {
+            DesignShot(name: "project-setup-board-columns", size: NSSize(width: 720, height: 360)) {
                 AnyView(BoardColumnsShotFixtures.kanbanColumns().shotFrame().detailBackground())
             },
             DesignShot(name: "workbench-new-task", size: NSSize(width: 620, height: 240)) {
@@ -551,6 +551,13 @@ enum DesignShotCatalog {
             DesignShot(name: "spec-review-loop-chapters", size: NSSize(width: 760, height: 1000)) {
                 SpecReviewShotFixtures.loopChapters()
             },
+            // An unanswered question above the verdicts, wide and narrow (board #2787).
+            DesignShot(name: "spec-review-question", size: NSSize(width: 760, height: 900)) {
+                SpecReviewShotFixtures.openQuestion()
+            },
+            DesignShot(name: "spec-review-question-narrow", size: NSSize(width: 480, height: 900)) {
+                SpecReviewShotFixtures.openQuestion()
+            },
             DesignShot(name: "spec-review-footer", size: NSSize(width: 760, height: 110)) {
                 SpecReviewShotFixtures.footers()
             },
@@ -589,6 +596,13 @@ enum DesignShotCatalog {
             DesignShot(name: "spec-review-thread-folded", size: NSSize(width: 620, height: 0)) {
                 SpecReviewShotFixtures.threadCard("folded")
             },
+            // Discuss on a chapter and on the whole document (spec 2026-12-08 §4).
+            DesignShot(name: "spec-review-chapter-thread", size: NSSize(width: 900, height: 1000)) {
+                SpecReviewShotFixtures.partThread(.chapters)
+            },
+            DesignShot(name: "spec-review-document-thread", size: NSSize(width: 900, height: 1000)) {
+                SpecReviewShotFixtures.partThread(.meaning)
+            },
             DesignShot(name: "spec-review-buttons-findings", size: NSSize(width: 620, height: 0)) {
                 SpecReviewShotFixtures.findingKinds()
             },
@@ -620,9 +634,13 @@ enum DesignShotCatalog {
             DesignShot(name: "branch-review-chapter-risks", size: NSSize(width: 1180, height: 760)) {
                 ReviewShotFixtures.chapterRisks()
             },
-            // Agent Settings as a page screen (#1150).
-            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 1500)) {
+            // Project setup as a page screen (#2731, Agent Settings before it, #1150).
+            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2200)) {
                 AgentSettingsShotFixtures.screen()
+            },
+            // The project's Watchman tab (#2731 §4.2), its strip and the setup card.
+            DesignShot(name: "workbench-watchman-tab", size: NSSize(width: 1040, height: 520)) {
+                ConsoleShotFixtures.tab()
             },
             // The coach on the Analytics pane (#1120, Plan 2).
             DesignShot(name: "analytics-coach", size: NSSize(width: 900, height: 1700)) {
@@ -765,6 +783,7 @@ enum DesignShotCatalog {
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
+            + ReviewQuestionsShotFixtures.shots // Send answer on a review with questions (#1260, spec 2026-12-11 §5.1).
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
             + CoachSignalsShotFixtures.shots // Coach v2 Accepted edits: signal, context, not measured (#2594).
@@ -783,13 +802,17 @@ enum DesignShotCatalog {
             + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
             + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
             + WorkbenchShellShotFixtures.shots // The workbench terminal session's states (spec 2026-11-27).
+            + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
+            + WatchmanGoalSheetShotFixtures.shots // Hand over with a goal (#2732, mockup §3).
+            + WatchmanSessionShotFixtures.shots // The session's Watchman view (#2732, mockup §4–§7).
             + WatchmanTuningShotFixtures.shots // Watchman tuning spec (#2134), design only.
             + WorkchatAgentsMockShotFixtures.shots // Workchat agents list and live steps spec (#2065), design only.
             + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.
             + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
             + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
+            + SpecReviewReadableMockShotFixtures.shots // Readable spec review screen (#2685), design only.
             + SessionDecisionsMockShotFixtures.shots // Session decisions journal (#2640), design only.
             + SessionDecisionsBuiltShotFixtures.shots // The same list as built (#2640 T6), against the mockups.
             + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.
@@ -842,6 +865,8 @@ enum DesignShotFixtures {
         CleanupShotFixtures.cleanUp()
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
+        ConsoleShotFixtures.cleanUp()
+        OrchestratorConsoleShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()
@@ -852,8 +877,11 @@ enum DesignShotFixtures {
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
+        ReviewQuestionsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
+        WatchmanSessionShotFixtures.cleanUp()
         WorkbenchShellShotFixtures.cleanUp()
+        WorkbenchStripChipShotFixtures.cleanUp()
         IPhoneChatShotFixtures.cleanUp()
         WorkchatPolishRealShotFixtures.cleanUp()
         cleanUpIdeaRows()

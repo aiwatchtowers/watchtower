@@ -17,6 +17,7 @@ cmd/generator.go | connectionServer | "http" | 1 | permanent: a Quick Connection
 cmd/integrate_workbench.go | execCommandRunner | "claude" | 1 | permanent: resolves the claude binary for `claude mcp add` (install plumbing, no model call)
 cmd/workbench_brief_session.go | applySessionStart | agentkind.Claude | 1 | permanent: identity check, a Claude Code hook acts on its own agent's row only (a nested run of another agent inherits the terminal env var)
 cmd/workbench_hook_row.go | resolveCodexHookRow | agentkind.Codex | 1 | permanent: identity check, a Codex hook acts on its own agent's row only (a nested run of another agent inherits the terminal env var)
+internal/chat/connectorpolicy/builtin.go | (*BuiltinContext).decideFetch | "http" | 1 | permanent: URL scheme check, not an LLM transport
 internal/config/ai_routing.go | KnownAIProvider | "claude" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
 internal/config/ai_routing.go | KnownAIProvider | "codex" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
 internal/config/ai_routing.go | KnownAIProvider | "ollama" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
@@ -29,8 +30,6 @@ internal/externalmcp/importsrc.go | claudeCandidate | "http" | 1 | permanent: a 
 internal/hub/hub.go | FromEnv | "http" | 1 | permanent: URL scheme check, not an LLM transport
 internal/hub/origin.go | CheckRelayOrigin | "http" | 1 | permanent: URL scheme check (relay origin http only for loopback), not an LLM transport
 internal/mcpoauth/discovery.go | requireSecure | "http" | 1 | permanent: URL scheme check, not an LLM transport
-internal/media/linkrule/linkrule.go | NormalizeURL | "http" | 2 | permanent: URL scheme check, not an LLM transport
-internal/media/webfetch/fetch.go | webScheme | "http" | 1 | permanent: URL scheme check, not an LLM transport
 internal/policy/policy.go | Policy.ConnectionAllowed | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 internal/providerrouting/router.go | configProvider | "claude" | 1 | permanent: validates a stored provider id against the known set (config decoder)
 internal/providerrouting/router.go | configProvider | "codex" | 1 | permanent: validates a stored provider id against the known set (config decoder)

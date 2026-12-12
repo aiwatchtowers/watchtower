@@ -58,7 +58,7 @@ struct NowModel {
             lastFlushStopped: backlog.lastFlushStopped, queued: OutboxItem.rows(snapshot.pending, .queued),
             undelivered: OutboxItem.rows(snapshot.pending, .undelivered), snapshot: snapshot, now: now, calendar: calendar,
             parked: backlog.parked.map { NowParkedRow(macName: macName, sent: $0.sent) })
-        mac = .of(heartbeat: snapshot.heartbeat?.updatedAt, linked: linked, now: now)
+        mac = .of(heartbeat: snapshot.heartbeat, linked: linked, now: now)
         chip = MacStatusChipModel(macName: snapshot.heartbeat?.macName ?? "", state: mac.chipState(linked: linked), now: now)
         let openAsks = snapshot.openAsks()
         let online = mac == .online

@@ -31,6 +31,9 @@ type Options struct {
 	// DBPath is the database the watchtower MCP server child reads; "" =
 	// no server.
 	DBPath string
+	// NoMCP runs the query with no MCP server at all: not Watchtower's,
+	// whatever DBPath says, and not the owner's own of the provider's config.
+	NoMCP bool
 	// Model overrides the resolved model: a querier's model, both tiers of
 	// a generator. "" = resolved (a querier gets the strong tier).
 	Model string
@@ -149,6 +152,9 @@ func newOllamaGenerator(o Options) digest.Generator {
 }
 
 func newClaudeQuerier(o Options) ai.Provider {
+	if o.NoMCP {
+		o.DBPath = "" // the owner's own servers never mount (--strict-mcp-config)
+	}
 	c := ai.NewClient(o.model("claude"), o.DBPath, o.Config.ClaudePath)
 	c.SetMCPArgs(o.MCPArgs)
 	c.SetMCPEnvVars(o.MCPEnvVars)
@@ -172,6 +178,9 @@ func newClaudeQuerier(o Options) ai.Provider {
 
 func newCodexQuerier(o Options) ai.Provider {
 	c := codex.NewClient(o.model("codex"), o.DBPath, o.Config.CodexPath)
+	if o.NoMCP {
+		c.SetNoMCPServers()
+	}
 	c.SetMCPArgs(o.MCPArgs)
 	c.SetMCPEnvVars(o.MCPEnvVars)
 	// No Browser: the codex CLI has no browser that drives the customer's

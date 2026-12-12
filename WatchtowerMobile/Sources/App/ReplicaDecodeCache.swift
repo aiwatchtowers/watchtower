@@ -18,7 +18,7 @@ import WatchtowerSync
 /// stamp is the same, decodes the rows again (Review Focus 1).
 final class ReplicaDecodeCache: @unchecked Sendable {
     private struct Entry {
-        let version: Int64
+        let version: AnyHashable
         let value: Any
     }
 
@@ -58,8 +58,9 @@ final class ReplicaDecodeCache: @unchecked Sendable {
 
     /// The value stored under `key` for `version`, else `decode()`'s
     /// (stored for the next read unless it skipped a row for the keys).
-    /// Decodes outside the lock.
-    func value<T>(_ key: String, version: Int64, decode: () throws -> T) rethrows -> T {
+    /// A new version replaces the key's entry. Decodes outside the lock.
+    func value<T>(_ key: String, version: some Hashable, decode: () throws -> T) rethrows -> T {
+        let version = AnyHashable(version)
         let hit = lock.withLock { entries[key] }
         if let hit, hit.version == version, let value = hit.value as? T {
             return value

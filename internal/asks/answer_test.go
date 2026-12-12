@@ -15,6 +15,7 @@ import (
 // the error.
 type answerFixture struct {
 	Kind      string          `json:"kind"`
+	DocType   string          `json:"doc_type"`
 	Payload   Payload         `json:"payload"`
 	Answer    json.RawMessage `json:"answer"`
 	Canonical string          `json:"canonical"`
@@ -49,7 +50,7 @@ func checkAnswer(f answerFixture) (Answer, error) {
 	if err != nil {
 		return Answer{}, err
 	}
-	return a, ValidateAnswer(f.Kind, f.Payload, a)
+	return a, ValidateAnswer(f.Kind, f.DocType, f.Payload, a)
 }
 
 func TestAnswerFixtures(t *testing.T) {
@@ -154,7 +155,7 @@ func TestValidateAnswerRejects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantField(t, ValidateAnswer(c.kind, c.payload, a), c.field)
+			wantField(t, ValidateAnswer(c.kind, "", c.payload, a), c.field)
 		})
 	}
 	t.Run("other alone answers a question", func(t *testing.T) {
@@ -162,7 +163,7 @@ func TestValidateAnswerRejects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := ValidateAnswer(KindQuestion, question, a); err != nil {
+		if err := ValidateAnswer(KindQuestion, "", question, a); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -174,7 +175,7 @@ func TestValidateAnswerRejects(t *testing.T) {
 func TestValidateAnswerZeroOptionsNeedsOther(t *testing.T) {
 	p := Payload{Questions: []Question{{ID: "q1", Question: "What is the staging host name?", Options: []Option{}}}}
 	ok := Answer{Answers: []QuestionAnswer{{ID: "q1", Labels: []string{}, Other: "staging.example.com"}}}
-	if err := ValidateAnswer(KindQuestion, p, ok); err != nil {
+	if err := ValidateAnswer(KindQuestion, "", p, ok); err != nil {
 		t.Fatalf("other-only answer: %v", err)
 	}
 	for name, ans := range map[string]QuestionAnswer{
@@ -183,7 +184,7 @@ func TestValidateAnswerZeroOptionsNeedsOther(t *testing.T) {
 		"a label":           {ID: "q1", Labels: []string{"Yes"}, Other: ""},
 		"a label and other": {ID: "q1", Labels: []string{"Yes"}, Other: "staging.example.com"},
 	} {
-		if err := ValidateAnswer(KindQuestion, p, Answer{Answers: []QuestionAnswer{ans}}); err == nil {
+		if err := ValidateAnswer(KindQuestion, "", p, Answer{Answers: []QuestionAnswer{ans}}); err == nil {
 			t.Errorf("%s: want refused, got accepted", name)
 		}
 	}
@@ -221,4 +222,47 @@ func TestComment_ItemKeyRoundTrips(t *testing.T) {
 	if back.Comments[0] != keyed {
 		t.Fatalf("round trip = %+v, want %+v", back.Comments[0], keyed)
 	}
+}
+
+func TestVerdictOptional(t *testing.T) {
+	one := Payload{Questions: []Question{{ID: "1", Question: "Which?", Options: []Option{{Label: "A"}, {Label: "B"}}}}}
+	none := Payload{Questions: []Question{}}
+	check := Payload{Checklist: []ChecklistItem{{ID: "1", Text: "Launch"}}}
+	cases := []struct {
+		name, kind, docType string
+		payload             Payload
+		want                bool
+	}{
+		{"review with a question, other", KindReview, "other", one, true},
+		{"review with a question, no doc_type", KindReview, "", one, true},
+		{"review with a question, spec", KindReview, "spec", one, false},
+		{"review with a question, plan", KindReview, "plan", one, false},
+		{"review with a question, design", KindReview, "design", one, false},
+		{"review without questions, other", KindReview, "other", none, false},
+		{"question with questions", KindQuestion, "", one, false},
+		{"check", KindCheck, "", check, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := VerdictOptional(c.kind, c.docType, c.payload); got != c.want {
+				t.Fatalf("VerdictOptional = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A verdict-optional review still takes a verdict, and only a known one.
+func TestValidateAnswerVerdictOnAVerdictOptionalReview(t *testing.T) {
+	p := Payload{Questions: []Question{{ID: "1", Question: "Which?", Options: []Option{{Label: "A"}, {Label: "B"}}}}}
+	for _, verdict := range []string{VerdictApproved, VerdictChanges} {
+		a, err := ParseAnswer([]byte(`{"answers":[{"id":"1","labels":["A"]}],"verdict":"` + verdict + `"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateAnswer(KindReview, "other", p, a); err != nil {
+			t.Errorf("verdict %s: %v", verdict, err)
+		}
+	}
+	_, err := ParseAnswer([]byte(`{"answers":[{"id":"1","labels":["A"]}],"verdict":"maybe"}`))
+	wantField(t, err, "verdict")
 }

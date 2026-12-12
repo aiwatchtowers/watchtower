@@ -981,3 +981,60 @@ func TestApproveSeen_ArgsChangedIsBothErrors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pending", row.Status)
 }
+
+// TestDeliversHere_RefusedBeforeTheRowChanges: a process that does not
+// deliver refuses to approve or run the marked tool's row and applies no
+// trust, and the row stays as it was; it may still reject and dismiss. The
+// process that delivers then runs the same rows.
+func TestDeliversHere_RefusedBeforeTheRowChanges(t *testing.T) {
+	ctx := context.Background()
+	database := db.OpenTestDB(t)
+	var executed []Call
+	here := false
+	tool := newEchoTool(t, false, &executed)
+	tool.DeliversHere = func() bool { return here }
+	reg := New(database)
+	require.NoError(t, reg.Register(tool))
+	require.NoError(t, reg.SetTrust("echo", "main", TrustExecute))
+	status := func(id int64) string {
+		row, err := database.GetAgentAction(id)
+		require.NoError(t, err)
+		return row.Status
+	}
+	propose := func(b Binding) int64 {
+		b.Surface = "main"
+		rc, err := reg.Propose(ctx, "echo", json.RawMessage(`{"text":"hi","reason":"r"}`), b)
+		require.NoError(t, err)
+		require.Equal(t, "pending", rc.Status, "no trust applies it here")
+		return rc.ActionID
+	}
+
+	id, direct, rejected := propose(Binding{}), propose(Binding{DirectApply: true}), propose(Binding{})
+	ok, err := reg.Approve(ctx, id, nil)
+	require.ErrorIs(t, err, ErrNoDelivery)
+	var shown *ValidationError
+	require.ErrorAs(t, err, &shown)
+	assert.Contains(t, shown.Msg, "only Watchtower's daemon")
+	assert.False(t, ok)
+	assert.Equal(t, "pending", status(id))
+	ok, err = reg.Reject(rejected)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	here = true
+	ok, err = reg.Approve(ctx, id, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	here = false // the delivery went away between the approve and the run
+	_, err = reg.Apply(ctx, id)
+	require.ErrorIs(t, err, ErrNoDelivery)
+	assert.Equal(t, "approved", status(id))
+	assert.Empty(t, executed)
+
+	here = true
+	row, err := reg.Apply(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", row.Status)
+	assert.Equal(t, "pending", status(direct))
+	assert.Len(t, executed, 1)
+}

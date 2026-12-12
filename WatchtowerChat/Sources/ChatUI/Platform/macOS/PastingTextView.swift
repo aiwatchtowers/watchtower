@@ -113,8 +113,9 @@ public final class PastingTextView: NSTextView {
     }
 
     /// Hands the paste to the owner and puts the token it returns where the paste was made: over the selection
-    /// then, when the field has not changed meanwhile, otherwise at the caret. nil → nothing is inserted. A token
-    /// that cannot go in (the edit refused, the field gone) is reported through `onInlinePasteDropped`.
+    /// then, when the field has not changed meanwhile, otherwise at the caret, on a line of its own when it would
+    /// touch another token (`PasteTokens.insertion`); the caret lands after the label. nil → nothing is inserted. A
+    /// token that cannot go in (the edit refused, the field gone) is reported through `onInlinePasteDropped`.
     private func insertToken(for item: InlinePaste, using onInlinePaste: @escaping (InlinePaste) async -> String?) {
         let target = selectedRange()
         let before = string
@@ -126,14 +127,16 @@ public final class PastingTextView: NSTextView {
                 return
             }
             let range = self.string == before ? target : self.selectedRange()
-            guard self.shouldChangeText(in: range, replacementString: label) else {
+            let insertion = PasteTokens.insertion(label, at: range, in: self.string)
+            guard self.shouldChangeText(in: range, replacementString: insertion) else {
                 dropped?(label)
                 return
             }
-            self.textStorage?.replaceCharacters(in: range, with: label)
+            self.textStorage?.replaceCharacters(in: range, with: insertion)
             self.didChangeText()
             self.undoManager?.setActionName("Paste")
-            self.setSelectedRange(NSRange(location: range.location + (label as NSString).length, length: 0))
+            let labelEnd = (insertion.hasPrefix("\n") ? 1 : 0) + (label as NSString).length
+            self.setSelectedRange(NSRange(location: range.location + labelEnd, length: 0))
         }
     }
 

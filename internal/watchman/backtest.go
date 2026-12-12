@@ -453,6 +453,9 @@ func askOptions(d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
 	}
 	switch a.Kind {
 	case asks.KindReview:
+		if p.Choice != asks.VerdictApproved && p.Choice != asks.VerdictChanges {
+			return nil, nil // a verdict-less review (a question precedent): not the twin's to score
+		}
 		return []string{asks.VerdictApproved, asks.VerdictChanges}, nil
 	case asks.KindCheck:
 		return nil, nil

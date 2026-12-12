@@ -87,6 +87,45 @@ final class SessionChatWiringTests: XCTestCase {
         requester.stop(sessionID: 11, agentID: nil)
     }
 
+    func testARequestCarryingTheLastOpenStillCountsAsQueued() async throws {
+        let store = try makePoolStore()
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        let ticks = PulledTicks()
+        let requester = SessionChatRequester.sending(through: outbox, store: store) { AsyncStream { await ticks.pull() } }
+        let timing = SessionChatOpenTiming(tapToRecordMs: 640, firstFrameMs: 930, source: .replica)
+        requester.timings.record(timing)
+        requester.start(sessionID: 11, agentID: nil)
+        try await poll({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
+        XCTAssertEqual(
+            try SessionChatRequestParams(wireParams: XCTUnwrap(store.pendingActions().first).action.params).lastOpen, timing
+        )
+        // Another open finishes; the repeat finds the request (with its numbers) still waiting.
+        let newer = SessionChatOpenTiming(abandonedMs: 80, source: .replica)
+        requester.timings.record(newer)
+        await ticks.tick()
+        await ticks.tick()
+        await ticks.untilPulls(3)
+        XCTAssertEqual(try store.pendingActions().count, 1, "no second request for the same chat")
+        XCTAssertEqual(requester.timings.last, newer, "a skipped duplicate keeps the numbers for the next send")
+        requester.stop(sessionID: 11, agentID: nil)
+    }
+
+    func testAFailedEnqueueGivesTheNumbersBack() async throws {
+        let store = try makePoolStore()
+        // No device id: the outbox refuses to enqueue.
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: nil)
+        let ticks = PulledTicks()
+        let requester = SessionChatRequester.sending(through: outbox, store: store) { AsyncStream { await ticks.pull() } }
+        let timing = SessionChatOpenTiming(tapToRecordMs: 640, source: .replica)
+        requester.timings.record(timing)
+        requester.start(sessionID: 11, agentID: nil)
+        // The loop asks for its next tick only after the first request failed.
+        await ticks.untilPulls(1)
+        XCTAssertEqual(requester.timings.last, timing, "the numbers wait for the next send")
+        XCTAssertTrue(try store.pendingActions().isEmpty)
+        requester.stop(sessionID: 11, agentID: nil)
+    }
+
     func testAStaleStopDoesNotKillTheSuccessor() async throws {
         for (first, second) in [(nil, "b"), ("b", nil)] as [(String?, String?)] {
             let spy = Spy()
@@ -186,6 +225,8 @@ final class SessionChatWiringTests: XCTestCase {
         model.appeared()
         try await poll({ model.chat != nil }, "the demo chat never arrived")
         XCTAssertFalse(model.waitingTooLong)
+        // No kept copy to fall back to (a re-link with new keys drops it).
+        try await store.dropKept("session_chat-11")
         let wireName = try await store.reader.read {
             try String.fetchOne($0, sql: "SELECT record_name FROM slice_records WHERE plain_name = 'session_chat-11'")
         }
@@ -198,6 +239,363 @@ final class SessionChatWiringTests: XCTestCase {
         releases.forEach { $0.resume() }
         try await poll({ model.waitingTooLong }, "never waited too long")
         model.disappeared()
+    }
+
+    func testKeptCopyShowsAtOnceTheReplicaRowReplacesIt() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let record = try await demo.store.reader.read { try demo.store.payload(forRecordName: "session_chat-11", from: $0) }
+        XCTAssertNil(record, "only the kept copy is left")
+        let spy = Spy()
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(spy),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.chat != nil }, "the kept copy never showed")
+        let keptAt = try XCTUnwrap(model.keptAt, "shown as the kept copy")
+        XCTAssertLessThanOrEqual(keptAt, Date(), "as of the hub's write, capped at the phone's clock")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"])
+        XCTAssertFalse(model.waitingTooLong)
+        try await pollBounded({ spy.sent == ["11/-/-"] }, "the request goes out as without a kept copy")
+
+        try await demo.resendChat(now: now)
+        try await pollBounded({ model.keptAt == nil }, "the record never replaced the kept copy")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5", "e6"], "the record wins")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testRecordDeletedUnderAnOpenScreenKeepsTheKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        var releases: [CheckedContinuation<Void, Never>] = []
+        // Only the record's waits count: a kept copy on screen also sleeps until it ages out.
+        var recordWaits = 0
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { interval in // swiftlint:disable:this trailing_closure
+                if interval == SessionChatViewModel.waitLimit { recordWaits += 1 }
+                await withCheckedContinuation { releases.append($0) }
+            }
+        )
+        model.appeared()
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+        XCTAssertNil(model.keptAt, "the record itself")
+        let waitsBefore = recordWaits
+        try await demo.deleteChat("session_chat-11")
+        try await pollBounded({ model.keptAt != nil }, "the screen did not fall back to the kept copy")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"], "not blanked")
+        try await pollBounded({ recordWaits > waitsBefore }, "the wait for the record did not restart")
+        XCTAssertFalse(model.waitingTooLong)
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testTheWaitForTheRecordRunsUnderAKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil && !releases.isEmpty }, "no kept copy, or no wait for the record")
+        releases.forEach { $0.resume() }
+        releases = []
+        try await pollBounded({ model.waitingTooLong }, "a kept copy hid that the tower is not answering")
+        XCTAssertNotNil(model.keptAt, "the kept chat stays on screen beside the hint")
+        XCTAssertEqual(model.chat?.entries.count, 5)
+
+        try await demo.resendChat(now: now)
+        try await pollBounded({ model.keptAt == nil }, "the record never arrived")
+        XCTAssertFalse(model.waitingTooLong, "the record clears the hint")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testAKeptCopyThatNoLongerOpensIsDroppedAndTheScreenWaits() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        // Keys rotated: the kept envelope no longer opens.
+        let writer = try XCTUnwrap(demo.store.reader as? any DatabaseWriter)
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE kept_chats SET envelope = X'00' || substr(envelope, 2) WHERE record_name = 'session_chat-11'")
+        }
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        let store = demo.store
+        let keptRows: () -> Int? = {
+            try? store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM kept_chats WHERE record_name = 'session_chat-11'") }
+        }
+        try await pollBounded({ keptRows() == 0 }, "the unopenable kept row was not dropped")
+        XCTAssertNil(model.chat, "nothing to show")
+        XCTAssertNil(model.keptAt)
+        // The wait still runs once the copy is gone: released, the screen says the tower is silent.
+        try await pollBounded({ !releases.isEmpty }, "no wait for the record")
+        releases.forEach { $0.resume() }
+        releases = []
+        try await pollBounded({ model.waitingTooLong }, "the screen did not wait for the record after the drop")
+        XCTAssertNil(model.chat)
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testAWriteOfAnotherKindDoesNotOpenTheKeptEnvelopeAgain() async throws {
+        let opener = try SpyOpener()
+        let demo = try await DemoReplica.make(self, now: now, opener: opener)
+        try await demo.deleteChat("session_chat-11")
+        let name = "session_chat-11"
+        let wire = try XCTUnwrap(try demo.store.keptWireName(name))
+        let cache = ReplicaDecodeCache()
+        let store = demo.store
+        let shown: () throws -> SessionChatViewModel.ShownChat = {
+            try store.reader.read { try SessionChatViewModel.readShown(recordName: name, from: $0, store: store, cache: cache) }
+        }
+        // The index pass opened the record under the same wire name: count from here.
+        let indexed = opener.opens(of: wire)
+        let first = try shown()
+        XCTAssertEqual(first.chat?.entries.count, 5, "the kept copy")
+        XCTAssertEqual(opener.opens(of: wire), indexed + 1)
+        // A record of another kind (not a chat) is written: the chat kind's stamp holds.
+        let other = try XCTUnwrap(try DemoSeed.records(now: now).first { $0.kind != SliceKind.sessionChat.rawValue })
+        let otherKind = try XCTUnwrap(SliceKind(rawValue: other.kind))
+        let kindVersion: () throws -> Int64? = { try store.reader.read { try store.kindVersions([otherKind], from: $0)[otherKind] } }
+        let before = try kindVersion()
+        try await demo.hub.save([other])
+        try await demo.sync()
+        XCTAssertNotEqual(try kindVersion(), before, "the other kind's write reached the replica")
+        XCTAssertEqual(try shown(), first, "still the kept copy")
+        XCTAssertEqual(opener.opens(of: wire), indexed + 1, "the kept envelope was opened again")
+    }
+
+    func testAKeptCopyWhoseKeysWereDroppedGoesAtTheNextChatWrite() async throws {
+        let opener = try SpyOpener()
+        let demo = try await DemoReplica.make(self, now: now, opener: opener)
+        try await demo.deleteChat("session_chat-11")
+        let wire = try XCTUnwrap(try demo.store.keptWireName("session_chat-11"))
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        // A keybox merge drops the copy's epoch: no row changes, so nothing is read yet (as for a record).
+        opener.dropKeys(of: wire)
+        let opened = opener.opens(of: wire)
+        // The next chat write re-reads it as the record would be re-read; it no longer opens and is dropped.
+        try await demo.hub.save([DemoSeed.record(kind: .sessionChat, id: 10, json: DemoSeed.workingChatPayload(now: now), modifiedAt: now)])
+        try await demo.sync()
+        try await pollBounded({ model.chat == nil }, "the screen still shows a copy its keys no longer open")
+        XCTAssertGreaterThan(opener.opens(of: wire), opened)
+        let store = demo.store
+        try await pollBounded({ (try? store.keptWireName("session_chat-11")) == .some(nil) }, "the copy was not dropped")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    // MARK: - Final review fix wave
+
+    /// A cold open's partial tail does not replace a kept copy with more dialog: the copy stays, "as of", until
+    /// the full chat; the open still counts the tail's arrival, and the wait for the record ends with it.
+    func testAPartialRecordKeepsTheFullerKeptCopyUntilTheFullChat() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let chatRequester = requester(Spy())
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+
+        try await demo.sendPartialChat(now: now)
+        try await pollBounded({ chatRequester.timings.last != nil }, "the tail's arrival did not finish the open")
+        XCTAssertEqual(chatRequester.timings.last?.source, .kept)
+        XCTAssertNotNil(chatRequester.timings.last?.tapToRecordMs, "the tail counts as the record's arrival")
+        XCTAssertNotNil(model.keptAt, "the fuller kept copy stays over the tail")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"])
+        XCTAssertNotEqual(model.earlierText, SessionChatViewModel.loadingEarlierText, "the kept copy is the full chat")
+        releases.forEach { $0.resume() }
+        releases = []
+        try await Task.yield()
+        XCTAssertFalse(model.waitingTooLong, "the tower answered with the tail")
+
+        try await demo.resendChat(now: now)
+        try await pollBounded({ model.keptAt == nil }, "the full chat never replaced the kept copy")
+        XCTAssertEqual(model.chat?.entries.last?.id, "e6")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    /// With no fuller kept copy, the partial tail shows, and its earlier line says the rest is loading.
+    func testAPartialRecordWithoutAFullerCopySaysLoading() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.sendPartialChat(now: now)
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.chat?.partial == true }, "the tail never showed")
+        XCTAssertNil(model.keptAt)
+        XCTAssertEqual(model.earlierText, "Loading earlier messages…")
+        // The kept copy is now that tail: shown on its own, it says the same.
+        try await demo.deleteChat("session_chat-11")
+        try await pollBounded({ model.keptAt != nil }, "no kept copy after the record went")
+        XCTAssertEqual(model.chat?.partial, true)
+        XCTAssertEqual(model.earlierText, "Loading earlier messages…")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testEarlierLineOfAPartialChat() {
+        XCTAssertEqual(SessionChatViewModel.earlierText(12, partial: true), "Loading earlier messages…")
+        XCTAssertNil(SessionChatViewModel.earlierText(0, partial: true))
+    }
+
+    /// A record that is in the replica but does not open (a newer format) reads as absent: the kept copy shows
+    /// instead of the screen retrying the read.
+    func testAnUnreadableRecordFallsBackToTheKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let writer = try XCTUnwrap(demo.store.reader as? any DatabaseWriter)
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE slice_records SET payload = X'00' || substr(payload, 2) WHERE plain_name = 'session_chat-11'")
+        }
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the unreadable record hid the kept copy")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"])
+        XCTAssertFalse(model.waitingForKeys)
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    /// A kept copy on screen goes once it passes the age limit: one recheck at `keptAt + maxAge`.
+    func testAKeptCopyOnScreenGoesWhenItAgesOut() async throws {
+        let clock = MutableClock()
+        let demo = try await DemoReplica.make(self, now: now) { clock.now }
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        var intervals: [TimeInterval] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { interval in // swiftlint:disable:this trailing_closure
+                intervals.append(interval)
+                await withCheckedContinuation { releases.append($0) }
+            }
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        try await pollBounded({ intervals.contains { $0 > SessionChatViewModel.waitLimit } }, "no recheck at the age limit")
+        XCTAssertEqual(intervals.filter { $0 > SessionChatViewModel.waitLimit }.count, 1, "one recheck per copy")
+        XCTAssertGreaterThan(try XCTUnwrap(intervals.max()), KeptChats.maxAge - 3_600, "scheduled at keptAt + maxAge")
+
+        clock.advance(KeptChats.maxAge + 1)
+        releases.forEach { $0.resume() }
+        releases = []
+        try await pollBounded({ model.chat == nil && model.keptAt == nil }, "an aged kept copy stayed on screen")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    /// The kept copy held behind a partial record ages out while the tail's own kept row is still young: the
+    /// held copy's age decides, the recheck shows the partial record and never holds the copy again.
+    func testAHeldKeptCopyAgesOutToThePartialRecord() async throws {
+        let clock = MutableClock()
+        let demo = try await DemoReplica.make(self, now: now) { clock.now }
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let chatRequester = requester(Spy())
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        // The tail comes a day before the shown copy's limit, so its own kept row is fresh when that copy ages out.
+        clock.advance(KeptChats.maxAge - 86_400)
+        try await demo.sendPartialChat(now: clock.now)
+        try await pollBounded({ chatRequester.timings.last != nil }, "the tail never arrived")
+        XCTAssertEqual(model.chat?.entries.count, 5, "held over the tail")
+
+        clock.advance(86_400 + 1)
+        let store = demo.store
+        let stamp = try await store.reader.read { try store.keptChatStamp(recordName: "session_chat-11", from: $0) }
+        XCTAssertNotNil(stamp, "the tail's kept row is still inside the limit")
+        releases.forEach { $0.resume() }
+        releases = []
+        try await pollBounded({ model.keptAt == nil }, "the aged copy stayed held")
+        XCTAssertEqual(model.chat?.partial, true, "the partial record shows")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e5"])
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    /// A recheck that finds the copy still inside its limit (the clock moved back) leaves it and arms one more.
+    func testARecheckThatKeepsTheCopyArmsAnother() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        var rechecks = 0
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { interval in // swiftlint:disable:this trailing_closure
+                if interval > SessionChatViewModel.waitLimit { rechecks += 1 }
+                await withCheckedContinuation { releases.append($0) }
+            }
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil && rechecks == 1 }, "no recheck armed")
+        releases.forEach { $0.resume() }
+        releases = []
+        try await pollBounded({ rechecks == 2 }, "the recheck did not arm another")
+        XCTAssertNotNil(model.keptAt, "the copy stays")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    /// The kept rows wiped (the hub frozen) while a copy is held behind a partial record: the copy leaves the screen.
+    func testAWipeReleasesTheHeldKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let chatRequester = requester(Spy())
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        try await demo.sendPartialChat(now: now)
+        try await pollBounded({ chatRequester.timings.last != nil }, "the tail never arrived")
+        XCTAssertEqual(model.chat?.entries.count, 5, "held over the tail")
+
+        try demo.store.dropAllKeptChats()
+        try await pollBounded({ model.keptAt == nil }, "the wipe left the kept dialog on screen")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e5"])
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testKeptCaptionReadsAsOf() {
+        let now = Date()
+        XCTAssertEqual(SessionChatText.keptAsOf(now.addingTimeInterval(-720), now: now), "as of 12 min ago")
     }
 
     func testSentLineKeepsItsBubbleUntilTheFeedShowsIt() async throws {

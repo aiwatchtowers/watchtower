@@ -7,12 +7,22 @@ struct WriteErrorBanner: View {
     let message: String
     /// Nil draws no close button: the error stays until its state changes.
     let onClose: (() -> Void)?
+    /// A button beside the message that fixes the error (Reload); nil: none.
+    var action: Action?
+
+    struct Action {
+        let title: String
+        let run: () -> Void
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             Spacer()
+            if let action {
+                Button(action.title, action: action.run).buttonStyle(.kitSecondary)
+            }
             if let onClose {
                 Button(action: onClose) { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)

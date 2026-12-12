@@ -22,9 +22,11 @@ type WorkbenchFolder struct {
 	RemovedAt       sql.NullString
 }
 
-// Querier runs a single-row read on a *DB or inside a caller's *sql.Tx.
+// Querier runs statements on a *DB or inside a caller's *sql.Tx.
 type Querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // workbenchFolderOwnerQuery reads a folder row's workbench (checkOwnedBy).
@@ -121,13 +123,30 @@ func homeFolderOn(ctx context.Context, q Querier, workbenchID int64) (*Workbench
 		`SELECT f.id, f.workbench_id, f.folder_path, f.name, f.position, f.added_at, f.added_by, f.removed_at
 		FROM workbench_folders f JOIN projects p ON p.id = f.workbench_id
 		WHERE f.workbench_id = ?
-		ORDER BY (f.removed_at IS NULL AND f.folder_path = p.folder_path COLLATE NOCASE) DESC, f.position, f.id
-		LIMIT 1`, workbenchID)
+		`+homeFolderOrderSQL, workbenchID)
 }
+
+// homeFolderOrderSQL picks HomeFolder's row among a workbench's folders f
+// joined to its project p.
+const homeFolderOrderSQL = `ORDER BY (f.removed_at IS NULL AND f.folder_path = p.folder_path COLLATE NOCASE) DESC, f.position, f.id
+		LIMIT 1`
 
 // HomeFolderID is HomeFolder's row id.
 func (db *DB) HomeFolderID(ctx context.Context, workbenchID int64) (int64, error) {
 	f, err := db.HomeFolder(ctx, workbenchID)
+	if err != nil {
+		return 0, err
+	}
+	return f.ID, nil
+}
+
+// HomeFolderIDOn is HomeFolderID on q (a transaction); 0 when the workbench
+// has no folder row (its PR cache has no rows then).
+func HomeFolderIDOn(ctx context.Context, q Querier, workbenchID int64) (int64, error) {
+	f, err := homeFolderOn(ctx, q, workbenchID)
+	if errors.Is(err, ErrWorkbenchNotFound) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}

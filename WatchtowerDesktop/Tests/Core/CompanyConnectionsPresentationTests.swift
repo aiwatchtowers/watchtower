@@ -54,9 +54,9 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
     }
 
     func testSetupInProgressRow() {
-        let draft = CompanySetupDraftRef.inProgress(company: "Acme", step: "Atlassian", index: 3, count: 8)
+        let draft = CompanySetupDraftRef.inProgress(company: "Acme", step: "Atlassian", index: 3, count: 7)
         let state = zone(draft: draft)
-        XCTAssertEqual(state.setup, SetupLine(text: "Setup in progress: Acme, at Atlassian (step 4 of 8).", action: .continueSetup))
+        XCTAssertEqual(state.setup, SetupLine(text: "Setup in progress: Acme, at Atlassian (step 4 of 7).", action: .continueSetup))
         XCTAssertEqual(SetupLine.Action.continueSetup.title, "Continue setup")
         XCTAssertEqual(state.body, .cards([]), "the draft row replaces the inviting line")
         XCTAssertEqual(state.actions, [.connectWithCode], "Continue setup is the way back into the wizard")

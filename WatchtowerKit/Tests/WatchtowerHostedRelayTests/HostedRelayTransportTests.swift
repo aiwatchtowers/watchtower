@@ -1200,13 +1200,18 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
             if case .changes(let changes) = request.op { return changes.zone == mailboxZone }
             return false
         }
-        let socketPull = Task { await transport.handle(.zoneChanged(zone: mailboxZone, seq: 0)) }
+        // Released on every path, a failed wait too: a held request left behind would hang the pull.
+        defer { intercepting.release() }
+        let socketPull = Task { await self.deliver(transport, .zoneChanged(zone: mailboxZone, seq: 0)) }
         await eventually { intercepting.holding }
 
         let wake = Task { try await transport.fetchForPush(since: Self.stamp, grace: 0, pollOnFallback: false) }
-        while await !transport.zonesToPull.contains(.data) {
-            await Task.yield()
+        // The data lane runs beside the held mailbox read: wait for its page, which cannot be missed (an owed-zones
+        // set is emptied the moment a lane starts).
+        await settle("the data zone is read while the mailbox read is held") {
+            (try? self.buffered(store, .data).changed.map(\.recordName)) == ["d"]
         }
+        XCTAssertTrue(intercepting.holding, "the mailbox read is still held")
         intercepting.release()
         await socketPull.value
         try await wake.value
@@ -1305,4 +1310,27 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         XCTAssertEqual(after, before)
     }
     #endif
+}
+
+extension HostedRelayTransport {
+    /// Waits for the pulls socket events started or joined to end (`handle` returns before them, #2771): as long as
+    /// those pulls take, as when `handle` awaited them; no wall clock.
+    func eventPullsEnded() async {
+        while true {
+            if let watcher = afterCancelledPullWatcher {
+                await watcher.value
+                continue
+            }
+            guard let watcher = eventPullWatchers.values.first else { return }
+            await watcher.value
+        }
+    }
+}
+
+extension HostedRelayTransportTests {
+    /// Hands `event` to the transport as the session's reader does, then waits for the pull it started or joined.
+    func deliver(_ transport: HostedRelayTransport, _ event: HostedRelayClientEvent) async {
+        await transport.handle(event)
+        await transport.eventPullsEnded()
+    }
 }

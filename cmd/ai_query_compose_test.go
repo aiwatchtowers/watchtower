@@ -573,12 +573,41 @@ func TestQueryCompose_DeletedWhileWaitingForTheLockIsNotFound(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() { composeWaitHook = nil })
-	turn, err := beginCompose(dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), nil, dbPath, "Hi")
 	require.Nil(t, turn)
 	requireNotFound(t, err)
 	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(dir, conv))
 	require.NoError(t, err)
 	assert.False(t, held, "the lock is let go")
+}
+
+// TestQueryCompose_StopEndsTheComposing: a Stop while the prompts are built
+// ends that work and lets go of the turn lock; nothing is written.
+func TestQueryCompose_StopEndsTheComposing(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wt.db")
+	d, err := db.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	composeGlobals(t, conv, "t1", ptr("Hi"))
+	ctx, stop := context.WithCancel(context.Background())
+	kind := composeKinds["inbox_tuning"]
+	t.Cleanup(func() { composeKinds["inbox_tuning"] = kind })
+	slow := kind
+	slow.Compose = func(ctx context.Context, _ *db.DB, _ int64, _, _ string, _, _ bool, _ func(string, ...any)) (string, string, error) {
+		stop()
+		<-ctx.Done()
+		return "", "", ctx.Err()
+	}
+	composeKinds["inbox_tuning"] = slow
+	_, err = beginCompose(ctx, nil, dbPath, "Hi")
+	require.ErrorIs(t, err, context.Canceled)
+	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(dir, conv))
+	require.NoError(t, err)
+	assert.False(t, held, "the lock is let go")
+	assert.Zero(t, rowCount(t, d, conv))
 }
 
 // TestQueryCompose_DeletedBeforeTheStartIsNotFound: the chat deleted
@@ -611,7 +640,7 @@ func TestQueryCompose_DeletedWhileBusyIsNotFound(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() { composeWaitHook, composeLockWait = nil, saved })
-	turn, err := beginCompose(e.dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), nil, e.dbPath, "Hi")
 	require.Nil(t, turn)
 	requireNotFound(t, err)
 	assert.False(t, signal.Ignored(syscall.SIGPIPE), "the CLI path ignores SIGPIPE, never beginCompose in this test binary")
@@ -934,7 +963,7 @@ func TestQueryCompose_StaleCheckOnADeletedChatIsNotFound(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() { composeWaitHook = nil })
-	turn, err := beginCompose(dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), nil, dbPath, "Hi")
 	require.Nil(t, turn)
 	requireNotFound(t, err)
 }
@@ -958,7 +987,7 @@ func TestQueryCompose_ExpectReplyLookupFailureIsStale(t *testing.T) {
 		return chatstore.TuneNewestReply{}, false, errors.New("disk I/O error")
 	}
 	t.Cleanup(func() { newestTuneReply = saved })
-	turn, err := beginCompose(dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), nil, dbPath, "Hi")
 	require.Nil(t, turn)
 	var refusal *composeRefusal
 	require.ErrorAs(t, err, &refusal, "%v", err)

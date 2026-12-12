@@ -22,7 +22,7 @@ func ageAction(t *testing.T, d *DB, id int64, at time.Time) {
 	require.NoError(t, err)
 }
 
-func insertAction(t *testing.T, d *DB, a AgentAction) int64 {
+func insertCloseAction(t *testing.T, d *DB, a AgentAction) int64 {
 	t.Helper()
 	if a.ArgsJSON == "" {
 		a.ArgsJSON = `{}`
@@ -52,8 +52,8 @@ func countAwaiting(t *testing.T, d *DB, id int64) int {
 // dismissed failed row, an applied, approved or executing row never moves.
 func TestRejectAgentAction_KeepsAFailedRowsError(t *testing.T) {
 	d := openTestDB(t)
-	pending := insertAction(t, d, AgentAction{Tool: "x"})
-	failed := insertAction(t, d, AgentAction{Tool: "x", Status: "failed"})
+	pending := insertCloseAction(t, d, AgentAction{Tool: "x"})
+	failed := insertCloseAction(t, d, AgentAction{Tool: "x", Status: "failed"})
 	_, err := d.Exec(`UPDATE agent_actions SET error = 'boom' WHERE id = ?`, failed)
 	require.NoError(t, err)
 
@@ -74,13 +74,13 @@ func TestRejectAgentAction_KeepsAFailedRowsError(t *testing.T) {
 	assert.Empty(t, row.Error)
 
 	for _, status := range []string{"applied", "approved", "executing", "rejected"} {
-		id := insertAction(t, d, AgentAction{Tool: "x", Status: status})
+		id := insertCloseAction(t, d, AgentAction{Tool: "x", Status: status})
 		ok, err := d.RejectAgentAction(id, []string{"pending", "failed"})
 		require.NoError(t, err)
 		assert.False(t, ok, status)
 		assert.Equal(t, status, getAction(t, d, id).Status)
 	}
-	dismissed := insertAction(t, d, AgentAction{Tool: "x", Status: "failed"})
+	dismissed := insertCloseAction(t, d, AgentAction{Tool: "x", Status: "failed"})
 	_, err = d.DismissAgentAction(dismissed, "")
 	require.NoError(t, err)
 	ok, err = d.RejectAgentAction(dismissed, []string{"failed"})
@@ -93,7 +93,7 @@ func TestRejectAgentAction_KeepsAFailedRowsError(t *testing.T) {
 // the reason and dismissed_at stamped, so nothing waits on the owner.
 func TestSettleAgentAction_ClosesAsASettledFailure(t *testing.T) {
 	d := openTestDB(t)
-	id := insertAction(t, d, AgentAction{Tool: "x", Status: "executing"})
+	id := insertCloseAction(t, d, AgentAction{Tool: "x", Status: "executing"})
 	var refs []string
 	d.SetApprovalHook(func(ref string) { refs = append(refs, ref) })
 	ok, err := d.SettleAgentAction(id, []string{"executing"}, "gone for good")
@@ -122,23 +122,23 @@ func TestCloseStaleAgentActions_ExpiresAfterMaxWait(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	cutoff := now.Add(-ApprovalMaxWait)
 
-	oldPending := insertAction(t, d, AgentAction{Tool: "create_target"})
+	oldPending := insertCloseAction(t, d, AgentAction{Tool: "create_target"})
 	ageAction(t, d, oldPending, cutoff.Add(-time.Second))
-	youngPending := insertAction(t, d, AgentAction{Tool: "create_target"})
+	youngPending := insertCloseAction(t, d, AgentAction{Tool: "create_target"})
 	ageAction(t, d, youngPending, cutoff.Add(time.Second))
-	oldFailed := insertAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
+	oldFailed := insertCloseAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
 	_, err := d.Exec(`UPDATE agent_actions SET error = 'jira said no' WHERE id = ?`, oldFailed)
 	require.NoError(t, err)
 	ageAction(t, d, oldFailed, cutoff.Add(-time.Hour))
 	// Proposed long ago, failed yesterday: its wait starts at the failure.
-	recentFailure := insertAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
+	recentFailure := insertCloseAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
 	ageAction(t, d, recentFailure, cutoff.Add(-time.Hour))
 	_, err = d.Exec(`UPDATE agent_actions SET applied_at = ? WHERE id = ?`, now.Add(-24*time.Hour).Format(testTS), recentFailure)
 	require.NoError(t, err)
 
 	untouched := map[int64]string{}
 	for _, status := range []string{"approved", "executing", "applied", "rejected"} {
-		id := insertAction(t, d, AgentAction{Tool: "create_target", Status: status})
+		id := insertCloseAction(t, d, AgentAction{Tool: "create_target", Status: status})
 		ageAction(t, d, id, cutoff.Add(-48*time.Hour))
 		untouched[id] = status
 	}
@@ -198,7 +198,7 @@ func TestCloseStaleAgentActions_SlackSendToAGoneWorkspace(t *testing.T) {
 
 	send := func(account int64, status string) int64 {
 		args := `{"text":"hi","target":{"account_id":` + strconv.FormatInt(account, 10) + `,"channel_id":"C1"}}`
-		return insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: args, Status: status})
+		return insertCloseAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: args, Status: status})
 	}
 	failedWith := func(account int64, msg string) int64 {
 		id := send(account, "failed")
@@ -214,7 +214,7 @@ func TestCloseStaleAgentActions_SlackSendToAGoneWorkspace(t *testing.T) {
 	gone = append(gone, failedDisabled)
 	waiting := []int64{
 		send(live, "pending"), send(live, "failed"),
-		insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","candidates":[{"account_id":2}]}`}),
+		insertCloseAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","candidates":[{"account_id":2}]}`}),
 		// A failure that may have posted (or any other failure): its Retry
 		// looks for the landed message, so the workspace rule leaves it.
 		failedWith(disabled, "slack chat.postMessage: context deadline exceeded"),
@@ -256,7 +256,7 @@ func TestCloseStaleAgentActions_LeavesAWaitingAutomationRunsRow(t *testing.T) {
 	_, err = d.Exec(`UPDATE automation_runs SET status = 'waiting' WHERE id = ?`, runID)
 	require.NoError(t, err)
 
-	row := insertAction(t, d, AgentAction{Tool: "create_target", ContextType: "automation_run",
+	row := insertCloseAction(t, d, AgentAction{Tool: "create_target", ContextType: "automation_run",
 		ContextID: strconv.FormatInt(runID, 10)})
 	ageAction(t, d, row, now.Add(-ApprovalMaxWait-time.Hour))
 
@@ -277,7 +277,7 @@ func TestCloseStaleAgentActions_LeavesAWaitingAutomationRunsRow(t *testing.T) {
 func TestCloseStaleAgentActions_NeverAWorkbenchAuditRow(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Now().UTC()
-	id := insertAction(t, d, AgentAction{Tool: "create_target", ContextType: "project", ContextID: "1", Status: "failed"})
+	id := insertCloseAction(t, d, AgentAction{Tool: "create_target", ContextType: "project", ContextID: "1", Status: "failed"})
 	ageAction(t, d, id, now.Add(-ApprovalMaxWait-time.Hour))
 	closed, err := closeIDs(d, now)
 	require.NoError(t, err)
@@ -295,7 +295,7 @@ func TestCloseStaleAgentActions_NeverASessionAppliedCall(t *testing.T) {
 	var ids []int64
 	for _, tool := range SessionAppliedTools {
 		for _, status := range []string{"pending", "failed"} {
-			id := insertAction(t, d, AgentAction{Tool: tool, Status: status})
+			id := insertCloseAction(t, d, AgentAction{Tool: tool, Status: status})
 			_, err := d.Exec(`UPDATE agent_actions SET error = 'session ended while the call ran; outcome unknown' WHERE id = ? AND status = 'failed'`, id)
 			require.NoError(t, err)
 			ageAction(t, d, id, now.Add(-ApprovalMaxWait-24*time.Hour))
@@ -334,8 +334,8 @@ func closeIDs(d *DB, now time.Time) ([]int64, error) {
 func TestCloseStaleAgentActions_ReturnsTheGoneRowsWithASecondStatementsError(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Now()
-	gone := insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","target":{"account_id":9999,"channel_id":"C1"}}`})
-	old := insertAction(t, d, AgentAction{Tool: "create_target"})
+	gone := insertCloseAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","target":{"account_id":9999,"channel_id":"C1"}}`})
+	old := insertCloseAction(t, d, AgentAction{Tool: "create_target"})
 	ageAction(t, d, old, now.Add(-ApprovalMaxWait-time.Hour))
 	_, err := d.Exec(`CREATE TRIGGER refuse_expiry BEFORE UPDATE ON agent_actions
 		WHEN NEW.error = '` + ExpiredNoAnswer + `' BEGIN SELECT RAISE(ABORT, 'refused'); END`)
@@ -385,7 +385,7 @@ func TestCloseStaleAgentActions_FailedRowWithNoStampOrError(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Now()
 	bare := func(at time.Time) int64 {
-		id := insertAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
+		id := insertCloseAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
 		ageAction(t, d, id, at)
 		_, err := d.Exec(`UPDATE agent_actions SET applied_at = '', error = '' WHERE id = ?`, id)
 		require.NoError(t, err)
@@ -409,7 +409,7 @@ func TestCloseStaleAgentActions_FailedRowWithNoStampOrError(t *testing.T) {
 func TestCloseStaleAgentActions_BothRulesCloseOnce(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Now()
-	id := insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","target":{"account_id":9999,"channel_id":"C1"}}`})
+	id := insertCloseAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","target":{"account_id":9999,"channel_id":"C1"}}`})
 	ageAction(t, d, id, now.Add(-ApprovalMaxWait-time.Hour))
 	var refs []string
 	d.SetApprovalHook(func(ref string) { refs = append(refs, ref) })

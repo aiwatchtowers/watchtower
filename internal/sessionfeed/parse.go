@@ -29,6 +29,10 @@ const (
 	// stall ping, a fix request, a closed-task note): Watchtower's words,
 	// never the owner's.
 	watchmanPrefix = "Watchman: "
+	// OwnerChatPrefix opens a message the project's Watchman chat queues into
+	// a session (sessionmsg.OwnerChatHeader is this line): the chat's relay,
+	// never the owner typing, so never an owner turn or an owner quote.
+	OwnerChatPrefix = "[Message from the project's Watchman chat]"
 	// The spec review lines the Desktop types into an ask's session
 	// (asks.SpecReviewLine, asks.SpecReviewQuestionLine): Watchtower's
 	// words, and a question the review thread's assistant wrote, never the
@@ -107,6 +111,7 @@ type record struct {
 	Type        string          `json:"type"`
 	UUID        string          `json:"uuid"`
 	Timestamp   string          `json:"timestamp"`
+	Cwd         string          `json:"cwd"`
 	IsMeta      bool            `json:"isMeta"`
 	IsSidechain bool            `json:"isSidechain"`
 	IsCompact   bool            `json:"isCompactSummary"`
@@ -595,6 +600,7 @@ var watchtowerMarkers = []marker{
 	newMarker(deliveryNoticePattern, ViaDelivery),
 	newMarker(regexp.QuoteMeta(handoffPrefix), ViaHandoff),
 	newMarker(regexp.QuoteMeta(watchmanPrefix), ViaWatchman),
+	newMarker(regexp.QuoteMeta(OwnerChatPrefix), ViaOrchestrator),
 }
 
 // otherMarkers are the rest of what the classifier reads as someone else's

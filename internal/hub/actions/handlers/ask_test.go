@@ -135,7 +135,7 @@ func TestARerunWithNoKeptDeliveryIsAppliedWithoutOne(t *testing.T) {
 	s := e.seedAsk(asks.KindQuestion, questions)
 	e.port.start(s.session)
 	a := asks.Answer{Answers: []asks.QuestionAnswer{{ID: "a", Labels: []string{"Yes"}}}}
-	encoded, err := askanswer.EncodeAnswer(normalizeAnswer(a, asks.Payload{}))
+	encoded, err := askanswer.EncodeAnswer(askanswer.NormalizeAnswer(a, asks.Payload{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,6 +432,71 @@ func TestAReviewWithoutAVerdictIsInvalidAnswer(t *testing.T) {
 	}
 	if st, _ := e.stored(s.ask); st != "open" {
 		t.Fatal("still open")
+	}
+}
+
+// seedReview is an open review ask over questions with the stored doc_type.
+func (e *env) seedReview(docType string) seeded {
+	e.t.Helper()
+	s := e.seedAsk(asks.KindReview, questions)
+	e.exec(`UPDATE owner_asks SET doc_type = ? WHERE id = ?`, docType, s.ask)
+	return s
+}
+
+// A spec review with a question still needs its verdict from the phone.
+func TestAVerdictlessAnswerToASpecReviewIsInvalidAnswer(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedReview("spec")
+	e.port.start(s.session)
+
+	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
+
+	wantOutcome(t, got, wire.StatusFailed, reasonInvalidAnswer)
+	if got.Message != "verdict: required for a review" {
+		t.Fatalf("message = %q", got.Message)
+	}
+	if st, _ := e.stored(s.ask); st != "open" {
+		t.Fatal("still open")
+	}
+}
+
+// A review with questions and doc_type other is answered by its questions:
+// the phone's answer with no verdict is stored as it is.
+func TestAVerdictlessPhoneAnswerToAVerdictOptionalReviewIsStored(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedReview("other")
+	e.port.start(s.session)
+
+	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
+
+	if got.Status != wire.StatusApplied {
+		t.Fatalf("outcome = %+v, want applied", got)
+	}
+	st, a := e.stored(s.ask)
+	if st == "open" {
+		t.Fatal("the answer is stored")
+	}
+	if !strings.Contains(a, `"verdict":""`) {
+		t.Fatalf("stored answer = %s, want no verdict", a)
+	}
+}
+
+func TestAVerdictlessPhoneAnswerAfterTheMacsIsNotOpen(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedReview("other")
+	e.port.start(s.session)
+	mac := `{"answers":[{"id":"a","labels":["No"],"other":""}],"checklist":[],"comments":[],"note":"","verdict":""}`
+	e.exec(`UPDATE owner_asks SET status = 'answered', answer = ? WHERE id = ?`, mac, s.ask)
+
+	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
+
+	wantOutcome(t, got, wire.StatusFailed, reasonAskNotOpen)
+	wantMessage(t, got, askNotOpenMessage)
+	if _, a := e.stored(s.ask); a != mac {
+		t.Fatal("the Mac's answer stays")
+	}
+	if len(e.port.lines()) != 0 {
+		t.Fatal("nothing typed")
 	}
 }
 

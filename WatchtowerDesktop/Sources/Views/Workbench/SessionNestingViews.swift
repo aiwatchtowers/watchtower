@@ -84,23 +84,3 @@ struct SessionFromParentButton: View {
             .help("Open the session that started this one")
     }
 }
-
-/// The strip's folder crumb (`📁 hub`) of a session on a bench of several
-/// folders; its tooltip is the whole trail (§6.5).
-struct SessionFolderCrumb: View {
-    let vm: WorkbenchesViewModel
-    let project: Workbench
-    let sessionID: Int64
-
-    var body: some View {
-        if let name = vm.sessionFolderName(sessionID: sessionID, projectID: project.id) {
-            HStack(spacing: Spacing.small) {
-                Text("›")
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-                SessionFolderLabel(name: name, font: .caption)
-            }
-            .help(vm.stripTrail(sessionID: sessionID, project: project, folder: name))
-        }
-    }
-}

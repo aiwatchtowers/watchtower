@@ -549,7 +549,7 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 		st.markFailed(ctx, notFoundReason(agent))
 		return err
 	}
-	st.prompt = st.firstPrompt(ctx, brief, planFirst)
+	st.prompt = st.firstPrompt(ctx, brief, planFirst, nil)
 	setStarting(sessionID, &startingRow{workbench: st.wb.id, benchFolder: st.wb.bench.ID, folder: st.wb.folder})
 	defer setStarting(sessionID, nil)
 	return st.finish(ctx)
@@ -679,7 +679,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		release()
 		return nil, nil, res, err
 	}
-	st.prompt = st.firstPrompt(ctx, r.Brief, r.PlanFirst)
+	st.prompt = st.firstPrompt(ctx, r.Brief, r.PlanFirst, r.Images)
 	if err := st.insert(ctx); err != nil {
 		release()
 		return nil, nil, res, err
@@ -751,8 +751,9 @@ type newStart struct {
 }
 
 // firstPrompt is the brief, else the work-on prompt (the group wording for a
-// group whose skill knows it), followed by PlanFirstSuffix when asked.
-func (s *newStart) firstPrompt(ctx context.Context, brief string, planFirst bool) string {
+// group whose skill knows it), followed by PlanFirstSuffix when asked and by
+// the paths of the phone's images on a line of their own.
+func (s *newStart) firstPrompt(ctx context.Context, brief string, planFirst bool, images []string) string {
 	p := strings.TrimSpace(brief)
 	if p == "" && s.target != nil {
 		knows := s.d.SkillKnowsGroups == nil || s.d.SkillKnowsGroups(ctx, s.wb.id, s.agent)
@@ -760,6 +761,9 @@ func (s *newStart) firstPrompt(ctx context.Context, brief string, planFirst bool
 	}
 	if planFirst {
 		p = strings.TrimSpace(p + " " + PlanFirstSuffix)
+	}
+	if len(images) > 0 {
+		p = strings.TrimSpace(p + "\n\nImages: " + strings.Join(images, " "))
 	}
 	return p
 }

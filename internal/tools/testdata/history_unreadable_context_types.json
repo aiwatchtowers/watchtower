@@ -7,6 +7,7 @@
     "owner_ask_explain",
     "review_reviewer",
     "session_decision_discuss",
-    "spec_review_thread"
+    "spec_review_thread",
+    "watchman_goal"
   ]
 }

@@ -16,5 +16,6 @@
   "dropped": [],
   "error": "",
   "sidecar_error": "",
-  "hooks_warning": ""
+  "hooks_warning": "",
+  "goal": null
 }

@@ -183,15 +183,20 @@ func droppingSocket(t *testing.T) string {
 // reapAll kills every hosted process group and waits until the host reaped each.
 func (w *world) reapAll() { sessionhosttest.ReapSessions(w.t, w.socket) }
 
-// launched waits until the host runs row and its stub is up (paste mode on).
+// launched waits until the host runs row and its stub claude is up (paste mode
+// on). A test that starts one calls it before it ends: until its last step the
+// stub writes through child processes, and one killed by reapAll can outlive
+// the stub, which is all the host reaps, and still write into w.stub while the
+// test's cleanup removes it.
 func (w *world) launched(row int64) sessionhost.SessionInfo {
 	w.t.Helper()
 	var got sessionhost.SessionInfo
 	eventually(w.t, "session "+strconv.FormatInt(row, 10)+" launched", func() bool {
 		info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
 		got = info
-		// The stub renames cwd.N in whole: once it exists, it is written.
-		_, err := os.Stat(filepath.Join(w.stub, "cwd."+strconv.FormatInt(row, 10)))
+		// The stub opens pty.N last: once it exists, no child of the stub is
+		// still writing files into w.stub, which the test's cleanup removes.
+		_, err := os.Stat(filepath.Join(w.stub, "pty."+strconv.FormatInt(row, 10)))
 		return ok && !info.Exited && err == nil
 	})
 	return got
@@ -290,6 +295,36 @@ func TestSessionStartReturnsTheRowAtOnceInStarting(t *testing.T) {
 	assert.Equal(t, realPath(t, w.folder), w.stubFile("cwd", res.SessionID))
 }
 
+// The images follow the whole first prompt, so a target's start without a
+// brief still names its target; a long brief reaches the agent uncut.
+func TestTheFirstPromptEndsWithTheImages(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship the thing")
+	images := []string{"/u/a.png", "/u/b.jpg"}
+	const line = "Images: /u/a.png /u/b.jpg"
+	long := strings.Repeat("x", handlers.StartBriefLimit)
+	for name, tc := range map[string]struct {
+		target    *int64
+		brief     string
+		planFirst bool
+		want      string
+	}{
+		"brief":           {ptr(tid), "Match this", false, "Match this\n\n" + line},
+		"work-on prompt":  {ptr(tid), "", false, WorkOnPrompt(tid, false, true) + "\n\n" + line},
+		"plan first":      {ptr(tid), "Match this", true, "Match this " + PlanFirstSuffix + "\n\n" + line},
+		"the images only": {nil, "", false, line},
+		"longest brief":   {nil, long, false, long + "\n\n" + line},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: tc.target,
+				Brief: tc.brief, PlanFirst: tc.planFirst, Place: "folder", Images: images})
+			require.NoError(t, err)
+			w.launched(res.SessionID)
+			assert.Equal(t, "--session-id\n"+w.row(res.SessionID).claudeID+"\n"+tc.want, w.stubFile("argv", res.SessionID))
+		})
+	}
+}
+
 // A live agent already works in the folder: the next start goes into its
 // own worktree (wt/session-2), integrated, and the row is moved there.
 func TestSessionStartOwnWorktreeWhenAnAgentWorksInTheFolder(t *testing.T) {
@@ -312,6 +347,7 @@ func TestSessionStartOwnWorktreeWhenAnAgentWorksInTheFolder(t *testing.T) {
 
 	folder, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "third", Place: "folder"})
 	require.NoError(t, err)
+	w.launched(folder.SessionID)
 	assert.Equal(t, w.folder, w.row(folder.SessionID).folder, "folder is honoured even with an agent there")
 }
 
@@ -470,6 +506,47 @@ func TestStopLaunchOfARunThatAlreadyExitedIsARunChange(t *testing.T) {
 	require.Equal(t, 1, h.forgets)
 }
 
+// listHost is a host with a fixed list that records each Forget's run.
+type listHost struct {
+	list      []sessionhost.SessionInfo
+	forgot    []string
+	forgetErr error
+}
+
+func (h *listHost) List(context.Context) ([]sessionhost.SessionInfo, error) { return h.list, nil }
+
+func (h *listHost) Stop(context.Context, sessionhost.StopReq) (bool, error) { return false, nil }
+
+func (h *listHost) Forget(_ context.Context, _ int64, run string) error {
+	h.forgot = append(h.forgot, run)
+	return h.forgetErr
+}
+
+// ForgetLaunch (a session_close whose stop ran out of time before its
+// Forget) drops only the named launch's exited record in this scope: a
+// running launch, another launch or another scope's row stays, and a run the
+// host already forgot is not an error.
+func TestForgetLaunchDropsOnlyThatExitedLaunch(t *testing.T) {
+	h := &listHost{list: []sessionhost.SessionInfo{
+		{Row: 7, Run: "old", Scope: "s", Launch: 1, Exited: true},
+		{Row: 7, Run: "other", Scope: "s", Launch: 3, Exited: true},
+		{Row: 7, Run: "elsewhere", Scope: "t", Launch: 1, Exited: true},
+		{Row: 8, Run: "row8", Scope: "s", Launch: 1, Exited: true},
+	}}
+	require.NoError(t, forgetLaunchOn(context.Background(), h, "s", 7, 1))
+	assert.Equal(t, []string{"old"}, h.forgot)
+
+	h = &listHost{list: []sessionhost.SessionInfo{{Row: 7, Run: "live", Scope: "s", Launch: 1}}}
+	require.NoError(t, forgetLaunchOn(context.Background(), h, "s", 7, 1))
+	assert.Empty(t, h.forgot, "a running launch is not forgotten")
+
+	h = &listHost{list: []sessionhost.SessionInfo{{Row: 7, Run: "old", Scope: "s", Launch: 1, Exited: true}},
+		forgetErr: &sessionhost.HostError{Message: "no session"}}
+	require.NoError(t, forgetLaunchOn(context.Background(), h, "s", 7, 1), "already forgotten")
+	h.forgetErr = errors.New("connection reset")
+	require.Error(t, forgetLaunchOn(context.Background(), h, "s", 7, 1))
+}
+
 func TestStaleStopRefusalIsTheHostsLaunchOrRunMismatch(t *testing.T) {
 	assert.True(t, staleStopRefusal(&sessionhost.HostError{Message: `stop: session row 3 run "r" is launch 2, not 1`}))
 	assert.True(t, staleStopRefusal(fmt.Errorf("stop: %w", &sessionhost.HostError{Message: `stop: no session row 3 run "r"`})))
@@ -558,10 +635,6 @@ func TestSessionStartTitleAndAutomationRunReachTheRowAndTheLaunch(t *testing.T) 
 
 	require.NoError(t, Finish(context.Background(), w.deps(), begun.SessionID, "folder", "sweep the board", false))
 	w.launched(begun.SessionID)
-	eventually(t, "the stub ran", func() bool {
-		_, err := os.Stat(filepath.Join(w.stub, "run."+strconv.FormatInt(begun.SessionID, 10)))
-		return err == nil
-	})
 	assert.Equal(t, strconv.FormatInt(run, 10), w.stubFile("run", begun.SessionID))
 	assert.Contains(t, w.stubFile("argv", begun.SessionID), "sweep the board")
 	assert.Empty(t, w.stubFile("origin", begun.SessionID), "an owner-triggered run's session carries no origin")
@@ -583,10 +656,6 @@ func TestSessionOfABackgroundRunIsAdmittedAsItsRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, Finish(context.Background(), w.deps(), begun.SessionID, "folder", "sweep", false))
 	w.launched(begun.SessionID)
-	eventually(t, "the stub recorded its origin", func() bool {
-		_, err := os.Stat(filepath.Join(w.stub, "origin."+strconv.FormatInt(begun.SessionID, 10)))
-		return err == nil
-	})
 	unit := "run:" + strconv.FormatInt(run, 10)
 	assert.Equal(t, "background\n"+unit, w.stubFile("origin", begun.SessionID))
 

@@ -8,15 +8,19 @@ public struct SegmentedToggleStyle: ToggleStyle {
 
     /// False for a title-only segment: no icon copy, so no gap before the title.
     var showsIcon = true
+    /// The segment's whole width, its label in the middle; nil: as wide as the label.
+    var width: CGFloat?
     var isHovered: Bool
     var onHover: (Bool) -> Void
 
     public init(
         showsIcon: Bool = true,
+        width: CGFloat? = nil,
         isHovered: Bool,
         onHover: @escaping (Bool) -> Void
     ) {
         self.showsIcon = showsIcon
+        self.width = width
         self.isHovered = isHovered
         self.onHover = onHover
     }
@@ -46,9 +50,8 @@ public struct SegmentedToggleStyle: ToggleStyle {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(isOn || isHovered ? Color.primary : Color.secondary)
             }
-            .padding(.leading, 10)
-            .padding(.trailing, 10)
-            .frame(height: 22)
+            .padding(.horizontal, width == nil ? 10 : 0)
+            .frame(width: width, height: 22)
             .background(
                 Self.fill(isOn: isOn, isHovered: isHovered),
                 in: RoundedRectangle(cornerRadius: corner, style: .continuous)

@@ -11,7 +11,7 @@ Nothing goes through a Watchtower server. The link opens your own Watchtower on 
 ## What a company setup holds
 <!-- learn: none -->
 
-A company setup carries the company's name and, for each service it uses, the app's ids: the Slack app, the Google OAuth client and its secret plus the Workspace domain, the Atlassian app and its secret plus the site, the Linear client id, the Microsoft client and tenant ids. It can also carry a **link deny list**: hosts whose links Watchtower never fetches to read into knowledge, such as your intranet. It holds no sign-in of any person.
+A company setup carries the company's name and, for each service it uses, the app's ids: the Slack app, the Google OAuth client and its secret plus the Workspace domain, the Atlassian app and its secret plus the site, the Linear client id, the Microsoft client and tenant ids. It holds no sign-in of any person. A link deny list in a setup published by an older version is still read and has no effect: Watchtower never opens links from your messages or pages.
 
 The Google and Atlassian secrets travel in clear, on purpose. Both apps only send a sign-in back to `127.0.0.1`, so a secret without the person's own consent reads nothing. If one leaks, rotate it and publish again.
 
@@ -46,7 +46,7 @@ action: nav:connections
 2. On **Services**, tick what your company uses. Only those become steps; anything else connects through [Quick Connections](../features/quick-connections.md).
 3. Each service step first lists the apps this Mac already knows under **Found on this Mac**. Pick one to reuse it, or choose **Create new** (Watchtower walks you through the vendor's console) or **We already have one** (paste what identifies it: for Slack, the app's **App ID**, which starts with A, from api.slack.com/apps → your app → **Basic Information**, or a link to the app). Watchtower never creates a second app by accident.
 4. Google and Atlassian are checked by your own sign-in, which also connects your own account and stores the company setup. Linear and Microsoft 365 are checked without a sign-in. For Atlassian, tick the three settings under **Confirm the app's settings**; Atlassian gives no way to read them.
-5. Optionally fill the **Link deny list**, then open **Publish**. Check the **Company name** (colleagues see "Connect <name>?") and press **Publish**. With Slack in the setup, paste a fresh configuration token: Watchtower writes the link and code to the About page of your Slack app and never stores the token.
+5. Open **Publish**. Check the **Company name** (colleagues see "Connect <name>?") and press **Publish**. With Slack in the setup, paste a fresh configuration token: Watchtower writes the link and code to the About page of your Slack app and never stores the token.
 6. Publish shows a ready **Invitation** to send colleagues, the **Connect link**, the **Connect code** and a **Configuration profile for IT**; later, **Invite colleagues** on the company's card shows them again ([invite colleagues](join-a-company.md#invite-colleagues)). **Connect this Mac** connects whatever you have not signed in to yet.
 
 You can leave the page at any step: the progress is kept in a draft (secrets included, readable only by you) and the zone shows **Continue setup**. **Discard setup** deletes the draft; accounts you already connected stay.
