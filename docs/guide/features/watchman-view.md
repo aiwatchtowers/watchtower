@@ -39,6 +39,7 @@ A session handed over with a goal opens a Watchman chat on the phone, with the g
 - "Couldn't read the goal again — this may be out of date": the panel shows the last good read; it reads again by itself.
 - "Couldn't read the progress": press **Retry**.
 - "The chat is off": the app could not open the chat; the panel still works.
+- "A Watchman decision no longer shown here" on the phone: your tower refused a judgement after its decision left the chat, or after **Take back**; it stays over the session until **Dismiss**.
 - A session handed over without a goal keeps the plain look: what it was handed over through, and its links.
 
 ## Related

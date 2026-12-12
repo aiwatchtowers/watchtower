@@ -331,7 +331,7 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   or journal `item:N` that the record lists; **Decision · time ● new**, **Asked**, **Answered**, **In chat ›** back to the
   chat) carry **OK** / **Correct…** while the decision is new (`WatchmanJudgeRow`; Kit `WatchmanFeedbackModel`, one per
   hub in `WatchmanSessionCenter`, keyed by the item). A sent judgement says "Sent — waits for your Mac" until the record
-  shows it, after a relaunch too (the outbox row); a refusal shows the hub's sentence with **Dismiss**. The record's
+  shows it, after a relaunch too (the outbox row); a refusal shows the hub's sentence with **Dismiss**; one whose decision no record shows (pushed out by newer lines, or the goal dropped by a Take back) is a stray (`WatchmanFeedbackModel.strayProblems`) and shows over the session's screen, the Watchman chat and the workchat alike (`WatchmanLines.lines`), under "A Watchman decision no longer shown here", until **Dismiss** (#2811). The record's
   judgement wins over the phone's own. The task detail adds **Serves** (the criteria with their marks, each opening
   its detail) and **Changes** (PR or branch, `+a −d`, commits); the criterion detail adds **History**; the hand-over
   sheet tags a drafted goal **drafted from #N** and sends `drafted_from` with `drafted_criteria` (the sent criteria the

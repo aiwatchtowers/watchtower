@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import WatchtowerInterface
 
 /// One wait point Watchman handled for the owner (`watchman_items`, 00202;
 /// Go `db.WatchmanItem`). The journal reads it; only the feedback columns
@@ -238,7 +239,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// A finished decision of the twin's that OK and Correct… may be written
     /// on (`WatchmanFeedbackQueries.judgeableSQL`).
     package var isJudgeable: Bool {
-        state == "done" && kind != "check" && ["answered", "approved", "changes"].contains(outcome)
+        WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome)
     }
 
     /// The SQL twin of `hasFailedStep` (alias-free columns), built from

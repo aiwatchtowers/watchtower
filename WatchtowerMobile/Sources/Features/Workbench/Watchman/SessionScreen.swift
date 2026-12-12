@@ -51,7 +51,7 @@ struct SessionScreenContent: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            WatchmanLines(model: model, onReached: reached)
+            WatchmanLines(model: model, feedback: env.watchmanSessions.feedback, onReached: reached)
         }
         .overlay(alignment: .bottom) {
             if let toast = model.toast { WatchmanToastView(toast: toast) { model.undo() } }
