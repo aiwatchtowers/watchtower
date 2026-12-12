@@ -28,7 +28,9 @@
     "workbench",
     "agent-insights",
     "watchman",
-    "connections"
+    "connections",
+    "ideas",
+    "people"
    ]
   },
   {
@@ -349,11 +351,11 @@
   },
   {
    "id": "digests",
-   "name": "Digests, Decisions & Ideas",
-   "hook": "Read a channel in a minute, and never lose an idea someone floated by lunch.",
-   "what": "Busy channels, mail and Jira become short summaries with topics, decisions and action items. Decisions go into a journal, and floated ideas wait in the Inbox for your verdict.",
-   "example": "Dana writes \"we could cache this per tenant\" in a thread. Next day it sits in Idea finder with her quote and a link; a month later Alice raises it again and the mention lands on the same entry.",
-   "under_the_hood": "Per-channel digests run after each sync; the Idea finder's stronger pass merges repeat mentions into one entry.",
+   "name": "Digests",
+   "hook": "Read a busy channel in a minute instead of scrolling it.",
+   "what": "Each busy Slack channel becomes a short summary of topics, decisions and action items. Mail, Jira and Linear get their own digests, meetings get recaps, and a daily rollup covers the whole day. Most of Watchtower reads them: tracks, people cards, briefings and the idea finder.",
+   "example": "Back from a two-day offsite, you open #payments: nine topics in a minute, one decision, two action items with owners. You press Create task on the one that is yours.",
+   "under_the_hood": "Per-channel digests run after each sync; Stream Digests cover mail, Jira and Linear about every 6 hours. Statistics decides what the AI reads.",
    "needs": "Slack Digests on; Stream Digests for mail, Jira and Linear.",
    "features": [
     {
@@ -361,20 +363,24 @@
      "line": "Topics, decisions and action items per busy channel."
     },
     {
+     "name": "Mail, Jira and Linear",
+     "line": "Stream Digests summarise threads, issues and comments too."
+    },
+    {
+     "name": "Meeting recaps",
+     "line": "Every recorded meeting becomes a recap next to the channels."
+    },
+    {
      "name": "Daily rollup",
      "line": "One digest across channels for the day."
     },
     {
-     "name": "Decisions journal",
-     "line": "What your teams settled, with every mention; Supersede or Reverse."
-    },
-    {
-     "name": "Idea finder",
-     "line": "Ideas from Slack, meetings, mail, Jira and your chats, to Approve, Reject or Not now."
+     "name": "What the AI reads",
+     "line": "Mute a noisy channel or bot in Statistics and it drops out of analysis."
     },
     {
      "name": "Create task",
-     "line": "Turn a digest topic or decision into a target."
+     "line": "Turn a digest topic into a target."
     },
     {
      "name": "Read follows Slack",
@@ -382,6 +388,86 @@
     }
    ],
    "guide": "docs/guide/features/digests.md"
+  },
+  {
+   "id": "ideas",
+   "name": "Ideas & Decisions",
+   "hook": "Never lose an idea someone floated by lunch, or forget what the team settled.",
+   "what": "Proposals floated in Slack threads, meetings, AI chats, Jira and Linear comments and mail are collected so they do not get buried. You only judge what it finds. Decisions land in a journal with every mention, and a later mention lands on the same entry instead of a new one.",
+   "example": "Dana writes \"we could cache this per tenant\" in a thread. Next day it waits in the Idea finder with her quote and a link. You Approve it; a month later Alice raises it again and the mention joins the same entry.",
+   "under_the_hood": "Cheap pre-digests pick out candidates; a stronger Idea finder pass every 6 hours reads only new material and your recent verdicts.",
+   "needs": "Idea finder on (default); Stream Digests for mail, Jira and Linear.",
+   "features": [
+    {
+     "name": "Idea finder",
+     "line": "Ideas from Slack, meetings, mail, Jira, Linear and your chats, waiting for your verdict."
+    },
+    {
+     "name": "Approve, Reject, Not now",
+     "line": "Park an idea; a new mention brings it back."
+    },
+    {
+     "name": "Make a Task",
+     "line": "Turn an idea into a target in one press."
+    },
+    {
+     "name": "Decisions journal",
+     "line": "What your teams settled, with every mention; Supersede or Reverse."
+    },
+    {
+     "name": "decided: and fact:",
+     "line": "Start a chat message with it and it is saved at once."
+    },
+    {
+     "name": "Merge duplicates",
+     "line": "\"Looks similar to #N\" folds repeats into one entry."
+    },
+    {
+     "name": "Discuss with assistant",
+     "line": "Talk an idea through right on its page."
+    }
+   ],
+   "guide": "docs/guide/features/ideas-and-decisions.md"
+  },
+  {
+   "id": "people",
+   "name": "People",
+   "hook": "Walk into a 1:1 knowing their style and your history together.",
+   "what": "A card for each colleague you work with directly: what they work on, what role they play in decisions, and how best to work with them. A card never scores, monitors or judges anyone. The briefing and the day plan read the same cards.",
+   "example": "Before a first call with someone from another team, you open their card: they decide on API changes, prefer a written proposal before a call, and you last worked together on the payments rollout.",
+   "under_the_hood": "Built once a day from the last 7 days of digests; only people you shared a DM, thread or mention with get a card.",
+   "needs": "People Cards and Slack Digests on.",
+   "features": [
+    {
+     "name": "Decision role",
+     "line": "Who decides, who advises, who executes."
+    },
+    {
+     "name": "Communication guide",
+     "line": "How best to work with them, with tactics."
+    },
+    {
+     "name": "Your history together",
+     "line": "Week by week, linked to what was said."
+    },
+    {
+     "name": "Expertise",
+     "line": "What they know, from Jira when it is connected."
+    },
+    {
+     "name": "Team summary",
+     "line": "What the team worked on, with tips; never singles anyone out."
+    },
+    {
+     "name": "Your org links",
+     "line": "Tell it your manager, peers and reports; the briefing uses them."
+    },
+    {
+     "name": "Stop card",
+     "line": "A colleague asks you not to keep one; it is deleted and never rebuilt."
+    }
+   ],
+   "guide": "docs/guide/features/people.md"
   },
   {
    "id": "tracks",
