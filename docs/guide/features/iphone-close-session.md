@@ -1,0 +1,36 @@
+# iPhone: close a session
+
+On the Watchtower iPhone app, you can close a Workbench session you no longer need: its agent stops, its worktree and branch go, and the session leaves both devices. It needs a linked phone (see [iPhone](iphone.md)).
+
+## Why use it
+
+You are away from your desk and a finished session still holds a worktree. Close it from the phone and the disk space comes back.
+
+## How it works
+
+Your tower does the work, so it must be awake. It stops the agent if it works, then runs the same cleanup as deleting a session on the Mac. It removes a worktree or branch only when nothing unsaved, unpushed or unmerged is left in it.
+
+If something is left, the tower keeps it and the session stays, as an ordinary finished session on both devices.
+
+## Using it
+
+### Close a session
+<!-- learn: none -->
+
+1. Open the session, tap **⋯** and choose **Close Session…**. Or hold the session in a workbench's list.
+2. Confirm. A working session asks "The agent is working. Stop it and close this session?" and the button is **Stop and Close**.
+3. The feed shows **Closing on your tower…**, or **Waiting for your Mac…** while the tower is away. When it is done, **Session closed** appears with a summary.
+
+It needs **Type into sessions** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
+
+## When it's empty or wrong
+
+- **Not closed: work was kept**: the card lists each kept item and why. Commit or push the work and close the session again, or finish it in **Clean Up** on the Mac.
+- **Close Session… is missing**: the phone may not type into sessions yet, or your Mac runs an older Watchtower (**Update Watchtower on your Mac to close sessions from here.**).
+- **The tower stopped during the close. Your Mac finishes it.**: the session is hidden. Open Watchtower on the Mac; it finishes the cleanup. If it cannot, the session shows there as **Not fully cleaned**.
+- **The agent did not stop. Nothing was closed.**: try again, or stop it on the Mac.
+
+## Related
+
+- [iPhone: the workchat](iphone-workbench.md)
+- [iPhone: permission prompts and interrupts](iphone-agent-prompts.md)
