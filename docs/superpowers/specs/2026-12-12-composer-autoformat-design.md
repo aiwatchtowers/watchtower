@@ -4,7 +4,7 @@ Board: #2833. Owner decisions: ask #2362 (click on a paste chip = popover with i
 (approach A: tokens in the draft text, as the Workchat does), ask #2373 (Enter in a list on the Mac works as in Slack:
 Enter always sends, ⇧Enter adds the next item; on the iPhone Return continues the list), ask #2379 (mockup approved,
 link label `github.com › pull/1169`), ask #2387 (a paste is long from 15 lines or 2 000 characters, on every surface,
-the Workchat included). Mockup: https://claude.ai/artifact/ALHotnQuFatoitcpN8DAbg
+the Workchat included). Mockup: `docs/design/mockups/composer-autoformat/` (Main.dc.html, Phone.dc.html; approved in ask #2379)
 
 ## 1. Intent
 
