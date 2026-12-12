@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,11 +18,22 @@ import (
 const (
 	usageRecordID  = "tower"
 	usageSchema    = 1
-	usageMinGap    = 60 * time.Second
 	maxUsageLimits = 20
 	maxUsageLabel  = 80
+	maxUsageKey    = 80
 	maxUsagePlan   = 80
 )
+
+// usageMinGap is the default rebuild gap: a little under the publisher's
+// FullDiffEvery, because `built` is stamped part-way through a cycle and a
+// gap equal to the period would make the next full diff serve the cache and
+// slip the rebuild to the one after. With the slack every full diff at least
+// usageMinGap after the last build rebuilds, so a change reaches the phone
+// within about one full-diff period (60 s).
+const usageMinGap = hubslices.FullDiffEvery - usageGapSlack
+
+// usageGapSlack absorbs the jitter between full-diff cycles.
+const usageGapSlack = 5 * time.Second
 
 // UsageSpend is the tower's AI spend the usage record carries: the LLM
 // usage report (`watchtower usage llm`) reduced to totals, one period each.
@@ -54,7 +66,7 @@ type UsageOptions struct {
 	// Spend (nil = spend_error "unavailable") builds the AI spend.
 	Spend  func(ctx context.Context, now time.Time) (UsageSpend, error)
 	Now    func() time.Time
-	MinGap time.Duration // 0 = 60 s
+	MinGap time.Duration // 0 = usageMinGap (55 s)
 }
 
 // Usage is the `usage` slice (#2819), one record `usage-tower`: the Claude
@@ -62,7 +74,8 @@ type UsageOptions struct {
 // fetched here, never written) and the tower's AI spend for today, 7 days
 // and 30 days. Every commit marks the kind dirty and the spend reads the
 // whole ledger, so the payload is rebuilt at most once per MinGap; in
-// between Items serves the last one. A failed plan read is that provider's
+// between Items serves the last one (a change shows within about one
+// full-diff period). A failed plan read is that provider's
 // `error`/`storage`, a failed spend `spend: null` with a spend_error class:
 // no error text reaches the phone. Wire shape: the Kit's UsageSnapshot.
 func Usage(o UsageOptions) hubslices.Source {
@@ -80,6 +93,26 @@ type usageSource struct {
 	mu    sync.Mutex
 	built time.Time
 	item  *hubslices.Item
+	// failing remembers which reads failed on the last build, so a lasting
+	// failure is logged once when it starts, not on every rebuild.
+	failing map[string]bool
+}
+
+// logChange logs msg when the read named key starts failing; a success
+// (err nil) clears it so the next failure logs again.
+func (s *usageSource) logChange(key string, err error, format string, args ...any) {
+	if err == nil {
+		delete(s.failing, key)
+		return
+	}
+	if s.failing[key] {
+		return
+	}
+	if s.failing == nil {
+		s.failing = map[string]bool{}
+	}
+	s.failing[key] = true
+	log.Printf(format, append(args, err)...)
 }
 
 type usagePayload struct {
@@ -104,6 +137,7 @@ type usagePlan struct {
 
 type usageLimit struct {
 	Key             string     `json:"key"`
+	KeyClipped      *bool      `json:"key_clipped,omitempty"`
 	Label           string     `json:"label"`
 	LabelClipped    *bool      `json:"label_clipped,omitempty"`
 	WindowMins      *int64     `json:"window_mins"`
@@ -144,9 +178,8 @@ func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) 
 	p := usagePayload{Schema: usageSchema, GeneratedAt: wire.Time{Time: now.UTC()}, PlansEnabled: true}
 	if s.o.PlansEnabled != nil {
 		on, err := s.o.PlansEnabled()
-		if err != nil {
-			log.Printf("hub slices: usage: reading the plan limits setting (published as on): %v", err)
-		} else {
+		s.logChange("setting", err, "hub slices: usage: reading the plan limits setting (published as on): %v")
+		if err == nil {
 			p.PlansEnabled = on
 		}
 	}
@@ -159,9 +192,10 @@ func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		log.Printf("hub slices: usage: building the AI spend: %v", err)
+		s.logChange("spend", err, "hub slices: usage: building the AI spend: %v")
 		p.SpendError = "failed"
 	} else {
+		s.logChange("spend", nil, "")
 		js := &usageSpendJS{Periods: spend.Periods}
 		if js.Periods == nil {
 			js.Periods = []UsageSpendPeriod{}
@@ -182,9 +216,9 @@ func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) 
 func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePlan {
 	out := usagePlan{Provider: provider, Limits: []usageLimit{}}
 	st, err := planusage.ReadStatus(s.o.DB, provider, enabled, now)
+	s.logChange("plan:"+provider, err, "hub slices: usage: reading the %s plan limits: %v", provider)
 	switch {
 	case err != nil:
-		log.Printf("hub slices: usage: reading the %s plan limits: %v", provider, err)
 		out.State, out.Reason = "error", "storage"
 		return out
 	case st == nil:
@@ -195,13 +229,14 @@ func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePl
 	out.Reason = st.Reason
 	out.Plan, out.PlanClipped = clipText(st.Plan, maxUsagePlan)
 	out.FetchedAt = wireTime(st.FetchedAt)
-	limits, more := clipList(st.Limits, maxUsageLimits)
+	limits, more := keepMostRestrictive(st.Limits, maxUsageLimits)
 	if more != nil {
 		out.LimitsMore = *more
 	}
 	for _, l := range limits {
-		ul := usageLimit{Key: l.Key, WindowMins: l.WindowDurationMinutes, Percent: int(math.Round(l.Percent)),
-			ResetsAt: wireTime(l.ResetsAt), Primary: l.Key == "session" || l.Key == "weekly_all"}
+		ul := usageLimit{WindowMins: l.WindowDurationMinutes, Percent: int(math.Round(l.Percent)),
+			ResetsAt: wireTime(l.ResetsAt), Primary: usagePrimary(l.Key)}
+		ul.Key, ul.KeyClipped = clipText(l.Key, maxUsageKey)
 		ul.Label, ul.LabelClipped = clipText(l.Label, maxUsageLabel)
 		if l.Projection.Drawable {
 			ul.ProjectionState, ul.HitAt = l.Projection.State, wireTime(l.Projection.HitAt)
@@ -209,6 +244,47 @@ func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePl
 		out.Limits = append(out.Limits, ul)
 	}
 	return out
+}
+
+func usagePrimary(key string) bool { return key == "session" || key == "weekly_all" }
+
+// keepMostRestrictive drops the least telling limits past the cap: the
+// primary windows are kept first, then the highest percent (ties: the stored
+// order). The kept limits stay in their stored order, so the cap never
+// reorders what the phone shows; more is the number dropped (nil = none).
+func keepMostRestrictive(limits []planusage.PublicLimit, limit int) ([]planusage.PublicLimit, *int) {
+	if len(limits) <= limit {
+		return limits, nil
+	}
+	idx := make([]int, len(limits))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(i, j int) int {
+		a, b := limits[i], limits[j]
+		if pa, pb := usagePrimary(a.Key), usagePrimary(b.Key); pa != pb {
+			if pa {
+				return -1
+			}
+			return 1
+		}
+		switch {
+		case a.Percent > b.Percent:
+			return -1
+		case a.Percent < b.Percent:
+			return 1
+		}
+		return 0
+	})
+	kept, _ := clipList(idx, limit)
+	kept = slices.Clone(kept)
+	slices.Sort(kept)
+	out := make([]planusage.PublicLimit, 0, len(kept))
+	for _, i := range kept {
+		out = append(out, limits[i])
+	}
+	more := len(limits) - len(out)
+	return out, &more
 }
 
 // usageState is PublicStatus.State on the wire: stale reads as ok (the

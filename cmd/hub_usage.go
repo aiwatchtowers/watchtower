@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"watchtower/internal/config"
@@ -31,19 +32,29 @@ func hubUsageSpend(cfg *config.Config) func(context.Context, time.Time) (sources
 			if err != nil {
 				return sources.UsageSpend{}, fmt.Errorf("usage spend %s: %w", p, err)
 			}
-			if r.LedgerSince != "" {
-				ls, err := time.Parse(time.RFC3339, r.LedgerSince)
-				if err != nil {
-					return sources.UsageSpend{}, fmt.Errorf("usage spend: ledger_since: %w", err)
-				}
-				if out.LedgerSince.IsZero() || ls.Before(out.LedgerSince) {
-					out.LedgerSince = ls
-				}
-			}
+			out.LedgerSince = earliestLedgerSince(out.LedgerSince, r.LedgerSince)
 			out.Periods = append(out.Periods, usageSpendPeriod(r))
 		}
 		return out, nil
 	}
+}
+
+// earliestLedgerSince is the earlier of cur and the report's ledger_since
+// (RFC 3339, "" = nothing recorded). An unparsable value is logged and
+// skipped: the phone loses the "since" line, never the spend itself.
+func earliestLedgerSince(cur time.Time, raw string) time.Time {
+	if raw == "" {
+		return cur
+	}
+	ls, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		log.Printf("hub usage: ledger_since %q unparsable, left out: %v", raw, err)
+		return cur
+	}
+	if cur.IsZero() || ls.Before(cur) {
+		return ls
+	}
+	return cur
 }
 
 // usageSpendPeriod reduces a report to the phone's period: the cost of the

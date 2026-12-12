@@ -1639,6 +1639,9 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.Watchman = phoneWatchmanDeps(cfg, database, logger)
 	o.Activity = sessionActivity(database, logger.Writer())
 	o.PlanUsageEnabled = planUsageEnabled
+	// The spend runs inside the publisher's cycle: three report reads over
+	// the ledger (~0.1 s for 30k calls, measured), at most once per the
+	// usage source's gap (55 s), with the context checked between periods.
 	o.UsageSpend = hubUsageSpend(cfg)
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval

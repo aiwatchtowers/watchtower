@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -176,7 +177,7 @@ func TestUsageSpendFailureKeepsPlans(t *testing.T) {
 	d := openUsageDB(t)
 	seedClaudeUsage(t, d)
 	spend := func(context.Context, time.Time) (UsageSpend, error) {
-		return UsageSpend{}, errors.New("agentlog.db: /Users/someone/secret path unreadable")
+		return UsageSpend{}, errors.New("agentlog.db: secret-path-xyz unreadable")
 	}
 	got := usageItem(t, newUsageTestSource(d, UsageOptions{Spend: spend}))
 	if !bytes.Contains(got, []byte(`"spend":null`)) || !bytes.Contains(got, []byte(`"spend_error":"failed"`)) {
@@ -255,18 +256,25 @@ func TestUsagePlansEnabledErrorReadsAsOn(t *testing.T) {
 	}
 }
 
+// The cap keeps the most restrictive limits: the 100 % window stored last
+// survives, the kept ones stay in stored order, and an oversized key, label
+// and plan are clipped with their flags.
 func TestUsagePayloadIsCapped(t *testing.T) {
 	d := openUsageDB(t)
 	long := strings.Repeat("L", 120)
+	longKey := "weekly_scoped:" + strings.Repeat("k", 120)
 	reset := usageNow.Add(time.Hour)
 	var limits []planusage.WindowLimit
 	for i := range 25 {
-		label := fmt.Sprintf("Window %d", i)
+		key, label, percent := fmt.Sprintf("weekly_scoped:m%02d", i), fmt.Sprintf("Window %d", i), 50.0
 		if i == 0 {
-			label = long
+			key, label = longKey, long
 		}
-		limits = append(limits, planusage.WindowLimit{Key: fmt.Sprintf("weekly_scoped:m%02d", i), Label: label, Group: "weekly",
-			Percent: float64(i), ResetsAt: &reset, Projection: planusage.Projection{State: "idle"}})
+		if i == 24 {
+			percent = 100
+		}
+		limits = append(limits, planusage.WindowLimit{Key: key, Label: label, Group: "weekly",
+			Percent: percent, ResetsAt: &reset, Projection: planusage.Projection{State: "idle"}})
 	}
 	raw, err := json.Marshal(limits)
 	if err != nil {
@@ -282,18 +290,127 @@ func TestUsagePayloadIsCapped(t *testing.T) {
 	if len(c.Limits) != 20 || c.LimitsMore != 5 {
 		t.Fatalf("%d limits, %d more", len(c.Limits), c.LimitsMore)
 	}
+	if last := c.Limits[19]; last.Key != "weekly_scoped:m24" || last.Percent != 100 {
+		t.Fatalf("the 100 %% limit was dropped: last kept %+v", last)
+	}
+	for i := 1; i < 19; i++ {
+		if want := fmt.Sprintf("weekly_scoped:m%02d", i); c.Limits[i].Key != want {
+			t.Fatalf("limit %d = %s, want %s (stored order)", i, c.Limits[i].Key, want)
+		}
+	}
 	first := c.Limits[0]
 	if n := len([]rune(first.Label)); n != 80 || first.LabelClipped == nil || !*first.LabelClipped {
 		t.Fatalf("label %d runes, clipped %v", n, first.LabelClipped)
 	}
-	if c.Limits[1].LabelClipped != nil {
-		t.Fatalf("a short label is flagged: %+v", c.Limits[1])
+	if n := len([]rune(first.Key)); n != 80 || first.KeyClipped == nil || !*first.KeyClipped {
+		t.Fatalf("key %d runes, clipped %v", n, first.KeyClipped)
+	}
+	if c.Limits[1].LabelClipped != nil || c.Limits[1].KeyClipped != nil {
+		t.Fatalf("a short label or key is flagged: %+v", c.Limits[1])
 	}
 	if n := len([]rune(c.Plan)); n != 80 || c.PlanClipped == nil || !*c.PlanClipped {
 		t.Fatalf("plan %d runes, clipped %v", n, c.PlanClipped)
 	}
-	if !bytes.Contains(got, []byte(`"label_clipped":true`)) || !bytes.Contains(got, []byte(`"plan_clipped":true`)) {
-		t.Fatalf("payload %s", got)
+	for _, flag := range []string{`"label_clipped":true`, `"key_clipped":true`, `"plan_clipped":true`} {
+		if !bytes.Contains(got, []byte(flag)) {
+			t.Fatalf("no %s in %s", flag, got)
+		}
+	}
+}
+
+// Primary windows survive the cap whatever their percent.
+func TestUsageCapKeepsPrimaryWindows(t *testing.T) {
+	var limits []planusage.PublicLimit
+	for i := range 22 {
+		limits = append(limits, planusage.PublicLimit{Key: fmt.Sprintf("weekly_scoped:m%02d", i), Percent: 90})
+	}
+	limits = append(limits, planusage.PublicLimit{Key: "session", Percent: 1}, planusage.PublicLimit{Key: "weekly_all", Percent: 2})
+	kept, more := keepMostRestrictive(limits, maxUsageLimits)
+	if len(kept) != 20 || more == nil || *more != 4 {
+		t.Fatalf("%d kept, more %v", len(kept), more)
+	}
+	if kept[18].Key != "session" || kept[19].Key != "weekly_all" {
+		t.Fatalf("primary windows dropped or moved: %s, %s", kept[18].Key, kept[19].Key)
+	}
+	if same, none := keepMostRestrictive(limits[:3], maxUsageLimits); len(same) != 3 || none != nil {
+		t.Fatalf("under the cap: %d, %v", len(same), none)
+	}
+}
+
+// The default gap sits under the publisher's full-diff period: a full diff
+// a period after the last build (minus jitter) rebuilds, an Items call half
+// a period in serves the cache.
+func TestUsageGapRebuildsOnEveryFullDiff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := openUsageDB(t)
+		calls := 0
+		spend := func(ctx context.Context, now time.Time) (UsageSpend, error) {
+			calls++
+			return fakeUsageSpend(ctx, now)
+		}
+		src := Usage(UsageOptions{DB: d, Spend: spend, Now: time.Now})
+		start := time.Now()
+		step := func(at time.Duration, want int) {
+			t.Helper()
+			time.Sleep(time.Until(start.Add(at)))
+			if _, err := src.Items(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if calls != want {
+				t.Fatalf("at %v: %d spend builds, want %d", at, calls, want)
+			}
+		}
+		step(0, 1)
+		step(30*time.Second, 1)
+		step(hubslices.FullDiffEvery-time.Second, 2)
+		step(2*hubslices.FullDiffEvery-2*time.Second, 3)
+	})
+}
+
+// A lasting failure is logged once when it starts, not on every rebuild; a
+// success re-arms it.
+func TestUsageLogsAFailureOnceUntilItClears(t *testing.T) {
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&lockedWriter{mu: &mu, w: &buf})
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+
+	d := openUsageDB(t)
+	fail := true
+	spend := func(ctx context.Context, now time.Time) (UsageSpend, error) {
+		if fail {
+			return UsageSpend{}, errors.New("ledger unreadable")
+		}
+		return fakeUsageSpend(ctx, now)
+	}
+	at := usageNow
+	src := Usage(UsageOptions{DB: d, Spend: spend, Now: func() time.Time { return at }, MinGap: time.Nanosecond})
+	build := func() {
+		t.Helper()
+		at = at.Add(time.Second)
+		if _, err := src.Items(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Count(buf.String(), "building the AI spend")
+	}
+	build()
+	build()
+	build()
+	if n := count(); n != 1 {
+		t.Fatalf("%d log lines for one lasting failure", n)
+	}
+	fail = false
+	build()
+	fail = true
+	build()
+	if n := count(); n != 2 {
+		t.Fatalf("%d log lines after fail, recover, fail", n)
 	}
 }
 
@@ -314,7 +431,7 @@ func TestUsageSourceThrottlesRebuilds(t *testing.T) {
 			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 59 * time.Second / 5)))
 		}
 		if calls != 1 {
-			t.Fatalf("%d spend builds within 59 s", calls)
+			t.Fatalf("%d spend builds within 48 s", calls)
 		}
 		time.Sleep(time.Until(start.Add(61 * time.Second)))
 		if _, err := src.Items(context.Background()); err != nil {

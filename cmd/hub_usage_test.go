@@ -69,11 +69,15 @@ func TestUsageSpendPeriodSumsFourSections(t *testing.T) {
 // stops with the context's error.
 func TestUsageSpendReadsThePeriods(t *testing.T) {
 	_, ws := usageLLMEnv(t)
+	// One fixed local clock for the call and the report: "today" never
+	// straddles a midnight.
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
 	call := usageCall("c1", "chat", "", "", "claude-sonnet-4-6", 0.25)
+	call.At = now.Add(-time.Hour).UTC().Format(time.RFC3339)
 	writeUsageSpool(t, llmusage.SpoolPath(ws), call)
 	cfg, err := config.Load(flagConfig)
 	require.NoError(t, err)
-	spend, err := hubUsageSpend(cfg)(context.Background(), time.Now())
+	spend, err := hubUsageSpend(cfg)(context.Background(), now)
 	require.NoError(t, err)
 	require.Len(t, spend.Periods, 3)
 	for i, want := range []string{"today", "7d", "30d"} {
@@ -89,7 +93,29 @@ func TestUsageSpendReadsThePeriods(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := hubUsageSpend(cfg)(ctx, time.Now()); !errors.Is(err, context.Canceled) {
+	if _, err := hubUsageSpend(cfg)(ctx, now); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled build = %v", err)
+	}
+}
+
+// ledger_since is the earliest parsable value; an unparsable one is left
+// out instead of failing the spend.
+func TestUsageSpendLedgerSinceSkipsAnUnparsableValue(t *testing.T) {
+	early := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	late := early.Add(48 * time.Hour)
+	if got := earliestLedgerSince(time.Time{}, "not a time"); !got.IsZero() {
+		t.Fatalf("unparsable from zero = %v", got)
+	}
+	if got := earliestLedgerSince(late, "not a time"); !got.Equal(late) {
+		t.Fatalf("unparsable kept %v, want %v", got, late)
+	}
+	if got := earliestLedgerSince(late, ""); !got.Equal(late) {
+		t.Fatalf("empty = %v", got)
+	}
+	if got := earliestLedgerSince(late, early.Format(time.RFC3339)); !got.Equal(early) {
+		t.Fatalf("earlier = %v", got)
+	}
+	if got := earliestLedgerSince(early, late.Format(time.RFC3339)); !got.Equal(early) {
+		t.Fatalf("later replaced the earliest: %v", got)
 	}
 }
