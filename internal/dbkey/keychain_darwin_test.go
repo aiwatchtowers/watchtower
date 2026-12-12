@@ -8,14 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
-
-var update = flag.Bool("update", false, "regenerate testdata/ecies_fixture.json")
 
 // allAttrSets is every dictionary the backend builds.
 func allAttrSets() map[string][]attr {

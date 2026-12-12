@@ -34,6 +34,24 @@ var (
 	ErrUnwrapRejected = errors.New("dbkey: the wrapped key does not open under this Secure Enclave key")
 	// ErrCreateBusy: another process held dbkey.lock past the wait.
 	ErrCreateBusy = errors.New("dbkey: another process is creating the database key")
+
+	// ErrNotAPhrase: the input is not 24 characters of A–Z and 2–7 once
+	// spaces, tabs and dashes are dropped. It never carries the input.
+	ErrNotAPhrase = errors.New("dbkey: not a recovery phrase")
+	// ErrRecoveryPhrase: the phrase does not open the recovery file (or the
+	// file was edited after it was sealed).
+	ErrRecoveryPhrase = errors.New("dbkey: the phrase does not open the recovery file")
+	// ErrRecoveryMissing: the workspace has no dbkey.recovery.
+	ErrRecoveryMissing = errors.New("dbkey: no recovery file")
+	// ErrRecoveryCorrupt: dbkey.recovery does not parse or breaks a header
+	// rule (format, kdf, aead, iteration bounds, lengths, key id, time).
+	ErrRecoveryCorrupt = errors.New("dbkey: the recovery file is damaged")
+	// ErrRecoveryOtherKey: the recovery file names another key than the
+	// sidecar, or its key does not open watchtower.db.
+	ErrRecoveryOtherKey = errors.New("dbkey: the recovery file belongs to another database")
+	// ErrRecoveryNotNeeded: a dev key or a plaintext database moves with the
+	// folder, so it needs no recovery phrase.
+	ErrRecoveryNotNeeded = errors.New("dbkey: this database needs no recovery phrase")
 )
 
 // OSStatusError is a Security.framework status no named error covers.
