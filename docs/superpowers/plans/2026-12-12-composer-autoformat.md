@@ -34,7 +34,7 @@ drop through the state.
 ## Review Focus
 
 1. A paste that is a URL inside a sentence ("see https://… please") — plain text, no chip. → T2 `testUrlInsideTextIsPlain`.
-2. Long paste in a field with IME marked text active (Japanese input mid-composition) — the paste waits for/commits the composition; no label split. → T3 `testPasteDuringMarkedTextKeepsLabelWhole`.
+2. Long paste in a field with IME marked text active (Japanese input mid-composition) — the paste behaves as AppKit's native paste does today: the composition is committed exactly as shown (its characters kept, nothing cut), then the label is inserted after it; no label split. → T3 `testPasteDuringMarkedTextKeepsLabelWhole` asserts the marked characters are still in the text before the label.
 3. A text payload that ends in `\n\n` pasted at the very end of the draft, then sent — what the model gets equals the pasted text without trailing newlines, the remainder is empty. → T2 `testChipAtEndSurvivesRemainderTrim` (already named) asserts both.
 4. Two different surfaces sharing no key (key nil) never share chips: a second field without a key starts clean. → T2 `testNilKeyNeverReadsCache`.
 5. Renumbering must not touch a numbered list that is separated by a blank line or a non-list paragraph. → T1 `testRenumberStopsAtBlankLine`.
@@ -172,9 +172,11 @@ Depends on: Task 1.
     `func expandedText() -> String`,
     `func boundOffset(forDisplay: Int) -> Int`, `func displayOffset(forBound: Int) -> Int` (UTF-16),
     `func chipText(_ n: Int) -> String?`, `func liveRange(of n: Int) -> NSRange?`,
-    `var overLimitChip: Int?`.
+    `var overLimitChip: Int?`,
+    `@MainActor static func initial(bound: String, key: String?, cache: ComposerChipsCache) -> ComposerFieldState` (no key → no cache read).
   - `@MainActor public final class ComposerChipsCache { static let shared; init(capacity: Int = 32); func chips(for key: String) -> ComposerChips?; func store(_ chips: ComposerChips, for key: String); func remove(_ key: String) }`.
   - `ChatComposerFieldConfig.chipsKey: String?` (init param, default nil; effective key = `chipsKey ?? dictationTargetID`), `livePasteTexts: [Int: String]` (default `[:]`).
+  - Keys by surface (set in T3/T4; no two live fields share one): the Mac main chat already has `dictationTargetID: "chat.workspace"` (`MainChatComposer`, no change); target assistant `chat.target-assistant.<id>` (existing); ⌘/ help `chat.help`; spec-review `spec-review.<threadID>`; Workchat `workchat.<sessionID>`; every `EmbeddedChatComposer` (and so `EmbeddedChatView`: Inbox Tune on the Mac, ask explain, ideas, decisions, targets, tracks, automations, recordings…) defaults to `chipsKey ?? dictationTargetID ?? "embedded.\(ObjectIdentifier(engine))"` — the engine owns the draft, so the key lives exactly as long as the draft; a reused address after deallocation cannot change text, since `retokenize` only chips payloads found verbatim in the new draft; phone Chats `phone.chats` (`ChatUI.ChatConversationView`, used only by the phone); phone Tune `phone.tune`.
   - The text input views (T3, T4) receive `fieldState: Binding<ComposerFieldState>` and call `edited`, `paste`, `external`; the field maps `onCursorChange`/`onPickerKey` through `boundOffset` before calling the surface and applies a returned `ComposerEdit` to the binding, then `external` + `displayOffset`.
 
 - [ ] **Step 1: Write the failing tests** (`ComposerFieldStateTests`, `ComposerChipsCacheTests`, `ComposerPasteRouteTests`)
@@ -194,7 +196,8 @@ func testOverLimitAttachRemovesChipOnlyWhenTaken() // field-level helper attachO
 func testNoPingPong()                           // external never changes lastWritten
 func testTextDropRoutesLikePaste()              // route(isImage:false, text: log(20), inlinePastes:false) == .fieldChip (drop calls the same paste(text:))
 func testUrlInsideTextIsPlain()                 // route(text: "see https://example.com/" + 40×"a" + " please") == .plain
-func testNilKeyNeverReadsCache()
+func testNilKeyNeverReadsCache()                // initial(bound:key:nil) ignores a populated cache
+func testInitialReadsCacheSynchronously()       // initial(bound: expanded, key: "k") already holds the label (no later onAppear step)
 func testRebuiltFieldRestoresChipsFromCache()   // store chips under "k"; ComposerFieldState(bound: expanded, chips: cache.chips(for:"k")!) shows the label
 func testConversationSwitchKeepsOtherDraftsChips() // bound switches to other text and back → label returns
 func testCacheEvictsLeastRecentlyUsed()         // capacity 2: store a, b, read a, store c → b is nil
@@ -203,7 +206,7 @@ func testCacheEvictsLeastRecentlyUsed()         // capacity 2: store a, b, read 
 
 - [ ] **Step 2: Run, expect FAIL** — `make chat-test FILTER='ComposerFieldStateTests|ComposerChipsCacheTests|ComposerPasteRouteTests|ChatUISourceScanTests'`.
 
-- [ ] **Step 3: Implement** the types above; wire `ChatComposerField`: `@State fieldState` initialised from the cache when the effective key is non-nil (in `.onAppear`, since `@State` init cannot read the main-actor cache safely), stored back to the cache on every chip change and removed on an outside empty write; `.onChange(of: text)` → `fieldState.external(bound:)` and hand the result to the input view (T3/T4 apply it; in this task the existing inputs just set the whole string). The over-limit line: when `fieldState.overLimitChip != nil && pastableData != nil`, show "Attach Pasted text #N as a file" above the field; tap → `attachOverLimit(using:)` writes the `chipText` through `onPasteData` with `PasteClassifier.pastedTextName`, and removes the label only when it returned true and the label is still live.
+- [ ] **Step 3: Implement** the types above; wire `ChatComposerField`: `@State fieldState` initialised in the view's `init` through `_fieldState = State(initialValue: .initial(bound: text.wrappedValue, key: effectiveKey, cache: .shared))` — `View` is main-actor isolated, so the first frame already shows the chip (no raw-text flash); stored back to the cache on every chip change and removed on an outside empty write; `.onChange(of: text)` → `fieldState.external(bound:)` and hand the result to the input view (T3/T4 apply it; in this task the existing inputs just set the whole string). The over-limit line: when `fieldState.overLimitChip != nil && pastableData != nil`, show "Attach Pasted text #N as a file" above the field; tap → `attachOverLimit(using:)` writes the `chipText` through `onPasteData` with `PasteClassifier.pastedTextName`, and removes the label only when it returned true and the label is still live.
 
 - [ ] **Step 4: Run, expect PASS** — same command, plus `make test-swift FILTER='ChatComposerFieldAttachmentTests|PastingTextViewTests|PastedContentTests|WorkchatComposerTests'` to see which offer cases now fail; delete or convert those offer cases here (they test removed API) — chip cases come in T3.
 
@@ -221,13 +224,13 @@ Depends on: Task 2. Parallel with Task 4 (separate worktree).
 - Modify: `WatchtowerChat/Sources/ChatUI/Platform/macOS/ComposerFileInput.swift` (paperclip Paste goes through the same paste path)
 - Create: `WatchtowerChat/Sources/ChatUI/Platform/macOS/ComposerChipPopover.swift` (SwiftUI view + `NSPopover` host)
 - Modify: `WatchtowerChat/Sources/ChatUI/Style/ChatUIStyle.swift` (hooks `chipPopoverSurface`, `primaryButton`) and `WatchtowerDesktop/Sources/Views/Chat/DesignKitChatStyle.swift` (map to `.popoverSurface()`, `.buttonStyle(.kitPrimary)`)
-- Modify: `WatchtowerDesktop/Sources/Views/Workbench/WorkchatComposer.swift` (pass `livePasteTexts`, `chipsKey: "workchat.<sessionID>"`), `WatchtowerDesktop/Sources/Views/Chat/HelpChatPanel.swift` (`chipsKey: "chat.help"`), `WatchtowerDesktop/Sources/Views/Workbench/Asks/SpecReview/SpecReviewThreadView.swift` (`chipsKey: "spec-review.<threadID>"`), `WatchtowerChat/Sources/ChatUI/Composer/ChatComposerView.swift` (new `chipsKey: String? = nil` param, forwarded) and `WatchtowerDesktop/Sources/Views/Chat/ChatComposerAccessory.swift` (`chipsKey: "chat.main"`)
+- Modify: `WatchtowerDesktop/Sources/Views/Workbench/WorkchatComposer.swift` (pass `livePasteTexts`, `chipsKey: "workchat.<sessionID>"`), `WatchtowerDesktop/Sources/Views/Chat/HelpChatPanel.swift` (`chipsKey: "chat.help"`), `WatchtowerDesktop/Sources/Views/Workbench/Asks/SpecReview/SpecReviewThreadView.swift` (`chipsKey: "spec-review.<threadID>"`), `WatchtowerDesktop/Sources/Views/Chat/Embedded/EmbeddedChatView.swift` (`EmbeddedChatComposer` gains `chipsKey: String? = nil` and passes the default key above). `MainChatComposer` needs no change (its `dictationTargetID` is the key); `ChatComposerView` takes `chipsKey` through its existing `field:` config
 - Modify: `WatchtowerChat/Tests/ChatUITests/ChatUISourceScanTests.swift` (add `Platform/macOS/ComposerChipPopover.swift`)
 - Test: `WatchtowerDesktop/Tests/PastingTextViewTests.swift`, `ChatComposerFieldAttachmentTests.swift`, `WorkchatComposerTests.swift`; design shots `WatchtowerDesktop/Tests/DesignShots/DesignShotFixtures+Composer.swift`
 
 **Interfaces:**
 - Consumes: `ComposerFieldState`, `ComposerPasteRoute`, `ComposerChipsCache`, config `chipsKey`/`livePasteTexts` (T2); `ComposerLists` (T1).
-- Produces: `ChatUIStyle.chipPopoverSurface: (AnyView) -> AnyView` and `ChatUIStyle.primaryButton: (AnyView) -> AnyView` (defaults identity / `.borderedProminent`), `ChatComposerView(chipsKey:)`.
+- Produces: `ChatUIStyle.chipPopoverSurface: (AnyView) -> AnyView` and `ChatUIStyle.primaryButton: (AnyView) -> AnyView` (defaults identity / `.borderedProminent`).
 
 - [ ] **Step 1: Write the failing tests** in `PastingTextViewTests` / `ChatComposerFieldAttachmentTests` / `WorkchatComposerTests`:
 
@@ -244,11 +247,14 @@ func testPasteDuringMarkedTextKeepsLabelWhole() // setMarkedText then paste long
 func testPopoverExpandReplacesLabelUndoably()
 func testWorkchatTextTokenGetsPopoverText() // livePasteTexts[1] shown; Expand edits binding directly
 func testWorkchatLongPasteStaysModelToken() // inlinePastes → onInlinePaste called, no field chip
+func testLinkChipHoverShowsAddress()      // mouse over a link chip's rect → hover popover text == the full URL
+func testLinkChipOpenUsesInjectedOpener() // popover hosted with .environment(\.openURL, recorder); Open → recorder got the URL; NSWorkspace untouched
+func testEmbeddedComposerKeepsChipsAcrossRebuild() // EmbeddedChatComposer without dictationTargetID (Inbox Tune shape): paste chip, rebuild the view with the same engine → label shown
 ```
 
 - [ ] **Step 2: Run, expect FAIL** — `make test-swift FILTER='PastingTextViewTests|ChatComposerFieldAttachmentTests|ComposerOptionArrowDownTests|WorkchatComposerTests'`.
 
-- [ ] **Step 3: Implement** per spec §4.5/§4.6. Popover header text: `"\(lines) lines · \(characters) characters"` (grouped thousands with a thin space as in the mockup); buttons in this order: Expand to text (primary), Copy, Remove, Attach as file (over limit and `onPasteData` set); link: URL, Open, Expand to text, Remove; preview max height 240 pt, monospace, scrolling.
+- [ ] **Step 3: Implement** per spec §4.5/§4.6. Open on a link chip calls `@Environment(\.openURL)` (the same handler messages' links use), never `NSWorkspace`. Popover header text: `"\(lines) lines · \(characters) characters"` (grouped thousands with a thin space as in the mockup); buttons in this order: Expand to text (primary), Copy, Remove, Attach as file (over limit and `onPasteData` set); link: URL, Open, Expand to text, Remove; preview max height 240 pt, monospace, scrolling.
 
 - [ ] **Step 4: Run, expect PASS** — same command; then `make chat-test FILTER=ChatUISourceScanTests`; design shots: add fixtures `composerListItems`, `composerLinkChip`, `composerPasteChipPopover`, `composerOverLimit` to `DesignShotFixtures+Composer.swift` and render with `cd WatchtowerDesktop && swift test --filter DesignShotsTests/testComposerShotsRender`; look at the PNGs against `docs/design/mockups/composer-autoformat/Main.dc.html`.
 
@@ -262,10 +268,10 @@ Depends on: Task 2. Parallel with Task 3 (separate worktree).
 
 **Files:**
 - Create: `WatchtowerChat/Sources/ChatUI/Platform/iOS/PhoneComposerTextView.swift` (`ChatComposerTextInput` for iOS as a `UIViewRepresentable` over a `UITextView` subclass: 1–6 lines then scroll, placeholder, focus requests, dictation, `paste(_:)` override for text only, real caret to `onCursorChange`, Return → `ComposerLists.newline`, Backspace at a chip end removes it, pills as attributes, tap on a chip → sheet)
-- Create: `WatchtowerChat/Sources/ChatUI/Platform/iOS/ComposerChipSheet.swift` (`.sheet`, `.presentationDetents([.medium])`; text, Expand to text, Copy, Remove; link adds Open; Attach as file over the limit when `onPasteData` set)
+- Create: `WatchtowerChat/Sources/ChatUI/Platform/iOS/ComposerChipSheet.swift` (`.sheet`, `.presentationDetents([.medium])`; text, Expand to text, Copy, Remove — the spec's set; the mockup `Phone.dc.html` now shows Copy too; link adds Open via `@Environment(\.openURL)`; Attach as file over the limit when `onPasteData` set)
 - Delete: `WatchtowerChat/Sources/ChatUI/Platform/iOS/ComposerTextField.swift`
 - Modify: `WatchtowerChat/Tests/ChatUITests/ChatUISourceScanTests.swift` (remove `Platform/iOS/ComposerTextField.swift`, add the two new files)
-- Modify: `WatchtowerChat/Sources/ChatUI/Feed/ChatConversationView.swift` (`chipsKey: "phone.chats"` on iOS — or `"chat.main"` on macOS when it is the Mac host; pass per platform with `#if os(iOS)`), `WatchtowerMobile/Sources/Features/Inbox/InboxTuneSheet.swift` (`chipsKey: "phone.tune"`)
+- Modify: `WatchtowerChat/Sources/ChatUI/Feed/ChatConversationView.swift` (`chipsKey: "phone.chats"` in its `ChatComposerFieldConfig`; only the phone uses this view — the Mac main chat goes through `MainChatComposer`), `WatchtowerMobile/Sources/Features/Inbox/InboxTuneSheet.swift` (`chipsKey: "phone.tune"`)
 - Test: `WatchtowerMobile/Tests/ChatComposerPhoneTests.swift` (new; add to `project.yml` if tests are listed by file, then `make mobile-gen`), `WatchtowerMobile/Tests/ChatSendTests.swift` (`testOutgoingDraftHoldsExpandedText`)
 
 **Interfaces:**
