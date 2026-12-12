@@ -227,8 +227,12 @@ public struct ChatComposerField: View {
             // The input reads `display` back; T3/T4 apply an `.append` undoably instead.
             _ = fieldState.external(bound: bound)
         }
+        .onChange(of: config.effectiveChipsKey) { _, key in
+            fieldState.follow(key: key, bound: text, cache: .shared)
+        }
         .onChange(of: fieldState.chips) { _, chips in
-            guard let key = config.effectiveChipsKey else { return }
+            // Stored under the key the chips belong to, which a key change re-seeds with them.
+            guard let key = fieldState.key else { return }
             if chips.payloads.isEmpty {
                 ComposerChipsCache.shared.remove(key)
             } else {
@@ -295,13 +299,14 @@ public struct ChatComposerField: View {
         Binding(get: { fieldState.display }, set: { text = fieldState.edited(display: $0) })
     }
 
-    /// `onCursorChange` with the expanded text and the bound caret: no surface sees a chip label.
+    /// `onCursorChange` with the expanded text (chip payloads masked, so no picker trigger opens inside one) and
+    /// the bound caret: no surface sees a chip label.
     private var boundCursorChange: ((String, Int) -> Void)? {
         guard let onCursorChange else { return nil }
         return { display, offset in
             var probe = fieldState
             probe.display = display
-            onCursorChange(probe.expandedText(), probe.boundOffset(forDisplay: offset))
+            onCursorChange(probe.pickerText(), probe.boundOffset(forDisplay: offset))
         }
     }
 
@@ -312,7 +317,9 @@ public struct ChatComposerField: View {
         return { key, display, offset in
             var probe = fieldState
             probe.display = display
-            let result = onPickerKey(key, probe.expandedText(), probe.boundOffset(forDisplay: offset))
+            let cursor = probe.boundOffset(forDisplay: offset)
+            guard !probe.pickerBlocked(cursor: cursor) else { return ComposerKeyResult(consumed: false, edit: nil) }
+            let result = onPickerKey(key, probe.expandedText(), cursor)
             guard let edit = result.edit else { return result }
             text = edit.text
             _ = fieldState.external(bound: edit.text)
@@ -322,8 +329,9 @@ public struct ChatComposerField: View {
     }
 
     /// G4's attach link: the over-limit chip's text goes to `onPasteData` as a file; its label leaves the field
-    /// through the field's own write only once the file was taken and the label is still live with the same text
-    /// (an edit meanwhile wins). The payload stays stored, so ⌘Z brings the chip back (D11).
+    /// through the field's own write only once the file was taken and the label is still live with the same text.
+    /// After the await the state first takes in whatever the binding got meanwhile, so an outside write survives and
+    /// an edit that removed the label wins. The payload stays stored, so ⌘Z brings the chip back (D11).
     static func attachOverLimit(
         state: Binding<ComposerFieldState>,
         bound: Binding<String>,
@@ -331,11 +339,16 @@ public struct ChatComposerField: View {
     ) async {
         guard let number = state.wrappedValue.overLimitChip,
               let payload = state.wrappedValue.chipText(number) else { return }
-        guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName),
-              state.wrappedValue.chipText(number) == payload,
-              let range = state.wrappedValue.liveRange(of: number) else { return }
-        let display = (state.wrappedValue.display as NSString).replacingCharacters(in: range, with: "")
-        bound.wrappedValue = state.wrappedValue.edited(display: display)
+        guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName) else { return }
+        var current = state.wrappedValue
+        _ = current.external(bound: bound.wrappedValue)
+        guard current.chipText(number) == payload, let range = current.liveRange(of: number) else {
+            state.wrappedValue = current
+            return
+        }
+        let display = (current.display as NSString).replacingCharacters(in: range, with: "")
+        bound.wrappedValue = current.edited(display: display)
+        state.wrappedValue = current
     }
 
     /// Enter: sends only what Send would.

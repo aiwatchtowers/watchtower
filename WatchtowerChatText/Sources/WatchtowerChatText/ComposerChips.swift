@@ -34,21 +34,25 @@ public struct ComposerChips: Equatable, Sendable {
 
     public init() {}
 
-    /// Stores `chip` under the next number and returns its label. A text payload loses its trailing line breaks, so
-    /// a label at the end of a draft survives the model's whitespace trim.
-    public mutating func add(_ chip: ComposerChip) -> String {
-        lastNumber += 1
-        let label: String
-        switch chip {
-        case .text(let text):
+    /// Stores `chip` under the next number whose label does not already occur in `display` (a label typed or
+    /// pasted as text would make both copies dead) and returns its label. A text payload loses its trailing line
+    /// breaks, so a label at the end of a draft survives the model's whitespace trim.
+    public mutating func add(_ chip: ComposerChip, avoiding display: String = "") -> String {
+        var stored = chip
+        if case .text(let text) = chip {
             var trimmed = text
             while let last = trimmed.last, last.isNewline { trimmed.removeLast() }
-            payloads[lastNumber] = .text(trimmed)
-            label = PasteTokens.textLabel(lastNumber, lines: PasteTokens.lineCount(trimmed))
-        case .link(let url):
-            payloads[lastNumber] = chip
-            label = "[Link #\(lastNumber): \(LinkLabel.make(url) ?? LinkLabel.unbracketed(url))]"
+            stored = .text(trimmed)
         }
+        var label: String
+        repeat {
+            lastNumber += 1
+            switch stored {
+            case .text(let text): label = PasteTokens.textLabel(lastNumber, lines: PasteTokens.lineCount(text))
+            case .link(let url): label = "[Link #\(lastNumber): \(LinkLabel.make(url) ?? LinkLabel.unbracketed(url))]"
+            }
+        } while display.contains(label)
+        payloads[lastNumber] = stored
         labels[lastNumber] = label
         return label
     }
