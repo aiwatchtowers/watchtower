@@ -181,6 +181,11 @@ svg text{fill:var(--ink);font-family:inherit}
 .dvb.mac{color:#ffd08a;border-color:#ffd08a88}.dvb.iphone{color:#7ee0c3;border-color:#7ee0c388}
 .payoff{margin-top:12px;font-size:14px;font-weight:600;opacity:0;transition:opacity .6s}
 .payoff.show{opacity:1}
+.saved{margin-top:12px;padding:12px 14px;border-radius:8px;border:1px solid #ffa80066;background:linear-gradient(180deg,#ffa80014,#ffa80005);opacity:0;transform:translateY(6px);transition:opacity .6s,transform .6s}
+.saved.show{opacity:1;transform:none}.saved .k{font:700 9px "SF Mono",Menlo,monospace;letter-spacing:1.6px;color:#c9a689}
+.sbig{font:700 26px "SF Mono",Menlo,monospace;color:#ffa800;margin:4px 0 8px;text-shadow:0 0 14px #ffa80066}
+.srow{display:flex;justify-content:space-between;font-size:12.5px;padding:4px 0;border-top:.5px solid rgba(255,255,255,.08)}.srow b{font-family:"SF Mono",Menlo,monospace;color:#fff}
+.snote{margin-top:6px;font-size:10.5px;color:var(--dim)}
 .link{color:var(--dim);cursor:pointer;font-size:12px}
 
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -211,31 +216,34 @@ const SHOT=location.hash.endsWith('-shot');
 const CAT=JSON.parse(document.getElementById('cat').textContent);
 /* role stories: one piece of work across many sources, Mac and iPhone; played by the same dot as the other stories */
 CAT.flows.unshift(
- {id:'dev-day',title:'Developer: a task from Jira to done',payoff:'Five sources, one context. The agents knew what product said and what the team agreed, and nothing went out without your OK.',steps:[
-  {at:'inbox',dev:'mac',text:'09:10 · A task lands in Jira. Inbox puts it on top and says why: it blocks this week’s release.'},
-  {at:'meetings',dev:'mac',text:'11:00 · A call with product. Recorded and transcribed on your Mac: retry on timeouts, never on 4xx.'},
-  {at:'ideas',dev:'mac',text:'The decisions land in Ideas & Decisions, linked to the task.'},
-  {at:'people-memory',dev:'iphone',text:'12:40 · A colleague asks in Slack whether retries can double-pay. You answer from the iPhone; the thread joins the task in the graph.'},
-  {at:'targets',dev:'mac',text:'14:00 · One click makes a target. Its brief is already written from the task, the meeting and the thread.'},
-  {at:'workbench',dev:'mac',text:'14:20 · Agents start in your repo and ask the graph through MCP what product said about 4xx.'},
-  {at:'inbox',dev:'iphone',text:'16:05 · An agent asks before it changes the payout schema. You approve from the iPhone in a second.'},
-  {at:'chat',dev:'mac',text:'17:30 · From the chat: update the Confluence page and tell QA in Jira what to test. Both go out after your OK.'}]},
- {id:'pm-day',title:'Product manager: a customer call becomes a plan',payoff:'What the customer said, what was decided and what got planned stay linked. Next quarter you can still ask why.',steps:[
-  {at:'your-day',dev:'iphone',text:'08:40 · Your day on the iPhone, on the way in: three launch threads and a customer call at ten.'},
-  {at:'meetings',dev:'mac',text:'10:00 · The customer call is recorded on your Mac. They ask for EU invoicing first.'},
-  {at:'ideas',dev:'mac',text:'It lands as an idea with the quote, on the customer’s page too.'},
-  {at:'people-memory',dev:'mac',text:'The graph flags that it contradicts last week’s decision, “US first”, with both sources.'},
-  {at:'chat',dev:'mac',text:'13:00 · You ask “what did we promise ACME?” The answer cites the call, the thread and the contract page.'},
-  {at:'targets',dev:'mac',text:'15:00 · You record the decision; a target follows and the issues go to Linear.'},
-  {at:'digests',dev:'iphone',text:'18:30 · The recap on your iPhone: one decision changed, one issue still unassigned.'}]},
- {id:'lead-day',title:'Team lead: a team in sync, a night shift running',payoff:'Three screens instead of ten channels, and the agents work while you sleep.',steps:[
-  {at:'catch-up',dev:'mac',text:'09:00 · Catch-up: what happened since Friday, each item linked to its message.'},
-  {at:'reactions',dev:'iphone',text:'10:30 · You react 👀 to a Slack message on the iPhone; it becomes an inbox item with the thread.'},
-  {at:'meetings',dev:'mac',text:'12:00 · Before a 1:1, prep shows what this person shipped, promised and asked for this month.'},
-  {at:'tracks',dev:'mac',text:'15:00 · Tracks show two teams answering the same question differently.'},
-  {at:'automations',dev:'mac',text:'19:00 · Automations start the night jobs.'},
-  {at:'workbench',dev:'mac',text:'Agents work through the board; Watchman answers routine asks the way you would.'},
-  {at:'your-day',dev:'iphone',text:'08:30 · Morning, on the iPhone: three branches ready for review and one ask waiting.'}]});
+ {id:'dev-day',title:'Developer: a task from Jira to done',payoff:'Five sources, one context. Nobody re-explained the task, and nothing went out without your OK.',
+  saved:[['Context hunting','45 min'],['App switches','23'],['Re-explaining the task','0 times']],steps:[
+  {at:'inbox',dev:'mac',src:['jira'],save:5,text:'09:10 · A task lands in Jira. Inbox puts it on top and says why it matters.'},
+  {at:'meetings',dev:'mac',src:['calendar'],save:10,text:'11:00 · A call with product, recorded and transcribed on your Mac.'},
+  {at:'ideas',dev:'mac',save:10,text:'The decisions from the call are saved and linked to the task.'},
+  {at:'people-memory',dev:'iphone',src:['slack'],save:10,text:'12:40 · The team discusses it in Slack. You reply from the iPhone; the thread joins the task’s context.'},
+  {at:'targets',dev:'mac',save:15,text:'14:00 · The task becomes a target, with a brief written from everything so far.'},
+  {at:'workbench',dev:'mac',out:['github'],save:20,text:'14:20 · Agents build it in your repo, with the whole context at hand.'},
+  {at:'inbox',dev:'iphone',save:5,text:'16:05 · An agent asks before a risky change. You approve from the iPhone.'},
+  {at:'chat',dev:'mac',out:['confluence','jira'],save:15,text:'17:30 · Watchtower drafts the doc update and the testing notes. They go to Confluence and Jira after your OK.'}]},
+ {id:'pm-day',title:'Product manager: a customer call becomes a plan',payoff:'What the customer said, what was decided and what got planned stay linked. Next quarter you can still ask why.',
+  saved:[['Notes and follow-ups','40 min'],['Searching old threads','30 min'],['Conflicting decisions caught','1']],steps:[
+  {at:'your-day',dev:'iphone',src:['mail','slack','calendar'],save:10,text:'08:40 · Your day on the iPhone, on the way in: what moved overnight and what is waiting for you.'},
+  {at:'meetings',dev:'mac',src:['calendar'],save:15,text:'10:00 · A customer call, recorded and transcribed on your Mac.'},
+  {at:'ideas',dev:'mac',save:10,text:'Their request is saved as an idea, with the quote and who asked.'},
+  {at:'people-memory',dev:'mac',save:10,text:'The graph notices it contradicts an earlier decision and shows both sources.'},
+  {at:'chat',dev:'mac',save:15,text:'13:00 · You ask what was promised to this customer. The answer cites the call and the threads.'},
+  {at:'targets',dev:'mac',out:['linear'],save:10,text:'15:00 · You record the decision; a target follows and the issues go to Linear.'},
+  {at:'digests',dev:'iphone',save:5,text:'18:30 · The recap on your iPhone: what changed today and what is still open.'}]},
+ {id:'lead-day',title:'Team lead: a team in sync, a night shift running',payoff:'Three screens instead of ten channels, and the agents work while you sleep.',
+  saved:[['Reading channels','1 h 10 min'],['1:1 prep','20 min'],['Agent hours overnight','6 h']],steps:[
+  {at:'catch-up',dev:'mac',src:['slack','mail'],save:30,text:'09:00 · Catch-up: what happened since you were last in, each item linked to its message.'},
+  {at:'reactions',dev:'iphone',src:['slack'],save:5,text:'10:30 · You react to a Slack message on the iPhone; it becomes an inbox item with the thread.'},
+  {at:'meetings',dev:'mac',src:['calendar'],save:20,text:'12:00 · Before a 1:1, prep shows what this person shipped, promised and asked for.'},
+  {at:'tracks',dev:'mac',save:15,text:'15:00 · Tracks show where two teams drift apart on the same topic.'},
+  {at:'automations',dev:'mac',save:10,text:'19:00 · Automations start the night jobs.'},
+  {at:'workbench',dev:'mac',out:['github'],save:0,text:'Agents work through the board; Watchman answers routine asks the way you would.'},
+  {at:'your-day',dev:'iphone',save:10,text:'08:30 · Morning, on the iPhone: what the agents finished and one ask waiting.'}]});
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const Z=[
@@ -714,29 +722,56 @@ function playFlow(fi){stopFlow();const f=CAT.flows[fi],run={stop:false};flowRun=
  side.innerHTML=`<span class="tag" style="background:#2c3550;color:#9db7ff">Story</span><h2>${esc(f.title)}</h2>
  <div class="steps" style="margin-top:12px">${f.steps.map((s,i)=>{const z=zoneOf(at(s.at));return`<div class="step"><span class="n" style="background:${z?z.hex:'#9db7ff'}">${i+1}</span><span class="t"><span class="w">${esc(nameOf(s.at))}${z?' · '+z.n:''}${s.dev?`<i class="dvb ${s.dev}">${s.dev==='mac'?'⌘ MAC':'▯ IPHONE'}</i>`:''}</span>${esc(s.text)}</span></div>`}).join('')}</div>
  <div class="payoff" id="payoff">${esc(f.payoff)}</div>
+ ${f.saved?`<div class="saved" id="saved"><div class="k">WHAT YOU SAVED TODAY</div><div class="sbig">${f.steps.reduce((x,s)=>x+(s.save||0),0)>=60?Math.floor(f.steps.reduce((x,s)=>x+(s.save||0),0)/60)+' h '+f.steps.reduce((x,s)=>x+(s.save||0),0)%60+' min':f.steps.reduce((x,s)=>x+(s.save||0),0)+' min'}</div>${f.saved.map(([k,v])=>`<div class="srow"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}<div class="snote">An illustration of a typical day, not a measurement.</div></div>`:''}
  <div class="row"><button class="btn" id="replay">↻ Replay</button><button class="btn" id="other">Other stories</button></div>`;
  side.querySelector('#replay').onclick=()=>playFlow(fi);side.querySelector('#other').onclick=()=>flowList();
  const touched=new Set(f.steps.map(s=>at(s.at)));
  svg.querySelectorAll('.node').forEach(n=>n.classList.toggle('faded',!touched.has(n.dataset.id)));
  svg.querySelectorAll('.sector').forEach(s=>s.classList.remove('faded'));
- let d=`M${pts[0][0]},${pts[0][1]}`;for(let i=1;i<pts.length;i++){const[a,b]=[pts[i-1],pts[i]];if(a===b)continue;const mx=(a[0]+b[0])/2+(CY-(a[1]+b[1])/2)*.18,my=(a[1]+b[1])/2+((a[0]+b[0])/2-CX)*.18;d+=`Q${mx},${my} ${b[0]},${b[1]}`;}
- const trail=el('path',{d,fill:'none',stroke:'#ffffff','stroke-opacity':.55,'stroke-width':2.2,filter:'url(#glow)'},gFlow);
- const L=trail.getTotalLength();trail.style.strokeDasharray=L;trail.style.strokeDashoffset=L;
- const dot=el('circle',{r:9,fill:'#fff',filter:'url(#glow)'},gFlow);
- const ring=el('circle',{r:12,fill:'none',stroke:'#fff','stroke-width':2,class:'pulse'},gFlow);
+ /* pinball: the ball never enters a module — it hits the rim, the module lights up like a bumper, and it bounces off from the same point */
+ const ids=f.steps.map(s=>at(s.at));const RR=ids.map(id=>+(gNodes.querySelector(`[data-id="${id}"] .disc`)?.getAttribute('r')||34)+2);
+ const nrm=(x,y)=>{const l=Math.hypot(x,y)||1;return[x/l,y/l];};
+ const hitPt=k=>{const c=pts[k];let v=[0,0];let p=k-1;while(p>=0&&pts[p]===c)p--;let q=k+1;while(q<pts.length&&pts[q]===c)q++;
+   if(p>=0){const u=nrm(pts[p][0]-c[0],pts[p][1]-c[1]);v[0]+=u[0];v[1]+=u[1];}if(q<pts.length){const u=nrm(pts[q][0]-c[0],pts[q][1]-c[1]);v[0]+=u[0];v[1]+=u[1];}
+   if(Math.hypot(...v)<.15){const u=nrm(pts[q<pts.length?q:p][0]-c[0],pts[q<pts.length?q:p][1]-c[1]);v=[-u[1],u[0]];}
+   const u=nrm(...v);return[c[0]+u[0]*RR[k],c[1]+u[1]*RR[k]];};
+ const H=pts.map((_,k)=>hitPt(k));
+ let d=`M${H[0]}`;const acc=[0];const probe=el('path',{fill:'none'},gFlow);
+ for(let k=1;k<pts.length;k++){if(pts[k]!==pts[k-1])d+=`L${H[k]}`;probe.setAttribute('d',d);acc.push(probe.getTotalLength());}probe.remove();
+ const trail=el('path',{d,fill:'none',stroke:'#ffffff','stroke-opacity':.5,'stroke-width':2,'stroke-linejoin':'round',filter:'url(#glow)'},gFlow);
+ const L=Math.max(1,trail.getTotalLength());trail.style.strokeDasharray=L;trail.style.strokeDashoffset=L;
+ const gSrc=el('g',{},gFlow);
+ const dot=el('circle',{r:8,fill:'#fff',filter:'url(#glow)'},gFlow);
+ const ring=el('circle',{r:11,fill:'none',stroke:'#fff','stroke-width':2,class:'pulse'},gFlow);
+ /* score: minutes saved so far, like a pinball display */
+ const sc=el('g',{},gFlow);el('rect',{x:20,y:24,width:150,height:50,rx:4,fill:'#120a1acc',stroke:'#ffa800','stroke-opacity':.6},sc);
+ const scT=(y,t,o)=>{const e=el('text',{x:32,y,'font-family':'"SF Mono",Menlo,monospace','font-size':o.fs,'font-weight':700,'letter-spacing':o.ls||0},sc);e.textContent=t;e.style.fill=o.fill;return e;};
+ scT(40,'TIME SAVED',{fs:8,ls:1.6,fill:'#c9a689'});const scV=scT(64,'0 MIN',{fs:20,fill:'#ffa800'});let score=0;
  const stepsEl=side.querySelectorAll('.step');
- /* segment lengths along the path for each step */
- const probe=document.createElementNS(NS,'path');let acc=[0];{let dd=`M${pts[0][0]},${pts[0][1]}`;for(let i=1;i<pts.length;i++){const[a,b]=[pts[i-1],pts[i]];if(a!==b){const mx=(a[0]+b[0])/2+(CY-(a[1]+b[1])/2)*.18,my=(a[1]+b[1])/2+((a[0]+b[0])/2-CX)*.18;dd+=`Q${mx},${my} ${b[0]},${b[1]}`;}probe.setAttribute('d',dd);gFlow.appendChild(probe);acc.push(probe.getTotalLength());probe.remove();}}
+ const XT={...EXT,github:['⑂','GitHub','#cfc6dc']};
+ const ports=k=>{gSrc.innerHTML='';const st=f.steps[k],id=ids[k],c=pts[k];if(id==='center')return;
+   const list=[...(st.src||[]).map(x=>[x,1]),...(st.out||[]).map(x=>[x,0])];const base=Math.atan2(c[1]-CY,c[0]-CX)*180/Math.PI;
+   list.forEach(([x,inb],j)=>{const[g,n,col]=XT[x]||['•',x,'#cfc6dc'];let ang=base+(j-(list.length-1)/2)*15;Z.forEach(z=>{const mid=(z.a0+z.a1)/2;let d=((ang-mid)%360+540)%360-180;if(Math.abs(d)<11)ang=mid+(d>=0?11:-11)+(j-(list.length-1)/2)*15*0;});const P=pt(R1+6,ang),Lb=pt(R1+30,ang);
+    const u=nrm(P[0]-c[0],P[1]-c[1]);const E=[c[0]+u[0]*RR[k],c[1]+u[1]*RR[k]];const pd=inb?`M${P}L${E}`:`M${E}L${P}`;
+    el('path',{d:pd,stroke:col,'stroke-width':1.3,'stroke-opacity':.55,'stroke-dasharray':'3 4',fill:'none'},gSrc);
+    for(let m=0;m<3;m++){const b=el('circle',{r:3.4,fill:col,filter:'url(#glow)'},gSrc);el('animateMotion',{dur:'.9s',repeatCount:'indefinite',begin:`${(m*.3).toFixed(1)}s`,path:pd},b);}
+    el('circle',{cx:P[0],cy:P[1],r:5.5,fill:'#120a1a',stroke:col,'stroke-width':1.6},gSrc);
+    const tw=n.length*6.6+24,right=Lb[0]>=CX,rx=right?Lb[0]-4:Lb[0]-tw+4;el('rect',{x:rx,y:Lb[1]-10,width:tw,height:20,rx:3,fill:'#120a1add',stroke:col,'stroke-opacity':.75},gSrc);
+    const t1=el('text',{x:rx+7,y:Lb[1]+4,'font-size':10,'font-weight':700},gSrc);t1.textContent=g;t1.style.fill=col;
+    const t2=el('text',{x:rx+19,y:Lb[1]+4,'font-size':10.5,'font-weight':600},gSrc);t2.textContent=(inb?'':'→ ')+n;t2.style.fill='#f3eef7';});};
  let i=0;const place=l=>{const p=trail.getPointAtLength(l);dot.setAttribute('cx',p.x);dot.setAttribute('cy',p.y);ring.setAttribute('cx',p.x);ring.setAttribute('cy',p.y);trail.style.strokeDashoffset=L-l;};
- const mark=k=>{stepsEl.forEach((e,j)=>{e.classList.toggle('now',j===k);e.classList.toggle('done',j<k);});const z=zoneOf(at(f.steps[k].at));dot.setAttribute('fill',z?z.hex:'#fff');ring.setAttribute('stroke',z?z.hex:'#fff');
-   const n=gNodes.querySelector(`[data-id="${at(f.steps[k].at)}"] .disc`);if(n){n.setAttribute('r',at(f.steps[k].at)==='center'?66:44);setTimeout(()=>n.setAttribute('r',at(f.steps[k].at)==='center'?58:34),900);}
+ const mark=k=>{stepsEl.forEach((e,j)=>{e.classList.toggle('now',j===k);e.classList.toggle('done',j<k);});const id=ids[k],z=zoneOf(id),col=z?z.hex:'#fff';dot.setAttribute('fill',col);ring.setAttribute('stroke',col);
+   const n=gNodes.querySelector(`[data-id="${id}"] .disc`);if(n){const r0=RR[k]-2;n.setAttribute('r',r0+7);setTimeout(()=>n.setAttribute('r',r0),260);
+     const b=el('circle',{cx:pts[k][0],cy:pts[k][1],r:RR[k],fill:'none',stroke:col,'stroke-width':3,filter:'url(#glow)'},gFlow);b.style.transformBox='fill-box';b.style.transformOrigin='center';
+     b.animate([{transform:'scale(1)',opacity:1},{transform:'scale(1.45)',opacity:0}],{duration:520,easing:'ease-out'}).onfinish=()=>b.remove();}
+   ports(k);score+=f.steps[k].save||0;scV.textContent=score>=60?`${Math.floor(score/60)} H ${String(score%60).padStart(2,'0')} MIN`:`${score} MIN`;
    stepsEl[k].scrollIntoView({behavior:'smooth',block:'nearest'});};
  place(0);mark(0);
- const go=()=>{if(run.stop)return;if(i>=pts.length-1){document.getElementById('payoff')?.classList.add('show');stepsEl.forEach(e=>e.classList.add('done'));return;}
-   const a=acc[i],b=acc[i+1],t0=performance.now(),ms=Math.max(500,(b-a)*3.2);
-   const tick=now=>{if(run.stop)return;const t=Math.min(1,(now-t0)/ms),e=t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;place(a+(b-a)*e);if(t<1)requestAnimationFrame(tick);else{i++;mark(i);setTimeout(go,1500);}};
+ const go=()=>{if(run.stop)return;if(i>=pts.length-1){setTimeout(()=>{if(run.stop)return;gSrc.innerHTML='';document.getElementById('payoff')?.classList.add('show');document.getElementById('saved')?.classList.add('show');stepsEl.forEach(e=>e.classList.add('done'));},700);return;}
+   const a=acc[i],b=acc[i+1],t0=performance.now(),ms=Math.max(320,(b-a)*1.3);
+   const tick=now=>{if(run.stop)return;const t=Math.min(1,(now-t0)/ms),e=1-Math.pow(1-t,2.2);place(a+(b-a)*e);if(t<1)requestAnimationFrame(tick);else{i++;mark(i);setTimeout(go,900);}};
    requestAnimationFrame(tick);};
- setTimeout(go,1300);}
+ setTimeout(go,700);}
 
 /* ---------- start ---------- */
 const h=location.hash.slice(1).replace(/-shot$/,'');if(h.startsWith('life-'))FORCE=h.slice(5).replace('-chaos','');if(SHOT&&FORCE&&FORCE!=='core'){ST[FORCE].gw=1;ST[FORCE].on=true;const T0=performance.now();for(let i=0;i<260;i++)LIFE[FORCE].draw(1,0,T0-(260-i)*16.7);}
