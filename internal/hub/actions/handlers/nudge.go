@@ -68,13 +68,15 @@ var NudgeTable = map[string][]slices.Kind{
 		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindOrchestratorChat},
 	"tune_cancel":       {slices.KindTuneFeed},
 	"tune_feed_request": {slices.KindTuneFeed},
-	// Watchman mode: a hand-over may also make a target and bind the session
-	// to it.
-	"watchman_hand_over":      {slices.KindWatchmanSession, "terminal_session", "workbench", "workbench_target"},
-	"watchman_take_back":      {slices.KindWatchmanSession},
-	"watchman_undo_take_back": {slices.KindWatchmanSession},
-	"watchman_goal_set":       {slices.KindWatchmanSession},
-	"watchman_chat_start":     {slices.KindTuneFeed},
+	// Watchman mode: a hand-over, or a goal edit of a session armed on no
+	// target, may also make a target and bind the session to it.
+	"watchman_hand_over":        {slices.KindWatchmanSession, "terminal_session", "workbench", "workbench_target"},
+	"watchman_goal_edit":        {slices.KindWatchmanSession, "terminal_session", "workbench", "workbench_target"},
+	"watchman_instruction_edit": {slices.KindWatchmanSession},
+	"watchman_take_back":        {slices.KindWatchmanSession},
+	"watchman_undo_take_back":   {slices.KindWatchmanSession},
+	"watchman_goal_set":         {slices.KindWatchmanSession},
+	"watchman_chat_start":       {slices.KindTuneFeed},
 	// The draft answers in the echo (EchoOnlyKinds).
 	"watchman_goal_draft": {},
 }

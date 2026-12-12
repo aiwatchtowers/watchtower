@@ -102,7 +102,27 @@ enum ActionSummary {
         case .watchmanAct, .tuneTurn:
             return item.kind == .tuneTurn ? orchestratorTurn(item.params) ?? fallback : watchman(item.params, snapshot: snapshot)
         default:
-            return fallback
+            return watchmanMode(item, entity: entity, snapshot: snapshot) ?? fallback
+        }
+    }
+
+    /// The Watchman mode's kinds (hand-over, its edits, take back, its undo, the goal); nil for any other kind.
+    private static func watchmanMode(_ item: OutboxItem, entity: Int64?, snapshot: WorkbenchReplicaSnapshot) -> String? {
+        switch item.kind {
+        case .watchmanHandOver:
+            return "Hand \(session(entity, snapshot)) to Watchman"
+        case .watchmanGoalEdit:
+            return "Change Watchman's goal on \(session(entity, snapshot))"
+        case .watchmanInstructionEdit:
+            return "Change Watchman's instruction on \(session(entity, snapshot))"
+        case .watchmanTakeBack:
+            return "Take back \(session(entity, snapshot))"
+        case .watchmanUndoTakeBack:
+            return "Hand \(session(entity, snapshot)) back to Watchman"
+        case .watchmanGoalSet:
+            return "Set the goal of \(target(entity, snapshot))"
+        default:
+            return nil
         }
     }
 

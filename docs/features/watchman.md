@@ -293,10 +293,41 @@ Both are idempotent and check the caller themselves: a socket caller must be the
 - **Mac model**: `WatchmanProjectSetupModel`, one per workbench (`WatchmanCenter.setup(workbench:)`), reads the database and writes through the CLI verbs; `merged(item:anyway:)` backs the card's gestures. The section's Goal keeps its direct compare-and-set write. Copy in `WatchmanSetupCopy` and `WatchmanSettingsCopy`.
 - **iPhone** (`WatchmanSetupCardView`, `WatchmanSettingsView`, `WatchmanSettingsCenter`; Kit `WatchmanSettingsModel`, `WatchmanFieldSaves`): **Who merges?** (**Me** / **Tasks: Watchman** / **All: Watchman**) and **Goal**; limits and learning are read-only. A save shows at once and rolls back on a refusal or after 10 minutes with no answer. Nothing is editable before the first record arrives.
 - The Watchman tab (#2731) hosts the Mac views and draws the owner-merge card.
+- **iPhone session mode** (#2732 Task 10; wire in [go-hub.md](go-hub.md) "Watchman from the phone"). Kit
+  `WatchmanSession` decodes the `watchman_session-<session>` record; `WatchmanSessionViewModel` (one per session,
+  `WatchmanSessionCenter` on the phone) and `WatchmanGoalForm` hold the screen. `SessionScreen` replaces the bare
+  workchat everywhere a session opens: the **Watchman chat** (`WatchmanChatView`: a status card over the target's
+  `watchman_goal` chat on the Tune path, composer "Message Watchman…") while the session is armed with a goal, else
+  the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed; the toolbar's **◈**
+  (while armed) opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** (the record's
+  `journal`: today's finished items this session raised itself, merges left out, 50 per session —
+  `watchmangoal.LoadJournals`, one query per build; the progress timeline is the goal's, shared by its sessions,
+  `TestWatchmanSessionSlice_JournalIsTheSessionsOwn`; a read journal is a list, `[]` for nothing today, and a failed
+  read or an older tower sends no field, which the phone shows as "Journal unavailable", never the shared timeline —
+  `TestWatchmanSessionSlice_JournalAbsentOnlyWhenUnread`) and **Take back** (an 8 s toast; its **Undo** only within 30 s
+  of the applied take-back, `taken_at` sent back unchanged). Drill-ins
+  (Progress, task, criterion) hang off the session screen, so a take-back elsewhere keeps them open and they say
+  "gone" when their item leaves the record. A reached goal shows **Finish** / **New goal…** / **Progress** over the
+  workchat. An armed session with no goal stays in the workchat and opens **Goal and criteria…** as
+  `watchman_goal_edit`; **Instruction…** sends `watchman_instruction_edit` (go-hub.md, Watchman kinds). A session held
+  through a target above it shows that target's goal (`watchmangoal.ShownGoalTarget`, the Mac's `shownGoalTarget`)
+  with that goal's progress and Watchman chat, and opens the Watchman screen; **Goal and criteria…** then writes that
+  target's goal. The chat pane is keyed on the shown goal's target, so a move starts the new chat. After **Take
+  back**, a session still held through a target above gets the Mac's "#N is still handed over…" line instead of the
+  **Undo** toast; the toast shows 8 s, its Undo only until 30 s after the applied Take back (the tower keeps it 38 s); later, none.
+- **Merging on the phone's hand-over.** The sheet never arms past a merging choice nobody made: `merging` unset →
+  the sheet asks **Who merges on this project** and sends `auto_merge`, no pick means no **Hand over**; `merging`
+  stored → read-only, nothing sent; no `merging` (an older Mac, unreadable) → no **Hand over**, one line says why.
+  Go's `HandOver` does not check it yet: a setting stored elsewhere between the phone's send and Go's write wins
+  over the pick (check planned after Task 12a).
+- **Who wins on the phone.** The record is the truth: a hand-over, take-back or goal written on the Mac, the CLI or
+  the daemon (goal reached) moves the screen when the record arrives. A goal edit carries the revision it was made
+  on; an older one is refused `stale` and the sheet says "Changed elsewhere — reload". A refusal that lands after
+  the sheet closed shows over the screen with the hub's message, and **Dismiss** drops the outbox row.
 
 ## The goal's chat: how a turn is built (#2732)
 
-`ai query --persist --compose watchman_goal` (`composeKinds`, `cmd/ai_query_compose.go`) runs a turn of a target's Watchman chat (`context_type = 'watchman_goal'`, `context_id` = the target). `watchmangoal.Compose` builds both prompts from the database and writes nothing. With `--tools chat --surface watchman` the turn has three tools; without it, none and no MCP server. A turn sent from the iPhone has none (`composedChats`, `internal/hub/tune_runner.go`).
+`ai query --persist --compose watchman_goal` (`composeKinds`, `cmd/ai_query_compose.go`) runs a turn of a target's Watchman chat (`context_type = 'watchman_goal'`, `context_id` = the target). `watchmangoal.Compose` builds both prompts from the database and writes nothing. With `--tools chat --surface watchman` the turn has three tools; without it, none and no MCP server. A turn sent from the iPhone has the same three (`composedChats`, `internal/hub/tune_runner.go`); its cards are answered over `inbox_act` (`go-hub.md`, "Watchman from the phone").
 
 - **Three tools, nothing else** (`ChatTools`, AGENT-04, ask #2332): `watchman_goal_set`, `watchman_instruction_set`, `watchman_agent_line`. Each call is a proposal that only the owner's Approve runs. The surface is a row of `narrowSurfaces` (`internal/tools/surfaces.go`): no shared tool, `get_action`, Quick Connection, connector, built-in or folder is mounted there. Claude or Codex only; on runtime B the turn is refused.
 - **Binding.** The conversation must be the Watchman chat of the target in `--context-id` (`checkNarrowContext`). The same check refuses that conversation on every other surface, in `mcp --chat`, `ai query` and `ai session`, so its turn never gets another surface's tools. Approve checks again in its own transaction: a deleted target, chat or session, or a session that moved to another target, fails the card and writes nothing.

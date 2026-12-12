@@ -197,3 +197,89 @@ final class WatchmanMergePickerTests: XCTestCase {
         root.subviews.flatMap { ($0 as? V).map { [$0] } ?? views(type, in: $0) }
     }
 }
+
+/// Who approves: a row per document, Me | Watchman, on the narrowest iPhone.
+@MainActor
+final class WatchmanReviewRowsTests: XCTestCase {
+    private static let narrowWidth: CGFloat = 310
+
+    /// The record as the tower writes it feeds the card (unset ones, pre-filled) and the section (stored ones only);
+    /// an older tower's record shows neither.
+    func testTheSetupRecordFeedsTheCardAndTheSection() {
+        let model = WatchmanSetupFixture(reviews: [nil, "me", nil]).model()
+        XCTAssertEqual(model.cardReviewDocs, [.design, .plan])
+        XCTAssertEqual(model.reviewChoice(.plan), .watchman, "the pre-fill")
+        XCTAssertEqual(model.reviewHint, "As on your other projects")
+        XCTAssertEqual(model.review(.spec), .me)
+        XCTAssertNil(model.review(.design), "unset: no segment in the section")
+        let older = WatchmanSetupFixture().model()
+        XCTAssertFalse(older.showsReviews)
+        XCTAssertEqual(older.cardReviewDocs, [])
+    }
+
+    func testEveryRowIsNamedAndItsSegmentsAreWhole() throws {
+        let (window, controls) = try host(WatchmanReviewRows(docs: WatchmanReviewDoc.allCases, selection: { _ in .me }, select: { _, _ in }))
+        defer { window.isHidden = true }
+        XCTAssertEqual(controls.map(\.accessibilityLabel), ["Design", "Spec", "Plan"])
+        for control in controls {
+            XCTAssertEqual(control.bounds.width, WatchmanReviewRows.segmentsWidth, accuracy: 1)
+            let labels = Self.views(UILabel.self, in: control).filter { $0.text?.isEmpty == false }
+            XCTAssertEqual(Set(labels.compactMap(\.text)), ["Me", "Watchman"])
+            for label in labels {
+                XCTAssertGreaterThanOrEqual(label.bounds.width + 0.5, label.intrinsicContentSize.width, "\(label.text ?? "") is cut")
+            }
+        }
+    }
+
+    func testATapPicksItsDocumentsValue() throws {
+        var picked: [String] = []
+        let (window, controls) = try host(WatchmanReviewRows(docs: [.spec, .plan], selection: { _ in .me }, select: {
+            picked.append("\($0.rawValue)=\($1.rawValue)")
+        }))
+        defer { window.isHidden = true }
+        controls[1].selectedSegmentIndex = 1
+        controls[1].sendActions(for: .valueChanged)
+        controls[0].selectedSegmentIndex = 0
+        controls[0].sendActions(for: .valueChanged)
+        XCTAssertEqual(picked, ["plan=watchman", "spec=me"])
+    }
+
+    /// A save refused before the next render: the stored value never changed for SwiftUI, and the segment goes back.
+    func testAPickThatDoesNotStandGoesBack() throws {
+        let (window, controls) = try host(WatchmanReviewRows(docs: [.design], selection: { _ in .me }, select: { _, _ in }))
+        defer { window.isHidden = true }
+        let control = try XCTUnwrap(controls.first)
+        control.selectedSegmentIndex = 1
+        control.sendActions(for: .valueChanged)
+        for _ in 0..<HostedStack.maxTurns where control.selectedSegmentIndex != 0 {
+            CATransaction.flush()
+            RunLoop.main.run(mode: .default, before: .distantPast)
+        }
+        XCTAssertEqual(control.selectedSegmentIndex, 0)
+    }
+
+    /// An unset one in the section picks no segment; a locked row takes no tap.
+    func testUnsetPicksNoSegmentAndLockedRowsAreDisabled() throws {
+        let unset: (WatchmanReviewDoc) -> WatchmanReviewer? = { _ in nil }
+        let (window, controls) = try host(WatchmanReviewRows(docs: [.plan], selection: unset, isEnabled: false) { _, _ in })
+        defer { window.isHidden = true }
+        let control = try XCTUnwrap(controls.first)
+        XCTAssertEqual(control.selectedSegmentIndex, UISegmentedControl.noSegment)
+        XCTAssertFalse(control.isEnabled)
+    }
+
+    private func host(_ rows: WatchmanReviewRows) throws -> (UIWindow, [UISegmentedControl]) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: rows.frame(width: Self.narrowWidth))
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let controls = Self.views(UISegmentedControl.self, in: window)
+        controls.forEach { $0.layoutIfNeeded() }
+        return (window, controls)
+    }
+
+    private static func views<V: UIView>(_ type: V.Type, in root: UIView) -> [V] {
+        root.subviews.flatMap { ($0 as? V).map { [$0] } ?? views(type, in: $0) }
+    }
+}

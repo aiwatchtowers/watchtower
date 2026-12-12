@@ -41,6 +41,9 @@ public struct WatchmanSetup: Equatable, Sendable {
     public var armed: Bool
     public var limits: [WatchmanLimit]
     public var learningLine: String
+    /// Who approves the design, the spec and the plan; nil = the record does not carry them (an older tower), so
+    /// nothing is shown or saved for them.
+    public var reviews: WatchmanReviews?
 
     public init(
         goal: String = "",
@@ -50,7 +53,8 @@ public struct WatchmanSetup: Equatable, Sendable {
         preFillHint: String = "",
         armed: Bool = false,
         limits: [WatchmanLimit] = [],
-        learningLine: String = ""
+        learningLine: String = "",
+        reviews: WatchmanReviews? = nil
     ) {
         self.goal = goal
         self.autoMerge = autoMerge
@@ -60,6 +64,7 @@ public struct WatchmanSetup: Equatable, Sendable {
         self.armed = armed
         self.limits = limits
         self.learningLine = learningLine
+        self.reviews = reviews
     }
 
     /// The project's own merge value; nil while the default is in force.
@@ -78,7 +83,8 @@ public struct WatchmanSetup: Equatable, Sendable {
             preFillHint: wire.watchman.preFillHint ?? "",
             armed: wire.watchman.armed,
             limits: (wire.watchman.limits ?? []).map { WatchmanLimit(id: $0.id, pattern: $0.pattern) },
-            learningLine: wire.watchman.learningLine ?? ""
+            learningLine: wire.watchman.learningLine ?? "",
+            reviews: wire.reviews
         )
     }
 
@@ -93,10 +99,33 @@ public struct WatchmanSetup: Equatable, Sendable {
             let armed: Bool
             let limits: [Limit]?
             let learningLine: String?
+            let reviewPreFill: ReviewPreFill?
         }
 
         struct Settings: Decodable {
             let autoMerge: Setting
+            let reviewDesign: Setting?
+            let reviewSpec: Setting?
+            let reviewPlan: Setting?
+        }
+
+        struct ReviewPreFill: Decodable {
+            let design: String?
+            let spec: String?
+            let plan: String?
+            let hint: String?
+        }
+
+        var reviews: WatchmanReviews? {
+            let settings = watchman.settings, preFill = watchman.reviewPreFill
+            return WatchmanReviews({ doc in
+                let (setting, fill): (Setting?, String?) = switch doc {
+                case .design: (settings.reviewDesign, preFill?.design)
+                case .spec: (settings.reviewSpec, preFill?.spec)
+                case .plan: (settings.reviewPlan, preFill?.plan)
+                }
+                return setting.map { .init(value: $0.value, source: $0.source, preFill: fill) }
+            }, hint: preFill?.hint)
         }
 
         struct Setting: Decodable {
@@ -119,7 +148,8 @@ public protocol WatchmanSetupReading: AnyObject {
     func observeSetup(workbenchID: Int64, onChange: @escaping @MainActor (Data?) -> Void) -> AnyObject
 }
 
-/// `watchman_act` carrying `watchman.settings_set`. A nil `goal` leaves the goal alone; "" clears it.
+/// `watchman_act` carrying `watchman.settings_set`. A nil `goal` leaves the goal alone; "" clears it. `settings`
+/// carries who approves, only the keys being saved, all in the same transaction as the merge value and the goal.
 public struct WatchmanSettingsSetParams: ActionParams {
     public static let actionKind = ActionKind.watchmanAct
     public static let commandName = "watchman.settings_set"
@@ -134,19 +164,45 @@ public struct WatchmanSettingsSetParams: ActionParams {
         public let key: String?
         public let value: String?
         public let goal: String?
+        public let settings: Settings?
 
         enum CodingKeys: String, CodingKey {
             case requestID = "requestId"
             case workbenchID = "workbenchId"
-            case key, value, goal
+            case key, value, goal, settings
         }
     }
 
-    public init(requestID: String, workbenchID: Int64, autoMerge: WatchmanAutoMerge?, goal: String?) {
+    /// The review keys by name (`review_design`, …): a struct, so the relay coder's key conversion cannot rename them.
+    public struct Settings: Codable, Hashable, Sendable {
+        public let reviewDesign: WatchmanReviewer?
+        public let reviewSpec: WatchmanReviewer?
+        public let reviewPlan: WatchmanReviewer?
+
+        init?(_ reviews: [WatchmanReviewDoc: WatchmanReviewer]) {
+            guard !reviews.isEmpty else { return nil }
+            reviewDesign = reviews[.design]
+            reviewSpec = reviews[.spec]
+            reviewPlan = reviews[.plan]
+        }
+
+        var reviews: [WatchmanReviewDoc: WatchmanReviewer] {
+            WatchmanReviewChoices(design: reviewDesign, spec: reviewSpec, plan: reviewPlan).byDoc
+        }
+    }
+
+    public init(
+        requestID: String,
+        workbenchID: Int64,
+        autoMerge: WatchmanAutoMerge?,
+        reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:],
+        goal: String?
+    ) {
         command = Self.commandName
         params = Params(
             requestID: requestID, workbenchID: workbenchID,
-            key: autoMerge == nil ? nil : Self.autoMergeKey, value: autoMerge?.rawValue, goal: goal
+            key: autoMerge == nil ? nil : Self.autoMergeKey, value: autoMerge?.rawValue, goal: goal,
+            settings: Settings(reviews)
         )
     }
 
@@ -160,4 +216,6 @@ public struct WatchmanSettingsSetParams: ActionParams {
     var autoMerge: WatchmanAutoMerge? {
         params.key == Self.autoMergeKey ? params.value.map(WatchmanAutoMerge.init(wire:)) : nil
     }
+
+    var reviews: [WatchmanReviewDoc: WatchmanReviewer] { params.settings?.reviews ?? [:] }
 }

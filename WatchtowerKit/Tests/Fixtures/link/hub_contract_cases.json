@@ -2286,6 +2286,21 @@
       ]
     },
     {
+      "action_kind": "watchman_goal_edit",
+      "slice_kinds": [
+        "watchman_session",
+        "terminal_session",
+        "workbench",
+        "workbench_target"
+      ]
+    },
+    {
+      "action_kind": "watchman_instruction_edit",
+      "slice_kinds": [
+        "watchman_session"
+      ]
+    },
+    {
       "action_kind": "watchman_chat_start",
       "slice_kinds": [
         "tune_feed"

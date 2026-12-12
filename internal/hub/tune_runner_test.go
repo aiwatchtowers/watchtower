@@ -678,17 +678,22 @@ func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
 	}
 }
 
-// The Watchman chat mounts no tools on any provider, and no Tune purpose.
+// A Watchman chat's turn mounts its own surface, bound to the chat's target,
+// and has no Tune purpose; a provider that runs no CLI child gets no tools.
 func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
 	g := newTuneRunnerRig(t)
-	g.r.c.Provider = func() string { return "claude" }
-	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	argv := strings.Join(cmd.Args, " ")
-	if !strings.Contains(argv, "--compose watchman_goal") || strings.Contains(argv, "--tools") || strings.Contains(argv, "--purpose") {
-		t.Fatalf("argv %q", argv)
+	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": false} {
+		g.r.c.Provider = func() string { return provider }
+		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Join(cmd.Args, " ")
+		if !strings.Contains(argv, "--compose watchman_goal") || strings.Contains(argv, "--purpose") ||
+			strings.Contains(argv, "--tools chat --surface watchman --context-type watchman_goal --context-id 31") != tools ||
+			strings.Contains(argv, "--tools") != tools {
+			t.Errorf("%s: argv %q", provider, argv)
+		}
 	}
 	if got := slices.Sorted(maps.Keys(composedChats)); !slices.Equal(got, slices.Sorted(slices.Values(chatstore.ComposedContextTypes))) {
 		t.Fatalf("the hub runs %v, the chat store lists %v", got, chatstore.ComposedContextTypes)

@@ -216,7 +216,7 @@ extension ScreenshotTourTests {
     /// and a proposal the Mac already decided.
     @MainActor
     static func tuneSheet(inbox: InboxCenter, inputs: InboxInputs) -> InboxTuneSheet {
-        let chats = ChatsCenter(sender: ChatSender { _, _ in "tour" })
+        let chats = ChatsCenter(sender: ChatSender { _, _, _ in "tour" })
         let at = inputs.now
         let remember = ChatPart(
             kind: ChatPartKind.rememberMark, payload: .object(["rule": .string("keep replies short"), "outcome": .string("added")]),

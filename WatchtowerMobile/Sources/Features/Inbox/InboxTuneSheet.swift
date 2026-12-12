@@ -102,11 +102,7 @@ struct InboxTuneShot {
 /// regenerate or edit; Stop only on this phone's own turn; the proposals strip; Send held with "Waiting for your Mac…"
 /// while the Mac is away. A reply that ends after the sheet closed is in the record when it opens again (no push).
 struct InboxTuneSheet: View {
-    private static let style: any ChatUIStyle = PhoneChatStyle()
-
-    @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     let session: InboxTuneSession
     let chats: ChatsCenter
     let inbox: InboxCenter
@@ -114,19 +110,37 @@ struct InboxTuneSheet: View {
 
     var body: some View {
         NavigationStack {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                screen(
-                    gateInputs: shot?.gate ?? ChatsGateInputs.current(env, shot: nil, center: chats, now: context.date),
-                    inbox: shot?.inbox ?? InboxInputs.current(env, now: context.date)
-                )
-            }
-            .navigationTitle(TuneText.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(TuneText.close) { dismiss() }
+            TuneChatPane(session: session, chats: chats, inbox: inbox, shot: shot)
+                .navigationTitle(TuneText.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(TuneText.close) { dismiss() }
+                    }
                 }
-            }
+        }
+    }
+}
+
+/// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under a session's Watchman status
+/// card (`header`). It marks the session visible while it is on screen.
+struct TuneChatPane<Header: View>: View {
+    private static var style: any ChatUIStyle { PhoneChatStyle() }
+
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.openURL) private var openURL
+    let session: InboxTuneSession
+    let chats: ChatsCenter
+    let inbox: InboxCenter
+    var shot: InboxTuneShot?
+    @ViewBuilder var header: () -> Header
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            screen(
+                gateInputs: shot?.gate ?? ChatsGateInputs.current(env, shot: nil, center: chats, now: context.date),
+                inbox: shot?.inbox ?? InboxInputs.current(env, now: context.date)
+            )
         }
         .onAppear { session.setVisible(true) }
         .onDisappear { session.setVisible(false) }
@@ -145,6 +159,16 @@ struct InboxTuneSheet: View {
 
     @ViewBuilder
     private func screen(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
+        // The header is outside the gate: a session's status card and its Progress link stay when the chat is shut.
+        VStack(spacing: 0) {
+            header()
+            content(gateInputs: gateInputs, inbox: inputs)
+        }
+        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
+    }
+
+    @ViewBuilder
+    private func content(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
         Group {
             switch session.content {
             case .chat:
@@ -161,7 +185,6 @@ struct InboxTuneSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
     }
 
     private func chat(_ inputs: InboxInputs) -> some View {
@@ -179,7 +202,7 @@ struct InboxTuneSheet: View {
             proposals(tune?.proposals ?? [], inputs: inputs)
             // Labelled: a trailing closure would bind to `onAttach` (the paperclip), not to Send.
             let send = { session.send() }
-            ChatComposerView(model: session.composer, field: InboxTuneSession.fieldConfig, onSend: send)
+            ChatComposerView(model: session.composer, field: session.fieldConfig, onSend: send)
         }
         .onChange(of: session.composer.draft) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
@@ -256,5 +279,11 @@ struct InboxTuneButton: ViewModifier {
 extension View {
     func inboxTuneButton(folderID: Int64?) -> some View {
         modifier(InboxTuneButton(folderID: folderID))
+    }
+}
+
+extension TuneChatPane where Header == EmptyView {
+    init(session: InboxTuneSession, chats: ChatsCenter, inbox: InboxCenter, shot: InboxTuneShot?) {
+        self.init(session: session, chats: chats, inbox: inbox, shot: shot) { EmptyView() }
     }
 }

@@ -453,6 +453,7 @@ func TestWatchmanActGrant(t *testing.T) {
 	e := newWatchmanSessionEnv(t)
 	for kind, want := range map[string]string{
 		"watchman_hand_over": "permissions", "watchman_undo_take_back": "permissions", "watchman_goal_set": "typing",
+		"watchman_goal_edit": "permissions", "watchman_instruction_edit": "permissions",
 		"watchman_take_back": "", "watchman_goal_draft": "", "watchman_unknown": "never",
 	} {
 		for _, c := range []struct{ typing, permissions bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
@@ -464,7 +465,7 @@ func TestWatchmanActGrant(t *testing.T) {
 			}
 		}
 	}
-	if len(watchmanKindGrants) != 5 {
+	if len(watchmanKindGrants) != 7 {
 		t.Errorf("%d kinds in watchmanKindGrants", len(watchmanKindGrants))
 	}
 	e.grant(false, false)
@@ -535,6 +536,94 @@ func TestHubWatchmanHandOver_TakenBackElsewhere(t *testing.T) {
 	wantCode(t, finish(), "taken_back")
 	if e.armings() != 0 || e.scalar(`SELECT revision FROM watchman_goals WHERE target_id = ?`, target) != "1" {
 		t.Fatal("the hand-over wrote after the Take back")
+	}
+}
+
+// An edit of a session Watchman has (only_armed) that arrives after a Take
+// back arms nothing and leaves the goal and the instruction as they were.
+func TestHubWatchmanHandOver_OnlyArmed(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	edit := func(revision int, text string) map[string]any {
+		p := goalOf(target, revision)
+		p["instruction"], p["only_armed"] = text, true
+		return p
+	}
+	wantOutcome(t, e.act("watchman_hand_over", e.sid, edit(1, "Keep it short")), wire.StatusApplied, "")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "Keep it short" || e.armings() != 1 {
+		t.Fatalf("instruction %q, %d armed", got, e.armings())
+	}
+	revision := e.scalar(`SELECT revision FROM watchman_goals WHERE target_id = ?`, target)
+	e.takeBack()
+	wantCode(t, e.act("watchman_hand_over", e.sid, edit(2, "Too late")), "taken_back")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "Keep it short" || e.armings() != 0 ||
+		e.scalar(`SELECT revision FROM watchman_goals WHERE target_id = ?`, target) != revision {
+		t.Fatalf("the edit wrote after the Take back: instruction %q, %d armed", got, e.armings())
+	}
+	bad := goalOf(target, 2)
+	bad["only_armed"] = "yes"
+	wantOutcome(t, e.act("watchman_hand_over", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
+}
+
+// A goal edit is its own kind, so a hub that does not know it refuses it
+// instead of reading it as a hand-over: it writes the goal of a session
+// Watchman has and never arms one taken back.
+func TestHubWatchmanGoalEdit_NeverArms(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	out := e.act("watchman_goal_edit", e.sid, goalOf(target, 1))
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if out.Result["revision"] != 2 || e.armings() != 1 {
+		t.Fatalf("result %v, %d armed", out.Result, e.armings())
+	}
+	e.takeBack()
+	wantCode(t, e.act("watchman_goal_edit", e.sid, goalOf(target, 2)), "taken_back")
+	if e.armings() != 0 || e.scalar(`SELECT revision FROM watchman_goals WHERE target_id = ?`, target) != "2" {
+		t.Fatal("the edit wrote after the Take back")
+	}
+	bad := goalOf(target, 2)
+	bad["instruction"] = "Keep it short"
+	wantOutcome(t, e.act("watchman_goal_edit", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
+}
+
+// An instruction edit writes the session's instruction and nothing of its
+// goal: the revision, reached_at and the judge's due time stay, so another
+// editor of the goal is not refused as stale. A session taken back gets none.
+func TestHubWatchmanInstructionEdit_LeavesTheGoal(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	e.exec(`UPDATE watchman_goals SET reached_at = '2026-12-01T10:00:00Z', judge_due_at = NULL WHERE target_id = ?`, target)
+	goalRow := func() string {
+		return e.scalar(`SELECT revision || '|' || IFNULL(reached_at, '') || '|' || IFNULL(judge_due_at, '') || '|' || updated_at
+			FROM watchman_goals WHERE target_id = ?`, target)
+	}
+	before := goalRow()
+	edit := map[string]any{"instruction": "Keep it short"}
+	wantOutcome(t, e.act("watchman_instruction_edit", e.sid, edit), wire.StatusApplied, "")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "Keep it short" || goalRow() != before {
+		t.Fatalf("instruction %q, goal %s, was %s", got, goalRow(), before)
+	}
+	wantOutcome(t, e.act("watchman_instruction_edit", e.sid, map[string]any{"instruction": ""}), wire.StatusApplied, "")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "" {
+		t.Fatalf("an empty instruction left %q", got)
+	}
+	e.takeBack()
+	wantCode(t, e.act("watchman_instruction_edit", e.sid, edit), "taken_back")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", e.sid); got != "" || e.armings() != 0 {
+		t.Fatalf("the edit wrote after the Take back: %q", got)
+	}
+	// A finished session keeps its row (the Mac's Undo may need it), but an
+	// edit of it is refused as HandOver refuses it.
+	finished := e.agentSession()
+	e.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, '2026-12-01T00:00:00Z', 'phone')`, finished)
+	e.exec(`UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, finished)
+	wantCode(t, e.act("watchman_instruction_edit", finished, edit), "finished")
+	if got, _ := e.h.d.DB.WatchmanInstruction("session", finished); got != "" {
+		t.Fatalf("the edit wrote on a finished session: %q", got)
+	}
+	// Clearing is only "": a null is a client bug, never a silent clear.
+	for _, bad := range []map[string]any{{"instruction": 3}, {"instruction": nil}, {}} {
+		wantOutcome(t, e.act("watchman_instruction_edit", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
 	}
 }
 

@@ -58,3 +58,13 @@ The phone's Tune is the Mac panel's chat ([tuning-chat.md](tuning-chat.md)), rea
 - **Wire.** `WatchtowerMobile/Sources/Features/Inbox/TuneWire.swift` (`TuneStartParams`, `TuneTurnParams`, `TuneCancelParams`, `TuneFeedRequestParams`, `TuneFeed`), pinned to `WatchtowerKit/Tests/Fixtures/chat/tune.json` by `TuneWireTests` and the hub's `TestTuneKinds_MatchTheKitFixture` / `TestTuneFeed_PayloadMatchesTheKitFixture`.
 - **Tests.** `InboxTuneSheetTests`, `TuneWireTests`, `ChatKeptDraftTests`, `RelayChatClientTests`, `ChatSendTests`.
 - **v1 limits.** Each device stops only its own turns; no push for a reply that ends after the sheet closed (the record shows it when the sheet opens again); per-device revoke as in the main chat (`AnyChatPhone`: one data key, records publish while any phone holds `chat`, actions gated per device); no Undo for remember marks; a kill while a pressed Send's reopen (`tune_start`) is on its way loses that text (the kept draft is in memory until the send); a refused send's text stays with its conversation, so a newer Mac Tune chat (the one the sheet reopens) hides it. A sheet reopened while its send is on its way holds Send and follows the settled draft: the sent text leaves the field and what was typed after it stays, so the main chat's reopen limit does not apply here (`testReopenAfterAnInFlightSendHoldsAndNeverDuplicates`; an edited sent part stays whole, see tuning-chat.md).
+
+## Watchman chat (2026-12-10, #2732 Task 10)
+
+A session Watchman has with a goal opens as the target's Watchman chat ([watchman.md](watchman.md) "Mac and iPhone"),
+on the Tune path above: `TuneChatClient` starts it with `watchman_chat_start` (entity `terminal_session-<id>`, the
+session's `target_id`; grant `chat`) instead of `tune_start`, and from there `tune_turn` / `tune_feed`. `ChatSender`
+now carries the action's entity (`ChatsCenter.watchmanChat(sessionID:targetID:deviceID:)`). The sheet's body became
+`TuneChatPane`, a pane with an optional header: the Inbox's Tune sheet passes none, the Watchman chat its status card.
+Composer "Message Watchman…". Tests: `WatchmanSessionScreenTests` (start params, no `tune_start`), `InboxTuneSheetTests`.
+

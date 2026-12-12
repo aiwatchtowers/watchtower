@@ -161,6 +161,141 @@ func TestWatchmanSessionSlice_ArmedThroughTarget(t *testing.T) {
 	wantArmed(t, r.record(), "2026-12-09T12:00:00Z", "phone", 0)
 }
 
+// A session armed through a target above it, whose own target has no goal,
+// shows the nearest goal from its target up, as the Mac does; the goal names
+// that target. Without an armed target on the way up it shows its own
+// target's (none).
+func TestWatchmanSessionSlice_GoalOfTheArmedAncestor(t *testing.T) {
+	r := newWatchmanRig(t)
+	root := insertTarget(t, r.d, r.bench, targetSeed{})
+	exec(t, r.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, r.target)
+	rootGoal, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+		TargetID: root, Goal: "Ship the release", Criteria: []string{"Tagged"}, By: "owner_ui",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, r.d, `DELETE FROM watchman_criterion_events`)
+	exec(t, r.d, `INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, by) VALUES (?, ?, ?, 'met', 'judge')`,
+		root, rootGoal.Criteria[0].ID, dbStamp(r.now.Add(-time.Hour)))
+	if p := r.record(); p.Goal != nil {
+		t.Fatalf("not covered, yet the parent's goal is shown: %+v", p.Goal)
+	}
+	r.arm("target", root, armedAt, "desktop")
+	p := r.record()
+	if p.Goal == nil || p.Goal.TargetID != root || p.Goal.Text != "Ship the release" || p.TargetID != r.target {
+		t.Fatalf("covered by the parent: target %d, goal %+v", p.TargetID, p.Goal)
+	}
+	// The counters, the tasks and the timeline beside that goal are its own:
+	// the parent's plan, where the session's target is one task.
+	if g := p.Progress; g == nil || g.TargetID != root || g.Total != 1 || g.Tasks != 1 || len(g.Items) != 1 || g.Items[0].TargetID != r.target ||
+		len(g.Timeline) != 1 || g.Timeline[0].Kind != "criterion" || g.Timeline[0].Ref != "criterion:"+strconv.FormatInt(rootGoal.Criteria[0].ID, 10) {
+		t.Fatalf("covered by the parent: progress %+v", g)
+	}
+	if last := r.loads[len(r.loads)-1]; last.Target != root {
+		t.Fatalf("progress read for %+v", last)
+	}
+	r.setGoal(0, "Tests pass")
+	if p := r.record(); p.Goal == nil || p.Goal.TargetID != r.target {
+		t.Fatalf("its own goal is the nearest: %+v", p.Goal)
+	}
+}
+
+// Two sessions under one armed goal share its progress timeline, but each
+// "Journal for this session" holds only that session's own Watchman items,
+// capped per session: a busier sibling never pushes them out.
+func TestWatchmanSessionSlice_JournalIsTheSessionsOwn(t *testing.T) {
+	r := newWatchmanRig(t)
+	root := insertTarget(t, r.d, r.bench, targetSeed{})
+	exec(t, r.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, r.target)
+	if _, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+		TargetID: root, Goal: "Ship the release", Criteria: []string{"Tagged"}, By: "owner_ui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.arm("target", root, armedAt, "desktop")
+	sibling := insertTarget(t, r.d, r.bench, targetSeed{parent: &root})
+	other := insertSession(t, r.d, r.bench, sessionSeed{target: &sibling})
+	ref := 0
+	item := func(session, target int64, kind, outcome string, ago time.Duration) int64 {
+		ref++
+		return execID(t, r.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at, decided_at)
+			VALUES (?, ?, ?, ?, 'ask', ?, 'done', ?, 'Which cache?', 'SQLite', ?, ?)`,
+			r.bench, session, target, kind, ref, outcome, dbStamp(r.now.Add(-ago-time.Minute)), dbStamp(r.now.Add(-ago)))
+	}
+	own := map[string]bool{}
+	for n := range 3 {
+		own["item:"+strconv.FormatInt(item(r.session, r.target, "ask", "answered", 3*time.Hour+time.Duration(n)*time.Minute), 10)] = true
+	}
+	item(r.session, r.target, "merge", "merged", 2*time.Hour) // a merge is the timeline's, not the journal's
+	theirs := map[string]bool{}
+	for n := range 60 {
+		theirs["item:"+strconv.FormatInt(item(other, sibling, "ask", "answered", time.Hour+time.Duration(n)*time.Second), 10)] = true
+	}
+	records := r.records()
+	mine, sib := records[strconv.FormatInt(r.session, 10)], records[strconv.FormatInt(other, 10)]
+	if len(mine.Journal) != len(own) {
+		t.Fatalf("own journal has %d events, want %d: %+v", len(mine.Journal), len(own), mine.Journal)
+	}
+	for _, e := range mine.Journal {
+		if !own[e.Ref] || e.Kind != "watchman" {
+			t.Errorf("own journal holds %+v", e)
+		}
+	}
+	if len(sib.Journal) != 50 {
+		t.Fatalf("sibling's journal has %d events, want the cap 50", len(sib.Journal))
+	}
+	for _, e := range sib.Journal {
+		if !theirs[e.Ref] {
+			t.Errorf("sibling's journal holds %+v", e)
+		}
+	}
+	// The progress stays the goal's: one timeline for both, the sibling's 60 crowding the cap.
+	if mine.Progress == nil || sib.Progress == nil || mine.Progress.TargetID != root ||
+		len(mine.Progress.Timeline) != 50 || mine.Progress.Timeline[0] != sib.Progress.Timeline[0] || !theirs[mine.Progress.Timeline[0].Ref] {
+		t.Fatalf("shared progress: %+v / %+v", mine.Progress, sib.Progress)
+	}
+}
+
+// A journal read that succeeds sends a list, [] when the session did nothing
+// today; one that fails leaves the field out, so the phone says the journal
+// is unavailable instead of "nothing yet today".
+func TestWatchmanSessionSlice_JournalAbsentOnlyWhenUnread(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	r.arm("session", r.session, armedAt, "desktop")
+	payload := func() map[string]json.RawMessage {
+		t.Helper()
+		items, err := r.src.Items(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			if it.ID == strconv.FormatInt(r.session, 10) {
+				var m map[string]json.RawMessage
+				if err := json.Unmarshal(it.Payload, &m); err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+		}
+		t.Fatal("the session has no watchman_session record")
+		return nil
+	}
+	got := payload()
+	if got["progress"] == nil || string(got["journal"]) != "[]" {
+		t.Fatalf("an empty read: progress %s, journal %q; want []", got["progress"], got["journal"])
+	}
+	src := r.src.(*watchmanSessionSource)
+	src.journals = func(context.Context, *db.DB, []int64, time.Time) (map[int64][]watchmangoal.TimelineEvent, error) {
+		return nil, errors.New("database is locked")
+	}
+	got = payload()
+	if j, ok := got["journal"]; ok || got["progress"] == nil {
+		t.Fatalf("a failed read: progress %s, journal %q; want the field left out", got["progress"], j)
+	}
+}
+
 func TestWatchmanSessionSlice_PublishesOnCriteriaChange(t *testing.T) {
 	r := newWatchmanRig(t)
 	r.changed("watchman_goals", func() { r.setGoal(0, "Tests pass", "Docs are written") })
@@ -187,6 +322,43 @@ func TestWatchmanSessionSlice_PublishesOnCriteriaChange(t *testing.T) {
 	if c.Verdict != "met" || len([]rune(c.Why)) != watchmanWhyLimit || len(c.Evidence) != watchmanEvidenceMax ||
 		c.Evidence[0].Ref != "abc" || len([]rune(c.Evidence[0].Label)) != watchmanEvidenceLimit {
 		t.Errorf("judged criterion: verdict %s, why %d, %d evidence", c.Verdict, len([]rune(c.Why)), len(c.Evidence))
+	}
+}
+
+// The phone edits the session's instruction whole, so it has to have it.
+func TestWatchmanSessionSlice_PublishesOnInstructionChange(t *testing.T) {
+	r := newWatchmanRig(t)
+	if got := r.record().Instruction; got != "" {
+		t.Errorf("instruction %q before one was written", got)
+	}
+	r.changed("watchman_instructions", func() {
+		for scope, ref := range map[string]int64{"session": r.session, "target": r.target} {
+			if err := r.d.SetWatchmanInstruction(scope, ref, "Keep "+scope); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if got := r.record().Instruction; got != "Keep session" {
+		t.Errorf("instruction %q", got)
+	}
+}
+
+// A reached goal says when, until the owner edits it.
+func TestWatchmanSessionSlice_GoalReached(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	if at := r.record().Goal.ReachedAt; at != nil {
+		t.Errorf("reached at %v", at)
+	}
+	r.changed("watchman_goals", func() {
+		exec(t, r.d, `UPDATE watchman_goals SET reached_at = '2026-12-09T11:00:00Z' WHERE target_id = ?`, r.target)
+	})
+	if at := r.record().Goal.ReachedAt; at == nil || !at.Equal(time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)) {
+		t.Errorf("reached at %v", at)
+	}
+	r.setGoal(1, "Docs are written")
+	if at := r.record().Goal.ReachedAt; at != nil {
+		t.Errorf("a new goal is reached at %v", at)
 	}
 }
 

@@ -200,8 +200,7 @@ final class HubSession {
     let chats: ChatsCenter
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
-    let watchmanSettings: WatchmanSettingsCenter
-    let watchmanChat: WatchmanChatClient // the Watchman segment's sends and taps (orchestrator spec §5)
+    let watchman: HubWatchman
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
     /// Takes settled work alerts out of Notification Center after each successful fetch or engine apply.
@@ -575,8 +574,7 @@ final class HubSession {
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
-        watchmanSettings = WatchmanSettingsCenter(store: store, outbox: outbox, now: now, sleep: sleep)
-        watchmanChat = WatchmanChatClient(store: store, outbox: outbox)
+        watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
         // change at the same moment.
@@ -877,10 +875,12 @@ final class HubSession {
             Task { @MainActor in self?.outboxBacklog.lastFlushStopped = report.stoppedOn != nil }
         }
         // Before any fetch, so no applied echo goes unseen: an ask answer's delivery, a start's session id.
-        await outbox.setAppliedObserver(Self.appliedObserver(
-            askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-            chats: chats, inbox: inbox, watchmanSettings: watchmanSettings, watchmanChat: watchmanChat, overlays: overlays
-        ))
+        await outbox.setAppliedObserver(
+            Self.appliedObserver(
+                askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
+                chats: chats, inbox: inbox, watchman: watchman, overlays: overlays
+            )
+        )
         // The chats' prefetch asks this session whether the hub answers, never a screen.
         chats.setReachability { [weak self] in self?.chatsReachable(now: Date()) ?? false }
         // A chat upload's echo reaches the send waiting for it.

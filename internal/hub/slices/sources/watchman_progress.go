@@ -132,12 +132,52 @@ func (s *watchmanSessionSource) addProgress(ctx context.Context, records []watch
 		r.Progress = built[key].p
 	}
 	s.progress = built
+	return s.addJournals(ctx, records, now)
+}
+
+// addJournals fills the journal of each record that has a progress, read in
+// one query on every build: a list, [] when the session did nothing today. A
+// failed read leaves the journals out (the phone says the journal is
+// unavailable) and is logged when the read before it did not fail.
+func (s *watchmanSessionSource) addJournals(ctx context.Context, records []watchmanSessionPayload, now time.Time) error {
+	var ids []int64
+	for _, r := range records {
+		if r.Progress != nil {
+			ids = append(ids, r.SessionID)
+		}
+	}
+	journals, err := s.journals(ctx, s.d, ids, now)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		if !s.journalFailing {
+			log.Printf("hub slices: watchman_session: the journals were not read (%s)", errClass(err))
+		}
+		s.journalFailing = true
+		return nil
+	}
+	s.journalFailing = false
+	for i := range records {
+		if records[i].Progress == nil {
+			continue
+		}
+		records[i].Journal = []watchmanEvent{}
+		for _, e := range journals[records[i].SessionID] {
+			records[i].Journal = append(records[i].Journal, watchmanEvent{At: wire.Time{Time: e.At}, Kind: e.Kind, Text: e.Text, Ref: e.Ref})
+		}
+	}
 	return nil
 }
 
-// progressKey is shared by the sessions on one target.
+// progressKey is shared by the sessions on one target. It is the target of
+// the goal the record shows (watchmangoal.ShownGoalTarget), so a session covered by an
+// armed ancestor gets that goal's counters, tasks and timeline.
 func (r watchmanSessionPayload) progressKey() watchmangoal.ProgressKey {
 	key := watchmangoal.ProgressKey{Workbench: r.workbenchID, Target: r.TargetID}
+	if r.Goal != nil {
+		key.Target = r.Goal.TargetID
+	}
 	if key.Target == 0 {
 		key.Session = r.SessionID
 	}

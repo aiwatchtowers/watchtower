@@ -12,11 +12,7 @@ extension HubSession {
             self?.hubName ?? self?.workbenchReplica.snapshot.heartbeat?.macName ?? ""
         }
         inbox.hubName = hubName
-        watchmanSettings.hubName = hubName
-        // The orchestrator's setup record feeds the Watchman setup card and Project setup (orchestrator spec §5).
-        watchmanSettings.reading = OrchestratorSetupReader(store: store)
-        watchmanSettings.observe()
-        watchmanChat.observe(store: store)
+        watchman.start(hubName: hubName)
         inbox.observe(store: store, outbox: outbox)
         inbox.start()
         phoneRecordings.start(store: store)

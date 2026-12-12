@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -473,59 +475,161 @@ func TestInboxAct_ARefusalWithoutASentenceSaysRefused(t *testing.T) {
 	wantMessage(t, out, actions.RefusedMessage)
 }
 
-// TestInboxAct_WatchmanChatRowNeedsPermissions: a phone names the id of a
-// Watchman chat's card (no Inbox card). Without the permissions grant every
-// verb that could run or close it is refused before the tower and nothing is
-// typed; with it, the approve types the line.
-func TestInboxAct_WatchmanChatRowNeedsPermissions(t *testing.T) {
-	var typed []string
-	var reg *tools.Registry
-	e := newInboxEnv(t, func(d *db.DB, r *tower.Registry) {
-		reg = tools.New(d)
+// watchmanCards is an env over the real inbox.act with the Watchman chat's
+// three tools and two goal chats: conversation 74 on target 72 and 84 on
+// target 82, each with one session handed over (73, 83).
+type watchmanCards struct {
+	*env
+	reg   *tools.Registry
+	ready bool
+	typed []string
+}
+
+func newWatchmanCards(t *testing.T) *watchmanCards {
+	t.Helper()
+	w := &watchmanCards{ready: true}
+	w.env = newInboxEnv(t, func(d *db.DB, r *tower.Registry) {
+		w.reg = tools.New(d)
 		for _, tool := range watchmangoal.ChatTools(&watchmangoal.LineDelivery{
-			Ready: func() bool { return true },
+			Ready: func() bool { return w.ready },
 			Deliver: func(_ context.Context, _ int64, line string, still func() bool) (string, bool) {
 				if !still() {
 					return askanswer.DeliveryDropped, false
 				}
-				typed = append(typed, line)
+				w.typed = append(w.typed, line)
 				return askanswer.DeliverySubmitted, false
 			},
 		}) {
-			if err := reg.Register(tool); err != nil {
+			if err := w.reg.Register(tool); err != nil {
 				t.Fatal(err)
 			}
 		}
-		inboxfeed.RegisterAct(r, inboxfeed.ActDeps{Registry: reg, Background: func(fn func()) { fn() }})
+		inboxfeed.RegisterAct(r, inboxfeed.ActDeps{Registry: w.reg, Background: func(fn func()) { fn() }})
 	})
-	e.exec(`INSERT INTO projects (id, name, folder_path) VALUES (71, 'acme', '/tmp/acme')`)
-	e.exec(`INSERT INTO targets (id, text, level, period_start, period_end, project_id) VALUES (72, 'Ship', 'day', '2026-12-10', '2026-12-10', 71)`)
-	e.exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, target_id)
-		VALUES (73, 71, 'claude', 'New session', '/tmp/acme', 'uuid', 72)`)
-	e.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 73, '2026-12-10T09:00:00Z', 'cli')`)
-	e.exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (74, 'c', ?, '72', 1, 1)`, db.WatchmanGoalContextType)
-	rc, err := reg.Propose(context.Background(), "watchman_agent_line", json.RawMessage(`{"session_id":73,"text":"Run the tests","reason":"r"}`),
-		tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 74, TurnID: "t1", ContextType: db.WatchmanGoalContextType, ContextID: "72"})
-	if err != nil {
-		t.Fatal(err)
+	w.exec(`INSERT INTO projects (id, name, folder_path) VALUES (71, 'acme', '/tmp/acme')`)
+	for _, base := range []int{70, 80} {
+		w.exec(`INSERT INTO targets (id, text, level, period_start, period_end, project_id) VALUES (?, 'Ship', 'day', '2026-12-10', '2026-12-10', 71)`, base+2)
+		w.exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, target_id)
+			VALUES (?, 71, 'claude', 'New session', '/tmp/acme', ?, ?)`, base+3, fmt.Sprintf("uuid-%d", base), base+2)
+		w.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, '2026-12-10T09:00:00Z', 'cli')`, base+3)
+		w.exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (?, 'c', ?, ?, 1, 1)`,
+			base+4, db.WatchmanGoalContextType, strconv.Itoa(base+2))
 	}
-	card := fmt.Sprintf("a%d", rc.ActionID)
-	status := func() string { return e.scalar(`SELECT status FROM agent_actions`) }
-	args := e.scalar(`SELECT args_json FROM agent_actions`)
-	approve := api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(args)}
+	return w
+}
 
-	e.linkGrants(true, false)
-	for _, p := range []api.ActParams{approve, {ApprovalVerb: api.ApprovalRetry}, {ApprovalVerb: api.ApprovalDismiss}} {
-		out := e.h.inboxAct(context.Background(), e.actRequest(card, api.ActApproval, p))
+// propose files tool's card in conversation conv (74 or 84) and returns the
+// card's id and its args' digest.
+func (w *watchmanCards) propose(conv int64, tool, args string) (card, sum string) {
+	w.t.Helper()
+	rc, err := w.reg.Propose(context.Background(), tool, json.RawMessage(args), tools.Binding{Surface: tools.SurfaceWatchman,
+		ConversationID: conv, TurnID: "t1", ContextType: db.WatchmanGoalContextType, ContextID: strconv.FormatInt(conv-2, 10)})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return fmt.Sprintf("a%d", rc.ActionID), tools.ArgsSHA256(w.scalar(fmt.Sprintf(`SELECT args_json FROM agent_actions WHERE id = %d`, rc.ActionID)))
+}
+
+func (w *watchmanCards) status(card string) string {
+	return w.scalar(`SELECT status FROM agent_actions WHERE id = ` + card[1:])
+}
+
+func (w *watchmanCards) approve(card, sum string) actions.Request {
+	return w.actRequest(card, api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: sum})
+}
+
+const (
+	watchmanLineArgs = `{"session_id":73,"text":"Run the tests","reason":"r"}`
+	watchmanGoalArgs = `{"target_id":72,"goal":"Ship it","criteria":["Tests pass"],"revision":0,"reason":"r"}`
+)
+
+// TestInboxAct_WatchmanChatRowNeedsPermissions: without the permissions grant
+// every verb that could run or close a Watchman chat's card is refused before
+// the tower and nothing is typed; with it, the approve types the line.
+func TestInboxAct_WatchmanChatRowNeedsPermissions(t *testing.T) {
+	w := newWatchmanCards(t)
+	card, sum := w.propose(74, "watchman_agent_line", watchmanLineArgs)
+
+	w.linkGrants(true, false)
+	for _, p := range []api.ActParams{{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: sum}, {ApprovalVerb: api.ApprovalRetry}, {ApprovalVerb: api.ApprovalDismiss}} {
+		out := w.h.inboxAct(context.Background(), w.actRequest(card, api.ActApproval, p))
 		wantOutcome(t, out, wire.StatusFailed, reasonDeviceNotAllowed)
 	}
-	if s := status(); s != "pending" || len(typed) != 0 || e.count(`SELECT COUNT(*) FROM tower_requests`) != 0 {
-		t.Fatalf("row %s, typed %v: the refusal reached the tower", s, typed)
+	if s := w.status(card); s != "pending" || len(w.typed) != 0 || w.count(`SELECT COUNT(*) FROM tower_requests`) != 0 {
+		t.Fatalf("row %s, typed %v: the refusal reached the tower", s, w.typed)
 	}
 
-	e.linkGrants(true, true)
-	wantOutcome(t, e.h.inboxAct(context.Background(), e.actRequest(card, api.ActApproval, approve)), wire.StatusApplied, "")
-	if s := status(); s != "applied" || len(typed) != 1 {
-		t.Fatalf("row %s, typed %v, want the line typed once", s, typed)
+	w.linkGrants(true, true)
+	wantOutcome(t, w.h.inboxAct(context.Background(), w.approve(card, sum)), wire.StatusApplied, "")
+	if s := w.status(card); s != "applied" || len(w.typed) != 1 {
+		t.Fatalf("row %s, typed %v, want the line typed once", s, w.typed)
+	}
+}
+
+// TestInboxAct_WatchmanChatCardRunsOnce: a redelivered approve and a second
+// one (another phone's) change nothing: the line is typed once and the goal
+// written once.
+func TestInboxAct_WatchmanChatCardRunsOnce(t *testing.T) {
+	w := newWatchmanCards(t)
+	w.linkGrants(false, true)
+	for tool, args := range map[string]string{"watchman_agent_line": watchmanLineArgs, "watchman_goal_set": watchmanGoalArgs} {
+		card, sum := w.propose(74, tool, args)
+		first := w.approve(card, sum)
+		for _, r := range []actions.Request{first, first, w.approve(card, sum)} {
+			wantOutcome(t, w.h.inboxAct(context.Background(), r), wire.StatusApplied, "")
+		}
+		if s := w.status(card); s != "applied" {
+			t.Fatalf("%s: row %s", tool, s)
+		}
+	}
+	if rev := w.scalar(`SELECT revision FROM watchman_goals WHERE target_id = 72`); len(w.typed) != 1 || rev != "1" {
+		t.Fatalf("typed %v, goal revision %s, want each once", w.typed, rev)
+	}
+}
+
+// TestInboxAct_WatchmanChatApproveNeedsItsOwnDigest: an approve carries the
+// digest of the card the phone drew: under the digest of another card (another
+// session's line, or another tool's card) it is refused with args_changed, and
+// every row stays pending.
+func TestInboxAct_WatchmanChatApproveNeedsItsOwnDigest(t *testing.T) {
+	w := newWatchmanCards(t)
+	w.linkGrants(false, true)
+	line, lineSum := w.propose(74, "watchman_agent_line", watchmanLineArgs)
+	other, otherSum := w.propose(84, "watchman_agent_line", `{"session_id":83,"text":"Run the tests","reason":"r"}`)
+	goal, goalSum := w.propose(74, "watchman_goal_set", watchmanGoalArgs)
+	for _, r := range [][2]string{{other, lineSum}, {line, otherSum}, {goal, lineSum}, {line, goalSum}} {
+		out := w.h.inboxAct(context.Background(), w.approve(r[0], r[1]))
+		wantOutcome(t, out, wire.StatusFailed, reasonConflict)
+		if out.Result["code"] != string(api.CodeArgsChanged) {
+			t.Fatalf("result %v", out.Result)
+		}
+	}
+	for _, card := range []string{line, other, goal} {
+		if s := w.status(card); s != "pending" {
+			t.Fatalf("%s is %s", card, s)
+		}
+	}
+	if len(w.typed) != 0 || w.count(`SELECT COUNT(*) FROM watchman_goals`) != 0 {
+		t.Fatalf("typed %v", w.typed)
+	}
+}
+
+// TestInboxAct_WatchmanLineNeedsDelivery: while the daemon's Watchman worker
+// does not run, the phone's approve of a line is refused with the sentence
+// that says so and the card stays; once it runs, the same card is approved.
+func TestInboxAct_WatchmanLineNeedsDelivery(t *testing.T) {
+	w := newWatchmanCards(t)
+	w.linkGrants(false, true)
+	w.ready = false
+	card, sum := w.propose(74, "watchman_agent_line", watchmanLineArgs)
+	out := w.h.inboxAct(context.Background(), w.approve(card, sum))
+	wantOutcome(t, out, wire.StatusFailed, reasonNotSupported)
+	if !strings.Contains(out.Message, "Watchman worker is not running. Nothing was typed.") || w.status(card) != "pending" || len(w.typed) != 0 {
+		t.Fatalf("message %q, row %s, typed %v", out.Message, w.status(card), w.typed)
+	}
+	w.ready = true
+	wantOutcome(t, w.h.inboxAct(context.Background(), w.approve(card, sum)), wire.StatusApplied, "")
+	if s := w.status(card); s != "applied" || len(w.typed) != 1 {
+		t.Fatalf("row %s, typed %v", s, w.typed)
 	}
 }
