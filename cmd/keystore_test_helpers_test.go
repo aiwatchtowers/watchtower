@@ -111,6 +111,16 @@ func writeEncryptedIn(t *testing.T, dir string, store *dbkey.Store, names ...str
 	for _, name := range names {
 		require.NoError(t, db.ExportEncrypted(ctx, conn, filepath.Join(dir, name), key))
 	}
+	// One open through the store puts the file in WAL mode, as every
+	// database Watchtower made is (the export writes a rollback journal).
+	prev := db.SetKeySource(store)
+	defer db.SetKeySource(prev)
+	for _, name := range names {
+		d, err := db.Open(filepath.Join(dir, name))
+		require.NoError(t, err)
+		require.True(t, d.Keyed())
+		require.NoError(t, d.Close())
+	}
 }
 
 // newFakeKeychain is an empty fake Keychain in the test group.
