@@ -85,6 +85,26 @@ var plainPrograms = map[string]bool{
 	"zip": true, "unzip": true, "gzip": true, "gunzip": true, "curl": true, "wget": true,
 }
 
+// pipeFilters are the programs a part after a "|" may be ruled for: ones
+// that only read their input and write their output, taking nothing from
+// stdin as code, config, a URL or a file list and writing no file (so not
+// sort -o, uniq's output operand, rg --pre, tar -T -, curl -K -).
+var pipeFilters = map[string]bool{"cat": true, "head": true, "tail": true, "wc": true, "grep": true, "jq": true}
+
+// filesFromPrograms read a list of file names from --files0-from=F (GNU
+// coreutils; F may be "-", stdin): names no word of the line carries, so
+// bashPathsInScope could never place them. The option, in any spelling GNU
+// accepts, keeps the command off a rule.
+var filesFromPrograms = map[string]bool{"sort": true, "wc": true, "du": true}
+
+// filesFromOption reports a word GNU reads as --files0-from: the option or
+// any abbreviation of it down to "--f" (GNU takes a unique prefix; an
+// ambiguous one only loses Allow always), with or without "=value".
+func filesFromOption(w string) bool {
+	name, _, _ := strings.Cut(w, "=")
+	return len(name) >= len("--f") && strings.HasPrefix("--files0-from", name)
+}
+
 // neverRuledSub are program + subcommand pairs that run arbitrary code.
 var neverRuledSub = map[string]bool{"go run": true}
 
@@ -776,10 +796,11 @@ type bashPart struct {
 // which a rule may cover. ok is false when any part is not one: a newline
 // separator, an empty part, more than maxBashParts parts, a comment (the
 // splitter drops it, so the belt would never see it), a part after a pipe
-// whose program is not a plainPrograms filter (a subcommand program there
-// — git apply, make -f -, kubectl apply -f - — would run what the pipe
-// feeds it), or a part failing the single-command checks: after its
-// nullRedirects are dropped and a leading "~" cut for the check (D3), the
+// whose program is not in pipeFilters (anything else there — git apply,
+// curl -K -, tar -T -, zip -@, wget -i - — would take what the pipe feeds
+// it as code, config, a URL list or a file list), or a part failing the single-command checks: after its
+// nullRedirects are dropped and a leading "~" cut for the check (D3; kept,
+// so the belt refuses it, when the home is not an absolute path), the
 // unplainChars belt (which refuses a separator inside quotes too),
 // shellread.Simple and bashPartRule.
 func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
@@ -794,7 +815,7 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 		if sp.Sep == "\n" || strings.TrimSpace(sp.Text) == "" {
 			return nil, false
 		}
-		raw, tilde := checkedPartWords(sp.Text)
+		raw, tilde := checkedPartWords(sp.Text, filepath.IsAbs(b.home()))
 		text := strings.Join(raw, " ")
 		if strings.ContainsAny(text, unplainChars) {
 			return nil, false
@@ -803,7 +824,7 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 		if !ok || len(cmd.Words) == 0 || len(cmd.Words) != len(raw) {
 			return nil, false // the reader saw other words than the check
 		}
-		if sp.Sep == "|" && !plainPrograms[cmd.Words[0]] {
+		if sp.Sep == "|" && !pipeFilters[cmd.Words[0]] {
 			return nil, false
 		}
 		words := b.withHome(cmd.Words, tilde)
@@ -825,21 +846,22 @@ const (
 )
 
 // checkedPartWords is one part's raw words as the rule checks read them:
-// the nullRedirects dropped, and a word "~" or starting "~/" with its "~"
-// cut ("~" becomes "/"), marked in tilde so withHome puts the chat's home
-// back once the words are read. The home never enters the checked text,
+// the nullRedirects dropped, and, when cutTilde (the home is an absolute
+// path), a word "~" or starting "~/" with its "~" cut ("~" becomes "/"),
+// marked in tilde so withHome puts the chat's home back once the words are
+// read. With no usable home the "~" stays and the belt refuses it. The home never enters the checked text,
 // so a home holding a blank or a character the belt refuses re-splits
 // nothing. A quoted "~/x" or "2>/dev/null" stays one literal word the belt
 // refuses. The command the model sent runs unchanged.
-func checkedPartWords(text string) (raw []string, tilde []byte) {
+func checkedPartWords(text string, cutTilde bool) (raw []string, tilde []byte) {
 	for _, w := range rawWords(text) {
 		mark := tildeNone
 		switch {
 		case slices.Contains(nullRedirects, w):
 			continue
-		case w == "~":
+		case cutTilde && w == "~":
 			w, mark = "/", tildeAlone
-		case strings.HasPrefix(w, "~/"):
+		case cutTilde && strings.HasPrefix(w, "~/"):
 			w, mark = w[1:], tildeSlash
 		}
 		raw = append(raw, w)
@@ -903,8 +925,9 @@ func rawWords(text string) []string {
 // bashPartRule is the rule one plain command's words fall under and its
 // button label. ok is false for words no rule may cover: a program outside
 // the R-A allowlists (matched exactly, so "Git" or "./build.sh" never
-// match), a subcommand program without a plain subcommand word, go run, or
-// a file operand (R-D: "@file", "file:").
+// match), a subcommand program without a plain subcommand word, go run, a
+// file operand (R-D: "@file", "file:"), or a list of file names read from
+// a file or stdin (filesFromOption).
 func bashPartRule(words []string) (pattern, label string, ok bool) {
 	if len(words) == 0 {
 		return "", "", false
@@ -917,6 +940,9 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 		}
 	}
 	prog := words[0]
+	if filesFromPrograms[prog] && slices.ContainsFunc(words[1:], filesFromOption) {
+		return "", "", false
+	}
 	if plainPrograms[prog] {
 		return prog, "Allow any “" + prog + "” command always", true
 	}
