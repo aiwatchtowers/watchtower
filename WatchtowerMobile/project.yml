@@ -235,6 +235,9 @@ targets:
         product: WatchtowerHostedRelay
       - package: WatchtowerChat
         product: ChatWire
+      # The Kit links it (WatchmanTwinDecision), so the bundle links it as it links the Kit.
+      - package: WatchtowerInterface
+        product: WatchtowerInterface
       - package: GRDB
         product: GRDB
       - package: SwiftProtobuf

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import WatchtowerInterface
 
 /// The owner's morning feedback on the journal (spec §8.3, §10): the
 /// writers of `watchman_items.check_done_at`, `owner_done_at` and
@@ -18,15 +19,13 @@ package enum WatchmanFeedbackQueries {
     /// `WatchmanItem.isJudgeable` in SQL, alias-free.
     package static let judgeableSQL = "state = 'done' AND kind != 'check' AND outcome IN ('answered', 'approved', 'changes')"
 
-    /// The outcomes of a finished twin decision (the rule above).
-    package static let decisionOutcomes: Set<String> = ["answered", "approved", "changes"]
-
-    /// The rule above in Swift, for what the screen offers: a finished twin
-    /// decision (feedback aside). A queued, deciding, parked or handed item
-    /// and a check are not, so they are neither counted as decided nor
-    /// offered OK / Correct… a write would refuse.
+    /// The rule above in Swift (`WatchmanTwinDecision`, shared with the
+    /// phone), for what the screen offers: a finished twin decision (feedback
+    /// aside). A queued, deciding, parked or handed item and a check are not,
+    /// so they are neither counted as decided nor offered OK / Correct… a
+    /// write would refuse.
     package static func isTwinDecision(state: String, kind: String, outcome: String) -> Bool {
-        state == "done" && kind != "check" && decisionOutcomes.contains(outcome)
+        WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome)
     }
 
     /// OK: the twin's decision stands and becomes a precedent.

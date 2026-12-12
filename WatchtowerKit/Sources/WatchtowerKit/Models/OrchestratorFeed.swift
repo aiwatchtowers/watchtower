@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 import WatchtowerSync
 
 // The phone's reading of the orchestrator's hub records (orchestrator spec §5, §6.6): `orchestrator_feed-<wb>` (the
@@ -400,11 +401,9 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
             why = try text(.why)
         }
 
-        /// A twin item it settled (the Mac's `WatchmanFeedbackQueries.isTwinDecision`: finished, not a check,
-        /// answered, approved or sent back), or a decision it logged.
+        /// A twin item it settled (`WatchmanTwinDecision`, the Mac's rule too), or a decision it logged.
         public var isDecided: Bool {
-            source == "decision"
-                || (state == "done" && kind != "check" && ["answered", "approved", "changes"].contains(outcome))
+            source == "decision" || WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome)
         }
         /// An unsure decision: OK / Correct… are the owner's, on the Mac only (D21). Every item is journalled
         /// unsure (D43), so only a decision counts.
