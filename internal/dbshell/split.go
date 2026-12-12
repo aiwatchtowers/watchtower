@@ -3,7 +3,10 @@
 // opens no database; cmd/db_shell.go wires it to one.
 package dbshell
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // token is a lexical class of the splitter, the classes SQLite's
 // sqlite3_complete uses.
@@ -146,26 +149,96 @@ func keyword(w string) token {
 	return tkOther
 }
 
-// SetsQueryOnly reports whether stmt is (or holds) a PRAGMA naming
-// query_only, in any spelling SQLite takes for a pragma name (bare, quoted
-// or a string, any case, with a schema prefix). The read-only shell refuses
-// such a statement: `PRAGMA query_only = 0` would lift the read-only handle.
-func SetsQueryOnly(stmt string) bool {
-	pragma, named := false, false
+// The statements Check refuses.
+var (
+	// ErrKeyPragma: the database key's pragmas (spec §11: no rekey).
+	ErrKeyPragma = errors.New("db shell never runs the database key's pragmas (key, rekey, cipher_…)")
+	// ErrPlaintextExport: an unencrypted copy (spec: no plaintext export).
+	ErrPlaintextExport = errors.New("db shell never exports the database unencrypted (sqlcipher_export, ATTACH … KEY)")
+	// ErrReadOnly: a statement only --write may run.
+	ErrReadOnly = errors.New("db shell is read-only: this statement needs --write")
+)
+
+// Check refuses, in every mode, a key pragma (key, hexkey, textkey, rekey,
+// hexrekey, textrekey, kdf_iter, fast_kdf_iter, any cipher…), in either
+// form (PRAGMA [schema.]name, or the pragma_name table-valued function),
+// sqlcipher_export and ATTACH … KEY. With readOnly it also refuses a
+// pragma naming query_only (which would lift the handle's query_only),
+// VACUUM (VACUUM INTO creates its output file even on a read-only handle)
+// and ATTACH (the engine opens every connection READWRITE|CREATE and a URI's
+// mode=ro binds the main database only, so an ATTACHed file is created).
+// A pragma name may be bare, quoted or a string, in any case. It is a
+// statement-level guard over the shell's read-only open (db.OpenReadOnly),
+// not a replacement for it.
+func Check(stmt string, readOnly bool) error {
+	w := words(stmt)
+	attach := false
+	for i, word := range w {
+		// An identifier may be quoted "…", `…` or […], never '…' (a string).
+		lower := strings.ToLower(word)
+		if !strings.HasPrefix(word, "'") {
+			lower = strings.ToLower(unquote(word))
+		}
+		bare := strings.ToLower(word)
+		var name string
+		switch {
+		case bare == "pragma":
+			name = pragmaName(w[i+1:])
+		case strings.HasPrefix(lower, "pragma_"):
+			name = strings.TrimPrefix(lower, "pragma_")
+		}
+		switch {
+		case name != "" && keyPragma(name):
+			return ErrKeyPragma
+		case name == "query_only" && readOnly:
+			return ErrReadOnly
+		case lower == "sqlcipher_export":
+			return ErrPlaintextExport
+		case bare == "attach":
+			attach = true
+		case bare == "key" && attach:
+			return ErrPlaintextExport
+		case bare == "vacuum" && readOnly:
+			return ErrReadOnly
+		}
+	}
+	if attach && readOnly {
+		return ErrReadOnly
+	}
+	return nil
+}
+
+// pragmaName is the name of the pragma whose words (after PRAGMA) are w:
+// the word after a schema prefix ("main" "." "name"), lower case, unquoted.
+func pragmaName(w []string) string {
+	if len(w) >= 3 && w[1] == "." {
+		w = w[2:]
+	}
+	if len(w) == 0 {
+		return ""
+	}
+	return strings.ToLower(unquote(w[0]))
+}
+
+func keyPragma(name string) bool {
+	switch name {
+	case "key", "hexkey", "textkey", "rekey", "hexrekey", "textrekey", "kdf_iter", "fast_kdf_iter":
+		return true
+	}
+	return strings.HasPrefix(name, "cipher")
+}
+
+// words is stmt's tokens other than whitespace and comments, as written.
+func words(stmt string) []string {
+	var w []string
 	for i := 0; i < len(stmt); {
 		tk, next, _ := lex(stmt, i)
-		word := stmt[i:next]
-		if tk != tkWS && tk != tkSemi {
-			if strings.EqualFold(word, "pragma") {
-				pragma = true
-			}
-			if strings.EqualFold(unquote(word), "query_only") {
-				named = true
-			}
+		if tk != tkWS {
+			w = append(w, stmt[i:next])
 		}
 		i = next
 	}
-	return pragma && named
+	return w
 }
 
 // unquote strips one layer of SQL quotes from a token.

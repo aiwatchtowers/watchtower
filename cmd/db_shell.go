@@ -46,7 +46,10 @@ it is, an encrypted one with the key its dbkey.json names. An encrypted file
 with no dbkey.json beside it is refused; a copy from another Mac opens only
 after "watchtower db key recovery unlock" in its workspace.
 
---write is refused under an AI agent. An error in -c or script mode exits 1
+Without --write the file opens read-only (VACUUM is refused too); --write
+is refused under an AI agent. In every mode the database key's pragmas
+(key, rekey, cipher_…), sqlcipher_export and ATTACH … KEY are refused: no
+re-key, no unencrypted copy. An error in -c or script mode exits 1
 after printing the SQLite error; the interactive shell keeps going.`,
 	Args: cobra.NoArgs,
 	// Not the root's ensureSchemaFormat: a read-only look at the database
@@ -89,7 +92,10 @@ func runDBShell(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	open := db.OpenExisting
+	// Without --write the file opens read-only at the SQLite level (mode=ro):
+	// query_only alone does not stop pager-level pragmas (journal_mode, a
+	// re-key) or ATTACH creating a file.
+	open := db.OpenReadOnly
 	if dbShellFlagWrite {
 		open = db.OpenExistingRW
 	}
@@ -256,6 +262,7 @@ func (s *shellSession) dot(ctx context.Context, line string) (quit bool, err err
 		s.timer = d.Timer
 		return false, nil
 	case dbshell.DotTables, dbshell.DotSchema:
+		// Queried below.
 	}
 	q, args := d.Query()
 	res, err := s.query(ctx, q, args...)
@@ -274,22 +281,20 @@ func (s *shellSession) dot(ctx context.Context, line string) (quit bool, err err
 	return false, nil
 }
 
-// errShellQueryOnly refuses a read-only shell's statement that would turn
-// query_only off: without it, an agent refused --write could still write.
-var errShellQueryOnly = errors.New("db shell is read-only: changing query_only needs --write")
-
 // exec runs one statement and prints its rows in the current mode; with
 // the timer on, its run time goes to stderr (stdout may be JSON).
 func (s *shellSession) exec(ctx context.Context, stmt string) error {
-	if s.readOnly && dbshell.SetsQueryOnly(stmt) {
-		return errShellQueryOnly
+	if err := dbshell.Check(stmt, s.readOnly); err != nil {
+		return err
 	}
 	start := time.Now()
 	res, err := s.query(ctx, stmt)
-	if err != nil {
-		return err
+	// Checked on a failed statement too: one that turned query_only off
+	// and then failed must not leave the interactive handle writable.
+	if qerr := s.checkQueryOnly(ctx); qerr != nil {
+		return qerr
 	}
-	if err := s.checkQueryOnly(ctx); err != nil {
+	if err != nil {
 		return err
 	}
 	if err := dbshell.Write(s.out, s.mode, res); err != nil {
@@ -303,9 +308,9 @@ func (s *shellSession) exec(ctx context.Context, stmt string) error {
 	return nil
 }
 
-// checkQueryOnly is the read-only shell's second line behind
-// SetsQueryOnly: should a statement still have turned query_only off, it is
-// turned back on and the statement reported refused.
+// checkQueryOnly is the read-only shell's last line behind the mode=ro open
+// and dbshell.Check: should a statement still have turned query_only off,
+// it is turned back on and the statement reported refused.
 func (s *shellSession) checkQueryOnly(ctx context.Context) error {
 	if !s.readOnly {
 		return nil
@@ -320,7 +325,7 @@ func (s *shellSession) checkQueryOnly(ctx context.Context) error {
 	if _, err := s.conn.ExecContext(ctx, `PRAGMA query_only = 1`); err != nil {
 		return fmt.Errorf("restoring the read-only handle: %w", err)
 	}
-	return errShellQueryOnly
+	return dbshell.ErrReadOnly
 }
 
 func (s *shellSession) query(ctx context.Context, q string, args ...any) (dbshell.Result, error) {

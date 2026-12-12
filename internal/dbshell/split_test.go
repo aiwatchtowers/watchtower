@@ -70,8 +70,33 @@ func TestSplit_LineByLine(t *testing.T) {
 	assert.Empty(t, pending)
 }
 
-func TestSetsQueryOnly(t *testing.T) {
-	for _, s := range []string{
+func TestCheck_Statements(t *testing.T) {
+	everywhere := map[string]error{
+		"PRAGMA rekey = 'abc';":                  ErrKeyPragma,
+		"pragma HEXREKEY = \"x'00'\";":           ErrKeyPragma,
+		"PRAGMA main.rekey = 'abc';":             ErrKeyPragma,
+		"PRAGMA /* x */ 'rekey' = 'abc';":        ErrKeyPragma,
+		"PRAGMA [textrekey]('abc');":             ErrKeyPragma,
+		"PRAGMA key = 'abc';":                    ErrKeyPragma,
+		"PRAGMA hexkey;":                         ErrKeyPragma,
+		"PRAGMA cipher_migrate;":                 ErrKeyPragma,
+		"PRAGMA main.cipher_compatibility = 3;":  ErrKeyPragma,
+		"PRAGMA cipher_settings;":                ErrKeyPragma,
+		"PRAGMA kdf_iter = 1;":                   ErrKeyPragma,
+		"SELECT * FROM pragma_cipher_settings;":  ErrKeyPragma,
+		"SELECT 1; PRAGMA `rekey` = 'x';":        ErrKeyPragma,
+		"SELECT sqlcipher_export('p');":          ErrPlaintextExport,
+		"SELECT \"SQLCIPHER_EXPORT\"('p');":      ErrPlaintextExport,
+		"ATTACH 'plain.db' AS p KEY '';":         ErrPlaintextExport,
+		"attach database 'x.db' as p key x'00';": ErrPlaintextExport,
+	}
+	for stmt, want := range everywhere {
+		for _, ro := range []bool{false, true} {
+			assert.ErrorIs(t, Check(stmt, ro), want, "%s (read-only %v)", stmt, ro)
+		}
+	}
+
+	readOnly := []string{
 		"PRAGMA query_only = 0;",
 		"pragma QUERY_ONLY=false",
 		"PRAGMA main.query_only = OFF;",
@@ -79,15 +104,27 @@ func TestSetsQueryOnly(t *testing.T) {
 		"PRAGMA 'query_only' = 0;",
 		"PRAGMA [query_only](0);",
 		"SELECT 1; PRAGMA `query_only` = 0;",
-	} {
-		assert.True(t, SetsQueryOnly(s), s)
+		"VACUUM;",
+		"VACUUM INTO 'copy.db';",
+		"ATTACH 'other.db' AS o;",
+		"attach database 'file:x.db?mode=rwc' as o;",
 	}
-	for _, s := range []string{
-		"SELECT 'query_only';",
+	for _, stmt := range readOnly {
+		assert.ErrorIs(t, Check(stmt, true), ErrReadOnly, stmt)
+		assert.NoError(t, Check(stmt, false), stmt)
+	}
+
+	for _, stmt := range []string{
+		"SELECT key, value FROM settings;",
+		"SELECT 'rekey', 'sqlcipher_export', 'query_only';",
 		"PRAGMA table_info('t');",
-		"SELECT 1 -- PRAGMA query_only = 0\n;",
+		"PRAGMA journal_mode;",
+		"SELECT 1 -- PRAGMA rekey = 'x'\n;",
 		"SELECT '/* PRAGMA query_only = 0 */';",
+		"CREATE TABLE kv (key TEXT, cipher TEXT);",
 	} {
-		assert.False(t, SetsQueryOnly(s), s)
+		for _, ro := range []bool{false, true} {
+			assert.NoError(t, Check(stmt, ro), "%s (read-only %v)", stmt, ro)
+		}
 	}
 }

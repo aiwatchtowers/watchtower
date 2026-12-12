@@ -402,8 +402,28 @@ func OpenExistingContext(ctx context.Context, dbPath string, busy time.Duration)
 // never create) reaches SQLite, a busy timeout of busy, and params (each
 // "key=value"); the engine applies the pragma params on every connection.
 func existingDSN(dbPath string, busy time.Duration, params ...string) string {
-	q := append([]string{"mode=rw", fmt.Sprintf("_busy_timeout=%d", busy.Milliseconds())}, params...)
+	return uriDSN(dbPath, "rw", busy, params...)
+}
+
+// uriDSN is existingDSN with SQLite's open mode (rw, ro) given.
+func uriDSN(dbPath, mode string, busy time.Duration, params ...string) string {
+	q := append([]string{"mode=" + mode, fmt.Sprintf("_busy_timeout=%d", busy.Milliseconds())}, params...)
 	return "file:" + (&url.URL{Path: dbPath}).EscapedPath() + "?" + strings.Join(q, "&")
+}
+
+// OpenReadOnly opens the database at dbPath read-only at the SQLite level:
+// mode=ro plus query_only, with no checkpoint on close. Unlike
+// OpenExisting, no pager-level pragma (journal_mode, a re-key) can change
+// the file either. mode=ro binds this file only: the engine opens the
+// connection READWRITE|CREATE, which an ATTACH or VACUUM INTO still uses,
+// so a caller that takes arbitrary SQL refuses those itself. Like it, it never creates the file,
+// runs no migration and waits at most busy for a lock. For watchtower db
+// shell without --write.
+func OpenReadOnly(dbPath string, busy time.Duration) (*DB, error) {
+	dsn := uriDSN(dbPath, "ro", busy, "_query_only=1")
+	c := engineConnector(dsn)
+	c.NoCheckpointOnClose = true
+	return openExistingWith(context.Background(), dbPath, c, dsn)
 }
 
 // openExistingDSN opens dsn on one connection and checks the file is there.

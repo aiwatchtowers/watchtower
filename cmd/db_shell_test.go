@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -12,6 +15,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/dbfile"
+	"watchtower/internal/dbkey"
 )
 
 // execDBShell runs `watchtower db shell args…` with stdin.
@@ -229,4 +233,124 @@ func copyFile(t *testing.T, from, to string) {
 	data, err := os.ReadFile(from)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(to, data, 0o600))
+}
+
+// shellFileState is a file's content hash and modification time.
+type shellFileState struct {
+	sha   string
+	mtime time.Time
+}
+
+func shellFileStateOf(t *testing.T, path string) shellFileState {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	sum := sha256.Sum256(data)
+	return shellFileState{sha: hex.EncodeToString(sum[:]), mtime: fi.ModTime()}
+}
+
+// The key's pragmas are refused with and without --write: a re-key would
+// leave a database no key and no recovery phrase opens.
+func TestDBShell_KeyPragmasRefusedInEveryMode(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+	withTestKeyStore(t, devKeyStore())
+
+	for _, sql := range []string{
+		"PRAGMA rekey = 'abc';",
+		"PRAGMA main.'REKEY' = 'abc';",
+		`PRAGMA hexrekey = "x'` + "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff" + `'";`,
+		"PRAGMA cipher_migrate;",
+	} {
+		for _, mode := range [][]string{nil, {"--write"}} {
+			before := shellFileStateOf(t, w.dbPath)
+			code, _, stderr := execDBShell(t, "", append(mode, "-c", sql)...)
+			assert.Equal(t, 1, code, "%s %v", sql, mode)
+			assert.Contains(t, stderr, "never runs the database key's pragmas", "%s %v", sql, mode)
+			assert.Equal(t, before, shellFileStateOf(t, w.dbPath), "%s %v: the file is unchanged", sql, mode)
+			assert.True(t, tableExists(t, w.dbPath, "messages"), "%s %v: still opens with its key", sql, mode)
+		}
+	}
+}
+
+// Without --write nothing reaches the file: not journal_mode (a header
+// change), not a new file through ATTACH or VACUUM INTO.
+func TestDBShell_ReadOnlyLeavesTheFileAlone(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writePlaintext(t)
+	withTestKeyStore(t, devKeyStore())
+	header := func() []byte {
+		data, err := os.ReadFile(w.dbPath)
+		require.NoError(t, err)
+		return data[18:20]
+	}
+	require.Equal(t, []byte{2, 2}, header(), "the workspace database is in WAL mode")
+	before := shellFileStateOf(t, w.dbPath)
+
+	for _, sql := range []string{
+		"PRAGMA journal_mode=DELETE;",
+		"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE;",
+		"PRAGMA user_version=99;",
+		"PRAGMA wal_checkpoint(TRUNCATE);",
+	} {
+		_, _, _ = execDBShell(t, "", "-c", sql)
+		assert.Equal(t, []byte{2, 2}, header(), sql)
+		assert.Equal(t, before, shellFileStateOf(t, w.dbPath), sql)
+	}
+
+	dir := t.TempDir()
+	for name, sql := range map[string]string{
+		"att.db":    "ATTACH '" + filepath.Join(dir, "att.db") + "' AS a;",
+		"att2.db":   "ATTACH 'file:" + filepath.Join(dir, "att2.db") + "?mode=rwc' AS a;",
+		"att3.db":   "ATTACH '" + filepath.Join(dir, "att3.db") + "' AS a; CREATE TABLE a.t (x);",
+		"vacuum.db": "VACUUM INTO '" + filepath.Join(dir, "vacuum.db") + "';",
+	} {
+		code, _, _ := execDBShell(t, "", "-c", sql)
+		assert.Equal(t, 1, code, sql)
+		_, err := os.Stat(filepath.Join(dir, name))
+		assert.ErrorIs(t, err, os.ErrNotExist, "%s: no file created", sql)
+	}
+	assert.Equal(t, before, shellFileStateOf(t, w.dbPath))
+}
+
+// No unencrypted copy, even with --write.
+func TestDBShell_PlaintextExportRefused(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+	withTestKeyStore(t, devKeyStore())
+	plain := filepath.Join(t.TempDir(), "plain.db")
+
+	for _, sql := range []string{
+		"ATTACH '" + plain + "' AS p KEY '';",
+		"ATTACH '" + plain + "' AS p KEY ''; SELECT sqlcipher_export('p');",
+		"SELECT sqlcipher_export('main');",
+	} {
+		before := shellFileStateOf(t, w.dbPath)
+		code, _, stderr := execDBShell(t, "", "--write", "-c", sql)
+		assert.Equal(t, 1, code, sql)
+		assert.Contains(t, stderr, "never exports the database unencrypted", sql)
+		_, err := os.Stat(plain)
+		assert.ErrorIs(t, err, os.ErrNotExist, "%s: no plaintext file", sql)
+		assert.Equal(t, before, shellFileStateOf(t, w.dbPath), sql)
+	}
+}
+
+// --file on a copy made on this Mac, keyed by a mac key: the installed key
+// source reads the dbkey.json beside the copy and unwraps its key.
+func TestDBShell_FileWithMacSidecar(t *testing.T) {
+	newKeyWorkspace(t)
+	kc := newFakeKeychain()
+	dir := t.TempDir()
+	writeEncryptedIn(t, dir, dbkey.NewStore(kc), "copy.db")
+	sc, err := dbkey.ReadSidecar(dir)
+	require.NoError(t, err)
+	require.Equal(t, dbkey.KindMac, sc.Kind)
+	withTestKeyStore(t, dbkey.NewStore(kc))
+
+	code, stdout, stderr := execDBShell(t, "", "--tsv", "--file", filepath.Join(dir, "copy.db"),
+		"-c", "SELECT count(*) AS n FROM sqlite_schema WHERE name = 'messages';")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "n\n1\n", stdout)
 }
