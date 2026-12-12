@@ -44,7 +44,7 @@ var sqliteHeader = []byte("SQLite format 3\x00")
 // Classify reads at most the first 16 bytes of path. An unreadable file is an
 // error, never a guess.
 func Classify(path string) (State, error) {
-	f, err := os.Open(path) //nolint:gosec // path is a database path the caller owns
+	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Absent, nil
