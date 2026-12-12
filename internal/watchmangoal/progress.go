@@ -72,6 +72,13 @@ type Progress struct {
 	Corrections int             `json:"corrections"`
 	Items       []TaskProgress  `json:"items"`
 	Timeline    []TimelineEvent `json:"timeline"`
+	// RootSessionID is the live agent session on the target itself that was
+	// active last (where TargetID is 0, the session asked about), 0 without
+	// one. It is no task: Items, Tasks and the totals leave it out.
+	RootSessionID int64 `json:"root_session_id"`
+	// RootNow is what that session's agent does at the moment, "" unless it
+	// works.
+	RootNow string `json:"root_now"`
 }
 
 // stages maps a status to its stage; blocked has none of its own.
@@ -135,6 +142,9 @@ func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, r
 		if it := &p.Items[i]; working[it.SessionID] {
 			it.Now = line(activity(ctx, it.SessionID).Text)
 		}
+	}
+	if working[p.RootSessionID] {
+		p.RootNow = line(activity(ctx, p.RootSessionID).Text)
 	}
 	return p, nil
 }
@@ -329,6 +339,7 @@ func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	for i := range p.Items {
 		p.Items[i].SessionID = live[p.Items[i].TargetID]
 	}
+	p.RootSessionID = live[s.root]
 	return rows.Err()
 }
 

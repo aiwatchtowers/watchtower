@@ -286,8 +286,26 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	key := fmt.Sprintf("%sreached:%d:%d", db.WatchmanChatKeyPrefix, r.goal.Revision, r.started.UnixNano())
+	// The hand-over's start rides in the key: the arming rows that held it
+	// are gone now, and the Desktop's report card shows how long it lasted.
+	key := fmt.Sprintf("%sreached:%d:%d:%d", db.WatchmanChatKeyPrefix, r.goal.Revision, r.started.UnixNano(),
+		handedSince(end.plan.arming))
 	return true, insertChatNote(tx, conv, end.report+"\n\n"+last, key)
+}
+
+// handedSince is when the goal was handed over, in Unix seconds: the earliest
+// of its arming rows, 0 without one.
+func handedSince(arming []db.WatchmanArming) int64 {
+	var first time.Time
+	for _, a := range arming {
+		if !a.ArmedAt.IsZero() && (first.IsZero() || a.ArmedAt.Before(first)) {
+			first = a.ArmedAt
+		}
+	}
+	if first.IsZero() {
+		return 0
+	}
+	return first.Unix()
 }
 
 // insertChatNote adds one finished assistant message that belongs to no turn

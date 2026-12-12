@@ -17,7 +17,7 @@ import (
 func progressCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	reset := func() {
-		watchmanProgressFlagWorkbench, watchmanProgressFlagSession, watchmanProgressFlagJSON = 0, 0, false
+		watchmanProgressFlagWorkbench, watchmanProgressFlagSession, watchmanProgressFlagTarget, watchmanProgressFlagJSON = 0, 0, 0, false
 	}
 	reset()
 	t.Cleanup(reset)
@@ -63,8 +63,8 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 		Progress map[string]json.RawMessage `json:"progress"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &raw))
-	assert.Equal(t, []string{"corrections", "decisions", "items", "merged", "met", "rounds_today", "running", "target_id", "tasks",
-		"timeline", "total"}, mapKeys(raw.Progress))
+	assert.Equal(t, []string{"corrections", "decisions", "items", "merged", "met", "root_now", "root_session_id", "rounds_today",
+		"running", "target_id", "tasks", "timeline", "total"}, mapKeys(raw.Progress))
 	var items, timeline []map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw.Progress["items"], &items))
 	require.NoError(t, json.Unmarshal(raw.Progress["timeline"], &timeline))
@@ -166,6 +166,46 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 	stderr.Reset()
 	assert.Empty(t, read(t.Context(), fx.session))
 	assert.Equal(t, classLine, stderr.String(), "the class, never the error's text")
+}
+
+// --target reads the goal a session inherits from an ancestor; the session on
+// that target itself is no task, but what its agent does is root_now.
+func TestWatchmanProgress_TargetAndRootNow(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	goal, child, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	lead, _ := armSession(t, fx.wb, "claude", child, false)
+	set := func(query string, args ...any) {
+		t.Helper()
+		_, err := fx.database.Exec(query, args...)
+		require.NoError(t, err)
+	}
+	set(`UPDATE targets SET parent_id = ? WHERE id = ?`, goal, child)
+	set(`UPDATE targets SET parent_id = ? WHERE id = ?`, child, task)
+	read := func(args ...string) watchmanProgressJSON {
+		t.Helper()
+		out, err := progressCLI(t, append([]string{"--workbench", strconv.FormatInt(fx.wb, 10), "--session",
+			strconv.FormatInt(lead, 10), "--json"}, args...)...)
+		require.NoError(t, err, out)
+		var r watchmanProgressJSON
+		require.NoError(t, json.Unmarshal([]byte(out), &r))
+		return r
+	}
+	assert.Equal(t, child, read().Progress.TargetID, "without --target: the session's own target")
+	inherited := read("--target", strconv.FormatInt(goal, 10)).Progress
+	assert.Equal(t, goal, inherited.TargetID)
+	require.Len(t, inherited.Items, 1)
+	assert.Equal(t, task, inherited.Items[0].TargetID)
+	assert.Zero(t, inherited.RootSessionID, "nothing live on the goal itself yet")
+
+	set(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, goal, fx.session)
+	fx.transcript(t, "conv-1", feedUser("u1", "go"),
+		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test", "description": "Run the tests"}))
+	p := read("--target", strconv.FormatInt(goal, 10)).Progress
+	assert.Equal(t, fx.session, p.RootSessionID)
+	assert.Equal(t, "Run the tests", p.RootNow)
+	assert.Equal(t, 1, p.Tasks, "the root is no task")
+	require.Len(t, p.Items, 1)
+	assert.Equal(t, task, p.Items[0].TargetID)
 }
 
 // The text output shows no activity, so it reads no transcript.

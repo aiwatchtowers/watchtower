@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -58,6 +59,21 @@ func TestGoalReached_AutoMergeOff(t *testing.T) {
 	e.exec(`DELETE FROM review_rounds WHERE status = 'open'`)
 	require.True(t, e.reached(), "in review, an open PR, converged")
 	assert.Contains(t, e.reports()[0], "#7")
+}
+
+// The report's key carries when the goal was handed over: the arming rows
+// are gone once it is reached.
+func TestGoalReached_KeyCarriesTheHandOverStart(t *testing.T) {
+	e := newJudgeEnv(t)
+	armed := time.Date(2026, 12, 10, 5, 35, 0, 0, time.UTC)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.session, ArmedAt: armed, ArmedBy: "cli"}))
+	e.task("done")
+	require.True(t, e.reached())
+	var key string
+	e.must(e.db.QueryRow(`SELECT client_key FROM chat_messages WHERE client_key LIKE 'watchman:reached:%'`).Scan(&key))
+	assert.Regexp(t, `^watchman:reached:\d+:\d+:`+strconv.FormatInt(armed.Unix(), 10)+`$`, key)
+	assert.Zero(t, e.count(`SELECT COUNT(*) FROM watchman_arming`), "the rows that held the start are gone")
+	assert.Zero(t, handedSince(nil))
 }
 
 func TestGoalReached_ReviewedTaskNeedsModeOff(t *testing.T) {

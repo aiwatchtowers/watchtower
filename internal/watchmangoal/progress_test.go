@@ -85,7 +85,8 @@ func TestProgress_StagesFromStatusHistory(t *testing.T) {
 			Rounds: []Round{{Start: utc("2026-12-09T08:00:00Z"), End: utc("2026-12-09T09:00:00Z")}}},
 	}, p.Items, "leaves only: a parent's status is derived and never enters review")
 	p.Items, p.Timeline = nil, nil
-	assert.Equal(t, Progress{TargetID: root, Met: 1, Total: 2, Merged: 1, Tasks: 4, Running: 2, RoundsToday: 1}, p)
+	assert.Equal(t, Progress{TargetID: root, Met: 1, Total: 2, Merged: 1, Tasks: 4, Running: 2, RoundsToday: 1,
+		RootSessionID: lead}, p, "the lead on the root is no task")
 }
 
 func TestProgress_SentBackRound(t *testing.T) {
@@ -258,12 +259,14 @@ func TestProgress_Empty(t *testing.T) {
 	loose := newSession(t, d, wb, "claude", 0)
 	newItem(t, d, wb, loose, "ask", "answered", "", "sqlite", "2026-12-10T08:00:00Z")
 	p := progress(t, d, wb, loose, testNow)
-	assert.Equal(t, Progress{Running: 1, Decisions: 1, Items: []TaskProgress{},
+	assert.Equal(t, Progress{Running: 1, Decisions: 1, Items: []TaskProgress{}, RootSessionID: loose,
 		Timeline: []TimelineEvent{{utc("2026-12-10T08:00:00Z"), "watchman", "Which cache? → sqlite", "item:1"}}}, p, "no target")
 
 	root := newTarget(t, d, wb, 0)
-	p = progress(t, d, wb, newSession(t, d, wb, "claude", root), testNow)
-	assert.Equal(t, Progress{TargetID: root, Running: 1, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}, p, "no sub-targets, no goal")
+	lead := newSession(t, d, wb, "claude", root)
+	p = progress(t, d, wb, lead, testNow)
+	assert.Equal(t, Progress{TargetID: root, Running: 1, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, RootSessionID: lead}, p,
+		"no sub-targets, no goal")
 	raw, err := json.Marshal(p)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "null", "empty lists are []")
@@ -304,17 +307,21 @@ func TestProgress_NowIsTheWorkingSessionsActivity(t *testing.T) {
 	var read []int64
 	p, err := LoadProgress(context.Background(), d, wb, lead, testNow, func(_ context.Context, session int64) Activity {
 		read = append(read, session)
-		return Activity{Text: map[int64]string{busy: " make test\nsecond line"}[session], Tool: "Bash", Detail: "Run the tests"}
+		return Activity{Text: map[int64]string{busy: " make test\nsecond line", lead: "Read plan.md"}[session], Tool: "Bash",
+			Detail: "Run the tests"}
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []int64{busy, silent}, read, "once per task, working sessions only")
+	assert.Equal(t, []int64{busy, silent, lead}, read, "once per task and for the root, working sessions only")
+	assert.Equal(t, lead, p.RootSessionID)
+	assert.Equal(t, "Read plan.md", p.RootNow, "the root's activity, though the root is no task")
+	assert.Equal(t, 6, p.Tasks)
 	require.Len(t, p.Items, 6)
 	assert.Equal(t, "make test", p.Items[0].Now, "one line")
 	for _, it := range p.Items[1:] {
 		assert.Empty(t, it.Now, it.Title)
 	}
 
-	p.Items[0].Now = ""
+	p.Items[0].Now, p.RootNow = "", ""
 	assert.Equal(t, p, progress(t, d, wb, lead, testNow), "without a reader the rest is the same")
 }
 
