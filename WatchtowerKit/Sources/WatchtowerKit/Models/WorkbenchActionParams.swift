@@ -238,6 +238,13 @@ public struct SessionStopParams: ActionParams {
     public init() {}
 }
 
+/// `session_close`, entity: the session id. The hub cleans the session up and deletes it; the outcome is in the
+/// applied echo's result (`SessionCloseResult`).
+public struct SessionCloseParams: ActionParams {
+    public static let actionKind = ActionKind.sessionClose
+    public init() {}
+}
+
 /// `session_report_request`, entity: the session id.
 public struct SessionReportRequestParams: ActionParams {
     public static let actionKind = ActionKind.sessionReportRequest
