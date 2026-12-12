@@ -79,6 +79,7 @@ func TestStatusErr_Mapping(t *testing.T) {
 // SecItem call (spec §10, "a refused mac DB on a build without the
 // entitlement").
 func TestSystemKeychain_UnsignedTestBinary(t *testing.T) {
+	before := secCalls.Load()
 	kc := SystemKeychain()
 	if _, err := kc.AccessGroup(); !errors.Is(err, ErrNoEntitlement) {
 		t.Fatalf("AccessGroup = %v, want ErrNoEntitlement", err)
@@ -97,7 +98,6 @@ func TestSystemKeychain_UnsignedTestBinary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, SidecarFile), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := secCalls.Load()
 	if _, err := store.Existing(dir); !errors.Is(err, ErrNoEntitlement) {
 		t.Fatalf("Existing on a mac sidecar = %v, want ErrNoEntitlement", err)
 	}
