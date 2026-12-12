@@ -182,7 +182,7 @@ const inZone=(zid,p,pad=0)=>{const z=Zp(zid);const dx=p[0]-CX,dy=p[1]-CY,r=Math.
 const clearOfNodes=(p,d)=>Object.entries(POS).every(([k,q])=>k==='center'||Math.hypot(q[0]-p[0],q[1]-p[1])>(CORE.has(k)?62:d));
 const LIFE={};
 /* Knowledge: a graph grows out of the modules, and dissolves */
-LIFE.kno=(()=>{const g=el('g',{},gLife);const z=Zp('kno');const seeds=z.mods;
+LIFE.kno=(()=>{const g=el('g',{'clip-path':'url(#clip-kno)'},gLife);const z=Zp('kno');const seeds=z.mods;
  /* substrate: dark tissue */
  const cp=document.createElementNS(NS,'clipPath');cp.id='clip-kno';const cpp=document.createElementNS(NS,'path');cpp.setAttribute('d',arc(R0,R1,z.a0+1.5,z.a1-1.5));cp.appendChild(cpp);defs.appendChild(cp);
  const tissue=el('g',{'clip-path':'url(#clip-kno)'},g);const sub=el('path',{d:arc(R0,R1,z.a0+1.5,z.a1-1.5),fill:'#140b24'},tissue);
