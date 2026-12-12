@@ -1063,3 +1063,38 @@ func TestHubWatchmanHandOver_DraftedFrom(t *testing.T) {
 		t.Errorf("drafted events: %s", got)
 	}
 }
+
+// drafted_criteria rides on a hand-over as on a goal edit: a non-list is
+// refused, [] marks no criterion drafted, and absent marks every new one.
+func TestHubWatchmanHandOver_DraftedCriteria(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	bad := goalOf(0, 0)
+	bad["drafted_criteria"] = "Tests pass"
+	wantOutcome(t, e.act("watchman_hand_over", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
+	if e.armings() != 0 {
+		t.Fatal("a refused hand-over armed")
+	}
+	target := e.handOver()
+	drafted := func() string {
+		return e.scalar(`SELECT COALESCE(group_concat(c.text), '') FROM watchman_criterion_events e JOIN watchman_criteria c ON c.id = e.criterion_id
+			WHERE e.target_id = ? AND e.by = 'owner_edit' AND e.evidence LIKE '%"drafted"%'`, target)
+	}
+	for _, c := range []struct {
+		name string
+		list any // nil = absent
+		want string
+	}{{"empty list", []string{}, ""}, {"absent", nil, "Tests pass,Typed by hand"}} {
+		e.takeBack()
+		e.exec(`DELETE FROM watchman_goals WHERE target_id = ?`, target)
+		params := goalOf(target, 0)
+		params["criteria"] = []string{"Tests pass", "Typed by hand"}
+		params["drafted_from"] = target
+		if c.list != nil {
+			params["drafted_criteria"] = c.list
+		}
+		wantOutcome(t, e.act("watchman_hand_over", e.sid, params), wire.StatusApplied, "")
+		if got := drafted(); got != c.want {
+			t.Errorf("%s: drafted criteria %q, want %q", c.name, got, c.want)
+		}
+	}
+}
