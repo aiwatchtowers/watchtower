@@ -57,16 +57,19 @@ Keyboard: Esc closes; ← / → move chapters in *Where it runs*.
 ### Mode 1 — Explore
 
 - **The map:** a circle of three sectors around the Watchtower core: **Communication** (blue: Inbox, Your day, Catch-up, Tracks, Reactions, Meetings), **Knowledge** (purple: Knowledge graph, Chat, Search, Digests, Ideas & Decisions, People), **Work** (orange: Workbench, Targets, Watchman, Automations, Agent insights, Connectors). Thick, two-strand "bridges" link each zone to the core, equally weighted in all three zones.
-- **Life on hover:** each zone has its own quiet animation on hover (the mockup's `LIFE`), and a searchlight that marks modules in yellow; the highlight survives a module's pulse.
+- **Brand:** the Watchtower mark (three towers) sits in the core; the palette is the brand's aubergine background with amber accents and the three zone colours; on opening, the sectors unfold out of the core.
+- **Zone cores:** each zone has a core module, drawn larger and nearest the centre: **Inbox** (Communication), **Knowledge graph** (Knowledge), **Workbench** (Work). Jira and Linear are not modules: they are sources under **Connectors**.
+- **Life on hover:** each zone has its own quiet animation on hover (the mockup's `LIFE`). Hovering the **core** closes the gaps between the sectors, lights the bridges to the centre and wakes all three zones at once.
+- **Searchlight:** a cone from the tower follows the pointer around the map; a module it lands on gets a yellow ring, on its own layer, so a module's pulse never wipes it.
 - **Zone click:** the zone comes forward; the inspector explains the zone in two lines and lists its modules.
-- **Module click: the module console.** The module sits in the middle with its **IN** rows (what flows into it: sources and other modules) and **OUT** rows (what it gives back), each wired to the module. Hovering a row lights its wire, sweeps the row and fires pulses along the wire; clicking a row opens that module. The inspector shows the module's hook, what it does, an example, "under the hood", what it needs, and **Open <module>**.
-- Content comes from a catalog (the mockup's `catalog.json`: `name, hook, what, example, under_the_hood, needs, features, guide`) and an IN/OUT table (`module-io.json`).
+- **Module click: the module console.** The module sits in the middle with its **IN** rows (what flows into it: sources and other modules) and **OUT** rows (what it gives back), each wired to the module. Hovering a row lights its wire, sweeps the row and fires pulses along the wire; clicking a row opens that module. Under the module, **WHAT IT CAN DO**: a console of numbered keys, one per feature in the catalog (`features`); clicking a key shows that feature in the inspector. The inspector shows the module's hook, what it does, an example, "under the hood", what it needs, and **Open <module>**.
+- Content comes from a catalog (the mockup's `catalog.json`: `name, hook, what, example, under_the_hood, needs, features, guide`, plus `opens`: the screen **Open <module>** goes to) and an IN/OUT table (`module-io.json`). A module without a screen of its own opens the screen it lives in: Knowledge graph → Memory, Reactions → Inbox, Connectors → Connections, Search → Chat.
 
 ### Mode 2 — Where it runs
 
 A console of layers, the mockup's style: a status line (`RUNS ON: YOUR COMPUTER · WATCHTOWER CLOUD: NONE`), framed panels, wires with locks on sealed links.
 
-- **The host frame, "Runs on your computer":** the **Mac app** (*the window you work in*) wired to the **tower** (*background service*), and three keys inside: **Database · encrypted**, **Voice · on device**, **Local LLM · this machine**. Platform chips: **macOS · Available**, **Linux · Planned**, **Windows · Planned**.
+- **The host frame, "Runs on your computer":** the **Mac app** (*the window you work in*) wired to the **tower** (*background service*), and three keys inside: **Database · encrypted** (badge **Planned** until database encryption ships, see Contracts), **Voice · on device**, **Local LLM · this machine**. Platform chips: **macOS · Available**, **Linux · Planned**, **Windows · Planned**.
 - **In · your sources** (Slack, Mail, Calendar, Jira · Linear, Meetings) wired into the tower.
 - **AI · yours, text only:** Claude (default, Claude Code) and Codex (reserve, Codex CLI).
 - **Channels to the iPhone, end to end:** **iCloud** (free, tens of seconds) and **Relay** (paid, live, under a second).
@@ -76,7 +79,7 @@ A console of layers, the mockup's style: a status line (`RUNS ON: YOUR COMPUTER 
 
 **Navigation is a scrolling story** (ask #1219: option A plus the chapter rail of B). The inspector is one long article of five chapters — **01 Host · 02 AI · 03 iPhone · 04 Always on · 05 Security**; the chapter whose top passes the upper third of the panel reveals its layer on the console (earlier layers stay, later ones are dimmed). A **chapter rail** of five keys under the console shows where you are and jumps to a chapter; ← / → do the same. Each chapter ends with an **Availability** block (Available / Available · free / Available · paid / Planned). The article closes with **Explore the modules →**. The copy is the mockup's `STEPS`; its claims:
 
-- the app and the tower run on your Mac; no Watchtower account, no Watchtower server holding your data; one database, encrypted at rest; closing the window leaves the tower running from the menu bar, **Pause Sync** stops it;
+- the app and the tower run on your Mac; no Watchtower account, no Watchtower server holding your data; one database on this Mac ("encrypted at rest" only once database encryption ships; until then the chapter says encryption is coming); closing the window leaves the tower running from the menu bar, **Pause Sync** stops it;
 - AI is your own Claude or Codex, with a preferred one and a reserve; only the text a task needs is sent; nothing runs in the background until allowed; companies can pin providers; a local model through Ollama, LM Studio or vLLM; speech recognised on the Mac (WhisperKit, Parakeet, Apple Speech);
 - the iPhone never talks to an AI provider and never holds your sources; two channels, both sealed end to end, keys only on your devices; iCloud vs Relay compared side by side (Relay: under a second, chat from the phone, drives a headless tower, pushed alerts, one iPhone for up to three Macs, we see sizes and timing, never content); pairing needs a 4-digit code confirmed on the Mac;
 - a headless tower runs on any machine you own (Mac mini, Mac Studio, Linux box, even a Raspberry Pi), listens on no port, reaches the phone only through the Relay, runs Workbench sessions only; Nightwatch, planned: your own always-on secure environment where agents run with your secrets in a hardware enclave, only you hold access, attestation proves its code, and you talk to it from the phone while your tower sleeps.
@@ -99,16 +102,20 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 
 - **1. Native SwiftUI** (`Canvas`/`Path` drawing, `TimelineView` animation, DesignKit for the inspector and toolbar). Fits the style guide and accessibility; costs a rewrite of the mockup's SVG, its motion and its hit-testing, which is most of the mockup.
 - **2. A bundled local page in a `WKWebView`** (the mockup turned into a shipped resource, no network, the data files generated from the catalog), with the toolbar and the inspector frame native. Keeps the look and motion exactly and is far cheaper; the map is a web view, so VoiceOver and keyboard focus need explicit work, and the style-guide rules apply only to the native frame.
+- **What 2 gives up, explicitly:** the kit lint and DesignShots do not see the map; VoiceOver and keyboard focus for the map are built by hand (each module and row an accessible element in the page); the map's colours sit outside the semantic-colour rule (see Contracts).
 - **Recommendation: 2**, with the inspector text rendered in the page and the toolbar native; the app already ships local HTML previews (`docs/features/html-artifacts.md`), so the WebKit plumbing exists.
 
 ## Contracts
 
 - UI text is English only.
-- **One catalog** of modules (`hook, what, example, under_the_hood, needs, features, guide`) and one IN/OUT table, checked into the repo; a test fails when a sidebar module has no catalog entry or the catalog names a module that no longer exists.
+- **One catalog** of the map's modules and one IN/OUT table, checked into the repo. The map's set is its own (it is not the sidebar: Calendar and Home are not on it; Knowledge graph, Reactions and Connectors are). A test fails when a catalog entry's `opens` names a screen that no longer exists, or a module in the IN/OUT table is missing from the catalog.
 - **Privacy and security claims** in *Where it runs* live in one table, each with the phrase of `docs/guide/concepts/privacy.md` (or the feature note) it rests on; a test reads the page and fails when a phrase is gone.
+- **Claims ahead of their page.** Two claims the owner made are not in the privacy page yet: database encryption (`docs/features/db-encryption.md`: Stage 1 only, every file still plaintext) and the Relay on the iPhone (the page still says the Relay is not in the iPhone version). The database claim ships with a **Planned** badge and switches to *Available* in the release that encrypts existing installs, with its phrase added to the privacy page then. The Relay line of `privacy.md` is corrected before the tour ships, so the claims test passes against the page.
 - **Availability badges** live in the same table; moving Linux, Windows or Nightwatch to *Available* is a one-line change made in the release that ships it.
 - **Open <module>** and opening a module from a console row go through existing `AppState` entry points (`openNavLink`); the tour writes nothing but its dismissed flag.
 - No Go side, no Go↔Swift dual path, no migration.
+- **The page can fail.** The toolbar is native, so **Close**, Esc, **Don't show again** and **Start using Watchtower** work whatever the map does. If the map has not reported ready within 3 s, or reports an error, the content area shows a short native fallback (the three beats in one line each) with **Start using Watchtower**; auto-show never leaves a blank window. (*Builder's call* on the 3 s.)
+- **Colours.** The tour is always dark and uses the brand palette in hex inside the map: a deliberate exception to the style guide's semantic-colours rule, limited to the map. The native toolbar and frame follow the style guide.
 - User-facing change: a guide page for the tour and the Help menu item, per `docs/guide/WRITING.md`; a Learn card points at **Help → Welcome to Watchtower**.
 
 ## Left to the builder
@@ -127,6 +134,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 
 - **How to build it:** native SwiftUI or the bundled page (recommendation: the bundled page).
 - **The eight old single-thread stories:** keep them under the three role stories, or drop them.
+- **Database encryption and the Relay claims** ship as described under Contracts (encryption badged Planned until it ships; the Relay line of the privacy page fixed first).
 - **IAE** is spelled out as *Integrated Agent Environment*; the term is not in the README or the guide yet, so shipping it means adding it there.
 
 ## Decisions
@@ -138,6 +146,11 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - Full content area of the main window, no sidebar, macOS look with translucency; a glass inspector, full height, no border. — conversation
 - Three modes, with *Where it runs* between *Explore* and *See it work together*. — conversation
 - Bridges to the core equally bold in all three zones, two-strand, restrained. — conversation
+- The map carries the brand: the mark in the core, the aubergine and amber palette, the lookout's searchlight. — conversation
+- The searchlight follows the pointer; the background darker. — conversation
+- Hovering the core closes the sectors, lights the bridges and keeps all three zones alive. — conversation
+- Zone composition: Workbench is the core of Work; Jira and Linear go under Connectors; Review and Agents ↔ Watchtower are not on the map. — conversation
+- The module console carries WHAT IT CAN DO keys, in the style of a ship's console. — conversation
 - Module console: hover lives on the IN/OUT rows, not on the module mark. — conversation
 - The searchlight's yellow highlight survives a module's pulse. — conversation
 - No "One System" caption. — conversation
@@ -155,9 +168,9 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 
 ### Builder's calls (the owner confirms or overturns them in review)
 
-- Existing installs get the tour with the same rule as new ones.
+- Existing installs get the tour with the same rule as new ones. **Open for the owner:** a long-time user may read every launch as nagging; the alternative is once for existing installs.
 - The dismissed flag is app-wide `UserDefaults`, not per workspace.
 - The tour waits for What's New and the consent prompt on existing installs.
 - The story scoreboard carries the line *An illustration of a typical day, not a measurement.*
-- Hidden modules stay on the map dimmed rather than disappear.
+- Hidden modules stay on the map dimmed rather than disappear, so the map keeps its shape. **Open for the owner.**
 - No MDM key in v1.
