@@ -412,6 +412,35 @@ final class SessionCloseWiringTests: XCTestCase {
         XCTAssertNil(step(nil))
     }
 
+    /// Review round 5: a result queued for the session already on top (pushed elsewhere, over the list's own push)
+    /// is shown there: it is consumed, and backing out to the list does not push it a second time.
+    func testResultForTheSessionOnTopIsConsumedNotDeferred() async throws {
+        let box = StarterBox()
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        box.starter = starter
+        box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
+        try await starter.close(sessionID: 13, listWorkbenchID: 1)
+        let onTop = AlertDestination.session(hubID: "hub", sessionID: 13)
+        XCTAssertNil(WorkbenchView.nextCloseOpen(starter, pending: [], workbenchID: 1, open: SessionRoute(id: 11), onScreen: onTop))
+        XCTAssertTrue(starter.keptToOpen.isEmpty, "consumed: its own screen shows it")
+        XCTAssertNil(WorkbenchView.nextCloseOpen(starter, pending: [], workbenchID: 1, open: nil, onScreen: nil), "no second push")
+    }
+
+    /// Review round 5: a refused close queued while the list's push shows another session opens after the dismissal.
+    func testRefusedResultWaitsForTheOpenScreen() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.close(sessionID: 13, listWorkbenchID: 1)
+        try await echo(fixture, .failed, reason: .conflict, message: "no")
+        let pending = try snapshot(fixture.store).pending
+        func step(_ open: SessionRoute?) -> SessionRoute? {
+            WorkbenchView.nextCloseOpen(fixture.starter, pending: pending, workbenchID: 1, open: open, onScreen: nil)
+        }
+        XCTAssertNil(step(SessionRoute(id: 11)), "waits while another session is open")
+        XCTAssertEqual(fixture.starter.sessionToOpen(pending: pending, workbenchID: 1), 13, "still queued")
+        XCTAssertEqual(step(nil), SessionRoute(id: 13), "opens after the dismissal")
+        XCTAssertNil(step(nil))
+    }
+
     private func closeEcho(_ id: String, outcome: String, sessionID: Int64 = 13) -> ActionRequestPayload {
         var echo = ActionRequestPayload(id: id, kind: .sessionClose, entityID: String(sessionID), params: [:], createdAt: now)
         echo.status = .applied

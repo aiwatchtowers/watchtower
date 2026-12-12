@@ -132,6 +132,11 @@ struct WorkbenchView: View {
         _ starter: SessionStarter, pending: [PendingAction], workbenchID: Int64, open: SessionRoute?, onScreen: AlertDestination?
     ) -> SessionRoute? {
         guard let id = starter.sessionToOpen(pending: pending, workbenchID: workbenchID) else { return nil }
+        // Its own screen on top already shows the result: handled, so backing out to the list does not push it again.
+        if case let .session(_, onScreenID)? = onScreen, onScreenID == id {
+            starter.opened(id)
+            return nil
+        }
         if let open, open.id != id { return nil }
         let pushes = opensForClose(id, open: open, onScreen: onScreen)
         starter.opened(id)
