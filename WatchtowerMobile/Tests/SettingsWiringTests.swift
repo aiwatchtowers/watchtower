@@ -572,19 +572,20 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertTrue(first.applyNotificationPermission(.denied), "the reading is taken; the process dies before sending")
 
         let relaunched = try linkedSettings(transport, defaults: defaults)
-        await relaunched.noteNotificationPermission(.denied)
-        var writes = try await deviceWrites(transport)
-        XCTAssertEqual(writes.count, 1, "the same reading is no change")
         await relaunched.touchIfStale()
-        writes = try await deviceWrites(transport)
-        XCTAssertEqual(writes.count, 2, "the stamp was cleared with the value, so the touch writes")
+        var writes = try await deviceWrites(transport)
+        XCTAssertEqual(writes.count, 2, "the Mac was never sent the value, so the touch writes")
         XCTAssertEqual(writes.last?.notificationsOff, true)
+        await relaunched.noteNotificationPermission(.denied)
+        writes = try await deviceWrites(transport)
+        XCTAssertEqual(writes.count, 2, "once sent, the same reading is no change")
     }
 
     /// Fix 2: a newer reading lands while an older one's write is held; the hubs end on the newer one, and a
     /// second hub is not made to wait for the held one.
     func testANewerReadingIsNotOvertakenByAnOlderOneStillSending() async throws {
         let held = SpyTransport(holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
         let settingsA = try linkedSettings(held)
         let older = Task { await settingsA.noteNotificationPermission(.denied) }
         await held.untilSaves(1)
@@ -621,6 +622,7 @@ final class SettingsWiringTests: XCTestCase {
     /// relaunch before the newer save lands still finds the write owed.
     func testAnOlderSaveLandingLateLeavesTheNewerWriteOwed() async throws {
         let held = SpyTransport(holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
         let defaults = try makeDefaults()
         let first = try linkedSettings(held, defaults: defaults)
         let older = Task { await first.noteNotificationPermission(.denied) }
@@ -656,6 +658,7 @@ final class SettingsWiringTests: XCTestCase {
     /// first Mac's save is held.
     func testASecondMacSavesWhileTheFirstMacsSaveIsHeld() async throws {
         let heldA = SpyTransport(holdSaves: true)
+        addTeardownBlock { await heldA.releaseAll() }
         let spyB = SpyTransport()
         let root = try makeMacsRoot(
             [macLink(TestHub.acme, "Acme Mac"), macLink(TestHub.home, "Home Mac")], active: TestHub.acme,
@@ -670,6 +673,31 @@ final class SettingsWiringTests: XCTestCase {
         await heldA.release(0)
         await reading.value
         XCTAssertEqual(root.env.session(TestHub.acme)?.deviceSettings.notificationsOff, true)
+    }
+
+    /// Round 3: a FRESH session for Mac X, built after another Mac's session persisted a new reading, still owes X
+    /// the flag: the sent value is per Mac.
+    func testAFreshSessionIsOwedTheFlagAnotherMacsSessionPersisted() async throws {
+        let spyX = SpyTransport()
+        let root = try makeMacsRoot(
+            [macLink(TestHub.acme, "Acme Mac"), macLink(TestHub.home, "Home Mac")], active: TestHub.acme,
+            transports: [TestHub.home: spyX]
+        )
+        await root.env.noteNotificationPermission(.authorized)
+        await spyX.untilSaves(1)
+        root.env.session(TestHub.home)?.stop()
+        root.env.dropSession(TestHub.home)
+        await root.env.noteNotificationPermission(.denied)
+        let other = try XCTUnwrap(root.env.session(TestHub.acme))
+        XCTAssertEqual(other.deviceSettings.notificationsOff, true, "another Mac's session persisted the new reading")
+
+        let row = try XCTUnwrap(try macsRegistry.rows().first { $0.hubID == TestHub.home })
+        let fresh = try AppEnvironment.makeSession(for: row, factory: macsFactory, identity: macsIdentity)
+        root.env.add(fresh)
+        await spyX.untilSaves(2)
+        XCTAssertEqual(fresh.deviceSettings.notificationsOff, true)
+        let count = await spyX.saves.count
+        XCTAssertEqual(count, 2, "the fresh session wrote the new flag once")
     }
 
     /// The line shows only while notifications are off; its copy is the mockup's.
@@ -1128,6 +1156,8 @@ final class SettingsWiringTests: XCTestCase {
 
     private var macsRegistry: HubRegistry!
     private var macsDefaults: UserDefaults!
+    private var macsFactory: HubSessionFactory!
+    private var macsIdentity: DeviceIdentity!
     private var farewells: [String] = []
     /// The farewell stays in the send queue until the cap: an unlink in flight.
     private var farewellStuck = false
@@ -1191,6 +1221,8 @@ final class SettingsWiringTests: XCTestCase {
             return session
         }
         let identity = DeviceIdentity(deviceID: device.deviceID, name: device.name, model: device.model, appVersion: device.appVersion)
+        macsFactory = factory
+        macsIdentity = identity
         let env = try AppEnvironment.live(
             registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults
         ) { _ in }
@@ -1307,6 +1339,7 @@ private actor SpyTransport: CloudSyncTransport {
     /// release before the save arrives lets it straight through).
     private let holdSaves: Bool
     private var released: Set<Int> = []
+    private var releaseEverything = false
     private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
     private var countWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
@@ -1330,10 +1363,17 @@ private actor SpyTransport: CloudSyncTransport {
         inFlight += 1
         maxInFlight = max(maxInFlight, inFlight)
         defer { inFlight -= 1 }
-        if holdSaves, !released.contains(index) {
+        if holdSaves, !releaseEverything, !released.contains(index) {
             await withCheckedContinuation { waiters[index] = $0 }
         }
         if failingSaves.contains(index) { throw Failure() }
+    }
+
+    /// Lets every held save through, now and later (teardown of a test that failed before its own release).
+    func releaseAll() {
+        releaseEverything = true
+        for waiter in waiters.values { waiter.resume() }
+        waiters.removeAll()
     }
 
     func release(_ indexes: Int...) {

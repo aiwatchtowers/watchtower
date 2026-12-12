@@ -101,9 +101,12 @@ final class DeviceSettings {
         let startSessions: String
         let permissionsRequested: String
         let lastDeviceWrite: String
+        /// The `notifications_off` this Mac's hub was last sent (persisted per hub: a session rebuilt later still knows).
+        let lastSentNotificationsOff: String
 
         init(hubID: String) {
             lastDeviceWrite = "hub.\(hubID).device.lastWriteAt"
+            lastSentNotificationsOff = "hub.\(hubID).device.lastSentNotificationsOff"
             typingRequested = "hub.\(hubID).device.typingRequested"
             startSessions = "hub.\(hubID).device.startSessions"
             permissionsRequested = "hub.\(hubID).device.permissionsRequested"
@@ -179,7 +182,7 @@ final class DeviceSettings {
     func touchIfStale() async {
         guard linkedDevice != nil else { return }
         let last = defaults.object(forKey: keys.lastDeviceWrite) as? Double
-        if let last, now().timeIntervalSince1970 - last < Self.touchAfter, last <= now().timeIntervalSince1970 { return }
+        if !notificationWriteOwed, let last, now().timeIntervalSince1970 - last < Self.touchAfter, last <= now().timeIntervalSince1970 { return }
         let prior = lastWrite
         let write = Task { [weak self] in
             await prior?.value
@@ -199,6 +202,7 @@ final class DeviceSettings {
         defaults.removeObject(forKey: keys.startSessions)
         defaults.removeObject(forKey: keys.permissionsRequested)
         defaults.removeObject(forKey: keys.lastDeviceWrite)
+        defaults.removeObject(forKey: keys.lastSentNotificationsOff)
         // A link made again starts with a silent first fetch.
         defaults.removeObject(forKey: SharedAlertPoster.postedDefaultsKey(hubID: hubID))
         defaults.removeObject(forKey: BoardFoldStore.key(hubID: hubID))
@@ -292,16 +296,25 @@ final class DeviceSettings {
         case .notDetermined: nil
         @unknown default: nil
         }
-        guard value != notificationsOff else { return false }
-        notificationsOff = value
-        guard let value else {
-            alertDefaults.removeObject(forKey: Keys.notificationsOff)
-            return false
+        if value != notificationsOff {
+            notificationsOff = value
+            if let value {
+                alertDefaults.set(value, forKey: Keys.notificationsOff)
+            } else {
+                alertDefaults.removeObject(forKey: Keys.notificationsOff)
+            }
         }
-        alertDefaults.set(value, forKey: Keys.notificationsOff)
-        guard linkedDevice != nil else { return false }
+        guard notificationWriteOwed else { return false }
         defaults.removeObject(forKey: keys.lastDeviceWrite)
         return true
+    }
+
+    /// Whether this Mac's hub still has to be told the current permission: linked, the answer known, and it differs
+    /// from what this Mac was last sent. The value is phone-wide (shared defaults) while the sent value is per Mac, so a
+    /// session built after another one persisted a new reading still finds its own write owed.
+    var notificationWriteOwed: Bool {
+        guard linkedDevice != nil, let notificationsOff else { return false }
+        return defaults.object(forKey: keys.lastSentNotificationsOff) as? Bool != notificationsOff
     }
 
     /// Writes the `device` record the reading owes, then sends a relay route's queue. The record carries the value
@@ -400,6 +413,7 @@ final class DeviceSettings {
             try await transport.save([try CloudRecordFactory.record(for: payload, modifiedAt: payload.updatedAt)])
             // A save that carried an older permission than the current one (a reading landed while it was in flight)
             // leaves the write owed: stamping it would let a relaunch skip the newer save for an hour.
+            if let sent = payload.notificationsOff { defaults.set(sent, forKey: keys.lastSentNotificationsOff) }
             if payload.notificationsOff == notificationsOff {
                 defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
             }
