@@ -1,6 +1,8 @@
 # Database encryption with a key bound to this Mac — design (board #603)
 
-Date: 2026-10-21. Status: **approved by the owner on 2026-10-21 (ask #483), with option (a) for Q1–Q4** (§12); no code yet. Depends on the spike #602
+Date: 2026-10-21. Status: **approved by the owner on 2026-10-21 (ask #483), with option (a) for Q1–Q4** (§12); no code yet.
+**Revised 2026-12-12 (owner decision, board #1277; revision approved, ask #1227, O1–O10 as recommended):** moving to a new Mac works through Migration Assistant
+plus a recovery phrase (§5.8, §8); the transfer export/import file is dropped. Depends on the spike #602
 (`docs/superpowers/specs/2026-10-21-sqlcipher-spike.md` on `spike/602-sqlcipher`); the owner chose its
 option **A — SQLCipher in stages**. Closes the Slack "strong encryption" requirement and the CASA item on
 data at rest. #604 owns the plaintext files around the database; #601 owns revoke/lease purge.
@@ -13,7 +15,9 @@ Watchtower binaries signed by our team.
 
 - **Covered.** A copy of the file — a USB stick, Time Machine, iCloud Drive/Dropbox sync of the folder,
   Migration Assistant to a new Mac, a support bundle, an agent running `cat`/`cp`/`sqlite3` on the file —
-  is ciphertext. A wrong or missing key fails with `file is not a database`; nothing is readable.
+  is ciphertext. A wrong or missing key fails with `file is not a database`; nothing is readable. The
+  one exception is chosen by the owner: a copy together with the owner's recovery phrase (§5.8), if
+  one was made.
 - **Not covered.** A process that can run our signed CLI as the owner can still read the data through
   it (`watchtower … --json`, `watchtower db shell`). That was true before and stays true: SQLCipher
   protects the file, not the owner's account. FileVault still covers a powered-off disk.
@@ -44,12 +48,12 @@ Each stage can ship on its own and leaves a working product.
 | Stage | Ships | User-visible |
 |---|---|---|
 | **1. Engine swap** | cgo SQLCipher-capable driver in Go, GRDB fork in Desktop/Kit/phone. No key: every file stays plaintext. Idle MCP connections close. | Nothing. Reads are 20–45 % faster. |
-| **2. The key** | `internal/dbkey` + Swift twin, signing of the CLI as a helper bundle, `cache_size`, **new** workspaces created encrypted, `watchtower db shell`, transfer export/import, key-loss screen. | New installs are encrypted. Settings → System → Move to another Mac. |
+| **2. The key** | `internal/dbkey` + Swift twin, signing of the CLI as a helper bundle, `cache_size`, **new** workspaces created encrypted, `watchtower db shell`, the recovery phrase, key-loss screen. | New installs are encrypted. Settings → System → Database → Prepare to move to a new Mac. |
 | **3. One-time encryption** | Launch step that encrypts existing `watchtower.db` + `agentlog.db` in place (`sqlcipher_export`), crash-safe, with the 2× disk check. Plaintext leftovers listed. | A one-time "Encrypting your database…" splash (seconds). |
 | **4. Around the DB** | Handled by #604 (logs, credential JSONs, memory vault, drafts, MobileHub sidecar). #603 only hands over the list in §9. | — |
 
-Stage 2 includes transfer because a new install encrypted in Stage 2 would otherwise lose its local data
-on a move to a new Mac.
+Stage 2 includes the recovery phrase because a new install encrypted in Stage 2 would otherwise lose its
+local data on a move to a new Mac.
 
 ## 4. Stage 1 — engine swap
 
@@ -97,7 +101,10 @@ on a move to a new Mac.
   the C sources; the output is still static C plus system frameworks. Notarization does not change.
 - **`.goreleaser.yaml`** builds `CGO_ENABLED=0` for darwin+linux × amd64/arm64. No workflow, Makefile
   target or `/release` step invokes it. **It is deleted.** There is no Linux or Intel release binary any
-  more: the CLI is the Mac app's companion, and its key lives in the Mac Keychain. The `brews` tap entry
+  more: the CLI is the Mac app's companion, and its key lives in the Mac Keychain. *Superseded since:* the Go
+  hub (phase 2) ships a native Linux CLI tarball for headless hub hosts, built on Linux runners against
+  OpenSSL (`scripts/build-linux.sh`, `.github/workflows/linux-build.yml`); goreleaser stays deleted. Its
+  databases follow O1 (§5.6). The `brews` tap entry
   goes with it (confirm the tap is unused before deleting).
 - **Ubuntu CI jobs** (Go Test, race shards, lint, code index) build the same fork against OpenSSL
   (`libssl-dev` is on the runner image; an explicit `apt-get install` keeps that from breaking quietly).
@@ -144,9 +151,13 @@ on a move to a new Mac.
   on the Kit's `SecItemKeychainBackend`) are a dual path. Item names, the algorithm and the sidecar format
   are pinned by a shared fixture test.
 - **Sidecar `<workspace>/dbkey.json`** (0600, no secret): `{"format":1,"key_id":"…","kind":"mac"|"dev",
-  "created_at":"…"}`. It lets an opener tell "encrypted, key missing" from "wrong key" and "plaintext",
-  and lets Desktop show the right screen. A plaintext database has no sidecar (and starts with the
-  `SQLite format 3` header).
+  "created_at":"…"}`, plus an optional `"restored_at"` written when a recovery phrase unlocked the
+  database on this Mac (§5.8). It lets an opener tell "encrypted, key missing" from "wrong key" and
+  "plaintext", and lets Desktop show the right screen. A plaintext database has no sidecar (and starts
+  with the `SQLite format 3` header); the header, not the sidecar, decides whether a file is plaintext
+  (§5.6), and the sidecar names the provider.
+- **Recovery file `<workspace>/dbkey.recovery`** (0600, optional, absent by default): the same DB key,
+  encrypted under a key derived from a recovery phrase the owner holds (§5.8).
 - **Read path** (each new connection; the result is cached for the process's life): stat the
   sidecar → `SecItemCopyMatching` (wrapped key) → `SecItemCopyMatching` (SE key ref) →
   `SecKeyCreateDecryptedData` → `sqlite3_key_v2`. About 6 ms in total; the daemon pays it once.
@@ -157,7 +168,8 @@ The first Watchtower process that needs an encrypted database that does not exis
 flock `<workspace>/dbkey.lock`, and re-reads after taking the lock so two racing processes never mint two
 keys. In practice that is `db.Open` on a fresh workspace (onboarding's `workspace init`) or the Stage 3
 step. **No process ever creates a new key while an encrypted database with a sidecar exists**: that is
-the key-loss path (§8), never an automatic re-key.
+the key-loss path (§8), never an automatic re-key. Unlocking with a recovery phrase (§5.8) does not create
+a new DB key either: it wraps the same key under a new SE key on this Mac, under the same lock.
 
 ### 5.3 Access without prompts: app, CLI, daemon, MCP, hooks
 
@@ -196,6 +208,21 @@ database and needs no key.
   - **G3.** The SE key created by the app is used by the CLI.
   - **G4.** A re-signed update keeps access with no prompt.
   - **G5.** An ad-hoc build gets `errSecMissingEntitlement`, with no prompt and no file-keychain item.
+  - **G6.** A key the CLI creates (SE key + wrapped item) is read by the app with no prompt. Only Go
+    creates keys, so this is the direction production uses (G3 checks the other one). Fallback: Q2 (b),
+    no SE wrap, with the owner's re-approval.
+  - **G7.** Notarization and `spctl` accept the app with `Contents/MacOS/watchtower` as a relative
+    symlink into the CLI helper bundle, and the symlink runs with the helper's entitlements. Fallback:
+    drop the symlink; existing `/usr/local/bin/watchtower` links break once and `install.sh` is re-run.
+  - **G8.** The standalone `Watchtower CLI.app` from the CLI-only zip, on a Mac with no Watchtower.app
+    installed, creates and reads a key with no prompt. Fallback: the CLI-only Mac download gets `dev`
+    keys, which needs an owner decision before release.
+  - **G9.** On a second Mac after Migration Assistant (Mac to Mac; a second macOS user account on one
+    Mac is only an earlier dry run of the phrase unlock, not G9, because it skips Migration Assistant's
+    handling of the exclusion attribute and of the token files), the recovery phrase unlocks the copied
+    database, and the app and the CLI then read the new key with no prompt. G9 uses
+    only the operations G6 already checks, so it has no platform fallback: a failure is a bug, fixed
+    before release. It runs as a manual check on the signed scratch build.
   - **Last resort if G1/G4 fail outright:** the daemon or session host serves the key over its socket
     to callers whose audit token passes a team-ID code check. It is not designed further unless needed.
 
@@ -238,7 +265,30 @@ keep today's sizes.
 
 From Stage 2, `db.Open` on a path that does not exist creates the key (§5.2) and an encrypted file, and
 so does `OpenSidecar` for `agentlog.db`. Existing plaintext files keep opening as plaintext until Stage 3.
-The opener decides per file: no sidecar means plaintext, `kind` picks the provider.
+The opener decides per file, and **the file's header decides, the sidecar names the provider**:
+
+- an existing file that starts with `SQLite format 3\0` opens as plaintext, whether or not a sidecar is
+  there;
+- any other existing non-empty file is encrypted and needs `dbkey.json`, whose `kind` picks the provider;
+  with no sidecar the open fails `ErrKeyMissing`;
+- an absent or zero-byte file is new: it gets the workspace's key, except a new `agentlog.db` beside a
+  plaintext `watchtower.db`, which is created plaintext.
+
+"No sidecar means plaintext" (this section's first wording) breaks in two places, which is why the
+header decides (plan refinement, Stage 2 plan Decision 1):
+
+- **a new `agentlog.db` beside a plaintext `watchtower.db`** (an existing install meeting Stage 2): with
+  the sidecar rule it would mint a key and an encrypted `agentlog.db` next to a plaintext main file.
+  Created plaintext instead, both files are encrypted together, with one key, in Stage 3;
+- **Stage 3's window where the key exists before the sidecar**: the encrypted file has taken its name but
+  `dbkey.json` is not written yet. The sidecar rule would read that file as plaintext and fail
+  confusingly; the header rule sees it is encrypted and the pending sidecar (§6.3) finishes the step.
+
+**Linux (O1 (a), ask #1227).** `internal/dbkey` has no provider off darwin, so on Linux
+`db.Open` and `OpenSidecar` create plaintext files and never write a sidecar; an encrypted file with a
+`mac` sidecar copied onto Linux is refused with the §5.4 sentence. Tested by a `!darwin` test that a new
+workspace is plaintext with no `dbkey.json`, run on the Linux CI job. *If (b):* the `dev` provider is used
+on Linux as on an unsigned darwin build.
 
 ### 5.7 `watchtower db shell`
 
@@ -249,55 +299,122 @@ clone.
   workspace database with its key, read-only (`query_only`) unless `--write` is given.
 - **Interactive mode:** statements end with `;` and print as an aligned table. Dot-commands: `.tables`,
   `.schema [table]`, `.mode table|tsv|json`, `.timer on|off`, `.quit`.
-- **`--file`** opens another Watchtower database. The kind is read from the sidecar next to it, or a
-  transfer file asks for its passphrase on the TTY. This covers debugging on a DB copy.
+- **`--file`** opens another Watchtower database. The kind is read from the sidecar next to it; an
+  encrypted file with no sidecar is refused. This covers debugging on a DB copy made on this Mac.
 - **Under an agent:** read-only use works (agents debug with it, as they use `sqlite3 -readonly` today).
   `--write` is refused when the automation/agent markers are set, the same rule as `approve` refused
-  under an agent.
+  under an agent. The same refusal covers `db key recovery create` (it prints a secret),
+  `db key recovery unlock` and `db start-fresh` (§5.8, §8). `db key recovery forget` is refused too
+  (O4 (a), ask #1227).
 - **Docs move from `sqlite3 -readonly` to `watchtower db shell`:** CLAUDE.md, `.claude/skills`, the
   dev notes, and `docs/guide` where it mentions the file.
 
-### 5.8 Move to a new Mac: transfer export and import
+### 5.8 Move to a new Mac: Migration Assistant and a recovery phrase
 
-A `ThisDeviceOnly` key does not travel, by design. Migration Assistant or a Time Machine restore brings
-over the ciphertext and the sidecar, but not the key. Data that cannot be synced again (boards, asks,
-chats, automations, transcripts, memory) has to move by an **explicit export with re-encryption**.
+A `ThisDeviceOnly` key does not travel, by design. **Migration Assistant** (Mac to Mac, over the network
+or a cable) carries the whole workspace folder: the ciphertext, `dbkey.json`, the 0600 token files and
+the memory vault, recordings and drafts. It does not carry the key. A **recovery phrase** the owner
+holds carries the key across.
 
-- **Export:** `watchtower db transfer export [--out PATH]`, and in the Desktop, Settings → System →
-  **Move to another Mac…**.
-  - It generates a passphrase: 24 base32 characters in groups of four (120 bits), shown once with
-    **Copy**.
-  - It writes **one file**, `Watchtower-<date>.wttransfer`: a SQLCipher database keyed with that
-    passphrase (SQLCipher's own PBKDF2-HMAC-SHA512 KDF).
-  - Contents:
-    - all of `watchtower.db`, through `ATTACH … KEY` + `sqlcipher_export`, inside one read transaction,
-      so it reads a WAL snapshot and the daemon does not need to stop;
-    - `transfer_meta` (format 1, CLI version, goose version, Mac name, created_at);
-    - `transfer_files(path, mode, mtime, data)`: the workspace files that hold owner data (memory vault,
-      automation recipes and drafts, recordings that transcripts point at). One Go list,
-      `transfer.Included`, with a guard test against #604's file inventory.
-  - Left out:
-    - credentials and tokens: the owner reconnects accounts, and cursors are kept, so nothing is synced
-      again;
-    - logs, caches, `dblock.jsonl`;
-    - the MobileHub sidecar: phones re-pair, because the hub identity is device-bound;
-    - `agentlog.db`: it is rebuilt from the Claude Code transcripts by `agents scan`.
-  - The export checks free disk first (≈ DB size + files).
-- **Import:** on the new Mac, onboarding's first screen offers **Moving from another Mac? Import…**, or
-  `watchtower db transfer import FILE`.
-  1. Refuse if a database exists, unless `--replace`, which moves the existing one aside and never
-     deletes it.
-  2. Ask for the passphrase. A wrong one fails with `file is not a database`, and the message says
-     "wrong passphrase".
-  3. Check the format, and that the goose version is not newer than this binary's; otherwise "update
-     Watchtower first".
-  4. Create this Mac's key (§5.2).
-  5. `sqlcipher_export` into `watchtower.db.importing`, verify it (§6.2), and rename it into place.
-  6. Write the files.
-  7. Run the migrations.
-  8. Accounts show the existing "reconnect" state, because their tokens are absent.
-  9. Offer to delete the transfer file.
-- The same file is also the owner's **manual backup** on the same Mac (§8).
+**What moves and what does not:**
+
+- Data: everything, through Migration Assistant. `agentlog.db` moves too (same key).
+- Accounts keep working: their tokens are 0600 files in the folder, not Keychain items, so they arrive
+  with it. Nothing is synced again.
+- The phone does **not** stay paired: the hub's E2E keys are `ThisDeviceOnly` Keychain items, so the
+  phone pairs again with the new Mac.
+- **Not from a Time Machine backup.** Watchtower's data folders are excluded from Time Machine (#605), so
+  restoring or migrating from a Time Machine backup brings no Watchtower data. The guide says to move
+  Mac to Mac.
+- Migration Assistant may drop the Time Machine exclusion attribute. It comes back on the first launch:
+  the Desktop runs `watchtower db migrate` at every launch, and that applies the exclusion **before** it
+  opens the database, so it runs even when the key is missing (`docs/features/time-machine-exclusion.md`).
+  The daemon start applies it again. No new code.
+
+**The recovery file `<workspace>/dbkey.recovery`** (0600, JSON, no plaintext secret):
+
+```
+{"format":1,"key_id":"<32 hex>","kdf":"pbkdf2-sha256","iterations":600000,
+ "salt":"<base64, 32 bytes>","aead":"aes-256-gcm","nonce":"<base64, 12 bytes>",
+ "ciphertext":"<base64, 48 bytes>","created_at":"<RFC 3339 UTC>"}
+```
+
+- **Phrase:** 24 characters of the RFC 4648 base32 alphabet (`A–Z`, `2–7`), 120 random bits, shown as six
+  groups of four joined by `-`. Input is normalized: spaces and dashes dropped, lowercase accepted. Any
+  other character or a different length is "not a recovery phrase", reported before any derivation.
+- **KDF:** PBKDF2-HMAC-SHA256 over the 24 normalized ASCII characters, the file's random 32-byte salt,
+  600 000 iterations, 32-byte output. 120 bits of entropy make guessing pointless whatever the KDF; the
+  iterations are defence in depth. A reader accepts 600 000 to 5 000 000 iterations and refuses anything
+  else as corrupt (no downgrade, no denial of service through a huge count). PBKDF2 is in Go's standard
+  library and in CommonCrypto, so the format stays readable on both sides.
+- **AEAD:** AES-256-GCM, a random 12-byte nonce, plaintext = the 32-byte DB key (ciphertext 32 + 16-byte
+  tag). Each file has a fresh salt, so a key is never reused with a second nonce.
+- **Binding:** the associated data is the header, `watchtower-dbkey-recovery`, `format`, `key_id`, `kdf`,
+  `iterations`, `salt`, `aead` and `created_at` joined by `\n` in that order. Editing any header field
+  makes the open fail. `key_id` must equal the sidecar's, checked before the phrase is asked for, so a
+  recovery file copied from another workspace is reported as "belongs to a different database". After
+  decrypting, the key must also open `watchtower.db` before anything is written.
+- **One writer, one reader of the secret:** only Go creates, unwraps and installs (the same rule as key
+  creation, §5.2). Swift reads the header only, to choose the right screen; the Desktop runs the CLI for
+  every action. A shared fixture (Go writes it, both sides parse it) pins the header rules and the phrase
+  normalization.
+
+**Create — "Prepare to move to a new Mac…" (the main path) and insurance (optional):**
+
+- The file does **not** exist by default, and onboarding never asks for a phrase.
+- Desktop: Settings → System → **Database** → **Prepare to move to a new Mac…**. CLI:
+  `watchtower db key recovery create [--json]`.
+- It needs a `mac` key that loads on this Mac. A `dev` workspace is refused (its key file already moves
+  with the folder), and so is a plaintext one (Migration Assistant carries it as is).
+- It generates the phrase, writes `dbkey.recovery` (temp file, fsync, rename, fsync the folder, under the
+  `dbkey.lock` flock) and shows the phrase **once**, with **Copy**. The text explains: "Migration
+  Assistant will carry your data. On the new Mac, open Watchtower and enter this phrase." The same text
+  says it also helps if this Mac stops working and the folder is recovered from another copy.
+- The same action at any other time is the insurance use (b1): same button, same command.
+- **Creating again replaces** the file: new salt, new phrase, and the old phrase stops working.
+- **Forget Recovery Phrase…** (Desktop button with a confirm alert; `watchtower db key recovery forget`)
+  deletes `dbkey.recovery`. Copies of the folder made earlier still hold the old file and still open with
+  the old phrase; the alert says so.
+
+**Unlock on the new Mac** (the database fails with `ErrKeyMissing` and `dbkey.recovery` is present):
+
+- Desktop: the key-loss screen's first action is **Enter recovery phrase…** (§8). CLI:
+  `watchtower db key recovery unlock [--phrase-stdin] [--json]`. The phrase is read from stdin (one line,
+  for the Desktop) or from the TTY with no echo, never from argv. With neither, the command refuses.
+- Steps, under the `dbkey.lock` flock:
+  1. If the key already loads (another process unlocked first), report "already unlocked" and stop.
+  2. Parse `dbkey.recovery` and check `key_id` against the sidecar.
+  3. Normalize the phrase, derive, decrypt.
+  4. Check that the key opens `watchtower.db`.
+  5. Delete any SE key or wrapped item left under this `key_id` by a crashed earlier attempt, then create
+     this Mac's SE key and wrapped item for the **same** DB key.
+  6. Rewrite `dbkey.json` with `restored_at` (temp file and rename). If the sidecar was missing, it is
+     written from the recovery file's `key_id`, which step 4 proved.
+- `dbkey.recovery` is **kept** (O9 (a), ask #1227): the phrase still works with older copies of the folder anyway, so
+  deleting the file would remove the insurance without retiring the phrase. The success text suggests
+  making a new phrase or forgetting it once the move is done.
+- **Failure exits** (each with a sentence, and a test):
+  - wrong phrase (or a damaged file that still parses): "That phrase doesn't open this recovery file. Check it and try again."
+    Nothing is written; the owner can try again. There is no lockout: at 120 bits an online guessing
+    rate is irrelevant;
+  - not a phrase (bad characters or length): reported before any derivation;
+  - recovery file damaged (unparseable, wrong sizes, unknown format or KDF, iterations out of range):
+    "The recovery file is damaged and can't be used." Start fresh or Quit;
+  - recovery file from another workspace or key: "The recovery file belongs to a different Watchtower
+    database." Start fresh or Quit;
+  - the key opens nothing: reported the same way as another key, nothing written;
+  - crash mid-unlock: every state is visible from the Keychain and the files, and a re-run repairs it
+    (step 5 removes a half-made SE key; with both items present the key already loads);
+  - two processes unlocking at once: the flock serializes them, and the second reports "already
+    unlocked";
+  - no `dbkey.recovery`: the screen offers only Start fresh and Quit, and explains how to make a phrase
+    on the old Mac and move again (§8).
+
+**Security.** A copy of the folder without the phrase is ciphertext. A copy **with** the phrase is
+readable, which is the same exposure the transfer file had. The phrase is generated by Watchtower, held
+only by the owner, never written by Watchtower anywhere but the screen and `--json` stdout, and never
+logged. On the clipboard it is marked concealed and cleared after two minutes if still there. Agents
+cannot create, unlock or forget (§5.7).
 
 ## 6. Stage 3 — one-time encryption of existing installs
 
@@ -345,7 +462,15 @@ Every state is recognisable from the files alone. The step runs again from the s
 |---|---|---|
 | `watchtower.db` plaintext + `.encrypting` | crashed before the swap | delete `.encrypting`, redo |
 | `watchtower.db` encrypted + `.encrypting` plaintext | crashed after the swap | delete the plaintext, write the sidecar if missing |
-| `watchtower.db` encrypted, no sidecar, key in Keychain | crashed before the sidecar | write the sidecar (key_id from the only `com.watchtower.dbkey` item) |
+| `watchtower.db` encrypted, no `dbkey.json`, `dbkey.json.pending` whose key loads | crashed before the sidecar | promote the pending sidecar (`Pending.Commit`: rename to `dbkey.json`) |
+
+Row 3 uses the **pending sidecar** of the Stage 2 key code (plan refinement, Stage 2 plan Decision 2):
+the key is minted under the `dbkey.lock` flock by first writing `dbkey.json.pending` (key id and kind),
+then creating the SE key and the wrapped item, and only then renaming the pending file to `dbkey.json`.
+The first wording, "key_id from the only `com.watchtower.dbkey` item", is ambiguous: every workspace on
+the Mac (scratch ones, set-aside ones) has its own item in the same group, and a crashed create can leave
+one more. The pending file names the key, so the state is read from the workspace's files alone. Stage 3's
+plan must use it: `dbkey.Store.Mint` before the swap, `Pending.Commit` after it, never a Keychain search.
 
 The plaintext original exists until the verified encrypted file has taken its name, so no state loses
 data.
@@ -373,7 +498,7 @@ do that in v1:
 
 **When the key is lost:**
 
-- a new Mac or a Migration Assistant / Time Machine restore to a different Mac;
+- a new Mac, after Migration Assistant or a copy of the folder;
 - an erase or reinstall of macOS;
 - the owner deleting the item in Keychain Access;
 - a Secure Enclave reset.
@@ -384,15 +509,92 @@ A login password change does not lose it.
 
 - The opener finds an encrypted file and a `kind: "mac"` sidecar, but no item or no SE key. It returns
   `dbkey.ErrKeyMissing`, which is distinct from `ErrLocked` and from a wrong key.
-- The Desktop shows one blocking screen: "Watchtower can't unlock its database on this Mac." It offers:
-  - **Import a transfer file…** (§5.8);
-  - **Start fresh**, which renames the files to `watchtower.db.unreadable-<date>` (never deleted, in
-    case the key comes back) and runs onboarding;
-  - **Quit**.
+- The Desktop shows one blocking screen, "Watchtower can't unlock its database on this Mac.", in the main
+  window where the ambiguous-workspace screen shows today. What it offers depends on `dbkey.recovery`:
+  - **recovery file present and matching the sidecar's `key_id`:** **Enter recovery phrase…** first
+    (§5.8), then **Start fresh** and **Quit**. Body: "The key that opens it stays on the Mac that
+    created it. Enter the recovery phrase you made on your old Mac.";
+  - **no recovery file:** **Start fresh**, **Check Again** and **Quit**. Body: "The key that opens it stays on the Mac that created it, and this folder has no
+    recovery file. If your old Mac still works, open Watchtower there, choose Settings → System →
+    Database → Prepare to move to a new Mac…, then move again or copy its `dbkey.recovery` into this
+    workspace folder and choose Check Again. Otherwise, start fresh.";
+  - **recovery file damaged, or from another database:** the same buttons as with no file, with a body
+    naming which of the two it is.
+- **Start fresh** (after a confirm alert) renames `watchtower.db`, its `-wal`/`-shm`, `agentlog.db*`,
+  `dbkey.json` and `dbkey.recovery` to `<name>.unreadable-<date>` (never deleted, so the set-aside
+  database can still be opened later with its key or phrase) and runs onboarding.
 - The daemon and the CLI fail with the same message and exit non-zero. Hooks fail open.
-- **Recovery is the transfer file only.** There is no escrow, no iCloud Keychain and no recovery key in
-  v1: anything that can recover the key off this Mac weakens "a copy is ciphertext". Whether Watchtower
-  should write transfer backups on its own is Q3.
+- **Recovery is the owner-held phrase only, and only when the owner made one.** There is no escrow, no
+  iCloud Keychain and no file Watchtower writes on its own. Why a user-held phrase is acceptable and
+  nothing automatic is:
+  - the phrase is a second factor the owner holds outside the computer. A copy of the folder (a USB
+    stick, a cloud-synced folder, a support bundle, an agent's `cp`) is still ciphertext without it,
+    which is the promise of §1;
+  - it exists only when the owner asks for it, is shown once, and can be replaced or forgotten;
+  - anything automatic would break that promise: an iCloud Keychain item recovers the key for anyone who
+    gets into the Apple account, on any Mac, with no act of the owner; an unprotected key file in the
+    folder travels with every copy and makes encryption decorative; escrow to a Watchtower service adds a
+    party that can read the data.
+- Whether Watchtower should make backups on its own is Q3 (answered (a): manual only).
+
+**Mockups** of every screen in §5.8 and §8 (the key screen variants, Start fresh, Enter recovery phrase,
+Settings → System → Database, Prepare to move, Forget): [2026-12-12-db-encryption-mockups.html](2026-12-12-db-encryption-mockups.html);
+shots of the host screens: [assets/2026-12-12-db-encryption/](assets/2026-12-12-db-encryption/). Settings → System has
+no shot: rendering it reads the live install, so the mockup draws its existing sections dimmed.
+
+### 8.1 UI text and layout (canonical)
+
+This list is the source for every string and layout choice of the new screens. The plan's tasks and the
+mockups follow it; where they differ, this list wins. Dates use the system's medium date style
+("Dec 14, 2026").
+
+- **Key screen** (main window, where `AmbiguousWorkspaceView` shows today; the app icon above the title
+  as there). Title: "Watchtower can't unlock its database on this Mac." Default button per variant:
+  recovery file ready → **Enter recovery phrase…**; no file, damaged, other database, wrong key →
+  **Check Again**; locked to the signed app → **Quit**; key not available yet and couldn't read its key →
+  **Try Again**.
+  - No recovery file, body: "The key that opens it stays on the Mac that created it, and this folder has
+    no recovery file. If your old Mac still works, open Watchtower there, choose Settings → System →
+    Database → Prepare to move to a new Mac…, then move again or copy its `dbkey.recovery` into this
+    workspace folder and choose Check Again. Otherwise, start fresh."
+  - Damaged: "This folder's recovery file is damaged and can't be used. If your old Mac still works, make
+    a new recovery phrase there and move again. Otherwise, start fresh." Other database: the same with
+    "belongs to a different Watchtower database" in place of "is damaged and can't be used".
+  - Locked to the signed app, the title is replaced by the §5.4 sentence; **Quit** only.
+  - Key not available yet, title: "Watchtower's database key is not available yet." **Try Again**, **Quit**.
+  - Couldn't read its key, title: "Watchtower couldn't read its database key."; secondary text
+    "OSStatus <n>"; **Try Again**, **Report a Problem…** (the app's existing item), **Quit**.
+- **Start fresh confirm** (alert over the key screen). Title "Start fresh?"; message "Your current
+  database is kept as an unreadable file and Watchtower starts empty. Accounts need to be connected
+  again."; **Start Fresh** (destructive) and **Cancel** (default), as in the Forget confirm: one Enter never sets the database aside.
+- **Enter recovery phrase sheet.** Title "Enter your recovery phrase"; a monospace field, hint "24
+  letters and digits, in six groups of four"; **Cancel**, **Unlock** (disabled until the input normalizes
+  to a phrase). Working: a spinner and "Unlocking…", the field disabled, Cancel and Unlock hidden. Wrong
+  phrase: "That phrase doesn't open this recovery file. Check it and try again." under the field, the
+  text kept. Done, title "Unlocked": "Your accounts keep working. Pair your iPhone again in Settings →
+  Mobile. Your recovery phrase still works with copies of this folder: once you've moved, make a new one
+  or forget it in Settings → System → Database." **Continue**.
+- **Settings → System → Database** (a new section between Workspace and AI). Rows, each a label line:
+  "Encrypted · the key stays on this Mac" (or "Encrypted with a development key (not bound to this Mac).
+  Migration Assistant carries it as it is." / "Not encrypted yet. Migration Assistant carries it as it
+  is."); for a `mac` key a second line "Recovery phrase: not set up" / "Recovery phrase: set up on
+  <date>" / "Recovery phrase: damaged — make a new one" / "Recovery phrase: belongs to another database —
+  make a new one"; after an unlock "Restored on this Mac on <date>". Buttons on the right of the section,
+  `mac` key only: **Forget Recovery Phrase…** (only with a recovery file) and **Prepare to move to a new
+  Mac…**.
+- **Forget confirm** (alert). Title "Forget the recovery phrase?"; message "The recovery file is deleted
+  from this Mac. Copies of your Watchtower folder made earlier still open with the old phrase.";
+  **Forget** (destructive) and **Cancel** (default).
+- **Prepare sheet.** Title "Prepare to move to a new Mac" in every state. Intro: "Use Migration Assistant to move from this Mac to the new one: it carries your Watchtower data and your account sign-ins. Your database stays locked to this Mac until you enter a recovery phrase on the new one. Keep the phrase somewhere safe even if you're not moving: it also opens a copy of your folder if this Mac stops working. Move Mac to Mac: Time Machine backups don't include Watchtower's data. Your iPhone needs to be paired again after the move." and, in secondary text, "Anyone with this phrase and a copy of your Watchtower folder can read your data.", plus "This replaces your current recovery phrase; the old one stops working with this
+  Mac's file." when a file exists; **Cancel** and **Create Recovery Phrase** / **Replace Recovery
+  Phrase**. Working: a spinner, no buttons. Phrase: the phrase in six monospace groups, "Write it down or
+  save it in your password manager. Watchtower can't show it again.", **Copy** (its label reads
+  "Copied" for two seconds) and **Done**. Error: the CLI's sentence and **Close**.
+- **Home card** (O7 (b)): at the top of Home, above the first zone, once after onboarding, on a new
+  Stage 2 install only (a `mac` sidecar made at onboarding, never restored, and no recovery file).
+  Text "Your Watchtower data is locked to this Mac. Create a recovery phrase so you can move it to a new
+  Mac."; **Create Recovery Phrase…** opens Settings → System → Database with the Prepare sheet open;
+  **Not Now** dismisses it for good.
 
 ## 9. Plaintext copies around the database (list only — #604 decides)
 
@@ -414,7 +616,8 @@ For #604 (not designed here):
 - recordings and transcript files outside the database;
 - the MobileHub sidecar (`hubstate.db`, `transport.db`, `SliceAssets/`);
 - the `dbkey.dev` file of dev workspaces;
-- the transfer file itself is already encrypted.
+- `dbkey.recovery` holds the key only encrypted under the owner's phrase (§5.8); it is not a plaintext
+  copy.
 
 Outside our control, said in the guide: Time Machine, APFS local snapshots, freed SSD blocks, and copies
 the owner made.
@@ -439,10 +642,16 @@ the owner made.
     other with an in-memory SE stand-in);
   - the dev provider; a refused `mac` DB on a build without the entitlement;
   - `db shell` (`-c`, `--json`, refused `--write` under an agent);
-  - a transfer round-trip: export → import into an empty workspace → the same rows and files, a wrong
-    passphrase, a newer schema refused, `--replace` keeps the old database;
-  - the `cache_size` measurement (§5.5), recorded in the plan;
-  - manual G1–G5 checks on a notarized build, kept in the feature note.
+  - the recovery file: create → unlock in a workspace whose Keychain has no key → the same key and the
+    data opens; a wrong phrase, not a phrase, a damaged file, a file from another `key_id`, a key that
+    opens nothing, a crash mid-unlock, two unlockers at once, and replace (the old phrase stops working);
+    the Go↔Swift recovery fixture (header rules and phrase normalization);
+  - the phrase on the pasteboard: written with the concealed type (`org.nspasteboard.ConcealedType`),
+    cleared after two minutes only if the pasteboard still holds it (its `changeCount` is unchanged), and
+    left alone if the owner copied something else meanwhile — tested with an injected pasteboard and
+    clock, no real wait;
+  - the `cache_size` measurement (§5.5): raw numbers on the board, the verdict in the feature note (O6);
+  - manual G1–G9 checks on a notarized build, kept in the feature note.
 - **Stage 3:**
   - `db encrypt` table tests for each crash state in §6.3, done with seams that stop between steps;
   - the disk rule, `in_use` (a second connection open → skipped, nothing written), SIGTERM;
@@ -457,16 +666,22 @@ the owner made.
 - **One key per workspace**, shared by both database files: no per-file keys or derivation.
 - **No rotation in v1.** The SE wrap could rotate the wrapping key without rewriting data, but nothing
   asks for it; `PRAGMA rekey` stays unused.
-- **No escrow, no recovery key, no iCloud.** The transfer file is the only way out.
+- **No escrow and no iCloud.** The owner-held recovery phrase, made only when the owner asks, is the
+  only way out (§8).
+- **No transfer or export file.** Migration Assistant moves the folder; the phrase moves the key.
 - **No plaintext export or `db decrypt`.** Support uses `db shell`, and downgrades are fixed forward.
 - **No database split.** Session state stays in `watchtower.db`; the spike showed hooks are fine.
 - **The phone and the hub sidecar stay unkeyed**; they already hold sealed data.
-- **No Linux or Intel release binary.** goreleaser is deleted rather than ported to cgo cross-builds.
+- **No Intel release binary, and no keyed Linux databases.** goreleaser is deleted rather than ported to
+  cgo cross-builds; the native Linux CLI of the Go hub keeps plaintext databases (O1 (a)).
 - **No full `sqlite3` clone**: about six dot-commands.
 - **No lease lock** (§7).
-- **`agentlog.db` is not transferred**; it is rebuilt.
 - **No key broker or socket** unless gate G1/G4 fails.
 - **Encryption doubles as compaction** on the day it runs.
+- **No Keychain prune in v1:** items of set-aside databases stay; `db key status` lists items whose
+  key_id matches no sidecar in this workspace. Start fresh keeps the old key on purpose, so a set-aside
+  `.unreadable` database can still be opened if its files come back. Keys of scratch workspaces from the
+  Stage 2 manual checks stay too; their key ids are recorded on the board.
 
 ## 12. Open questions for the owner
 
@@ -497,6 +712,11 @@ a second Keychain object.
 **Recommendation: (a) in v1, with a one-time notice after Stage 3**: "Your database is now tied to this
 Mac. Make a transfer file before you replace it." (b) can come later if asked.
 
+*Revised 2026-12-12 (board #1277):* the transfer file is replaced by the recovery phrase (§5.8), so (a)
+now reads "manual only: a recovery phrase, made when the owner asks", and the Stage 3 notice says
+"Prepare to move to a new Mac before you replace it." New Stage 2 installs get the one-time Home card
+(O7 (b), ask #1227).
+
 **Q4. Old plaintext `.bak` copies found beside the database.**
 
 - (a) The encryption notice lists them, with **Delete N plaintext backups (size)**.
@@ -504,3 +724,86 @@ Mac. Make a transfer file before you replace it." (b) can come later if asked.
 - (c) Leave them alone, and only say so in the guide.
 
 **Recommendation: (a).** They hold everything the encryption protects, but they are the owner's files.
+
+### 12.1 Stage 2 questions (open, ask #1221)
+
+Q1–Q4 above were answered on 2026-10-21. The questions below came up while planning Stage 2 and the
+recovery-phrase revision. **Decided 2026-12-12 (ask #1227): each as recommended.** The alternatives stay
+below for the record.
+
+**O1. Headless Linux hosts** (the spec assumed no Linux binary; one ships now).
+- (a) New Linux workspaces stay plaintext; the guide says FileVault-like disk encryption is the owner's.
+- (b) A `dev` key file beside the database.
+
+**Recommendation: (a).** A key file beside the file protects nothing. *If (b):* Task 1 of the plan adds
+the Linux provider; nothing else changes.
+
+**O2. The CLI-only Mac download becomes a `Watchtower CLI.app` bundle.** A bare Mach-O cannot carry a
+provisioning profile, so it has no Keychain access and no Mac-bound key.
+- (a) Ship the bundle; the headless guide changes. G8 checks it.
+- (b) Keep the bare binary; a headless Mac without the app stays plaintext (like O1 (a)).
+
+**Recommendation: (a).** *If (b):* G8 is dropped and headless Macs are listed as not covered in §1.
+
+**O3. `Contents/MacOS/watchtower` stays as a compatibility symlink** into the helper bundle.
+- (a) Keep it, so `install.sh` links and existing hook command lines survive the update. G7 checks it.
+- (b) Drop it; those links break once and are re-made on the next launch.
+
+**Recommendation: (a).** *If G7 fails:* (b) is forced.
+
+**O4. `db key recovery forget` under a coding agent.**
+- (a) Refused, like `create`, `unlock` and `start-fresh`.
+- (b) Allowed.
+
+**Recommendation: (a).** An agent could silently delete the only way onto a new Mac. *If (b):* one
+line in §5.7 and one test change.
+
+**O6. Where the `cache_size` measurement goes.** §10 originally said "recorded in the plan"; the house
+rule keeps numbers read off an install out of the repo.
+- (a) Raw numbers on the board; the verdict (bar met or not, sizes chosen) in the feature note.
+- (b) Numbers in the repo, rounded and anonymised.
+
+**Recommendation: (a).**
+
+**O7. Do new Stage 2 installs learn about the recovery phrase?** Without one, a lost or replaced Mac
+means the local-only data (boards, asks, chats, automations, transcripts, memory) is gone.
+- (a) Only the guide page, a Learn card, and the Settings → System → Database status line
+  ("Recovery phrase: not set up").
+- (b) (a) plus a one-time card on Home after onboarding: "Your Watchtower data is locked to this Mac.
+  Create a recovery phrase so you can move it to a new Mac." with **Create Recovery Phrase…** and
+  **Not Now**. Dismissed once, never shown again.
+- (c) A phrase step inside onboarding.
+
+**Recommendation: (b).** It answers "can customers lose data" without adding an onboarding step.
+*If (a):* the card and its test are dropped. *If (c):* onboarding gets a step and the mockups change.
+
+**O9. Keep `dbkey.recovery` after a successful unlock on the new Mac?**
+- (a) Keep it; the success text suggests making a new phrase or forgetting the old one.
+- (b) Delete it after unlock.
+
+**Recommendation: (a).** The phrase still opens any older copy of the folder, so deleting the file
+removes the insurance without retiring the phrase. *If (b):* a new step after step 6 of the unlock flow (§5.8) deletes
+the file and the success text changes.
+
+**O10. Who writes the Keychain.**
+- (a) Only Go: the CLI creates, unlocks and forgets keys under `dbkey.lock`; the Desktop runs the CLI for
+  them and only reads keys (and the recovery file's header).
+- (b) Both sides write, each under the same flock.
+
+**Recommendation: (a).** One writer means one lock discipline and one fixture direction (Go makes, Swift
+reads), which G6 checked. *If (b):* the Swift side gets the create/unlock code and the fixture runs both
+ways; Tasks 11, 12 and 14 grow.
+
+## 13. Decisions
+
+| Decision | Source |
+|---|---|
+| SQLCipher in stages (option A of the spike #602) | owner, spike review |
+| Q1 (a) dev key file; Q2 (a) keep the SE wrap; Q3 (a) manual only; Q4 (a) list `.bak` copies in the Stage 3 notice | owner, ask #483 (2026-10-21) |
+| Stage 2 gate G1–G6 passed under the owner's team profile (G2 run by the owner with the screen locked) | gate run 2026-12-12, `docs/features/db-encryption.md` |
+| Moving to a new Mac: Migration Assistant plus a recovery phrase (b2: made on demand in Settings, b1: any time as insurance); the transfer export/import file is dropped | owner, in the session of 2026-12-12 (board #1277, decision recorded on the board) |
+| Only Go writes the Keychain; the Desktop unlocks by running the CLI and reads only the recovery file's header | owner, ask #1227 (O10 (a)) |
+| O1 (a), O2 (a), O3 (a), O4 (a), O6 (a), O7 (b), O9 (a), O10 (a) | owner, ask #1227 |
+| §5.6: the file's header decides plaintext vs encrypted, the sidecar names the provider (a new `agentlog.db` beside a plaintext `watchtower.db` stays plaintext) | plan refinement (Stage 2 plan Decision 1), shown to the owner in the plan review (ask #1228) |
+| §6.3 row 3: a pending sidecar `dbkey.json.pending` makes key creation crash-safe; Stage 3 mints before its swap and commits after it | plan refinement (Stage 2 plan Decision 2), shown to the owner in the plan review (ask #1228) |
+| G9 runs Mac to Mac through Migration Assistant; a second macOS user is only an earlier dry run of the phrase unlock | plan refinement (Stage 2 plan Task 18), shown to the owner in the plan review (ask #1228) |
