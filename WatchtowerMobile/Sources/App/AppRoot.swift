@@ -121,6 +121,14 @@ final class AppRoot {
     @ObservationIgnored private let upgradeClock: @MainActor () -> Date
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "AppRoot")
 
+    /// The iOS notification permission now; tests replace it.
+    @ObservationIgnored var notificationStatus: @MainActor () async -> UNAuthorizationStatus = {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// The running permission read (a test awaits it).
+    @ObservationIgnored private(set) var notificationNote: Task<Void, Never>?
+
     init(
         env: AppEnvironment,
         registry: HubRegistry,
@@ -395,6 +403,7 @@ final class AppRoot {
     func becameActive() -> Task<Void, Never> {
         env.relayAccount?.foreground()
         relayPush?.foreground()
+        noteNotificationPermission()
         if let farewellRetry { return farewellRetry }
         let retry = Task {
             await launched?.value
@@ -412,6 +421,20 @@ final class AppRoot {
         }
         farewellRetry = retry
         return retry
+    }
+
+    /// Reads the iOS notification permission (each activation, the first one is the launch's) and tells every hub's
+    /// settings, which send it when it changed. The demo has no Mac to tell. A read that has not finished when the next
+    /// activation starts is replaced: the newer read is the one that counts.
+    private func noteNotificationPermission() {
+        guard !isDemo else { return }
+        notificationNote?.cancel()
+        notificationNote = Task { [weak self] in
+            guard let self else { return }
+            let status = await notificationStatus()
+            guard !Task.isCancelled else { return }
+            await env.noteNotificationPermission(status)
+        }
     }
 
     /// The term of every relay-only link the relay refuses (relay client Phase 5, Task 17), in the foreground only
