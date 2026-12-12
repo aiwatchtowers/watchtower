@@ -101,6 +101,9 @@ public enum UsagePresentation {
             let parts = ["Limits as of \(time(oldestFetch(shown, s), c))"] + shown.map(shortForm)
             return ("◔ " + parts.joined(separator: " · "), .stale)
         }
+        // F7: with no fresh plan marking primary windows (Claude hidden or stale),
+        // a plan without them takes Claude's long form too.
+        let primaryFresh = fresh.contains(where: hasPrimary)
         let anyReached = fresh.contains { reachedLimit($0) != nil }
         var parts: [String] = []
         for plan in shown {
@@ -110,9 +113,9 @@ public enum UsagePresentation {
                 var part = "\(name(plan)) \(reachedName(reached, in: plan)) \(reached.percent)%"
                 if let reset = reached.resetsAt, reset > c.now { part += " · resets \(clock(reset, c))" }
                 parts.append(part)
-            } else if hasPrimary(plan) {
+            } else if hasPrimary(plan) || !primaryFresh {
                 // Primary windows (Claude): the 5-hour and week form. Without them
-                // (Codex): one number, the limit nearest its hit.
+                // (Codex): one number, the limit nearest its hit, unless F7 applies.
                 parts.append(longForm(plan))
             } else {
                 parts.append("\(name(plan)) \(mostRestrictive(plan, c.now)?.percent ?? 0)%")
