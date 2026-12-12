@@ -1,3 +1,4 @@
+import os
 import XCTest
 import WatchtowerCore
 import WatchtowerInterface
@@ -13,7 +14,11 @@ final class WatchmanCorrectTests: XCTestCase {
     /// Every call the journal's actions received, in order.
     private final class Recorder: @unchecked Sendable {
         var calls: [String] = []
-        var writes: [WatchmanFeedbackWrite] = []
+        /// Written from the journal's write closure, which may run off the
+        /// main actor (a held correction's `correctionSent`).
+        private let writeLog = OSAllocatedUnfairLock<[WatchmanFeedbackWrite]>(initialState: [])
+        var writes: [WatchmanFeedbackWrite] { writeLog.withLock { $0 } }
+        func record(_ write: WatchmanFeedbackWrite) { writeLog.withLock { $0.append(write) } }
         var lines: [(line: String, itemID: Int64, sessionID: Int64)] = []
         var starts: [(item: Int64, line: String)] = []
         var routes: [WorkbenchRoute] = []
@@ -56,7 +61,7 @@ final class WatchmanCorrectTests: XCTestCase {
         let actions = WatchmanJournalViewModel.Actions(
             write: { change in
                 recorder.calls.append("write")
-                recorder.writes.append(change)
+                recorder.record(change)
                 return writes
             },
             undo: { _ in
@@ -258,7 +263,7 @@ final class WatchmanCorrectTests: XCTestCase {
         let parked = item(1830, outcome: "parked")
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [parked])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
         vm.apply(.success(.init(nights: [night], deciding: [])))
         XCTAssertEqual(vm.page?.waiting.first?.canMarkDone, true)
@@ -280,7 +285,7 @@ final class WatchmanCorrectTests: XCTestCase {
         stall.parkReason = "The agent stopped and did not go on after 3 pings"
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [stall])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         actions.open = { recorder.routes.append($0) }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, calendar: calendar,
                                           actions: actions)
@@ -311,7 +316,7 @@ final class WatchmanCorrectTests: XCTestCase {
         stall.parkReason = "The agent stopped and did not go on after 3 pings"
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [stall])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         actions.open = { recorder.routes.append($0) }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, calendar: calendar,
                                           actions: actions)
@@ -391,7 +396,7 @@ final class WatchmanCorrectTests: XCTestCase {
         failed.errorText = "starting the next session: host busy"
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: [failed])
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.write = { recorder.writes.append($0); return true }
+        actions.write = { recorder.record($0); return true }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
         vm.apply(.success(.init(nights: [night], deciding: [])))
         XCTAssertEqual(vm.page?.waiting.first?.reason, "starting the next session: host busy")
@@ -712,34 +717,116 @@ final class WatchmanCorrectTests: XCTestCase {
 
     /// Fix 4: Retry only from Not sent; a second tap while it sends starts nothing.
     func testRetryWhileSendingStartsOneSession() async {
-        final class Gate: @unchecked Sendable {
-            var waiting: CheckedContinuation<Void, Never>?
-            var starts = 0
-        }
-        let gate = Gate()
+        let gate = HeldGate()
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"),
                                   decided: [item(feedback: "corrected", feedbackText: "Global.")])
         var actions = WatchmanJournalViewModel.Actions.none
         actions.write = { _ in true }
         actions.startSession = { _, _ in
-            gate.starts += 1
             // Only the first call waits: a regression that starts twice fails
             // the count below instead of hanging.
-            if gate.starts == 1 { await withCheckedContinuation { gate.waiting = $0 } }
+            await gate.pass()
             return 42
         }
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
         vm.apply(.success(.init(nights: [night], deciding: [])))
         let first = Task { await vm.retrySend(1826) }
-        for _ in 0..<1000 where gate.waiting == nil { await Task.yield() }
+        let held = await settles { gate.isHolding }
+        XCTAssertTrue(held, "the first send is on its way")
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sending your correction…")
         await vm.retrySend(1826)
-        XCTAssertEqual(gate.starts, 1, "a second Retry while sending does nothing")
-        gate.waiting?.resume()
+        XCTAssertEqual(gate.passes, 1, "a second Retry while sending does nothing")
+        gate.release()
         await first.value
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Started session 42 with your correction")
         await vm.retrySend(1826)
-        XCTAssertEqual(gate.starts, 1, "nothing to retry once it went")
+        XCTAssertEqual(gate.passes, 1, "nothing to retry once it went")
+    }
+
+    /// #2731: a console closed and reopened while its correction is on the
+    /// way gets a new journal; through the app's store it reads Sending, and
+    /// its Retry starts no second session.
+    func testReopenedJournalSeesTheSendInFlight() async {
+        let gate = HeldGate()
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"),
+                                  decided: [item(feedback: "corrected", feedbackText: "Global.")])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { _ in true }
+        actions.startSession = { _, _ in
+            await gate.pass()
+            return 42
+        }
+        let store = WatchmanCorrectionSends()
+        let first = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                             correctionSends: store)
+        first.apply(.success(.init(nights: [night], deciding: [])))
+        let sending = Task { await first.retrySend(1826) }
+        let held = await settles { gate.isHolding }
+        XCTAssertTrue(held, "the first send is on its way")
+
+        let reopened = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                                correctionSends: store)
+        reopened.apply(.success(.init(nights: [night], deciding: [])))
+        XCTAssertEqual(reopened.page?.decided.first?.sendLine, "Sending your correction…")
+        XCTAssertEqual(reopened.page?.decided.first?.sendFailed, false)
+        await reopened.retrySend(1826)
+        XCTAssertEqual(gate.passes, 1, "the reopened console's Retry sends nothing")
+        gate.release()
+        await sending.value
+        XCTAssertEqual(reopened.page?.decided.first?.sendLine, "Started session 42 with your correction")
+    }
+
+    /// #2731: a held correction that goes after its console closed lands in
+    /// the app's store — the journal opened next reads Sent (or Not sent
+    /// with Retry), never a Held left behind — and its send is stored.
+    func testHeldCorrectionFinishesAfterTheConsoleCloses() async {
+        for (event, line) in [(SessionLineDelivery.Delivery.submitted, "Sent to session 3"),
+                              (.noSession, "Not sent — the session stopped before it went")] {
+            let recorder = Recorder()
+            let store = WatchmanCorrectionSends()
+            let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item()])
+            var first: WatchmanJournalViewModel? = journal(night, recorder: recorder, store: store)
+            if let first { await correct(first) }
+            XCTAssertEqual(first?.page?.decided.first?.sendLine,
+                           "Waiting to go into session 3 — it is on a permission prompt")
+            weak var gone = first
+            first = nil
+            XCTAssertNil(gone, "the console's journal is gone")
+            recorder.heldCallback?(.tried(event))
+            if event == .submitted {
+                let stored = await settles { recorder.writes.count == 2 }
+                XCTAssertTrue(stored, "the send is written")
+            }
+
+            let reopened = journal(night, recorder: recorder, store: store)
+            XCTAssertEqual(reopened.page?.decided.first?.sendLine, line)
+            if event == .submitted {
+                XCTAssertEqual(recorder.writes.last, .correctionSent(1826), "the send is stored")
+            } else {
+                XCTAssertEqual(reopened.page?.decided.first?.sendFailed, true, "Retry is offered")
+            }
+        }
+    }
+
+    private func journal(
+        _ night: WatchmanNight,
+        recorder: Recorder,
+        store: WatchmanCorrectionSends
+    ) -> WatchmanJournalViewModel {
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { change in
+            recorder.record(change)
+            return true
+        }
+        actions.isLive = { _ in true }
+        actions.deliver = { _, _, _, onHeld in
+            recorder.heldCallback = onHeld
+            return .held
+        }
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions,
+                                          correctionSends: store)
+        vm.apply(.success(.init(nights: [night], deciding: [])))
+        return vm
     }
 
     /// Fix 5: Cancel does nothing while the correction is being saved.

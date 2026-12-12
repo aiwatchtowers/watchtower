@@ -43,7 +43,7 @@ private final class Counter {
 
 @MainActor
 final class WorkbenchesViewModelSessionsTests: XCTestCase {
-    private var pool: DatabasePool!
+    var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
     var folder: URL!
@@ -97,11 +97,11 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         return try await pool.write { try TestDatabase.insertWorkbench($0, name: name, folder: path) }
     }
 
-    private var acme: String { folder.appendingPathComponent("acme").path }
+    var acme: String { folder.appendingPathComponent("acme").path }
 
     /// `legacyClosed` sets `closed_at` the way the removed Close action did:
     /// such a row must behave as an ordinary session that is not running.
-    private func insertSession(
+    func insertSession(
         _ new: TerminalSessionQueries.NewSession, legacyClosed: Bool = false
     ) async throws -> TerminalSession {
         try await pool.write { db in
@@ -114,7 +114,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         }
     }
 
-    private func workbenchWithFolder(_ name: String = "acme") async throws -> Int64 {
+    func workbenchWithFolder(_ name: String = "acme") async throws -> Int64 {
         let id = try await project(name)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true)
         return id
@@ -124,7 +124,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: projectID) }
     }
 
-    private var launches: [TerminalLaunch] { processes.flatMap(\.launches) }
+    var launches: [TerminalLaunch] { processes.flatMap(\.launches) }
 
     // MARK: - New sessions start in the main folder (board #565)
 
@@ -1424,7 +1424,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
     // MARK: - Main area (split / expand)
 
-    private func liveSession(_ p: Int64, _ title: String) async throws -> TerminalSession {
+    func liveSession(_ p: Int64, _ title: String) async throws -> TerminalSession {
         let row = try await insertSession(.init(
             projectID: p, kind: .claude, title: title, folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
         ))
@@ -2047,7 +2047,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     }
 
     /// Bounded: a regression that never reaches the gate fails, not hangs.
-    private func yieldUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    func yieldUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(5)
         while !condition() {
             guard Date() < deadline else {

@@ -357,6 +357,10 @@ final class WorkbenchesViewModel {
     /// Session view's PR links; `.some(nil)` = read, not on GitHub.
     var gitHubRepositories: [Int64: URL?] = [:]
     @ObservationIgnored var gitHubRepositoryReads: Set<Int64> = []
+    /// A folder's GitHub repository (`origin`), by folder path: a merge
+    /// card's PR lives in the repository its item was queued for.
+    var folderGitHubRepositories: [String: URL?] = [:]
+    @ObservationIgnored var folderGitHubRepositoryReads: Set<String> = []
     /// `git remote get-url origin` of a folder. A seam for tests.
     @ObservationIgnored var readOriginRemote: (URL) async -> String? = { await GitHubRemote.readOrigin(folder: $0) }
     /// Runs `watchtower terminal title` for a session row; nil without a CLI. A seam for tests.

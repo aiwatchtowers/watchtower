@@ -236,6 +236,29 @@ extension WorkbenchesViewModel {
         setLayout(updated, projectID: projectID)
     }
 
+    /// The project console's **Open #N** (#2731 §4.2): that session on
+    /// screen — its pane placed, never opened, so nothing starts (a stopped
+    /// one offers Resume), never another session in its place. The row is
+    /// read every time, a cached one too (another process may have deleted
+    /// it); a failed read is `.unread`, not `.gone`. The switch ticket is
+    /// taken at entry, so a later click that lands during the read wins; a
+    /// workbench the owner left meanwhile gets the pane but is not reselected.
+    func revealSessionOnly(projectID: Int64, sessionID: Int64) async -> SessionReveal {
+        let ticket = beginSwitch(projectID: projectID)
+        let selected = selectedWorkbenchID
+        if pendingDeletes.ids.contains(sessionID) { return .gone }
+        guard await loadSessions(projectID: projectID) else { return .unread }
+        guard !pendingDeletes.ids.contains(sessionID),
+              terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return .gone }
+        guard isLatestSwitch(ticket, projectID: projectID) else { return .superseded }
+        var updated = layout(projectID: projectID)
+        updated.show(updated.pane(forSession: sessionID))
+        setLayout(updated, projectID: projectID)
+        guard selectedWorkbenchID == selected else { return .superseded }
+        drill(into: projectID)
+        return .shown
+    }
+
     /// A level-2 click on a session — or a pick in the collapsed header's
     /// switcher, or ⌘N — in the workbench on screen: it is opened (one not
     /// running starts) and put on screen like any panel click.
@@ -1032,4 +1055,16 @@ extension WorkbenchesViewModel {
         guard let sessionID = WorkspaceLayout.sessionID(ofAny: pane) else { return pane }
         return orderedSessions(projectID: projectID).contains { $0.id == sessionID } ? pane : nil
     }
+}
+
+/// What the console's **Open #N** found (`revealSessionOnly`).
+enum SessionReveal: Equatable {
+    /// On screen.
+    case shown
+    /// Deleted, waiting in the Undo batch, or another workbench's.
+    case gone
+    /// The sessions could not be read; the read reports itself.
+    case unread
+    /// A later switch won while the row was read; nothing moved.
+    case superseded
 }

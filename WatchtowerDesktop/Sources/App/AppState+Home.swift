@@ -90,7 +90,7 @@ extension AppState {
         case .connect(let source): performEmptyStateAction(.connect(source))
         case .turnOn(let featureID): performEmptyStateAction(.turnOn(featureID: featureID))
         case .usageWatchtower: openUsageWatchtower()
-        case .watchmanJournal: openInbox(InboxRoute(entry: .watchman))
+        case .watchmanJournal: Task { await openWatchmanConsole() }
         case .watchmanTurnOn: Task { await turnOnWatchman() }
         case .calendar: selectedDestination = .calendar
         case .workbenchWaiting(let projectID): openWorkbenchWaiting(projectID: projectID)

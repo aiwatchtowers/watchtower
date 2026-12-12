@@ -17,6 +17,17 @@ package enum WatchmanFeedbackQueries {
             AND outcome IN ('answered', 'approved', 'changes')
         """
 
+    /// The outcomes of a finished twin decision (the rule above).
+    package static let decisionOutcomes: Set<String> = ["answered", "approved", "changes"]
+
+    /// The rule above in Swift, for what the screen offers: a finished twin
+    /// decision (feedback aside). A queued, deciding, parked or handed item
+    /// and a check are not, so they are neither counted as decided nor
+    /// offered OK / Correct… a write would refuse.
+    package static func isTwinDecision(state: String, kind: String, outcome: String) -> Bool {
+        state == "done" && kind != "check" && decisionOutcomes.contains(outcome)
+    }
+
     /// OK: the twin's decision stands and becomes a precedent.
     @discardableResult
     package static func ok(_ db: Database, itemID: Int64, now: Date = Date()) throws -> Bool {

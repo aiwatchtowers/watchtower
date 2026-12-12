@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"sort"
 	"testing"
 	"time"
@@ -252,4 +253,43 @@ func TestOrchestratorFeed_SortKeyRecoversTheOrder(t *testing.T) {
 		resorted[i] = e.ID
 	}
 	assert.Equal(t, ids(entries), resorted)
+}
+
+// TestOrchestratorFeed_SharedCases runs testdata/feed_cases.json, which the
+// Desktop's OrchestratorFeedQueriesTests runs too: both reads give the same
+// entries in the same order.
+func TestOrchestratorFeed_SharedCases(t *testing.T) {
+	// The cases' days are UTC days: pin the zone the groups' days are read
+	// in, as the Swift side passes UTC (an item at 09:00Z is the day before
+	// in UTC-10).
+	local := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = local })
+	raw, err := os.ReadFile("testdata/feed_cases.json")
+	require.NoError(t, err)
+	var file struct {
+		Cases []struct {
+			Name        string   `json:"name"`
+			WorkbenchID int64    `json:"workbench_id"`
+			Since       string   `json:"since"`
+			SQL         []string `json:"sql"`
+			Want        []string `json:"want"`
+		} `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &file))
+	require.NotEmpty(t, file.Cases)
+	for _, c := range file.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			for _, q := range c.SQL {
+				_, err := d.Exec(q)
+				require.NoError(t, err, q)
+			}
+			since, err := time.Parse(time.RFC3339Nano, c.Since)
+			require.NoError(t, err)
+			entries, err := Feed(context.Background(), d, c.WorkbenchID, since)
+			require.NoError(t, err)
+			assert.Equal(t, c.Want, ids(entries))
+		})
+	}
 }
