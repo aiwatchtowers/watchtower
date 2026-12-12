@@ -493,7 +493,7 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	s.callMu.Lock()
 	defer s.callMu.Unlock()
 	s.sweepExports() // from a call that gave up earlier
-	name, err := newExportFile(s.opts.OutputDir)
+	name, err := newChildFile(s.opts.OutputDir, exportFilePrefix, ".json")
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +589,7 @@ func (s *Session) sweepExports() {
 	s.mu.Lock()
 	keep := s.exporting
 	s.mu.Unlock()
-	if err := removeExportLeftovers(s.opts.OutputDir, keep); err != nil {
+	if err := removeLeftovers(s.opts.OutputDir, exportFilePrefix, keep); err != nil {
 		s.logf("sweeping export leftovers: %v", err) // no path: counts and errno only
 	}
 }

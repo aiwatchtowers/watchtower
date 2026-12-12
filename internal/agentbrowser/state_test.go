@@ -219,13 +219,13 @@ func TestRemoveExportLeftovers_MetacharactersInDir(t *testing.T) {
 	keep := filepath.Join(dir, exportFilePrefix+"keep.json")
 	require.NoError(t, os.WriteFile(keep, []byte("{}"), 0o600))
 
-	require.NoError(t, removeExportLeftovers(dir, keep))
+	require.NoError(t, removeLeftovers(dir, exportFilePrefix, keep))
 	require.NoFileExists(t, filepath.Join(dir, exportFilePrefix+"a.json"))
 	require.FileExists(t, keep, "the active export is spared")
 	require.DirExists(t, filepath.Join(dir, exportFilePrefix+"dir"), "regular files only")
 	require.FileExists(t, filepath.Join(sibling, exportFilePrefix+"a.json"), "a sibling dir is not touched")
 
-	require.NoError(t, removeExportLeftovers(filepath.Join(root, "missing"), ""))
+	require.NoError(t, removeLeftovers(filepath.Join(root, "missing"), exportFilePrefix, ""))
 }
 
 // exportFiles lists the export files in dir (listed, not globbed, so the
