@@ -93,6 +93,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Tuning session](features/tuning-session.md) — press Tune to start an agent session that finds why your agents or Watchtower's prompts cost or fail, and accept the edits it proposes to a prompt, skill or instruction file
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
 - [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved work (or leaves merging to you), closes tasks that main already covers, starts the next task and tells you when the target is finished
+- [The session's Watchman view](features/watchman-view.md) — in place of the terminal of a session handed over with a goal: a chat with Watchman, the goal's side panel with criteria, decisions and tasks, Progress, and the report when the goal is reached
 - [Watchman tab](features/watchman-tab.md) — a workbench's project console: where the project stands, Watchman's journal, the merge and coach cards, and a chat that starts, stops, hands over and sets up sessions when you tell it to, with undo; the same tab on the iPhone
 
 ## Automations & AI

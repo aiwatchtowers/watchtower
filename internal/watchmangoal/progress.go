@@ -38,6 +38,10 @@ type TaskProgress struct {
 	// without one.
 	SessionID int64   `json:"session_id"`
 	Rounds    []Round `json:"rounds"`
+	// Serves is the ids of the goal's criteria the task serves, in the goal's
+	// order (progress_changes.go).
+	Serves  []int64     `json:"serves,omitempty"`
+	Changes TaskChanges `json:"changes"`
 }
 
 // Round is a span in in_review; End is zero while it runs. SentBack: it went
@@ -72,6 +76,13 @@ type Progress struct {
 	Corrections int             `json:"corrections"`
 	Items       []TaskProgress  `json:"items"`
 	Timeline    []TimelineEvent `json:"timeline"`
+	// RootSessionID is the live agent session on the target itself that was
+	// active last (where TargetID is 0, the session asked about), 0 without
+	// one. It is no task: Items, Tasks and the totals leave it out.
+	RootSessionID int64 `json:"root_session_id"`
+	// RootNow is what that session's agent does at the moment, "" unless it
+	// works.
+	RootNow string `json:"root_now"`
 }
 
 // stages maps a status to its stage; blocked has none of its own.
@@ -123,6 +134,35 @@ func LoadProgressOf(ctx context.Context, d *db.DB, key ProgressKey, now time.Tim
 	return load(ctx, d, now, activity, func(*sql.Tx) (ProgressKey, error) { return key, nil })
 }
 
+// LoadProgressUnder is LoadProgressOf for the goal session sessionID sees on
+// target: its own target or an ancestor of it on the workbench. In the same
+// read it refuses a session that is gone (db.ErrTerminalSessionNotFound) and a
+// target that is neither.
+func LoadProgressUnder(ctx context.Context, d *db.DB, workbenchID, sessionID, target int64, now time.Time, activity ActivityFunc) (Progress, error) {
+	return load(ctx, d, now, activity, func(tx *sql.Tx) (ProgressKey, error) {
+		key := ProgressKey{Workbench: workbenchID, Target: target, Session: sessionID}
+		var covered bool
+		err := tx.QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (
+			SELECT target_id FROM terminal_sessions WHERE id = ?1 AND project_id = ?2 AND `+db.NotDeletingSQL+`
+			UNION
+			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL AND +t.project_id = ?2
+		)
+		SELECT EXISTS (SELECT 1 FROM up JOIN targets t ON t.id = up.id WHERE up.id = ?3 AND t.project_id = ?2)
+		FROM terminal_sessions WHERE id = ?1 AND project_id = ?2 AND `+db.NotDeletingSQL,
+			sessionID, workbenchID, target).Scan(&covered)
+		if errors.Is(err, sql.ErrNoRows) {
+			return key, db.ErrTerminalSessionNotFound
+		}
+		if err != nil {
+			return key, fmt.Errorf("reading session %d: %w", sessionID, err)
+		}
+		if !covered {
+			return key, fmt.Errorf("target %d is not the target of session %d or one above it on workbench %d", target, sessionID, workbenchID)
+		}
+		return key, nil
+	})
+}
+
 func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, resolve func(*sql.Tx) (ProgressKey, error)) (Progress, error) {
 	p, working, err := loadSnapshot(ctx, d, now, resolve)
 	p.Timeline = p.Timeline[:min(len(p.Timeline), maxTimeline)]
@@ -136,6 +176,9 @@ func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, r
 			it.Now = line(activity(ctx, it.SessionID).Text)
 		}
 	}
+	if working[p.RootSessionID] {
+		p.RootNow = line(activity(ctx, p.RootSessionID).Text)
+	}
 	return p, nil
 }
 
@@ -144,6 +187,7 @@ type snapshot struct {
 	tx                       *sql.Tx
 	workbench, session, root int64
 	working                  map[int64]bool
+	refs                     map[int64]taskRef // by task, from tasks
 	now, dayStart, dayEnd    time.Time
 }
 
@@ -171,7 +215,7 @@ func loadSnapshot(ctx context.Context, d *db.DB, now time.Time, resolve func(*sq
 // target, where root is 0. The timeline is the whole day's, newest first.
 func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int64, now time.Time) (p Progress, working map[int64]bool, err error) {
 	dayStart, dayEnd := today(now)
-	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, now: now,
+	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, refs: map[int64]taskRef{}, now: now,
 		dayStart: dayStart, dayEnd: dayEnd}
 	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}
 	for _, read := range []struct {
@@ -179,6 +223,7 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 		run  func(context.Context, *Progress) error
 	}{
 		{"tasks", s.tasks},
+		{"changes", s.changes},
 		{"status history", s.history},
 		{"sessions", s.sessions},
 		{"criteria", s.criteria},
@@ -212,7 +257,7 @@ const subtree = `WITH RECURSIVE sub(id) AS (
 // parent's status is derived from its children and never enters review.
 const isTask = `t.id <> ?1 AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND +c.project_id = ?2)`
 
-const tasksSQL = subtree + `SELECT t.id, t.text, t.status, t.snooze_until
+const tasksSQL = subtree + `SELECT t.id, t.text, t.status, t.snooze_until, t.pr, t.branch, COALESCE(t.workbench_folder_id, 0)
 	FROM sub JOIN targets t ON t.id = sub.id WHERE ` + isTask + ` ORDER BY t.id`
 
 // historySQL is joined in this order (CROSS JOIN), not from a scan of every
@@ -229,10 +274,12 @@ func (s snapshot) tasks(ctx context.Context, p *Progress) error {
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var status, snooze string
+		var ref taskRef
 		it := TaskProgress{Rounds: []Round{}}
-		if err := rows.Scan(&it.TargetID, &it.Title, &status, &snooze); err != nil {
+		if err := rows.Scan(&it.TargetID, &it.Title, &status, &snooze, &ref.pr, &ref.branch, &ref.folder); err != nil {
 			return err
 		}
+		s.refs[it.TargetID] = ref
 		it.Blocked = status == "blocked"
 		it.Stage = cmp.Or(stages[status], "plan") // history gives a blocked task its last one
 		if status == "snoozed" {
@@ -335,6 +382,7 @@ func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	for i := range p.Items {
 		p.Items[i].SessionID = live[p.Items[i].TargetID]
 	}
+	p.RootSessionID = live[s.root]
 	return rows.Err()
 }
 

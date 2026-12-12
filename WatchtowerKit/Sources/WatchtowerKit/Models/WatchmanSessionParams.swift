@@ -15,10 +15,13 @@ public struct WatchmanHandOverParams: ActionParams {
     /// Who approves the documents the project has not stored; nil when none is asked (all stored, or an older Mac
     /// that does not ask). A stored one is never sent: a different value would refuse the hand-over.
     public var reviews: WatchmanReviewChoices?
+    /// The target whose draft filled the sheet; nil when the goal was typed. The tower notes it on a new goal of that
+    /// same target only ("drafted from #N"); an older tower ignores it.
+    public var draftedFrom: Int64?
 
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
-        case goal, criteria, revision, autoMerge, reviews
+        case goal, criteria, revision, autoMerge, reviews, draftedFrom
     }
 }
 
@@ -33,10 +36,12 @@ public struct WatchmanGoalEditParams: ActionParams {
     public let revision: Int
     /// The owner's pick on a project without a setting of its own; nil otherwise.
     public let autoMerge: String?
+    /// The target the draft of a legacy session's first goal was written from, as on a hand-over; nil otherwise.
+    public var draftedFrom: Int64?
 
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
-        case goal, criteria, revision, autoMerge
+        case goal, criteria, revision, autoMerge, draftedFrom
     }
 }
 
@@ -76,4 +81,25 @@ public struct WatchmanChatStartParams: ActionParams {
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
     }
+}
+
+/// `watchman_feedback`, entity: the Watchman item (`WatchmanSession.Decision.itemID`).
+public struct WatchmanFeedbackParams: ActionParams {
+    public static let actionKind = ActionKind.watchmanFeedback
+
+    public enum Verdict: String, Codable, Sendable {
+        case ok, corrected
+    }
+
+    public let verdict: Verdict
+    /// The correction; "" with OK.
+    public let text: String
+
+    public init(verdict: Verdict, text: String = "") {
+        self.verdict = verdict
+        self.text = text
+    }
+
+    /// The action's entity: the tower reads the item id after the hyphen.
+    public static func recordName(itemID: Int64) -> String { "watchman_item-\(itemID)" }
 }

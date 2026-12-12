@@ -113,7 +113,11 @@ final class LiveSlack01GuardTests: XCTestCase {
         // The Watchman console feed reads its own `orchestrator` conversation's
         // messages and turn ids to draw them in the feed (#2731); nothing it
         // reads is kept, sent or indexed anywhere else.
-        "OrchestratorFeedQueries.swift": "Watchman console feed, its own orchestrator chat's messages, never leaves it"
+        "OrchestratorFeedQueries.swift": "Watchman console feed, its own orchestrator chat's messages, never leaves it",
+        // The goal chat's id and which messages are Watchman's notes (ids and
+        // `client_key` only, never message text); the panel only names the column.
+        "WatchmanGoalQueries.swift": "the goal chat's id and Watchman's note keys, no text",
+        "WatchmanGoalPanel.swift": "comment only"
     ]
 
     /// A new Swift file that touches the chat tables must either apply the mark

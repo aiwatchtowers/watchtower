@@ -432,6 +432,81 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertTrue(form.canSubmit)
     }
 
+    /// A hand-over whose criteria the draft wrote says so ("drafted from #N"); criteria the owner typed do not.
+    func testHandOverCarriesTheDraftedTarget() async throws {
+        for typed in [false, true] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record())
+            phone.model.openHandOver(targetText: "Export")
+            await phone.model.sending?.value
+            let form = try XCTUnwrap(phone.model.form)
+            if typed { form.criteria = [.init(text: "Mine")] }
+            phone.model.receiveApplied(phone.action(result: [
+                "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A")])
+            ]))
+            XCTAssertEqual(form.draftedFrom, typed ? nil : 318)
+            await phone.submit()
+            XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+            XCTAssertEqual(phone.last.params["drafted_from"], typed ? nil : .integer(318), "typed: \(typed)")
+        }
+    }
+
+    /// A legacy session's first goal is drafted the same: its goal edit carries "drafted from #N" (F8).
+    func testGoalEditOfALegacySessionCarriesTheDraftedTarget() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true))
+        phone.model.openGoal(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .goalOfArmed)
+        phone.model.receiveApplied(phone.action(result: [
+            "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A"), .string("B")])
+        ]))
+        form.criteria = [.init(text: "A"), .init(text: "Mine")]
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanGoalEdit)
+        XCTAssertEqual(phone.last.params["drafted_from"], .integer(318), "one criterion is still the draft's")
+    }
+
+    /// Every drafted criterion retyped: nothing sent came from the draft, so nothing says it did (F8).
+    func testDraftedTargetIsDroppedOnceEveryCriterionIsRetyped() async throws {
+        for editing in [false, true] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record(armed: editing))
+            if editing { phone.model.openGoal(targetText: "Export") } else { phone.model.openHandOver(targetText: "Export") }
+            await phone.model.sending?.value
+            let form = try XCTUnwrap(phone.model.form)
+            phone.model.receiveApplied(phone.action(result: [
+                "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A")])
+            ]))
+            form.criteria = [.init(text: "Mine")]
+            await phone.submit()
+            XCTAssertNil(phone.last.params["drafted_from"], "editing: \(editing)")
+        }
+    }
+
+    /// H6: a sheet closed and opened again keeps which criteria the draft wrote, not every criterion it kept: one
+    /// retyped before the close and one after leave none of the draft's, so nothing says it was drafted.
+    func testDraftedCriteriaSurviveCloseAndReopen() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        phone.model.openHandOver(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        phone.model.receiveApplied(phone.action(result: [
+            "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A"), .string("B")])
+        ]))
+        form.criteria = [.init(text: "Mine"), .init(text: "B")]
+        phone.model.closeForm()
+        phone.model.openHandOver(targetText: "Export")
+        let again = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(again.criteria.map(\.text), ["Mine", "B"])
+        XCTAssertEqual(again.draftedFrom, 318, "B is still the draft's")
+        again.criteria = [.init(text: "Mine"), .init(text: "Also mine")]
+        await phone.submit()
+        XCTAssertNil(phone.last.params["drafted_from"])
+    }
+
     func testDraftForAnotherTargetOrLateIsDropped() async throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record())

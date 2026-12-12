@@ -18,6 +18,8 @@ final class WatchmanSessionCenter {
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
     private var models: [Int64: WatchmanSessionViewModel] = [:]
+    /// The owner's OK and Correct… on Watchman's decisions, for every session of the hub (keyed by item).
+    private(set) lazy var feedback = makeFeedback()
     private var state = State()
     private var observation: ResilientObservation?
 
@@ -75,6 +77,26 @@ final class WatchmanSessionCenter {
         return model
     }
 
+    private func makeFeedback() -> WatchmanFeedbackModel {
+        let model = WatchmanFeedbackModel(link: .init(
+            send: { [outbox] id, kind, entity, params in
+                _ = try await outbox.enqueue(kind: kind, entityRecordName: entity, params: params, id: id)
+            },
+            dismiss: { [store] id in
+                do {
+                    _ = try store.dismissAction(id: id)
+                } catch {
+                    Self.logger.warning("watchman feedback row not dismissed: \(String(describing: type(of: error)), privacy: .public)")
+                }
+            },
+            sendError: BoardWriteText.sendError,
+            undelivered: { [weak self] in InboxPhoneText.notDelivered(hub: self?.hubName() ?? "") } // swiftlint:disable:this trailing_closure
+        ))
+        model.receive(rows: state.rows)
+        model.receive(records: Array(state.records.values))
+        return model
+    }
+
     /// Observes the records and the rows for the session's lifetime.
     func observe() {
         guard observation == nil else { return }
@@ -98,11 +120,13 @@ final class WatchmanSessionCenter {
             guard let record = try? WatchmanSession.decode(payload: payload) else { continue }
             state.records[record.sessionID] = record
         }
-        state.rows = try store.pendingActions(from: db).filter { WatchmanSessionViewModel.kinds.contains($0.action.kind) }
+        let kinds = WatchmanSessionViewModel.kinds.union(WatchmanFeedbackModel.kinds)
+        state.rows = try store.pendingActions(from: db).filter { kinds.contains($0.action.kind) }
         return state
     }
 
     func receiveApplied(_ action: ActionRequestPayload) {
+        feedback.receiveApplied(action)
         guard WatchmanSessionViewModel.kinds.contains(action.kind) else { return }
         models.values.forEach { $0.receiveApplied(action) }
     }
@@ -113,6 +137,10 @@ final class WatchmanSessionCenter {
         for (id, model) in models where old.records[id] != next.records[id] {
             model.receive(record: next.records[id])
         }
-        if old.rows != next.rows { models.values.forEach { $0.receive(rows: next.rows) } }
+        if old.rows != next.rows {
+            models.values.forEach { $0.receive(rows: next.rows) }
+            feedback.receive(rows: next.rows)
+        }
+        if old.records != next.records { feedback.receive(records: Array(next.records.values)) }
     }
 }

@@ -6,6 +6,7 @@ import WatchtowerKit
 struct WatchmanChatView: View {
     @Environment(AppEnvironment.self) private var env
     let model: WatchmanSessionViewModel
+    let feedback: WatchmanFeedbackModel
     let replica: WorkbenchReplicaModel
     let open: (WatchmanRoute) -> Void
     @State private var chat: InboxTuneSession?
@@ -36,15 +37,22 @@ struct WatchmanChatView: View {
         chats: ChatsCenter,
         inbox: InboxCenter,
         shot: InboxTuneShot? = nil,
+        accessory: ((Int64) -> AnyView?)? = nil,
         @ViewBuilder header: @escaping () -> Header
     ) -> some View {
-        TuneChatPane(session: chat, chats: chats, inbox: inbox, shot: shot, header: header).id(key)
+        TuneChatPane(
+            session: chat, chats: chats, inbox: inbox, shot: shot, messageAccessory: accessory.map { draw in { draw($0.id) } },
+            header: header
+        ).id(key)
     }
 
     var body: some View {
         Group {
             if let chat, let chatKey {
-                Self.pane(chat, key: chatKey, chats: env.chats, inbox: env.inbox) { statusCard }
+                Self.pane(
+                    chat, key: chatKey, chats: env.chats, inbox: env.inbox,
+                    accessory: WatchmanJudgeRow.accessory(record: model.record, feedback: feedback)
+                ) { statusCard }
             } else {
                 VStack(spacing: 0) {
                     statusCard
@@ -83,6 +91,19 @@ struct WatchmanChatView: View {
             .buttonStyle(.plain)
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
+        }
+        // A judgement refused after its decision left every record: nothing else would show why.
+        ForEach(feedback.strayProblems, id: \.itemID) { problem in
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    Text(WatchmanPhoneText.otherDecision).font(TypeScale.meta).foregroundStyle(.secondary)
+                    Text(problem.text).font(TypeScale.meta).foregroundStyle(PhoneTone.red.color)
+                }
+                Spacer(minLength: Spacing.regular)
+                Button(WatchmanPhoneText.dismiss) { feedback.dismissProblem(problem.itemID) }.font(TypeScale.meta)
+            }
+            .padding(.horizontal, Spacing.large)
+            .padding(.vertical, Spacing.small)
         }
     }
 }

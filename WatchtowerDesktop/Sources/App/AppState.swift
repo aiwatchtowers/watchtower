@@ -1589,7 +1589,7 @@ final class AppState {
         if watchmanCenter == nil { watchmanCenter = WatchmanCenter(runner: ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()) }
         workbenchesViewModel?.watchman = watchmanCenter
         wireWatchmanSheets(dbPool: manager.dbPool)
-        watchmanJournal = WatchmanJournalViewModel(pool: manager.dbPool, actions: watchmanJournalActions())
+        watchmanJournal = makeWatchmanJournal(pool: manager.dbPool)
         initAccountPurges(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         initSlackLive(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         startDigestWatcher(dbPool: manager.dbPool)

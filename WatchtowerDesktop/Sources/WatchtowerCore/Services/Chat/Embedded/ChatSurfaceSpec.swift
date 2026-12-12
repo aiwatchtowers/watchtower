@@ -392,6 +392,9 @@ package struct ChatSurfaceSpec {
     /// child only: the connect run's socket and token, which never go in
     /// argv. Read when each turn starts; empty on every other surface.
     package let extraEnvironment: @MainActor () -> [String: String]
+    /// A row another process wrote into the chat that is no reply (Watchman's notes, Go's `NotWatchmanNoteSQL`):
+    /// the newest reply — its Retry, `--expect-reply`, the feed's latest-reply actions — skips it.
+    package let isNote: @Sendable (ChatMessageRecord) -> Bool
 
     package init(
         key: EmbeddedChatKey,
@@ -414,7 +417,8 @@ package struct ChatSurfaceSpec {
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
         proposedProvider: @escaping @MainActor () -> String? = { nil },
-        extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] }
+        extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
+        isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false }
     ) {
         self.key = key
         self.persistence = persistence
@@ -437,5 +441,6 @@ package struct ChatSurfaceSpec {
         self.runOptions = runOptions
         self.proposedProvider = proposedProvider
         self.extraEnvironment = extraEnvironment
+        self.isNote = isNote
     }
 }

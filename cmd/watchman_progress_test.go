@@ -12,12 +12,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 func progressCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	reset := func() {
-		watchmanProgressFlagWorkbench, watchmanProgressFlagSession, watchmanProgressFlagJSON = 0, 0, false
+		watchmanProgressFlagWorkbench, watchmanProgressFlagSession, watchmanProgressFlagTarget, watchmanProgressFlagJSON = 0, 0, 0, false
 	}
 	reset()
 	t.Cleanup(reset)
@@ -63,12 +65,14 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 		Progress map[string]json.RawMessage `json:"progress"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &raw))
-	assert.Equal(t, []string{"corrections", "decisions", "items", "merged", "met", "rounds_today", "running", "target_id", "tasks",
-		"timeline", "total"}, mapKeys(raw.Progress))
+	assert.Equal(t, []string{"corrections", "decisions", "items", "merged", "met", "root_now", "root_session_id", "rounds_today",
+		"running", "target_id", "tasks", "timeline", "total"}, mapKeys(raw.Progress))
 	var items, timeline []map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw.Progress["items"], &items))
 	require.NoError(t, json.Unmarshal(raw.Progress["timeline"], &timeline))
-	assert.Equal(t, []string{"blocked", "now", "rounds", "session_id", "since_change_ns", "stage", "target_id", "title"}, mapKeys(items[0]))
+	assert.Equal(t, []string{"blocked", "changes", "now", "rounds", "session_id", "since_change_ns", "stage", "target_id", "title"}, mapKeys(items[0]),
+		"serves and the commits are left out while empty")
+	assert.JSONEq(t, `{}`, string(items[0]["changes"]))
 	assert.JSONEq(t, `[{"start":"2026-12-10T08:00:00Z","end":"2026-12-10T08:00:00Z","sent_back":true}]`, string(items[0]["rounds"]))
 	require.NotEmpty(t, timeline)
 	assert.Equal(t, []string{"at", "kind", "ref", "text"}, mapKeys(timeline[0]))
@@ -114,18 +118,21 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 		assert.Equal(t, "code", r.Progress.Items[0].Stage)
 		return r.Progress.Items[0].Now
 	}
-	run := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test"})
+	run := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test", "description": "Run the tests"})
 	path := filepath.Join(fx.dir, "conv-2.jsonl")
 
 	fx.transcript(t, "conv-1", feedUser("u1", "go"), run)
 	assert.Empty(t, now(), "the current conversation has no transcript yet: the older one's call is not now")
 	fx.transcript(t, "conv-2", feedUser("u1", "go"), run)
-	assert.Equal(t, "make test", now())
+	assert.Equal(t, "Run the tests", now())
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test"}))
+	assert.Equal(t, "Bash", now(), "never the raw command")
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), run)
 
 	// Back to the first conversation: the ledger's last is still conv-2.
-	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_a", "Bash", map[string]any{"command": "make lint"}))
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_a", "Bash", map[string]any{"command": "make lint", "description": "Lint"}))
 	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-1' WHERE id = ?`, fx.session)
-	assert.Equal(t, "make lint", now(), "the current conversation's call, not the last one's")
+	assert.Equal(t, "Lint", now(), "the current conversation's call, not the last one's")
 	set(`DELETE FROM terminal_session_agent_sessions WHERE agent_session_id = 'conv-1'`)
 	assert.Empty(t, now(), "the current id is not in the ledger")
 	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-2' WHERE id = ?`, fx.session)
@@ -163,6 +170,75 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 	stderr.Reset()
 	assert.Empty(t, read(t.Context(), fx.session))
 	assert.Equal(t, classLine, stderr.String(), "the class, never the error's text")
+}
+
+// --target reads the goal a session inherits from an ancestor; the session on
+// that target itself is no task, but what its agent does is root_now.
+func TestWatchmanProgress_TargetAndRootNow(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	goal, child, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	lead, _ := armSession(t, fx.wb, "claude", child, false)
+	set := func(query string, args ...any) {
+		t.Helper()
+		_, err := fx.database.Exec(query, args...)
+		require.NoError(t, err)
+	}
+	set(`UPDATE targets SET parent_id = ? WHERE id = ?`, goal, child)
+	set(`UPDATE targets SET parent_id = ? WHERE id = ?`, child, task)
+	read := func(args ...string) watchmanProgressJSON {
+		t.Helper()
+		out, err := progressCLI(t, append([]string{"--workbench", strconv.FormatInt(fx.wb, 10), "--session",
+			strconv.FormatInt(lead, 10), "--json"}, args...)...)
+		require.NoError(t, err, out)
+		var r watchmanProgressJSON
+		require.NoError(t, json.Unmarshal([]byte(out), &r))
+		return r
+	}
+	assert.Equal(t, child, read().Progress.TargetID, "without --target: the session's own target")
+	inherited := read("--target", strconv.FormatInt(goal, 10)).Progress
+	assert.Equal(t, goal, inherited.TargetID)
+	require.Len(t, inherited.Items, 1)
+	assert.Equal(t, task, inherited.Items[0].TargetID)
+	assert.Zero(t, inherited.RootSessionID, "nothing live on the goal itself yet")
+
+	set(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, goal, fx.session)
+	fx.transcript(t, "conv-1", feedUser("u1", "go"),
+		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test", "description": "Run the tests"}))
+	p := read("--target", strconv.FormatInt(goal, 10)).Progress
+	assert.Equal(t, fx.session, p.RootSessionID)
+	assert.Equal(t, "Run the tests", p.RootNow)
+	assert.Equal(t, 1, p.Tasks, "the root is no task")
+	require.Len(t, p.Items, 1)
+	assert.Equal(t, task, p.Items[0].TargetID)
+}
+
+// --target is read only for a live session of the workbench, and only for its
+// own target or one of that target's ancestors on the same workbench.
+func TestWatchmanProgress_TargetIsTheSessionsOwnOrAnAncestor(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	goal, child, unrelated := plainTarget(t, fx.wb), plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, goal, child)
+	require.NoError(t, err)
+	lead, _ := armSession(t, fx.wb, "claude", child, false)
+	otherWB, err := fx.database.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	foreign := plainTarget(t, otherWB)
+	read := func(session, target int64) error {
+		t.Helper()
+		_, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(session, 10),
+			"--target", strconv.FormatInt(target, 10), "--json")
+		return err
+	}
+	require.NoError(t, read(lead, goal), "an ancestor")
+	require.NoError(t, read(lead, child), "its own target")
+	for name, target := range map[string]int64{"unrelated": unrelated, "another workbench": foreign} {
+		err := read(lead, target)
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "is not the target of session", name)
+	}
+	_, err = fx.database.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, lead)
+	require.NoError(t, err)
+	require.ErrorIs(t, read(lead, goal), db.ErrTerminalSessionNotFound, "a deleted session")
 }
 
 // The text output shows no activity, so it reads no transcript.

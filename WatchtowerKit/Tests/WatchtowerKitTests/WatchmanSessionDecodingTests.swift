@@ -34,6 +34,63 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(record.journal?.map(\.ref), ["item:7"], "the session's own journal, apart from the goal's timeline")
     }
 
+    /// Decisions, a criterion's history, drafted-from, and a task's Serves and Changes (task 10b).
+    func testDecisionsHistoryServesAndChanges() throws {
+        let record = try decode("""
+        {"session_id":412,"target_id":318,"armed":true,"merging":{"value":"all","source":"project"},
+        "goal":{"target_id":318,"text":"Export","revision":3,"drafted_from":318,
+          "criteria":[{"id":1,"text":"Tests pass","verdict":"met",
+            "history":[{"at":1765000000,"verdict":"open","by":"owner_edit","drafted_from":318},
+                       {"at":1765000100,"verdict":"met","why":"All green","by":"judge"}]}],
+          "decisions":[{"item_id":7,"message_id":91,"session_id":412,"kind":"ask","outcome":"answered","question":"Which cache?",
+            "choice":"SQLite","decided_at":1765000200,"feedback":"corrected","feedback_text":"Redis","judgeable":true,
+            "correction_problem":"its session is not running on this Mac"},
+            {"item_id":6,"message_id":80,"session_id":412,"kind":"permission","outcome":"answered","question":"Run tests?",
+            "choice":"Allow","decided_at":1765000150,"feedback":"corrected","feedback_text":"Ask me first","judgeable":true,
+            "correction_sent_at":1765000300}]},
+        "progress":{"target_id":318,"met":1,"total":1,"merged":0,"tasks":1,
+          "items":[{"target_id":5,"title":"Atomic","stage":"review","serves":[1],
+            "changes":{"pr":42,"pr_state":"OPEN","branch":"wt/5","additions":212,"deletions":38,"commits":["abc1234"]}}],"timeline":[]}}
+        """)
+        let goal = try XCTUnwrap(record.goal)
+        XCTAssertEqual(goal.draftedFrom, 318)
+        XCTAssertEqual(goal.decisions.map(\.itemID), [7, 6])
+        XCTAssertEqual(goal.decisions.first?.decidedAt, Date(timeIntervalSince1970: 1_765_000_200))
+        XCTAssertEqual(goal.decisions.map(\.isNew), [false, false])
+        XCTAssertEqual(goal.decision(messageID: 80)?.feedbackText, "Ask me first")
+        XCTAssertEqual(goal.decision(messageID: 80)?.correctionSentAt, Date(timeIntervalSince1970: 1_765_000_300))
+        XCTAssertNil(goal.decision(messageID: 91)?.correctionSentAt, "absent until the Mac sends it")
+        XCTAssertEqual(goal.decision(messageID: 91)?.correctionProblem, "its session is not running on this Mac")
+        XCTAssertEqual(goal.decision(messageID: 80)?.correctionProblem, "", "absent: nothing to say")
+        XCTAssertNil(goal.decision(messageID: 1))
+        XCTAssertEqual(goal.criteria.first?.history.map(\.by), ["owner_edit", "judge"])
+        XCTAssertEqual(goal.criteria.first?.history.first?.draftedFrom, 318)
+        XCTAssertEqual(goal.criteria.first?.history.last?.why, "All green")
+        let item = try XCTUnwrap(record.progress?.items.first)
+        XCTAssertEqual(item.serves, [1])
+        XCTAssertEqual(item.changes, .init(pr: 42, prState: "OPEN", branch: "wt/5", additions: 212, deletions: 38, commits: ["abc1234"]))
+        XCTAssertFalse(item.changes.isEmpty)
+    }
+
+    /// An older tower sends none of them: nothing to show, and a decision without `judgeable` offers no OK.
+    func testOlderTowerHasNoneOfThem() throws {
+        let record = try decode("""
+        {"session_id":1,"target_id":5,"armed":true,"merging":{"value":"all","source":"project"},
+        "goal":{"target_id":5,"text":"G","revision":1,"criteria":[{"id":1,"text":"C","verdict":"open"}]},
+        "progress":{"target_id":5,"met":0,"total":1,"merged":0,"tasks":1,"items":[{"target_id":6,"title":"T","stage":"build"}],"timeline":[]}}
+        """)
+        XCTAssertEqual(record.goal?.draftedFrom, 0)
+        XCTAssertEqual(record.goal?.decisions, [])
+        XCTAssertEqual(record.goal?.criteria.first?.history, [])
+        XCTAssertEqual(record.progress?.items.first?.serves, [])
+        XCTAssertTrue(record.progress?.items.first?.changes.isEmpty == true)
+        let bare = try decode("""
+        {"session_id":1,"target_id":5,"armed":true,"merging":{"value":"all","source":"project"},
+        "goal":{"target_id":5,"text":"G","revision":1,"criteria":[],"decisions":[{"item_id":3,"message_id":4}]}}
+        """)
+        XCTAssertEqual(bare.goal?.decisions.first?.isNew, false)
+    }
+
     func testSmallestRecord() throws {
         let record = try decode(#"{"session_id":1,"target_id":0,"armed":false,"merging":{"value":"all","source":"default"}}"#)
         XCTAssertEqual(record.merging, .notSet)

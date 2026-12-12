@@ -88,6 +88,9 @@ type HandOverRequest struct {
 	// OnlyArmed: a goal for a session Watchman already has. Without an arming
 	// row of its own by the write it is ErrTakenBack, so an edit never arms.
 	OnlyArmed bool
+	// DraftedFrom is the target whose draft filled the sheet, 0 = typed or
+	// drafted from a session without a target (SetRequest.DraftedFrom).
+	DraftedFrom int64
 }
 
 type HandOverResult struct {
@@ -210,6 +213,9 @@ func (r HandOverRequest) Validate() error {
 	if _, err := r.reviewsByKey(); err != nil {
 		return err
 	}
+	if r.DraftedFrom < 0 {
+		return fmt.Errorf("drafted_from %d is not a target", r.DraftedFrom)
+	}
 	_, _, err := normalize(r.Goal, r.Criteria)
 	return err
 }
@@ -282,7 +288,8 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		if res.TargetID, res.TargetCreated, err = handOverTarget(deps.DB, tx, s, r); err != nil {
 			return err
 		}
-		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy, Revision: r.Revision}, now); err != nil {
+		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy,
+			Revision: r.Revision, DraftedFrom: r.DraftedFrom}, now); err != nil {
 			return err
 		}
 		if r.AutoMerge != nil {

@@ -86,21 +86,21 @@ level: power
 kind: feature
 since: 0.29.11
 -->
-For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 10). Only one session runs at a time under a handed target, but a sub-target you handed over on its own starts its session even while one runs elsewhere under its parent; a failed start is tried again after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
+For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 10). Only one session runs at a time under a handed target, but a sub-target handed over on its own starts its session even while one runs under its parent; a failed start is retried after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
 
-Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails or the replacement stalls, it waits for you. "Does not react" means still stopped 3 minutes after the third nudge, with no new ask or commit. Any agent waits for you when a nudge sits unsent 9 minutes; a nudge held by your draft is retried.
+Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails or the replacement stalls, it waits for you. "Does not react": still stopped 3 minutes after the third nudge, with no new ask or commit. Any agent waits for you when a nudge sits unsent 9 minutes; a nudge held by your draft is retried.
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or in the session's or target's instruction.
+1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks (with **Undo**) and finished targets are cards of their own.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
-4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal, **Done when** lines and, if unset, who approves and who merges; **◈** opens **Progress**, goal, instruction, journal, **Take back**, and **Finish** / **New goal…** when reached. Needs your Mac on and the phone allowed to decide.
+4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal, **Done when** lines and, if unset, who approves, who merges; **◈** opens **Progress**, goal, instruction, journal, **Take back**, and **Finish** / **New goal…** when reached. Chat decisions take **OK** / **Correct…**. Needs your Mac on and the phone allowed to decide.
 
 ## When it's empty or wrong
 <!-- learn: none -->
 - A pull request was not merged: the card under **WAITING FOR YOU** says why (closed pull request, red checks, a wrong base branch, no checks reported after 30 minutes, a pending check or a draft for 24 hours, "GitHub refused the merge", "GitHub could not be reached").
-- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restoring the branch does not restart the merge: merge the work into the umbrella and push it yourself, then press **Mark done** on the card. That only clears the card, so also move the task to done on the board if it is still open.
+- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restoring it does not restart the merge: merge the work into the umbrella, push it, then press **Mark done** on the card. That only clears the card, so also move the task to done on the board if it is still open.
 - A **Target** card that says "the target keeps restarting" (`cap`): 10 starts in 24 hours were used; a `start_failed` card names the failure. Start the session yourself or wait.
 - A pull request you merge by hand in the workbench's home repository is learned as yours; a local merge with no PR and one Watchman made are not.
 - A finished target you hand over again does not go to main a second time.

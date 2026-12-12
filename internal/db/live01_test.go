@@ -290,6 +290,7 @@ var displayOnlyReadersAt = map[string]string{
 	"watchmangoal/conversation.go:ConversationFor":   "finds or inserts a goal's conversation row and returns its id, no chat text read",
 	"watchmanact/goal_reached.go:insertChatNote":     "inserts a decision line or a goal's report into the goal's chat, no chat text read",
 	"watchmangoal/compose.go:ContextID":              "reads a Watchman chat's context_type and context_id (its target); no text",
+	"watchmangoal/detail.go:DecisionsTx":             "reads the ids and client_key of a goal's Watchman decision lines to join their items; no chat text",
 	"watchmangoal/compose.go:loadChat":               "reads a Watchman chat's context_type and context_id (its target); no text",
 	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows replayed into its next turn (the embedded replay), like tuneHistory",
 }

@@ -52,7 +52,8 @@ public enum ActionEffectKinds {
         "watchman_goal_edit": ["watchman_session", "terminal_session", "workbench", "workbench_target"],
         "watchman_instruction_edit": ["watchman_session"],
         "watchman_chat_start": ["tune_feed"],
-        "watchman_goal_draft": []
+        "watchman_goal_draft": [],
+        "watchman_feedback": ["watchman_session"]
     ]
 
     public static func kinds(for actionKind: String) -> [String] {

@@ -310,14 +310,19 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
 /// `watchman disarm --json`: only what the controls read.
 package struct WatchmanDisarmReply: Decodable, Equatable, Sendable {
     package let sidecarError: String
+    /// Names this Take back for its Undo, passed back as it came; nil from a
+    /// reply without it.
+    package let takenAt: String?
 
     enum CodingKeys: String, CodingKey {
         case sidecarError = "sidecar_error"
+        case takenAt = "taken_at"
     }
 
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sidecarError = try container.decodeIfPresent(String.self, forKey: .sidecarError) ?? ""
+        takenAt = try container.decodeIfPresent(String.self, forKey: .takenAt).flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 

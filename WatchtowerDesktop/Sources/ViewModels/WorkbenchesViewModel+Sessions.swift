@@ -114,10 +114,26 @@ extension WorkbenchesViewModel {
         filesReplacedPanes[projectID] = replaced
     }
 
+    /// The arming moved: each layout saves the Watchman views its reconcile gives. Converted only on read, a
+    /// session's Watchman view fell back to its terminal once the goal was reached — and after a restart — though
+    /// the report stays in that view (spec D12).
+    func keepWatchmanPanes() {
+        for projectID in Set(layouts.keys).union(terminalSessions.keys) {
+            let stored = layouts[projectID]
+                ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+            // The layout keeps what the Watchman view replaced (`handedPanes`): Take back puts it back.
+            let shown = layout(projectID: projectID)
+            if (shown.primary, shown.secondary, shown.expanded, shown.handedPanes)
+                != (stored.primary, stored.secondary, stored.expanded, stored.handedPanes) {
+                setLayout(shown, projectID: projectID)
+            }
+        }
+    }
+
     private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
         guard let held = watchman?.heldSessions else { return layout }
         var layout = layout
-        layout.reconcile(watchmanSessions: held)
+        layout.reconcile(watchmanSessions: held, reached: watchman?.reachedSessions ?? [])
         return layout
     }
 

@@ -4168,12 +4168,14 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     error         TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
     decided_at    TEXT,
-    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- written by the Desktop only
+    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- the owner's: the Desktop's journal, or the phone (db.WatchmanItemFeedback, same predicate)
     feedback_text TEXT NOT NULL DEFAULT '',
     feedback_at   TEXT,
     check_done_at TEXT,
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
+    feedback_device TEXT NOT NULL DEFAULT '',  -- the phone that judged (hub device id); '' = the Mac (00229)
+    correction_problem TEXT NOT NULL DEFAULT '',  -- why the Mac's courier did not send a phone's correction; Mac-only, while correction_sent_at IS NULL (00229)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
     approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix

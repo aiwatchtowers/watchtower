@@ -106,7 +106,7 @@ enum ActionSummary {
         }
     }
 
-    /// The Watchman mode's kinds (hand-over, its edits, take back, its undo, the goal); nil for any other kind.
+    /// The Watchman mode's kinds (hand-over, its edits, take back, its undo, the goal, a decision's judgement); nil for any other kind.
     private static func watchmanMode(_ item: OutboxItem, entity: Int64?, snapshot: WorkbenchReplicaSnapshot) -> String? {
         switch item.kind {
         case .watchmanHandOver:
@@ -121,6 +121,8 @@ enum ActionSummary {
             return "Hand \(session(entity, snapshot)) back to Watchman"
         case .watchmanGoalSet:
             return "Set the goal of \(target(entity, snapshot))"
+        case .watchmanFeedback:
+            return item.params["verdict"] == .string("corrected") ? "Correct a Watchman decision" : "OK a Watchman decision"
         default:
             return nil
         }

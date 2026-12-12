@@ -415,6 +415,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
+    /// The session's Watchman view (#2732): chat, Progress, goal reached.
+    func testWatchmanSessionShotsRender() throws {
+        try renderShots(WatchmanSessionShotFixtures.shots)
+    }
+
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
     private func shotsDir() throws -> URL {
         guard let outputDir = ProcessInfo.processInfo.environment["DESKTOP_SHOTS_DIR"]

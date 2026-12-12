@@ -169,6 +169,8 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"watchman_items":            {slices.KindWatchmanSession},
 	"watchman_instructions":     {slices.KindWatchmanSession},
 	"watchman_project_settings": {slices.KindWatchmanSession},
+	"review_rounds":             {slices.KindWatchmanSession}, // a task's commits and what it serves
+	"workbench_pr_states":       {slices.KindWatchmanSession}, // a task's PR
 	"calendar_events":           {"calendar_event"},
 	"meeting_prep_cache":        {"calendar_event"},
 	"meeting_transcripts":       {"calendar_event", "meeting_transcript"},

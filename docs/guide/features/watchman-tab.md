@@ -66,7 +66,7 @@ replaces: [watchman-feedback]
 changed: The buttons moved from the Inbox into each workbench's **Watchman** tab.
 -->
 
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided: the text goes to the session as a typed line, or, if the session ended, a new session starts on its target with it (not handed to Watchman). Your words are saved first, so a failed send shows "Not sent — …" with **Retry**.
+**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session, or, if it ended, starts a new one on its target (not handed to Watchman); one from the iPhone goes only into a session live on your Mac, if the iPhone may type. If not, you see "Not sent — …" with **Retry**.
 
 ### On the iPhone
 

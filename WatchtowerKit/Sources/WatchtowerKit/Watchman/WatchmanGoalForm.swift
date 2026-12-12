@@ -40,6 +40,9 @@ public final class WatchmanGoalForm: Identifiable {
         var mergePick: WatchmanAutoMerge?
         var reviewPicks: [WatchmanReviewDoc: WatchmanReviewer] = [:]
         var reviewsCheck: ReviewsCheck?
+        var draftedFrom: Int64?
+        /// The criteria the draft wrote (trimmed), so a sheet opened again still tells them from the owner's.
+        var draftedCriteria: Set<String> = []
     }
 
     /// A hand-over refused for who approves. Hand over waits for Reload, which takes who approves from the record
@@ -69,6 +72,11 @@ public final class WatchmanGoalForm: Identifiable {
     /// The owner's choice while the project has none. Nothing is chosen for him.
     public var mergePick: WatchmanAutoMerge?
     public private(set) var draft = Draft.none
+    /// The target whose draft filled the criteria ("drafted from #N"); nil when they were typed or the draft was the
+    /// session's alone. A hand-over carries it, and the tower notes it on the new goal's criteria.
+    public private(set) var draftedFrom: Int64?
+    /// The criteria the draft wrote, trimmed: what `sentDraftedFrom` looks for in what is sent.
+    private var draftedCriteria: Set<String> = []
     /// Changed elsewhere, or taken back: saving waits for Reload.
     public private(set) var isStale = false
     public private(set) var problem: String?
@@ -245,7 +253,13 @@ public final class WatchmanGoalForm: Identifiable {
         WatchmanHandOverParams(
             targetID: targetID, goal: trimmedGoal, criteria: trimmedCriteria, revision: revision,
             autoMerge: asksMerging ? mergePick?.rawValue : nil,
-            reviews: reviewRows.isEmpty ? nil : WatchmanReviewChoices(sentReviewPicks))
+            reviews: reviewRows.isEmpty ? nil : WatchmanReviewChoices(sentReviewPicks), draftedFrom: sentDraftedFrom)
+    }
+
+    /// `draftedFrom` while some criterion sent is still one the draft wrote; nil once the owner retyped them all.
+    var sentDraftedFrom: Int64? {
+        guard let draftedFrom, !Set(trimmedCriteria).isDisjoint(with: draftedCriteria) else { return nil }
+        return draftedFrom
     }
 
     /// What a hand-over sends for the rows: every asked one, picked or pre-filled.
@@ -256,7 +270,7 @@ public final class WatchmanGoalForm: Identifiable {
     var goalEditParams: WatchmanGoalEditParams {
         WatchmanGoalEditParams(
             targetID: targetID, goal: trimmedGoal, criteria: trimmedCriteria, revision: revision,
-            autoMerge: asksMerging ? mergePick?.rawValue : nil)
+            autoMerge: asksMerging ? mergePick?.rawValue : nil, draftedFrom: sentDraftedFrom)
     }
 
     var instructionEditParams: WatchmanInstructionEditParams {
@@ -275,8 +289,8 @@ public final class WatchmanGoalForm: Identifiable {
         if draft == .running { draft = end }
     }
 
-    /// Fills the fields the owner left alone.
-    func fill(goal drafted: String, criteria draftedCriteria: [String]) {
+    /// Fills the fields the owner left alone. `target`: what it was drafted from, 0 = the session alone.
+    func fill(goal drafted: String, criteria draftedCriteria: [String], from target: Int64 = 0) {
         guard draft == .running else { return }
         draft = .filled
         let (typedGoal, typedCriteria) = (isGoalTyped, areCriteriaTyped)
@@ -287,6 +301,8 @@ public final class WatchmanGoalForm: Identifiable {
         if !typedCriteria {
             filledCriteria = draftedCriteria
             criteria = draftedCriteria.map { Criterion(text: $0) }
+            draftedFrom = target > 0 && !draftedCriteria.isEmpty ? target : nil
+            self.draftedCriteria = Set(draftedCriteria.map(Self.trimmed))
         }
     }
 
@@ -374,7 +390,8 @@ public final class WatchmanGoalForm: Identifiable {
             targetID: targetID, revision: revision, goal: trimmedGoal, criteria: trimmedCriteria,
             mergePick: asksMerging ? mergePick : nil,
             reviewPicks: isSending ? sentReviews : reviewPicked.filter { reviewRows.contains($0.key) },
-            reviewsCheck: reviewsCheck)
+            reviewsCheck: reviewsCheck, draftedFrom: sentDraftedFrom,
+            draftedCriteria: sentDraftedFrom == nil ? [] : draftedCriteria)
     }
 
     var typedInstruction: String? {
@@ -385,6 +402,9 @@ public final class WatchmanGoalForm: Identifiable {
     func restore(_ typed: Typed) {
         goal = typed.goal
         criteria = typed.criteria.map { Criterion(text: $0) }
+        draftedFrom = typed.targetID == targetID ? typed.draftedFrom : nil
+        // Only the criteria the draft wrote count as the draft's (H6), not every one kept.
+        draftedCriteria = draftedFrom == nil ? [] : typed.draftedCriteria
         if asksMerging { mergePick = typed.mergePick }
         reviewPicked = typed.reviewPicks.filter { reviewRows.contains($0.key) }
         // Only a hand-over waits for it; a sheet that opens as a goal edit drops it (C7).

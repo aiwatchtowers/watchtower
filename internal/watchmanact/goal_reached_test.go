@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -58,6 +59,21 @@ func TestGoalReached_AutoMergeOff(t *testing.T) {
 	e.exec(`DELETE FROM review_rounds WHERE status = 'open'`)
 	require.True(t, e.reached(), "in review, an open PR, converged")
 	assert.Contains(t, e.reports()[0], "#7")
+}
+
+// The report's key carries when the goal was handed over: the arming rows
+// are gone once it is reached.
+func TestGoalReached_KeyCarriesTheHandOverStart(t *testing.T) {
+	e := newJudgeEnv(t)
+	armed := time.Date(2026, 12, 10, 5, 35, 0, 0, time.UTC)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.session, ArmedAt: armed, ArmedBy: "cli"}))
+	e.task("done")
+	require.True(t, e.reached())
+	var key string
+	e.must(e.db.QueryRow(`SELECT client_key FROM chat_messages WHERE client_key LIKE 'watchman:reached:%'`).Scan(&key))
+	assert.Regexp(t, `^watchman:reached:\d+:\d+:`+strconv.FormatInt(armed.Unix(), 10)+`$`, key)
+	assert.Zero(t, e.count(`SELECT COUNT(*) FROM watchman_arming`), "the rows that held the start are gone")
+	assert.Zero(t, handedSince(nil))
 }
 
 func TestGoalReached_ReviewedTaskNeedsModeOff(t *testing.T) {
@@ -272,6 +288,44 @@ func TestGoalReached_ArmedAboveReportsItStays(t *testing.T) {
 	assert.Equal(t, 1, e.armedRows())
 	assert.NotContains(t, e.reports()[0], "yours again")
 	assert.Contains(t, e.reports()[0], "still handed to me")
+}
+
+// Handed over only through a target above: the report's start is that
+// target's arming, which reaching the goal leaves in place.
+func TestGoalReached_KeyCarriesTheCoveringAncestorsStart(t *testing.T) {
+	e := newJudgeEnv(t)
+	above := e.otherTarget()
+	e.exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, above, e.target)
+	e.disarm()
+	armed := time.Date(2026, 12, 10, 5, 35, 0, 0, time.UTC)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: above, ArmedAt: armed, ArmedBy: "cli"}))
+	e.task("done")
+	require.True(t, e.reached())
+	var key string
+	e.must(e.db.QueryRow(`SELECT client_key FROM chat_messages WHERE client_key LIKE 'watchman:reached:%'`).Scan(&key))
+	assert.Regexp(t, `^watchman:reached:\d+:\d+:`+strconv.FormatInt(armed.Unix(), 10)+`$`, key)
+}
+
+// The target above is taken back and armed again while the judge works: the
+// report's start is the hand-over the judge saw, not the newer one.
+func TestGoalReached_KeyCarriesTheAncestorsStartAsJudged(t *testing.T) {
+	e := newJudgeEnv(t)
+	above := e.otherTarget()
+	e.exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, above, e.target)
+	e.disarm()
+	armed := time.Date(2026, 12, 10, 5, 35, 0, 0, time.UTC)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: above, ArmedAt: armed, ArmedBy: "cli"}))
+	e.task("done")
+	raw := e.allMet()
+	e.reply = func(context.Context) (string, error) {
+		e.exec(`DELETE FROM watchman_arming`)
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: above, ArmedAt: armed.Add(time.Hour), ArmedBy: "owner"}))
+		return raw, nil
+	}
+	require.True(t, e.reached())
+	var key string
+	e.must(e.db.QueryRow(`SELECT client_key FROM chat_messages WHERE client_key LIKE 'watchman:reached:%'`).Scan(&key))
+	assert.Regexp(t, `^watchman:reached:\d+:\d+:`+strconv.FormatInt(armed.Unix(), 10)+`$`, key)
 }
 
 func TestGoalReached_DisarmsTargetScopeRow(t *testing.T) {

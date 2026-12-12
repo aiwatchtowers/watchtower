@@ -684,3 +684,25 @@ func TestMigration00168_AddsTargetBoundAt(t *testing.T) {
 	_, err = raw.Exec(`SELECT target_bound_at FROM terminal_sessions`)
 	require.NoError(t, err)
 }
+
+// The PR cache key is canonical, so every writer and reader of
+// workbench_pr_states agrees on it (#0042, 42 and a pull URL key alike).
+func TestPRCacheRef_Canonical(t *testing.T) {
+	for _, raw := range []string{"42", "#0042", " 0042 ", "https://example.com/acme/x/pull/42", "https://example.com/acme/x/pull/0042/files"} {
+		k, n := PRCacheRef(raw)
+		assert.Equal(t, "pr:42", k, raw)
+		assert.Equal(t, sql.NullInt64{Int64: 42, Valid: true}, n, raw)
+	}
+	k, n := PRCacheRef("#draft")
+	assert.Equal(t, "pr:draft", k)
+	assert.False(t, n.Valid)
+	assert.Equal(t, "branch:wt/x", BranchCacheRef("wt/x"))
+}
+
+// A workbench with no folder row has no home folder: 0, not an error.
+func TestHomeFolderIDOn_NoFolder(t *testing.T) {
+	d := openTestDB(t)
+	id, err := HomeFolderIDOn(t.Context(), d, 999)
+	require.NoError(t, err)
+	assert.Zero(t, id)
+}

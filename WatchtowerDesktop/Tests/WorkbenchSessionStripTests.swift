@@ -827,16 +827,17 @@ final class WorkbenchSessionStripTests: XCTestCase {
     }
 
     /// A session held through its targets has no Take back of its own: its
-    /// Watchman view names each target and opens it on the Board.
+    /// Watchman view names each target and opens it on the Board. With no goal
+    /// (#2732): a goal's view names them in its side panel instead.
     func testWatchmanViewLinksToEveryTargetThatCoversTheSession() async throws {
         let (vm, s) = try await loaded()
         let (p, id) = (s.project.id, s.first.id)
         let view = SessionWatchmanView(vm: vm, projectID: p, sessionID: id)
-        let direct = watchman(vm, has: id)
+        let direct = watchman(vm, has: id, goal: false)
         XCTAssertNoThrow(try view.inspect().find(text: "Watchman has this session"))
         XCTAssertThrowsError(try view.inspect().find(ViewType.Button.self))
 
-        let covered = watchman(vm, has: id, ownRow: false, targets: [7, 4])
+        let covered = watchman(vm, has: id, goal: false, ownRow: false, targets: [7, 4])
         vm.setLayout(Self.split(.session(id), .files), projectID: p)
         XCTAssertNoThrow(try view.inspect().find(text: "Handed over through #7 and #4 — take #7 and #4 back on their panels"))
         for target: Int64 in [7, 4] {

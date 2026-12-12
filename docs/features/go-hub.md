@@ -1116,17 +1116,31 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
   session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
   armed_target_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
-  evidence}]}, merging{value, source}, reviews{design, spec, plan}, reviews_hint, progress, journal}`. Each `reviews`
+  evidence, history[{at, verdict, why, by, drafted_from}]}], drafted_from, decisions[{item_id, message_id, session_id,
+  kind, outcome, question, choice, decided_at, feedback, feedback_text, judgeable}]}, merging{value, source},
+  reviews{design, spec, plan}, reviews_hint, progress, journal}`. Each `reviews`
   entry is `{value, source, pre_fill}` (`value` `me` or `watchman`, `source` `project` or `default`, `pre_fill` what the
   sheet starts from while the project has no row); `reviews_hint` says where the pre-fill comes from, `""` when the
   project stored all three. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back
   in the actions. `armed_target_id` is set when the session is armed only through a target, which the phone cannot take
   back. `instruction` is the session's own text, absent when empty. `reached_at` is set once every criterion was met and
   goes away with the next goal edit (`TestWatchmanSessionSlice_PublishesOnInstructionChange`, `_GoalReached`).
+- **The goal's detail** (#2732 Task 10b, `watchmangoal.HistoryTx`, `DecisionsTx`; nothing new is stored). A criterion's
+  `history` is its `watchman_criterion_events`, oldest first, the first and the newest 19 kept. `drafted_from` (on the
+  goal and on an `owner_edit` history row) is the target the hand-over's draft came from, written as that event's
+  evidence `{kind: "target", label: "drafted"}` only for a new goal (`SetRequest.DraftedFrom`, the hand-over's
+  `drafted_from` param); 0 or absent = typed, or an older tower. `decisions` are the newest 40 decision lines of the
+  goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement, `correction_sent_at` (a correction that reached a session) and `correction_problem`
+  (why the Mac's courier did not send it, absent once sent or from an older Mac); `judgeable` is
+  the Desktop's own predicate (`db.WatchmanTwinDecisionSQL`). A line whose item is gone is left out. An older tower
+  sends none of them; the phone then shows no History, tag or buttons.
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
   not armed): `{target_id, met, total, merged, tasks, running, rounds_today, decisions, corrections, items[{target_id,
-  title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}]}], timeline[{at,
-  kind, text, ref}]}`. It holds times and no spans, so time alone republishes nothing. At most 60 `items` (merged ones
+  title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}], serves,
+  changes{pr, pr_state, branch, additions, deletions, commits}}], timeline[{at, kind, text, ref}]}`. `serves` is the
+  criteria (ids, goal order) whose judge evidence names the task, its review rounds or their head commits, in the
+  current verdict or a past judge event; `changes` is the PR cache (`workbench_pr_states`) and the newest 5 round
+  heads. File and test counts are not stored, so the phone does not show them (`progress_changes.go`). It holds times and no spans, so time alone republishes nothing. At most 60 `items` (merged ones
   leave first; `tasks` is the whole count), the newest 10 rounds of each and 50 events.
   A guard denial in the timeline is its limit and the tool's name, never the command.
 - **`progress` reads are bounded** because they run under the publish cycle's lock. A build reads once per (workbench,
@@ -1146,13 +1160,28 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   | Kind | Entity, params | Grant | Result |
   |---|---|---|---|
   | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
-  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge` | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`, optional `drafted_from` (as on a hand-over: a legacy session's first goal drafted from its target) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
   | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
   | `watchman_take_back` | session | none | `taken_at`, `warning` |
   | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
   | `watchman_goal_set` | target; `goal`, `criteria`, `revision` | `typing` | `revision` |
   | `watchman_goal_draft` | session | none | `target_id`, `goal`, `criteria`; writes nothing |
   | `watchman_chat_start` | session; `target_id` | `chat` | `conversation_id` |
+  | `watchman_feedback` | `watchman_item-<id>`; `verdict` (`ok`/`corrected`), `text` (the correction) | `permissions` | `feedback`, `feedback_text` |
+
+- **`watchman_feedback`** (Task 10b) is the phone's **OK** / **Correct…** on a decision line: `db.WatchmanItemFeedback`,
+  the compare-and-set the Desktop's `WatchmanFeedbackQueries` runs (same predicate, `TestWatchmanItemFeedback_SamePredicateAsTheDesktop`),
+  so the first judgement wins wherever it was made. The same judgement again is `applied` (a replay after a lost echo);
+  another one stored is `conflict` / `judged` ("You already judged this decision"); an item that is not a finished
+  twin decision is `conflict` / `not_judgeable`; a gone item `not_found`; a blank correction `invalid_params`. It nudges
+  `watchman_session`, is idempotent (not claimed begun) and waits queued while the Mac sleeps. A correction from the
+  phone is only stored here, with the sending device in `feedback_device` (00229; '' for the Mac's journal). The Mac
+  app's courier types it into the item's session only while that session runs on the Mac with bracketed paste and the
+  phone still holds the typing grant (PROJ-16), read right before the try; it never starts a session or copies
+  (watchman.md, Correct…). The slice's decision then carries `correction_sent_at` ("Sent to the session"), or
+  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your tower."); with neither the phone says only
+  "Saved. Your tower sends it to the session when it can." (an older Mac never reports). A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
+  and the text a result echoes is clipped to the same limit. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
 
 - **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a
   session taken back meanwhile is `conflict` / `taken_back` and nothing is written, so an edit never hands over again

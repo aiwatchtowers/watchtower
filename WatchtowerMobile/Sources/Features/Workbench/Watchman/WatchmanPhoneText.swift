@@ -97,4 +97,68 @@ enum WatchmanPhoneText {
     }
 
     static let reachedHeader = "the session is yours again"
+
+    // MARK: - Decisions, Serves, Changes, History (task 10b)
+
+    static let ok = "OK"
+    static let correct = "Correct…"
+    static let inChat = "In chat"
+    static let asked = "Asked"
+    static let answered = "Answered"
+    static let new = "● new"
+    static let decision = "Decision"
+    static let correctTitle = "Correct Watchman"
+    static let correctPlaceholder = "What it should have done"
+    static let send = "Send"
+    static let serves = "Serves"
+    static let changes = "Changes"
+    static let history = "History"
+    static let okGiven = "You said OK"
+
+    static func decisionTitle(_ decision: WatchmanSession.Decision) -> String {
+        decision.decidedAt.map { "\(Self.decision) · \($0.formatted(date: .omitted, time: .shortened))" } ?? Self.decision
+    }
+
+    static func corrected(_ text: String) -> String { "You corrected: \(text)" }
+
+    static let correctionSent = "Sent to the session"
+    static let correctionOnItsWay = "Saved. Your tower sends it to the session when it can."
+    static func correctionNotSent(_ problem: String) -> String { "Not sent — \(problem). Retry it in the journal on your tower." }
+    static let correctionTooLong = "Keep it under 4,000 characters"
+    static let otherDecision = "A Watchman decision no longer shown here"
+
+    /// Where a correction the tower stored stands: sent to a session; Not sent, with the reason the Mac gave; or
+    /// saved, with no promise (an older Mac never says, H7). Nil for an OK, and while the judgement is on its way.
+    static func correctionDelivery(_ decision: WatchmanSession.Decision, verdict: String) -> String? {
+        guard verdict == "corrected" else { return nil }
+        if decision.correctionSentAt != nil { return correctionSent }
+        return decision.correctionProblem.isEmpty ? correctionOnItsWay : correctionNotSent(decision.correctionProblem)
+    }
+
+    /// The stored judgement, as the decision shows it.
+    static func judgement(verdict: String, text: String) -> String {
+        verdict == "corrected" ? corrected(text) : okGiven
+    }
+
+    /// "PR #42 · open · +212 −38 · 3 commits": what is stored of a task's changes (file and test counts are not).
+    static func changes(_ changes: WatchmanProgress.Changes) -> String {
+        var parts: [String] = []
+        if changes.pr > 0 {
+            parts.append(changes.prState.isEmpty ? "PR #\(changes.pr)" : "PR #\(changes.pr) · \(changes.prState.lowercased())")
+        } else if !changes.branch.isEmpty {
+            parts.append(changes.branch)
+        }
+        if let additions = changes.additions, let deletions = changes.deletions { parts.append("+\(additions) −\(deletions)") }
+        if !changes.commits.isEmpty { parts.append(changes.commits.count == 1 ? "1 commit" : "\(changes.commits.count) commits") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// A criterion's history row: "Drafted from target #318", "Met — why", "Not met", "Edited".
+    static func history(_ event: WatchmanSession.HistoryEvent) -> String {
+        if event.draftedFrom > 0 { return "Drafted from target #\(event.draftedFrom)" }
+        if event.by == "owner_edit" { return "Written by you" }
+        return event.why.isEmpty ? verdict(event.verdict) : "\(verdict(event.verdict)) — \(event.why)"
+    }
+
+    static func draftedFrom(_ target: Int64) -> String { "drafted from #\(target)" }
 }

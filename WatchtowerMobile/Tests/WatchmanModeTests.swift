@@ -57,12 +57,13 @@ private final class WatchmanHub {
         reachedAt: Date? = nil,
         merging: WatchmanSession.Merging = .stored(.umbrella),
         reviews: [WatchmanReviewer?]? = nil,
-        items: [WatchmanProgress.Item] = []
+        items: [WatchmanProgress.Item] = [],
+        decisions: [WatchmanSession.Decision] = []
     ) -> WatchmanSession {
         WatchmanSession(
             sessionID: sessionID, targetID: targetID, armed: armed, since: armed ? Date() : nil,
             goal: goal ? .init(targetID: targetID, text: "Export settings", revision: 1, reachedAt: reachedAt,
-                               criteria: [.init(id: 7, text: "Tests pass", verdict: .open)]) : nil,
+                               criteria: [.init(id: 7, text: "Tests pass", verdict: .open)], decisions: decisions) : nil,
             merging: merging, reviews: reviews.map(Self.reviews),
             progress: armed ? WatchmanProgress(met: 0, total: 1, merged: 0, tasks: items.count, items: items) : nil)
     }
@@ -339,7 +340,9 @@ final class WatchmanSessionScreenTests: XCTestCase {
     func testEventRefsOpenTheirDetail() {
         XCTAssertEqual(WatchmanEventRows.route("criterion:7"), .criterion(7))
         XCTAssertEqual(WatchmanEventRows.route("target:501"), .item(501), "a task's line opens the task")
-        XCTAssertNil(WatchmanEventRows.route("item:501"), "an inbox item is not on this screen")
+        XCTAssertNil(WatchmanEventRows.route("item:501"), "a decision the record does not list opens nothing")
+        XCTAssertEqual(WatchmanEventRows.route("item:501", decisions: [501]), .decision(501), "a listed decision opens its detail")
+        XCTAssertNil(WatchmanEventRows.route("item:502", decisions: [501]))
         XCTAssertNil(WatchmanEventRows.route("target:x"))
         XCTAssertNil(WatchmanEventRows.route(""))
     }
@@ -445,5 +448,146 @@ private struct PaneSwapView: View {
 
     var body: some View {
         WatchmanChatView.pane(swap.chat, key: swap.key, chats: chats, inbox: inbox, shot: shot) { EmptyView() }
+    }
+}
+
+/// OK / Correct… on Watchman's decisions from the phone (task 10b): the center's feedback model sends through the real
+/// outbox, the tower's answer comes back on the row, and a restart keeps a judgement on its way.
+@MainActor
+final class WatchmanFeedbackPhoneTests: XCTestCase {
+    private static let decision = WatchmanSession.Decision(
+        itemID: 12, messageID: 9001, sessionID: WatchmanHub.sessionID, question: "Keep the v1 reader?", choice: "Keep it")
+
+    private func hubWithADecision(_ decision: WatchmanSession.Decision = decision) throws -> WatchmanHub {
+        let hub = try WatchmanHub()
+        try hub.publish(WatchmanHub.record(armed: true, goal: true, decisions: [decision]))
+        return hub
+    }
+
+    /// OK queues one watchman_feedback row for the decision's Watchman item and shows it waiting for the Mac.
+    func testOKQueuesTheJudgementAndWaits() async throws {
+        let hub = try hubWithADecision()
+        let feedback = hub.center.feedback
+        XCTAssertTrue(feedback.canJudge(Self.decision))
+        feedback.approve(Self.decision)
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) != nil }, "the judgement queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanFeedback))
+        XCTAssertEqual(row.action.entityID, "12")
+        XCTAssertEqual(row.action.params["verdict"], .string("ok"))
+        try hub.refresh()
+        XCTAssertEqual(feedback.state(of: 12), .waits(.ok, ""))
+        XCTAssertFalse(feedback.canJudge(Self.decision), "no second judgement while one is on its way")
+    }
+
+    /// Judged on the Mac first: the tower refuses with its sentence, shown under the decision until Dismiss.
+    func testJudgedElsewhereShowsTheTowersSentenceUntilDismiss() async throws {
+        let hub = try hubWithADecision()
+        let feedback = hub.center.feedback
+        feedback.correct(Self.decision, text: "  Drop the v1 reader  ")
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) != nil }, "the correction queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanFeedback))
+        XCTAssertEqual(row.action.params["text"], .string("Drop the v1 reader"))
+        try await hub.refuse(row, reason: nil, message: "You already judged this decision", code: "judged")
+        try await pollBounded({ if case .failed? = feedback.state(of: 12) { true } else { false } }, "the refusal arrived")
+        XCTAssertEqual(feedback.state(of: 12), .failed("You already judged this decision"))
+        feedback.dismissProblem(12)
+        XCTAssertNil(feedback.state(of: 12))
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) == nil }, "the row dismissed")
+    }
+
+    /// The app restarted with a judgement in flight: a new center over the same store shows it waiting.
+    func testARestartKeepsTheJudgementOnItsWay() async throws {
+        let hub = try hubWithADecision()
+        hub.center.feedback.approve(Self.decision)
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) != nil }, "the judgement queued")
+        let restarted = WatchmanSessionCenter(store: hub.store, outbox: hub.outbox, now: { Date() }, sleep: { _ in await untilCancelled() })
+        let record = WatchmanHub.record(armed: true, goal: true, decisions: [Self.decision])
+        restarted.receive(.init(records: [WatchmanHub.sessionID: record], rows: try hub.store.pendingActions()))
+        XCTAssertEqual(restarted.feedback.state(of: 12), .waits(.ok, ""))
+        XCTAssertFalse(restarted.feedback.canJudge(Self.decision))
+    }
+
+    /// A judged decision shows the judgement the record has and no buttons; a hand-over row is not the model's.
+    func testAJudgedDecisionShowsItsJudgement() throws {
+        let judged = WatchmanSession.Decision(
+            itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it")
+        let hub = try hubWithADecision(judged)
+        let feedback = hub.center.feedback
+        XCTAssertFalse(feedback.canJudge(judged))
+        let shown = try XCTUnwrap(feedback.judgement(of: judged))
+        XCTAssertEqual(WatchmanPhoneText.judgement(verdict: shown.verdict, text: shown.text), "You corrected: Drop it")
+        XCTAssertEqual(WatchmanPhoneText.judgement(verdict: "ok", text: ""), "You said OK")
+    }
+
+    /// A correction the tower stored says whether it reached the session; nothing calls it lost while the Mac has
+    /// yet to send it (F1 of #2732). An OK has no such line.
+    func testACorrectionSaysWhetherItReachedTheSession() {
+        let unsent = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it")
+        let sent = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it",
+                                            correctionSentAt: Date(timeIntervalSince1970: 1_765_000_300))
+        XCTAssertEqual(WatchmanPhoneText.correctionDelivery(unsent, verdict: "corrected"),
+                       "Saved. Your tower sends it to the session when it can.", "neutral: an older Mac never reports")
+        let refused = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it",
+                                               correctionProblem: "this iPhone may not type into sessions")
+        XCTAssertEqual(WatchmanPhoneText.correctionDelivery(refused, verdict: "corrected"),
+                       "Not sent — this iPhone may not type into sessions. Retry it in the journal on your tower.")
+        XCTAssertEqual(WatchmanPhoneText.correctionDelivery(sent, verdict: "corrected"), "Sent to the session")
+        XCTAssertNil(WatchmanPhoneText.correctionDelivery(unsent, verdict: "ok"))
+    }
+
+    /// A refusal whose decision left the record (pushed out by newer lines) stays on the session screen until
+    /// Dismiss, which dismisses its row (F7 of #2732).
+    func testARefusalWhoseDecisionLeftTheRecordStaysUntilDismiss() async throws {
+        let hub = try hubWithADecision()
+        let feedback = hub.center.feedback
+        feedback.correct(Self.decision, text: "Drop the v1 reader")
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) != nil }, "the correction queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanFeedback))
+        try hub.publish(WatchmanHub.record(armed: true, goal: true, decisions: []))
+        try await hub.refuse(row, reason: nil, message: "Your tower could not save your judgement — try again", code: nil)
+        try await pollBounded({ !feedback.strayProblems.isEmpty }, "the refusal arrived")
+        XCTAssertEqual(feedback.strayProblems, [.init(itemID: 12, text: "Your tower could not save your judgement — try again")])
+        feedback.dismissProblem(12)
+        XCTAssertEqual(feedback.strayProblems, [])
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) == nil }, "the row dismissed")
+    }
+
+    /// The chat draws OK / Correct… under the decision's line only.
+    func testTheChatAccessoryFollowsTheDecisionsLine() throws {
+        let hub = try hubWithADecision()
+        let accessory = WatchmanJudgeRow.accessory(record: hub.model.record, feedback: hub.center.feedback)
+        XCTAssertNotNil(accessory(9001))
+        XCTAssertNil(accessory(9002), "another line of the chat")
+        XCTAssertNil(WatchmanJudgeRow.accessory(record: nil, feedback: hub.center.feedback)(9001), "no record: nothing")
+    }
+
+    /// Serves lists the goal's criteria the task's ids name, in the goal's order; an id the goal lost is left out.
+    func testServesFollowsTheGoalsCriteria() {
+        let criteria: [WatchmanSession.Criterion] = [
+            .init(id: 1, text: "One", verdict: .met), .init(id: 2, text: "Two", verdict: .notMet), .init(id: 3, text: "Three", verdict: .open)
+        ]
+        let item = WatchmanProgress.Item(targetID: 5, title: "Task", stage: .review, serves: [3, 1, 99])
+        XCTAssertEqual(WatchmanTaskView.serves(item, criteria: criteria).map(\.id), [1, 3])
+    }
+
+    /// Changes says what is stored: the PR or the branch, the diff size, the commits.
+    func testChangesLine() {
+        XCTAssertEqual(
+            WatchmanPhoneText.changes(.init(pr: 42, prState: "OPEN", branch: "feature/x", additions: 212, deletions: 38,
+                                            commits: ["a", "b"])),
+            "PR #42 · open · +212 −38 · 2 commits")
+        XCTAssertEqual(WatchmanPhoneText.changes(.init(branch: "feature/x", commits: ["a"])), "feature/x · 1 commit")
+        XCTAssertTrue(WatchmanProgress.Changes().isEmpty)
+    }
+
+    /// History: the draft's target, the owner's own edit, the judge's verdicts with their why.
+    func testHistoryLines() {
+        let at = Date(timeIntervalSince1970: 0)
+        XCTAssertEqual(WatchmanPhoneText.history(.init(at: at, verdict: .open, by: "owner_edit", draftedFrom: 318)),
+                       "Drafted from target #318")
+        XCTAssertEqual(WatchmanPhoneText.history(.init(at: at, verdict: .open, by: "owner_edit")), "Written by you")
+        XCTAssertEqual(WatchmanPhoneText.history(.init(at: at, verdict: .notMet, why: "Fails", by: "judge")),
+                       "\(WatchmanPhoneText.verdict(.notMet)) — Fails")
+        XCTAssertEqual(WatchmanPhoneText.draftedFrom(318), "drafted from #318")
     }
 }

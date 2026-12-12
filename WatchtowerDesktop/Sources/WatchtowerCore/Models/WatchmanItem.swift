@@ -45,11 +45,16 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var feedback: String
     /// The owner's correction (`feedback = 'corrected'`).
     package var feedbackText: String
+    /// When the owner judged it, on the Mac or the phone.
+    package var feedbackAt: Date?
     package var checkDoneAt: Date?
     /// The owner marked a waiting (parked, handed) item done.
     package var ownerDoneAt: Date?
     /// The owner's correction reached a session (typed, or a new session).
     package var correctionSentAt: Date?
+    /// The phone that judged it (its hub device id, 00229); "" = this Mac. The courier types only a phone's
+    /// correction, and only while that phone may type into sessions.
+    package var feedbackDevice: String
     /// Merge items (00215): the PR head the review approved.
     package var approvedHead: String
     /// Merge items: why the PR was sent back for a fix, and the head it was
@@ -89,9 +94,11 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         decidedAt: Date? = nil,
         feedback: String = "",
         feedbackText: String = "",
+        feedbackAt: Date? = nil,
         checkDoneAt: Date? = nil,
         ownerDoneAt: Date? = nil,
         correctionSentAt: Date? = nil,
+        feedbackDevice: String = "",
         approvedHead: String = "",
         fixReason: String = "",
         fixHead: String = "",
@@ -124,9 +131,11 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.decidedAt = decidedAt
         self.feedback = feedback
         self.feedbackText = feedbackText
+        self.feedbackAt = feedbackAt
         self.checkDoneAt = checkDoneAt
         self.ownerDoneAt = ownerDoneAt
         self.correctionSentAt = correctionSentAt
+        self.feedbackDevice = feedbackDevice
         self.approvedHead = approvedHead
         self.fixReason = fixReason
         self.fixHead = fixHead
@@ -166,9 +175,11 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         decidedAt = AutomationDates.parse(row["decided_at"])
         feedback = row["feedback"]
         feedbackText = row["feedback_text"] ?? ""
+        feedbackAt = AutomationDates.parse(row["feedback_at"])
         checkDoneAt = AutomationDates.parse(row["check_done_at"])
         ownerDoneAt = AutomationDates.parse(row["owner_done_at"])
         correctionSentAt = AutomationDates.parse(row["correction_sent_at"])
+        feedbackDevice = row["feedback_device"] ?? ""
         approvedHead = row["approved_head"] ?? ""
         fixReason = row["fix_reason"] ?? ""
         fixHead = row["fix_head"] ?? ""
@@ -219,10 +230,23 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
             && !errorText.isEmpty && !Self.startOwedErrors.contains(errorText)
     }
 
+    /// A finished decision of the twin's that OK and Correct… may be written
+    /// on (`WatchmanFeedbackQueries.judgeableSQL`).
+    package var isJudgeable: Bool {
+        state == "done" && kind != "check" && ["answered", "approved", "changes"].contains(outcome)
+    }
+
     /// The SQL twin of `hasFailedStep` (alias-free columns), built from
     /// `startOwedErrors`.
     package static let failedStepSQL =
         "(kind = 'handover' AND outcome = 'answered' AND error != '' AND error NOT IN (\(startOwedSQLList)))"
+
+    /// The SQL twin of `waitsForOwner` (alias-free columns): Go's
+    /// `WatchmanWaitingClause`.
+    package static let waitingSQL = """
+        (state = 'done' AND owner_done_at IS NULL AND ((outcome IN ('parked', 'handed') AND feedback = '') \
+        OR \(failedStepSQL)))
+        """
 
     private static let startOwedSQLList = startOwedErrors
         .map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }

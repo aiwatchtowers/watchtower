@@ -13,9 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"watchtower/internal/db"
 	hubslices "watchtower/internal/hub/slices"
+	"watchtower/internal/hub/wire"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -850,5 +852,219 @@ func BenchmarkWatchmanSessionSlice(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// The goal carries its decision lines with their items' state, each
+// criterion its History, and the target it was drafted from.
+func TestWatchmanSessionSlice_DecisionsHistoryAndDraftedFrom(t *testing.T) {
+	r := newWatchmanRig(t)
+	if _, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+		TargetID: r.target, Goal: "Ship it", Criteria: []string{"Tests pass"}, By: "owner_phone", DraftedFrom: r.target,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g := r.record().Goal
+	if g.DraftedFrom != r.target || len(g.Decisions) != 0 || len(g.Criteria[0].History) != 1 ||
+		g.Criteria[0].History[0].By != "owner_edit" || g.Criteria[0].History[0].DraftedFrom != r.target {
+		t.Fatalf("goal %+v", g)
+	}
+	var item int64
+	r.changed("watchman_items", func() {
+		res, err := r.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at, decided_at, feedback, feedback_text)
+			VALUES (?, ?, ?, 'ask', 'session', 1, 'done', 'answered', 'Which cache?', 'Global', '2026-12-09T10:00:00Z', '2026-12-09T10:01:00Z', 'corrected', 'Local')`,
+			r.bench, r.session, r.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, _ = res.LastInsertId()
+		if err := r.d.WithTx(func(tx *sql.Tx) error {
+			conv, err := watchmangoal.ConversationFor(tx, r.target)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'line', 1, ?)`,
+				conv, db.WatchmanItemChatKey(item))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	g = r.record().Goal
+	if len(g.Decisions) != 1 {
+		t.Fatalf("decisions %+v", g.Decisions)
+	}
+	d := g.Decisions[0]
+	if d.ItemID != item || d.MessageID == 0 || d.Feedback != "corrected" || d.FeedbackText != "Local" || !d.Judgeable ||
+		!d.DecidedAt.Equal(time.Date(2026, 12, 9, 10, 1, 0, 0, time.UTC)) || d.Question != "Which cache?" || d.CorrectionSentAt != nil {
+		t.Errorf("decision %+v", d)
+	}
+	// The Mac's courier could not send it: the phone says why (H7).
+	r.changed("watchman_items", func() {
+		if _, err := r.d.Exec(`UPDATE watchman_items SET correction_problem = 'its session is not running on this Mac' WHERE id = ?`, item); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if d := r.record().Goal.Decisions[0]; d.CorrectionProblem != "its session is not running on this Mac" {
+		t.Errorf("problem %q", d.CorrectionProblem)
+	}
+	// The Mac sent the correction to the session: the phone says so.
+	r.changed("watchman_items", func() {
+		if _, err := r.d.Exec(`UPDATE watchman_items SET correction_sent_at = '2026-12-09T10:05:00Z' WHERE id = ?`, item); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if d := r.record().Goal.Decisions[0]; d.CorrectionSentAt == nil || !d.CorrectionSentAt.Equal(time.Date(2026, 12, 9, 10, 5, 0, 0, time.UTC)) {
+		t.Errorf("sent at %v", d.CorrectionSentAt)
+	}
+	// Sent wins over a problem left from an earlier try: the phone shows Sent only.
+	if d := r.record().Goal.Decisions[0]; d.CorrectionProblem != "" {
+		t.Errorf("problem after sent %q", d.CorrectionProblem)
+	}
+}
+
+// A task's Serves and Changes reach the phone.
+func TestWatchmanSessionSlice_TaskServesAndChanges(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	task := insertTarget(t, r.d, r.bench, targetSeed{status: "in_progress", parent: &r.target})
+	worker := insertSession(t, r.d, r.bench, sessionSeed{target: &task})
+	r.changed("review_rounds", func() {
+		exec(t, r.d, `INSERT INTO review_rounds (project_id, session_id, folder_root, base_sha, tree_sha, status, head_sha) VALUES (?, ?, '/tmp/acme', 'b', 't', 'sent', 'abcdef0123')`,
+			r.bench, worker)
+	})
+	r.changed("watchman_criteria", func() {
+		exec(t, r.d, `UPDATE watchman_criteria SET verdict = 'met', evidence = '[{"kind":"commit","ref":"abcdef0","label":"c"}]' WHERE target_id = ?`, r.target)
+	})
+	r.changed("workbench_pr_states", func() {})
+	items := r.record().Progress.Items
+	if len(items) != 1 || len(items[0].Serves) != 1 || len(items[0].Changes.Commits) != 1 || items[0].Changes.Commits[0] != "abcdef0123" {
+		t.Errorf("items %+v", items)
+	}
+}
+
+// A decision's question and choice reach the phone redacted, as the chat's
+// decision line is, and every text the judge or the owner wrote is clipped in
+// bytes too: a grapheme of a family emoji is 25 bytes (F3, F4).
+func TestWatchmanSessionSlice_DecisionTextsRedactedAndByteClipped(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	family := strings.Repeat("👨‍👩‍👧‍👦", 2000)
+	secret := "sk-ant-api03-abcdefghijklmnop" // leak-check:allow
+	res, err := r.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at, decided_at, feedback, feedback_text)
+		VALUES (?, ?, ?, 'ask', 'session', 1, 'done', 'answered', ?, ?, '2026-12-09T10:00:00Z', '2026-12-09T10:01:00Z', 'corrected', ?)`,
+		r.bench, r.session, r.target, "Use key "+secret+"?", "Yes, "+secret, family)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _ := res.LastInsertId()
+	if err := r.d.WithTx(func(tx *sql.Tx) error {
+		conv, err := watchmangoal.ConversationFor(tx, r.target)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'line', 1, ?)`,
+			conv, db.WatchmanItemChatKey(item))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g := r.record().Goal
+	if len(g.Decisions) != 1 {
+		t.Fatalf("decisions %+v", g.Decisions)
+	}
+	d := g.Decisions[0]
+	if strings.Contains(d.Question, secret) || strings.Contains(d.Choice, secret) || !strings.Contains(d.Choice, "[secret]") {
+		t.Errorf("unredacted: %q / %q", d.Question, d.Choice)
+	}
+	if len(d.FeedbackText) > watchmanWhyLimit*watchmanBytesPerGrapheme || !utf8.ValidString(d.FeedbackText) {
+		t.Errorf("feedback text %d bytes", len(d.FeedbackText))
+	}
+}
+
+// A record whose optional texts are all at their caps still fits the
+// envelope: History loses its middle events (the first and the newest stay),
+// then the oldest decisions go, then the evidence (F4).
+func TestEncodeWatchmanSession_FitsTheBudget(t *testing.T) {
+	big := strings.Repeat("ё", watchmanWhyLimit*watchmanBytesPerGrapheme/2)
+	g := &watchmanGoal{TargetID: 1, Text: "Ship it"}
+	for c := range 12 {
+		crit := watchmanCriterion{ID: int64(c + 1), Text: "criterion", Verdict: "unknown", Why: big}
+		for e := range watchmanEvidenceMax {
+			crit.Evidence = append(crit.Evidence, watchmangoal.Evidence{Ref: big[:watchmanEvidenceLimit*2], Label: strconv.Itoa(e)})
+		}
+		for e := range 20 {
+			crit.History = append(crit.History, watchmanCriterionEvent{Verdict: "met", Why: big, By: "judge" + strconv.Itoa(e)})
+		}
+		g.Criteria = append(g.Criteria, crit)
+	}
+	for i := range watchmanDecisionsMax {
+		g.Decisions = append(g.Decisions, watchmanDecision{ItemID: int64(i + 1), Question: big, Choice: big, FeedbackText: big})
+	}
+	before, err := wire.Marshal(watchmanSessionPayload{SessionID: 7, Goal: g})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) <= watchmanRecordBudget {
+		t.Fatalf("the seed is %d bytes, not over the budget", len(before))
+	}
+	b, err := encodeWatchmanSession(watchmanSessionPayload{SessionID: 7, Goal: g})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > watchmanRecordBudget {
+		t.Fatalf("%d bytes over the budget %d", len(b), watchmanRecordBudget)
+	}
+	var p watchmanSessionPayload
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Goal.Criteria) != 12 || len(p.Goal.Decisions) == 0 || p.Goal.Decisions[0].ItemID != 1 {
+		t.Fatalf("criteria %d, decisions %d", len(p.Goal.Criteria), len(p.Goal.Decisions))
+	}
+	for _, c := range p.Goal.Criteria {
+		if n := len(c.History); n < 2 || c.History[0].By != "judge0" || c.History[n-1].By != "judge19" {
+			t.Fatalf("history of %d: %+v", c.ID, c.History)
+		}
+	}
+	// The goal the next record shares is not cut.
+	if len(g.Decisions) != watchmanDecisionsMax || len(g.Criteria[0].History) != 20 || len(g.Criteria[0].Evidence) != watchmanEvidenceMax {
+		t.Error("the shared goal was cut in place")
+	}
+}
+
+// An over-budget record is cut by the measured sizes of what it drops and
+// encoded whole once more, not once per cut (#2732 H5): a few hundred cuts
+// stay two encodes of the record.
+func TestEncodeWatchmanSession_EncodesTheRecordAtMostTwice(t *testing.T) {
+	big := strings.Repeat("ё", watchmanWhyLimit*watchmanBytesPerGrapheme/2)
+	g := &watchmanGoal{TargetID: 1, Text: "Ship it"}
+	for c := range 12 {
+		crit := watchmanCriterion{ID: int64(c + 1), Text: "criterion", Verdict: "unknown", Why: big}
+		for e := range watchmanEvidenceMax {
+			crit.Evidence = append(crit.Evidence, watchmangoal.Evidence{Ref: big[:watchmanEvidenceLimit*2], Label: strconv.Itoa(e)})
+		}
+		for e := range 20 {
+			crit.History = append(crit.History, watchmanCriterionEvent{Verdict: "met", Why: big, By: "judge" + strconv.Itoa(e)})
+		}
+		g.Criteria = append(g.Criteria, crit)
+	}
+	for i := range watchmanDecisionsMax {
+		g.Decisions = append(g.Decisions, watchmanDecision{ItemID: int64(i + 1), Question: big, Choice: big, FeedbackText: big})
+	}
+	encodes := 0
+	orig := marshalWatchmanRecord
+	marshalWatchmanRecord = func(r watchmanSessionPayload) ([]byte, error) { encodes++; return orig(r) }
+	t.Cleanup(func() { marshalWatchmanRecord = orig })
+	b, err := encodeWatchmanSession(watchmanSessionPayload{SessionID: 7, Goal: g,
+		Progress: &watchmanProgress{}, Journal: []watchmanEvent{{Text: big}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > watchmanRecordBudget {
+		t.Fatalf("%d bytes over the budget %d", len(b), watchmanRecordBudget)
+	}
+	if encodes > 2 {
+		t.Errorf("the record was encoded %d times", encodes)
 	}
 }

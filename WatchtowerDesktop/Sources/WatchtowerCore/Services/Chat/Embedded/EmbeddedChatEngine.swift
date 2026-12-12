@@ -448,7 +448,7 @@ package final class EmbeddedChatEngine {
     /// its own Retry alone.
     package func retryFromNewestReply() {
         guard spec.compose != nil, !isBusy,
-              let newest = messages.last(where: { $0.message.isAssistant })?.message else { return }
+              let newest = newestReply?.message else { return }
         // A newer reply, or one written later with an earlier created_at
         // (the Retry's reply is no longer the last written), drops it.
         let retriedIsLastWritten = retryReplyID.map(isLastWrittenReply) ?? true
@@ -473,7 +473,12 @@ package final class EmbeddedChatEngine {
     /// refuse. Every other surface keeps its rule.
     private func isLastWrittenReply(_ id: Int64) -> Bool {
         guard spec.compose != nil else { return true }
-        return id == messages.filter { $0.message.isAssistant }.map { $0.id }.max()
+        return id == messages.filter { $0.message.isAssistant && !spec.isNote($0.message) }.map { $0.id }.max()
+    }
+
+    /// The newest reply in the chat's order; a note (`spec.isNote`) is none.
+    package var newestReply: ChatThreadItem? {
+        messages.last { $0.message.isAssistant && !spec.isNote($0.message) }
     }
 
     /// A Retry refused as stale (a newer reply landed while it waited, seen
@@ -603,7 +608,7 @@ package final class EmbeddedChatEngine {
     private func begin(_ request: TurnRequest) {
         if spec.compose != nil, let expected = request.retriesReplyID {
             refreshRows()
-            if messages.last(where: { $0.message.isAssistant })?.id != expected {
+            if newestReply?.id != expected {
                 // A newer reply landed while the Retry waited for a slot (a
                 // fast path: the child checks it again under the turn lock).
                 gate.release(request.slot)

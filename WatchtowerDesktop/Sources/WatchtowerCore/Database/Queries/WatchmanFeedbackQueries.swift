@@ -1,10 +1,11 @@
 import Foundation
 import GRDB
 
-/// The owner's morning feedback on the journal (spec §8.3, §10): the only
-/// writers of `watchman_items.feedback`, `feedback_text`, `feedback_at`,
-/// `check_done_at`, `owner_done_at` and `correction_sent_at` (Go never
-/// writes them). Learning reads an OK'd or
+/// The owner's morning feedback on the journal (spec §8.3, §10): the
+/// writers of `watchman_items.check_done_at`, `owner_done_at` and
+/// `correction_sent_at`, and with the phone's OK and Correct… (Go
+/// `db.WatchmanItemFeedback`, on this same predicate — whoever judges first
+/// wins) of `feedback`, `feedback_text` and `feedback_at`. Learning reads an OK'd or
 /// corrected twin decision as a precedent (WATCHMAN-03), so OK and
 /// Correct… take only a finished twin decision; a second tap, or an item
 /// already given feedback, writes nothing. Each returns whether it wrote.
@@ -12,10 +13,10 @@ package enum WatchmanFeedbackQueries {
     /// A finished twin decision the owner has not judged yet: what OK and
     /// Correct… may write on. A parked, handed or owner-first item and a
     /// check are not the twin's decisions.
-    private static let undecidedTwinDecision = """
-        id = ? AND feedback = '' AND state = 'done' AND kind != 'check'
-            AND outcome IN ('answered', 'approved', 'changes')
-        """
+    private static let undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"
+
+    /// `WatchmanItem.isJudgeable` in SQL, alias-free.
+    package static let judgeableSQL = "state = 'done' AND kind != 'check' AND outcome IN ('answered', 'approved', 'changes')"
 
     /// The outcomes of a finished twin decision (the rule above).
     package static let decisionOutcomes: Set<String> = ["answered", "approved", "changes"]
@@ -79,9 +80,20 @@ package enum WatchmanFeedbackQueries {
     @discardableResult
     package static func correctionSent(_ db: Database, itemID: Int64, now: Date = Date()) throws -> Bool {
         try db.execute(sql: """
-            UPDATE watchman_items SET correction_sent_at = ?
+            UPDATE watchman_items SET correction_sent_at = ?, correction_problem = ''
             WHERE id = ? AND feedback = 'corrected' AND correction_sent_at IS NULL
             """, arguments: [AutomationDates.format(now), itemID])
+        return db.changesCount > 0
+    }
+
+    /// Why this Mac's courier did not send the correction: the phone shows it as Not sent (#2732 H7). Only while
+    /// it is unsent, so a late failure never lands on a sent one; the send clears it.
+    @discardableResult
+    package static func correctionProblem(_ db: Database, itemID: Int64, reason: String) throws -> Bool {
+        try db.execute(sql: """
+            UPDATE watchman_items SET correction_problem = ?
+            WHERE id = ? AND feedback = 'corrected' AND correction_sent_at IS NULL AND correction_problem != ?
+            """, arguments: [reason, itemID, reason])
         return db.changesCount > 0
     }
 
@@ -120,6 +132,7 @@ package enum WatchmanFeedbackWrite: Equatable, Sendable {
     case checkDone(Int64)
     case ownerDone(Int64)
     case correctionSent(Int64)
+    case correctionProblem(Int64, String)
 
     /// Runs it; whether it wrote.
     package func apply(_ db: Database, now: Date = Date()) throws -> Bool {
@@ -129,6 +142,7 @@ package enum WatchmanFeedbackWrite: Equatable, Sendable {
         case let .checkDone(id): try WatchmanFeedbackQueries.checkDone(db, itemID: id, now: now)
         case let .ownerDone(id): try WatchmanFeedbackQueries.ownerDone(db, itemID: id, now: now)
         case let .correctionSent(id): try WatchmanFeedbackQueries.correctionSent(db, itemID: id, now: now)
+        case let .correctionProblem(id, reason): try WatchmanFeedbackQueries.correctionProblem(db, itemID: id, reason: reason)
         }
     }
 }

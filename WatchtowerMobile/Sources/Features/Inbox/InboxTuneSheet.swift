@@ -133,6 +133,8 @@ struct TuneChatPane<Header: View>: View {
     let chats: ChatsCenter
     let inbox: InboxCenter
     var shot: InboxTuneShot?
+    /// What is drawn under a message: the Watchman chat's OK / Correct… on a decision line; nil draws nothing.
+    var messageAccessory: ((ChatFeed.Message) -> AnyView?)?
     @ViewBuilder var header: () -> Header
 
     var body: some View {
@@ -190,7 +192,8 @@ struct TuneChatPane<Header: View>: View {
     private func chat(_ inputs: InboxInputs) -> some View {
         let conversation = session.conversation
         let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
-        let context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
+        var context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
+        context.messageAccessory = messageAccessory
         return VStack(spacing: 0) {
             ChatFeedView(messages: conversation.messages, context: context)
             ForEach([session.notice, tune?.notice].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
@@ -284,6 +287,6 @@ extension View {
 
 extension TuneChatPane where Header == EmptyView {
     init(session: InboxTuneSession, chats: ChatsCenter, inbox: InboxCenter, shot: InboxTuneShot?) {
-        self.init(session: session, chats: chats, inbox: inbox, shot: shot) { EmptyView() }
+        self.init(session: session, chats: chats, inbox: inbox, shot: shot, messageAccessory: nil) { EmptyView() }
     }
 }

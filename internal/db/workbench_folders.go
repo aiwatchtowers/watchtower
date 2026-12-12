@@ -140,6 +140,19 @@ func (db *DB) HomeFolderID(ctx context.Context, workbenchID int64) (int64, error
 	return f.ID, nil
 }
 
+// HomeFolderIDOn is HomeFolderID on q (a transaction); 0 when the workbench
+// has no folder row (its PR cache has no rows then).
+func HomeFolderIDOn(ctx context.Context, q Querier, workbenchID int64) (int64, error) {
+	f, err := homeFolderOn(ctx, q, workbenchID)
+	if errors.Is(err, ErrWorkbenchNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return f.ID, nil
+}
+
 func oneWorkbenchFolder(ctx context.Context, q Querier, what, query string, args ...any) (*WorkbenchFolder, error) {
 	f, err := scanWorkbenchFolder(q.QueryRowContext(ctx, query, args...))
 	if errors.Is(err, sql.ErrNoRows) {

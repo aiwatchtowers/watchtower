@@ -47,6 +47,29 @@ func watchmanArmedAncestorOn(ctx context.Context, q Querier, targetID int64) (in
 	return near.Int64, nil
 }
 
+// WatchmanArmedAncestorSince is when the nearest armed one of targetID and
+// its ancestors (WatchmanArmedAncestor) was armed, read through q; zero when
+// none is.
+func WatchmanArmedAncestorSince(ctx context.Context, q Querier, targetID int64) (time.Time, error) {
+	near, err := watchmanArmedAncestorOn(ctx, q, targetID)
+	if err != nil || near == 0 {
+		return time.Time{}, err
+	}
+	var at string
+	err = q.QueryRowContext(ctx, `SELECT armed_at FROM watchman_arming WHERE scope = 'target' AND ref_id = ?`, near).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the arming of target %d: %w", near, err)
+	}
+	since, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the arming of target %d: %w", near, err)
+	}
+	return since, nil
+}
+
 // WatchmanArmedWorkbench is a workbench with an armed target: ArmedAt is the
 // earliest arming among its armed targets.
 type WatchmanArmedWorkbench struct {

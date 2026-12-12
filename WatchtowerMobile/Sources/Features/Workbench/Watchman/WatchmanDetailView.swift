@@ -5,7 +5,10 @@ import WatchtowerKit
 /// gone meanwhile (taken back, replaced on the tower) says so instead of showing stale rows.
 struct WatchmanDetailView: View {
     let model: WatchmanSessionViewModel
+    let feedback: WatchmanFeedbackModel
     let route: WatchmanRoute
+    /// Back to the Watchman chat; nil while the session shows none.
+    let inChat: (() -> Void)?
     let open: (WatchmanRoute) -> Void
 
     var body: some View {
@@ -18,13 +21,13 @@ struct WatchmanDetailView: View {
             }
         case .journal:
             if let record = model.record, record.progress != nil {
-                WatchmanJournalView(events: record.journal, open: open)
+                WatchmanJournalView(events: record.journal, decisions: Self.decisionIDs(record), open: open)
             } else {
                 gone(WatchmanPhoneText.journal)
             }
         case let .item(targetID):
             if let item = model.item(targetID) {
-                WatchmanTaskView(item: item)
+                WatchmanTaskView(item: item, criteria: model.record?.goal?.criteria ?? [], open: open)
             } else {
                 gone("Task #\(targetID)")
             }
@@ -34,7 +37,18 @@ struct WatchmanDetailView: View {
             } else {
                 gone(WatchmanPhoneText.doneWhen)
             }
+        case let .decision(itemID):
+            if let decision = model.record?.goal?.decisions.first(where: { $0.itemID == itemID }) {
+                WatchmanDecisionView(decision: decision, feedback: feedback, inChat: inChat)
+            } else {
+                gone(WatchmanPhoneText.decision)
+            }
         }
+    }
+
+    /// The decisions an event's `item:N` opens: those the record lists.
+    static func decisionIDs(_ record: WatchmanSession) -> Set<Int64> {
+        Set(record.goal?.decisions.map(\.itemID) ?? [])
     }
 
     private func gone(_ title: String) -> some View {
@@ -84,7 +98,7 @@ struct WatchmanProgressView: View {
                     }
                 }
                 Section(WatchmanPhoneText.today) {
-                    WatchmanEventRows(events: progress.timeline, open: open)
+                    WatchmanEventRows(events: progress.timeline, decisions: WatchmanDetailView.decisionIDs(record), open: open)
                 }
             }
             .listStyle(.insetGrouped)
@@ -112,6 +126,8 @@ struct WatchmanProgressView: View {
 /// A day's events, newest first; an event naming a task or a criterion opens it.
 struct WatchmanEventRows: View {
     let events: [WatchmanProgress.Event]
+    /// The Watchman items whose decision the record lists: their `item:N` opens it.
+    var decisions: Set<Int64> = []
     let open: (WatchmanRoute) -> Void
 
     var body: some View {
@@ -119,7 +135,7 @@ struct WatchmanEventRows: View {
             Text(WatchmanPhoneText.noEvents).font(TypeScale.meta).foregroundStyle(.secondary)
         }
         ForEach(Array(events.sorted { $0.at > $1.at }.enumerated()), id: \.offset) { _, event in
-            let route = Self.route(event.ref)
+            let route = Self.route(event.ref, decisions: decisions)
             Button { if let route { open(route) } } label: {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
                     Text(event.text).font(TypeScale.rowTitle).foregroundStyle(.primary)
@@ -137,13 +153,14 @@ struct WatchmanEventRows: View {
     }
 
     /// `criterion:N` opens the criterion and `target:N` the task's detail (its items are keyed by target id);
-    /// `item:N` (an inbox item, not on the phone's screen) and anything newer open nothing.
-    static func route(_ ref: String) -> WatchmanRoute? {
+    /// `item:N` (a Watchman item) opens its decision when the record lists it, else nothing, as anything newer.
+    static func route(_ ref: String, decisions: Set<Int64> = []) -> WatchmanRoute? {
         let parts = ref.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, let id = Int64(parts[1]) else { return nil }
         switch parts[0] {
         case "criterion": return .criterion(id)
         case "target": return .item(id)
+        case "item": return decisions.contains(id) ? .decision(id) : nil
         default: return nil
         }
     }
@@ -153,6 +170,7 @@ struct WatchmanEventRows: View {
 /// goal's shared timeline is never shown in their place.
 struct WatchmanJournalView: View {
     let events: [WatchmanProgress.Event]?
+    var decisions: Set<Int64> = []
     let open: (WatchmanRoute) -> Void
 
     static func unavailableLine(_ events: [WatchmanProgress.Event]?) -> String? {
@@ -162,7 +180,7 @@ struct WatchmanJournalView: View {
     var body: some View {
         List {
             if let events {
-                WatchmanEventRows(events: events, open: open)
+                WatchmanEventRows(events: events, decisions: decisions, open: open)
             } else if let line = Self.unavailableLine(events) {
                 Text(line).font(TypeScale.meta).foregroundStyle(.secondary)
             }
@@ -172,9 +190,17 @@ struct WatchmanJournalView: View {
     }
 }
 
-/// Mockup 3: a task's stage, what its agent does now, its review rounds.
+/// Mockup 3: a task's stage, what its agent does now, its review rounds, the criteria it serves and its changes.
 struct WatchmanTaskView: View {
     let item: WatchmanProgress.Item
+    /// The goal's criteria: Serves names them by the ids the item carries.
+    let criteria: [WatchmanSession.Criterion]
+    let open: (WatchmanRoute) -> Void
+
+    /// The criteria the task serves, in the goal's order; an id the goal no longer has is left out.
+    static func serves(_ item: WatchmanProgress.Item, criteria: [WatchmanSession.Criterion]) -> [WatchmanSession.Criterion] {
+        criteria.filter { item.serves.contains($0.id) }
+    }
 
     var body: some View {
         List {
@@ -202,6 +228,30 @@ struct WatchmanTaskView: View {
                             Text(round.start.formatted(date: .omitted, time: .shortened)).font(TypeScale.time).foregroundStyle(.secondary)
                         }
                     }
+                }
+            }
+            let served = Self.serves(item, criteria: criteria)
+            if !served.isEmpty {
+                Section(WatchmanPhoneText.serves) {
+                    ForEach(served) { criterion in
+                        Button { open(.criterion(criterion.id)) } label: {
+                            HStack(spacing: Spacing.regular) {
+                                Image(systemName: WatchmanMark.symbol(criterion.verdict))
+                                    .foregroundStyle(WatchmanMark.tone(criterion.verdict).color)
+                                Text(criterion.text).font(TypeScale.rowTitle).foregroundStyle(.primary).lineLimit(2)
+                                Spacer(minLength: Spacing.regular)
+                                Image(systemName: "chevron.right").font(TypeScale.meta).foregroundStyle(.tertiary)
+                            }
+                            .frame(minHeight: PhoneMetrics.minTouch)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            if !item.changes.isEmpty {
+                Section(WatchmanPhoneText.changes) {
+                    Text(WatchmanPhoneText.changes(item.changes)).font(TypeScale.rowTitle)
                 }
             }
         }
@@ -243,6 +293,18 @@ struct WatchmanCriterionView: View {
                         VStack(alignment: .leading, spacing: Spacing.tight) {
                             Text(evidence.label.isEmpty ? evidence.ref : evidence.label).font(TypeScale.rowTitle)
                             Text(evidence.kind).font(TypeScale.meta).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if !criterion.history.isEmpty {
+                Section(WatchmanPhoneText.history) {
+                    ForEach(Array(criterion.history.enumerated()), id: \.offset) { _, event in
+                        HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                            Image(systemName: WatchmanMark.symbol(event.verdict)).foregroundStyle(WatchmanMark.tone(event.verdict).color)
+                            Text(WatchmanPhoneText.history(event)).font(TypeScale.rowTitle)
+                            Spacer(minLength: Spacing.regular)
+                            Text(event.at.formatted(date: .omitted, time: .shortened)).font(TypeScale.time).foregroundStyle(.secondary)
                         }
                     }
                 }

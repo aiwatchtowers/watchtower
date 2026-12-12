@@ -451,7 +451,8 @@ public final class WatchmanSessionViewModel {
         case .watchmanHandOver:
             typed = (try? WatchmanHandOverParams(wireParams: params)).map {
                 .init(targetID: $0.targetID, revision: $0.revision, goal: $0.goal, criteria: $0.criteria,
-                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)), reviewPicks: $0.reviews?.byDoc ?? [:])
+                      mergePick: $0.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)), reviewPicks: $0.reviews?.byDoc ?? [:],
+                      draftedFrom: $0.draftedFrom)
             }
         case .watchmanGoalEdit:
             typed = (try? WatchmanGoalEditParams(wireParams: params)).map {
@@ -515,7 +516,7 @@ public final class WatchmanSessionViewModel {
             form.endDraft(.failed)
             return
         }
-        form.fill(goal: goal, criteria: values.compactMap { if case let .string(text) = $0 { text } else { nil } })
+        form.fill(goal: goal, criteria: values.compactMap { if case let .string(text) = $0 { text } else { nil } }, from: target)
     }
 
     /// Nobody waits for the draft any more: it goes, and what it answers is not read.
