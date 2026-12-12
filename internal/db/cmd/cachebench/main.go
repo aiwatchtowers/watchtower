@@ -1,16 +1,18 @@
 //go:build ignore
 
-// cachebench measures the encrypted-database cache budgets (spec §5.5) on a
-// scratch copy of a database: the Stage 1 query set on the plaintext copy
-// and on an encrypted export of it, at each CacheBudget. It prints a
-// Markdown table. Never point it at a live database: it exports next to the
-// copy and reads it for minutes.
+// cachebench measures the encrypted-database cache budgets (spec §5.5): the
+// Stage 1 query set on a plaintext copy of a database and on an encrypted
+// export of it, at each CacheBudget. It prints a Markdown table.
 //
-//	go run ./internal/db/cmd/cachebench/main.go -db <scratch copy>
+//	go run ./internal/db/cmd/cachebench/main.go -db <database> [-work <dir>]
 //
-// The encrypted copy is written to -enc (default <db>.enc), keyed with a
-// random throwaway key that never leaves the process, checked with
-// db.VerifyCopy, and removed at the end unless -keep is set.
+// The -db file is opened read-only (mode=ro: a missing file is an error, and
+// the connection never checkpoints its WAL) and is only read once, by the
+// SQLite backup API, into a plaintext copy in a new directory under -work.
+// The export and every measurement use that copy and the encrypted copy made
+// from it, keyed with a random throwaway key that never leaves the process
+// and checked with db.VerifyCopy. The directory is removed at the end, on
+// failure too, unless -keep is set.
 package main
 
 import (
@@ -21,7 +23,9 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -178,7 +182,8 @@ type budget struct {
 
 // budgets mirrors cacheSizePragma in internal/db/cache.go for a file of size
 // bytes: default (no PRAGMA), command 64 MiB, daemon the size clamped to
-// 64–512 MiB.
+// 64–512 MiB. The app gives plaintext handles no budget, so the plaintext
+// command and daemon cells are hypothetical: a comparison, not today's cost.
 func budgets(size int64) []budget {
 	const mib = 1 << 20
 	daemon := min(max(size, 64*mib), 512*mib)
@@ -213,8 +218,8 @@ func ms(d time.Duration) string {
 	return fmt.Sprintf("%.0f", v)
 }
 
-func openConn(ctx context.Context, path string, key []byte) (*sql.DB, *sql.Conn, error) {
-	conn := &sqlcipher.Connector{Path: path}
+func openConn(ctx context.Context, path, params string, key []byte) (*sql.DB, *sql.Conn, error) {
+	conn := &sqlcipher.Connector{Path: path, Params: params}
 	if key != nil {
 		conn.Key = func() ([]byte, error) { return slices.Clone(key), nil }
 	}
@@ -229,9 +234,10 @@ func openConn(ctx context.Context, path string, key []byte) (*sql.DB, *sql.Conn,
 }
 
 // measure runs q runs times on a fresh connection with budget b: the first
-// run, then the median of the rest.
+// run, then the median of the rest (the mean of the middle two for an even
+// count).
 func measure(ctx context.Context, path string, key []byte, b budget, q query, runs int) result {
-	d, c, err := openConn(ctx, path, key)
+	d, c, err := openConn(ctx, path, "", key)
 	if err != nil {
 		return result{err: err}
 	}
@@ -253,23 +259,66 @@ func measure(ctx context.Context, path string, key []byte, b budget, q query, ru
 		}
 		times = append(times, time.Since(start))
 	}
-	rest := slices.Clone(times[1:])
-	slices.Sort(rest)
-	return result{first: times[0], median: rest[len(rest)/2]}
+	return result{first: times[0], median: median(times[1:])}
 }
 
-func export(ctx context.Context, src, dst string, key []byte) error {
-	sd := sql.OpenDB(&sqlcipher.Connector{Path: src})
+func median(ds []time.Duration) time.Duration {
+	s := slices.Clone(ds)
+	slices.Sort(s)
+	n := len(s)
+	if n%2 == 1 {
+		return s[n/2]
+	}
+	return (s[n/2-1] + s[n/2]) / 2
+}
+
+// copyPlain copies src, opened read-only, into the new file dst with the
+// SQLite backup API (what the sqlite3 shell's .backup does): a consistent
+// snapshot that includes the source's WAL, without writing to the source.
+func copyPlain(ctx context.Context, src, dst string) error {
+	if _, err := os.Stat(src); err != nil {
+		return err
+	}
+	// The driver drops the query of a plain path, so mode=ro only holds on
+	// a file: URI.
+	sd, sc, err := openConn(ctx, "file:"+(&url.URL{Path: src}).EscapedPath(), "mode=ro", nil)
+	if err != nil {
+		return fmt.Errorf("opening the source read-only: %w", err)
+	}
 	defer sd.Close()
-	sc, err := sd.Conn(ctx)
+	defer sc.Close()
+	dd, dc, err := openConn(ctx, dst, "", nil)
 	if err != nil {
 		return err
 	}
+	defer dd.Close()
+	defer dc.Close()
+	return dc.Raw(func(dRaw any) error {
+		return sc.Raw(func(sRaw any) error {
+			b, err := dRaw.(*sqlcipher.SQLiteConn).Backup("main", sRaw.(*sqlcipher.SQLiteConn), "main")
+			if err != nil {
+				return err
+			}
+			if _, err := b.Step(-1); err != nil {
+				b.Close()
+				return err
+			}
+			return b.Finish()
+		})
+	})
+}
+
+func export(ctx context.Context, src, dst string, key []byte) error {
+	sd, sc, err := openConn(ctx, src, "", nil)
+	if err != nil {
+		return err
+	}
+	defer sd.Close()
 	defer sc.Close()
 	if err := db.ExportEncrypted(ctx, sc, dst, key); err != nil {
 		return err
 	}
-	dd, dc, err := openConn(ctx, dst, key)
+	dd, dc, err := openConn(ctx, dst, "", key)
 	if err != nil {
 		return err
 	}
@@ -279,41 +328,66 @@ func export(ctx context.Context, src, dst string, key []byte) error {
 }
 
 func main() {
-	src := flag.String("db", "", "plaintext scratch copy (required)")
-	enc := flag.String("enc", "", "encrypted copy to create (default <db>.enc)")
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() (err error) {
+	src := flag.String("db", "", "database to measure, opened read-only (required)")
+	work := flag.String("work", os.TempDir(), "directory for the plaintext and encrypted copies")
 	runs := flag.Int("runs", 7, "runs per cell: the first, then the median of the rest")
-	keep := flag.Bool("keep", false, "keep the encrypted copy")
+	keep := flag.Bool("keep", false, "keep the copies")
 	only := flag.String("only", "", "comma-separated query ids to run (default all)")
 	flag.Parse()
 	if *src == "" || *runs < 2 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if *enc == "" {
-		*enc = *src + ".enc"
-	}
 	ctx := context.Background()
 
-	key := make([]byte, sqlcipher.KeyLen)
-	if _, err := rand.Read(key); err != nil {
-		log.Fatal(err)
+	dir, err := os.MkdirTemp(*work, "cachebench-")
+	if err != nil {
+		return err
 	}
-	start := time.Now()
-	if err := export(ctx, *src, *enc, key); err != nil {
-		log.Fatalf("export: %v", err)
-	}
-	log.Printf("exported and verified in %s", time.Since(start).Round(time.Millisecond))
-	if !*keep {
+	if *keep {
+		log.Printf("copies kept in %s", dir)
+	} else {
 		defer func() {
-			for _, s := range []string{"", "-wal", "-shm", "-journal"} {
-				os.Remove(*enc + s)
+			if rerr := os.RemoveAll(dir); rerr != nil {
+				err = errors.Join(err, rerr)
 			}
 		}()
 	}
+	plain, enc := filepath.Join(dir, "plain.db"), filepath.Join(dir, "enc.db")
 
-	fi, err := os.Stat(*enc)
+	start := time.Now()
+	if err := copyPlain(ctx, *src, plain); err != nil {
+		return fmt.Errorf("copying the source: %w", err)
+	}
+	log.Printf("copied in %s", time.Since(start).Round(time.Millisecond))
+
+	key := make([]byte, sqlcipher.KeyLen)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	start = time.Now()
+	if err := export(ctx, plain, enc, key); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	log.Printf("exported and verified in %s", time.Since(start).Round(time.Millisecond))
+
+	fi, err := os.Stat(enc)
 	if err != nil {
-		log.Fatal(err)
+		return err
+	}
+	var messages sql.NullInt64
+	if d, c, err := openConn(ctx, plain, "", nil); err == nil {
+		if err := c.QueryRowContext(ctx, `SELECT count(*) FROM messages`).Scan(&messages); err != nil && !isNoTable(err) {
+			log.Printf("counting messages: %v", err)
+		}
+		c.Close()
+		d.Close()
 	}
 	bs := budgets(fi.Size())
 	selected := queries
@@ -326,7 +400,7 @@ func main() {
 		name, path string
 		key        []byte
 	}
-	modes := []mode{{"plain", *src, nil}, {"enc", *enc, key}}
+	modes := []mode{{"plain", plain, nil}, {"enc", enc, key}}
 	res := map[string]result{}
 	cell := func(m, b, q string) string { return m + "/" + b + "/" + q }
 	for _, m := range modes {
@@ -342,7 +416,9 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Times in ms, first / median of %d; daemon budget %d KiB\n\n", *runs-1, -bs[2].kib)
+	fmt.Printf("Copy: %d bytes encrypted, %d messages. Times in ms, first / median of %d; daemon budget %d KiB. "+
+		"Plaintext command/daemon cells are hypothetical (the app gives plaintext no budget).\n\n",
+		fi.Size(), messages.Int64, *runs-1, -bs[2].kib)
 	fmt.Print("| Query |")
 	for _, m := range modes {
 		for _, b := range bs {
@@ -362,6 +438,7 @@ func main() {
 		fmt.Println()
 	}
 
+	fmt.Println("\nThe modernc bar is Stage 1's L copy (546 MB, 145k messages); the ratio column compares on this copy.")
 	fmt.Println("\n| Hot scan | enc daemon median | modernc ×1.2 | bar | enc daemon / plain default |")
 	fmt.Println("|---|---|---|---|---|")
 	for _, q := range selected {
@@ -382,4 +459,5 @@ func main() {
 		fmt.Printf("| %s | %s | %.0f | %s | %.2f× |\n", q.label, ms(e.median), bar*barFactor, met,
 			float64(e.median)/float64(p.median))
 	}
+	return nil
 }
