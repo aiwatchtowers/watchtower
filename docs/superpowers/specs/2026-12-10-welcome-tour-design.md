@@ -89,7 +89,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - **Sources:** a step that pulls from or sends to an outside tool (Jira, Slack, Calendar, Mail, Confluence, Linear, GitHub) shows that tool as a chip on the rim, with pulses flowing in (or out, marked `→`). Past steps' chips stay as faint traces, so by the end the whole picture of where things came from and went is visible.
 - **Steps list:** each step shows the module, its zone and a **Mac** or **iPhone** badge, with the time at the start of its text; the current step is highlighted.
 - **Time saved:** a counter on the map adds each step's minutes; at the end the inspector shows the payoff line and a scoreboard, **What you saved today**, with the total and three lines, and the note *An illustration of a typical day, not a measurement.*
-- **Stories:** the three role stories, approved one by one: Developer (ask #1232), Product manager (ask #1235), Team lead (conversation), in `docs/design/mockups/welcome-tour/stories/`. They come first in the list; the catalog's eight single-thread stories follow (see Open questions).
+- **Stories:** the three role stories, approved one by one: Developer (ask #1232), Product manager (ask #1235), Team lead (ask #1239), in `docs/design/mockups/welcome-tour/stories/`. They come first in the list; the catalog's eight single-thread stories follow (see Open questions).
 
 ## Approaches
 
@@ -151,7 +151,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - Nightwatch is planned: your own always-on secure environment, agents with your secrets, only you have access, talk to it while the tower sleeps. — conversation
 - *See it work together* keeps the playing dot (no scroll-driven version, no pinball); the ball enters and fills a module; trails stop at rims; sources stay as traces; a slightly slower pace. — conversation
 - Role stories with Mac/iPhone per step and a "what you saved" ending; abstract copy, no invented specifics. — conversation
-- Developer story — ask #1232; Product manager story — ask #1235; Team lead story — conversation.
+- Developer story — ask #1232; Product manager story — ask #1235; Team lead story — ask #1239.
 
 ### Builder's calls (the owner confirms or overturns them in review)
 
