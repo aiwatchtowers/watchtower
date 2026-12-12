@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"maps"
 	"net/url"
@@ -60,6 +61,7 @@ type Layer struct {
 
 	mu       sync.Mutex // held for a whole handler
 	url      string
+	touched  bool // the running handler reached the child since the last probe
 	outline  *outline
 	snapshot string
 	haveSnap bool
@@ -79,8 +81,12 @@ func newLayer(c caller, dir string, logger *log.Logger) *Layer {
 	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile}
 }
 
-// PageURL is the page the latest navigation or action ended on ("" before
-// the first): the caller checks it against the grant after every tool.
+// PageURL is the browser's location.href, as the layer's own probe read
+// it after the latest tool that reached the child. "" means unknown:
+// before the first such tool, or when the probe failed, answered what is
+// not an absolute URL, or the session failed. The caller checks it
+// against the grant after every tool and treats "" as off the grant
+// (fail closed).
 func (l *Layer) PageURL() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -114,16 +120,27 @@ func newTool(name, desc string, properties props, required []string, h handler) 
 		Handle: func(ctx context.Context, l *Layer, args map[string]any) (*mcp.CallToolResult, error) {
 			l.mu.Lock()
 			defer l.mu.Unlock()
+			l.touched = false
 			res, err := h(l, ctx, args)
 			var cr *childRefusal
 			var pf *pageFault
+			refused := errors.As(err, &cr) || errors.As(err, &pf)
+			if err != nil && !refused {
+				l.url = "" // the session failed: the browser's place is unknown
+				return nil, err
+			}
+			if l.touched {
+				if err := l.probeURL(ctx); err != nil {
+					return nil, err
+				}
+			}
 			switch {
-			case errors.As(err, &cr):
+			case cr != nil:
 				return l.pageError(cr.text)
-			case errors.As(err, &pf):
+			case pf != nil:
 				return toolError(pf.msg), nil
 			}
-			return res, err
+			return res, nil
 		},
 	}
 }
@@ -186,22 +203,70 @@ func Tools() []Tool {
 	}
 }
 
-// call runs the child's tool and notes the page it reports, refusal or
-// not: PageURL is the grant's backstop, so every reply moves it. A Go
-// error is the session's (wrapped with the tool's name); a refusal comes
-// back as a *childRefusal.
+// call runs the child's tool. A Go error is the session's (wrapped with
+// the tool's name); a refusal comes back as a *childRefusal. Either way
+// the page may have moved, so the handler's wrapper probes the URL after.
 func (l *Layer) call(ctx context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	l.touched = true
 	res, err := l.c.Call(ctx, tool, args)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", tool, err)
-	}
-	if u := pageURL(res); u != "" {
-		l.url = u
 	}
 	if res.IsError {
 		return nil, &childRefusal{tool: tool, text: resultText(res)}
 	}
 	return res, nil
+}
+
+// urlProbeFunc is the probe's evaluate function: fixed, no model input.
+// location.href cannot be redefined by the page (Location's members are
+// unforgeable).
+const urlProbeFunc = "() => location.href"
+
+// maxProbeBytes bounds the probe's answer; a longer URL is unknown.
+const maxProbeBytes = 64 << 10
+
+// probeURL sets l.url to the browser's location.href, or to "" (unknown)
+// when the probe is refused or answers what is not an absolute URL. Only
+// a session error is returned (l.url is "" then too).
+func (l *Layer) probeURL(ctx context.Context) error {
+	l.url = ""
+	data, size, err := l.childFile(ctx, "browser_evaluate",
+		map[string]any{"function": urlProbeFunc, "format": "string"}, ".txt", maxProbeBytes)
+	l.touched = false
+	var cr *childRefusal
+	var pf *pageFault
+	switch {
+	case errors.As(err, &cr) || errors.As(err, &pf):
+		l.logf("url probe refused: URL unknown")
+		return nil
+	case err != nil:
+		return err
+	case size > maxProbeBytes:
+		l.logf("url probe answered %d bytes: URL unknown", size)
+		return nil
+	}
+	raw := strings.TrimSpace(string(data))
+	if !absoluteURL(raw) {
+		l.logf("url probe answered no absolute URL (%d bytes): URL unknown", len(raw))
+		return nil
+	}
+	l.url = raw
+	return nil
+}
+
+// absoluteURL reports whether s parses as an absolute URL.
+func absoluteURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.IsAbs()
+}
+
+// shownURL is l.url for a result's URL line.
+func (l *Layer) shownURL() string {
+	if l.url == "" {
+		return "unknown"
+	}
+	return l.url
 }
 
 // childFile runs the child's tool with a fresh scratch file as its
@@ -227,6 +292,12 @@ func (l *Layer) childFile(ctx context.Context, tool string, args map[string]any,
 		return nil, 0, err
 	}
 	data, size, err := readChildFile(name, limit)
+	if errors.Is(err, fs.ErrNotExist) {
+		// The child writes the file before it replies, "" included; gone
+		// now means a restart's sweep took it: the session's failure, not
+		// empty data.
+		return nil, 0, fmt.Errorf("%s: the browser's file is gone after its reply", tool)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -252,9 +323,11 @@ const hiddenSentinel = "hidden"
 
 // outerHTMLFunc is the evaluate function that returns the outerHTML of
 // the whole document (selector "") or of the first element matching
-// selector: "" when none matches, hiddenSentinel when it or an ancestor is
-// hidden (the hidden attribute, aria-hidden, display:none or
-// visibility:hidden), the same rule the Go side applies inside the HTML.
+// selector: "" when none matches, hiddenSentinel when hidden: it or an
+// ancestor carries the hidden attribute, aria-hidden or
+// display:none, or it is itself visibility:hidden (visibility inherits,
+// and a descendant may set it back to visible, so an ancestor's does not
+// count).
 // The selector goes in as a JSON string.
 func outerHTMLFunc(selector string) string {
 	if selector == "" {
@@ -262,8 +335,9 @@ func outerHTMLFunc(selector string) string {
 	}
 	quoted, _ := json.Marshal(selector) // a string always marshals
 	return fmt.Sprintf(`() => { const el = document.querySelector(%s); if (!el) return ""; `+
-		`for (let n = el; n; n = n.parentElement) { if (n.hidden || n.getAttribute("aria-hidden") === "true") return "%s"; `+
-		`const s = getComputedStyle(n); if (s.display === "none" || s.visibility === "hidden") return "%s"; } `+
+		`if (getComputedStyle(el).visibility === "hidden") return "%s"; `+
+		`for (let n = el; n; n = n.parentElement) { `+
+		`if (n.hidden || n.getAttribute("aria-hidden") === "true" || getComputedStyle(n).display === "none") return "%s"; } `+
 		`return el.outerHTML; }`, quoted, hiddenSentinel, hiddenSentinel)
 }
 
@@ -320,23 +394,18 @@ func (l *Layer) navigate(ctx context.Context, args map[string]any) (*mcp.CallToo
 	if u == "" {
 		return toolError("url is required"), nil
 	}
-	before := l.url
-	l.url = ""
-	_, err := l.call(ctx, NavigateTool, map[string]any{"url": u})
-	switch {
-	case err != nil && l.url == "":
-		l.url = before // the reply named no page
+	if _, err := l.call(ctx, NavigateTool, map[string]any{"url": u}); err != nil {
 		return nil, err
-	case err != nil:
-		return nil, err
-	case l.url == "":
-		l.url = u
 	}
 	o, err := l.outlineAfter(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	return l.pageResult("URL: "+l.url+"\n"+o, "md")
+	// The URL line is where the browser is after the outline read.
+	if err := l.probeURL(ctx); err != nil {
+		return nil, err
+	}
+	return l.pageResult("URL: "+l.shownURL()+"\n"+o, "md")
 }
 
 // maxWaitSeconds caps browser_wait_for's time.
@@ -363,13 +432,17 @@ func passthrough(childTool string, adjust func(map[string]any) map[string]any) h
 		if err != nil {
 			return nil, err
 		}
-		body := "URL: " + l.url + "\n"
-		if modal := resultSection(resultText(res), "Modal state"); modal != "" {
-			body += "Modal state:\n" + modal + "\n"
-		}
+		modal := resultSection(resultText(res), "Modal state")
 		o, err := l.outlineAfter(ctx, false)
 		if err != nil {
 			return nil, err
+		}
+		if err := l.probeURL(ctx); err != nil {
+			return nil, err
+		}
+		body := "URL: " + l.shownURL() + "\n"
+		if modal != "" {
+			body += "Modal state:\n" + modal + "\n"
 		}
 		return l.pageResult(body+o, "md")
 	}

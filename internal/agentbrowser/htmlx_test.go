@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/html"
 )
 
 func readFixture(t *testing.T, parts ...string) string {
@@ -253,4 +254,93 @@ func TestDeepHTMLIsAPageFault(t *testing.T) {
 	require.ErrorAs(t, err, &pf)
 	_, err = parseTable(deep, 0)
 	require.ErrorAs(t, err, &pf)
+}
+
+// firstTable is s's first <table> element.
+func firstTable(t *testing.T, s string) *html.Node {
+	t.Helper()
+	doc, err := parseHTML(s)
+	require.NoError(t, err)
+	var found *html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if found != nil {
+			return
+		}
+		if n.Type == html.ElementNode && n.Data == "table" {
+			found = n
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	require.NotNil(t, found)
+	return found
+}
+
+// One render shares one cell and byte budget over all its tables.
+func TestTableBudgetIsShared(t *testing.T) {
+	one := `<table>` + strings.Repeat(`<tr><td colspan="1000">q</td></tr>`, 15) + `</table>`
+	md, err := markdown(one+one, true, 0)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, strings.Count(md, "q"), maxTableCells)
+	assert.Equal(t, 1, strings.Count(md, "[table cut at "), "the second table is the one cut")
+
+	b := &tableBudget{}
+	rows, note := tableRows(firstTable(t, one), b)
+	assert.Len(t, rows, 15)
+	assert.Empty(t, note)
+	rows, note = tableRows(firstTable(t, one), b)
+	assert.Len(t, rows, 5, "what is left of the budget")
+	assert.NotEmpty(t, note)
+}
+
+// A wide row followed by many empty rows costs per cell, not per row times
+// width.
+func TestTableRowsStayLinear(t *testing.T) {
+	src := `<table><tr><td colspan="1000">w</td></tr>` + strings.Repeat(`<tr></tr>`, 5000) + `</table>`
+	b := &tableBudget{}
+	rows, _ := tableRows(firstTable(t, src), b)
+	require.Len(t, rows, 1)
+	assert.Less(t, b.steps, 20000)
+
+	// Same with a live span at the far right over the empty rows: each row
+	// pays for the cells it writes.
+	src = `<table><tr><td colspan="999">w</td><td rowspan="3">R</td></tr>` + strings.Repeat(`<tr></tr>`, 5000) + `</table>`
+	b = &tableBudget{}
+	rows, _ = tableRows(firstTable(t, src), b)
+	require.Len(t, rows, 3)
+	assert.Less(t, b.steps, 4*b.cells+5000*4)
+}
+
+// Spans stay inside their row group; rowspan="0" spans to the group's end;
+// a column still covered from above is skipped, the cell moves right.
+func TestTableRowGroupsAndOverlaps(t *testing.T) {
+	tbl, err := parseTable(`<table><thead><tr><th rowspan="3">H</th><th>a</th></tr></thead>
+<tbody><tr><td>1</td><td>2</td></tr></tbody></table>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"H", "a"}, tbl.Columns)
+	assert.Equal(t, [][]string{{"1", "2"}}, tbl.Rows)
+
+	tbl, err = parseTable(`<table><tbody><tr><td rowspan="0">X</td><td>1</td></tr><tr><td>2</td></tr><tr><td>3</td></tr></tbody>
+<tfoot><tr><td>f</td><td>g</td></tr></tfoot></table>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"X", "1"}, {"X", "2"}, {"X", "3"}, {"f", "g"}}, tbl.Rows)
+
+	tbl, err = parseTable(`<table><tr><td>a</td><td rowspan="2">B</td></tr><tr><td colspan="2">C</td></tr></table>`, 0)
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"a", "B"}, {"C", "B", "C"}}, tbl.Rows)
+}
+
+// Text before a block anchor stays unlinked; the link goes on the block.
+func TestMarkdownBlockAnchorAfterText(t *testing.T) {
+	md, err := markdown(`<div>Intro <a href="https://example.com/p"><h3>Pricing</h3></a></div>`, false, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "Intro\n\n### [Pricing](https://example.com/p)", md)
+
+	md, err = markdown(`<div>See <a href="https://example.com/p"><div>Card</div></a></div>`, false, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "See\n\n[Card](https://example.com/p)", md)
 }

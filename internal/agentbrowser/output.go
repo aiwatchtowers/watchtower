@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"strings"
 	"syscall"
@@ -112,14 +111,13 @@ func textResult(text string, isErr bool) *mcp.CallToolResult {
 }
 
 // readChildFile reads up to limit bytes of a scratch file the child
-// wrote, and its size: nil and 0 when it wrote none. Only a regular file
+// wrote, and its size; an error wrapping fs.ErrNotExist when there is
+// none (the caller decides what that means). Only a regular file
 // is read: the open does not follow a symlink (nor wait on a FIFO), and
 // the type is checked on the opened file.
 func readChildFile(path string, limit int64) ([]byte, int64, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, 0, nil
 	case errors.Is(err, syscall.ELOOP):
 		return nil, 0, &pageFault{"the browser's file is not a regular file"}
 	case err != nil:

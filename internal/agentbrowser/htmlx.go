@@ -265,13 +265,15 @@ func markdown(s string, plain bool, maxChars int) (string, error) {
 // mdWriter renders a tree: inline text gathers in line, block boundaries
 // write it out with the current list indentation.
 type mdWriter struct {
-	plain     bool
-	out       strings.Builder
-	line      strings.Builder // inline text not written yet
-	indent    string          // the current list item's indentation
-	marker    string          // the list marker the item's first line still owes
-	href      string          // a block anchor's link, owed to the next text written
-	listDepth int
+	plain       bool
+	out         strings.Builder
+	line        strings.Builder // inline text not written yet
+	indent      string          // the current list item's indentation
+	marker      string          // the list marker the item's first line still owes
+	href        string          // a block anchor's link, owed to the next text written
+	tables      tableBudget     // shared by the render's tables
+	tablesNoted bool            // the cut note is written
+	listDepth   int
 }
 
 // text adds inline text, whitespace collapsed.
@@ -422,7 +424,9 @@ func (w *mdWriter) walk(n *html.Node) {
 			return
 		}
 		if hasBlock(n) {
-			// A card: the link goes on the first text written inside it.
+			// A card: the link goes on the first text written inside it,
+			// not on text pending before it.
+			w.flush()
 			saved := w.href
 			w.href = href
 			w.children(n)
@@ -483,7 +487,7 @@ func (w *mdWriter) table(n *html.Node) {
 			}
 		}
 	}
-	rows, note := tableRows(n)
+	rows, note := tableRows(n, &w.tables)
 	for i, row := range rows {
 		cells := row.cells
 		if w.plain {
@@ -495,7 +499,8 @@ func (w *mdWriter) table(n *html.Node) {
 			w.writeLine("|" + strings.Repeat(" --- |", len(cells)))
 		}
 	}
-	if note != "" {
+	if note != "" && !w.tablesNoted { // once: later tables get nothing
+		w.tablesNoted = true
 		w.writeLine("[" + note + "]")
 	}
 	w.gap()
@@ -536,94 +541,153 @@ type tableRow struct {
 	header bool // in <thead>, or every cell a <th>
 }
 
+// tableBudget is one render's allowance of table cells and cell text,
+// shared by every table in it (a page could hold many large ones). steps
+// counts the loop turns tableRows takes, for its linearity test.
+type tableBudget struct {
+	cells, bytes, steps int
+	full                bool
+}
+
+// tableNote is what a table cut at the budget says.
+var tableNote = fmt.Sprintf("table cut at %d cells or %d bytes of text", maxTableCells, maxTableBytes)
+
 // tableRows are t's own rows (a nested table's rows stay its own) as a
 // grid: a cell repeated over its colspan, and over its rowspan into the
-// rows below (whose cells go around it). Over the caps the grid stops and
+// rows below within its row group (thead, tbody, tfoot); rowspan="0"
+// reaches the group's end. A later row's cells go around the columns
+// covered from above, as browsers place them. Past b, the grid stops and
 // note says so.
-func tableRows(t *html.Node) (rows []tableRow, note string) {
-	var above []spanning // by column: cells reaching down from earlier rows
-	cells, size := 0, 0
-	full := false
-	var walk func(n *html.Node, inHead bool)
-	walk = func(n *html.Node, inHead bool) {
-		for c := n.FirstChild; c != nil && !full; c = c.NextSibling {
-			if c.Type != html.ElementNode || skipped(c) {
-				continue
+func tableRows(t *html.Node, b *tableBudget) (rows []tableRow, note string) {
+	for _, g := range rowGroups(t) {
+		if b.full {
+			break
+		}
+		rows = append(rows, groupRows(g.rows, g.head, b)...)
+	}
+	if b.full {
+		note = tableNote
+	}
+	return rows, note
+}
+
+type rowGroup struct {
+	rows []*html.Node
+	head bool
+}
+
+// rowGroups are t's shown row groups in order; rows straight under t
+// (the parser puts them in a tbody, a fragment may not) make their own.
+func rowGroups(t *html.Node) []rowGroup {
+	var groups []rowGroup
+	var loose []*html.Node
+	shown := func(c *html.Node, tag string) bool {
+		return c.Type == html.ElementNode && c.Data == tag && !skipped(c)
+	}
+	for c := t.FirstChild; c != nil; c = c.NextSibling {
+		switch {
+		case shown(c, "tr"):
+			loose = append(loose, c)
+		case shown(c, "thead"), shown(c, "tbody"), shown(c, "tfoot"):
+			if len(loose) > 0 {
+				groups = append(groups, rowGroup{rows: loose})
+				loose = nil
 			}
-			switch c.Data {
-			case "table":
-				continue
-			case "tr":
-			default:
-				walk(c, inHead || c.Data == "thead")
-				continue
+			g := rowGroup{head: c.Data == "thead"}
+			for r := c.FirstChild; r != nil; r = r.NextSibling {
+				if shown(r, "tr") {
+					g.rows = append(g.rows, r)
+				}
 			}
-			row := tableRow{header: true}
-			col := 0
-			put := func(text string) bool {
-				if cells == maxTableCells || size+len(text) > maxTableBytes {
-					full = true
+			groups = append(groups, g)
+		}
+	}
+	if len(loose) > 0 {
+		groups = append(groups, rowGroup{rows: loose})
+	}
+	return groups
+}
+
+// groupRows lays out one row group. above holds, by column, the cell
+// reaching down from an earlier row; it is trimmed after each row to its
+// last live column, so a row only walks the columns it writes.
+func groupRows(trs []*html.Node, inHead bool, b *tableBudget) []tableRow {
+	var rows []tableRow
+	var above []spanning
+	for i, tr := range trs {
+		row := tableRow{header: true}
+		col := 0
+		put := func(text string) bool {
+			b.steps++
+			if b.cells == maxTableCells || b.bytes+len(text) > maxTableBytes {
+				b.full = true
+				return false
+			}
+			b.cells++
+			b.bytes += len(text)
+			row.cells = append(row.cells, text)
+			col++
+			return true
+		}
+		// carry fills the columns covered from above, from col on.
+		carry := func() bool {
+			for col < len(above) && above[col].left > 0 {
+				above[col].left--
+				if !put(above[col].text) {
 					return false
 				}
-				cells++
-				size += len(text)
-				row.cells = append(row.cells, text)
-				col++
-				return true
 			}
-			// carry fills the columns covered from above, from col on.
-			carry := func() bool {
-				for col < len(above) && above[col].left > 0 {
-					above[col].left--
-					if !put(above[col].text) {
-						return false
-					}
-				}
-				return true
+			return true
+		}
+		ok := true
+		for cell := tr.FirstChild; cell != nil && ok; cell = cell.NextSibling {
+			b.steps++
+			if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") || skipped(cell) {
+				continue
 			}
-			ok := true
-			for cell := c.FirstChild; cell != nil && ok; cell = cell.NextSibling {
-				if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") || skipped(cell) {
-					continue
-				}
+			if cell.Data == "td" {
+				row.header = false
+			}
+			text := visibleText(cell)
+			left := span(cell, "rowspan") - 1
+			if left < 0 { // rowspan="0": to the group's end
+				left = len(trs) - i - 1
+			}
+			for range span(cell, "colspan") {
 				if ok = carry(); !ok {
 					break
 				}
-				if cell.Data == "td" {
-					row.header = false
+				for len(above) <= col {
+					above = append(above, spanning{})
 				}
-				text := visibleText(cell)
-				cs, rs := span(cell, "colspan"), span(cell, "rowspan")
-				for range cs {
-					for len(above) <= col {
-						above = append(above, spanning{})
-					}
-					above[col] = spanning{text, rs - 1}
-					if ok = put(text); !ok {
-						break
-					}
+				above[col] = spanning{text, left}
+				if ok = put(text); !ok {
+					break
 				}
-			}
-			// Past the row's own cells: columns still covered from above
-			// keep their place, the gaps before them stay empty.
-			for last := lastCovered(above); ok && col <= last; {
-				if above[col].left > 0 {
-					ok = carry()
-				} else {
-					ok = put("")
-				}
-			}
-			row.header = inHead || (row.header && len(row.cells) > 0)
-			if len(row.cells) > 0 {
-				rows = append(rows, row)
 			}
 		}
+		// Past the row's own cells: columns still covered from above keep
+		// their place, the gaps before them stay empty.
+		for ok && col < len(above) {
+			if above[col].left > 0 {
+				ok = carry()
+			} else {
+				ok = put("")
+			}
+		}
+		for len(above) > 0 && above[len(above)-1].left == 0 {
+			b.steps++
+			above = above[:len(above)-1]
+		}
+		row.header = inHead || (row.header && len(row.cells) > 0)
+		if len(row.cells) > 0 {
+			rows = append(rows, row)
+		}
+		if !ok {
+			break
+		}
 	}
-	walk(t, false)
-	if full {
-		note = fmt.Sprintf("table cut at %d cells or %d bytes of text", maxTableCells, maxTableBytes)
-	}
-	return rows, note
+	return rows
 }
 
 // spanning is a cell reaching down from an earlier row.
@@ -632,18 +696,8 @@ type spanning struct {
 	left int // rows still covered below
 }
 
-// lastCovered is the last column a cell from above still covers (-1 when none).
-func lastCovered(above []spanning) int {
-	for i := len(above) - 1; i >= 0; i-- {
-		if above[i].left > 0 {
-			return i
-		}
-	}
-	return -1
-}
-
 // span is a cell's colspan or rowspan, 1 when absent or not a number, at
-// most maxSpan.
+// most maxSpan; a rowspan of 0 stays 0 (to the end of the row group).
 func span(cell *html.Node, key string) int {
 	v, ok := attr(cell, key)
 	if !ok {
@@ -652,6 +706,9 @@ func span(cell *html.Node, key string) int {
 	n, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil {
 		return 1
+	}
+	if n == 0 && key == "rowspan" {
+		return 0
 	}
 	return min(max(n, 1), maxSpan)
 }
@@ -681,7 +738,7 @@ func parseTable(s string, index int) (*table, error) {
 	if index < 0 || index >= len(tables) {
 		return nil, &pageFault{fmt.Sprintf("no table at index %d (the page has %d)", index, len(tables))}
 	}
-	rows, note := tableRows(tables[index])
+	rows, note := tableRows(tables[index], &tableBudget{})
 	t := &table{Rows: [][]string{}, Note: note}
 	for i, row := range rows {
 		if i == 0 && row.header {
