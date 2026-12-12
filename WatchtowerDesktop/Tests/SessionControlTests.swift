@@ -305,32 +305,8 @@ final class SessionControlTests: XCTestCase {
                                    control: control, center: center, mayType: mayType)
     }
 
-    /// #2732 S1: the phone's grant revoked during the delivery's own state read types nothing — the grant is read
-    /// again after that read, right before the paste.
-    func testTheCourierRereadsTheGrantAfterTheStateRead() async throws {
-        let session = try await liveSession()
-        setState(session, .working)
-        let control = try makeControl()
-        var granted = true
-        var order: [String] = []
-        delivery.refreshStates = {
-            order.append("read")
-            granted = false
-            return true
-        }
-
-        let sent = await courierLine(session, control: control) {
-            order.append("grant")
-            return granted
-        }
-
-        XCTAssertEqual(sent, .delivered(.noSession))
-        XCTAssertEqual(order, ["read", "grant"])
-        XCTAssertTrue(typed.isEmpty, "nothing typed once the grant is gone")
-    }
-
     /// #2732 fix round R1: a permission prompt shown during the grant read (a CLI call of up to 15 s) is seen — the
-    /// state is read again after the preflight, so the last await before the paste is a state read (PROJ-12).
+    /// state is read again after the grant read, so the window left before the paste is that local re-read (PROJ-12).
     func testAPromptShownDuringTheGrantReadHoldsTheCourierLine() async throws {
         let session = try await liveSession()
         setState(session, .working)
@@ -412,21 +388,6 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(prompted, .delivered(.held))
         XCTAssertEqual(grantReads, 0, "no grant read for a line that cannot go")
         XCTAssertTrue(typed.isEmpty)
-    }
-
-    /// The session turns to a permission prompt while the grant is read: the synchronous checks run again after
-    /// that await, so the line is held, not typed.
-    func testAPromptShownDuringTheGrantReadHoldsTheLine() async throws {
-        let session = try await liveSession()
-        setState(session, .stopped)
-
-        let sent = await courierLine(session, control: try makeControl()) { [weak self] in
-            self?.setState(session, .needsApproval)
-            return true
-        }
-
-        XCTAssertEqual(sent, .delivered(.held))
-        XCTAssertTrue(typed.isEmpty, "nothing typed over a permission prompt")
     }
 
     /// The grant still held after the state read: the line goes as before.

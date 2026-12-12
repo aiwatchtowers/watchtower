@@ -144,8 +144,9 @@ final class WatchmanJournalViewModel {
         /// (`SessionLineDelivery.hostRunsSettled`); the phones that may type into sessions now (PROJ-16's grant, by
         /// hub device id); and its line into a live session — never the clipboard, never a new session, and a held
         /// line is not kept in the session's queue (the next sweep tries it again, after the grant is read again).
-        /// `courierDeliver`'s `mayType` reads the grant again after the session's state read, the last await before
-        /// the paste; false types nothing (#2811).
+        /// `courierDeliver`'s `mayType` reads the grant again after the session's first state read; false types
+        /// nothing (#2811). What remains before the paste is the short local re-read of the state after it — accepted,
+        /// since reading the grant once more would reopen the prompt window.
         var settled: @MainActor () -> Bool = { false }
         var typingDevices: @Sendable () async throws -> Set<String> = { [] }
         /// `.cutOff`: the line was cut off mid-way and may be in the prompt, so it is never counted sent (#2732 S2).
@@ -806,7 +807,7 @@ final class WatchmanJournalViewModel {
         }
     }
 
-    /// The grant read again inside the delivery, after its last await (`courierDeliver`'s `mayType`): why it
+    /// The grant read again inside the delivery, after its first state read (`courierDeliver`'s `mayType`): why it
     /// refuses the line, nil = it goes on.
     private static func grantRefusal(
         _ device: String, _ typingDevices: @Sendable () async throws -> Set<String>

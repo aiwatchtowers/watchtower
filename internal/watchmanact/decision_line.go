@@ -34,14 +34,14 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 	if it.State != "done" || text == "" {
 		return nil
 	}
-	target, err := decisionTarget(ctx, d, it)
-	if err != nil || target == 0 {
-		return err
-	}
 	if err := d.WithTx(func(tx *sql.Tx) error {
-		// The goal is read in the write transaction: a goal taken away
-		// (watchmangoal.ClearTx) never gets its chat made again by a late
-		// line.
+		// The session's binding and the goal are read in the write
+		// transaction: a session marked for deletion (PROJ-17) or a goal
+		// taken away (watchmangoal.ClearTx) never gets a late line.
+		target, err := decisionTarget(ctx, tx, it)
+		if err != nil || target == 0 {
+			return err
+		}
 		goal, err := db.WatchmanGoalFor(ctx, tx, target)
 		if err != nil || goal == 0 {
 			return err
@@ -61,12 +61,12 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 // item's own, else (an ask filed without target_id) the target its session
 // is bound to now; 0 when neither has one. A session being deleted routes
 // no note (PROJ-17).
-func decisionTarget(ctx context.Context, d *db.DB, it db.WatchmanItem) (int64, error) {
+func decisionTarget(ctx context.Context, q db.Querier, it db.WatchmanItem) (int64, error) {
 	if it.TargetID != 0 || it.SessionID == 0 {
 		return it.TargetID, nil
 	}
 	var target sql.NullInt64
-	err := d.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, it.SessionID).Scan(&target)
+	err := q.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, it.SessionID).Scan(&target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
