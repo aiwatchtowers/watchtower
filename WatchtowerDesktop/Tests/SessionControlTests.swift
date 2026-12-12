@@ -357,8 +357,8 @@ final class SessionControlTests: XCTestCase {
         let session = try await liveSession()
         setState(session, .stopped)
 
-        let sent = await courierLine(session, control: try makeControl()) { [unowned self] in
-            setState(session, .needsApproval)
+        let sent = await courierLine(session, control: try makeControl()) { [weak self] in
+            self?.setState(session, .needsApproval)
             return true
         }
 
