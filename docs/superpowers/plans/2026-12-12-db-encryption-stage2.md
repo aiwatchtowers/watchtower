@@ -1738,7 +1738,7 @@ All four are also in spec §5.3's gate list.
 
 ## Owner decisions / visible changes
 
-Decided (accepted as recommended, board #1277, 2026-12-12):
+Open, answered in ask #1221 (spec §12.1 has the options and what changes on a refusal). Tasks assume the recommendation:
 
 - **O1 (Task 1, 17).** Headless **Linux** hosts: new workspaces stay
   **plaintext** (a key file beside the database protects nothing). Spec §11
@@ -1751,14 +1751,18 @@ Decided (accepted as recommended, board #1277, 2026-12-12):
 - **O6 (Task 17).** The raw `cache_size` numbers go on the board and only the
   verdict and sizes into the feature note (spec §10 said "in the plan"; the
   house rule keeps install-derived numbers out of the repo).
-- **O7 (Task 17).** No "tied to this Mac" notice in Stage 2: new installs get
-  the guide page and a Learn card. The notice stays a Stage 3 item, reworded
-  for the recovery phrase (spec §12 Q3).
+- **O7 (Tasks 15, 17).** Recommended (b): new installs get, besides the guide
+  page, a Learn card and the Settings status line "No recovery phrase", a
+  one-time Home card after onboarding: "Your Watchtower data is locked to this
+  Mac. Create a recovery phrase so you can move it to a new Mac." with
+  **Create Recovery Phrase…** and **Not Now** (dismissed once, never shown
+  again). Task 15 builds it and tests show/dismiss/never-again. The Stage 3
+  notice stays, reworded for the recovery phrase (spec §12 Q3).
 
 Withdrawn with the transfer file: **O5** (transfer contents) and **O8**
 (BACKUP-01 entry point for `db transfer import`). BACKUP-01 does not change.
 
-Needed before the matching task merges:
+Also open, same ask:
 
 - **O4 (Tasks 5, 7).** Refused under a coding agent, like `db shell --write`:
   `db key recovery create` (prints a secret), `db key recovery unlock` and

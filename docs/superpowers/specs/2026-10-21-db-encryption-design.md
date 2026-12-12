@@ -275,7 +275,8 @@ clone.
 - **Under an agent:** read-only use works (agents debug with it, as they use `sqlite3 -readonly` today).
   `--write` is refused when the automation/agent markers are set, the same rule as `approve` refused
   under an agent. The same refusal covers `db key recovery create` (it prints a secret),
-  `db key recovery unlock`, `db key recovery forget` and `db start-fresh` (§5.8, §8).
+  `db key recovery unlock` and `db start-fresh` (§5.8, §8). Whether `db key recovery forget` is refused
+  too is open (O4, §12.1); this text assumes yes.
 - **Docs move from `sqlite3 -readonly` to `watchtower db shell`:** CLAUDE.md, `.claude/skills`, the
   dev notes, and `docs/guide` where it mentions the file.
 
@@ -360,7 +361,7 @@ holds carries the key across.
      this Mac's SE key and wrapped item for the **same** DB key.
   6. Rewrite `dbkey.json` with `restored_at` (temp file and rename). If the sidecar was missing, it is
      written from the recovery file's `key_id`, which step 4 proved.
-- `dbkey.recovery` is **kept**: the phrase still works with older copies of the folder anyway, so
+- `dbkey.recovery` is **kept** (open, O9 in §12.1; this text assumes the recommendation): the phrase still works with older copies of the folder anyway, so
   deleting the file would remove the insurance without retiring the phrase. The success text suggests
   making a new phrase or forgetting it once the move is done.
 - **Failure exits** (each with a sentence, and a test):
@@ -549,7 +550,11 @@ the owner made.
     data opens; a wrong phrase, not a phrase, a damaged file, a file from another `key_id`, a key that
     opens nothing, a crash mid-unlock, two unlockers at once, and replace (the old phrase stops working);
     the Go↔Swift recovery fixture (header rules and phrase normalization);
-  - the `cache_size` measurement (§5.5), recorded in the plan;
+  - the phrase on the pasteboard: written with the concealed type (`org.nspasteboard.ConcealedType`),
+    cleared after two minutes only if the pasteboard still holds it (its `changeCount` is unchanged), and
+    left alone if the owner copied something else meanwhile — tested with an injected pasteboard and
+    clock, no real wait;
+  - the `cache_size` measurement (§5.5): raw numbers on the board, the verdict in the feature note (O6);
   - manual G1–G9 checks on a notarized build, kept in the feature note.
 - **Stage 3:**
   - `db encrypt` table tests for each crash state in §6.3, done with seams that stop between steps;
@@ -608,7 +613,8 @@ Mac. Make a transfer file before you replace it." (b) can come later if asked.
 
 *Revised 2026-12-12 (board #1277):* the transfer file is replaced by the recovery phrase (§5.8), so (a)
 now reads "manual only: a recovery phrase, made when the owner asks", and the Stage 3 notice says
-"Prepare to move to a new Mac before you replace it." New Stage 2 installs get no notice (plan O7).
+"Prepare to move to a new Mac before you replace it." Whether new Stage 2 installs get a notice is open
+(O7, §12.1).
 
 **Q4. Old plaintext `.bak` copies found beside the database.**
 
@@ -617,3 +623,74 @@ now reads "manual only: a recovery phrase, made when the owner asks", and the St
 - (c) Leave them alone, and only say so in the guide.
 
 **Recommendation: (a).** They hold everything the encryption protects, but they are the owner's files.
+
+### 12.1 Stage 2 questions (open, ask #1221)
+
+Q1–Q4 above were answered on 2026-10-21. The questions below came up while planning Stage 2 and the
+recovery-phrase revision. **None is decided yet:** the text of §5 assumes the recommendation, and each
+item says what changes if the owner picks otherwise. They are answered in ask #1221.
+
+**O1. Headless Linux hosts** (the spec assumed no Linux binary; one ships now).
+- (a) New Linux workspaces stay plaintext; the guide says FileVault-like disk encryption is the owner's.
+- (b) A `dev` key file beside the database.
+
+**Recommendation: (a).** A key file beside the file protects nothing. *If (b):* Task 1 of the plan adds
+the Linux provider; nothing else changes.
+
+**O2. The CLI-only Mac download becomes a `Watchtower CLI.app` bundle.** A bare Mach-O cannot carry a
+provisioning profile, so it has no Keychain access and no Mac-bound key.
+- (a) Ship the bundle; the headless guide changes. G8 checks it.
+- (b) Keep the bare binary; a headless Mac without the app stays plaintext (like O1 (a)).
+
+**Recommendation: (a).** *If (b):* G8 is dropped and headless Macs are listed as not covered in §1.
+
+**O3. `Contents/MacOS/watchtower` stays as a compatibility symlink** into the helper bundle.
+- (a) Keep it, so `install.sh` links and existing hook command lines survive the update. G7 checks it.
+- (b) Drop it; those links break once and are re-made on the next launch.
+
+**Recommendation: (a).** *If G7 fails:* (b) is forced.
+
+**O4. `db key recovery forget` under a coding agent.**
+- (a) Refused, like `create`, `unlock` and `start-fresh`.
+- (b) Allowed.
+
+**Recommendation: (a).** An agent could silently delete the only way onto a new Mac. *If (b):* one
+line in §5.7 and one test change.
+
+**O6. Where the `cache_size` measurement goes.** §10 originally said "recorded in the plan"; the house
+rule keeps numbers read off an install out of the repo.
+- (a) Raw numbers on the board; the verdict (bar met or not, sizes chosen) in the feature note.
+- (b) Numbers in the repo, rounded and anonymised.
+
+**Recommendation: (a).**
+
+**O7. Do new Stage 2 installs learn about the recovery phrase?** Without one, a lost or replaced Mac
+means the local-only data (boards, asks, chats, automations, transcripts, memory) is gone.
+- (a) Only the guide page, a Learn card, and the Settings → System → Database status line
+  ("No recovery phrase").
+- (b) (a) plus a one-time card on Home after onboarding: "Your Watchtower data is locked to this Mac.
+  Create a recovery phrase so you can move it to a new Mac." with **Create Recovery Phrase…** and
+  **Not Now**. Dismissed once, never shown again.
+- (c) A phrase step inside onboarding.
+
+**Recommendation: (b).** It answers "can customers lose data" without adding an onboarding step.
+*If (a):* the card and its test are dropped. *If (c):* onboarding gets a step and the mockups change.
+
+**O9. Keep `dbkey.recovery` after a successful unlock on the new Mac?**
+- (a) Keep it; the success text suggests making a new phrase or forgetting the old one.
+- (b) Delete it after unlock.
+
+**Recommendation: (a).** The phrase still opens any older copy of the folder, so deleting the file
+removes the insurance without retiring the phrase. *If (b):* step 7 of the unlock flow (§5.8) deletes
+the file and the success text changes.
+
+## 13. Decisions
+
+| Decision | Source |
+|---|---|
+| SQLCipher in stages (option A of the spike #602) | owner, spike review |
+| Q1 (a) dev key file; Q2 (a) keep the SE wrap; Q3 (a) manual only; Q4 (a) list `.bak` copies in the Stage 3 notice | owner, ask #483 (2026-10-21) |
+| Stage 2 gate G1, G3, G4, G5 passed under the owner's team profile; G2, G6 pending | gate run 2026-12-12, `docs/features/db-encryption.md` |
+| Moving to a new Mac: Migration Assistant plus a recovery phrase (b2: made on demand in Settings, b1: any time as insurance); the transfer export/import file is dropped | owner, in the session of 2026-12-12 (board #1277, decision recorded on the board) |
+| Only Go writes the Keychain; the Desktop unlocks by running the CLI and reads only the recovery file's header | this revision, follows the plan's rule that one side owns key creation |
+| O1, O2, O3, O4, O6, O7, O9 | open, §12.1, ask #1221 |
