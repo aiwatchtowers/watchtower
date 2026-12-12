@@ -116,6 +116,21 @@ svg text{fill:var(--ink);font-family:inherit}
 .wav{display:grid;gap:4px}.wav div{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border-radius:6px;background:rgba(255,255,255,.05);font-size:12.5px}
 .bdg{font:700 9px "SF Mono",Menlo,monospace;letter-spacing:1px;text-transform:uppercase;padding:2px 7px;border-radius:3px;font-style:normal;border:1px solid}
 .bdg.ok,.bdg.free{color:#5be08a;border-color:#5be08a88;background:#5be08a14}.bdg.paid{color:#ffa800;border-color:#ffa80088;background:#ffa80014}.bdg.plan{color:#b8a4d6;border-color:#b8a4d688;border-style:dashed}
+.sy{pointer-events:none}.sy .rk,.wrail{pointer-events:auto}
+.sy .sb{display:none}.sy .sb.now,.sy .sb.past{display:inline}
+.sy .sl{fill:none;stroke-width:1.6;stroke-opacity:.9;stroke-linecap:round}.sy .sl.ctx{stroke-dasharray:2 5;stroke-width:1.2}
+.sy .sg{fill:none;stroke-width:7;stroke-opacity:.14;filter:url(#glow)}
+.sy .sb.past .sl{stroke-opacity:.22;stroke-width:1}.sy .sb.past .sg,.sy .sb.past .pz{display:none}.sy g.sb.past{opacity:.55}
+.sy .pz{filter:url(#glow)}
+svg.story .node{transition:opacity .45s}svg.story .node:not(.son):not(.swas){opacity:.22}svg.story .node.swas:not(.son){opacity:.55}
+svg.story .sector{pointer-events:none;transition:transform .7s cubic-bezier(.2,.8,.2,1),opacity .45s}svg.story .sector:not(.grow){opacity:.5}
+svg.story .sector.grow path{stroke-opacity:.95;filter:brightness(1.45) drop-shadow(0 0 14px rgba(255,255,255,.08))}
+svg.story .node{cursor:pointer}.syarc{transition:stroke-dasharray .7s;filter:url(#glow)}
+.sroles{display:flex;gap:4px;margin:10px 0 6px;padding:3px;border-radius:9px;background:rgba(255,255,255,.06)}
+.sroles button{flex:1;border:0;background:none;color:var(--dim);font:600 12px -apple-system,sans-serif;padding:6px 4px;border-radius:6px;cursor:pointer}
+.sroles button.on{background:rgba(255,255,255,.14);color:#fff}
+.dvb{font-style:normal;margin-left:6px;padding:1px 6px;border-radius:3px;color:var(--c);border:1px solid color-mix(in srgb,var(--c) 60%,transparent);letter-spacing:1px}
+.smods{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:8px}.ctxc{font:700 9px "SF Mono",Menlo,monospace;letter-spacing:.8px;text-transform:uppercase;color:#fff;opacity:.75;padding:3px 7px;border:1px dashed rgba(255,255,255,.4);border-radius:3px}
 .wsteps{display:flex;gap:6px;margin:16px 0 0}.wsteps i{width:26px;height:4px;border-radius:2px;background:rgba(255,255,255,.15);cursor:pointer;transition:background .3s}.wsteps i.done{background:rgba(255,168,0,.45)}.wsteps i.on{background:#ffa800}
 .wlab{transition:opacity .35s}.wfocus .wlab:not(.on){opacity:.12}
 .wcall{position:absolute;z-index:5;width:250px;transform:translate(0,-50%) scale(.92);transform-origin:left center;opacity:0;pointer-events:none;transition:opacity .28s,transform .35s cubic-bezier(.3,1.4,.5,1);
@@ -664,50 +679,16 @@ function hint(t){document.getElementById('hint').textContent=t;}
 document.getElementById('back').onclick=()=>cur.k==='mod'?openZone(zoneOf(cur.id).id):home();
 
 /* ---------- flows ---------- */
-function stopFlow(){if(flowRun){flowRun.stop=true;flowRun=null;}gFlow.innerHTML='';}
+function stopFlow(){if(flowRun){flowRun.stop=true;flowRun=null;}gFlow.innerHTML='';if(typeof SY!=='undefined')SY.hide();}
 function setMode(m,silent){mode=m;document.getElementById('mExplore').classList.toggle('on',m==='explore');document.getElementById('mFlows').classList.toggle('on',m==='flows');document.getElementById('mWhere').classList.toggle('on',m==='where');
  if(m!=='where')WH.hide();
  if(m==='where'){stopFlow();clearPetals();baseLayout();fade(null,null);camera([0,16,900,760]);document.getElementById('back').classList.remove('show');WH.show();}
- else if(m==='flows'){clearPetals();baseLayout();fade(null,null);camera([0,0,900,760]);document.getElementById('back').classList.remove('show');flowList();}
+ else if(m==='flows'){clearPetals();baseLayout();fade(null,null);camera([0,0,900,838]);document.getElementById('back').classList.remove('show');flowList();}
  else{stopFlow();if(!silent)home();}}
 document.getElementById('mExplore').onclick=()=>setMode('explore');
 document.getElementById('mFlows').onclick=()=>setMode('flows');
 document.getElementById('mWhere').onclick=()=>setMode('where');
-function flowList(){stopFlow();hint('Pick a story');
- side.innerHTML=`<span class="tag" style="background:#2c3550;color:#9db7ff">Synergy</span><h2>See it work together</h2>
- <p class="lead" style="margin-top:8px">Each story follows one piece of work as it moves between communication, knowledge and work. Pick one and watch it travel.</p>
- <div class="cards">${CAT.flows.map((f,i)=>{const zs=[...new Set(f.steps.map(s=>zoneOf(at(s.at))?.hex).filter(Boolean))];
-   return`<div class="card" data-f="${i}"><b>${esc(f.title)}</b><span>${esc(f.payoff)}</span><div style="margin-top:6px">${zs.map(h=>`<i style="display:inline-block;width:18px;height:4px;border-radius:2px;margin-right:4px;background:${h}"></i>`).join('')}</div></div>`}).join('')}</div>`;
- side.querySelectorAll('.card').forEach(e=>e.onclick=()=>playFlow(+e.dataset.f));}
-function playFlow(fi){stopFlow();const f=CAT.flows[fi],run={stop:false};flowRun=run;hint('Watch the dot');
- const pts=f.steps.map(s=>POS[at(s.at)]);
- side.innerHTML=`<span class="tag" style="background:#2c3550;color:#9db7ff">Story</span><h2>${esc(f.title)}</h2>
- <div class="steps" style="margin-top:12px">${f.steps.map((s,i)=>{const z=zoneOf(at(s.at));return`<div class="step"><span class="n" style="background:${z?z.hex:'#9db7ff'}">${i+1}</span><span class="t"><span class="w">${esc(nameOf(s.at))}${z?' · '+z.n:''}</span>${esc(s.text)}</span></div>`}).join('')}</div>
- <div class="payoff" id="payoff">${esc(f.payoff)}</div>
- <div class="row"><button class="btn" id="replay">↻ Replay</button><button class="btn" id="other">Other stories</button></div>`;
- side.querySelector('#replay').onclick=()=>playFlow(fi);side.querySelector('#other').onclick=()=>flowList();
- const touched=new Set(f.steps.map(s=>at(s.at)));
- svg.querySelectorAll('.node').forEach(n=>n.classList.toggle('faded',!touched.has(n.dataset.id)));
- svg.querySelectorAll('.sector').forEach(s=>s.classList.remove('faded'));
- let d=`M${pts[0][0]},${pts[0][1]}`;for(let i=1;i<pts.length;i++){const[a,b]=[pts[i-1],pts[i]];if(a===b)continue;const mx=(a[0]+b[0])/2+(CY-(a[1]+b[1])/2)*.18,my=(a[1]+b[1])/2+((a[0]+b[0])/2-CX)*.18;d+=`Q${mx},${my} ${b[0]},${b[1]}`;}
- const trail=el('path',{d,fill:'none',stroke:'#ffffff','stroke-opacity':.55,'stroke-width':2.2,filter:'url(#glow)'},gFlow);
- const L=trail.getTotalLength();trail.style.strokeDasharray=L;trail.style.strokeDashoffset=L;
- const dot=el('circle',{r:9,fill:'#fff',filter:'url(#glow)'},gFlow);
- const ring=el('circle',{r:12,fill:'none',stroke:'#fff','stroke-width':2,class:'pulse'},gFlow);
- const stepsEl=side.querySelectorAll('.step');
- /* segment lengths along the path for each step */
- const probe=document.createElementNS(NS,'path');let acc=[0];{let dd=`M${pts[0][0]},${pts[0][1]}`;for(let i=1;i<pts.length;i++){const[a,b]=[pts[i-1],pts[i]];if(a!==b){const mx=(a[0]+b[0])/2+(CY-(a[1]+b[1])/2)*.18,my=(a[1]+b[1])/2+((a[0]+b[0])/2-CX)*.18;dd+=`Q${mx},${my} ${b[0]},${b[1]}`;}probe.setAttribute('d',dd);gFlow.appendChild(probe);acc.push(probe.getTotalLength());probe.remove();}}
- let i=0;const place=l=>{const p=trail.getPointAtLength(l);dot.setAttribute('cx',p.x);dot.setAttribute('cy',p.y);ring.setAttribute('cx',p.x);ring.setAttribute('cy',p.y);trail.style.strokeDashoffset=L-l;};
- const mark=k=>{stepsEl.forEach((e,j)=>{e.classList.toggle('now',j===k);e.classList.toggle('done',j<k);});const z=zoneOf(at(f.steps[k].at));dot.setAttribute('fill',z?z.hex:'#fff');ring.setAttribute('stroke',z?z.hex:'#fff');
-   const n=gNodes.querySelector(`[data-id="${at(f.steps[k].at)}"] .disc`);if(n){n.setAttribute('r',at(f.steps[k].at)==='center'?66:44);setTimeout(()=>n.setAttribute('r',at(f.steps[k].at)==='center'?58:34),900);}
-   stepsEl[k].scrollIntoView({behavior:'smooth',block:'nearest'});};
- place(0);mark(0);
- const go=()=>{if(run.stop)return;if(i>=pts.length-1){document.getElementById('payoff')?.classList.add('show');stepsEl.forEach(e=>e.classList.add('done'));return;}
-   const a=acc[i],b=acc[i+1],t0=performance.now(),ms=Math.max(500,(b-a)*3.2);
-   const tick=now=>{if(run.stop)return;const t=Math.min(1,(now-t0)/ms),e=t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;place(a+(b-a)*e);if(t<1)requestAnimationFrame(tick);else{i++;mark(i);setTimeout(go,1500);}};
-   requestAnimationFrame(tick);};
- setTimeout(go,1300);}
-
+function flowList(){stopFlow();SY.open(0);}
 /* ---------- start ---------- */
 const h=location.hash.slice(1).replace(/-shot$/,'');if(h.startsWith('life-'))FORCE=h.slice(5).replace('-chaos','');if(SHOT&&FORCE&&FORCE!=='core'){ST[FORCE].gw=1;ST[FORCE].on=true;const T0=performance.now();for(let i=0;i<260;i++)LIFE[FORCE].draw(1,0,T0-(260-i)*16.7);}
 if(SHOT&&FORCE==='core'){['com','kno','wor'].forEach(z=>{const T0=performance.now();for(let i=0;i<200;i++)LIFE[z].draw(1,0,T0-(200-i)*16.7);});const n=location.hash.includes('chaos')?70:420;ST.core.on=true;ST.core.t0=performance.now()-n*16.7;}
@@ -889,8 +870,138 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   hide(){clearTimeout(hideT);others().forEach(e=>e.style.display='');svg.classList.remove('where');hideCall();if(g){g.style.display='none';}},go:jump,hideCall,
   focusNode(id){const p=g.querySelector(`.wh[data-id="${id}"]`);if(p)showCall(id,p);}};})();
 svg.addEventListener('click',e=>{if(mode==='where'&&!e.target.closest('.wh'))WH.hideCall();});
+/* ===== SEE IT WORK TOGETHER: role stories on the circle — scroll the story, the circle lights up beat by beat ===== */
+const SY=(()=>{const MONOF='"SF Mono",Menlo,monospace';
+ const XT={...EXT,github:['⑂','GitHub','#cfc6dc'],customer:['☎','Customer call','#f07fb0']};
+ const DEV={mac:['⌘','ON YOUR MAC','#ffd08a'],iphone:['▯','ON YOUR IPHONE','#7ee0c3']};
+ const STORIES=[
+ {role:'Developer',t:'A task, from Jira to done',
+  lead:'One task touches five tools and three conversations. Watchtower keeps them in one context, so you and your agents never start from zero.',
+  payoff:'Five sources, one context. The agents knew what product said, what the team agreed and how to test it, and nothing went out without your OK.',
+  beats:[
+  {tm:'09:10',dev:'mac',t:'A task lands in Jira',links:[['jira','inbox'],['inbox','your-day']],ctx:'Jira task',
+   p:'PAY-142 is assigned to you: retries for failed payouts. <b>Inbox</b> puts it on top and says why: it blocks the release your lead mentioned yesterday. It shows up in <b>Your day</b> next to the meeting where it will be discussed.'},
+  {tm:'11:00',dev:'mac',t:'Product walks you through it',links:[['calendar','meetings'],['meetings','ideas'],['meetings','people-memory']],ctx:'Meeting decisions',
+   p:'Before the call, <b>meeting prep</b> pulls the task and its history. Watchtower records the meeting on your Mac and leaves a transcript, the decisions and who owns what: <i>retry on timeouts, never on 4xx</i>. They land in <b>Ideas &amp; Decisions</b> and the <b>knowledge graph</b>.'},
+  {tm:'12:40',dev:'iphone',t:'The team weighs in on Slack',links:[['slack','inbox'],['slack','people-memory']],ctx:'Slack thread',
+   p:'At lunch a colleague asks in Slack whether retries could double-pay. You answer from the <b>iPhone</b>. The thread is linked to the same task in the graph, so it is part of the context, not lost in a channel.'},
+  {tm:'14:00',dev:'mac',t:'You turn it into a target',links:[['inbox','targets'],['ideas','targets'],['people-memory','targets']],
+   p:'One click turns the task into a <b>target</b>. Its brief is already written from everything above: the Jira ticket, the meeting decisions, the Slack thread. You edit two lines and split it into steps.'},
+  {tm:'14:20',dev:'mac',t:'Agents build it',links:[['targets','workbench'],['people-memory','workbench'],['workbench','github']],ctx:'Agent work',
+   p:'The <b>Workbench</b> starts Claude Code sessions in your repo. They read the brief and ask the graph through MCP when they need more: <i>what did product say about 4xx?</i> They open a branch and keep the board up to date.'},
+  {tm:'16:05',dev:'iphone',t:'An agent asks before it acts',links:[['workbench','inbox']],
+   p:'An agent wants to change the payout schema and asks first. The ask reaches your <b>iPhone</b> in under a second over the relay. You approve between two meetings; the session carries on.'},
+  {tm:'17:30',dev:'mac',t:'Docs and the task catch up',links:[['workbench','chat'],['chat','confluence'],['chat','jira']],
+   p:'From the <b>chat</b> you ask to update the Confluence page and to write in the task what to test. Watchtower drafts both from the work that was done. Nothing is sent until you press OK.'}]},
+ {role:'Product manager',t:'From a customer call to a plan',
+  lead:'Feedback comes from calls, threads and mail. Watchtower turns it into decisions you can find later and work the team can start on.',
+  payoff:'What the customer said, what the team decided and what got planned stay linked. Next quarter you can still ask why.',
+  beats:[
+  {tm:'08:40',dev:'iphone',t:'Your day, on the way in',links:[['mail','your-day'],['slack','your-day'],['calendar','your-day']],ctx:'Morning briefing',
+   p:'On the train, <b>Your day</b> on the iPhone: three threads about the launch, a customer call at ten, and a reply someone is waiting for since yesterday.'},
+  {tm:'10:00',dev:'mac',t:'The customer call',links:[['customer','meetings'],['meetings','ideas'],['meetings','people']],ctx:'Customer feedback',
+   p:'The call is recorded and transcribed on your Mac. The customer asks for EU invoicing first. It lands in <b>Ideas &amp; Decisions</b> as an idea with the quote, and on the customer’s <b>People</b> page.'},
+  {tm:'11:30',dev:'mac',t:'A conflict surfaces',links:[['ideas','people-memory'],['people-memory','digests']],
+   p:'The <b>knowledge graph</b> notices it contradicts last week’s decision, <i>US first</i>, and flags it with both sources. The <b>digest</b> for the launch channel will say so too.'},
+  {tm:'13:00',dev:'mac',t:'You ask before you decide',links:[['people-memory','chat'],['knowledge','chat']],ctx:'Answer with sources',
+   p:'In the <b>chat</b>: <i>what did we promise ACME about invoicing?</i> The answer cites the call, the Slack thread and the contract page in Confluence.'},
+  {tm:'15:00',dev:'mac',t:'The decision becomes work',links:[['chat','ideas'],['ideas','targets'],['targets','linear']],
+   p:'You record the decision: <i>EU first, for two customers</i>. A <b>target</b> follows with the brief, and the issues go to Linear for the team.'},
+  {tm:'18:30',dev:'iphone',t:'The day in one screen',links:[['digests','your-day']],
+   p:'On the way home the <b>recap</b> on your iPhone: one decision changed, two people were told, one issue is still unassigned.'}]},
+ {role:'Team lead',t:'Keeping a team in sync',
+  lead:'Ten channels, five people, one week. Watchtower reads it all, tells you what changed and keeps the night shift going.',
+  payoff:'You read three screens instead of ten channels, and the agents work while you sleep. Every claim links back to who said it.',
+  beats:[
+  {tm:'09:00',dev:'mac',t:'Catch up in ten minutes',links:[['slack','catch-up'],['mail','catch-up'],['catch-up','digests']],ctx:'What changed',
+   p:'<b>Catch-up</b> walks you through what happened since Friday: two incidents closed, one release slipped, a question to you in #platform. Each item links to the message.'},
+  {tm:'10:30',dev:'iphone',t:'React to make it a task',links:[['slack','reactions'],['reactions','inbox']],
+   p:'Between meetings you react 👀 to a Slack message on your iPhone. <b>Reactions</b> turns it into an inbox item with the thread attached.'},
+  {tm:'12:00',dev:'mac',t:'A 1:1 with context',links:[['calendar','meetings'],['people','meetings'],['people-memory','meetings']],ctx:'1:1 prep',
+   p:'Before the 1:1, <b>meeting prep</b> shows what this person shipped, promised and asked for this month, from the graph, not from memory.'},
+  {tm:'15:00',dev:'mac',t:'Tracks show the drift',links:[['inbox','tracks'],['digests','tracks']],
+   p:'<b>Tracks</b> follow the bigger stories across channels. The migration track says two teams answer the same question differently.'},
+  {tm:'19:00',dev:'mac',t:'The night shift',links:[['automations','workbench'],['watchman','workbench'],['targets','workbench']],ctx:'Night work',
+   p:'<b>Automations</b> start the overnight jobs. Agents work through the board; <b>Watchman</b> answers routine questions the way you would and leaves the rest for you.'},
+  {tm:'08:30',dev:'iphone',t:'Morning: what happened overnight',links:[['workbench','your-day'],['agent-insights','your-day']],
+   p:'Over coffee, on the iPhone: three branches ready for review, one ask waiting, and <b>Agent insights</b> on where the agents got stuck.'}]}];
+ let si=0,beat=0,on=false,gL=null,gT=null,nb=0;
+ const P=id=>XT[id]&&!MOD[id]?null:(id==='center'?[CX,CY]:POS[id]);
+ const polarA=([x,y])=>Math.atan2(y-CY,x-CX)*180/Math.PI;
+ const colOf=id=>XT[id]&&!MOD[id]?XT[id][2]:(zoneOf(id)?.hex||'#fff');
+ const T=(p,x,y,t,o={})=>{const e=el('text',{x,y,'font-size':o.fs||11,'text-anchor':o.a||'start','font-weight':o.fw||400,'letter-spacing':o.ls||0,...(o.mono?{'font-family':MONOF}:{})},p);e.textContent=t;e.style.fill=o.fill||'#f3eef7';return e;};
+ const curve=(a,b)=>{const mx=(a[0]+b[0])/2+(CY-(a[1]+b[1])/2)*.2,my=(a[1]+b[1])/2+((a[0]+b[0])/2-CX)*.2;return`M${a[0]},${a[1]}Q${mx},${my} ${b[0]},${b[1]}`;};
+ function build(){const S=STORIES[si];gL=el('g',{class:'sy'});gNodes.before(gL);gT=el('g',{class:'sy'});gNodes.after(gT);
+  /* external ports on the rim, one per source, placed at the angle of the module it talks to */
+  const ports={};const used=Z.map(z=>(z.a0+z.a1)/2);
+  S.beats.forEach(b=>b.links.forEach(([a,c])=>[[a,c],[c,a]].forEach(([x,m])=>{if(P(x)||ports[x])return;let ang=polarA(P(m));while(used.some(u=>Math.abs(u-ang)<13))ang+=7;used.push(ang);ports[x]=ang;})));
+  const portXY={};Object.entries(ports).forEach(([x,ang])=>{portXY[x]=pt(R1+8,ang);});
+  S.beats.forEach((b,k)=>{const bg=el('g',{class:'sb','data-k':k+1},gL);const pg=el('g',{class:'sb','data-k':k+1},gT);
+   const L=b.links.slice();if(b.ctx){const m=b.links.map(l=>l[1]).find(id=>MOD[id]);if(m)L.push([m,'center','ctx']);}
+   L.forEach(([a,c,kind],i)=>{const A=P(a)||portXY[a],C=P(c)||portXY[c];const col=kind==='ctx'?'#ffffff':colOf(XT[a]&&!MOD[a]?a:a);
+    const d=curve(A,C);el('path',{d,class:'sg',stroke:col},bg);el('path',{d,class:'sl'+(kind==='ctx'?' ctx':''),stroke:col},bg);
+    for(let j=0;j<2;j++){const c0=el('circle',{r:kind==='ctx'?2.6:3.6,class:'pz',fill:col},bg);const am=el('animateMotion',{dur:kind==='ctx'?'2.2s':'1.5s',repeatCount:'indefinite',begin:`${(i*.27+j*.75).toFixed(2)}s`,path:d},c0);}});
+   /* rim ports used by this beat */
+   [...new Set(b.links.flat())].filter(x=>portXY[x]).forEach(x=>{const ang=ports[x];const[px,py]=pt(R1+8,ang);const[lx,ly]=pt(R1+30,ang);const[g,n,col]=XT[x];
+    el('circle',{cx:px,cy:py,r:6,fill:'#120a1a',stroke:col,'stroke-width':1.6},pg);
+    const right=lx>=CX;const tw=(n.length*6.6+22);const rx=right?lx-4:lx-tw+4;
+    el('rect',{x:rx,y:ly-10,width:tw,height:20,rx:3,fill:'#120a1acc',stroke:col,'stroke-opacity':.7},pg);T(pg,rx+7,ly+4,g,{fs:10,fill:col,fw:700});T(pg,rx+19,ly+4,n,{fs:10.5,fw:600});});});
+  /* HUD: time and device */
+  const hud=el('g',{class:'syhud'},gT);hud.innerHTML='';
+  const ctx=el('g',{class:'syctx'},gT);el('circle',{cx:CX,cy:CY,r:76,fill:'none',stroke:'#ffffff','stroke-opacity':.08,'stroke-width':3},ctx);
+  el('circle',{cx:CX,cy:CY,r:76,fill:'none',stroke:'#ffffff','stroke-width':3,class:'syarc','stroke-linecap':'round',transform:`rotate(-90 ${CX} ${CY})`,'stroke-dasharray':`0 ${2*Math.PI*76}`},ctx);
+  T(ctx,CX,CY+98,'CONTEXT',{fs:8,mono:1,ls:1.6,a:'middle',fill:'#bba9cc',fw:700}).classList.add('syctxl');
+  /* chapter rail */
+  const rail=el('g',{class:'wrail'},gT);const n=S.beats.length,w=Math.min(118,(900-96)/n-8);T(rail,22,812,'STORY',{fs:8,mono:1,ls:1.6,fill:'#8d7fa0'});
+  S.beats.forEach((b,i)=>{const x=82+i*(w+8),y=796,h=28;const kg=el('g',{class:'rk','data-k':i+1},rail);const D=DEV[b.dev];
+   el('path',{d:`M${x+6},${y}H${x+w}V${y+h-6}L${x+w-6},${y+h}H${x}V${y+6}Z`,fill:'#1d1129',stroke:'#ffa800','stroke-opacity':.45,class:'rkb'},kg);
+   T(kg,x+9,y+18,b.tm,{fs:9,mono:1,fill:'#ffa800',fw:700});T(kg,x+w-8,y+18,b.dev==='mac'?'MAC':'IPHONE',{fs:7.5,mono:1,ls:.8,a:'end',fill:D[2],fw:700});
+   el('rect',{x:x+4,y:y+h-3,width:0,height:2,fill:'#ffa800',class:'rkp'},kg);kg.addEventListener('click',e=>{e.stopPropagation();jump(i+1);});});}
+ function setBeat(k){const S=STORIES[si];beat=Math.max(1,Math.min(S.beats.length,k));const b=S.beats[beat-1];
+  gL.querySelectorAll('.sb').forEach(e=>{const s=+e.dataset.k;e.classList.toggle('now',s===beat);e.classList.toggle('past',s<beat);});
+  gT.querySelectorAll('.sb').forEach(e=>{const s=+e.dataset.k;e.classList.toggle('now',s===beat);e.classList.toggle('past',s<beat);});
+  gT.querySelectorAll('.rk').forEach(e=>{const s=+e.dataset.k;e.classList.toggle('on',s===beat);e.classList.toggle('done',s<beat);});
+  const nowIds=new Set(b.links.flat().filter(id=>MOD[id]));if(b.ctx)nowIds.add('center');
+  const was=new Set(S.beats.slice(0,beat-1).flatMap(x=>x.links.flat()).filter(id=>MOD[id]));
+  gNodes.querySelectorAll('.node').forEach(n=>{const id=n.dataset.id;n.classList.toggle('son',nowIds.has(id)||id==='center');n.classList.toggle('swas',was.has(id));
+   if(nowIds.has(id)&&id!=='center'&&!SHOT){const d=n.querySelector('.disc');if(d){const r0=+d.getAttribute('r');d.setAttribute('r',r0+9);setTimeout(()=>d.setAttribute('r',r0),650);}}});
+  const zs=new Set([...nowIds].map(id=>zoneOf(id)?.id).filter(Boolean));
+  gSec.querySelectorAll('.sector').forEach(s=>{const g=zs.has(s.dataset.z);s.classList.toggle('grow',g);s.style.transform=g?'scale(1.035)':'scale(.99)';});
+  LBL.forEach(({sec,t})=>t.style.opacity=zs.has(sec.dataset.z)?1:.35);
+  /* context arc grows with each source folded in */
+  const tot=S.beats.filter(x=>x.ctx).length,got=S.beats.slice(0,beat).filter(x=>x.ctx).length,C=2*Math.PI*76;
+  const arc=gT.querySelector('.syarc');arc.setAttribute('stroke-dasharray',`${C*got/tot} ${C}`);gT.querySelector('.syctxl').textContent=`CONTEXT · ${got}/${tot}`;
+  /* HUD */
+  const hud=gT.querySelector('.syhud');hud.innerHTML='';const D=DEV[b.dev];
+  T(hud,22,52,b.tm,{fs:28,mono:1,fw:700,fill:'#fff'});
+  el('rect',{x:22,y:62,width:132,height:20,rx:3,fill:D[2]+'1f',stroke:D[2],'stroke-opacity':.8},hud);T(hud,30,76,D[0]+'  '+D[1],{fs:9,mono:1,ls:1.2,fill:D[2],fw:700});
+  T(hud,22,100,S.role.toUpperCase()+' · '+String(beat).padStart(2,'0')+'/'+String(S.beats.length).padStart(2,'0'),{fs:8,mono:1,ls:1.4,fill:'#8d7fa0'});
+  side.querySelectorAll('.wch').forEach(e=>e.classList.toggle('on',+e.dataset.k===beat));}
+ function article(){const S=STORIES[si];hint('Scroll the story · click a module to open it');
+  side.innerHTML=`<div class="wart"><span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">See it work together</span>
+   <div class="sroles">${STORIES.map((x,i)=>`<button class="${i===si?'on':''}" data-r="${i}">${esc(x.role)}</button>`).join('')}</div>
+   <h2>${esc(S.t)}</h2><p class="lead">${esc(S.lead)}</p><p class="lead" style="color:var(--dim)">Scroll to follow the day. The circle shows where each step happens.</p>
+   ${S.beats.map((b,i)=>{const D=DEV[b.dev];const mods=[...new Set(b.links.flat().filter(id=>MOD[id]))];return`<section class="wch" data-k="${i+1}">
+    <div class="wnum">${b.tm} <i class="dvb" style="--c:${D[2]}">${D[0]} ${D[1]}</i></div><h2>${esc(b.t)}</h2><p class="lead">${b.p}</p>
+    <div class="smods">${mods.map(id=>`<button class="chip" data-m="${id}" style="box-shadow:inset 0 0 0 1px ${zoneOf(id)?.hex||'#fff'}66">${esc(MOD[id].name)}</button>`).join('')}${b.ctx?`<span class="ctxc">+ context: ${esc(b.ctx)}</span>`:''}</div></section>`}).join('')}
+   <div class="wend"><div class="payoff show">${esc(S.payoff)}</div><div class="row"><button class="btn p" id="snext">${si<STORIES.length-1?'Next story: '+esc(STORIES[si+1].role)+' →':'Explore the modules →'}</button></div></div></div>`;
+  side.querySelectorAll('.sroles button').forEach(e=>e.onclick=()=>open(+e.dataset.r));
+  side.querySelectorAll('.smods .chip').forEach(e=>e.onclick=()=>{openModule(e.dataset.m);});
+  side.querySelector('#snext').onclick=()=>si<STORIES.length-1?open(si+1):setMode('explore');side.scrollTop=0;}
+ let lockT=0;function onScroll(){if(!on||mode!=='flows'||performance.now()<lockT)return;const S=STORIES[si];const lim=side.getBoundingClientRect().top+side.clientHeight*.22;let k=1;
+  side.querySelectorAll('.wch').forEach(e=>{if(e.getBoundingClientRect().top<=lim)k=+e.dataset.k;});if(side.scrollTop+side.clientHeight>=side.scrollHeight-4)k=S.beats.length;if(k!==beat)setBeat(k);}
+ side.addEventListener('scroll',onScroll,{passive:true});
+ function jump(k){const e=side.querySelector(`.wch[data-k="${k}"]`);if(!e)return;setBeat(k);lockT=performance.now()+(SHOT?1e9:900);side.scrollTo({top:e.offsetTop-12,behavior:SHOT?'auto':'smooth'});}
+ document.addEventListener('keydown',e=>{if(!on||mode!=='flows'||e.target.closest('input,textarea'))return;if(e.key==='ArrowRight'){jump(beat+1);e.preventDefault();}if(e.key==='ArrowLeft'){jump(beat-1);e.preventDefault();}});
+ function clear(){gL?.remove();gT?.remove();gL=gT=null;}
+ function open(i,k){si=i;clear();build();svg.classList.add('story');on=true;document.getElementById('hint').style.display='none';article();setBeat(1);if(k>1)jump(k);}
+ function hide(){on=false;clear();svg.classList.remove('story');document.getElementById('hint').style.display='';gNodes.querySelectorAll('.node').forEach(n=>n.classList.remove('son','swas'));
+  gSec.querySelectorAll('.sector').forEach(s=>{s.classList.remove('grow');s.style.transform='';});LBL.forEach(({t})=>t.style.opacity='');}
+ return{open,hide,jump,get on(){return on;}};})();
+svg.addEventListener('click',e=>{if(mode!=='flows'||!SY.on)return;const n=e.target.closest('.node');if(n&&n.dataset.id!=='center'){e.stopPropagation();openModule(n.dataset.id);}},true);
 
-if(h==='where')setMode('where');else if(h.startsWith('where-')){setMode('where');const[,n,id]=h.split('-');WH.go(+n);if(id)setTimeout(()=>WH.focusNode(id),SHOT?0:500);}else if(h==='flows')setMode('flows');else if(h.startsWith('zone-'))openZone(h.slice(5));else if(h.startsWith('mod-'))openModule(h.slice(4));else if(h.startsWith('flow-')){setMode('flows');playFlow(+h.slice(5));}else home();
+
+if(h==='where')setMode('where');else if(h.startsWith('where-')){setMode('where');const[,n,id]=h.split('-');WH.go(+n);if(id)setTimeout(()=>WH.focusNode(id),SHOT?0:500);}else if(h==='flows')setMode('flows');else if(h.startsWith('flows-')){setMode('flows');const[,n,k]=h.split('-');SY.open(+n-1,+k||1);}else if(h.startsWith('zone-'))openZone(h.slice(5));else if(h.startsWith('mod-'))openModule(h.slice(4));else if(h.startsWith('flow-')){setMode('flows');playFlow(+h.slice(5));}else home();
 }
 </script>
 </body>
