@@ -2,7 +2,7 @@
 -- Watchman orchestrator (#2731, spec 2026-12-09-watchman-orchestrator-design.md
 -- §6.3, §6.4, §6.6, §10): the Now paragraph, the Undo copy of an owner's chat
 -- action and the phone's turn keys, one orchestrator chat per workbench, and
--- the seeded trust of the chat's tools. 00223 is a deliberate gap.
+-- the seeded trust of the chat's tools.
 
 -- The Now paragraph of a workbench; the one writer is BuildNow's upsert. No
 -- foreign key: DeleteWorkbench and Merge handle the row by hand.
