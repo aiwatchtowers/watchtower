@@ -1851,7 +1851,13 @@ final class ScreenshotTourTests: XCTestCase {
             Shot(number: "26", slug: "recorder-idle", source: "Features/Recording/RecordingView.swift", reached: .leaf,
                  make: leaf { _ in RecordingView() }),
             Shot(number: "27", slug: "settings", source: "Features/Settings/SettingsView.swift", reached: .bareStack,
-                 make: stack { _ in SettingsView() })
+                 make: stack { _ in SettingsView() }),
+            // Notifications off for the app: the permission line and its button above the alerts switch.
+            Shot(number: "27b", slug: "settings-notifications-off", source: "Features/Settings/SettingsView.swift", reached: .bareStack, hasEnd: true,
+                 make: stack { env in
+                     env.deviceSettings.applyNotificationPermission(.denied)
+                     return SettingsView()
+                 })
         ]
     }
 

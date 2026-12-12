@@ -320,7 +320,7 @@ struct SettingsView: View {
     private var notificationsOffLine: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             Text(WorkAlertsCopy.notificationsOff)
-                .font(TypeScale.rowTitle)
+                .font(.subheadline) // the mockup's 15 pt line over its 16 pt button
                 .foregroundStyle(PhoneTone.waitingForYou.color)
             Button(WorkAlertsCopy.openSettings) {
                 if let url = URL(string: UIApplication.openNotificationSettingsURLString) {

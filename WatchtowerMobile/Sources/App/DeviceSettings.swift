@@ -270,25 +270,44 @@ final class DeviceSettings {
     /// answer maps to `notificationsOff`: denied is true; authorized, provisional and ephemeral are false; not
     /// determined is unknown, so nothing is said. A different answer is sent in a new `device` record, queued behind the
     /// other writes, which each send the value current when they run (so a racing toggle never erases it). A failed
-    /// write (the hub is offline, the save is refused) clears the last write's stamp and the next return writes
+    /// write (the hub is offline, the save is refused) leaves the stamp cleared and the next return writes
     /// again (`touchIfStale`); no error is shown, the permission being the phone's. Unlinked, the answer is only kept
     /// and the link flow's record carries it. An unchanged answer sends nothing.
     func noteNotificationPermission(_ status: UNAuthorizationStatus) async {
+        if applyNotificationPermission(status) {
+            await sendNotificationChange()
+        }
+    }
+
+    /// Takes the reading at once, with no await, so a newer reading never waits behind an older one's write. A
+    /// different answer is kept (and persisted) and the write it owes is recorded by clearing the last write's
+    /// stamp *before* anything is sent: killed or suspended before the save lands, the relaunch still finds the
+    /// write owed (`touchIfStale`), and a save that lands sets the stamp again. Returns whether a record is owed
+    /// now: the answer changed to a known one while linked.
+    @discardableResult
+    func applyNotificationPermission(_ status: UNAuthorizationStatus) -> Bool {
         let value: Bool? = switch status { // swiftlint:disable:this discouraged_optional_boolean
         case .denied: true
         case .authorized, .provisional, .ephemeral: false
         case .notDetermined: nil
         @unknown default: nil
         }
-        guard value != notificationsOff else { return }
-        let changed = value != nil
+        guard value != notificationsOff else { return false }
         notificationsOff = value
-        if let value {
-            alertDefaults.set(value, forKey: Keys.notificationsOff)
-        } else {
+        guard let value else {
             alertDefaults.removeObject(forKey: Keys.notificationsOff)
+            return false
         }
-        guard changed, await queueOwedWrite("notification permission") else { return }
+        alertDefaults.set(value, forKey: Keys.notificationsOff)
+        guard linkedDevice != nil else { return false }
+        defaults.removeObject(forKey: keys.lastDeviceWrite)
+        return true
+    }
+
+    /// Writes the `device` record the reading owes, then sends a relay route's queue. The record carries the value
+    /// current when the write runs, so a reading that landed meanwhile is the one sent.
+    func sendNotificationChange() async {
+        guard await queueOwedWrite("notification permission") else { return }
         await sendAfterWrite?()
     }
 

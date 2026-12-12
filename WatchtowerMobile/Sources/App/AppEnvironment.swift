@@ -131,6 +131,7 @@ final class AppEnvironment {
     func add(_ session: HubSession) {
         sessions[session.hubID] = session
         if case .available = relay.availability { session.deviceSettings.reportsWorkAlertsOff = true }
+        if let notificationStatus { session.deviceSettings.applyNotificationPermission(notificationStatus) }
         unopenedHubIDs.remove(session.hubID)
         if !order.contains(session.hubID) {
             order.append(session.hubID)
@@ -402,12 +403,20 @@ final class AppEnvironment {
         }
         endWork?()
     }
-    /// The phone-wide notification permission: every hub's settings hear it, each sending it to its own Mac in its
-    /// `device` record when it changed (`DeviceSettings.noteNotificationPermission`, which also sends a relay route's
-    /// queue). One hub at a time.
+    /// The latest notification permission reading, kept at app scope: a hub added later (a link made while no Mac
+    /// was open) takes it in `add`, and no activation has to come again.
+    private(set) var notificationStatus: UNAuthorizationStatus?
+
+    /// The phone-wide notification permission: every hub's settings take the reading at once, before any write, so a
+    /// newer reading is never overtaken by an older one still sending; each hub then writes its own `device` record
+    /// (the value is read when its write runs) independently of the others, so one hung hub holds up none.
     func noteNotificationPermission(_ status: UNAuthorizationStatus) async {
-        for session in sessions.values {
-            await session.deviceSettings.noteNotificationPermission(status)
+        notificationStatus = status
+        let owing = sessions.values.filter { $0.deviceSettings.applyNotificationPermission(status) }
+        await withTaskGroup(of: Void.self) { group in
+            for session in owing {
+                group.addTask { @MainActor in await session.deviceSettings.sendNotificationChange() }
+            }
         }
     }
 

@@ -563,6 +563,60 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertEqual(fresh.devicePayload()?.notificationsOff, true, "a relaunched app, before its read, still says it")
     }
 
+    /// Fix 1: killed after the value was taken but before the save landed, the relaunch still owes the write.
+    func testAKillBeforeTheWriteLeavesItOwedToTheNextTouch() async throws {
+        let transport = SpyTransport()
+        let defaults = try makeDefaults()
+        let first = try linkedSettings(transport, defaults: defaults)
+        await first.touchIfStale()
+        XCTAssertTrue(first.applyNotificationPermission(.denied), "the reading is taken; the process dies before sending")
+
+        let relaunched = try linkedSettings(transport, defaults: defaults)
+        await relaunched.noteNotificationPermission(.denied)
+        var writes = try await deviceWrites(transport)
+        XCTAssertEqual(writes.count, 1, "the same reading is no change")
+        await relaunched.touchIfStale()
+        writes = try await deviceWrites(transport)
+        XCTAssertEqual(writes.count, 2, "the stamp was cleared with the value, so the touch writes")
+        XCTAssertEqual(writes.last?.notificationsOff, true)
+    }
+
+    /// Fix 2: a newer reading lands while an older one's write is held; the hubs end on the newer one, and a
+    /// second hub is not made to wait for the held one.
+    func testANewerReadingIsNotOvertakenByAnOlderOneStillSending() async throws {
+        let held = SpyTransport(holdSaves: true)
+        let settingsA = try linkedSettings(held)
+        let older = Task { await settingsA.noteNotificationPermission(.denied) }
+        await held.untilSaves(1)
+
+        let owed = settingsA.applyNotificationPermission(.authorized)
+        XCTAssertTrue(owed, "the newer reading is taken at once, while the older write is still held")
+        XCTAssertEqual(settingsA.notificationsOff, false)
+        let newer = Task { await settingsA.sendNotificationChange() }
+        await held.release(0, 1)
+        await older.value
+        await newer.value
+
+        let writes = try await deviceWrites(held)
+        XCTAssertEqual(writes.last?.notificationsOff, false, "the last write carries the newer reading")
+        XCTAssertEqual(settingsA.notificationsOff, false)
+    }
+
+    /// Fix 3: a reading taken with no Mac open reaches a session added afterwards.
+    func testAReadingWithNoSessionsReachesASessionAddedLater() async throws {
+        let root = try makeMacsRoot([macLink(TestHub.acme, "Acme Mac")], active: TestHub.acme)
+        let session = try XCTUnwrap(root.env.session(TestHub.acme))
+        root.env.dropSession(TestHub.acme)
+        await root.env.noteNotificationPermission(.denied)
+        XCTAssertNil(session.deviceSettings.notificationsOff)
+        root.env.add(session)
+        XCTAssertEqual(session.deviceSettings.notificationsOff, true)
+        XCTAssertTrue(SettingsView.showsNotificationsOffLine(session.deviceSettings))
+        session.deviceSettings.linkedDevice = device
+        let payload = try XCTUnwrap(session.deviceSettings.devicePayload())
+        XCTAssertEqual(payload.notificationsOff, true)
+    }
+
     /// The line shows only while notifications are off; its copy is the mockup's.
     func testNotificationsOffBannerShown() async throws {
         XCTAssertEqual(
