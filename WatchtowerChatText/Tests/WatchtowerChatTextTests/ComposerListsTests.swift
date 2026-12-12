@@ -66,6 +66,18 @@ final class ComposerListsTests: XCTestCase {
         XCTAssertNil(ComposerLists.outdent(text: "  a", selection: caret(3)))
     }
 
+    func testIndentKeepsTheSelectionInsideTheText() {
+        let text = "  8. a\n10. b"
+        let edit = ComposerLists.outdent(text: text, selection: NSRange(location: 4, length: end(text) - 4))
+        XCTAssertEqual(edit, .init(text: "8. a\n9. b", selection: NSRange(location: 2, length: 7)))
+    }
+
+    func testCRLFLineEnds() {
+        XCTAssertEqual(newline("- a\r\n- \r\nb", at: 7), .init(text: "- a\r\n\r\nb", selection: caret(5)))
+        XCTAssertEqual(newline("- a\r\nb", at: 3), .init(text: "- a\n- \r\nb", selection: caret(6)))
+        XCTAssertEqual(newline("1. a\r\n2. b\r\n", at: 4), .init(text: "1. a\n2. \r\n3. b\r\n", selection: caret(8)))
+    }
+
     func testRenumberAfterInsert() {
         XCTAssertEqual(newline("1. a\n2. b", at: 4), .init(text: "1. a\n2. \n3. b", selection: caret(8)))
     }

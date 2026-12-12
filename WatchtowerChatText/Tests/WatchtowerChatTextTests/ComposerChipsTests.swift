@@ -126,6 +126,43 @@ final class ComposerChipsTests: XCTestCase {
         XCTAssertEqual(c.retokenize("\(log(15)) and more"), "\(label) and more")
     }
 
+    func testRetokenizeNeverChipsAPayloadWhoseLabelIsTyped() {
+        var c = ComposerChips()
+        let label = c.add(.text(log(15)))
+        var other = c
+        let both = "\(log(15)) and \(label)"
+        let display = c.retokenize(both)
+        XCTAssertEqual(display, both)
+        XCTAssertEqual(c.expand(display), both)
+        XCTAssertTrue(c.payloads.isEmpty, "the payload behind a typed label is dropped")
+        let labelOnly = "see \(label)"
+        let shown = other.retokenize(labelOnly)
+        XCTAssertEqual(other.expand(shown), labelOnly, "a typed label is no chip")
+    }
+
+    func testRetokenizeGroupsPayloadsByExactText() {
+        var c = ComposerChips()
+        let composed = "caf\u{E9} " + log(15)
+        let decomposed = "cafe\u{301} " + log(15)
+        let first = c.add(.text(composed))
+        let second = c.add(.text(decomposed))
+        let bound = "\(composed)\n\(decomposed)"
+        let display = c.retokenize(bound)
+        XCTAssertEqual(display, "\(first)\n\(second)")
+        XCTAssertEqual(c.expand(display), bound)
+    }
+
+    func testLinkLabelCannotHoldAnotherChipsLabel() {
+        var c = ComposerChips()
+        let text = c.add(.text(log(20)))
+        XCTAssertEqual(text, "[Pasted text #1 +20 lines]")
+        let link = c.add(.link("https://example.com/%5BPasted%20text%20%231%20+20%20lines%5D"))
+        XCTAssertFalse(link.dropFirst().dropLast().contains { $0 == "[" || $0 == "]" }, link)
+        let display = "\(text) \(link)"
+        XCTAssertEqual(c.liveNumbers(in: display), [1, 2])
+        XCTAssertEqual(c.expand(display), "\(log(20)) https://example.com/%5BPasted%20text%20%231%20+20%20lines%5D")
+    }
+
     func testResetDropsPayloadsButNeverReusesNumbers() {
         var c = ComposerChips()
         _ = c.add(.text(log(15)))

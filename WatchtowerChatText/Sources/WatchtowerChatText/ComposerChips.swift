@@ -39,7 +39,7 @@ public struct ComposerChips: Equatable, Sendable {
             label = PasteTokens.textLabel(lastNumber, lines: PasteTokens.lineCount(trimmed))
         case .link(let url):
             payloads[lastNumber] = chip
-            label = "[Link #\(lastNumber): \(LinkLabel.make(url) ?? url)]"
+            label = "[Link #\(lastNumber): \(LinkLabel.make(url) ?? LinkLabel.unbracketed(url))]"
         }
         labels[lastNumber] = label
         return label
@@ -71,19 +71,25 @@ public struct ComposerChips: Equatable, Sendable {
         return result as String
     }
 
-    /// The display for an expanded text the field did not write (§4.3). Payloads go in number order; payloads with
-    /// identical text form a group whose k-th member takes the group's k-th occurrence in `bound`. A group is chipped
+    /// The display for an expanded text the field did not write (§4.3). A payload whose label already occurs in
+    /// `bound` is dropped first: that label is typed text, and kept it would either expand into the payload or, chipped
+    /// a second time, stop both copies expanding. The rest go in number order; payloads with identical text (UTF-16,
+    /// as the search) form a group whose k-th member takes the group's k-th occurrence in `bound`. A group is chipped
     /// only when its occurrences are unambiguous: no more occurrences than members (a text held more often than it
     /// was pasted stays text); with fewer, the first members take them. A payload left without an occurrence stays
-    /// stored but not shown.
-    public func retokenize(_ bound: String) -> String {
+    /// stored but not shown. `expand` of the result is `bound`.
+    public mutating func retokenize(_ bound: String) -> String {
         let source = bound as NSString
+        for (number, label) in labels where !Self.ranges(of: label, in: source).isEmpty {
+            payloads[number] = nil
+            labels[number] = nil
+        }
         let numbers = payloads.keys.sorted()
         var claimed: [(range: NSRange, label: String)] = []
         var grouped = Set<Int>()
         for number in numbers where !grouped.contains(number) {
             guard let text = payloads[number]?.payload else { continue }
-            let group = numbers.filter { payloads[$0]?.payload == text }
+            let group = numbers.filter { payloads[$0]?.payload.utf16.elementsEqual(text.utf16) == true }
             grouped.formUnion(group)
             guard !text.isEmpty else { continue }
             let free = Self.ranges(of: text, in: source).filter { range in
@@ -135,7 +141,7 @@ public struct ComposerChips: Equatable, Sendable {
 
 /// A link chip's short name (#2833 §4.1, ask #2379): the host without `www.`, then ` › ` and the path tail — the
 /// last segment, or a number with the segment before it (`pull/1169`, also for `…/pull/1169/files`). Query and
-/// fragment are ignored; the whole name is capped at 40 characters with `…`.
+/// fragment are ignored; `[` and `]` are dropped; the whole name is capped at 40 characters with `…`.
 public enum LinkLabel {
     private static let maxLength = 40
 
@@ -145,9 +151,14 @@ public enum LinkLabel {
               let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
               var host = components.host?.lowercased(), !host.isEmpty else { return nil }
         if host.hasPrefix("www.") { host.removeFirst(4) }
-        let label = tail(of: components.path).map { "\(host) › \($0)" } ?? host
+        let label = unbracketed(tail(of: components.path).map { "\(host) › \($0)" } ?? host)
         guard label.count > maxLength else { return label }
         return String(label.prefix(maxLength - 1)) + "…"
+    }
+
+    /// `text` without `[` and `]`: a decoded path (`%5B…%5D`) must not spell another chip's label inside this one.
+    static func unbracketed(_ text: String) -> String {
+        text.filter { $0 != "[" && $0 != "]" }
     }
 
     /// The last path segment, or — when one of the last two is a number after a word — that word and number.
