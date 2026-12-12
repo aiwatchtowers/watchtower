@@ -366,3 +366,45 @@ func TestStartFresh_SetsAsideDevKeyFile(t *testing.T) {
 	assert.Equal(t, other, data)
 	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.DevKeyFile))
 }
+
+// TestStartFresh_HoldsTheKeyLockAcrossRenames: a creating open's ForNew in
+// the same workspace waits until every file is set aside, then mints a new
+// key whose sidecar stays (never renamed away mid-way).
+func TestStartFresh_HoldsTheKeyLockAcrossRenames(t *testing.T) {
+	w := newKeyWorkspace(t)
+	kc := w.macWorkspace(t)
+	kc.Wipe()
+	withTestKeyStore(t, dbkey.NewStore(kc))
+	startFreshSeams(t, false)
+
+	minted := make(chan error, 1)
+	returnedEarly := false
+	prev := startFreshLockedHook
+	t.Cleanup(func() { startFreshLockedHook = prev })
+	startFreshLockedHook = func() {
+		go func() {
+			key, err := dbkey.NewStore(kc).ForNew(w.dir)
+			clear(key)
+			minted <- err
+		}()
+		select {
+		case <-minted:
+			returnedEarly = true
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+
+	code, stdout, stderr := runStartFresh(t, true)
+	require.Equal(t, 0, code, stderr)
+	require.False(t, returnedEarly, "ForNew ran while start-fresh held the lock")
+	select {
+	case err := <-minted:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("ForNew never got the lock")
+	}
+	assert.Contains(t, stdout, `"dbkey.json.unreadable-`+startFreshStamp+`"`)
+	sc, err := dbkey.ReadSidecar(w.dir)
+	require.NoError(t, err, "the new key's sidecar is in place")
+	assert.Equal(t, dbkey.KindMac, sc.Kind)
+}

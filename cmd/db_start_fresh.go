@@ -121,8 +121,33 @@ func startFresh() ([]string, error) {
 	if err := needsStartFresh(cfg.DBPath()); err != nil {
 		return nil, err
 	}
-	return setAsideWorkspace(filepath.Dir(cfg.DBPath()), startFreshNow().UTC().Format(dbkey.SetAsideStampLayout))
+	// Under the key-creation lock, so a creating open in another process
+	// (a hook's db.Open) waits instead of minting a key between the
+	// renames; the check runs again under it.
+	dir := filepath.Dir(cfg.DBPath())
+	store := keyStore()
+	if store == nil {
+		store = dbkey.NewStore(nil)
+	}
+	unlock, err := store.Lock(dir)
+	if err != nil {
+		ke, _ := classifyKeyError(err)
+		if ke.code == "" {
+			return nil, err
+		}
+		return nil, &startFreshError{code: ke.code, msg: ke.msg, err: err}
+	}
+	defer unlock()
+	if err := needsStartFresh(cfg.DBPath()); err != nil {
+		return nil, err
+	}
+	startFreshLockedHook()
+	return setAsideWorkspace(dir, startFreshNow().UTC().Format(dbkey.SetAsideStampLayout))
 }
+
+// startFreshLockedHook runs with the lock held, before the renames; a seam
+// for the race test.
+var startFreshLockedHook = func() {}
 
 // needsStartFresh is nil only when the workspace database fails to open
 // with a missing or wrong key. A database that opens (or is plaintext or
