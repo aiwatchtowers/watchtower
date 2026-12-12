@@ -292,7 +292,19 @@ func recoveryUnlock(cmd *cobra.Command, dir string, store *dbkey.Store) (dbkey.U
 		return dbkey.UnlockResult{}, err
 	}
 	dbPath := filepath.Join(dir, "watchtower.db")
-	return store.Unlock(dir, phrase, func(key []byte) error { return db.VerifyKey(dbPath, key) })
+	return store.Unlock(dir, phrase, func(key []byte) error { return verifyRecoveredKey(dbPath, key) })
+}
+
+// verifyRecoveredKey is db.VerifyKey for an unlock: only a key that does not
+// open the file (db.ErrWrongKey) is another database's recovery file; any
+// other failure (I/O, busy, no watchtower.db) stays itself and answers
+// failed, never a sentence that leads to Start fresh. A seam for tests.
+var verifyRecoveredKey = func(dbPath string, key []byte) error {
+	err := db.VerifyKey(dbPath, key)
+	if errors.Is(err, db.ErrWrongKey) {
+		return fmt.Errorf("%w: %w", dbkey.ErrRecoveryOtherKey, err)
+	}
+	return err
 }
 
 // readRecoveryPhrase reads the phrase from one stdin line (--phrase-stdin)

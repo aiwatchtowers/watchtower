@@ -1,0 +1,1 @@
+{"ok":false,"error":"failed","message":"Watchtower couldn't finish: dbkey: checking the recovered key on watchtower.db: database is locked"}

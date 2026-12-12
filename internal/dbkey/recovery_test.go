@@ -52,7 +52,7 @@ func runUnlockHelper(dir string) int {
 	}
 	res, err := dbkey.NewStore(f).Unlock(dir, []byte(os.Getenv(unlockHelperPhraseEnv)), func(k []byte) error {
 		if !bytes.Equal(k, want) {
-			return errors.New("not the database's key")
+			return fmt.Errorf("%w: not the database's key", dbkey.ErrRecoveryOtherKey)
 		}
 		return nil
 	})
@@ -144,7 +144,7 @@ func (w recWorkspace) verifier(calls *int) func([]byte) error {
 	return func(k []byte) error {
 		*calls++
 		if !bytes.Equal(k, w.key) {
-			return errors.New("the key does not open watchtower.db")
+			return fmt.Errorf("%w: the key does not open watchtower.db", dbkey.ErrRecoveryOtherKey)
 		}
 		return nil
 	}
@@ -611,7 +611,7 @@ func TestCreateRecovery_ReplaceRetiresOldPhrase(t *testing.T) {
 	ns := dbkey.NewStore(f)
 	ok := func(k []byte) error {
 		if !bytes.Equal(k, key) {
-			return errors.New("wrong")
+			return dbkey.ErrRecoveryOtherKey
 		}
 		return nil
 	}
@@ -820,10 +820,31 @@ func TestUnlock_OtherKeyID(t *testing.T) {
 	}, want: dbkey.ErrRecoveryOtherKey})
 }
 
+// TestUnlock_VerifyFails: a key verify reports as another database's
+// (ErrRecoveryOtherKey) is other_key; nothing is written.
 func TestUnlock_VerifyFails(t *testing.T) {
 	requireUnlockFails(t, unlockFailure{verify: func(calls *int) func([]byte) error {
-		return func([]byte) error { *calls++; return errors.New("file is not a database") }
+		return func([]byte) error {
+			*calls++
+			return fmt.Errorf("%w: file is not a database", dbkey.ErrRecoveryOtherKey)
+		}
 	}, want: dbkey.ErrRecoveryOtherKey})
+}
+
+// errVerifyIO is a verify failure that says nothing about the key.
+var errVerifyIO = errors.New("database is locked")
+
+// TestUnlock_VerifyOtherErrorIsNotOtherKey: any other verify failure (I/O,
+// busy, no watchtower.db) comes back as itself, never as another
+// database's file, and nothing is written.
+func TestUnlock_VerifyOtherErrorIsNotOtherKey(t *testing.T) {
+	w := newRecWorkspace(t)
+	before, n := snapshot(t, w.dir), len(w.f.Calls())
+	_, err := w.s.Unlock(w.dir, []byte(w.phrase), func([]byte) error { return errVerifyIO })
+	if !errors.Is(err, errVerifyIO) || errors.Is(err, dbkey.ErrRecoveryOtherKey) {
+		t.Fatalf("Unlock = %v, want the verify error and not ErrRecoveryOtherKey", err)
+	}
+	requireNothingWritten(t, w, n, before)
 }
 
 func TestUnlock_FileCheckedBeforePhrase(t *testing.T) {
@@ -1053,7 +1074,7 @@ func TestUnlock_SidecarMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 		before, n := snapshot(t, w.dir), len(w.f.Calls())
-		_, err := w.s.Unlock(w.dir, []byte(w.phrase), func([]byte) error { return errors.New("no") })
+		_, err := w.s.Unlock(w.dir, []byte(w.phrase), func([]byte) error { return fmt.Errorf("%w: no", dbkey.ErrRecoveryOtherKey) })
 		if !errors.Is(err, dbkey.ErrRecoveryOtherKey) {
 			t.Fatalf("Unlock = %v, want ErrRecoveryOtherKey", err)
 		}
@@ -1154,7 +1175,7 @@ func TestUnlock_TwoRacersOneInstall(t *testing.T) {
 			<-start
 			results[i], errs[i] = s.Unlock(w.dir, []byte(w.phrase), func(k []byte) error {
 				if !bytes.Equal(k, w.key) {
-					return errors.New("wrong key")
+					return dbkey.ErrRecoveryOtherKey
 				}
 				return nil
 			})

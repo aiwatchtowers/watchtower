@@ -479,7 +479,9 @@ func (s *Store) accessGroup() (string, error) {
 
 // Unlock installs the key dir/dbkey.recovery holds under phrase on this Mac
 // (spec §5.8). Under dbkey.lock it runs steps 1–5 again, opens the file,
-// has verify prove the key opens watchtower.db, replaces any half-made
+// has verify prove the key opens watchtower.db (verify returns an error
+// wrapping ErrRecoveryOtherKey when the key does not open it; any other
+// error is returned as is and is never read as another database's key), replaces any half-made
 // Keychain items under the key id with a new SE key and wrapped item, and
 // rewrites dbkey.json with restored_at. The recovery file stays. phrase is
 // zeroed on return, as is every key buffer the unlock made.
@@ -505,7 +507,11 @@ func (s *Store) Unlock(dir string, phrase []byte, verify func(key []byte) error)
 	defer clear(key)
 	// 8. The key must open the database before anything is written.
 	if err := verify(key); err != nil {
-		return UnlockResult{}, fmt.Errorf("%w: its key does not open %s: %w", ErrRecoveryOtherKey, mainDatabaseFile, err)
+		if errors.Is(err, ErrRecoveryOtherKey) {
+			return UnlockResult{}, err
+		}
+		// I/O, a busy file, no watchtower.db: not another database's key.
+		return UnlockResult{}, fmt.Errorf("dbkey: checking the recovered key on %s: %w", mainDatabaseFile, err)
 	}
 	keyID := plan.header.KeyID
 	// 9. This Mac's SE key and wrapped item for the same DB key.

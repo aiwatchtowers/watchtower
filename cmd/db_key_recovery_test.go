@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"log"
@@ -416,6 +417,10 @@ func TestDBKeyRecovery_JSONGoldens(t *testing.T) {
 			_, _ = movedWith(t, nil)
 			return strings.NewReader(""), []string{"unlock", "--json"}
 		}, 1)},
+		{name: "failed", line: cliLine(func(t *testing.T) (io.Reader, []string) {
+			stubVerifyRecoveredKey(t, errors.New("database is locked"))
+			return movedWith(t, nil)
+		}, 1)},
 		{name: "busy", line: direct(dbkey.ErrCreateBusy)},
 		{name: "no_key_source", line: direct(db.ErrNoKeySource)},
 	}
@@ -438,6 +443,69 @@ func TestDBKeyRecovery_JSONGoldens(t *testing.T) {
 				return
 			}
 			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// stubVerifyRecoveredKey makes the unlock's key check fail with err until
+// the test ends.
+func stubVerifyRecoveredKey(t *testing.T, err error) {
+	t.Helper()
+	prev := verifyRecoveredKey
+	verifyRecoveredKey = func(string, []byte) error { return err }
+	t.Cleanup(func() { verifyRecoveredKey = prev })
+}
+
+// TestDBKeyRecovery_VerifyFailures: only a key that does not open
+// watchtower.db is other_key; I/O, busy or a missing database answer failed
+// (never a sentence that leads to Start fresh), and nothing is written.
+func TestDBKeyRecovery_VerifyFailures(t *testing.T) {
+	cases := map[string]struct {
+		setup func(t *testing.T, r recoveryWS)
+		code  string
+	}{
+		"wrong key": {func(t *testing.T, r recoveryWS) {
+			// watchtower.db replaced by a database under another key.
+			other := t.TempDir()
+			writeEncryptedIn(t, other, dbkey.NewStore(newFakeKeychain()), "watchtower.db")
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				_ = os.Remove(r.dbPath + suffix)
+				data, err := os.ReadFile(filepath.Join(other, "watchtower.db"+suffix))
+				if err == nil {
+					require.NoError(t, os.WriteFile(r.dbPath+suffix, data, 0o600))
+				}
+			}
+		}, "other_key"},
+		"busy": {func(t *testing.T, _ recoveryWS) {
+			stubVerifyRecoveredKey(t, errors.New("database is locked"))
+		}, "failed"},
+		"no watchtower.db": {func(t *testing.T, r recoveryWS) {
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				require.NoError(t, os.RemoveAll(r.dbPath+suffix))
+			}
+		}, "failed"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRecoveryWS(t)
+			phrase := r.create(t)
+			r.moveToNewMac(t)
+			c.setup(t, r)
+			before, calls := dirContents(t, r.dir), len(r.kc.Calls())
+			code, stdout, stderr := r.unlock(t, phrase)
+			assert.Equal(t, 1, code)
+			line := lastStartFreshLine(t, stdout)
+			assert.Equal(t, c.code, line["error"], "stderr %q", stderr)
+			if c.code == "failed" {
+				assert.NotContains(t, line["message"], "start fresh")
+				assert.NotContains(t, line["message"], "different Watchtower database")
+			}
+			assert.Equal(t, before, dirContents(t, r.dir), "nothing written")
+			for _, call := range r.kc.Calls()[calls:] {
+				for _, write := range []string{"CreateSEKey", "AddWrapped", "DeleteSEKey", "DeleteWrapped"} {
+					assert.False(t, strings.HasPrefix(call, write), "Keychain write %s", call)
+				}
+			}
 		})
 	}
 }
