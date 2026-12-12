@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/policy"
+	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/tower"
@@ -341,6 +342,10 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		h.sup.notifyDesktop(ControlAnswer{Event: EventBringForward, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
 	}
 	deps.NameSession = w.nameSession(o.SessionTitle)
+	deps.SessionClose = closeWithRuns(o.SessionClose, port)
+	deps.SessionClosed = func(workbenchID, sessionID int64) {
+		h.sup.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
+	}
 	w.handlers = handlers.Register(d, deps)
 
 	w.lane = newStateLane(o.DB.DB, o.Clock)
@@ -791,5 +796,51 @@ func towerInboxFeed(t *tower.Tower) sources.InboxFeed {
 			return api.Feed{}, fmt.Errorf("hub: inbox.feed: %w", err)
 		}
 		return feed, nil
+	}
+}
+
+// closeListTimeout bounds each read of the session host's list for a phone
+// close: the host client honours only a context deadline, and a stalled
+// host must fail the close (its mark taken back), not hide the row.
+const closeListTimeout = 10 * time.Second
+
+// closeWithRuns is the daemon's cleanup with the live sessions filled from
+// the session host's list (the one the handlers' Live reads): Live before
+// the cleanup, LiveNow for its re-check before each removal. A host that
+// does not answer runs nothing; any other list failure fails the close
+// (the handler clears its mark: nothing was removed). A port that cannot
+// list (no session host) runs nothing. nil cleanup = nil (no session_close).
+func closeWithRuns(
+	cleanup func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error),
+	port handlers.SessionPort,
+) func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error) {
+	if cleanup == nil {
+		return nil
+	}
+	lister, _ := port.(runLister)
+	liveNow := func(ctx context.Context) ([]int64, error) {
+		if lister == nil {
+			return nil, nil
+		}
+		lctx, cancel := context.WithTimeout(ctx, closeListTimeout)
+		runs, _, err := lister.RunsWithPrompts(lctx)
+		cancel()
+		live, err := sessioncleanup.LiveRows(runs, err)
+		if err != nil {
+			return nil, fmt.Errorf("listing the running sessions: %w", err)
+		}
+		ids := make([]int64, 0, len(live))
+		for id := range live {
+			ids = append(ids, id)
+		}
+		return ids, nil
+	}
+	return func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error) {
+		live, err := liveNow(ctx)
+		if err != nil {
+			return handlers.CloseResult{}, err
+		}
+		r.Live, r.LiveNow = live, liveNow
+		return cleanup(ctx, r)
 	}
 }

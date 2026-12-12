@@ -1,0 +1,339 @@
+package handlers
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"runtime/debug"
+	"time"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+	"watchtower/internal/hub/actions"
+)
+
+// sessionCloseKind closes a workbench session from the phone (phone session
+// close spec §3–§4): the agent stopped, the session's cleanup run as the
+// Desktop runs it, and the row deleted when nothing was kept — else the row
+// stays, an ordinary finished session, and the outcome names what was kept.
+const sessionCloseKind = "session_close"
+
+const (
+	// closeStopWait bounds the wait for a stopped agent to exit, on the
+	// hub's Clock; closeStopPoll is how often Live is read meanwhile.
+	closeStopWait = 15 * time.Second
+	closeStopPoll = 250 * time.Millisecond
+	// closeHostCallTimeout bounds each session-host call outside the exit
+	// wait (the first Live, StopLaunch, a re-read after a replaced launch,
+	// the live re-check before the DELETE): the host client honours only a
+	// context deadline, and a stalled host must not leave the row hidden.
+	closeHostCallTimeout = 10 * time.Second
+	// closeClearTimeout bounds each try of taking the mark back.
+	closeClearTimeout = 10 * time.Second
+
+	closeNotStoppedMessage = "The agent did not stop. Nothing was closed."
+	closeBusyMessage       = "This session is already closing."
+	closeGoneMessage       = "That session no longer exists."
+	closeFailedFormat      = "Could not clean up: %s. Nothing was removed."
+	closeLockedMessage     = "Another cleanup of this repository is still running. Nothing was removed."
+	closeInternalMessage   = "Your tower hit an internal error closing this session — check it there"
+	closeHiddenMessage     = "Your tower could not finish closing this session. It may stay hidden until the Mac app next starts."
+	// The phone-safe descriptions of a failed cleanup (closeFailedFormat):
+	// never the error's text, which can carry paths or SQLite's words.
+	closeFailedSlow        = "it took too long"
+	closeFailedOther       = "your tower hit an error"
+	closeLateMessage       = "Your tower did not finish closing this session in time — check it there"
+	closeUnreadableMessage = "Your tower could not read this session — try again"
+	closeMarkFailedMessage = "Your tower could not close this session — try again"
+	closeStopFailedMessage = "Your tower could not stop this session — check it there"
+
+	// The outcomes of an applied close (result.outcome).
+	closeOutcomeClosed = "closed"
+	closeOutcomeKept   = "kept"
+
+	// The reasons of the kept items the close adds itself — codes of
+	// sessioncleanup (reason_codes.json), which the phone has words for.
+	closeReasonProcessRunning = "process_running"
+	closeReasonProcessUnknown = "process_unknown"
+	closeReasonSessionInIt    = "session_in_it"
+	closeReasonCheckFailed    = "check_failed"
+)
+
+// ErrCloseRepositoryBusy is the cleanup's answer when another cleanup of
+// the same repository held its lock past the wait (Deps.SessionClose wraps
+// it): the phone gets closeLockedMessage.
+var ErrCloseRepositoryBusy = errors.New("another cleanup of this repository is still running")
+
+// waitClosePoll is one poll of a close's stop wait in production.
+func waitClosePoll(ctx context.Context) error {
+	t := time.NewTimer(closeStopPoll)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// sessionClose answers session_close; past the deadline it is held and its
+// outcome follows as the late echo.
+func (h *Handlers) sessionClose(ctx context.Context, r actions.Request) actions.Outcome {
+	return h.withLateOutcome(ctx, r, sessionCloseKind, closeLateMessage, func(ctx context.Context) actions.Outcome {
+		return h.closeSession(ctx, r)
+	})
+}
+
+// closeSession runs spec §4.3's steps: grant, row, one close per row, stop,
+// mark, cleanup, decide, tell the Desktop.
+func (h *Handlers) closeSession(ctx context.Context, r actions.Request) actions.Outcome {
+	sessionID, ok := entityID(r)
+	if !ok {
+		return failed(reasonInvalidParams, "session_close needs a session id")
+	}
+	device, linked, err := h.d.Store.Device(r.Device.String())
+	if err != nil {
+		return writeFailed("session_close: reading the device", err, grantsUnreadableMessage)
+	}
+	if !linked || !device.TypingAllowed {
+		return failed(reasonDeviceNotAllowed, h.withServerAllowStep(stopNotAllowedLead, r.Device, "typing"))
+	}
+	// One close per row, claimed before the row is read: a second close
+	// while the first runs — its mark already hides the row — is the
+	// conflict, not a missing session.
+	if !h.startClosing(sessionID) {
+		return failed(reasonConflict, closeBusyMessage)
+	}
+	defer h.endClosing(sessionID)
+	workbenchID, onBoard, err := h.closeTarget(ctx, sessionID)
+	if err != nil {
+		return writeFailed("session_close: reading the session", err, closeUnreadableMessage)
+	}
+	if !onBoard {
+		return failed(reasonNotFound, closeGoneMessage)
+	}
+	if refused, stopped := h.closeStop(ctx, sessionID); !stopped {
+		return refused
+	}
+	// The stamp is this close's own: the clear and the DELETE act only on it.
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	marked, err := h.d.DB.MarkTerminalDeleteRequested(ctx, sessionID, stamp)
+	if err != nil {
+		return writeFailed("session_close: marking the session", err, closeMarkFailedMessage)
+	}
+	if !marked {
+		// A Desktop delete marked it first: that delete owns the row.
+		return failed(reasonNotFound, closeGoneMessage)
+	}
+	return h.closeMarked(ctx, workbenchID, sessionID, stamp)
+}
+
+// closeMarked is the close past its mark: cleanup, decide, tell the
+// Desktop. A panic here never leaves the row hidden behind the mark: it is
+// recovered here (not re-panicked, so await's generic words never claim
+// less than happened), the mark taken back (only this close's stamp, so a
+// row already deleted stays deleted), and the answer says whether the row
+// is visible again.
+func (h *Handlers) closeMarked(ctx context.Context, workbenchID, sessionID int64, stamp string) (o actions.Outcome) {
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		// The value's type and the stack, never the value (FILES-01).
+		log.Printf("hub handlers: session_close panicked after the mark (%T)\n%s", p, debug.Stack())
+		if !h.clearCloseMark(sessionID, stamp) {
+			o = failed(reasonFailed, closeHiddenMessage)
+			return
+		}
+		o = failed(reasonFailed, closeInternalMessage)
+	}()
+	res, err := h.d.SessionClose(ctx, CloseRequest{WorkbenchID: workbenchID, SessionID: sessionID})
+	if err != nil {
+		log.Printf("hub handlers: %s", failureClass("session_close: cleaning up", err))
+		if !h.clearCloseMark(sessionID, stamp) {
+			return failed(reasonFailed, closeHiddenMessage)
+		}
+		return failed(reasonFailed, closeFailedText(err))
+	}
+	kept := res.Kept
+	if len(kept) == 0 {
+		kept = h.closeDelete(ctx, sessionID, stamp)
+		if kept == nil {
+			if h.d.SessionClosed != nil {
+				h.d.SessionClosed(workbenchID, sessionID)
+			}
+			return applied(map[string]any{"outcome": closeOutcomeClosed, "summary": res.Summary, "kept": []CloseItem{}})
+		}
+	}
+	if !h.clearCloseMark(sessionID, stamp) {
+		return failed(reasonFailed, closeHiddenMessage)
+	}
+	return applied(map[string]any{"outcome": closeOutcomeKept, "summary": res.Summary, "kept": kept})
+}
+
+// closeFailedText is the phone's words for a failed cleanup: the lock wait
+// its own sentence, else the spec's form with a safe description.
+func closeFailedText(err error) string {
+	switch {
+	case errors.Is(err, ErrCloseRepositoryBusy):
+		return closeLockedMessage
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Sprintf(closeFailedFormat, closeFailedSlow)
+	}
+	return fmt.Sprintf(closeFailedFormat, closeFailedOther)
+}
+
+// closeTarget is the workbench of a session on the board that is not being
+// deleted (boardSession's filter); ok false when there is none.
+func (h *Handlers) closeTarget(ctx context.Context, sessionID int64) (workbenchID int64, ok bool, err error) {
+	err = h.d.DB.QueryRowContext(ctx, `SELECT t.project_id FROM terminal_sessions t JOIN projects p ON p.id = t.project_id
+		WHERE t.id = ? AND t.kind IN `+agentkind.SQLKinds()+` AND t.`+db.NotDeletingSQL, sessionID).Scan(&workbenchID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return workbenchID, true, nil
+}
+
+// startClosing claims sessionID for this close; false when another close
+// of it runs in this hub.
+func (h *Handlers) startClosing(sessionID int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing[sessionID] {
+		return false
+	}
+	h.closing[sessionID] = true
+	return true
+}
+
+func (h *Handlers) endClosing(sessionID int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.closing, sessionID)
+}
+
+// closeStop stops the session's run and waits for it to exit. Each host
+// call before the stop is bounded on its own (closeHostCallTimeout); the
+// exit wait gets closeStopWait on the hub's Clock from the moment the stop
+// was accepted (spec: "within 15 s of the stop"), its polls what is left of
+// that. A stalled host ends at its bound, nothing marked. A launch
+// replaced before the stop reached it is stopped once more; a third one is
+// the owner's (the conflict refusal). stopped false carries the refusal;
+// nothing was marked.
+func (h *Handlers) closeStop(ctx context.Context, sessionID int64) (refused actions.Outcome, stopped bool) {
+	_, hostless := h.d.Sessions.(Hostless)
+	live, running, err := h.closeHostLive(ctx, sessionID)
+	if err != nil {
+		return writeFailed("session_close: reaching the session host", err, sessionHostUnreachableMessage), false
+	}
+	if !running || live.Exited {
+		return actions.Outcome{}, true
+	}
+	if hostless {
+		return failed(reasonSessionNotRunning, notRunningMessage), false
+	}
+	for attempt := 0; ; attempt++ {
+		sctx, cancel := context.WithTimeout(ctx, closeHostCallTimeout)
+		err = h.d.Sessions.StopLaunch(sctx, sessionID, live.Run)
+		cancel()
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrRunChanged) {
+			return writeFailed("session_close: stopping the session", err, closeStopFailedMessage), false
+		}
+		live, running, err = h.closeHostLive(ctx, sessionID)
+		if err != nil {
+			return writeFailed("session_close: reaching the session host", err, sessionHostUnreachableMessage), false
+		}
+		if !running || live.Exited {
+			return actions.Outcome{}, true
+		}
+		if attempt > 0 {
+			return failed(reasonConflict, closeNotStoppedMessage), false
+		}
+	}
+	return h.closeWaitExit(ctx, sessionID, h.d.Clock().Add(closeStopWait))
+}
+
+// closeHostLive is Live bounded by closeHostCallTimeout.
+func (h *Handlers) closeHostLive(ctx context.Context, sessionID int64) (LiveRun, bool, error) {
+	lctx, cancel := context.WithTimeout(ctx, closeHostCallTimeout)
+	defer cancel()
+	return h.d.Sessions.Live(lctx, sessionID) //nolint:wrapcheck // the caller names the step
+}
+
+// closeLive is Live with what is left until deadline as its deadline.
+func (h *Handlers) closeLive(ctx context.Context, sessionID int64, deadline time.Time) (LiveRun, bool, error) {
+	lctx, cancel := context.WithTimeout(ctx, deadline.Sub(h.d.Clock()))
+	defer cancel()
+	return h.d.Sessions.Live(lctx, sessionID) //nolint:wrapcheck // the caller names the step
+}
+
+// closeWaitExit polls Live until the run is gone or exited, until deadline
+// on the hub's Clock.
+func (h *Handlers) closeWaitExit(ctx context.Context, sessionID int64, deadline time.Time) (actions.Outcome, bool) {
+	for {
+		if !h.d.Clock().Before(deadline) {
+			return failed(reasonConflict, closeNotStoppedMessage), false
+		}
+		live, running, err := h.closeLive(ctx, sessionID, deadline)
+		if err != nil {
+			return writeFailed("session_close: reaching the session host", err, sessionHostUnreachableMessage), false
+		}
+		if !running || live.Exited {
+			return actions.Outcome{}, true
+		}
+		if err := h.closePoll(ctx); err != nil {
+			return failed(reasonConflict, closeNotStoppedMessage), false
+		}
+	}
+}
+
+// closeDelete deletes the cleaned row: nil when it went. A run that appeared
+// during the cleanup, a host that cannot say, or a mark no longer this
+// close's (a Mac Resume cleared or replaced it) keeps the row, named by the
+// returned item.
+func (h *Handlers) closeDelete(ctx context.Context, sessionID int64, stamp string) []CloseItem {
+	live, running, err := h.closeHostLive(ctx, sessionID)
+	if err != nil {
+		log.Printf("hub handlers: %s", failureClass("session_close: re-reading the session host", err))
+		return []CloseItem{{Kind: "process", Name: "agent", Reason: closeReasonProcessUnknown}}
+	}
+	if running && !live.Exited {
+		return []CloseItem{{Kind: "process", Name: "agent", Reason: closeReasonProcessRunning}}
+	}
+	deleted, err := h.d.DB.DeleteMarkedTerminalSession(ctx, sessionID, stamp)
+	if err != nil {
+		log.Printf("hub handlers: %s", failureClass("session_close: deleting the session", err))
+		return []CloseItem{{Kind: "session", Name: "session", Reason: closeReasonCheckFailed}}
+	}
+	if !deleted {
+		return []CloseItem{{Kind: "session", Name: "session", Reason: closeReasonSessionInIt}}
+	}
+	return nil
+}
+
+// clearCloseMark takes this close's mark back (only its own stamp), each
+// try on a context of its own, so the row is visible again even when the
+// close's context ended; a failed try is retried once. false when both
+// failed: the mark stays and the row stays hidden until the Desktop's
+// launch recovery of marked rows takes it over.
+func (h *Handlers) clearCloseMark(sessionID int64, stamp string) bool {
+	for range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), closeClearTimeout)
+		err := h.d.DB.ClearTerminalDeleteRequested(ctx, sessionID, stamp)
+		cancel()
+		if err == nil {
+			return true
+		}
+		log.Printf("hub handlers: %s", failureClass("session_close: clearing the mark", err))
+	}
+	return false
+}

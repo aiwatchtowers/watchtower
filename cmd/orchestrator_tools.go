@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
@@ -47,7 +48,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		WakeLearner: func() { watchmanLearnerWake(quiet, cfg) },
 		Run: func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error) {
 			// The dial-only list first: a read never starts a session host.
-			live, err := liveRows(portOf().Runs(ctx))
+			live, err := sessioncleanup.LiveRows(portOf().Runs(ctx))
 			if err != nil || !live[sessionID] {
 				return askanswer.LiveRun{}, false, err
 			}
