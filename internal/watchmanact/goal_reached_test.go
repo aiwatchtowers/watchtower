@@ -460,3 +460,21 @@ func TestGoalReached_PushAfterJournalLandingHolds(t *testing.T) {
 	e.gh.remote = "h0"
 	require.True(t, e.reached())
 }
+
+// A task's branch is found on its session even when more than
+// judgeSessionsMax newer sessions worked on the goal: the prompt's trimmed
+// list does not decide whether a review converged.
+func TestGoalReached_TaskBranchFromAnOldSession(t *testing.T) {
+	e := newJudgeEnv(t)
+	task := e.task("in_review")
+	e.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, worktree_branch, last_active_at)
+		VALUES (?, 'claude', 'Task', '/tmp/acme', 'uuid-task', ?, 'task/export', '2026-01-01T00:00:00Z')`, e.wb, task)
+	for i := range judgeSessionsMax + 1 {
+		e.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, last_active_at)
+			VALUES (?, 'claude', 'Other', '/tmp/acme', ?, ?, '2026-12-10T00:00:00Z')`, e.wb, "uuid-"+strconv.Itoa(i), e.target)
+	}
+	e.exec(`UPDATE terminal_sessions SET last_active_at = '2026-12-10T00:00:00Z' WHERE id = ?`, e.session)
+	e.gh.pr = openPR("h1")
+	e.round("h1", "sent", "approved")
+	require.True(t, e.reached(), "the oldest session still names the task's branch")
+}

@@ -179,7 +179,7 @@ func (r *judgeRun) convergedPR(ctx context.Context, p planState, t db.Target) (*
 	}
 	branch, folder := strings.TrimSpace(t.Branch), t.WorkbenchFolderID
 	if branch == "" && t.PR == "" {
-		for _, s := range p.sessions { // the newest last
+		for _, s := range p.workers { // the newest last
 			if s.TargetID == int64(t.ID) && s.Branch != "" {
 				branch, folder = s.Branch, s.FolderID
 			}
