@@ -32,10 +32,16 @@ final class WatchmanFeedbackModelTests: XCTestCase {
 
     private let decision = WatchmanSession.Decision(itemID: 7, messageID: 91, sessionID: 412, question: "Which cache?", choice: "SQLite")
 
-    private func row(_ sent: Sent, _ state: PendingAction.State = .pending, message: String? = nil, delivery: Delivery? = nil) -> PendingAction {
+    private func row(
+        _ sent: Sent,
+        _ state: PendingAction.State = .pending,
+        message: String? = nil,
+        delivery: Delivery? = nil,
+        result: [String: JSONValue]? = nil
+    ) -> PendingAction {
         PendingAction(
             id: sent.id, action: action(sent), entityRecordName: sent.entity, createdAt: Date(timeIntervalSince1970: 1_765_000_000),
-            state: state, errorMessage: message, reason: state == .failed && delivery == nil ? .conflict : nil, result: nil,
+            state: state, errorMessage: message, reason: state == .failed && delivery == nil ? .conflict : nil, result: result,
             echoStatus: nil, actionSeq: nil, epoch: nil, delivery: delivery, undeliveredReason: nil)
     }
 
@@ -205,6 +211,32 @@ final class WatchmanFeedbackModelTests: XCTestCase {
         // The dismissed row, still in the outbox a moment, is not shown again.
         model.receive(rows: [row(first, .failed, message: "You already judged this decision")])
         XCTAssertNil(model.state(of: 7))
+    }
+
+    /// #2732 S4: the tower refused the judgement as judged already (or not judgeable) while the replica still shows
+    /// the decision new: OK and Correct… stay off — Dismiss too — until the record catches up.
+    func testRefusedAsJudgedKeepsTheButtonsOffUntilTheRecordCatchesUp() async throws {
+        for code in ["judged", "not_judgeable"] {
+            let model = WatchmanFeedbackModel(link: .init(
+                send: { [weak self] id, kind, entity, params in self?.sent.append(Sent(id: id, kind: kind, entity: entity, params: params)) },
+                dismiss: { _ in }, sendError: { _ in "Not sent" }, undelivered: { "Not delivered" }))
+            sent = []
+            model.receive(records: [record()])
+            model.approve(decision)
+            await model.sending?.value
+            let first = try XCTUnwrap(sent.first)
+            model.receive(rows: [row(first, .failed, message: "Refused", result: ["code": .string(code)])])
+            XCTAssertFalse(model.canJudge(decision), "\(code): the replica still shows it new")
+            model.dismissProblem(7)
+            model.receive(records: [record()])
+            XCTAssertFalse(model.canJudge(decision), "\(code): Dismiss does not open it while the record lags")
+            model.approve(decision)
+            XCTAssertEqual(sent.count, 1, "\(code): nothing sent again")
+
+            model.receive(records: [record(feedback: "ok")])
+            model.receive(records: [record()])
+            XCTAssertTrue(model.canJudge(decision), "\(code): a record that caught up ends the hold")
+        }
     }
 
     func testSendThatThrowsFailsWithoutARow() async {

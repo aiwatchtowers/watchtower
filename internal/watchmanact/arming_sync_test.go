@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -179,4 +181,56 @@ func TestSyncArming_HooksFailed(t *testing.T) {
 			assert.Len(t, res.Sync.Armed, 1)
 		})
 	}
+}
+
+// A take-back whose restore is delayed past a concurrent hand-over never
+// strips the hooks that hand-over installs: the restore decides and acts
+// under the hooks lock, so the hand-over's install waits for it and lands
+// after it.
+func TestTakeBack_DelayedRestoreKeepsConcurrentHandOversHooks(t *testing.T) {
+	r := newArmingRig(t)
+	r.handOver(t)
+	// The undo's commit is signalled from its Sync, which runs after it.
+	committed := make(chan struct{})
+	signal := sync.OnceFunc(func() { close(committed) })
+	again := r.deps
+	again.Sync = func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
+		signal()
+		return SyncArming(ctx, r.ws, r.d, before, nil)
+	}
+	// One concurrent hand-over only (the hand-over's own restore runs the
+	// seam again), so a single goroutine sends on done.
+	done := make(chan error, 1)
+	var once sync.Once
+	fired := false
+	afterRestoreRead = func() {
+		// Every restore decides under the hooks lock: the take-back's and
+		// the hand-over's own.
+		unlock, acquired, err := fsutil.TryLockFile(filepath.Join(r.ws, "watchman", "hooks.lock"))
+		assert.NoError(t, err)
+		if acquired {
+			unlock() // never keep the lock: the restores and the hand-over need it
+		}
+		assert.False(t, acquired, "the restore decides under the hooks lock")
+		once.Do(func() {
+			fired = true
+			go func() {
+				_, err := watchmangoal.UndoTakeBack(context.Background(), again, r.session, time.Time{})
+				done <- err
+			}()
+			// The take-back's restore stays paused after its read until the
+			// hand-over has committed: the interleaving under test, every run.
+			select {
+			case <-committed:
+			case err := <-done: // the hand-over failed before its commit
+				done <- err
+			}
+		})
+	}
+	t.Cleanup(func() { afterRestoreRead = func() {} })
+	_, err := watchmangoal.TakeBack(context.Background(), r.deps, r.session, "owner_ui")
+	require.NoError(t, err)
+	require.True(t, fired, "the take-back's restore ran the seam")
+	require.NoError(t, <-done)
+	assert.Equal(t, HooksDir(r.ws), r.hooksPath(), "the hand-over's hooks stay")
 }

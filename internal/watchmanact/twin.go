@@ -505,6 +505,17 @@ func (j *job) finishParked(ctx context.Context, o db.WatchmanOutcome) {
 		if err := j.parkStillOwnTx(tx); err != nil {
 			return err
 		}
+		if o.ParkReason == reasonReviewNotQueued {
+			// Queued since the last read: not "never queued" — the item
+			// goes back and waits for that review on the normal path.
+			var queued bool
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM spec_reviews WHERE ask_id = ?)`, j.it.RefID).Scan(&queued); err != nil {
+				return fmt.Errorf("re-reading the spec review before the park: %w", err)
+			}
+			if queued {
+				return errReviewQueued
+			}
+		}
 		return j.finishTx(tx, o)
 	})
 	j.parkSettled(ctx, err, o)
@@ -539,7 +550,8 @@ func (j *job) parkStillOwnTx(tx *sql.Tx) error {
 
 // parkSettled settles a park's write: written → the session is told; the
 // owner first (an ask closed: the lost-race path, WATCHMAN-02; a review key
-// moved: owner_first) → nothing told; a kind changed → released; another
+// moved: owner_first) → nothing told; a kind changed or a review queued
+// since a "never queued" park was chosen → released; another
 // failure is logged (finishAlone's rule).
 func (j *job) parkSettled(ctx context.Context, err error, o db.WatchmanOutcome) {
 	switch {
@@ -549,7 +561,7 @@ func (j *job) parkSettled(ctx context.Context, err error, o db.WatchmanOutcome) 
 		j.lostRace(o)
 	case errors.Is(err, errReviewKeyMoved):
 		j.finishAlone(j.outcome(OutcomeOwnerFirst))
-	case errors.Is(err, errKindChanged):
+	case errors.Is(err, errKindChanged), errors.Is(err, errReviewQueued):
 		j.release()
 	default:
 		log.Printf("watchman twin: item %d: finishing: %v", j.it.ID, err)
@@ -557,6 +569,9 @@ func (j *job) parkSettled(ctx context.Context, err error, o db.WatchmanOutcome) 
 }
 
 var (
+	// errReviewQueued: a document's review was queued after the twin read
+	// it missing and before its "never queued" park was written.
+	errReviewQueued = errors.New("the document's review was queued meanwhile")
 	// errAskClosed: a document review's ask was answered or withdrawn
 	// before its park was written.
 	errAskClosed = errors.New("the review's ask is no longer open")

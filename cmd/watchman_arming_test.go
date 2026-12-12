@@ -339,6 +339,107 @@ func TestWatchmanArm_RefusesWhatCannotBeArmed(t *testing.T) {
 	assert.Empty(t, armingRows(t))
 }
 
+// A session that finishes (or moves to another workbench) after the arm
+// read it, before the write transaction, is refused there: nothing is
+// armed and the CLI does not report success.
+func TestWatchmanArm_SessionFinishedDuringPreparation(t *testing.T) {
+	for _, change := range []string{
+		`UPDATE terminal_sessions SET finished_at = '2026-11-01T10:00:00.000Z' WHERE id = ?`,
+		`UPDATE terminal_sessions SET project_id = NULL WHERE id = ?`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			wb, _ := watchmanFixture(t)
+			s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+			var path string
+			d := openAgentsTestMain(t, &path)
+			watchmanArmBeforeWrite = func() {
+				_, err := d.Exec(change, s1)
+				require.NoError(t, err)
+			}
+			t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+			r, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json")
+			require.Error(t, err, out)
+			assert.Contains(t, err.Error(), "no longer a running workbench agent session")
+			assert.False(t, r.OK)
+			assert.Empty(t, armingRows(t))
+		})
+	}
+}
+
+// TestWatchmanArm_AllRunningDropsASessionFinishedDuringPreparation (#2732
+// fix round 1 R3): with --all-running --only, a confirmed session that ends
+// between the preparation and the write is reported in dropped and the rest
+// are armed; when every one ended, nothing is armed and all are dropped.
+func TestWatchmanArm_AllRunningDropsASessionFinishedDuringPreparation(t *testing.T) {
+	const finish = `UPDATE terminal_sessions SET finished_at = '2026-11-01T10:00:00.000Z' WHERE id = ?`
+	t.Run("one of two", func(t *testing.T) {
+		wb, _ := watchmanFixture(t)
+		s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		s2, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		watchmanArmBeforeWrite = func() {
+			_, err := d.Exec(finish, s2)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+		only := strconv.FormatInt(s1, 10) + "," + strconv.FormatInt(s2, 10)
+		r, out, err := armCLI(t, "arm", "--all-running", "--only", only, "--json")
+		require.NoError(t, err, out)
+		assert.True(t, r.OK)
+		assert.Equal(t, []int64{s1}, r.Sessions, out)
+		assert.Equal(t, []int64{s2}, r.Dropped, out)
+		rows := armingRows(t)
+		require.Len(t, rows, 1)
+		assert.Equal(t, s1, rows[0].RefID)
+	})
+	// #2732 fix round 2 Q2: a workbench whose only confirmed session was
+	// dropped is not turned on: neither Watchman learning nor Agent
+	// analytics, and the first-time flag follows the workbenches armed.
+	t.Run("a workbench left without a session", func(t *testing.T) {
+		wb, _ := watchmanFixture(t)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		other, err := d.CreateWorkbench("second", t.TempDir())
+		require.NoError(t, err)
+		s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		s2, _ := armSession(t, other, "claude", goalTarget(t, other), false)
+		watchmanArmBeforeWrite = func() {
+			_, err := d.Exec(finish, s2)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+		only := strconv.FormatInt(s1, 10) + "," + strconv.FormatInt(s2, 10)
+		r, out, err := armCLI(t, "arm", "--all-running", "--only", only, "--json")
+		require.NoError(t, err, out)
+		assert.Equal(t, []int64{s1}, r.Sessions, out)
+		assert.Equal(t, []int64{s2}, r.Dropped, out)
+		enabled, _, analytics := watchmanState(t, wb)
+		assert.True(t, enabled, "the armed session's workbench is turned on")
+		assert.True(t, analytics)
+		enabled, _, analytics = watchmanState(t, other)
+		assert.False(t, enabled, "the dropped session's workbench stays off")
+		assert.False(t, analytics)
+	})
+	t.Run("all of them", func(t *testing.T) {
+		wb, _ := watchmanFixture(t)
+		s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		watchmanArmBeforeWrite = func() {
+			_, err := d.Exec(finish, s1)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+		r, out, err := armCLI(t, "arm", "--all-running", "--only", strconv.FormatInt(s1, 10), "--json")
+		require.Error(t, err, out)
+		assert.False(t, r.OK)
+		assert.Equal(t, errNoConfirmedSession.Error(), r.Error)
+		assert.Equal(t, []int64{s1}, r.Dropped, out)
+		assert.Empty(t, armingRows(t))
+	})
+}
+
 func TestWatchmanArm_CheckWritesNothing(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	s1, _ := armSession(t, wb, "claude", nil, false)

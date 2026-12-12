@@ -116,6 +116,13 @@ final class WatchmanJournalViewModel {
         case failed(String)
     }
 
+    /// What became of the courier's line: where it went, or cut off mid-way (`SessionLineDelivery.wasCutOff`) — it
+    /// may or may not be in the prompt, so it is not counted sent.
+    enum CourierOutcome: Equatable {
+        case delivered(SessionLineDelivery.Delivery)
+        case cutOff
+    }
+
     /// What the journal's actions reach beyond its own reads. `write` runs
     /// one feedback write and says whether it wrote; `undo` sends Undo on a
     /// relevance close to Go (`watchman.undo_relevance`: the task's status is
@@ -137,13 +144,16 @@ final class WatchmanJournalViewModel {
         /// (`SessionLineDelivery.hostRunsSettled`); the phones that may type into sessions now (PROJ-16's grant, by
         /// hub device id); and its line into a live session — never the clipboard, never a new session, and a held
         /// line is not kept in the session's queue (the next sweep tries it again, after the grant is read again).
-        /// `courierDeliver`'s `mayType` reads the grant again after the session's state read, the last await before
-        /// the paste; false types nothing (#2811).
+        /// `courierDeliver`'s `mayType` reads the grant again after the session's first state read; false types
+        /// nothing (#2811). What remains before the paste is the state re-read after it (for a hosted session up to the
+        /// host's list reply, `SessionHostClient.replyTimeout`, 2 s) and the hosted handoff — accepted, since reading
+        /// the grant once more would reopen the prompt window.
         var settled: @MainActor () -> Bool = { false }
         var typingDevices: @Sendable () async throws -> Set<String> = { [] }
+        /// `.cutOff`: the line was cut off mid-way and may be in the prompt, so it is never counted sent (#2732 S2).
         var courierDeliver: @MainActor (
             _ line: String, _ itemID: Int64, _ sessionID: Int64, _ mayType: @escaping SessionLineDelivery.FreshCheck
-        ) async -> SessionLineDelivery.Delivery = { _, _, _, _ in .noSession }
+        ) async -> CourierOutcome = { _, _, _, _ in .delivered(.noSession) }
         /// The session's current run (`TerminalCenter.runs`); nil = none. A line held in one run never goes into
         /// another (PROJ-16's held-line rule, #2732 J3).
         var sessionRun: @MainActor (_ sessionID: Int64) -> Int? = { _ in nil }
@@ -768,12 +778,22 @@ final class WatchmanJournalViewModel {
         let line = WatchmanJournalCopy.correctionLine(item, text: item.feedbackText)
         // Why the grant read inside the delivery refused the line; nil = it went on.
         var refusal: String?
-        let delivery = await actions.courierDeliver(line, item.id, item.sessionID) { [actions] in
+        let outcome = await actions.courierDeliver(line, item.id, item.sessionID) { [actions] in
             refusal = await Self.grantRefusal(item.feedbackDevice, actions.typingDevices)
             return refusal == nil
         }
+        await courierSettle(item, outcome, refusal: refusal, run: run)
+    }
+
+    /// What the courier's line came to: sent, held for the next sweep, or Not sent with its reason (`refusal` is the
+    /// grant re-read's, when that stopped it).
+    private func courierSettle(_ item: WatchmanItem, _ outcome: CourierOutcome, refusal: String?, run: Int?) async {
         // The grant went or could not be read during the delivery's state read: nothing was typed (#2811).
         if let refusal { return await courierFailed(item.id, refusal) }
+        guard case let .delivered(delivery) = outcome else {
+            // Cut off mid-way: maybe in the prompt, maybe not — never stamped sent; the owner looks (#2732 S2).
+            return await courierFailed(item.id, WatchmanJournalCopy.cutOff(item.sessionID))
+        }
         switch delivery {
         case .submitted, .typed:
             if let sent = Self.sentText(delivery, sessionID: item.sessionID) { sends[item.id] = .done(sent) }
@@ -788,7 +808,7 @@ final class WatchmanJournalViewModel {
         }
     }
 
-    /// The grant read again inside the delivery, after its last await (`courierDeliver`'s `mayType`): why it
+    /// The grant read again inside the delivery, after its first state read (`courierDeliver`'s `mayType`): why it
     /// refuses the line, nil = it goes on.
     private static func grantRefusal(
         _ device: String, _ typingDevices: @Sendable () async throws -> Set<String>

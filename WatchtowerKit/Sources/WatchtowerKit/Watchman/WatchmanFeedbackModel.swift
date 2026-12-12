@@ -60,6 +60,10 @@ public final class WatchmanFeedbackModel {
     private var entries: [Int64: Entry] = [:]
     /// The decisions the records show, by item: a refusal of any other is a stray.
     private var shownItems: Set<Int64> = []
+    /// Decisions the tower refused as judged already or not judgeable (`conflict` codes `judged`/`not_judgeable`):
+    /// OK and Correct… stay off until the record shows them judged (or not judgeable), Dismiss or not — a judgement
+    /// sent before that is only refused again.
+    private var settledElsewhere: Set<Int64> = []
     /// Each decision's session, as the decision names it, else from the first record that showed it; kept after
     /// the record drops the decision (a Take back), so a stray refusal is drawn over its own session only.
     private var itemSessions: [Int64: Int64] = [:]
@@ -85,7 +89,7 @@ public final class WatchmanFeedbackModel {
 
     /// OK and Correct… are offered on a twin's decision nobody judged, with nothing from here on its way.
     public func canJudge(_ decision: WatchmanSession.Decision) -> Bool {
-        guard decision.isNew else { return false }
+        guard decision.isNew, !settledElsewhere.contains(decision.itemID) else { return false }
         if case .failed? = entries[decision.itemID]?.state { return true }
         return entries[decision.itemID] == nil
     }
@@ -207,6 +211,9 @@ public final class WatchmanFeedbackModel {
                 if itemSessions[decision.itemID] != session { itemSessions[decision.itemID] = session }
             }
         }
+        for decision in decisions where !decision.isNew {
+            settledElsewhere.remove(decision.itemID)
+        }
         for decision in decisions where !decision.feedback.isEmpty {
             guard let entry = entries[decision.itemID] else { continue }
             if case .failed = entry.state { continue }
@@ -248,6 +255,9 @@ public final class WatchmanFeedbackModel {
         }
         // A judgement still on its way here is newer than any row; rows arrive oldest first.
         if let entry = entries[itemID], entry.id != row.id, !entry.isRow { return }
+        if row.reason == .conflict, case let .string(code)? = row.result?["code"], code == "judged" || code == "not_judgeable" {
+            settledElsewhere.insert(itemID)
+        }
         let undelivered = row.delivery == .undelivered || row.undeliveredReason != nil
         let text = undelivered ? link.undelivered() : row.failureText(fallback: WatchmanText.notDone)
         entries[itemID] = Entry(id: row.id, state: .failed(text), isRow: true)

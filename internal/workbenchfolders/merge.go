@@ -287,8 +287,9 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 // dedupe, though into's missing row is not the loosest for every key: a
 // missing auto_merge or review row means the owner did not choose yet, which
 // a new hand-over asks for (decision 53, WATCHMAN-09). A review left to
-// Watchman is dropped for that reason; a lone auto_merge still moves, so the
-// merged bench counts as chosen (left as is until the owner rules on it).
+// Watchman is dropped for that reason, and so is a lone auto_merge "all"
+// (Watchman merges everything): the surviving bench is asked again (ask
+// #2360). A lone "off" or "umbrella" still moves.
 func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, f.updated_at, i.value FROM watchman_project_settings f
 		JOIN watchman_project_settings i ON i.workbench_id = ? AND i.key = f.key
@@ -324,10 +325,14 @@ func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64)
 			return err
 		}
 	}
+	lone := map[string]string{"auto_merge": "all"}
 	for _, key := range db.WatchmanReviewKeys {
+		lone[key] = "watchman"
+	}
+	for key, value := range lone {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchman_project_settings
-			WHERE workbench_id = ?1 AND key = ?2 AND value = 'watchman'
-				AND NOT EXISTS (SELECT 1 FROM watchman_project_settings i WHERE i.workbench_id = ?3 AND i.key = ?2)`, from, key, into); err != nil {
+			WHERE workbench_id = ?1 AND key = ?2 AND value = ?4
+				AND NOT EXISTS (SELECT 1 FROM watchman_project_settings i WHERE i.workbench_id = ?3 AND i.key = ?2)`, from, key, into, value); err != nil {
 			return err
 		}
 	}

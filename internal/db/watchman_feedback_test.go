@@ -144,3 +144,14 @@ func TestWatchmanItemFeedback_SamePredicateAsTheDesktop(t *testing.T) {
 	assert.Contains(t, flat, `undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"`)
 	assert.Contains(t, flat, `judgeableSQL = "`+WatchmanTwinDecisionSQL+`"`)
 }
+
+// 00229's down drops both columns it adds, and its up brings them back.
+func TestMigration00229_UpDown(t *testing.T) {
+	d := openTestDB(t)
+	const cols = `SELECT COUNT(*) FROM pragma_table_info('watchman_items') WHERE name IN ('feedback_device', 'correction_problem')`
+	assert.Equal(t, 2, countRows(t, d, cols))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 228))
+	assert.Zero(t, countRows(t, d, cols))
+	require.NoError(t, gooseUpTo(d.DB, "migrations", 229))
+	assert.Equal(t, 2, countRows(t, d, cols))
+}

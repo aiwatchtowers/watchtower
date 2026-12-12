@@ -33,6 +33,8 @@ final class WatchmanCorrectTests: XCTestCase {
         /// The launch's reattach of the session host's runs is done.
         var settled = true
         var courierDelivery: SessionLineDelivery.Delivery = .submitted
+        /// The courier's line was cut off mid-way (the session host lost): it may be in the prompt.
+        var courierCutOff = false
         /// The session's run now (`Actions.sessionRun`).
         var run: Int? = 1
         /// Runs after each courier line (a grant revoked, a run restarted between two tries).
@@ -127,12 +129,12 @@ final class WatchmanCorrectTests: XCTestCase {
                 recorder.calls.append("courier")
                 recorder.courierLines.append((line, itemID, sessionID))
                 defer { recorder.afterCourier?() }
-                guard live else { return .noSession }
+                guard live else { return .delivered(.noSession) }
                 // As `SessionLineDelivery` does: the grant is read again after the session-state await, right
                 // before the paste; refused, the line leaves the queue untyped.
                 recorder.duringDelivery?()
-                guard await mayType() else { return .noSession }
-                return recorder.courierDelivery
+                guard await mayType() else { return .delivered(.noSession) }
+                return recorder.courierCutOff ? .cutOff : .delivered(recorder.courierDelivery)
             },
             sessionRun: { _ in recorder.run }
         )
@@ -1109,6 +1111,22 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.starts.count, 1, "the owner's Retry may start one")
     }
 
+    /// #2732 S2: a line cut off mid-way (the session host lost during the paste) may or may not be in the prompt:
+    /// never stamped sent — Not sent with the reason, which the phone gets too; Retry is the owner's.
+    func testACutOffCourierLineIsNotStampedSent() async {
+        let recorder = Recorder()
+        recorder.courierCutOff = true
+        let vm = model([phoneCorrection], recorder: recorder,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.calls, ["courier", "write"])
+        XCTAssertEqual(recorder.writes,
+                       [.correctionProblem(1826, "the line to session 3 was cut off and may be in its prompt")])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine,
+                       "Not sent — the line to session 3 was cut off and may be in its prompt")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+    }
+
     /// H2: a session without bracketed paste gets nothing from the courier: Not sent with Retry, never "On the
     /// clipboard" (the courier asks for no copy, `copyingWithoutPaste: false`).
     func testWithoutPasteItIsNotSent() async {
@@ -1121,6 +1139,20 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "its session cannot take a pasted line")])
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — its session cannot take a pasted line")
         XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+    }
+
+    /// #2732 fix round 2 Q1: a phone's correction whose stored reason keeps the sweep off it (R2) shows that reason
+    /// with Retry after a relaunch, inside the courier's window too — never Sending.
+    func testAStoredReasonAfterARelaunchIsNotSentWithRetry() async {
+        let recorder = Recorder()
+        let cut = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"),
+                       device: "phone-a", problem: "the line to session 3 was cut off and may be in its prompt")
+        let vm = model([cut], recorder: recorder)
+        XCTAssertEqual(vm.page?.decided.first?.sendLine,
+                       "Not sent — the line to session 3 was cut off and may be in its prompt")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+        await vm.retrySend(1826)
+        XCTAssertEqual(recorder.lines.first?.line.hasSuffix("My correction: Global."), true)
     }
 
     /// H2: a correction written on this Mac and left unsent (the app quit first) is never the courier's: the card

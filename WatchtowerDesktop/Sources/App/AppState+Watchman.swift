@@ -139,7 +139,7 @@ extension AppState {
             },
             courierDeliver: { [weak self] line, itemID, sessionID, mayType in
                 guard let self, let delivery = sessionLineDelivery,
-                      let control = workbenchesViewModel?.sessionControl else { return .noSession }
+                      let control = workbenchesViewModel?.sessionControl else { return .delivered(.noSession) }
                 return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
                                               control: control, center: terminalCenter, mayType: mayType)
             },
@@ -151,8 +151,11 @@ extension AppState {
     /// PROJ-16's condition (2) as a phone's line (`SessionControl.phoneLineGate`, by the agent of the session's row
     /// in `center`, which a launch reattach fills even for a workbench never opened; none = the strict check). A held or
     /// queued line leaves the session's queue: the courier's next sweep tries it again, after it reads the phone's
-    /// grant again. `mayType` reads that grant once more after the session's state read, the last await before the
-    /// paste, so a grant revoked during it types nothing (#2811).
+    /// grant again. `mayType` reads that grant once more after the session's first state read, so a grant revoked
+    /// during it types nothing (#2811). The window left is the state re-read after the grant read — for a hosted
+    /// session that waits for the host's list reply (`SessionHostClient.replyTimeout`, 2 s) — plus the hosted
+    /// handoff before the paste (accepted: reading the grant again would reopen the prompt window). A line cut off
+    /// mid-way is `.cutOff`, never sent (#2732 S2).
     static func courierLine(
         _ line: String,
         itemID: Int64,
@@ -161,13 +164,15 @@ extension AppState {
         control: SessionControl,
         center: TerminalCenter,
         mayType: @escaping SessionLineDelivery.FreshCheck
-    ) async -> SessionLineDelivery.Delivery {
+    ) async -> WatchmanJournalViewModel.CourierOutcome {
         let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
         let agent: @MainActor () -> AgentKind? = { [weak center] in center?.agent(of: sessionID) }
+        let noHeldEvents: (SessionLineDelivery.HeldEvent) -> Void = { _ in }
         let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
-                                              freshCheck: mayType, copyingWithoutPaste: false) { _ in }
+                                              freshCheck: mayType, copyingWithoutPaste: false,
+                                              onHeldEvent: noHeldEvents)
         if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
-        return sent
+        return sent == .typed && delivery.wasCutOff(key) ? .cutOff : .delivered(sent)
     }
 
     /// The journal's Undo: one press per item (`watchman.undo_relevance:<id>`,

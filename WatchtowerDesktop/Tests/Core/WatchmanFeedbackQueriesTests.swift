@@ -274,6 +274,28 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         XCTAssertEqual(unsent.first?.feedbackDevice, "phone-a")
     }
 
+    /// #2732 fix round 1 R2: a correction with a stored reason was tried by an earlier run — a cut-off one may already
+    /// be in the agent's prompt — so the courier never sweeps it again after a relaunch; only the owner's Retry sends
+    /// it. One never tried (no reason) is still swept.
+    func testUnsentCorrectionsLeaveOutTheOnesWithAStoredReason() throws {
+        let queue = try TestDatabase.create()
+        let (tried, untried) = try queue.write { db in
+            let tried = try item(db), untried = try item(db)
+            for id in [tried, untried] {
+                _ = try WatchmanFeedbackQueries.correct(db, itemID: id, text: "Fix", now: second.addingTimeInterval(60))
+            }
+            _ = try WatchmanFeedbackQueries.correctionProblem(
+                db, itemID: tried, reason: "the line to session 3 was cut off and may be in its prompt")
+            return (tried, untried)
+        }
+        try queue.write { try $0.execute(sql: "UPDATE watchman_items SET feedback_device = 'phone-a'") }
+        let sweep = try queue.read {
+            try WatchmanJournalQueries.unsentSweep($0, since: self.second, tried: [], held: [], limit: 20)
+        }
+        XCTAssertEqual(sweep.fresh.map(\.id), [untried])
+        XCTAssertFalse(sweep.fresh.contains { $0.id == tried })
+    }
+
     /// #2811 (P2): a phone's correction whose failure is already stored is not the courier's after a relaunch (only
     /// the owner's Retry sends it again); the journal's rows carry the stored reason for its Not sent.
     func testUnsentCorrectionsLeaveOutOnesWithAStoredProblem() throws {
