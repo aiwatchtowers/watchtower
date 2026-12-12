@@ -36,6 +36,9 @@ var watchmanReviewOrder = []string{"review_design", "review_spec", "review_plan"
 // The refusals of a hand-over on a project without its review choices, worded
 // as the owner reads them.
 var (
+	// ErrAutoMergeUnset: a new hand-over on a project that has not chosen who
+	// merges, and does not choose it either.
+	ErrAutoMergeUnset = errors.New("Choose who merges first") //nolint:staticcheck // ST1005: shown to the owner as is
 	// ErrReviewsUnset: a choice is neither stored nor given.
 	ErrReviewsUnset = errors.New("Choose who approves the design, the spec and the plan first") //nolint:staticcheck // ST1005: shown to the owner as is
 	// ErrReviewsChanged: the project stored another choice than the one given.

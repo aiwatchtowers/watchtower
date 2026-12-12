@@ -534,7 +534,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	for i := range rows {
 		rows[i].ArmedAt, rows[i].ArmedBy = now, "cli"
 	}
-	// The goals and the review choices are checked again there: a session may
+	// The goals and the merge and review choices are checked again there: a session may
 	// have moved to another target since watchmanArmGoal, a choice may be gone. Watchman is turned on in the same
 	// transaction, so a refused arm leaves it off.
 	var changed bool
@@ -544,6 +544,9 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 			return err
 		}
 		if err := watchmanNeedGoals(tx, rows); err != nil {
+			return err
+		}
+		if err := watchmanNeedMerge(cmd.Context(), tx, rows); err != nil {
 			return err
 		}
 		if err := watchmanNeedReviews(cmd.Context(), tx, rows); err != nil {
@@ -571,7 +574,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 // session is on another target than the file names, or whose goal was
 // written since its revision, an arm of anything without a goal (spec
 // 2026-12-09-watchman-mode-design §4), and a new one on a project without
-// the review choices (HandOver checks those of a hand-over). targets are the rows' targets.
+// the merge and review choices (HandOver checks those of a hand-over). targets are the rows' targets.
 func watchmanArmGoal(ctx context.Context, database *db.DB, rows []db.WatchmanArming, targets []int64, handOver *watchmangoal.HandOverRequest,
 	out *watchmanArmJSON) error {
 	if !watchmanArmFlagAllRunning {
@@ -597,6 +600,9 @@ func watchmanArmGoal(ctx context.Context, database *db.DB, rows []db.WatchmanArm
 	if err := watchmanNeedGoals(database, rows); err != nil {
 		return err
 	}
+	if err := watchmanNeedMerge(ctx, database, rows); err != nil {
+		return err
+	}
 	return watchmanNeedReviews(ctx, database, rows)
 }
 
@@ -611,6 +617,21 @@ func watchmanNeedGoals(q watchmangoal.Querier, rows []db.WatchmanArming) error {
 		return watchmangoal.ErrEmpty
 	}
 	return fmt.Errorf("%w; sessions without one: %s", watchmangoal.ErrEmpty, idList(without))
+}
+
+// watchmanNeedMerge is ErrAutoMergeUnset when any of the rows is a new
+// hand-over on a project whose owner did not choose who merges; with
+// --all-running it names the sessions. It is checked before the review
+// choices, as the hand-over sheet asks who merges first.
+func watchmanNeedMerge(ctx context.Context, q db.Querier, rows []db.WatchmanArming) error {
+	without, err := watchmangoal.WithoutMergeChoice(ctx, q, rows)
+	if err != nil || len(without) == 0 {
+		return err
+	}
+	if !watchmanArmFlagAllRunning {
+		return watchmangoal.ErrAutoMergeUnset
+	}
+	return fmt.Errorf("%w; sessions of projects without a choice: %s", watchmangoal.ErrAutoMergeUnset, idList(without))
 }
 
 // watchmanNeedReviews is ErrReviewsUnset when any of the rows is a new

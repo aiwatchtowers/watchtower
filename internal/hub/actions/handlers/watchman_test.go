@@ -87,10 +87,11 @@ func (e *watchmanEnv) act(kind string, entity int64, params map[string]any) acti
 	return e.h.watchmanKinds()[kind](context.Background(), e.request(kind, &entity, params))
 }
 
-// goalOf is a hand-over's params, with the review choices a new one needs.
+// goalOf is a hand-over's params, with who merges and the review choices a
+// new one needs.
 func goalOf(target int64, revision int) map[string]any {
 	return map[string]any{"target_id": target, "goal": "Ship it", "criteria": []string{"Tests pass"}, "revision": revision,
-		"reviews": map[string]string{"design": "me", "spec": "me", "plan": "watchman"}}
+		"auto_merge": "all", "reviews": map[string]string{"design": "me", "spec": "me", "plan": "watchman"}}
 }
 
 // reviewRows is the env's stored review choices, "key=value" in key order.
@@ -205,6 +206,35 @@ func TestHubWatchmanHandOver_OriginPhone(t *testing.T) {
 	if e.count(`SELECT COUNT(*) FROM watchman_workbenches`) != 1 || e.learns != 1 {
 		t.Fatalf("not turned on, learner woken %d times", e.learns)
 	}
+}
+
+// The phone's new hand-over on a project that has not chosen who merges,
+// without a choice of its own, is merge_unset and writes nothing; reported
+// before the review choices.
+func TestHubWatchmanHandOver_MergeUnset(t *testing.T) {
+	for name, reviews := range map[string]any{"reviews sent": goalOf(0, 0)["reviews"], "reviews missing": nil} {
+		t.Run(name, func(t *testing.T) {
+			e := newWatchmanSessionEnv(t)
+			params := goalOf(0, 0)
+			delete(params, "auto_merge")
+			if reviews == nil {
+				delete(params, "reviews")
+			}
+			out := e.act("watchman_hand_over", e.sid, params)
+			wantCode(t, out, "merge_unset")
+			wantMessage(t, out, "Choose who merges first")
+			e.wantNothingWritten()
+		})
+	}
+	t.Run("the project's own choice", func(t *testing.T) {
+		e := newWatchmanSessionEnv(t)
+		if _, err := db.SetWatchmanProjectSetting(e.db, e.wb, "auto_merge", "off", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		params := goalOf(0, 0)
+		delete(params, "auto_merge")
+		wantOutcome(t, e.act("watchman_hand_over", e.sid, params), wire.StatusApplied, "")
+	})
 }
 
 // WATCHMAN-09 on the phone's path: a new hand-over needs the three choices,

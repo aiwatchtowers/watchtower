@@ -284,9 +284,11 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 // Both are stored rows, ranked as stored: "" or an unlisted value reads as the
 // strictest. The row keeps from's updated_at — a merge is not a save, so it
 // must not become the last saved value. A key only from stores moves with the
-// dedupe, as into's missing row reads as the loosest. A review left to
-// Watchman is the exception and is dropped: a missing row there also means
-// the owner did not choose yet, which a new hand-over asks for.
+// dedupe, though into's missing row is not the loosest for every key: a
+// missing auto_merge or review row means the owner did not choose yet, which
+// a new hand-over asks for (decision 53, WATCHMAN-09). A review left to
+// Watchman is dropped for that reason; a lone auto_merge still moves, so the
+// merged bench counts as chosen (left as is until the owner rules on it).
 func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, f.updated_at, i.value FROM watchman_project_settings f
 		JOIN watchman_project_settings i ON i.workbench_id = ? AND i.key = f.key
