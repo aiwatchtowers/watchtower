@@ -194,6 +194,22 @@ public final class KeychainPhoneKeyStore: PhoneKeyStore, @unchecked Sendable {
         }
     }
 
+    /// The extension's read for an alert whose hub id came from the envelope's UUID bytes (the relay's inline
+    /// push), which spell it in upper case, while the link stored the hub's own spelling (a hub adopted from the
+    /// Swift hub keeps lower case). Tries the id as given, then lower, then upper case, and answers the spelling
+    /// that matched: tap routing and the Notification Center sweep compare it with the link's id exactly.
+    public static func alertMaterial(
+        anySpellingOf hubID: String, backend: any KeychainBackend, alertGroup: String?
+    ) throws -> (hubID: String, material: AlertMaterial)? {
+        var tried: Set<String> = []
+        for spelling in [hubID, hubID.lowercased(), hubID.uppercased()] where tried.insert(spelling).inserted {
+            if let material = try alertMaterial(spelling, backend: backend, alertGroup: alertGroup) {
+                return (spelling, material)
+            }
+        }
+        return nil
+    }
+
     public func deviceID() throws -> UUID? {
         guard let data = try backend.read(account: "deviceid", group: privateGroup) else { return nil }
         guard let text = String(data: data, encoding: .utf8), let id = UUID(uuidString: text) else {

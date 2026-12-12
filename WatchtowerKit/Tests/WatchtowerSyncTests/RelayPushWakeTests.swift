@@ -76,6 +76,30 @@ final class RelayPushWakeTests: XCTestCase {
         XCTAssertNotNil(found, "the source's hub id is the spelling the alert store keys on")
     }
 
+    /// A hub adopted from the Swift hub links with its id in lower case; the inline push's id is the envelope's
+    /// UUID in upper case. The extension finds the material anyway and keeps the link's spelling.
+    func testALowerCaseLinkFindsTheAlertMaterial() throws {
+        guard case .inline(let hubID, _) = try XCTUnwrap(wake.alertSource(for: alertBody(sealed("alertPush")))) else {
+            return XCTFail("expected an inline source")
+        }
+        let linked = E2EFixtureKeys.hubIDString.lowercased()
+        XCTAssertNotEqual(hubID, linked, "the fixture must have letters for this to test anything")
+        let backend = FakeKeychainBackend()
+        let material = AlertMaterial(epochs: [], hubSigningKey: Data(repeating: 7, count: 32))
+        backend.plant("alert.\(linked)", try JSONEncoder().encode(material), group: "TEAM.alerts")
+        XCTAssertNil(try KeychainPhoneKeyStore.alertMaterial(hubID, backend: backend, alertGroup: "TEAM.alerts"),
+                     "the exact read misses: this is the bug")
+        let found = try XCTUnwrap(KeychainPhoneKeyStore.alertMaterial(anySpellingOf: hubID, backend: backend, alertGroup: "TEAM.alerts"))
+        XCTAssertEqual(found.hubID, linked)
+        XCTAssertEqual(found.material, material)
+    }
+
+    func testNoSpellingFindsNothing() throws {
+        let backend = FakeKeychainBackend()
+        XCTAssertNil(try KeychainPhoneKeyStore.alertMaterial(
+            anySpellingOf: E2EFixtureKeys.hubIDString, backend: backend, alertGroup: "TEAM.alerts"))
+    }
+
     func testBrokenPushesAreNotAlerts() throws {
         let good = try sealed("alertPush")
         var otherSender = good
