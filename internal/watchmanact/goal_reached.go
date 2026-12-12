@@ -39,6 +39,10 @@ type planState struct {
 	// armed again while the judge works is not among them and stays, and so
 	// does one that left the goal meanwhile (reach reads them again).
 	arming []db.WatchmanArming
+	// armedAbove is when the target above that covers the goal was armed, as
+	// the judge saw it (zero when none): the report's start when the goal had
+	// no arming of its own.
+	armedAbove time.Time
 	// finished: every task is finished, by mode.
 	finished bool
 	// converged are the in_review tasks with an open PR whose review
@@ -68,6 +72,9 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 	}
 	p.sessions = p.workers[max(0, len(p.workers)-judgeSessionsMax):]
 	if p.arming, err = db.WatchmanGoalArming(ctx, r.DB, r.goal.TargetID); err != nil {
+		return p, err
+	}
+	if p.armedAbove, err = db.WatchmanArmedAncestorSince(ctx, r.DB, r.goal.TargetID); err != nil {
 		return p, err
 	}
 	if p.workbench != 0 {
@@ -288,16 +295,11 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	}
 	// The hand-over's start rides in the key: the arming rows that held it
 	// are gone now, and the Desktop's report card shows how long it lasted.
-	// Handed over only through a target above: that target's arming.
+	// Handed over only through a target above: that target's arming, as the
+	// judge saw it.
 	since := handedSince(end.plan.arming)
-	if since == 0 {
-		above, err := db.WatchmanArmedAncestorSince(ctx, tx, r.goal.TargetID)
-		if err != nil {
-			return false, err
-		}
-		if !above.IsZero() {
-			since = above.Unix()
-		}
+	if since == 0 && !end.plan.armedAbove.IsZero() {
+		since = end.plan.armedAbove.Unix()
 	}
 	key := fmt.Sprintf("%sreached:%d:%d:%d", db.WatchmanChatKeyPrefix, r.goal.Revision, r.started.UnixNano(), since)
 	return true, insertChatNote(tx, conv, end.report+"\n\n"+last, key)
