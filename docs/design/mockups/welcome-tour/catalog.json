@@ -895,7 +895,7 @@
    "hook": "Every tool your work lives in, on your Mac, in one place.",
    "what": "Slack, Google mail and calendar, any IMAP mail, Jira, Linear, Confluence and Microsoft 365 sync onto your Mac, and the rest of Watchtower reads them: the inbox, digests, tracks, targets and the assistant. Tools it does not sync can still be asked live.",
    "example": "Your company admin sends one setup link; you open it and Slack, Google, Atlassian and Linear connect in a row. An hour later your Jira board sits in the briefing next to the threads about the same issues.",
-   "under_the_hood": "Each source syncs into the encrypted database on this Mac with its own watermarks; tokens stay in local files. Quick Connections call another tool’s MCP server live and store nothing.",
+   "under_the_hood": "Each source syncs into the database on this Mac with its own watermarks; tokens stay in local files. Quick Connections call another tool’s MCP server live and store nothing.",
    "needs": "An account for each tool; company setup needs your admin’s link.",
    "features": [
     {

@@ -63,7 +63,7 @@ Keyboard: Esc closes; ← / → move chapters in *Where it runs*.
 - **Searchlight:** a cone from the tower follows the pointer around the map; a module it lands on gets a yellow ring, on its own layer, so a module's pulse never wipes it.
 - **Zone click:** the zone comes forward; the inspector explains the zone in two lines and lists its modules.
 - **Module click: the module console.** The module sits in the middle with its **IN** rows (what flows into it: sources and other modules) and **OUT** rows (what it gives back), each wired to the module. Hovering a row lights its wire, sweeps the row and fires pulses along the wire; clicking a row opens that module. Under the module, **WHAT IT CAN DO**: a console of numbered keys, one per feature in the catalog (`features`); clicking a key shows that feature in the inspector. The inspector shows the module's hook, what it does, an example, "under the hood", what it needs, and **Open <module>**.
-- Content comes from a catalog (the mockup's `catalog.json`: `name, hook, what, example, under_the_hood, needs, features, guide`, plus `opens`: the screen **Open <module>** goes to) and an IN/OUT table (`module-io.json`). A module without a screen of its own opens the screen it lives in: Knowledge graph → Memory, Reactions → Inbox, Connectors → Connections, Search → Chat.
+- Content comes from a catalog (the mockup's `catalog.json`: `name, hook, what, example, under_the_hood, needs, features, guide`, plus `opens`: the screen **Open <module>** goes to) and an IN/OUT table (`module-io.json`). A module without a screen of its own opens the screen it lives in: Knowledge graph → Memory, Reactions → Inbox, Connectors → Connections, Search → Chat (search lives in the chat; **open for the owner**, see Builder's calls).
 
 ### Mode 2 — Where it runs
 
@@ -110,7 +110,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - UI text is English only.
 - **One catalog** of the map's modules and one IN/OUT table, checked into the repo. The map's set is its own (it is not the sidebar: Calendar and Home are not on it; Knowledge graph, Reactions and Connectors are). A test fails when a catalog entry's `opens` names a screen that no longer exists, or a module in the IN/OUT table is missing from the catalog.
 - **Privacy and security claims** in *Where it runs* live in one table, each with the phrase of `docs/guide/concepts/privacy.md` (or the feature note) it rests on; a test reads the page and fails when a phrase is gone.
-- **Claims ahead of their page.** Two claims the owner made are not in the privacy page yet: database encryption (`docs/features/db-encryption.md`: Stage 1 only, every file still plaintext) and the Relay on the iPhone (the page still says the Relay is not in the iPhone version). The database claim ships with a **Planned** badge and switches to *Available* in the release that encrypts existing installs, with its phrase added to the privacy page then. The Relay line of `privacy.md` is corrected before the tour ships, so the claims test passes against the page.
+- **Claims ahead of their page.** Two claims the owner made are not in the privacy page yet: database encryption (`docs/features/db-encryption.md`: Stage 1 only, every file still plaintext) and the Relay on the iPhone (the page still says the Relay is not in the iPhone version). The database claim ships with a **Planned** badge and switches to *Available* in the release that encrypts existing installs, with its phrase added to the privacy page then. The rule covers every text of the tour, not only *Where it runs*: the catalog (`under_the_hood` and the rest), the inspector copy and the chapters; the claims test scans all of them for the claim keys ("encrypt", "relay", "end to end"), so an unbadged "encrypted database" anywhere fails the build. The Relay line of `privacy.md` is corrected before the tour ships, so the claims test passes against the page.
 - **Availability badges** live in the same table; moving Linux, Windows or Nightwatch to *Available* is a one-line change made in the release that ships it.
 - **Open <module>** and opening a module from a console row go through existing `AppState` entry points (`openNavLink`); the tour writes nothing but its dismissed flag.
 - No Go side, no Go↔Swift dual path, no migration.
@@ -157,7 +157,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - *Where it runs* in the console style of the module view, layered, not a cloud picture; the Mac app shown beside the tower; "runs on your computer". — conversation
 - iCloud and the Relay are two channels, described side by side with the Relay's benefits; the Relay is live, not "coming". — conversation
 - The iPhone app is shown as its own panel. — conversation
-- Database encryption is claimed ("encrypted at rest"). — conversation
+- Database encryption is shown in the tour, as the owner is building it ("Шифрование делаю"); until it ships it carries a **Planned** badge everywhere it appears (proposed in review, **open for the owner**). — conversation
 - Navigation in *Where it runs*: a scrolling article that drives the console, plus a chapter rail and arrow keys. — ask #1219
 - Linux and Windows apps in chapter 01, badged Planned; availability badges per chapter. — conversation
 - A headless tower runs on any Mac or Linux box. — conversation
@@ -172,5 +172,6 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - The dismissed flag is app-wide `UserDefaults`, not per workspace.
 - The tour waits for What's New and the consent prompt on existing installs.
 - The story scoreboard carries the line *An illustration of a typical day, not a measurement.*
+- **Open** for a module without its own screen: Knowledge graph → Memory, Reactions → Inbox, Connectors → Connections, Search → Chat. **Open for the owner.**
 - Hidden modules stay on the map dimmed rather than disappear, so the map keeps its shape. **Open for the owner.**
 - No MDM key in v1.
