@@ -60,9 +60,7 @@ func TestExportState_LateFileRemovedOnStop(t *testing.T) {
 	require.ErrorIs(t, <-errc, context.Canceled)
 
 	s.Stop()
-	left, err := filepath.Glob(filepath.Join(st.opts.OutputDir, exportFilePrefix+"*"))
-	require.NoError(t, err)
-	require.Empty(t, left, "the late export is collected once the child is gone")
+	require.Empty(t, exportFiles(t, st.opts.OutputDir), "the late export is collected once the child is gone")
 }
 
 // A leftover export from an earlier, abandoned call is removed before the
@@ -143,15 +141,19 @@ func TestExportState_StopBeforeReplyLeavesNoFile(t *testing.T) {
 	}
 	events := st.notify(t)
 	s := st.start(t)
+	// After start, so it runs before the stub's cleanup stops the session:
+	// a failure before the Fire below never leaves Stop on an unfired timer.
+	var fireOnce sync.Once
+	fire := func() { fireOnce.Do(timer.Fire) }
+	t.Cleanup(fire)
 
 	errc := make(chan error, 1)
 	go func() {
 		_, err := s.ExportState(testCtx(t))
 		errc <- err
 	}()
-	events.waitForOr(t, "call", storageStateTool, errc)
-	written, err := filepath.Glob(filepath.Join(st.opts.OutputDir, exportFilePrefix+"*"))
-	require.NoError(t, err)
+	events.waitForOr(t, "call", storageStateTool, errc, held)
+	written := exportFiles(t, st.opts.OutputDir)
 	require.Len(t, written, 1, "the stub wrote the export before the call event")
 
 	stopped := make(chan struct{})
@@ -160,7 +162,7 @@ func TestExportState_StopBeforeReplyLeavesNoFile(t *testing.T) {
 		close(stopped)
 	}()
 	<-timer.armed // the stub is busy in the handler and ignores EOF
-	timer.Fire()
+	fire()
 	<-held // the export's call failed; its own remove has not run
 	<-stopped
 	require.NoFileExists(t, written[0], "Stop's sweep removed the export")
@@ -224,4 +226,19 @@ func TestRemoveExportLeftovers_MetacharactersInDir(t *testing.T) {
 	require.FileExists(t, filepath.Join(sibling, exportFilePrefix+"a.json"), "a sibling dir is not touched")
 
 	require.NoError(t, removeExportLeftovers(filepath.Join(root, "missing"), ""))
+}
+
+// exportFiles lists the export files in dir (listed, not globbed, so the
+// dir name may hold any character).
+func exportFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), exportFilePrefix) {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
 }
