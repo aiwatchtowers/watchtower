@@ -76,3 +76,58 @@ func TestExportState_RemovesLeftoversFirst(t *testing.T) {
 	require.NoError(t, err)
 	require.NoFileExists(t, stale)
 }
+
+// Stop's sweep runs while an export's reply has arrived but its file is
+// not read yet: the sweep leaves that one file to the export, which reads
+// and removes it. No plaintext file is left once both return.
+func TestExportState_StopSweepSparesTheActiveExport(t *testing.T) {
+	st := newStub(t, nil)
+	replied, resume := make(chan struct{}), make(chan struct{})
+	st.opts.exportReplied = func() {
+		close(replied)
+		<-resume
+	}
+	s := st.start(t)
+
+	type result struct {
+		state []byte
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		state, err := s.ExportState(testCtx(t))
+		done <- result{state, err}
+	}()
+	<-replied
+	s.Stop() // the child is gone and its leftovers swept
+	close(resume)
+	r := <-done
+	require.NoError(t, r.err)
+	require.JSONEq(t, exportedState, string(r.state))
+	left, err := os.ReadDir(st.opts.OutputDir)
+	require.NoError(t, err)
+	require.Empty(t, left)
+}
+
+// The sweep lists OutputDir itself, so a dir name with glob
+// metacharacters neither breaks it nor reaches a sibling.
+func TestRemoveExportLeftovers_MetacharactersInDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "out[1]")
+	sibling := filepath.Join(root, "out1")
+	for _, d := range []string{dir, sibling} {
+		require.NoError(t, os.MkdirAll(d, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(d, exportFilePrefix+"a.json"), []byte("{}"), 0o600))
+	}
+	require.NoError(t, os.Mkdir(filepath.Join(dir, exportFilePrefix+"dir"), 0o700))
+	keep := filepath.Join(dir, exportFilePrefix+"keep.json")
+	require.NoError(t, os.WriteFile(keep, []byte("{}"), 0o600))
+
+	require.NoError(t, removeExportLeftovers(dir, keep))
+	require.NoFileExists(t, filepath.Join(dir, exportFilePrefix+"a.json"))
+	require.FileExists(t, keep, "the active export is spared")
+	require.DirExists(t, filepath.Join(dir, exportFilePrefix+"dir"), "regular files only")
+	require.FileExists(t, filepath.Join(sibling, exportFilePrefix+"a.json"), "a sibling dir is not touched")
+
+	require.NoError(t, removeExportLeftovers(filepath.Join(root, "missing"), ""))
+}

@@ -420,6 +420,9 @@ func TestStop_ConcurrentStopsBothWait(t *testing.T) {
 	s := st.start(t)
 	pid := st.pids(t)[0]
 
+	parked := make(chan struct{}, 1)
+	s.opts.closeWaiting = func() { parked <- struct{}{} }
+
 	first := make(chan error, 1)
 	go func() {
 		s.Stop()
@@ -431,10 +434,10 @@ func TestStop_ConcurrentStopsBothWait(t *testing.T) {
 		s.Stop()
 		second <- syscall.Kill(pid, 0)
 	}()
-	select {
+	select { // the second Stop either parks on the first or returns early
+	case <-parked:
 	case err := <-second:
 		t.Fatalf("the second Stop returned while the child lived (kill: %v)", err)
-	default:
 	}
 	timer.Fire()
 	require.ErrorIs(t, <-first, syscall.ESRCH)

@@ -88,6 +88,9 @@ type Options struct {
 	after   func(time.Duration) <-chan time.Time // stop grace timer; time.After when nil
 	command string                               // the child's command; "npx" when empty
 	env     map[string]string                    // extra child env (tests)
+
+	exportReplied func() // test hook: an export's reply arrived, its file not read yet
+	closeWaiting  func() // test hook: a later close is about to wait for the first
 }
 
 // LaunchError is a child that did not start. Its text carries the child's
@@ -137,6 +140,10 @@ type Session struct {
 	state     []byte    // the state at open, replaced by each export
 	lastURL   string    // the page of the latest successful result
 	lastCrash time.Time // zero until the first crash
+	// exporting is the export file a call is reading (set under callMu
+	// around the call): a child's stop sweep spares it, the export
+	// removes it itself.
+	exporting string
 }
 
 // child is one started @playwright/mcp process and its MCP session.
@@ -147,7 +154,7 @@ type child struct {
 	stdout  io.Closer
 	release func() // the storage state file
 	after   func(time.Duration) <-chan time.Time
-	outDir  string // where its exports land; leftovers are removed once it is gone
+	sweep   func() // removes export leftovers once the child is gone
 	once    sync.Once
 }
 
@@ -175,7 +182,7 @@ func (c *child) stop() {
 		}
 		<-c.proc.done
 		c.release()
-		removeExportLeftovers(c.outDir)
+		c.sweep()
 	})
 }
 
@@ -245,7 +252,7 @@ func (s *Session) launch(ctx context.Context, state []byte) (*child, error) {
 		sf.release()
 		return nil, &LaunchError{Err: err}
 	}
-	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, outDir: s.opts.OutputDir}
+	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, sweep: s.sweepExports}
 	client := mcp.NewClient(&mcp.Implementation{Name: "watchtower-browser", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
@@ -482,18 +489,31 @@ func (s *Session) relaunch(ctx context.Context, crashed *child, state []byte) (*
 func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	s.callMu.Lock()
 	defer s.callMu.Unlock()
-	removeExportLeftovers(s.opts.OutputDir) // from a call that gave up earlier
+	s.sweepExports() // from a call that gave up earlier
 	name, err := newExportFile(s.opts.OutputDir)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.Remove(name) }()
+	s.mu.Lock()
+	s.exporting = name
+	s.mu.Unlock()
+	defer func() {
+		// Unmark first: a sweep after this sees the name as a leftover,
+		// so a file the child writes after the remove is still collected.
+		s.mu.Lock()
+		s.exporting = ""
+		s.mu.Unlock()
+		_ = os.Remove(name)
+	}()
 	res, err := s.call(ctx, storageStateTool, map[string]any{"filename": name})
 	if err != nil {
 		return nil, fmt.Errorf("exporting the storage state: %w", err)
 	}
 	if res.IsError {
 		return nil, fmt.Errorf("exporting the storage state: the browser refused (%d bytes of error)", len(resultText(res)))
+	}
+	if s.opts.exportReplied != nil {
+		s.opts.exportReplied()
 	}
 	// The file read is the absolute name passed in, which @playwright/mcp
 	// writes exactly; the answer's link (relative to the child's cwd) is
@@ -522,6 +542,9 @@ func (s *Session) close() {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		if s.opts.closeWaiting != nil {
+			s.opts.closeWaiting()
+		}
 		<-s.done
 		return
 	}
@@ -535,6 +558,17 @@ func (s *Session) close() {
 	}
 	s.launches.Wait()
 	close(s.done)
+}
+
+// sweepExports removes export leftovers in OutputDir, sparing the export
+// a call is reading.
+func (s *Session) sweepExports() {
+	s.mu.Lock()
+	keep := s.exporting
+	s.mu.Unlock()
+	if err := removeExportLeftovers(s.opts.OutputDir, keep); err != nil {
+		s.logf("sweeping export leftovers: %v", err) // no path: counts and errno only
+	}
 }
 
 func (s *Session) isClosed() bool {

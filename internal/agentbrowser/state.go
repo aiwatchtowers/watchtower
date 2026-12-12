@@ -4,9 +4,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"watchtower/internal/fsutil"
 )
@@ -51,18 +54,50 @@ func newExportFile(dir string) (string, error) {
 	return filepath.Join(dir, exportFilePrefix+hex.EncodeToString(b[:])+".json"), nil
 }
 
-// removeExportLeftovers removes every export file in dir: the plaintext
-// state of a call that gave up before the child wrote it. dir is the
-// caller's output dir (not under the temp sweep), so this is the only
-// collector. A dir of "" holds none.
-func removeExportLeftovers(dir string) {
+// removeExportLeftovers removes every export file in dir but keep: the
+// plaintext state of a call that gave up before the child wrote it. dir is
+// the caller's output dir (not under the temp sweep), so this is the only
+// collector; keep is the export a call is still reading, which removes it
+// itself. dir is listed, never globbed, so its name may hold any
+// character. A dir of "" or one that does not exist holds none. The error
+// names no path: it may reach a log.
+func removeExportLeftovers(dir, keep string) error {
 	if dir == "" {
-		return
+		return nil
 	}
-	names, _ := filepath.Glob(filepath.Join(dir, exportFilePrefix+"*")) // only ErrBadPattern, never for this pattern
-	for _, name := range names {
-		_ = os.Remove(name)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("listing the output dir: %w", withoutPath(err))
+	}
+	failed := 0
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), exportFilePrefix) {
+			continue
+		}
+		name := filepath.Join(dir, e.Name())
+		if name == keep {
+			continue
+		}
+		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed++
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d export leftover(s) not removed", failed)
+	}
+	return nil
+}
+
+// withoutPath is err's cause without the path a *fs.PathError carries.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
 }
 
 // readExport reads the exported state at path (a regular file only) and
