@@ -4405,3 +4405,38 @@ CREATE TABLE IF NOT EXISTS orchestrator_answers (
 -- One orchestrator chat per workbench (context_id = the workbench id).
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
+
+-- Agent browser (00230): a session's browser grant. The row links an
+-- ordinary owner ask to the browser server process that filed it; only the
+-- owner's answer grants it (the Watchman chat and twin refuse such an ask).
+-- domains is a JSON array; ended_at is set when the grant ends.
+CREATE TABLE IF NOT EXISTS browser_grants (
+    ask_id          INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    session_id      INTEGER NOT NULL,
+    server_instance TEXT NOT NULL,
+    domains         TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    ended_at        TEXT
+);
+
+-- Saved browser logins, one row per registrable domain: that domain's
+-- storage state (cookies, localStorage). The newest updated_at wins.
+CREATE TABLE IF NOT EXISTS browser_logins (
+    domain        TEXT PRIMARY KEY,
+    storage_state TEXT NOT NULL,
+    source        TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')),
+    updated_at    TEXT NOT NULL
+);
+
+-- One row per agent browser tool call: ids and sizes only, never page text.
+CREATE TABLE IF NOT EXISTS browser_audit (
+    id         INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL,
+    ask_id     INTEGER,
+    tool       TEXT NOT NULL,
+    host       TEXT NOT NULL DEFAULT '',
+    bytes_out  INTEGER NOT NULL DEFAULT 0,
+    ok         INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
