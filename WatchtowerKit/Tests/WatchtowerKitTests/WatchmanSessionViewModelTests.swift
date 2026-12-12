@@ -149,6 +149,32 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(relaunched.form?.draft, WatchmanGoalForm.Draft.none)
     }
 
+    /// A drafted hand-over or goal edit refused while nobody looked, after a relaunch: the sheet opened again still
+    /// tells the draft's criteria from the owner's, so a save sends the draft's mark again (#2811).
+    func testRestartKeepsTheDraftsMarkOfARefusedSave() async throws {
+        let drafted: [String: JSONValue] = ["drafted_from": .integer(318), "drafted_criteria": .array([.string("Typed criterion")])]
+        for (kind, record, open) in [
+            (ActionKind.watchmanHandOver, Phone.record(), { (model: WatchmanSessionViewModel) in model.openHandOver(targetText: "Export") }),
+            (ActionKind.watchmanGoalEdit, Phone.record(armed: true), { (model: WatchmanSessionViewModel) in model.openGoal(targetText: "Export") })
+        ] {
+            let phone = Phone()
+            let params: [String: JSONValue] = [
+                "target_id": .integer(318), "goal": .string("Typed goal"),
+                "criteria": .array([.string("Typed criterion"), .string("Mine")]), "revision": .integer(0)
+            ].merging(drafted) { $1 }
+            let sent = Phone.Sent(id: "w-\(kind.rawValue)", kind: kind, entity: "terminal_session-412", params: params, at: phone.clock.now)
+
+            let relaunched = phone.makeModel()
+            relaunched.receive(record: record)
+            relaunched.receive(rows: [phone.row(sent, .failed, message: "No")])
+            open(relaunched)
+            let form = try XCTUnwrap(relaunched.form, "\(kind)")
+            XCTAssertEqual(form.draftedFrom, 318, "\(kind)")
+            XCTAssertEqual(form.sentDraftedFrom, 318, "\(kind)")
+            XCTAssertEqual(form.sentDraftedCriteria, ["Typed criterion"], "\(kind): only the draft's criterion")
+        }
+    }
+
     func testSendThatThrewIsToldInTheSheet() async throws {
         let phone = Phone()
         let form = try await phone.openFilled()
