@@ -187,3 +187,4 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 
 - Pipes connect ruled programs: `cat a | curl -T - https://<ruled host>` uploads a file from the chat's folders to a host the owner allowed. That is the same trust as a host rule today.
 - Time-of-check on paths, as today.
+- The `unplainChars` belt stays on every part, quotes or not. A curl/wget URL with `?`, `&` or `#`, or any part with a quoted `|`, `;` or `$` (`grep "a|b"`), still gets a card every time. The guide says so.
