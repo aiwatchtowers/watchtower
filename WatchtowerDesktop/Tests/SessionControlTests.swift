@@ -328,6 +328,44 @@ final class SessionControlTests: XCTestCase {
         XCTAssertTrue(delivery.heldKeys(sessionID: session).isEmpty)
     }
 
+    /// #2811 review: a line the free synchronous checks refuse (a busy agent's gate, a permission prompt) never
+    /// reads the grant — the fresh check is a CLI call, made only for a line that would otherwise go.
+    func testALineTheSynchronousChecksRefuseNeverReadsTheGrant() async throws {
+        let session = try await liveSession(kind: .codex)
+        setState(session, .working)
+        var grantReads = 0
+
+        let busy = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return true
+        }
+        setState(session, .needsApproval)
+        let prompted = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return true
+        }
+
+        XCTAssertEqual(busy, .held)
+        XCTAssertEqual(prompted, .held)
+        XCTAssertEqual(grantReads, 0, "no grant read for a line that cannot go")
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    /// The session turns to a permission prompt while the grant is read: the synchronous checks run again after
+    /// that await, so the line is held, not typed.
+    func testAPromptShownDuringTheGrantReadHoldsTheLine() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+
+        let sent = await courierLine(session, control: try makeControl()) { [unowned self] in
+            setState(session, .needsApproval)
+            return true
+        }
+
+        XCTAssertEqual(sent, .held)
+        XCTAssertTrue(typed.isEmpty, "nothing typed over a permission prompt")
+    }
+
     /// The grant still held after the state read: the line goes as before.
     func testTheCourierLineGoesWhileTheGrantHolds() async throws {
         let session = try await liveSession()

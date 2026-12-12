@@ -160,10 +160,11 @@ final class SessionLineDelivery {
     /// a held line goes later, and `onHeldEvent` hears each try. It is
     /// called only for a held line, never for the result returned here.
     /// `gate`, when given, is asked before every paste of the line (its
-    /// first and each held retry). `freshCheck`, when given, is awaited after
-    /// the fresh state read — the last await before the paste — and a false
-    /// one drops the line (`.noSession`): a condition only an async read can
-    /// tell (the Watchman courier's phone grant, #2811). `copyingWithoutPaste: false` (the Watchman
+    /// first and each held retry). `freshCheck`, when given, is awaited once
+    /// the synchronous checks let the line go — the last await before the
+    /// paste, after which they run again — and a false one drops the line
+    /// (`.noSession`): a condition only an async read can tell (the Watchman
+    /// courier's phone grant, #2811). `copyingWithoutPaste: false` (the Watchman
     /// courier's line, #2732): a session without bracketed paste gets nothing
     /// and the clipboard is left alone — `.copied` says it did not go.
     func deliverLine(
@@ -360,30 +361,19 @@ final class SessionLineDelivery {
         // permission prompt shown since: hold, and try again on the next
         // read that succeeds (`SessionAgentStateCenter.onRead`).
         let fresh = await ownRead()
-        // The line's own async condition, read after the state read so nothing awaits between it and the paste.
-        if fresh, let freshCheck, !(await freshCheck()) {
-            NSLog("%@: session %lld: %@ dropped — its fresh check refused it", key.logSource, sessionID, key.logNoun)
-            return .noSession
-        }
-        // A relaunch during the read is a new run: the line was meant for
-        // the one before, whose brief has it (board #387).
-        guard center.liveIDs.contains(sessionID), center.runs[sessionID] == run else { return .noSession }
-        if !fresh || needsApproval(sessionID) {
-            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun,
-                  fresh ? "permission prompt (needsApproval)" : "state read failed")
-            holdCauses[key] = fresh ? .needsApproval : .stateReadFailed
-            return .held
-        }
-        switch gate?(sessionID) ?? .go {
-        case .go:
-            break
-        case .hold:
-            NSLog("%@: session %lld: %@ held — its own condition", key.logSource, sessionID, key.logNoun)
-            holdCauses[key] = .gate
-            return .held
-        case .drop:
-            NSLog("%@: session %lld: %@ dropped — it is over", key.logSource, sessionID, key.logNoun)
-            return .noSession
+        if let refused = refusal(key: key, sessionID: sessionID, run: run, fresh: fresh, gate: gate) { return refused }
+        // The line's own async condition (a CLI call) only for a line the free checks above let go; the state may
+        // change during its await, so they run again after it, with nothing awaited between them and the paste.
+        if let freshCheck {
+            guard await freshCheck() else {
+                NSLog("%@: session %lld: %@ dropped — its fresh check refused it", key.logSource, sessionID, key.logNoun)
+                // `.noSession`, as a gate's `.drop`: the line is over and leaves the queue. The caller that passed
+                // the check knows its own reason (the Watchman courier records it, #2811).
+                return .noSession
+            }
+            if let refused = refusal(key: key, sessionID: sessionID, run: run, fresh: fresh, gate: gate) {
+                return refused
+            }
         }
         // The session host types it (`Deliver`): the pre-check and the
         // re-check after the pause are this side's, the paste, the pause,
@@ -408,6 +398,32 @@ final class SessionLineDelivery {
         case .copied: return .copied
         case .held: return .held
         case .noSession: return .noSession
+        }
+    }
+
+    /// The synchronous checks before a paste: what becomes of the line when one refuses it, nil when all let it go.
+    private func refusal(key: LineKey, sessionID: Int64, run: Int, fresh: Bool, gate: Gate?) -> Delivery? {
+        // A relaunch during the read is a new run: the line was meant for
+        // the one before, whose brief has it (board #387).
+        guard let center = terminalCenter, center.liveIDs.contains(sessionID), center.runs[sessionID] == run else {
+            return .noSession
+        }
+        if !fresh || needsApproval(sessionID) {
+            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun,
+                  fresh ? "permission prompt (needsApproval)" : "state read failed")
+            holdCauses[key] = fresh ? .needsApproval : .stateReadFailed
+            return .held
+        }
+        switch gate?(sessionID) ?? .go {
+        case .go:
+            return nil
+        case .hold:
+            NSLog("%@: session %lld: %@ held — its own condition", key.logSource, sessionID, key.logNoun)
+            holdCauses[key] = .gate
+            return .held
+        case .drop:
+            NSLog("%@: session %lld: %@ dropped — it is over", key.logSource, sessionID, key.logNoun)
+            return .noSession
         }
     }
 
