@@ -619,17 +619,18 @@ final class SettingsWiringTests: XCTestCase {
     }
 
     /// Round 2, fix 1: a save already in flight when the permission changed does not stamp the record fresh, so a
-    /// relaunch before the newer save lands still finds the write owed.
+    /// relaunch before the newer save lands still finds the write owed (round 4: the newer save is the older one's
+    /// own re-save, held here).
     func testAnOlderSaveLandingLateLeavesTheNewerWriteOwed() async throws {
         let held = SpyTransport(holdSaves: true)
         addTeardownBlock { await held.releaseAll() }
         let defaults = try makeDefaults()
         let first = try linkedSettings(held, defaults: defaults)
-        let older = Task { await first.noteNotificationPermission(.denied) }
+        _ = Task { await first.noteNotificationPermission(.denied) }
         await held.untilSaves(1)
         XCTAssertTrue(first.applyNotificationPermission(.authorized))
         await held.release(0)
-        await older.value
+        await held.untilSaves(2)
 
         let relaunchSpy = SpyTransport()
         let relaunched = try linkedSettings(relaunchSpy, defaults: defaults)
@@ -637,6 +638,50 @@ final class SettingsWiringTests: XCTestCase {
         let writes = try await deviceWrites(relaunchSpy)
         XCTAssertEqual(writes.count, 1, "the newer write is still owed after the older save landed")
         XCTAssertEqual(writes.last?.notificationsOff, false)
+    }
+
+    /// Round 4, fix 1: A, D, A. The Mac was sent "authorized"; a "denied" save is in flight when the reading goes
+    /// back to "authorized", which matches the last-sent value and queues nothing. The landing "denied" save is
+    /// followed by one more carrying "authorized".
+    func testAReadingThatFlipsBackWhileASaveIsInFlightIsSentAgain() async throws {
+        let held = SpyTransport(holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
+        let defaults = try makeDefaults()
+        let settings = try linkedSettings(held, defaults: defaults)
+        await held.release(0)
+        await settings.noteNotificationPermission(.authorized)
+        let sentKey = "hub.\(TestHub.acme).device.lastSentNotificationsOff"
+        XCTAssertEqual(defaults.object(forKey: sentKey) as? Bool, false)
+
+        let denied = Task { await settings.noteNotificationPermission(.denied) }
+        await held.untilSaves(2)
+        XCTAssertFalse(settings.applyNotificationPermission(.authorized), "matches the last-sent value: nothing queued")
+        await held.release(1, 2)
+        await denied.value
+
+        let writes = try await deviceWrites(held)
+        XCTAssertEqual(writes.map(\.notificationsOff), [false, true, false], "the landed denied save is followed by authorized")
+        XCTAssertEqual(defaults.object(forKey: sentKey) as? Bool, false, "last-sent is authorized")
+    }
+
+    /// Round 4, fix 2: a save that omits the flag (the reading unknown) drops the per-Mac last-sent value, since
+    /// the hub reads the omission as false; a later "denied" is then written, not skipped as equal.
+    func testASaveOmittingTheFlagForgetsTheLastSentValue() async throws {
+        let spy = SpyTransport()
+        let defaults = try makeDefaults()
+        let settings = try linkedSettings(spy, defaults: defaults)
+        let sentKey = "hub.\(TestHub.acme).device.lastSentNotificationsOff"
+        await settings.noteNotificationPermission(.denied)
+        XCTAssertEqual(defaults.object(forKey: sentKey) as? Bool, true)
+
+        XCTAssertFalse(settings.applyNotificationPermission(.notDetermined))
+        await settings.setTypingRequested(true)
+        XCTAssertNil(defaults.object(forKey: sentKey), "the omitted flag leaves no last-sent value")
+
+        await settings.noteNotificationPermission(.denied)
+        let writes = try await deviceWrites(spy)
+        XCTAssertEqual(writes.map(\.notificationsOff), [true, nil, true], "denied is written again")
+        XCTAssertEqual(defaults.object(forKey: sentKey) as? Bool, true)
     }
 
     /// Round 2, fix 2: a linked session added after a changed reading queues its record at once.
@@ -975,7 +1020,7 @@ final class SettingsWiringTests: XCTestCase {
         let transport = SpyTransport(failingSaves: [0], holdSaves: true)
         let settings = DeviceSettings(transport: try TestPhone.transport(over: transport), defaults: try makeDefaults(), hubID: TestHub.acme)
         settings.linkedDevice = device
-        defer { Task { await transport.release(0, 1) } }
+        addTeardownBlock { await transport.releaseAll() }
 
         let first = Task { await settings.setTypingRequested(true) }
         // The second toggle comes while the first write is held in flight.
@@ -1008,7 +1053,7 @@ final class SettingsWiringTests: XCTestCase {
         let settings = DeviceSettings(transport: try TestPhone.transport(over: transport), defaults: defaults, hubID: TestHub.acme)
         settings.linkedDevice = device
         // Released on every path, so a failing assertion leaks no waiter.
-        defer { Task { await transport.release(0, 1, 2) } }
+        addTeardownBlock { await transport.releaseAll() }
 
         let first = Task { await settings.setTypingRequested(true) }
         try await pollSaves(transport, 1)
@@ -1031,7 +1076,7 @@ final class SettingsWiringTests: XCTestCase {
         let transport = SpyTransport(failingSaves: [0], holdSaves: true)
         let settings = DeviceSettings(transport: try TestPhone.transport(over: transport), defaults: try makeDefaults(), hubID: TestHub.acme)
         settings.linkedDevice = device
-        defer { Task { await transport.release(0, 1, 2) } }
+        addTeardownBlock { await transport.releaseAll() }
 
         let first = Task { await settings.setTypingRequested(true) }
         try await pollSaves(transport, 1)
