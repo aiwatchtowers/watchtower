@@ -134,7 +134,7 @@ private struct CloseDialogHost: View {
 
     var body: some View {
         Color.clear
-            .closeConfirmation($shown, current: { probe.current }, onConfirm: { probe.sent += 1 })
+            .closeConfirmation($shown, current: { probe.current }, onConfirm: { _ in probe.sent += 1 })
             .onAppear {
                 shown = SessionActionsModel.CloseConfirmation(
                     title: SessionStartText.closeConfirm, button: SessionStartText.closeButton,

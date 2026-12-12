@@ -273,9 +273,10 @@ func (db *DB) TerminalAgentCwd(id int64) (AgentCwd, error) {
 	return AgentCwd{Path: cwd.String, At: parsedStampOrZero(cwdAt), RunStart: parsedStampOrZero(runStart)}, nil
 }
 
-// TerminalDeleteRequestedAt is row id's delete_requested_at (board #1716,
-// the Desktop's only): the moment the owner's delete took effect, when the
-// row's terminal had ended; "" when the row is not being deleted.
+// TerminalDeleteRequestedAt is row id's delete_requested_at (board #1716;
+// read by the Desktop and by the hub's phone close, which re-reads its row
+// after a DELETE that wrote nothing): the moment a delete took effect;
+// "" when the row is not being deleted.
 // ErrTerminalSessionNotFound when there is no such row.
 func (db *DB) TerminalDeleteRequestedAt(ctx context.Context, id int64) (string, error) {
 	var at sql.NullString

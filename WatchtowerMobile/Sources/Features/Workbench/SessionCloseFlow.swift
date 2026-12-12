@@ -45,10 +45,10 @@ private struct SessionCloseFlow: ViewModifier {
         SessionActionsModel.current(sessionID, snapshot: replica.snapshot, env: env, now: .now)?.closeConfirmation
     }
 
-    private func close() {
+    private func close(_ item: SessionActionsModel.CloseConfirmation) {
         Task {
             do {
-                try await env.sessionStarts.close(sessionID: sessionID)
+                try await env.sessionStarts.close(sessionID: sessionID, stop: item.stopsAgent)
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }
@@ -68,11 +68,13 @@ extension View {
 
     /// The close confirmation (mockup screen 2): the title names a working agent, the button stops it first.
     /// The button reads the session again (`current`): if its agent started working while the dialog was open,
-    /// the live confirmation is asked instead and nothing is sent (`CloseConfirmationDialog`).
+    /// the live confirmation is asked instead and nothing is sent (`CloseConfirmationDialog`). `onConfirm` gets the
+    /// confirmation tapped: its `stopsAgent` is the close's `stop` (the tower stops only an agent the owner was told
+    /// it would stop).
     func closeConfirmation(
         _ shown: Binding<SessionActionsModel.CloseConfirmation?>,
         current: @escaping () -> SessionActionsModel.CloseConfirmation?,
-        onConfirm: @escaping () -> Void
+        onConfirm: @escaping (SessionActionsModel.CloseConfirmation) -> Void
     ) -> some View {
         modifier(CloseConfirmationDialog(shown: shown, current: current, onConfirm: onConfirm))
     }
@@ -107,7 +109,7 @@ struct CloseAsk: Equatable {
 private struct CloseConfirmationDialog: ViewModifier {
     @Binding var shown: SessionActionsModel.CloseConfirmation?
     let current: () -> SessionActionsModel.CloseConfirmation?
-    let onConfirm: () -> Void
+    let onConfirm: (SessionActionsModel.CloseConfirmation) -> Void
     @State private var reask: SessionActionsModel.CloseConfirmation?
 
     func body(content: Content) -> some View {
@@ -122,7 +124,7 @@ private struct CloseConfirmationDialog: ViewModifier {
                     var ask = CloseAsk(shown: shown, reask: reask)
                     let sends = ask.tapped(item, current: current())
                     (shown, reask) = (ask.shown, ask.reask)
-                    if sends { onConfirm() }
+                    if sends { onConfirm(item) }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { item in

@@ -259,3 +259,57 @@ func TestCloseOutcome_DetailIsOnlyAFixedTag(t *testing.T) {
 		}
 	}
 }
+
+// A session of a workbench whose folder is outside any git repository, with
+// no worktree placed or recorded, has nothing to clean: ApplyClose is clean
+// (the hub deletes the row), not the planner's "not in a git repository"
+// error after the agent was stopped. A folder that is missing, a placed
+// worktree or a recorded one still fails closed.
+func TestApplyClose_NonGitFolderIsClean(t *testing.T) {
+	t.Parallel()
+	none := func(context.Context) ([]int64, error) { return nil, nil }
+	plain := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		dir := filepath.Join(f.base, "notes")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.store.folders[testWorkbench] = dir
+		return dir
+	}
+	t.Run("clean", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		plain(t, f)
+		res, err := ApplyClose(context.Background(), f.deps(), Request{SessionID: testSession, WorkbenchID: testWorkbench}, none)
+		if err != nil {
+			t.Fatalf("ApplyClose: %v", err)
+		}
+		if clean, kept := CloseOutcome(res); !clean {
+			t.Fatalf("kept %+v", kept)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *fixture, dir string)
+	}{
+		{"missing folder", func(t *testing.T, f *fixture, dir string) {
+			f.store.folders[testWorkbench] = filepath.Join(dir, "gone")
+		}},
+		{"placed worktree", func(t *testing.T, f *fixture, dir string) {
+			f.store.session.PlacedCwd, f.store.session.PlacedBranch = filepath.Join(dir, "wt"), "feat/x"
+		}},
+		{"recorded worktree", func(t *testing.T, f *fixture, dir string) {
+			f.record(filepath.Join(dir, "wt"), "feat/x")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.setup(t, f, plain(t, f))
+			if _, err := ApplyClose(context.Background(), f.deps(), Request{SessionID: testSession, WorkbenchID: testWorkbench}, none); err == nil {
+				t.Fatal("ApplyClose cleaned a scope it could not verify")
+			}
+		})
+	}
+}

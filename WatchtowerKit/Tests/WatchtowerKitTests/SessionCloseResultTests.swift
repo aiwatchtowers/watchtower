@@ -59,4 +59,12 @@ final class SessionCloseResultTests: XCTestCase {
             XCTAssertNotEqual(CleanupReasonText.words(code), CleanupReasonText.fallback, "no words for \(code)")
         }
     }
+
+    /// The hub close's own codes for the kept row (`closeReasonReopened`, `closeReasonDeleteFailed` in
+    /// `session_close.go`) have words, and never say "Mac".
+    func testHubCloseReasonsHaveWords() {
+        XCTAssertEqual(CleanupReasonText.words("reopened"), "it was reopened on your tower")
+        XCTAssertEqual(CleanupReasonText.words("delete_failed"), "your tower could not delete it")
+        XCTAssertEqual(CleanupReasonText.words("no_such_code"), CleanupReasonText.fallback)
+    }
 }

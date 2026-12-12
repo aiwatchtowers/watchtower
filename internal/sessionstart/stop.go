@@ -20,8 +20,10 @@ const (
 )
 
 // ErrStopNoExit means the host took the Stop request, but its run had not
-// exited within stopExitWait, so it was not forgotten.
-var ErrStopNoExit = errors.New("the session did not exit after the stop request")
+// exited within stopExitWait, so it was not forgotten. It is the port
+// contract's handlers.ErrStopNoExit (the phone's close reads it as the agent
+// not stopping).
+var ErrStopNoExit = handlers.ErrStopNoExit
 
 // Stop stops a session the owner asked to stop (phone or Desktop): a host
 // Stop request, never a signal of its own, so the host's Exit for it carries

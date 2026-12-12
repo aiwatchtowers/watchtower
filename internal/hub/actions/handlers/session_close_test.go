@@ -75,8 +75,10 @@ func (ce *closeEnv) register() *Handlers {
 	return h
 }
 
+// closeReq is the phone's close after the confirmation that says the agent
+// is stopped (stop: true), as every close of a live session is sent.
 func (ce *closeEnv) closeReq(sid int64) actions.Request {
-	return ce.action(sessionCloseKind, entityStr(sid), nil, ce.device)
+	return ce.action(sessionCloseKind, entityStr(sid), map[string]any{"stop": true}, ce.device)
 }
 
 func (ce *closeEnv) closeSession(sid int64) actions.Outcome {
@@ -619,7 +621,7 @@ func TestSessionClose_DeleteFailsIsKeptAndUnmarked(t *testing.T) {
 
 	kept := wantCloseResult(t, ce.closeSession(sid), closeOutcomeKept)
 
-	if len(kept) != 1 || kept[0].Reason != closeReasonCheckFailed {
+	if len(kept) != 1 || kept[0] != (CloseItem{Kind: "session", Name: closeItemSession, Reason: closeReasonDeleteFailed}) {
 		t.Fatalf("kept %+v", kept)
 	}
 	ce.wantRowUnmarked(sid)
@@ -691,13 +693,110 @@ func TestSessionClose_StalledStopIsBounded(t *testing.T) {
 
 		got := ce.closeSession(sid)
 
-		wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
-		wantMessage(t, got, closeStopFailedMessage)
-		if waited := time.Since(start); waited != closeHostCallTimeout {
-			t.Fatalf("gave up after %v, want the host call bound %v", waited, closeHostCallTimeout)
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
+		if waited := time.Since(start); waited != closeStopWait {
+			t.Fatalf("gave up after %v, want the stop's bound %v", waited, closeStopWait)
 		}
 		ce.wantRowUnmarked(sid)
 	})
+}
+
+// The production StopLaunch waits for the exit itself and answers
+// ErrStopNoExit when the run outlived its wait (codex P2-8): that is the
+// agent not stopping, never "could not stop".
+func TestSessionClose_StopWithoutExitIsNotStopped(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.liveSession()
+	ce.lp.duringStop = func() error { return ErrStopNoExit }
+
+	got := ce.closeSession(sid)
+
+	wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+	wantMessage(t, got, closeNotStoppedMessage)
+	ce.wantRowUnmarked(sid)
+	if n := len(ce.cleanups()); n != 0 {
+		t.Fatalf("%d cleanups", n)
+	}
+}
+
+// The phone confirmed a close of a finished session (no stop: true), and
+// the agent started meanwhile (codex P1-2): the close never stops a run the
+// owner was not told about. Nothing is stopped, marked or cleaned.
+func TestSessionClose_LiveWithoutStopIsRefused(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.liveSession()
+
+	got := ce.h.sessionClose(context.Background(), ce.action(sessionCloseKind, entityStr(sid), nil, ce.device))
+
+	wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+	wantMessage(t, got, closeStartedMessage)
+	if s := ce.lp.stopCalls(); len(s) != 0 {
+		t.Fatalf("stops %v, want none", s)
+	}
+	ce.wantRowUnmarked(sid)
+	if n := len(ce.cleanups()); n != 0 {
+		t.Fatalf("%d cleanups", n)
+	}
+}
+
+// The Desktop's launch recovery deleted the marked row while the close's
+// cleanup ran (it won the repository lock first): the DELETE writes no row,
+// and the answer is closed, not kept (review M1, codex P1-1).
+func TestSessionClose_RowDeletedElsewhereIsClosed(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+		ce.exec(`DELETE FROM terminal_sessions WHERE id = ?`, sid)
+		return CloseResult{Kept: []CloseItem{}}, nil
+	}
+
+	wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+	ce.wantRowGone(sid)
+	if ev := ce.closedEvents(); len(ev) != 1 || ev[0] != [2]int64{ce.wb, sid} {
+		t.Fatalf("events %v", ev)
+	}
+}
+
+// The Desktop's run of the same cleanup deleted the row and the close's
+// own cleanup then failed (it found nothing left): the row is gone, so the
+// answer is closed, not "nothing was removed" (codex P1-1).
+func TestSessionClose_CleanupFailsAfterTheRowWentIsClosed(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+		ce.exec(`DELETE FROM terminal_sessions WHERE id = ?`, sid)
+		return CloseResult{}, errors.New("session cleanup: no such session")
+	}
+
+	wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+	if ev := ce.closedEvents(); len(ev) != 1 {
+		t.Fatalf("events %v", ev)
+	}
+}
+
+// A Mac Resume took the mark back while the cleanup ran: the row stays, and
+// the kept item says it was reopened, not that a session is in it (review
+// M1/M2).
+func TestSessionClose_MarkClearedIsReopened(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+		ce.exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, sid)
+		return CloseResult{Kept: []CloseItem{}}, nil
+	}
+
+	kept := wantCloseResult(t, ce.closeSession(sid), closeOutcomeKept)
+
+	if len(kept) != 1 || kept[0] != (CloseItem{Kind: "session", Name: closeItemSession, Reason: closeReasonReopened}) {
+		t.Fatalf("kept %+v", kept)
+	}
+	ce.wantRowUnmarked(sid)
+	if ev := ce.closedEvents(); len(ev) != 0 {
+		t.Fatalf("events %v", ev)
+	}
 }
 
 // A host that stalls on the re-check after the cleanup ends at its own

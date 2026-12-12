@@ -3,10 +3,13 @@ package sessioncleanup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"os"
 	"syscall"
 	"time"
 
+	"watchtower/internal/gitbin"
 	"watchtower/internal/sessionstart"
 )
 
@@ -135,9 +138,66 @@ func phoneDetail(detail string) string {
 // ended), with liveNow re-reading the session host's live runs at every
 // re-check, so a session started after r.LiveSessions was read keeps what
 // it is in.
+//
+// A session with nothing to clean outside git (nonGitClose) is clean: no
+// plan runs, so the close of a session started in a plain folder deletes
+// its row instead of failing after its agent was stopped.
 func ApplyClose(ctx context.Context, d Deps, r Request, liveNow func(context.Context) ([]int64, error)) (Result, error) {
 	r.liveNow, r.RequireEnded, r.NoTerminate, r.PruneBuilds = liveNow, false, false, true
+	if ok, err := nonGitClose(ctx, d, r); err != nil || ok {
+		return Result{SessionID: r.SessionID, WorkbenchID: r.WorkbenchID, Mode: ModeApply,
+			Plan: Plan{Items: []Item{}, Notes: []string{}}}, err
+	}
 	return Apply(ctx, d, r, nil)
+}
+
+// nonGitClose reports a verified non-git session: its folder is a
+// directory in no git repository, git itself is there to have said so, the
+// session placed no worktree or branch and recorded no worktree, and its
+// folder is still on the bench. Anything less (a missing folder, a removed
+// one, a recorded worktree) is false, and the plan runs and fails closed as
+// before.
+func nonGitClose(ctx context.Context, d Deps, r Request) (bool, error) {
+	if d.DB == nil || d.Git == nil || r.SessionID == 0 {
+		return false, nil
+	}
+	if _, ok := d.Git.GitBinary(); !ok {
+		return false, nil
+	}
+	s, err := d.DB.CleanupSession(ctx, r.SessionID)
+	if err != nil {
+		return false, fmt.Errorf("session cleanup: %w", err)
+	}
+	if s.PlacedCwd != "" || s.PlacedBranch != "" || s.FolderRemoved {
+		return false, nil
+	}
+	if r.WorkbenchID != 0 && s.WorkbenchID != r.WorkbenchID {
+		return false, nil // Apply refuses it with its own error
+	}
+	folder := s.Folder
+	if folder == "" {
+		if folder, err = d.DB.WorkbenchFolder(ctx, s.WorkbenchID); err != nil {
+			return false, fmt.Errorf("session cleanup: reading workbench %d: %w", s.WorkbenchID, err)
+		}
+	}
+	if !plainFolder(folder) {
+		return false, nil // Apply reports a missing folder or plans the repository
+	}
+	recorded, err := d.DB.SessionWorktrees(ctx, r.SessionID)
+	if err != nil {
+		return false, fmt.Errorf("session cleanup: reading session %d worktrees: %w", r.SessionID, err)
+	}
+	return len(recorded) == 0, nil
+}
+
+// plainFolder reports whether folder is an existing directory in no git
+// repository; a folder that cannot be read is not plain.
+func plainFolder(folder string) bool {
+	if folder == "" {
+		return false
+	}
+	fi, err := os.Stat(folder)
+	return err == nil && fi.IsDir() && !gitbin.InsideRepository(folder)
 }
 
 // LiveRows turns a session port's live runs into the set of live rows. Only

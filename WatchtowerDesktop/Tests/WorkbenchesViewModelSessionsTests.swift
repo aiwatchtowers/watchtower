@@ -1356,7 +1356,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
         await vm.open(row)
         // The phone's close is the usual reason (phone session close §5.3): the page says so.
-        XCTAssertEqual(vm.sessionErrors[p], "This session was closed from your iPhone.")
+        XCTAssertEqual(vm.sessionErrors[p], "This session was closed.")
         XCTAssertFalse(vm.layout.sessionIDs.contains(row.id))
 
         vm.layout.show(.session(row.id))
