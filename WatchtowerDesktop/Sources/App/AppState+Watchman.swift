@@ -85,7 +85,8 @@ extension AppState {
                 // The courier's next sweep tries a held line again, after it reads the phone's grant again.
                 if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
                 return sent
-            }
+            },
+            sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) }
         )
     }
 

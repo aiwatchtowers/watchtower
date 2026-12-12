@@ -27,6 +27,10 @@ final class WatchmanCorrectTests: XCTestCase {
         /// The launch's reattach of the session host's runs is done.
         var settled = true
         var courierDelivery: SessionLineDelivery.Delivery = .submitted
+        /// The session's run now (`Actions.sessionRun`).
+        var run: Int? = 1
+        /// Runs after each courier line (a grant revoked, a run restarted between two tries).
+        var afterCourier: (() -> Void)?
     }
 
     private struct GrantsUnread: Error {}
@@ -65,7 +69,7 @@ final class WatchmanCorrectTests: XCTestCase {
         writes: Bool = true,
         delivery: SessionLineDelivery.Delivery = .submitted,
         start: Result<Int64, Error> = .success(42),
-        unsent: (@Sendable (Date, Set<Int64>) async throws -> [WatchmanItem])? = nil,
+        unsent: Unsent? = nil,
         tick: (@Sendable (Duration) async -> Void)? = nil
     ) -> WatchmanJournalViewModel {
         let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: items)
@@ -101,12 +105,14 @@ final class WatchmanCorrectTests: XCTestCase {
             courierDeliver: { line, itemID, sessionID in
                 recorder.calls.append("courier")
                 recorder.courierLines.append((line, itemID, sessionID))
+                defer { recorder.afterCourier?() }
                 return live ? recorder.courierDelivery : .noSession
-            }
+            },
+            sessionRun: { _ in recorder.run }
         )
         let now = date("2026-11-17T09:00:00Z")
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, now: { now },
-                                          calendar: calendar, actions: actions, readUnsent: unsent ?? { _, _ in [] },
+                                          calendar: calendar, actions: actions, readUnsent: unsent ?? { _, _, _ in .init() },
                                           tick: tick ?? Self.ticks(1))
         vm.apply(.success(.init(nights: [night], deciding: [])))
         return vm
@@ -813,13 +819,26 @@ final class WatchmanCorrectTests: XCTestCase {
 
     /// What the unsent read returns: the stored rows, less the ones marked sent through `recorder` (as the
     /// database would), unless `keepsSent` (a mark that did not land).
+    private typealias Unsent = @Sendable (Date, Set<Int64>, Set<Int64>) async throws -> WatchmanJournalQueries.UnsentSweep
+
+    /// What a sweep's read returns, as `WatchmanJournalQueries.unsentSweep` would: the stored phone rows less the
+    /// ones marked sent through `recorder` (unless `keepsSent`, a mark that did not land) — those in the window and
+    /// not tried, at most `limit`; the held ones by id; and those past the window with no reason stored yet.
     private func unsentRows(
-        _ items: [WatchmanItem], recorder: Recorder, keepsSent: Bool = false, since: SinceBox? = nil
-    ) -> @Sendable (Date, Set<Int64>) async throws -> [WatchmanItem] {
-        { cutoff, excluding in
+        _ items: [WatchmanItem], recorder: Recorder, keepsSent: Bool = false, since: SinceBox? = nil, limit: Int = 20
+    ) -> Unsent {
+        { cutoff, tried, held in
             since?.value = cutoff
+            since?.ids = tried
             let marked = Set(recorder.writes.compactMap { if case let .correctionSent(id) = $0 { id } else { nil } })
-            return items.filter { (keepsSent || !marked.contains($0.id)) && !excluding.contains($0.id) }
+            let reasoned = Set(recorder.writes.compactMap { if case let .correctionProblem(id, _) = $0 { id } else { nil } })
+            let unsent = items.filter { keepsSent || !marked.contains($0.id) }
+            let inWindow = { (row: WatchmanItem) in (row.feedbackAt ?? .distantPast) >= cutoff }
+            return .init(
+                fresh: Array(unsent.filter { inWindow($0) && !tried.contains($0.id) }.prefix(limit)),
+                held: unsent.filter { held.contains($0.id) },
+                expired: unsent.filter { !inWindow($0) && !tried.contains($0.id) && !reasoned.contains($0.id) }.map(\.id)
+            )
         }
     }
 
@@ -904,10 +923,10 @@ final class WatchmanCorrectTests: XCTestCase {
         let reads = TickCount(0)
         let ticks = TickCount(0)
         let rows = unsentRows([phoneCorrection], recorder: recorder)
-        let vm = model([phoneCorrection], recorder: recorder, unsent: { cutoff, excluding in
+        let vm = model([phoneCorrection], recorder: recorder, unsent: { cutoff, tried, held in
             XCTAssertTrue(recorder.settled, "no sweep before the reattach settles")
             reads.bump()
-            return try await rows(cutoff, excluding)
+            return try await rows(cutoff, tried, held)
         }, tick: { _ in
             let n = ticks.bump()
             if n == 2 { recorder.settled = true }
@@ -956,7 +975,7 @@ final class WatchmanCorrectTests: XCTestCase {
     func testAMacCorrectionAfterARelaunchWaitsForRetry() async {
         let recorder = Recorder()
         let mine = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"))
-        let handed: @Sendable (Date, Set<Int64>) async throws -> [WatchmanItem] = { _, _ in [mine] }
+        let handed: Unsent = { _, _, _ in .init(fresh: [mine]) }
         let vm = model([mine], recorder: recorder, unsent: handed)
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — the app quit before it went")
         XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
@@ -1038,12 +1057,8 @@ final class WatchmanCorrectTests: XCTestCase {
                  feedbackAt: date("2026-11-17T08:30:00Z").addingTimeInterval(Double($0)), device: "phone-a")
         }
         let excluded = SinceBox()
-        let limited: @Sendable (Date, Set<Int64>) async throws -> [WatchmanItem] = { _, excluding in
-            excluded.ids = excluding
-            return Array(items.filter { !excluding.contains($0.id) }.prefix(20))
-        }
         recorder.courierDelivery = .copied
-        let vm = model(items, recorder: recorder, unsent: limited)
+        let vm = model(items, recorder: recorder, unsent: unsentRows(items, recorder: recorder, since: excluded))
         await vm.deliverUnsent()
         XCTAssertEqual(recorder.courierLines.count, 20)
         recorder.courierDelivery = .submitted
@@ -1058,9 +1073,73 @@ final class WatchmanCorrectTests: XCTestCase {
     func testFailedReadSendsNothing() async {
         struct Broken: Error {}
         let recorder = Recorder()
-        let vm = model([phoneCorrection], recorder: recorder) { _, _ in throw Broken() }
+        let vm = model([phoneCorrection], recorder: recorder) { _, _, _ in throw Broken() }
         await vm.deliverUnsent()
         XCTAssertEqual(recorder.calls, [])
         XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sending your correction…")
+    }
+
+    /// J1 (fix round 3): 21 corrections their session holds never starve a newer one — the limited read leaves
+    /// out every one this run tried, held ones too, and reads the held ones by id — and none of them is told it
+    /// "waited over a day".
+    func testManyHeldCorrectionsDoNotStarveANewOne() async {
+        let recorder = Recorder()
+        recorder.courierDelivery = .held
+        let items = (0..<22).map {
+            item(1000 + Int64($0), feedback: "corrected", feedbackText: "Fix \($0)",
+                 feedbackAt: date("2026-11-17T08:30:00Z").addingTimeInterval(Double($0)), device: "phone-a")
+        }
+        let vm = model(items, recorder: recorder, unsent: unsentRows(items, recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.courierLines.count, 20)
+        await vm.deliverUnsent()
+        XCTAssertEqual(Set(recorder.courierLines.map(\.itemID)), Set(items.map(\.id)), "the two newer ones are tried")
+        XCTAssertEqual(recorder.courierLines.count, 42, "the 20 held ones again, and the two new ones")
+        XCTAssertEqual(recorder.writes, [], "no held one is told it waited too long")
+    }
+
+    /// J2 (fix round 3): the typing grant is read again right before each line, so one revoked after the first
+    /// correction went stops the next one from the same phone: Not sent, nothing typed.
+    func testAGrantRevokedBetweenTwoLinesStopsTheSecond() async {
+        let recorder = Recorder()
+        let first = phoneCorrection
+        let second = item(1827, feedback: "corrected", feedbackText: "Later.", feedbackAt: date("2026-11-17T08:40:00Z"),
+                          device: "phone-a")
+        recorder.afterCourier = { recorder.typing = [] }
+        let vm = model([first, second], recorder: recorder, unsent: unsentRows([first, second], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.courierLines.map(\.itemID), [1826])
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826),
+                                         .correctionProblem(1827, "this iPhone may not type into sessions")])
+    }
+
+    /// J3 (fix round 3, PROJ-16's held-line rule): a line held in one run of its session is never typed into the
+    /// next run: once the run ended or changed, it is Not sent.
+    func testAHeldLineIsNotTypedIntoANewRun() async {
+        let recorder = Recorder()
+        recorder.courierDelivery = .held
+        let vm = model([phoneCorrection], recorder: recorder, unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Waiting to go into session 3")
+        recorder.run = 2
+        recorder.courierDelivery = .submitted
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.courierLines.count, 1, "not typed into the new run")
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "its session is not running on this Mac")])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — its session is not running on this Mac")
+    }
+
+    /// J5 (fix round 3): a phone's correction this Mac first sees past the window (it was away for a day) is never
+    /// typed, and the phone is told why, so it shows Not sent with Retry — once.
+    func testACorrectionFirstSeenPastTheWindowGetsItsReason() async {
+        let recorder = Recorder()
+        let late = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-15T08:30:00Z"),
+                        device: "phone-a")
+        let vm = model([late], recorder: recorder, unsent: unsentRows([late], recorder: recorder))
+        await vm.deliverUnsent()
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.courierLines.count, 0)
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "it waited over a day for this Mac")])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — it waited over a day for this Mac")
     }
 }

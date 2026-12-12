@@ -237,6 +237,11 @@ final class SessionLineDelivery {
     /// only be one not reattached yet.
     var hostRunsSettled: Bool { terminalCenter?.hostRunsSettled == true }
 
+    /// The session's current process run (`TerminalCenter.runs`); nil = none.
+    func run(_ sessionID: Int64) -> Int? {
+        terminalCenter?.runs[sessionID]
+    }
+
     /// Whether the session runs now.
     func isLive(_ sessionID: Int64) -> Bool {
         terminalCenter?.liveIDs.contains(sessionID) == true

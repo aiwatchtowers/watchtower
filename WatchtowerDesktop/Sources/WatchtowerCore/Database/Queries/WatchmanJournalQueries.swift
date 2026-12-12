@@ -46,6 +46,55 @@ package enum WatchmanJournalQueries {
             """, arguments: arguments)
     }
 
+    /// One courier sweep's read (#2732 fix round 3).
+    package struct UnsentSweep: Sendable {
+        /// The phones' corrections in the window that this run has not tried, oldest first, at most the limit
+        /// (`unsentCorrections`): every tried id — held ones too — is left out before the limit counts (J1).
+        package var fresh: [WatchmanItem] = []
+        /// The held ones, read again by id whatever their number or age, while each is still a corrected row no
+        /// session has had; one OK'd, sent or deleted since is not here.
+        package var held: [WatchmanItem] = []
+        /// The phones' unsent corrections judged before the window that no run tried and that have no stored
+        /// reason yet: the courier stores "waited over a day" for them, so the phone shows Not sent (J5).
+        package var expired: [Int64] = []
+
+        package init(fresh: [WatchmanItem] = [], held: [WatchmanItem] = [], expired: [Int64] = []) {
+            self.fresh = fresh
+            self.held = held
+            self.expired = expired
+        }
+    }
+
+    /// The courier's sweep read: `tried` are the ids this run tried (held ones included), `held` the ones a
+    /// session held, `since` the window's start.
+    package static func unsentSweep(
+        _ db: Database, since: Date, tried: Set<Int64>, held: Set<Int64>, limit: Int = 20
+    ) throws -> UnsentSweep {
+        let fresh = try unsentCorrections(db, since: since, excluding: tried.union(held), limit: limit)
+        let heldIDs = held.sorted()
+        let heldRows = heldIDs.isEmpty ? [] : try WatchmanItem.fetchAll(db, sql: """
+            SELECT \(itemColumns)
+            FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
+            LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
+            WHERE i.feedback = 'corrected' AND i.correction_sent_at IS NULL AND i.feedback_device != ''
+              AND i.id IN (\(Array(repeating: "?", count: heldIDs.count).joined(separator: ",")))
+            ORDER BY i.feedback_at, i.id
+            """, arguments: StatementArguments(heldIDs))
+        let skip = tried.union(held).sorted()
+        let notIn = skip.isEmpty ? "" : "AND id NOT IN (\(Array(repeating: "?", count: skip.count).joined(separator: ",")))"
+        var arguments: StatementArguments = [AutomationDates.format(since)]
+        arguments += StatementArguments(skip)
+        arguments += [limit]
+        let expired = try Int64.fetchAll(db, sql: """
+            SELECT id FROM watchman_items
+            WHERE feedback = 'corrected' AND correction_sent_at IS NULL AND feedback_at < ?
+              AND feedback_device != '' AND correction_problem = '' \(notIn)
+            ORDER BY feedback_at, id
+            LIMIT ?
+            """, arguments: arguments)
+        return UnsentSweep(fresh: fresh, held: heldRows, expired: expired)
+    }
+
     /// The newest `limit` nights that have an item, newest first. A night
     /// runs from 12:00 local to 12:00 the next day; an item belongs to the
     /// night it was created in, and a sleep gap to every night it overlaps.

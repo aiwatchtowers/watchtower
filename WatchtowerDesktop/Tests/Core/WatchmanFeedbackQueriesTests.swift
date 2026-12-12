@@ -275,4 +275,37 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         }
         XCTAssertEqual(unsent.map(\.id), Array(ids.suffix(4)))
     }
+
+    /// J1, J5 (#2732 fix round 3): a sweep's read. The limited part leaves out every id this run tried (held
+    /// ones included), so 21 held ones never starve a newer one; the held ones are read again by id, whatever
+    /// their number or age, and only while still a corrected, unsent row; and a phone's correction that is past
+    /// the window, has no stored reason yet and was not tried is listed for its expiry reason.
+    func testUnsentSweepReadsHeldOnesByIDAndListsExpiredOnes() throws {
+        let queue = try TestDatabase.create()
+        let since = second
+        let (ids, old, oldWithReason, oldTried, okdHeld) = try queue.write { db in
+            let ids = try (0..<25).map { n in
+                let id = try item(db)
+                _ = try WatchmanFeedbackQueries.correct(db, itemID: id, text: "Fix \(n)",
+                                                        now: since.addingTimeInterval(Double(n)))
+                return id
+            }
+            let old = try item(db), oldWithReason = try item(db), oldTried = try item(db), okdHeld = try item(db)
+            for id in [old, oldWithReason, oldTried] {
+                _ = try WatchmanFeedbackQueries.correct(db, itemID: id, text: "Late", now: since.addingTimeInterval(-60))
+            }
+            _ = try WatchmanFeedbackQueries.ok(db, itemID: okdHeld)
+            _ = try WatchmanFeedbackQueries.correctionProblem(db, itemID: oldWithReason, reason: "waited")
+            return (ids, old, oldWithReason, oldTried, okdHeld)
+        }
+        try queue.write { try $0.execute(sql: "UPDATE watchman_items SET feedback_device = 'phone-a'") }
+        let held = Set(ids.prefix(21)).union([okdHeld])
+        let sweep = try queue.read {
+            try WatchmanJournalQueries.unsentSweep($0, since: since, tried: held.union([oldTried]), held: held, limit: 20)
+        }
+        XCTAssertEqual(sweep.fresh.map(\.id), Array(ids.suffix(4)), "no held one counts against the limit")
+        XCTAssertEqual(sweep.held.map(\.id), Array(ids.prefix(21)), "every held one, by id; an OK'd one is gone")
+        XCTAssertEqual(sweep.expired, [old], "past the window, no reason yet, never tried")
+        XCTAssertFalse(sweep.expired.contains(oldWithReason))
+    }
 }
