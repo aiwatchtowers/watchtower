@@ -20,13 +20,13 @@
 - Mark stamp: `time.Now().UTC().Format(time.RFC3339Nano)`. The hub's clear and DELETE are both `WHERE id=? AND delete_requested_at=?` with that stamp.
 - Copy, exact:
   - "Close Session…", "Close this session?", "The agent is working. Stop it and close this session?", "Stop and Close", "Close Session".
-  - "Its worktree and branch are removed only if the work is saved and merged or pushed."
+  - "Its worktree and branch are removed only if it has no unsaved changes and its commits are merged or pushed."
   - "Close · Sending…", "Close · Waiting for your tower…", "Close · Closing on your tower…".
   - "Session closed", "Not closed: work was kept".
   - "The session stays. Commit or push the work, then close it again, or clean it up on your tower."
   - "The agent did not stop. Nothing was closed.", "This session is already closing.", "That session no longer exists."
   - "Could not clean up: <error>. Nothing was removed."
-  - "This session is being closed from your iPhone.", "This session was closed from your iPhone."
+  - "This session is being closed from your iPhone.", "This session was closed."
   - "The tower stopped during the close. Check the session on your tower."
 - No real wall-clock waits in tests: a fake `Clock` and a fake port. Tests that create git repositories call `gittest.DisableBackgroundGit()` in `TestMain`.
 - Public repo: no live ids, names, paths or emails in tests and fixtures.
@@ -170,7 +170,7 @@
   - `testSessionClosedEventDropsTheRow`: the row is gone from the panel rows, and no cleanup is queued.
   - `testResumeRefusesARowClosingFromThePhone`: the DB row has `delete_requested_at` set by the test; the row is not in `notFullyCleaned` or the queue. Expect `TargetStartError.closingElsewhere` and the mark unchanged.
   - `testResumeOfAGoneRowSaysClosedElsewhere`.
-  - `testCommitSkipsARowMarkedElsewhere`: the row is pre-marked, then the Undo window ends. Expect no cleanup queued, the row dropped, and a notice "Closed from your iPhone".
+  - `testCommitSkipsARowMarkedElsewhere`: the row is pre-marked, then the Undo window ends. Expect no cleanup queued, the row dropped, and a notice "Being closed from your iPhone".
   - `testHubReconnectRequeuesMarkedRows`: a marked non-live row the VM does not know is queued once after a reconnect; a row already queued is not queued twice.
 - [ ] **Step 2: Run** `make test-swift FILTER='SessionCloseOutcomeGroupsTests|WorkbenchesViewModelAutoCleanupTests|HubControlClientTests'`. Expect a FAIL.
 - [ ] **Step 3: Implement** spec §5.3.

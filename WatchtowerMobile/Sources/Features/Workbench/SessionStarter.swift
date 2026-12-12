@@ -344,13 +344,14 @@ final class SessionStarter {
     /// while a close for it is on its way. `listWorkbenchID`: sent from that workbench list's long press, so a kept or
     /// refused answer opens the session. The attempt is registered before the enqueue, so an echo that lands before
     /// the enqueue returns finds it, and taken back if the enqueue fails. The session's older refused closes and its
-    /// kept card go once the new one is queued.
+    /// kept card go once the new one is queued. `stop`: the confirmation tapped said the agent is stopped first;
+    /// without it the tower refuses a session whose agent started since (it stops nothing it did not announce).
     @discardableResult
-    func close(sessionID: Int64, listWorkbenchID: Int64? = nil) async throws -> Bool {
+    func close(sessionID: Int64, stop: Bool, listWorkbenchID: Int64? = nil) async throws -> Bool {
         let key = Self.closeKey(sessionID)
         guard !sendGuard.inFlight.contains(key) else { return false }
         let entity = Self.sessionRecordName(sessionID)
-        let wire = try SessionCloseParams().wireParams()
+        let wire = try SessionCloseParams(stop: stop).wireParams()
         let stale = try failedRows(.sessionClose, entity)
         let previous = (result: closeResults[sessionID], attempt: closeAttempts[sessionID], kept: keptToOpen[sessionID])
         closeResults[sessionID] = nil

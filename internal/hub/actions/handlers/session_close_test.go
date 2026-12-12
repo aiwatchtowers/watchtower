@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,8 +76,10 @@ func (ce *closeEnv) register() *Handlers {
 	return h
 }
 
+// closeReq is the phone's close after the confirmation that says the agent
+// is stopped (stop: true), as every close of a live session is sent.
 func (ce *closeEnv) closeReq(sid int64) actions.Request {
-	return ce.action(sessionCloseKind, entityStr(sid), nil, ce.device)
+	return ce.action(sessionCloseKind, entityStr(sid), map[string]any{"stop": true}, ce.device)
 }
 
 func (ce *closeEnv) closeSession(sid int64) actions.Outcome {
@@ -619,7 +622,7 @@ func TestSessionClose_DeleteFailsIsKeptAndUnmarked(t *testing.T) {
 
 	kept := wantCloseResult(t, ce.closeSession(sid), closeOutcomeKept)
 
-	if len(kept) != 1 || kept[0].Reason != closeReasonCheckFailed {
+	if len(kept) != 1 || kept[0] != (CloseItem{Kind: "session", Name: closeItemSession, Reason: closeReasonDeleteFailed}) {
 		t.Fatalf("kept %+v", kept)
 	}
 	ce.wantRowUnmarked(sid)
@@ -691,13 +694,310 @@ func TestSessionClose_StalledStopIsBounded(t *testing.T) {
 
 		got := ce.closeSession(sid)
 
-		wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
-		wantMessage(t, got, closeStopFailedMessage)
-		if waited := time.Since(start); waited != closeHostCallTimeout {
-			t.Fatalf("gave up after %v, want the host call bound %v", waited, closeHostCallTimeout)
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
+		// The stop's share ends closeStopVerify early; the Live after it
+		// answers at once that the run is still there.
+		if waited := time.Since(start); waited != closeStopWait-closeStopVerify {
+			t.Fatalf("gave up after %v, want the stop's share %v", waited, closeStopWait-closeStopVerify)
 		}
 		ce.wantRowUnmarked(sid)
 	})
+}
+
+// A host stalled for the stop and the read after it: the close still ends
+// at the stop's whole budget, nothing marked.
+func TestSessionClose_StalledHostEndsAtTheBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallStop = true
+		reads := 0
+		ce.lp.stallLive = func() bool { reads++; return reads > 1 }
+		ce.clock.follow() // the hub's Clock runs with the bubble's time
+		start := time.Now()
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
+		if waited := time.Since(start); waited != closeStopWait {
+			t.Fatalf("gave up after %v, want the stop's bound %v", waited, closeStopWait)
+		}
+		ce.wantRowUnmarked(sid)
+	})
+}
+
+// A launch replaced near the end of the stop's budget (codex re-review 2):
+// the re-read of the new run gets only what is left of the budget, not a
+// fresh host-call bound, and a host that does not answer in it is the
+// agent not stopping. Nothing is marked.
+func TestSessionClose_RecheckAfterRelaunchKeepsTheBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error {
+			ce.clock.advance(closeStopWait - time.Second)
+			ce.lp.mu.Lock()
+			ce.lp.stallLive = func() bool { return true }
+			ce.lp.mu.Unlock()
+			return ErrRunChanged
+		}
+		start := time.Now()
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
+		if waited := time.Since(start); waited != time.Second {
+			t.Fatalf("the re-read waited %v, want the budget's last %v", waited, time.Second)
+		}
+		ce.wantRowUnmarked(sid)
+	})
+}
+
+// The stop's call ran out of the budget although the agent had exited (the
+// production StopLaunch's last Forget took the rest, Claude re-review M4):
+// the run's state read in the budget's last second says it exited, so the
+// close goes on instead of saying the agent did not stop.
+func TestSessionClose_StopOutOfTimeButExitedCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallStop = true
+		reads := 0
+		ce.lp.stallLive = func() bool {
+			if reads++; reads == 2 { // the read after the stop
+				ce.exit(sid)
+			}
+			return false
+		}
+		start := time.Now()
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if waited := time.Since(start); waited > closeStopWait {
+			t.Fatalf("took %v, past the stop's budget %v", waited, closeStopWait)
+		}
+		ce.wantRowGone(sid)
+	})
+}
+
+// A stop that ran out of its share before its own Forget (codex residual
+// P2): the run read as exited is forgotten on the host, best-effort, so the
+// exited record does not keep the host from going idle.
+func TestSessionClose_OverrunStopForgetsTheExitedRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallStop = true
+		reads := 0
+		ce.lp.stallLive = func() bool {
+			if reads++; reads == 2 {
+				ce.exit(sid)
+			}
+			return false
+		}
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if f := ce.lp.forgetCalls(); len(f) != 1 || f[0] != [2]uint64{uint64(sid), 1} {
+			t.Fatalf("forgets %v, want row %d run 1", f, sid)
+		}
+		ce.wantRowGone(sid)
+	})
+}
+
+// The best-effort Forget has its own bound outside the stop's budget, and
+// neither its error nor its stall changes the close.
+func TestSessionClose_ForgetFailureKeepsTheClose(t *testing.T) {
+	for name, set := range map[string]func(*linePort){
+		"error":   func(p *linePort) { p.forgetErr = errors.New("host refused") },
+		"stalled": func(p *linePort) { p.stallForget = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ce := newCloseEnv(t)
+				sid := ce.liveSession()
+				ce.lp.stallStop = true
+				set(ce.lp)
+				reads := 0
+				ce.lp.stallLive = func() bool {
+					if reads++; reads == 2 {
+						ce.exit(sid)
+					}
+					return false
+				}
+				start := time.Now()
+
+				wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+				if len(ce.lp.forgetCalls()) != 1 {
+					t.Fatalf("forgets %v, want one", ce.lp.forgetCalls())
+				}
+				if waited := time.Since(start); waited > closeStopWait-closeStopVerify+closeForgetTimeout {
+					t.Fatalf("took %v, past the stop share plus the forget bound", waited)
+				}
+				ce.wantRowGone(sid)
+			})
+		})
+	}
+}
+
+// A socket deadline (os.ErrDeadlineExceeded from the host client) can fire
+// before the context's timer (codex residual P2): it is the stop running out
+// of time, so the run's state is read before anything is claimed.
+func TestSessionClose_SocketDeadlineOnStopIsVerified(t *testing.T) {
+	sockErr := fmt.Errorf("listing the session host: %w", os.ErrDeadlineExceeded)
+	t.Run("exited", func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error { ce.exit(sid); return sockErr }
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if len(ce.lp.forgetCalls()) != 1 {
+			t.Fatalf("forgets %v, want one", ce.lp.forgetCalls())
+		}
+		ce.wantRowGone(sid)
+	})
+	t.Run("still running", func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error { return sockErr }
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+		wantMessage(t, got, closeNotStoppedMessage)
+		if n := len(ce.lp.forgetCalls()); n != 0 {
+			t.Fatalf("%d forgets of a running run", n)
+		}
+		ce.wantRowUnmarked(sid)
+	})
+}
+
+// A launch replaced close to the end of the budget, with time still left
+// (codex residual P3): the new run still gets its stop, not a context that
+// has already ended.
+func TestSessionClose_RelaunchNearTheEdgeIsStillStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.duringStop = func() error {
+			ce.clock.advance(closeStopWait - 800*time.Millisecond)
+			ce.port.mu.Lock()
+			l := ce.port.live[sid]
+			l.Run = 2
+			ce.port.live[sid] = l
+			ce.port.mu.Unlock()
+			return ErrRunChanged
+		}
+		ce.onPoll = func() { ce.exit(sid) }
+
+		wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+		if l := ce.lp.launchCalls(); len(l) != 1 || l[0] != 2 {
+			t.Fatalf("launches stopped %v, want the new run 2", l)
+		}
+	})
+}
+
+// The production StopLaunch waits for the exit itself and answers
+// ErrStopNoExit when the run outlived its wait (codex P2-8): that is the
+// agent not stopping, never "could not stop".
+func TestSessionClose_StopWithoutExitIsNotStopped(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.liveSession()
+	ce.lp.duringStop = func() error { return ErrStopNoExit }
+
+	got := ce.closeSession(sid)
+
+	wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+	wantMessage(t, got, closeNotStoppedMessage)
+	ce.wantRowUnmarked(sid)
+	if n := len(ce.cleanups()); n != 0 {
+		t.Fatalf("%d cleanups", n)
+	}
+}
+
+// The phone confirmed a close of a finished session (no stop: true), and
+// the agent started meanwhile (codex P1-2): the close never stops a run the
+// owner was not told about. Nothing is stopped, marked or cleaned.
+func TestSessionClose_LiveWithoutStopIsRefused(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.liveSession()
+
+	got := ce.h.sessionClose(context.Background(), ce.action(sessionCloseKind, entityStr(sid), nil, ce.device))
+
+	wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+	wantMessage(t, got, closeStartedMessage)
+	if s := ce.lp.stopCalls(); len(s) != 0 {
+		t.Fatalf("stops %v, want none", s)
+	}
+	ce.wantRowUnmarked(sid)
+	if n := len(ce.cleanups()); n != 0 {
+		t.Fatalf("%d cleanups", n)
+	}
+}
+
+// The Desktop's launch recovery deleted the marked row while the close's
+// cleanup ran (it won the repository lock first): the DELETE writes no row,
+// and the answer is closed, not kept (review M1, codex P1-1).
+func TestSessionClose_RowDeletedElsewhereIsClosed(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+		ce.exec(`DELETE FROM terminal_sessions WHERE id = ?`, sid)
+		return CloseResult{Kept: []CloseItem{}}, nil
+	}
+
+	wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+	ce.wantRowGone(sid)
+	if ev := ce.closedEvents(); len(ev) != 1 || ev[0] != [2]int64{ce.wb, sid} {
+		t.Fatalf("events %v", ev)
+	}
+}
+
+// The Desktop's run of the same cleanup deleted the row and the close's
+// own cleanup then failed (it found nothing left): the row is gone, so the
+// answer is closed, not "nothing was removed" (codex P1-1).
+func TestSessionClose_CleanupFailsAfterTheRowWentIsClosed(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+		ce.exec(`DELETE FROM terminal_sessions WHERE id = ?`, sid)
+		return CloseResult{}, errors.New("session cleanup: no such session")
+	}
+
+	wantCloseResult(t, ce.closeSession(sid), closeOutcomeClosed)
+
+	if ev := ce.closedEvents(); len(ev) != 1 {
+		t.Fatalf("events %v", ev)
+	}
+}
+
+// A Mac Resume took the mark back while the cleanup ran: the row stays, and
+// the kept item says it was reopened, not that a session is in it (review
+// M1/M2).
+func TestSessionClose_MarkClearedIsReopened(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+		ce.exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, sid)
+		return CloseResult{Kept: []CloseItem{}}, nil
+	}
+
+	kept := wantCloseResult(t, ce.closeSession(sid), closeOutcomeKept)
+
+	if len(kept) != 1 || kept[0] != (CloseItem{Kind: "session", Name: closeItemSession, Reason: closeReasonReopened}) {
+		t.Fatalf("kept %+v", kept)
+	}
+	ce.wantRowUnmarked(sid)
+	if ev := ce.closedEvents(); len(ev) != 0 {
+		t.Fatalf("events %v", ev)
+	}
 }
 
 // A host that stalls on the re-check after the cleanup ends at its own

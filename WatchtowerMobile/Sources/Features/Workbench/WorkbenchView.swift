@@ -102,7 +102,7 @@ struct WorkbenchView: View {
         .closeConfirmation(
             $closeShown,
             current: { [closingSession] in closeConfirmation(closingSession) },
-            onConfirm: { [closingSession] in close(closingSession) }
+            onConfirm: { [closingSession] item in close(closingSession, stop: item.stopsAgent) }
         )
         .alert("Couldn't send", isPresented: Binding(get: { sendError != nil }, set: { if !$0 { sendError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -171,12 +171,12 @@ struct WorkbenchView: View {
         closeShown = closeConfirmation(sessionID)
     }
 
-    /// The id comes from the render that showed the dialog.
-    private func close(_ sessionID: Int64?) {
+    /// The id comes from the render that showed the dialog; `stop` from the confirmation the owner tapped.
+    private func close(_ sessionID: Int64?, stop: Bool) {
         guard let id = sessionID else { return }
         Task {
             do {
-                try await env.sessionStarts.close(sessionID: id, listWorkbenchID: workbenchID)
+                try await env.sessionStarts.close(sessionID: id, stop: stop, listWorkbenchID: workbenchID)
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }

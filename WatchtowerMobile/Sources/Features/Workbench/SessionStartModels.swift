@@ -38,7 +38,7 @@ enum SessionStartText {
     static let closeConfirmLive = "The agent is working. Stop it and close this session?"
     static let closeStopButton = "Stop and Close"
     static let closeButton = "Close Session"
-    static let closeDetail = "Its worktree and branch are removed only if the work is saved and merged or pushed."
+    static let closeDetail = "Its worktree and branch are removed only if it has no unsaved changes and its commits are merged or pushed."
     static let closeWaiting = "Waiting for your tower…"
     static let closeClosing = "Closing on your tower…"
     static let closedToast = "Session closed"

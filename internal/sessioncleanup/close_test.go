@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -257,5 +258,123 @@ func TestCloseOutcome_DetailIsOnlyAFixedTag(t *testing.T) {
 		if k.Detail != want[i] {
 			t.Errorf("item %d detail %q, want %q", i, k.Detail, want[i])
 		}
+	}
+}
+
+// A session of a workbench whose folder is outside any git repository, with
+// no worktree placed or recorded, has nothing to clean: ApplyClose is clean
+// (the hub deletes the row), not the planner's "not in a git repository"
+// error after the agent was stopped. A folder that is missing, a placed
+// worktree or a recorded one still fails closed.
+func TestApplyClose_NonGitFolderIsClean(t *testing.T) {
+	t.Parallel()
+	none := func(context.Context) ([]int64, error) { return nil, nil }
+	plain := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		dir := filepath.Join(f.base, "notes")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.store.folders[testWorkbench] = dir
+		return dir
+	}
+	t.Run("clean", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		plain(t, f)
+		res, err := ApplyClose(context.Background(), f.deps(), Request{SessionID: testSession, WorkbenchID: testWorkbench}, none)
+		if err != nil {
+			t.Fatalf("ApplyClose: %v", err)
+		}
+		if clean, kept := CloseOutcome(res); !clean {
+			t.Fatalf("kept %+v", kept)
+		}
+	})
+	t.Run("clean without git", func(t *testing.T) {
+		// A plain folder needs no git binary (spec §4.3 step 6).
+		t.Parallel()
+		f := newFixture(t)
+		plain(t, f)
+		f.git = noGit{t}
+		res, err := ApplyClose(context.Background(), f.deps(), Request{SessionID: testSession, WorkbenchID: testWorkbench}, none)
+		if err != nil {
+			t.Fatalf("ApplyClose: %v", err)
+		}
+		if clean, kept := CloseOutcome(res); !clean {
+			t.Fatalf("kept %+v", kept)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *fixture, dir string)
+	}{
+		{"missing folder", func(t *testing.T, f *fixture, dir string) {
+			f.store.folders[testWorkbench] = filepath.Join(dir, "gone")
+		}},
+		{"placed worktree", func(t *testing.T, f *fixture, dir string) {
+			f.store.session.PlacedCwd, f.store.session.PlacedBranch = filepath.Join(dir, "wt"), "feat/x"
+		}},
+		{"recorded worktree", func(t *testing.T, f *fixture, dir string) {
+			f.record(filepath.Join(dir, "wt"), "feat/x")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.setup(t, f, plain(t, f))
+			if _, err := ApplyClose(context.Background(), f.deps(), Request{SessionID: testSession, WorkbenchID: testWorkbench}, none); err == nil {
+				t.Fatal("ApplyClose cleaned a scope it could not verify")
+			}
+		})
+	}
+}
+
+// A .git lookup that fails for any reason but "does not exist" (EACCES, a
+// broken mount) is not proof of no repository: the folder is not plain.
+func TestPlainFolder_LookupErrorIsNotPlain(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	absent := func(string) (os.FileInfo, error) { return nil, fs.ErrNotExist }
+	if !plainFolder(dir, absent) {
+		t.Fatal("a folder with no .git anywhere is plain")
+	}
+	denied := func(p string) (os.FileInfo, error) {
+		if filepath.Dir(p) == filepath.Dir(dir) {
+			return nil, &fs.PathError{Op: "lstat", Path: p, Err: syscall.EACCES}
+		}
+		return nil, fs.ErrNotExist
+	}
+	if plainFolder(dir, denied) {
+		t.Fatal("an unreadable .git above the folder read as no repository")
+	}
+	if plainFolder(filepath.Join(dir, "gone"), absent) {
+		t.Fatal("a missing folder is not plain")
+	}
+}
+
+// The saved folder is a link to a directory inside the repository: the
+// repository is found through the link, so the close plans it instead of
+// answering clean.
+func TestNonGitClose_SymlinkIntoARepositoryIsNotPlain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	sub := filepath.Join(f.repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.base, "linked")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	f.store.folders[testWorkbench] = link
+	ok, err := nonGitClose(context.Background(), f.deps(), Request{SessionID: testSession, WorkbenchID: testWorkbench})
+	if err != nil {
+		t.Fatalf("nonGitClose: %v", err)
+	}
+	if ok {
+		t.Fatal("a link into a repository read as a plain folder")
 	}
 }

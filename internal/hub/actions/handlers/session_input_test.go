@@ -38,16 +38,28 @@ import (
 // (TestProj16_ADraftHoldsTheLineAndNothingIsPasted lives with the real host,
 // in internal/sessionstart).
 
-// lineClock is a settable clock.
+// lineClock is a settable clock. After follow it also moves with the
+// time package's clock (synctest's fake time inside a bubble).
 type lineClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu        sync.Mutex
+	now       time.Time
+	following time.Time // zero: still
 }
 
 func (c *lineClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	if c.following.IsZero() {
+		return c.now
+	}
+	return c.now.Add(time.Since(c.following))
+}
+
+// follow makes the clock move with time.Now from here on.
+func (c *lineClock) follow() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.following = time.Now()
 }
 
 func (c *lineClock) advance(d time.Duration) {
@@ -135,6 +147,29 @@ type linePort struct {
 	// context ends (a stalled host); stallStop does the same to StopLaunch.
 	stallLive func() bool
 	stallStop bool
+	// forgets is each ForgetLaunch's (row, launch); forgetErr is its answer,
+	// and stallForget holds it until its context ends.
+	forgets     [][2]uint64
+	forgetErr   error
+	stallForget bool
+}
+
+func (p *linePort) ForgetLaunch(ctx context.Context, id int64, launch uint64) error {
+	p.mu.Lock()
+	p.forgets = append(p.forgets, [2]uint64{uint64(id), launch})
+	stall, err := p.stallForget, p.forgetErr
+	p.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return err
+}
+
+func (p *linePort) forgetCalls() [][2]uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.forgets)
 }
 
 func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
@@ -189,6 +224,9 @@ func (p *linePort) StopLaunch(ctx context.Context, id int64, launch uint64) erro
 	if stall {
 		<-ctx.Done()
 		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil { // a host client never sends past its deadline
+		return err
 	}
 	if f != nil {
 		if err := f(); err != nil {

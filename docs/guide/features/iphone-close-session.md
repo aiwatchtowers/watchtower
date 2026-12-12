@@ -18,7 +18,7 @@ If something is left, the tower keeps it and the session stays, as an ordinary f
 <!-- learn
 id: iphone-close-session
 title: Close a session from your iPhone
-text: Choose **Close Session…** in **⋯**; its worktree and branch go when its work is saved and merged or pushed.
+text: **⋯** → **Close Session…**; its worktree and branch go once nothing is unsaved and its commits are merged or pushed.
 area: iphone
 level: next
 kind: feature
@@ -38,6 +38,7 @@ It needs **Type into sessions** and the Mac's **Allow…**; see [Let the phone d
 - **Update Watchtower on your tower to close sessions from here.**: your tower runs an older Watchtower. The item stays, and the close is refused after you confirm. Update Watchtower on the Mac and try again.
 - **The tower stopped during the close. Check the session on your tower.**: the close may not have started or may be done. Check the session on the Mac. If it is still hidden, restart Watchtower on the Mac; it finishes the cleanup when it starts or when its background service reconnects. That is the Mac's own delete, which can remove the session while unsaved or unpushed work stays on disk. If it cannot finish, the session shows there as **Not fully cleaned**.
 - **The agent did not stop. Nothing was closed.**: try again, or stop it on the Mac.
+- **The agent started working again. Nothing was closed.**: the agent started after you confirmed. Close it again; this time the phone asks to stop it first.
 
 ## Related
 

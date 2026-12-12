@@ -1,8 +1,9 @@
 import Foundation
 
 /// Plain words for the reason codes of `internal/sessioncleanup` (pinned by
-/// `internal/sessioncleanup/testdata/reason_codes.json`, which `SessionCloseResultTests` reads). An unknown code
-/// reads "could not be removed".
+/// `internal/sessioncleanup/testdata/reason_codes.json`, which `SessionCloseResultTests` reads), plus the two the
+/// hub's phone close gives for the session row itself (`reopened`, `delete_failed`). An unknown code reads "could
+/// not be removed".
 public enum CleanupReasonText {
     public static let fallback = "could not be removed"
 
@@ -46,6 +47,9 @@ public enum CleanupReasonText {
         "leftover_symlink": "a link left in it",
         "leftover_git_data": "git data left in it",
         "leftover_recent": "files changed a moment ago",
-        "leftover_special": "special files left in it"
+        "leftover_special": "special files left in it",
+        // The hub's phone close only (`internal/hub/actions/handlers/session_close.go`).
+        "reopened": "it was reopened on your tower",
+        "delete_failed": "your tower could not delete it"
     ]
 }

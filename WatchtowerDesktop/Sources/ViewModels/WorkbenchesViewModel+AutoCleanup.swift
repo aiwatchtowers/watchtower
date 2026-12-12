@@ -264,9 +264,15 @@ extension WorkbenchesViewModel {
         let state = try await readMarkForResume(session)
         try refuseResumeWhileCleaningUp(id)
         // Marked, and none of this Desktop's own: the hub marked it and has
-        // not decided. A row that is gone passes: the open's own read
-        // reports it (`.closedElsewhere`).
-        if state.exists, state.mark != nil, !knowsDeletingRow(id) { throw TargetStartError.closingElsewhere }
+        // not decided. A row still in the Undo window has no mark of this
+        // Desktop's, so a mark on it is the hub's; one whose delete write is
+        // in flight may carry either, and waits as being cleaned up (codex
+        // P2-4: a Resume never clears a mark it cannot tell is its own). A
+        // row that is gone passes: the open's own read reports it
+        // (`.closedElsewhere`).
+        if state.exists, state.mark != nil, !ownsDeletingRow(id) {
+            throw committingDeletes.contains(id) ? TargetStartError.cleaningUp : TargetStartError.closingElsewhere
+        }
         autoCleanupBusy.insert(id)
         resumesClearing[id, default: 0] += 1
         defer {
@@ -488,7 +494,7 @@ extension WorkbenchesViewModel {
     /// row is the hub's, so it is gone from here with nothing to clean.
     func showClosedElsewhereNotice() {
         cleanupNoticeEntries = []
-        presentNotice(SessionCleanupNotice(lead: "Closed from your iPhone", rest: ""))
+        presentNotice(SessionCleanupNotice(lead: "Being closed from your iPhone", rest: ""))
     }
 
     private func presentNotice(_ notice: SessionCleanupNotice?) {

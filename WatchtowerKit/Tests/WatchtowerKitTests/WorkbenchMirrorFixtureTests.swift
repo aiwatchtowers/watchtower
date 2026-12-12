@@ -1055,7 +1055,16 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             wire("session_finish_request", entity: "31", params: "{}")
         )
         try assertParams(SessionStopParams(), entityID: "31", wire("session_stop", entity: "31", params: "{}"))
-        try assertParams(SessionCloseParams(), entityID: "31", wire("session_close", entity: "31", params: "{}"))
+        try assertParams(
+            SessionCloseParams(stop: true),
+            entityID: "31",
+            wire("session_close", entity: "31", params: #"{"stop":true}"#)
+        )
+        try assertParams(
+            SessionCloseParams(stop: false),
+            entityID: "31",
+            wire("session_close", entity: "31", params: #"{"stop":false}"#)
+        )
         try assertParams(
             SessionReportRequestParams(),
             entityID: "31",

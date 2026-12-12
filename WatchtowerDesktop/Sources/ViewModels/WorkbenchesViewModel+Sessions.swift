@@ -802,8 +802,9 @@ extension WorkbenchesViewModel {
         if let ticket { clearSwitchError(projectID: session.projectID, ticket: ticket) }
         let opened: TerminalSession?
         // The phone may have marked the row after the Resume's first read: a
-        // mark that is none of this Desktop's own refuses the open here.
-        let owned = knowsDeletingRow(session.id)
+        // mark that is none of this Desktop's own cleanup's refuses the open
+        // here (a row in the Undo window has none of its own).
+        let owned = ownsDeletingRow(session.id)
         do {
             opened = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
@@ -864,12 +865,16 @@ extension WorkbenchesViewModel {
             return
         }
         let uuid = Self.newSessionID(for: agent)
-        let row: TerminalSession
+        let row: TerminalSession?
         do {
             row = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
+                // A marked row never starts fresh (the guard above); one the
+                // phone marked since the list read it is refused here, in the
+                // write that would reset it (codex P2-5), as reopen does.
+                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
                 if let uuid {
                     try TerminalSessionQueries.replaceClaudeSessionID(db, id: session.id, uuid: uuid)
                 } else {
@@ -880,6 +885,10 @@ extension WorkbenchesViewModel {
             }
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
+            return
+        }
+        guard let row else {
+            reportSwitchError(TargetStartError.closingElsewhere.errorDescription ?? "", projectID: session.projectID, ticket: ticket)
             return
         }
         resumeFailed.remove(row.id)
@@ -1907,7 +1916,7 @@ extension WorkbenchesViewModel.TargetStartError: LocalizedError {
         case let .unsupportedAgent(raw): TerminalSession.Kind.unsupportedMessage(raw)
         case .cleaningUp: "The session is being cleaned up."
         case .closingElsewhere: "This session is being closed from your iPhone."
-        case .closedElsewhere: "This session was closed from your iPhone."
+        case .closedElsewhere: "This session was closed."
         }
     }
 }
