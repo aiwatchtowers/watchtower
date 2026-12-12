@@ -905,10 +905,10 @@ final class AppState {
     /// migrations, the daemon, and OAuth logins all run from the store,
     /// never from the (rebuild-overwritten) bundle binary.
     private func syncCLIBinaryStore() async {
-        guard let bundled = Constants.bundledCLIPath() else { return }
+        guard let bundled = Constants.bundledCLIBundlePath() else { return }
         // Bounded stop: this runs before the splash gives way to the UI, so an
         // unresponsive `sync stop` must not hang the launch forever.
-        let outcome = await CLIBinaryStore.sync(bundleBinary: bundled) {
+        let outcome = await CLIBinaryStore.sync(bundle: bundled) {
             await DaemonManager.stopDaemonBounded()
         }
         if case .failed(let reason) = outcome {
@@ -926,8 +926,8 @@ final class AppState {
             NSLog("CLIBinaryStore: OCR helper sync failed (%@); attachment OCR is unavailable to the store CLI", reason)
         }
         // Prime the resolver's verdict off the main actor: the first resolution
-        // hashes the 35 MB CLI twice and checks its signature, and the next
-        // callers (DaemonManager, onboarding, view models) run on the main actor.
+        // digests both CLI bundles (35 MB executables each) and checks a
+        // signature, and the next callers (DaemonManager, onboarding, view models) run on the main actor.
         let resolved = await Task.detached(priority: .userInitiated) { CLIBinaryStore.resolvedInstalledPath() }.value
         if resolved == nil, cliStoreError == nil {
             NSLog("CLIBinaryStore: the store copy did not verify (hash, signature, or a build without a Team ID); the CLI runs from the app bundle")

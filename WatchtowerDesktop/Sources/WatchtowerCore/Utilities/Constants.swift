@@ -367,16 +367,26 @@ package enum Constants {
         await loginEnvironmentResolver.resolve()
     }
 
-    /// The CLI binary shipped inside the app bundle. Live processes must not
-    /// run from this path — rebuilds overwrite it (see CLIBinaryStore).
-    package nonisolated static func bundledCLIPath() -> String? {
-        if let bundlePath = Bundle.main.executableURL?
-            .deletingLastPathComponent()
-            .appendingPathComponent("watchtower").path,
-           FileManager.default.isExecutableFile(atPath: bundlePath) {
-            return bundlePath
-        }
-        return nil
+    /// The CLI helper bundle's name, in `Contents/Helpers/` of the app and in
+    /// the store's `bin/` (database encryption, spec §5.3).
+    package static let cliHelperBundleName = "Watchtower CLI.app"
+    /// The helper bundle's executable, relative to the bundle.
+    package static let cliHelperExecutable = "Contents/MacOS/watchtower"
+
+    /// The CLI helper bundle shipped inside the app,
+    /// `Contents/Helpers/Watchtower CLI.app` — nil when it is absent or its
+    /// executable cannot run (`swift run`/`swift test` have no app bundle,
+    /// so resolution falls through to PATH). Live processes must not run
+    /// from it — rebuilds overwrite it (see CLIBinaryStore).
+    package nonisolated static func bundledCLIBundlePath(appBundle: URL = Bundle.main.bundleURL) -> String? {
+        let bundle = appBundle.appendingPathComponent("Contents/Helpers/\(cliHelperBundleName)").path
+        let executable = (bundle as NSString).appendingPathComponent(cliHelperExecutable)
+        return FileManager.default.isExecutableFile(atPath: executable) ? bundle : nil
+    }
+
+    /// The bundled CLI: the helper bundle's inner executable.
+    package nonisolated static func bundledCLIPath(appBundle: URL = Bundle.main.bundleURL) -> String? {
+        bundledCLIBundlePath(appBundle: appBundle).map { ($0 as NSString).appendingPathComponent(cliHelperExecutable) }
     }
 
     /// The `watchtower-ocr` helper shipped next to the bundled CLI (nil for
