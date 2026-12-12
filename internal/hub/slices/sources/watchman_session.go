@@ -5,12 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
+	"watchtower/internal/chatengine"
 	"watchtower/internal/db"
+	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -23,7 +27,20 @@ const (
 	// watchmanDecisionsMax is how many of the goal's newest decision lines
 	// carry their item's state (the chat shows the lines from tune_feed).
 	watchmanDecisionsMax = 40
+	// watchmanBytesPerGrapheme bounds a clipped text in bytes too: one
+	// grapheme can be many code points (a family emoji is 25 bytes).
+	watchmanBytesPerGrapheme = 4
 )
+
+// watchmanRecordBudget is the most a record may be: the envelope cap less
+// room for the envelope's own fields, as inboxRecordBudget.
+const watchmanRecordBudget = secure.MaxEnvelopeBytes - 4096
+
+// clipWatchman clips a text to limit graphemes and limit*4 bytes.
+func clipWatchman(s string, limit int) string {
+	s, _ = clipText(s, limit)
+	return chatengine.ClipBytes(s, limit*watchmanBytesPerGrapheme)
+}
 
 type watchmanSessionSource struct {
 	d        *db.DB
@@ -231,7 +248,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 	}
 	items := make([]hubslices.Item, 0, len(records))
 	for _, r := range records {
-		b, err := wire.Marshal(r)
+		b, err := encodeWatchmanSession(r)
 		if err != nil {
 			return nil, fmt.Errorf("hub slices: watchman_session: %w", err)
 		}
@@ -265,28 +282,97 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 	for _, d := range decisions {
 		w := watchmanDecision{ItemID: d.ItemID, MessageID: d.MessageID, SessionID: d.SessionID, Kind: d.Kind, Outcome: d.Outcome,
 			DecidedAt: wire.Time{Time: d.DecidedAt}, Feedback: d.Feedback, Judgeable: d.Judgeable}
-		w.Question, _ = clipText(d.Question, watchmanEvidenceLimit)
-		w.Choice, _ = clipText(d.Choice, watchmanEvidenceLimit)
-		w.FeedbackText, _ = clipText(d.Text, watchmanWhyLimit)
+		// Redacted as the chat's decision line is (watchmanact.decisionLine).
+		w.Question = clipWatchman(watchman.Redact(d.Question), watchmanEvidenceLimit)
+		w.Choice = clipWatchman(watchman.Redact(d.Choice), watchmanEvidenceLimit)
+		w.FeedbackText = clipWatchman(d.Text, watchmanWhyLimit)
 		out.Decisions = append(out.Decisions, w)
 	}
 	for _, c := range g.Criteria {
-		why, _ := clipText(c.Why, watchmanWhyLimit)
+		why := clipWatchman(c.Why, watchmanWhyLimit)
 		kept, _ := clipList(c.Evidence, watchmanEvidenceMax)
 		evidence := make([]watchmangoal.Evidence, 0, len(kept))
 		for _, e := range kept {
-			e.Ref, _ = clipText(e.Ref, watchmanEvidenceLimit)
-			e.Label, _ = clipText(e.Label, watchmanEvidenceLimit)
+			e.Ref = clipWatchman(e.Ref, watchmanEvidenceLimit)
+			e.Label = clipWatchman(e.Label, watchmanEvidenceLimit)
 			evidence = append(evidence, e)
 		}
 		events := make([]watchmanCriterionEvent, 0, len(history[c.ID]))
 		for _, e := range history[c.ID] {
 			ev := watchmanCriterionEvent{At: wire.Time{Time: e.At}, Verdict: e.Verdict, By: e.By, DraftedFrom: e.DraftedFrom}
-			ev.Why, _ = clipText(e.Why, watchmanWhyLimit)
+			ev.Why = clipWatchman(e.Why, watchmanWhyLimit)
 			events = append(events, ev)
 		}
 		out.Criteria = append(out.Criteria, watchmanCriterion{ID: c.ID, Text: c.Text, Verdict: c.Verdict, Why: why, Evidence: evidence,
 			History: events})
 	}
 	return out, nil
+}
+
+// encodeWatchmanSession encodes r within watchmanRecordBudget. Over it, on a
+// copy of the goal (records share it): History loses its middle events one at
+// a time from the longest (the first and the newest stay), then the oldest
+// decisions go, then the evidence of the criterion that has the most; last,
+// the progress and the journal (the phone says they are unavailable). A record
+// that still does not fit is an error, never one over the budget.
+func encodeWatchmanSession(r watchmanSessionPayload) ([]byte, error) {
+	b, err := wire.Marshal(r)
+	if err != nil || len(b) <= watchmanRecordBudget {
+		return b, err
+	}
+	if r.Goal != nil {
+		g := *r.Goal
+		g.Criteria = slices.Clone(g.Criteria)
+		g.Decisions = slices.Clone(g.Decisions)
+		for i := range g.Criteria {
+			g.Criteria[i].History = slices.Clone(g.Criteria[i].History)
+		}
+		r.Goal = &g
+	}
+	for {
+		b, err := wire.Marshal(r)
+		if err != nil || len(b) <= watchmanRecordBudget {
+			return b, err
+		}
+		if !shrinkWatchman(&r) {
+			return nil, fmt.Errorf("the record of session %d is %d bytes with nothing left to cut", r.SessionID, len(b))
+		}
+	}
+}
+
+// shrinkWatchman makes one cut of encodeWatchmanSession; false when none is
+// left.
+func shrinkWatchman(r *watchmanSessionPayload) bool {
+	if g := r.Goal; g != nil {
+		longest := -1
+		for i, c := range g.Criteria {
+			if len(c.History) > 2 && (longest < 0 || len(c.History) > len(g.Criteria[longest].History)) {
+				longest = i
+			}
+		}
+		if longest >= 0 {
+			h := g.Criteria[longest].History
+			g.Criteria[longest].History = slices.Delete(h, 1, 2)
+			return true
+		}
+		if len(g.Decisions) > 1 {
+			g.Decisions = g.Decisions[:len(g.Decisions)-1]
+			return true
+		}
+		most := -1
+		for i, c := range g.Criteria {
+			if len(c.Evidence) > 0 && (most < 0 || len(c.Evidence) > len(g.Criteria[most].Evidence)) {
+				most = i
+			}
+		}
+		if most >= 0 {
+			g.Criteria[most].Evidence = []watchmangoal.Evidence{}
+			return true
+		}
+	}
+	if r.Progress != nil || r.Journal != nil {
+		r.Progress, r.Journal = nil, nil
+		return true
+	}
+	return false
 }
