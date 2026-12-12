@@ -5,14 +5,16 @@ wrapped by a Secure Enclave key and kept in the data protection Keychain,
 readable without a prompt by the app and by the CLI, which now ships as a helper
 bundle. Unsigned builds get a `dev` key file and never open a `mac` database.
 Encrypted handles get a sized `cache_size`. `watchtower db shell` replaces
-`sqlite3`. A transfer file moves a workspace to a new Mac, and a blocking screen
+`sqlite3`. A recovery phrase, made only when the owner asks, lets a new Mac
+unlock the database that Migration Assistant carried over, and a blocking screen
 handles a lost key. Existing plaintext installs keep opening as plaintext: Stage 3
 encrypts them, and this plan only leaves the seams it needs.
 
 Spec: `docs/superpowers/specs/2026-10-21-db-encryption-design.md` §5 (all of
 it), §7, §8, §10 (Stage 2 tests), §11. Approved by the owner on 2026-10-21 (ask
-#483), Q1–Q4 = (a). Stage 1 as built: `docs/features/db-encryption.md`. The
-Keychain gate (G2, G3 with the SE key, on our team's profile) runs in parallel;
+#483), Q1–Q4 = (a); §5.8 and §8 revised 2026-12-12 (board #1277: Migration
+Assistant plus a recovery phrase instead of a transfer file). Stage 1 as built:
+`docs/features/db-encryption.md`. The Keychain gate (G2, G3 with the SE key, on our team's profile) runs in parallel;
 this plan assumes it passes. "If the gate fails" is near the end.
 
 ## Global Constraints
@@ -22,11 +24,11 @@ this plan assumes it passes. "If the gate fails" is near the end.
   `make test-swift FILTER=<Class>`, `make kit-test FILTER=<Class>` and
   `make lint-swift` (`lint-diff` never checks Swift). For scripts:
   `bash scripts/tests/<test>.sh`. No `-count=1` by reflex. The full gate
-  runs once per phase and once in Task 18, by the controller.
+  runs once per phase and once in Task 19, by the controller.
 - **No dev CLI on the live database, and no test key in the live Keychain
   group.** Every check runs on test fixtures, a `t.TempDir()` workspace, or a
   scratch workspace (`--workspace stage2-check-<n>`) on a signed scratch build
-  (Task 17). A repo-built CLI has no entitlement and, after this plan, is
+  (Task 18). A repo-built CLI has no entitlement and, after this plan, is
   refused on a `mac` database anyway.
 - **Never delete `WatchtowerDesktop/.build`.** A new worktree copies main's
   `.build` with `cp -c` and removes only the path-bound `ModuleCache`.
@@ -39,7 +41,7 @@ this plan assumes it passes. "If the gate fails" is near the end.
   `provision-profile-check` already does. Docs write `<TEAM>`.
 - Public repo hygiene (CLAUDE.md): test keys and the ECIES fixture are
   generated test material, never a real key. No live-install data in fixtures,
-  docs or commits. The `cache_size` measurement (Task 15) takes its numbers
+  docs or commits. The `cache_size` measurement (Task 16) takes its numbers
   from a copy of an install: raw timings go to the board target, and only the
   verdict and the chosen sizes go into the repo.
 - **The Keychain is never asked to prompt.** Every Go and Swift query sets
@@ -60,9 +62,10 @@ this plan assumes it passes. "If the gate fails" is near the end.
   `docs/inventory/files.md` (FILES-02, planned: the sealed-file key is derived
   from this key) and `docs/inventory/account-purge.md` (§7 changes a doc line
   only). No guard test is weakened. DIAG-01's output does not change: a key
-  error is one more open failure, classed as before. BACKUP-01 gains an entry
-  point (Task 7). That is a stronger contract, but it is a contract edit, so it
-  is listed under owner decisions and lands only with approval.
+  error is one more open failure, classed as before. BACKUP-01 does not change:
+  on a new Mac, `db migrate` applies the exclusion before it opens the database,
+  so a Migration Assistant copy gets its attribute back on the first launch
+  even while the key is missing.
 - Every pinned `--json` and `dblock.jsonl` key stays. New commands get new keys,
   listed below.
 - Tests that spawn processes (the two-process key race, the hook fail-open
@@ -72,14 +75,17 @@ this plan assumes it passes. "If the gate fails" is near the end.
 - Swift: read "Swift / Desktop conventions" in `docs/review/review-rules.md` and
   `docs/design/desktop-style-guide.md`. New screens use the DesignKit. Pure
   logic goes in `WatchtowerCore`/`Tests/Core`. Async work that must outlive a
-  closed sheet (an export) lives in a center owned by `AppState`.
+  closed sheet (a recovery phrase being made and not yet shown) lives in a center
+  owned by `AppState`.
 - Review checklist for every implementer: `docs/review/review-rules.md`
   §§ Go conventions and Swift / Desktop conventions, plus this section.
   Implementers self-review against it before hand-back.
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- **No goose migration.** The key lives in files and the Keychain.
-  `transfer_meta`/`transfer_files` exist only inside a transfer file and are
-  dropped from the imported copy. `schema.sql` does not change.
+- **No goose migration.** The key lives in files and the Keychain, the
+  recovery file is a JSON file in the workspace. `schema.sql` does not change.
+- **The phrase is a secret.** It is never in argv, a log, `watchtower.log`,
+  `daemon.log`, a crash report or an error message. Go holds it in a `[]byte`
+  that is zeroed after use; the Desktop holds it in the center until **Done**.
 
 ## Decisions fixed by this plan
 
@@ -100,8 +106,10 @@ this plan assumes it passes. "If the gate fails" is near the end.
    §6.3 row 3 ("key_id from the only `com.watchtower.dbkey` item"), which is
    ambiguous with several workspaces or a crashed create.
 3. **Only Go creates keys.** Every path that creates a database goes through the
-   CLI: `workspace init`, `db migrate`, `db transfer import`, and Stage 3's
-   `db encrypt`. Swift's `DatabaseKeyStore` only reads. So the shared fixture is
+   CLI: `workspace init`, `db migrate`, and Stage 3's `db encrypt`; and only Go
+   writes Keychain items, including `db key recovery unlock`, which installs an
+   existing key on a new Mac. Swift's `DatabaseKeyStore` only reads, and the
+   Desktop reads only the recovery file's header (Task 14). So the shared fixture is
    one-way: Go writes it, and both sides open it. Spec §10's "a blob made on one
    side opens on the other" holds in the direction production uses.
 4. **The access group is the application identifier**, read at run time from
@@ -151,29 +159,30 @@ this plan assumes it passes. "If the gate fails" is near the end.
    daemon never meets `ErrLocked` again.
 10. **`cache_size` only on encrypted handles.** Plaintext handles keep today's
     default, because Stage 1 measured a larger cache as slower on plaintext full
-    scans. Sizes as in spec §5.5. Task 15 decides whether they stay.
-11. **Transfer:**
-    - **Agents.** Export, import and `db start-fresh` are refused under the agent
-      markers (`refuseUnderAgent`), like `db shell --write`. An export hands out
-      the whole database with its passphrase (O4).
-    - **`transfer_meta`** adds `workspace` (the import needs a workspace name on
-      a Mac that has no config yet).
-    - **`transfer_files`** is chunked:
-      `(path TEXT, root TEXT, mode INTEGER, mtime TEXT, chunk INTEGER, data BLOB, PRIMARY KEY(root, path, chunk))`,
-      16 MiB chunks, so neither side holds a large file in memory and no row
-      reaches SQLite's 1 GB limit.
-    - **Included** (O5):
-      - the memory vault with its `.git`;
-      - `skills/` and `automations/` (owner-written);
-      - `chat_files/` and `project_files/` (chats and targets point at them by
-        path);
-      - the recordings that `meeting_transcripts` rows reference.
-    - **Excluded:**
-      - `config.yaml` and every token or credential file;
-      - logs and `dblock.jsonl`;
-      - `workchat-attachments/` (7-day transients);
-      - the MobileHub sidecar;
-      - `agentlog.db`.
+    scans. Sizes as in spec §5.5. Task 16 decides whether they stay.
+11. **The recovery file** (spec §5.8, owner decision on board #1277):
+    - **Absent by default.** Only `db key recovery create` (Desktop: Settings →
+      System → Database → **Prepare to move to a new Mac…**) writes it. Nothing
+      at onboarding.
+    - **Format 1** as spec §5.8: JSON, PBKDF2-HMAC-SHA256 (600 000 iterations,
+      32-byte salt), AES-256-GCM (12-byte nonce), the header as associated data,
+      `key_id` checked against the sidecar before the phrase is read. Readers
+      accept 600 000–5 000 000 iterations.
+    - **`mac` kind only.** `dev` (the key file moves with the folder) and
+      plaintext workspaces are refused with `ErrRecoveryNotNeeded`.
+    - **Every write under `dbkey.lock`**: create, forget and unlock serialize
+      with each other and with key creation.
+    - **Kept after unlock** (O9). The success text suggests a new phrase or
+      Forget once the move is done.
+    - **Set aside, never orphaned.** `db start-fresh` and the stale-sidecar
+      path rename `dbkey.recovery` along with `dbkey.json`, so a set-aside
+      database keeps its own recovery file.
+    - **Agents.** `db key recovery create` (prints a secret), `unlock`,
+      `forget` and `db start-fresh` are refused under the agent markers
+      (`refuseUnderAgent`), like `db shell --write` (O4).
+    - **Only Go unwraps.** Swift parses the header to pick the key-loss
+      screen's variant; every action runs the CLI. The shared fixture pins
+      the header rules and phrase normalization on both sides.
 
 ## Lanes
 
@@ -181,13 +190,14 @@ this plan assumes it passes. "If the gate fails" is near the end.
 |---|---|---|
 | A — key core (Go) | 1 → 2 | Go, cgo |
 | B — openers (Go) | 3 → 4 | Go |
-| C — commands (Go) | 5 (after 1, 2, 3) → 7 → 6 | Go |
+| C — commands (Go) | 5 (after 1, 2, 3) → 7; 6 (after 3) | Go |
 | D — packaging | 8 and 10 in parallel; 9 (Swift) in parallel, merged together with 8 | shell, Go, Swift |
-| E — Desktop | 11 (after 2) → 12 → 13 (also after 5) → 14 (also after 7) | Swift |
-| — | 15 (after 4, 7), 16 (docs, after 5, 6, 7, 13, 14), 17 (manual, after 8, 9, 13, 14), 18 (gate) | controller and agents |
+| E — Desktop | 11 (after 2) → 12 → 13 (also after 5) → 14 (also after 7) → 15 | Swift |
+| — | 16 (after 3, 4), 17 (docs, after 5, 6, 7, 13, 14, 15), 18 (manual, after 8, 9, 13, 14, 15), 19 (gate) | controller and agents |
 
 Phases (the controller runs the phase gate after each): **P1** = 1, 3, 8, 9,
-10. **P2** = 2, 4, 5, 11. **P3** = 6, 7, 12, 13. **P4** = 14, 15, 16, 17. Then 18.
+10. **P2** = 2, 4, 5, 11. **P3** = 6, 7, 12, 13, 16. **P4** = 14, 15, 17, 18.
+Then 19.
 
 ---
 
@@ -203,13 +213,17 @@ Interfaces (exact):
 
 - `type Kind string`; `const KindMac Kind = "mac"`, `KindDev Kind = "dev"`.
 - File names: `SidecarFile = "dbkey.json"`, `PendingFile = "dbkey.json.pending"`,
-  `LockFile = "dbkey.lock"`, `DevKeyFile = "dbkey.dev"`. Other constants:
+  `LockFile = "dbkey.lock"`, `DevKeyFile = "dbkey.dev"`,
+  `RecoveryFile = "dbkey.recovery"` (written by Task 7; named here because the
+  stale-sidecar path sets it aside). Other constants:
   `SidecarFormat = 1`, `KeyLen = 32`.
 - Keychain names: `Service = "com.watchtower.dbkey"` (the wrapped item's
   service; account = key id) and `SETagPrefix = "com.watchtower.dbkey.se."`
   (application tag = prefix + key id).
-- `type Sidecar struct { Format int "json:\"format\""; KeyID string "json:\"key_id\""; Kind Kind "json:\"kind\""; CreatedAt string "json:\"created_at\"" }`.
-  `CreatedAt` is RFC 3339 UTC. `KeyID` is 32 lowercase hex characters, from 16
+- `type Sidecar struct { Format int "json:\"format\""; KeyID string "json:\"key_id\""; Kind Kind "json:\"kind\""; CreatedAt string "json:\"created_at\""; RestoredAt string "json:\"restored_at,omitempty\"" }`.
+  `CreatedAt` and `RestoredAt` are RFC 3339 UTC; `RestoredAt` is set only by a
+  recovery-phrase unlock (Task 7), and a present but malformed value is
+  `ErrSidecarCorrupt`. `KeyID` is 32 lowercase hex characters, from 16
   random bytes.
 - `func ReadSidecar(dir string) (Sidecar, error)`. A missing file wraps
   `fs.ErrNotExist`. Bad JSON, an unknown format, a bad key id or an unknown kind
@@ -286,7 +300,8 @@ Behaviour:
     re-key while encrypted data exists).
 - **Stale sidecar:** a sidecar whose key does not load while `dir` has no
   database file (`watchtower.db`, `agentlog.db`, or their `-wal`) is renamed to
-  `dbkey.json.stale-<UTC stamp>`, and a fresh key is minted. With any database
+  `dbkey.json.stale-<UTC stamp>`, a `dbkey.recovery` beside it is renamed to
+  `dbkey.recovery.stale-<same stamp>`, and a fresh key is minted. With any database
   file present → `ErrKeyMissing`.
 - **The lock:** blocking flock on `dir/dbkey.lock` (created 0600), polled up to
   `lockWait`; past it → `ErrCreateBusy`. `Existing` takes no lock.
@@ -296,7 +311,8 @@ Tests (`dbkey_test.go`, `store_test.go` on a `fakeKeychain` that records calls
 and can fail any op with any error):
 
 - `TestReadSidecar_RoundTripAndRejects` (bad JSON, format 2, short key id,
-  kind `x`).
+  kind `x`, a malformed `restored_at`; a sidecar without `restored_at` and one
+  with it both round-trip).
 - `TestForNew_MacMintsOnceAndCaches`: items created, sidecar written, the
   pending file gone, and the second call makes no Keychain call.
 - `TestForNew_DevWithoutEntitlement` (0600 modes checked).
@@ -314,7 +330,8 @@ and can fail any op with any error):
   - pending + an encrypted `watchtower.db` with the key gone (`ErrKeyMissing`, nothing deleted);
   - `dev` pending + `dbkey.dev` (promoted);
   - `dev` pending with no key file.
-- `TestForNew_StaleSidecarWithoutFiles` (set aside, re-minted) and
+- `TestForNew_StaleSidecarWithoutFiles` (set aside with its recovery file,
+  re-minted) and
   `TestForNew_StaleSidecarWithDatabaseRefuses`.
 - `TestExisting_Errors`, table:
   - no sidecar → `ErrKeyMissing`;
@@ -429,9 +446,9 @@ Contracts: the fixture is the Go↔Swift contract (Task 11 reads it).
 Depends on: none. `db` defines the interface, and `dbkey` satisfies it by
 method set.
 
-Files: `internal/db/keying.go` (new), `internal/db/db.go`,
-`internal/db/schema_upgrade.go`, `internal/agentlogdb/db.go`,
-`internal/sqlcipher/wt_connector.go` (passphrase support), tests.
+Files: `internal/db/keying.go` (new), `internal/db/export.go` (new, the Stage 3
+seam), `internal/db/db.go`, `internal/db/schema_upgrade.go`,
+`internal/agentlogdb/db.go`, tests.
 
 Interfaces (exact):
 
@@ -450,10 +467,18 @@ Interfaces (exact):
   `OpenSidecar(path string, migrations fs.FS, opts ...SidecarOption)`. Only
   `agentlogdb.Open` passes `db.Keyed()`. `internal/hub/state` stays unkeyed
   (spec §11).
-- `sqlcipher.Connector` gains `Passphrase func() ([]byte, error)`, keyed through
-  `sqlite3_key_v2` with the passphrase bytes, so SQLCipher runs its PBKDF2.
-  `Key` and `Passphrase` together are an error before open. Zeroed like `Key`.
-  Task 7 uses it.
+- `func VerifyKey(path string, key []byte) error`: opens `path` read-only with
+  `key` on a private connection, reads `sqlite_master`, closes. `SQLITE_NOTADB`
+  → `ErrWrongKey`. Task 7's unlock uses it before writing anything.
+- **The Stage 3 seam** (spec §6.2 steps 2–3; Task 16 uses it now, Stage 3 later):
+  - `func ExportEncrypted(ctx context.Context, src *sql.Conn, dstPath string, key []byte) error`:
+    `ATTACH ? AS dst KEY ?` (both bound, the key as a raw `x'…'` blob, never
+    formatted into SQL), `SELECT sqlcipher_export('dst')`, `user_version`
+    copied, `DETACH`;
+  - `func VerifyCopy(ctx context.Context, src, dst *sql.Conn) error`:
+    `cipher_integrity_check`, `quick_check`, the same goose max version, the
+    same `sqlite_master` count, and the same `count(*)` on `messages`,
+    `chat_messages`, `workbench_targets` and `memory_nodes` (whichever exist).
 - `func (db *DB) Keyed() bool`: whether the handle opened with a key. Used by
   Task 4 and `db key status`.
 
@@ -500,14 +525,20 @@ Tests (`internal/db/keying_test.go`, with a fake `KeySource` that counts calls):
 - `TestCompact_EncryptedFile`: `db.Compact` on an encrypted file keeps rowids
   (the `TestCompact_PreservesRowids` shape) and stays encrypted.
 - `TestRunSchemaUpgrade_EncryptedFile`.
-- `TestConnector_PassphraseRoundTrip`, `TestConnector_KeyAndPassphraseRefused`
-  (`internal/sqlcipher`).
+- `TestVerifyKey_RightWrongPlaintext` (right key → nil; another key →
+  `ErrWrongKey`; a plaintext file with a key → `ErrWrongKey`; nothing is
+  written to the file, compared by mtime and size).
+- `TestExportEncrypted_RoundTrip` (plaintext and keyed source → keyed copy with
+  the same rows and `user_version`), `TestExportEncrypted_BoundParametersOnly`
+  (a key containing `'` bytes works), `TestVerifyCopy_DetectsMissingTable`,
+  `TestVerifyCopy_DetectsCountMismatch`.
 - `TestOpen_PathWithQuestionMarkOpensThatFile` stays unchanged and green.
 
-Commands: `go test ./internal/db/... ./internal/sqlcipher ./internal/agentlogdb ./internal/hub/state`,
+Commands: `go test ./internal/db/... ./internal/agentlogdb ./internal/hub/state`,
 `make lint-diff`.
 Contracts: `db.KeySource` (Task 1 implements it); the `OpenSidecar` signature
-(callers in `agentlogdb` and `hub/state`).
+(callers in `agentlogdb` and `hub/state`); `db.VerifyKey` (Task 7);
+`db.ExportEncrypted`/`db.VerifyCopy` (Task 16, Stage 3).
 
 ## Task 4: `cache_size` on encrypted handles
 
@@ -566,7 +597,7 @@ Behaviour:
 - **Messages.** `cmd/dbkey_errors.go` holds `func explainKeyError(err error) (msg string, ok bool)`,
   one sentence per error, used by every command that opens the database:
   - `ErrLocked`: "Watchtower's database key is not available until you log in once after a restart."
-  - `ErrKeyMissing`, `ErrWrongKey`: "Watchtower can't unlock its database on this Mac. Import a transfer file or start fresh in Watchtower (watchtower db transfer import / db start-fresh)."
+  - `ErrKeyMissing`, `ErrWrongKey`: "Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh)."
   - `ErrNoEntitlement`: "This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace." (spec §5.4)
   - `ErrKeychain` and `ErrSidecarCorrupt`: the sentence plus the OSStatus.
 
@@ -611,8 +642,10 @@ Behaviour:
   - Refused unless the workspace database fails with `ErrKeyMissing` or
     `ErrWrongKey`, so a good, locked or wrong-build database is never set
     aside. Refused while the daemon pid is alive.
-  - Renames `watchtower.db`, its `-wal`/`-shm`, `agentlog.db*` and `dbkey.json`
-    to `<name>.unreadable-<UTC stamp>` in the same directory. Never deletes.
+  - Renames `watchtower.db`, its `-wal`/`-shm`, `agentlog.db*`, `dbkey.json`
+    and `dbkey.recovery` (when present) to `<name>.unreadable-<UTC stamp>` in
+    the same directory, so the set-aside database keeps the recovery file that
+    opens it. Never deletes.
   - Final JSON line: `{"ok":true,"set_aside":["…"]}`, with names only, no
     paths.
 - **`workspace init` and `db migrate`** create the key through `db.Open` (Task 3).
@@ -629,7 +662,7 @@ Tests:
 - `TestDBKeyStatus_NoKeyBytesInOutput`: the dev key's hex and base64 never appear.
 - `TestStartFresh_SetsAsideOnKeyMissing`, `TestStartFresh_RefusesHealthyLockedOrWrongBuild`,
   `TestStartFresh_RefusedUnderAgent`, `TestStartFresh_RefusedWhileDaemonRuns`,
-  `TestStartFresh_NeverDeletes`.
+  `TestStartFresh_NeverDeletes`, `TestStartFresh_SetsAsideRecoveryFile`.
 - `TestWorkspaceInit_NewWorkspaceEncryptedDev`: `go test` has no entitlement,
   so the file is `dev`-keyed, with sidecar kind `dev` and `dbkey.dev` 0600.
 - `TestDBMigrate_NoWorkspaceCreatesNothing`: no key and no file on a fresh
@@ -641,12 +674,13 @@ Tests:
 Commands: `go test ./cmd -run 'TestRoot_|TestExplainKeyError|TestSyncDaemon_|TestHooks_KeyUnavailable|TestDBKeyStatus|TestStartFresh|TestWorkspaceInit|TestDBMigrate|TestBackup01|TestDIAG01|TestDiagnostics_'`
 (targeted: `go test ./cmd` is heavy), `go test ./internal/dbkey ./internal/db`,
 `make lint-diff`.
-Contracts: the `db key status --json` keys, the `db start-fresh --json` keys,
-and the sentences (Task 13's Swift copy matches them).
+Contracts: the `db key status --json` keys (Task 7 adds `recovery` and
+`recovery_created_at`), the `db start-fresh --json` keys, and the sentences
+(Task 13's Swift copy matches them).
 
 ## Task 6: `watchtower db shell`
 
-Depends on: Task 3, Task 7 (transfer files under `--file`).
+Depends on: Task 3.
 
 Files: `internal/dbshell/{split.go,dot.go,format.go}` (pure), `cmd/db_shell.go`.
 
@@ -663,9 +697,9 @@ Behaviour:
   - `--file PATH`: `ClassifyFile`:
     - plaintext → open it;
     - encrypted with a `dbkey.json` beside it → open with that sidecar's key;
-    - encrypted with no sidecar → treated as a transfer file: the passphrase is
-      read on the TTY with no echo (`golang.org/x/term`), and with no TTY →
-      refused: "a transfer file needs its passphrase on a terminal".
+    - encrypted with no sidecar → refused: "this file is encrypted and has no
+      dbkey.json beside it". A copy from another Mac opens only after
+      `db key recovery unlock` in its workspace.
 - **Statements** end with `;`. The splitter respects quotes, `--` and `/* */`
   comments, and `BEGIN…END` trigger bodies.
 - **Dot-commands:** `.tables`, `.schema [table]`, `.mode table|tsv|json`,
@@ -691,143 +725,199 @@ Tests:
     `attempt to write a readonly database`);
   - `TestDBShell_WriteRefusedUnderAgent`, `TestDBShell_WriteAllowedPlainTerminal`;
   - `TestDBShell_FileWithSidecar`, `TestDBShell_FilePlaintext`;
-  - `TestDBShell_TransferFileNeedsTTY`;
+  - `TestDBShell_FileEncryptedWithoutSidecarRefused`;
   - `TestDBShell_ScriptFromStdinExitCode`.
 
 Commands: `go test ./internal/dbshell`, `go test ./cmd -run TestDBShell`,
 `make lint-diff`.
 Contracts: none.
 
-## Task 7: transfer export and import
+## Task 7: the recovery file — `internal/dbkey` and `db key recovery`
 
 Depends on: Task 1, Task 3, Task 5.
 
-Files: `internal/dbtransfer/{export.go,import.go,meta.go,files.go,inventory.go,passphrase.go,verify.go}`,
-`internal/db/export.go` (`ExportEncrypted`, `VerifyCopy`: the Stage 3 seam),
-`cmd/db_transfer.go`.
+Files: `internal/dbkey/{recovery.go,phrase.go,recovery_test.go,phrase_test.go}`,
+`internal/dbkey/testdata/recovery_fixture.json`, `cmd/db_key_recovery.go`,
+`cmd/db_key.go` (the status lines), `cmd/testdata/recovery_answers/*.json`
+(golden JSON lines Task 14 decodes), tests.
 
-Interfaces:
+Interfaces (exact):
 
-- `func NewPassphrase(r io.Reader) string`: 24 RFC 4648 base32 characters in six
-  groups of four, joined by `-` (120 bits). `func NormalizePassphrase(s string) (string, error)`
-  drops spaces and dashes, uppercases, and must leave 24 valid characters. The
-  normalized form is the SQLCipher passphrase.
-- `type Meta struct { Format int; CLIVersion string; GooseVersion int64; Workspace string; MacName string; CreatedAt string }`.
-  `transfer_meta(key TEXT PRIMARY KEY, value TEXT)` holds it.
-- `type Root string` (`"ws"` workspace dir, `"as"` Application Support dir) and
-  `type Entry struct { ID string; Root Root; Path string; Included bool; Why string }`.
-  `var Inventory []Entry` covers every #604 item id G1–G13 and S1–S19.
-  `Included()` filters it.
-- `func Export(ctx context.Context, d *db.DB, dirs Dirs, out string, passphrase string, progress func(Progress)) (Result, error)`
-  and
-  `func Import(ctx context.Context, file string, passphrase string, target Target, opts ImportOptions) (ImportResult, error)`,
-  with `ImportOptions{Replace bool}`.
-- `func db.ExportEncrypted(ctx context.Context, src *sql.Conn, dstPath string, key []byte, passphrase []byte) error`:
-  - `ATTACH ? AS dst KEY ?` (both bound, never formatted into SQL);
-  - `SELECT sqlcipher_export('dst')`;
-  - `user_version` copied;
-  - `DETACH`.
+- Constants: `RecoveryFormat = 1`, `RecoveryKDF = "pbkdf2-sha256"`,
+  `RecoveryIterations = 600_000`, `RecoveryMinIterations = 600_000`,
+  `RecoveryMaxIterations = 5_000_000`, `RecoveryAEAD = "aes-256-gcm"`,
+  `RecoverySaltLen = 32`, `RecoveryNonceLen = 12`, `RecoveryAADPrefix = "watchtower-dbkey-recovery"`.
+- `func NewPhrase(r io.Reader) ([]byte, error)`: 24 RFC 4648 base32 characters
+  (15 random bytes), formatted as six groups of four joined by `-`.
+- `func NormalizePhrase(in []byte) ([]byte, error)`: drops spaces, tabs and
+  `-`, uppercases, and must leave exactly 24 characters of `A–Z2–7`;
+  otherwise `ErrNotAPhrase`. It never echoes the input in the error.
+- `type RecoveryHeader struct { Format int; KeyID string; KDF string; Iterations int; Salt []byte; AEAD string; Nonce []byte; CreatedAt string }`
+  and the on-disk JSON of spec §5.8 (`salt`, `nonce`, `ciphertext` standard
+  base64). `func ReadRecovery(dir string) (RecoveryHeader, error)`: a missing
+  file → `ErrRecoveryMissing`; bad JSON, `format` ≠ 1, an unknown `kdf` or
+  `aead`, iterations outside the bounds, wrong salt, nonce or ciphertext
+  lengths (32, 12, 48), a bad `key_id` or `created_at` → `ErrRecoveryCorrupt`.
+  It never decrypts.
+- `func recoveryAAD(h RecoveryHeader) []byte`: the prefix, `format`, `key_id`,
+  `kdf`, `iterations`, base64 `salt`, `aead`, `created_at`, joined by `\n`.
+- New errors: `ErrNotAPhrase`, `ErrRecoveryPhrase` (the AEAD open failed),
+  `ErrRecoveryMissing`, `ErrRecoveryCorrupt`, `ErrRecoveryOtherKey`,
+  `ErrRecoveryNotNeeded`.
+- `func (s *Store) CreateRecovery(dir string) (RecoveryCreated, error)`, with
+  `type RecoveryCreated struct { Phrase []byte; CreatedAt string; Replaced bool }`.
+  Needs `Existing(dir)` to succeed on a `mac` sidecar (`dev` or no sidecar on a
+  plaintext file → `ErrRecoveryNotNeeded`; key errors as is). Under the lock:
+  new phrase, new salt and nonce, seal, write `dbkey.recovery.tmp` (0600),
+  fsync, rename over `dbkey.recovery`, fsync the directory.
+- `func (s *Store) ForgetRecovery(dir string) (removed bool, err error)`: under
+  the lock, remove the file and fsync the directory; absent → `false, nil`.
+- `func (s *Store) Unlock(dir string, phrase []byte, verify func(key []byte) error) (UnlockResult, error)`,
+  with `type UnlockResult struct { AlreadyUnlocked bool; SidecarWritten bool }`.
+  `cmd` passes `func(k []byte) error { return db.VerifyKey(<dir>/watchtower.db, k) }`.
+- `Status` gains `Recovery string` (`present`, `absent`, `corrupt`,
+  `other_key`) and `RecoveryCreatedAt string`, from `ReadRecovery` plus the
+  `key_id` check. Never the phrase or the ciphertext.
 
-  One of `key` (raw, as `x'…'`) or `passphrase`.
-- `func db.VerifyCopy(ctx context.Context, src, dst *sql.Conn) error` (spec §6.2
-  step 3): `cipher_integrity_check`, `quick_check`, the same goose max version,
-  the same `sqlite_master` count, and the same `count(*)` on `messages`,
-  `chat_messages`, `workbench_targets` and `memory_nodes` (whichever exist).
-  Stage 3 reuses it as is.
+Unlock behaviour (spec §5.8), under the `dbkey.lock` flock (`lockWait`, then
+`ErrCreateBusy`):
 
-Export behaviour (`watchtower db transfer export [--out PATH] [--json]`):
+1. `AccessGroup()` fails → `ErrNoEntitlement`, with no other Keychain call.
+2. A sidecar of kind `dev`, or a plaintext `watchtower.db` →
+   `ErrRecoveryNotNeeded`.
+3. `Existing(dir)` succeeds → `{AlreadyUnlocked: true}`; nothing is read or
+   written.
+4. `NormalizePhrase` (→ `ErrNotAPhrase`), then `ReadRecovery`.
+5. The sidecar exists and its `key_id` differs → `ErrRecoveryOtherKey`. No
+   sidecar → the recovery file's `key_id` is used, and step 7 must pass.
+6. PBKDF2, AES-GCM open with the AAD. Failure → `ErrRecoveryPhrase`.
+7. `verify(key)` fails → `ErrRecoveryOtherKey` ("the recovery file does not
+   open this database"). Nothing has been written yet.
+8. `DeleteSEKey`/`DeleteWrapped` for this `key_id`, ignoring `ErrKeyMissing`
+   (a crashed earlier attempt), then `CreateSEKey`, `Wrap`, `AddWrapped`. An
+   error here deletes what this attempt made and returns the error
+   (`ErrLocked` stays `ErrLocked`).
+9. Write the sidecar (`format`, `key_id`, `kind: mac`, the old `created_at` or
+   now when it was missing, `restored_at` = now) by temp file + rename +
+   fsync. Clear the cache and re-read through `Existing` as the last check.
+10. `dbkey.recovery` is left in place. Buffers (phrase, derived key, DB key)
+    are zeroed.
 
-1. Refused under an agent.
-2. Disk check: the free space on `out`'s volume must be at least DB bytes + WAL
-   bytes + the included files' bytes + 10 %. Otherwise "not enough free space:
-   need N, have M" and exit 1.
-3. One dedicated, non-`query_only` connection on the workspace database runs a
-   deferred `BEGIN`, which holds a WAL snapshot of main and takes no write
-   lock. `ExportEncrypted` then writes into `<out>.partial` with the passphrase.
-   `transfer_meta` and `transfer_files` are created in the attached database and
-   filled: files are streamed in 16 MiB chunks; a missing file is skipped; a
-   path that escapes its root after `EvalSymlinks` is skipped and counted.
-   `COMMIT`, then rename `.partial` → `Watchtower-<YYYY-MM-DD>.wttransfer`.
-4. SIGTERM or a context cancel → `sqlite3_interrupt`, `.partial` removed, exit 1.
-5. Works on a plaintext workspace as well (most Stage 2 installs): the main
-   database is opened without a key, and the attached transfer file is
-   passphrase-keyed.
-6. Text output: the path, the size, then the passphrase on its own line, with
-   "Keep this passphrase: the file cannot be opened without it." `--json` final
-   line: `{"ok":true,"file":"<name>","bytes":N,"passphrase":"XXXX-…"}`. The
-   passphrase is never logged and never written to `watchtower.log`.
+Crash states, each recognisable and repaired by re-running unlock: nothing
+made; an SE key only (step 8 deletes it); both items but the old sidecar (step
+3 sees the key load: already unlocked, the cosmetic `restored_at` is not
+written); a `dbkey.json.tmp` left over (removed on the next write).
 
-Import behaviour (`watchtower db transfer import FILE [--replace] [--passphrase-stdin] [--json]`):
+CLI (`cmd/db_key_recovery.go`), under `watchtower db key recovery`:
 
-1. Refused under an agent, and while the daemon pid is alive ("quit Watchtower
-   first").
-2. Target: the active workspace from config. With no config, the workspace named
-   in `transfer_meta` is created, with the folder setup `workspace init` does,
-   including `applyBackupExclusion` (O8).
-3. A database exists and there is no `--replace` → refused ("a database already
-   exists; use --replace to move it aside"). With `--replace`, the files
-   `start-fresh` lists are renamed to `.before-import-<stamp>`. Never deleted.
-4. Passphrase: `--passphrase-stdin` (one line, for the Desktop), else the TTY
-   with no echo. Normalized. The first read failing `SQLITE_NOTADB` → "wrong
-   passphrase" and exit 1.
-5. Format and versions: `format` must be 1. A goose version newer than this
-   binary's → "this transfer file comes from a newer Watchtower; update
-   Watchtower first".
-6. `dbkey.Store.ForNew(dir)` creates this Mac's key (spec §8 step 4). After
-   `--replace` the old sidecar is aside, so this is a fresh key.
-7. `ExportEncrypted` from the transfer file into `watchtower.db.importing` with
-   the raw key, then `VerifyCopy`.
-8. `DROP TABLE transfer_meta; DROP TABLE transfer_files;` in the copy, then
-   `journal_mode=WAL`, fsync, rename to `watchtower.db`, and fsync the directory.
-9. Files are written from `transfer_files`: the root is resolved, and a path
-   that is absolute, has `..`, or resolves outside its root is refused (counted,
-   never written). Modes are kept, masked to 0700/0600, and mtimes restored. An
-   existing file is not overwritten unless `--replace`.
-10. `db.Open` runs the migrations.
-11. Final JSON line: `{"ok":true,"workspace":"…","files":N,"skipped":M,"migrated_to":V}`.
-    The text ends with "Accounts need to be connected again. You can delete
-    FILE now." Tokens are absent, so the existing reconnect state shows.
-12. A failure in steps 6–8 removes `.importing`. With `--replace`, the
-    set-aside files are left where they are, and the error names them.
+- `create [--json]`. Text: the phrase on its own line, then "Anyone with this
+  phrase and a copy of your Watchtower folder can read your data. On the new
+  Mac, after Migration Assistant, open Watchtower and enter this phrase." and,
+  when replaced, "Your previous recovery phrase no longer works with this
+  file." `--json` final line:
+  `{"ok":true,"phrase":"ABCD-…","created_at":"…","replaced":false}`.
+- `forget [--json]`: `{"ok":true,"removed":true}`.
+- `unlock [--phrase-stdin] [--json]`: the phrase from one stdin line with
+  `--phrase-stdin`, else from the TTY with no echo (`golang.org/x/term`), else
+  refused ("enter the phrase on a terminal, or pass --phrase-stdin"). There is
+  no flag that takes the phrase. `{"ok":true,"already_unlocked":false}`. The
+  text ends with "Unlocked. Your accounts keep working; pair your iPhone again.
+  Your recovery phrase still works with copies of this folder: once you've
+  moved, make a new one or forget it."
+- Errors (all three verbs) exit 1 with one sentence; with `--json` the final
+  line is `{"ok":false,"error":"<code>","message":"<sentence>"}`. Codes and
+  sentences:
+  - `not_a_phrase`: "A recovery phrase is 24 letters and digits 2–7, in six groups of four."
+  - `wrong_phrase`: "That phrase doesn't open this recovery file. Check it and try again."
+  - `recovery_missing`: "This folder has no recovery file. Make one on your old Mac (Settings → System → Database → Prepare to move to a new Mac…) and move again, or start fresh."
+  - `recovery_corrupt`: "The recovery file is damaged and can't be used."
+  - `other_key`: "The recovery file belongs to a different Watchtower database."
+  - `not_needed`: "This database doesn't need a recovery phrase: it uses a development key that moves with the folder." / "…: it isn't encrypted, so Migration Assistant carries it as it is."
+  - `key_missing`, `locked`, `no_entitlement`, `keychain`: Task 5's sentences;
+  - `busy`: "Another Watchtower process is changing the database key. Try again in a moment."
+  - `refused_under_agent`: the existing `refuseUnderAgent` sentence.
+- All three verbs are refused under the agent markers (O4). The phrase never
+  reaches a logger: the commands write only to stdout, and the error path
+  carries codes, not input.
+- `db key status` gains one line: "Recovery phrase: set up 2026-12-14" / "not
+  set up" / "damaged" / "belongs to another database", plus "restored on this
+  Mac 2026-12-15 from a recovery phrase" when `restored_at` is set. `--json`
+  gains `"recovery"`, `"recovery_created_at"` and `"restored_at"`.
 
-Tests (`internal/dbtransfer`, using the dev key provider and `t.TempDir()`):
+Tests (`internal/dbkey`, on the `fakeKeychain` from Task 1, which gains a
+file-backed mode for the two-process test):
 
-- `TestPassphrase_FormatAndNormalize` (format, entropy source used, typos with
-  spaces or lowercase accepted, wrong length refused).
-- `TestExportImport_RoundTrip`: the same rows in every table (by
-  `sqlite_master` and counts), the same included files byte for byte with their
-  modes, `transfer_*` tables absent from the imported database, and the imported
-  file encrypted with this workspace's key.
-- `TestExport_FromPlaintextWorkspace`.
-- `TestExport_DaemonWritesDuringExport`: a concurrent writer commits during the
-  export, and the export holds the snapshot from its start.
-- `TestExport_DiskCheckRefuses` (injected `freeBytes`).
-- `TestExport_InterruptRemovesPartial`.
-- `TestImport_WrongPassphrase`, `TestImport_NewerSchemaRefused`,
-  `TestImport_UnknownFormatRefused`.
-- `TestImport_ReplaceKeepsOldDatabase` and `TestImport_ExistingWithoutReplaceRefused`.
-- `TestImport_PathTraversalRefused`: `../x`, `/etc/x`, and a symlinked root
-  escape.
-- `TestImport_VerifyFailureLeavesNothing`: a seam corrupts the copy, so no
-  rename happens and `.importing` is gone.
-- `TestImport_CreatesWorkspaceWhenNoConfig`.
-- `TestInventory_CoversFilesOutsideDB`: reads the item ids from the "What exists
-  today" tables of `docs/superpowers/specs/2026-10-25-files-outside-db-design.md`
-  and fails when one is missing from `Inventory` (the spec's guard against #604's
-  inventory).
-- `internal/db`: `TestExportEncrypted_RawKeyAndPassphrase`,
-  `TestExportEncrypted_BoundParametersOnly` (a passphrase with `'` in it works),
-  `TestVerifyCopy_DetectsMissingTable`.
-- `cmd`: `TestDBTransfer_RefusedUnderAgent` (both verbs),
-  `TestDBTransfer_ImportRefusedWhileDaemonRuns`,
-  `TestDBTransfer_PassphraseNeverLogged` (log writer canary),
-  `TestDBTransfer_JSONKeys`.
+- `TestPhrase_FormatAndNormalize`: format and length, the reader used,
+  lowercase and spaces accepted, `0`, `1`, `8`, `9`, 23 and 25 characters →
+  `ErrNotAPhrase`, the error text never contains the input.
+- `TestRecoveryFixture` (`-update` regenerates from random bytes):
+  `{phrase, db_key_hex, sidecar, file, cases:[{name, file, sidecar_key_id, want}]}`.
+  Go opens `file` with `phrase` to `db_key_hex`; every case gives its `want`
+  (`ready`, `corrupt`, `other_key`). Task 14 reads the same file.
+- `TestReadRecovery_Rejects`, table: bad JSON, format 2, kdf `scrypt`, aead
+  `chacha`, iterations 599 999 and 5 000 001, salt 31 bytes, nonce 16 bytes,
+  ciphertext 47 bytes, key id `xyz`, a bad `created_at` → `ErrRecoveryCorrupt`.
+- `TestRecovery_HeaderIsBound`: changing `salt`, `iterations` (within bounds),
+  `created_at`, `nonce` or one ciphertext byte → `ErrRecoveryPhrase`;
+  changing `key_id` → `ErrRecoveryOtherKey` before any derivation.
+- `TestCreateRecovery_RequiresMacKey`: `dev` and plaintext →
+  `ErrRecoveryNotNeeded`; key missing → `ErrKeyMissing`; no file written.
+- `TestCreateRecovery_ReplaceRetiresOldPhrase`: a second create returns
+  `Replaced`, a new salt, and the first phrase now fails with
+  `ErrRecoveryPhrase`.
+- `TestCreateRecovery_NoSecretOnDisk`: the file's bytes contain neither the DB
+  key (hex, base64, raw) nor the phrase; mode 0600.
+- `TestCreateRecovery_CrashBeforeRenameKeepsOld` (a seam fails the rename: the
+  old file is byte-for-byte unchanged, the temp file is gone).
+- `TestForgetRecovery_PresentAndAbsent`.
+- `TestUnlock_Success`: from a Keychain with no items, one `CreateSEKey` and one
+  `AddWrapped` under the sidecar's `key_id`; the sidecar has `restored_at`;
+  `dbkey.recovery` is still there; `Existing` returns the original key;
+  `verify` was called once with it.
+- `TestUnlock_WrongPhrase`, `TestUnlock_NotAPhrase`, `TestUnlock_NoRecoveryFile`,
+  `TestUnlock_CorruptFile`, `TestUnlock_OtherKeyID`, `TestUnlock_VerifyFails`:
+  each returns its error, and the fake records no Keychain write and the files
+  are unchanged.
+- `TestUnlock_AlreadyUnlocked` (no write, the recovery file not even read).
+- `TestUnlock_NotNeededForDevAndPlaintext`.
+- `TestUnlock_NoEntitlementMakesNoCall`.
+- `TestUnlock_SidecarMissing`: the sidecar is written from the recovery file's
+  `key_id` only after `verify` passes; with `verify` failing, nothing is written.
+- `TestUnlock_CrashStates`, one sub-test each: an SE key left over (deleted,
+  then recreated); both items left over (already unlocked); `CreateSEKey`
+  failing `ErrLocked` (returns `ErrLocked`, nothing left behind); `AddWrapped`
+  failing (the SE key just made is deleted).
+- `TestUnlock_TwoRacersOneInstall`: two `Store`s on one dir, one
+  `CreateSEKey` in total, the other result `AlreadyUnlocked`.
+- `TestUnlock_TwoProcesses`: re-exec through `TestMain` helper mode with the
+  file-backed fake; one install; process group reaped in `t.Cleanup`.
+- `TestUnlock_LockBusy` → `ErrCreateBusy`.
+- `TestUnlock_ZeroesBuffers` (the phrase slice passed in is zeroed on return,
+  on success and on error).
+- `TestStatus_Recovery`: one case per `Recovery` value; no phrase or
+  ciphertext in any field.
 
-Commands: `go test ./internal/dbtransfer ./internal/db/...`,
-`go test ./cmd -run 'TestDBTransfer|TestBackup01'`, `make lint-diff`.
-Contracts: the `db transfer export/import --json` final-line keys (Task 14
-decodes them), `--passphrase-stdin`, and `db.ExportEncrypted`/`db.VerifyCopy`
-(Stage 3).
+Tests (`cmd`):
+
+- `TestDBKeyRecovery_RefusedUnderAgent` (create, unlock, forget).
+- `TestDBKeyRecovery_UnlockReadsStdinOnly`: `--phrase-stdin` works; no TTY and
+  no flag → refused; the command has no flag that takes a phrase (checked on
+  the cobra flag set).
+- `TestDBKeyRecovery_PhraseNeverLogged`: a log-writer canary over create and
+  unlock (success and wrong phrase); the phrase appears only on create's stdout.
+- `TestDBKeyRecovery_JSONGoldens`: every success line and every error code
+  matches `cmd/testdata/recovery_answers/*.json`.
+- `TestDBKeyRecovery_UnlockEndToEnd`: a `t.TempDir()` workspace with a `mac`
+  sidecar on the fake key source, an encrypted `watchtower.db`, create, wipe
+  the fake Keychain, unlock, then `db.Open` reads the rows.
+- `TestDBKeyStatus_RecoveryLines`.
+
+Commands: `go test ./internal/dbkey ./internal/db`,
+`go test ./cmd -run 'TestDBKeyRecovery|TestDBKeyStatus|TestStartFresh'`,
+`make lint-diff`.
+Contracts: the recovery file format and `internal/dbkey/testdata/recovery_fixture.json`
+(Task 14), the `db key recovery … --json` lines and error codes (Tasks 14, 15),
+`--phrase-stdin`, and the new `db key status --json` keys.
 
 ## Task 8: the CLI helper bundle in `build-app.sh`, the CLI zip and `install.sh`
 
@@ -960,7 +1050,7 @@ dir):
 Commands: `make test-swift FILTER='CLIBinaryStoreTests|ConstantsTests'`,
 `make lint-swift`.
 Contracts: the store path and the symlink (hooks and MCP command lines,
-unchanged); `docs/features/tray-daemon-lifecycle.md` (Task 16).
+unchanged); `docs/features/tray-daemon-lifecycle.md` (Task 17).
 
 ## Task 10: Go lookups relative to the executable
 
@@ -999,14 +1089,13 @@ Files (`WatchtowerDesktop/Sources/WatchtowerCore/Database/Key/`):
 - `DatabaseFileState.swift`;
 - `DatabaseKeyFailure.swift`;
 - `DatabaseKeyCrypto.swift`;
-- `DatabaseKeyCopy.swift`;
-- `DatabaseTransferAnswers.swift`.
+- `DatabaseKeyCopy.swift`.
 
 Tests go in `Tests/Core`.
 
 Interfaces:
 
-- `package struct DatabaseKeySidecar: Codable, Equatable { format, keyID ("key_id"), kind: Kind (.mac/.dev), createdAt ("created_at") }`
+- `package struct DatabaseKeySidecar: Codable, Equatable { format, keyID ("key_id"), kind: Kind (.mac/.dev), createdAt ("created_at"), restoredAt ("restored_at", optional) }`
   and `static func read(directory: URL) throws -> DatabaseKeySidecar?`. A
   missing file is nil; a corrupt one throws `.sidecarCorrupt`. The validation
   rules equal Go's `ReadSidecar`.
@@ -1024,10 +1113,6 @@ Interfaces:
 - `package enum DatabaseKeyCopy`: the screen titles, bodies and button labels
   (English), and the CLI sentences from Task 5 kept equal by a test.
 - `package enum DatabaseCacheSize { static let desktopKiB = 65_536 }`.
-- `package struct TransferExportAnswer: Decodable` (`ok`, `file`, `bytes`,
-  `passphrase`), `package struct TransferImportAnswer: Decodable` (`ok`,
-  `workspace`, `files`, `skipped`, `migrated_to`),
-  `package enum TransferPassphrase { static func normalize(_:) -> String? }`.
 
 Tests:
 
@@ -1039,15 +1124,11 @@ Tests:
 - `DatabaseFileStateTests`.
 - `DatabaseKeyFailureTests`: `offersStartFresh` is false for `.notThisBuild`,
   `.locked`, `.keychain` and `.sidecarCorrupt`.
-- `TransferPassphraseTests`, the same table as Go.
-- `TransferAnswerDecodingTests`, from Go-produced golden JSON lines committed
-  under `internal/dbtransfer/testdata/` by Task 7. When Task 7 is not merged yet,
-  this test is added in Task 14.
 
-Commands: `make test-swift FILTER='DatabaseKey|DatabaseFileState|TransferPassphrase|TransferAnswer'`,
+Commands: `make test-swift FILTER='DatabaseKey|DatabaseFileState'`,
 `make lint-swift`.
-Contracts: the Go↔Swift dual path (sidecar, classification, ECIES, the
-passphrase rule).
+Contracts: the Go↔Swift dual path (sidecar, classification, ECIES). The
+recovery file's Swift side is Task 14.
 
 ## Task 12: Desktop `DatabaseKeyStore` and the keyed GRDB pool
 
@@ -1143,14 +1224,20 @@ Behaviour:
 - **`DatabaseKeyView`** (DesignKit, full window like `AmbiguousWorkspaceView`).
   Variants from `DatabaseKeyScreenModel`:
   - **`.keyMissing` / `.wrongKey`:** title "Watchtower can't unlock its
-    database on this Mac." Body: "The key that opens it stays on the Mac that
-    created it. If you moved to this Mac, import the transfer file you made on
-    the old one." Buttons:
-    - **Import a transfer file…** (Task 14's sheet with `replace: true`);
+    database on this Mac." This task builds the variant without a usable
+    recovery file (spec §8). Body: "The key that opens it stays on the Mac
+    that created it, and this folder has no recovery file. If your old Mac
+    still works, open Watchtower there, choose Settings → System → Database →
+    Prepare to move to a new Mac…, then move again or copy its dbkey.recovery
+    into this workspace folder and choose Check Again. Otherwise, start
+    fresh." Task 14 adds the recovery variants and **Enter recovery phrase…**.
+    Buttons:
     - **Start fresh**, after a confirm alert: "Your current database is kept as
       an unreadable file and Watchtower starts empty. Accounts need to be
       connected again." It runs `watchtower db start-fresh --json`, clears the
       failure, and continues into onboarding;
+    - **Check Again** (re-runs `migrateCompactOpen`, so a copied-in recovery
+      file or a returned key is picked up);
     - **Quit**.
   - **`.notThisBuild`:** the spec §5.4 sentence, and **Quit** only.
   - **`.locked`:** "Watchtower's database key is not available yet." **Try
@@ -1170,7 +1257,7 @@ Tests:
     `DaemonControl` fake);
   - `testStartFreshRunsCLIThenOnboarding` (fake CLI);
   - `testStartFreshFailureStaysOnScreen`;
-  - `testTryAgainReopens`.
+  - `testTryAgainReopens`, `testCheckAgainReopens`.
 - `make desktop-shots DESKTOP_SHOTS=<scratch>` for the four variants, attached
   to the review.
 
@@ -1179,75 +1266,221 @@ Commands: `make test-swift FILTER='NavigationTests|DatabaseKeyScreenModelTests|A
 Contracts: the CLI's `db start-fresh --json` keys; the `DatabaseKeyCopy`
 sentences against Task 5's (Task 11 test).
 
-## Task 14: Desktop transfer — Move to another Mac, and Import
+## Task 14: Desktop — the recovery file reader and Enter recovery phrase
 
 Depends on: Task 7, Task 11, Task 13.
 
 Files:
 
-- `WatchtowerDesktop/Sources/Services/DatabaseTransferCenter.swift` (new, owned
-  by `AppState`);
-- `WatchtowerDesktop/Sources/WatchtowerCore/Services/DatabaseTransfer/{TransferExportModel,TransferImportModel,TransferCLI}.swift`
-  (pure, `TransferCLI` protocol);
-- `WatchtowerDesktop/Sources/Views/Settings/{SystemSettings.swift,DatabaseSettingsSection.swift,TransferExportSheet.swift}`;
-- `WatchtowerDesktop/Sources/Views/Shared/TransferImportSheet.swift`;
-- `WatchtowerDesktop/Sources/Views/Onboarding/OnboardingGoalsStepView.swift`.
+- `WatchtowerDesktop/Sources/WatchtowerCore/Database/Key/DatabaseRecoveryFile.swift`
+  (new, pure: the header reader and `RecoveryPhrase`);
+- `WatchtowerDesktop/Sources/WatchtowerCore/Database/Key/RecoveryAnswers.swift`
+  (new: the CLI's JSON lines);
+- `WatchtowerDesktop/Sources/WatchtowerCore/Services/DatabaseRecovery/{RecoveryCLI,RecoveryUnlockModel}.swift`
+  (new, pure; `RecoveryCLI` is the protocol the models call);
+- `WatchtowerDesktop/Sources/Services/RecoveryCLIRunner.swift` (new: runs the
+  CLI, writes stdin, reads the final JSON line);
+- `WatchtowerDesktop/Sources/WatchtowerCore/Services/DatabaseKeyScreenModel.swift`
+  and `WatchtowerDesktop/Sources/App/DatabaseKeyView.swift` (from Task 13);
+- `WatchtowerDesktop/Sources/App/RecoveryUnlockSheet.swift` (new);
+- tests in `Tests/Core` and `Tests`.
+
+Interfaces:
+
+- `package enum RecoveryFileState: Equatable { case absent, ready(createdAt: String), corrupt, otherKey }`.
+- `package enum DatabaseRecoveryFile { static func inspect(directory: URL, sidecarKeyID: String?) -> RecoveryFileState }`:
+  Go's `ReadRecovery` rules (Task 7), then the `key_id` check. It never derives
+  or decrypts (Decision 11). An unreadable file is `.corrupt`.
+- `package enum RecoveryPhrase { static func normalize(_ s: String) -> String?; static func grouped(_ s: String) -> String }`:
+  Go's `NormalizePhrase` rule; `grouped` formats a normalized phrase as six
+  groups of four.
+- `package struct RecoveryCreateAnswer: Decodable` (`ok`, `phrase`,
+  `created_at`, `replaced`), `RecoveryUnlockAnswer` (`ok`,
+  `already_unlocked`), `RecoveryForgetAnswer` (`ok`, `removed`),
+  `RecoveryErrorAnswer` (`ok`, `error: RecoveryErrorCode`, `message`), and
+  `package enum RecoveryErrorCode: String, Decodable` with Task 7's codes plus
+  `.unknown` for any other string.
+- `package protocol RecoveryCLI: Sendable`:
+  `create() async throws -> RecoveryCreateAnswer`,
+  `forget() async throws -> RecoveryForgetAnswer`,
+  `unlock(phrase: String) async throws -> RecoveryUnlockAnswer`. Errors are
+  `RecoveryCLIError.answer(RecoveryErrorAnswer)` or `.launch(String)`.
+  `RecoveryCLIRunner` runs `watchtower db key recovery <verb> --json`, and for
+  `unlock` adds `--phrase-stdin` and writes the phrase plus a newline to the
+  child's stdin, then closes it. The phrase is never in argv or the
+  environment, and never logged.
+- `DatabaseKeyScreenModel` gains the input `recovery: RecoveryFileState`
+  (read once per screen appearance and on Check Again).
+
+Behaviour:
+
+- **Key-loss variants** (spec §8), for `.keyMissing` only (`.wrongKey` keeps
+  Task 13's variant: a key that loads but does not open the file is not
+  helped by the phrase):
+  - `.ready`: body "The key that opens it stays on the Mac that created it.
+    Enter the recovery phrase you made on your old Mac." Buttons: **Enter
+    recovery phrase…** (default), **Start fresh**, **Quit**.
+  - `.absent`: Task 13's variant as is.
+  - `.corrupt`: body "This folder's recovery file is damaged and can't be
+    used. If your old Mac still works, make a new recovery phrase there and
+    move again. Otherwise, start fresh." **Start fresh**, **Check Again**,
+    **Quit**.
+  - `.otherKey`: body "This folder's recovery file belongs to a different
+    Watchtower database. If your old Mac still works, make a new recovery
+    phrase there and move again. Otherwise, start fresh." Same buttons.
+- **`RecoveryUnlockSheet`** (DesignKit sheet over the key-loss screen), states
+  from `RecoveryUnlockModel`:
+  1. **Entry:** "Enter your recovery phrase", a monospace text field that
+     shows the input grouped as it is typed, the hint "24 letters and digits,
+     in six groups of four", **Unlock** (enabled only when
+     `RecoveryPhrase.normalize` succeeds) and **Cancel**.
+  2. **Working:** a spinner, "Unlocking…" (the derivation takes about a
+     second), the field disabled, no Cancel.
+  3. **Error:** the CLI's sentence under the field. The field keeps its text,
+     so a typo can be fixed; Unlock again. `wrong_phrase` and `not_a_phrase`
+     stay in the sheet; `recovery_corrupt`, `other_key` and
+     `recovery_missing` close the sheet and re-read the screen's variant;
+     `locked`, `keychain`, `busy` and `.launch` stay with the sentence.
+  4. **Done:** "Unlocked. Your accounts keep working. Pair your iPhone again
+     in Settings → Mobile. Your recovery phrase still works with copies of
+     this folder: once you've moved, make a new one or forget it in Settings →
+     System → Database." **Continue** clears the failure and runs
+     `migrateCompactOpen`; the app opens normally. `already_unlocked` goes
+     straight to Done.
+  - The model clears the phrase on Done, on Cancel and on dismissal.
+- Nothing here writes a file or a Keychain item from Swift (Decision 3).
+
+Tests:
+
+- `DatabaseRecoveryFixtureTests` (Core): reads
+  `internal/dbkey/testdata/recovery_fixture.json` from the repo (the way
+  `DatabaseKeyFixtureTests` reads its fixture); the good file inspects
+  `.ready` with the fixture's `created_at`, and each case gives Go's `want`.
+- `RecoveryPhraseTests` (Core): the same accept and reject table as Go's
+  `TestPhrase_FormatAndNormalize`, and `grouped`.
+- `RecoveryAnswerDecodingTests` (Core): every golden in
+  `cmd/testdata/recovery_answers/`; an unknown code decodes to `.unknown`.
+- `DatabaseKeyScreenModelTests` (Core, extended): buttons and body per
+  `RecoveryFileState`; Enter recovery phrase only with `.ready` and
+  `.keyMissing`, never with `.wrongKey`.
+- `RecoveryUnlockModelTests` (Core, with a fake `RecoveryCLI`):
+  - Unlock disabled until the phrase normalizes;
+  - the phrase reaches the fake only through `unlock(phrase:)`;
+  - `wrong_phrase` keeps the text and shows the sentence;
+  - `other_key` asks the screen to re-read;
+  - success and `already_unlocked` reach Done; Continue requests the reopen;
+  - Cancel, dismissal and Done clear the phrase.
+- `RecoveryCLIRunnerTests` (with a stub executable that records its argv and
+  stdin): `--phrase-stdin` in argv, the phrase only on stdin, the final JSON
+  line parsed, a non-zero exit with an error line decoded. The stub's process
+  group is reaped in teardown.
+- `desktop-shots` of the three new screen variants and the four sheet states.
+
+Commands: `make test-swift FILTER='DatabaseRecoveryFixtureTests|RecoveryPhraseTests|RecoveryAnswerDecodingTests|DatabaseKeyScreenModelTests|RecoveryUnlockModelTests|RecoveryCLIRunnerTests'`,
+`make lint-swift`.
+Contracts: Task 7's fixture, JSON lines, error codes and `--phrase-stdin`.
+
+## Task 15: Desktop — Settings → System → Database and Prepare to move
+
+Depends on: Task 7, Task 12, Task 14.
+
+Files:
+
+- `WatchtowerDesktop/Sources/Services/DatabaseRecoveryCenter.swift` (new,
+  owned by `AppState`);
+- `WatchtowerDesktop/Sources/WatchtowerCore/Services/DatabaseRecovery/{PrepareMoveModel,DatabaseSettingsModel}.swift`
+  (new, pure);
+- `WatchtowerDesktop/Sources/Views/Settings/{SystemSettings.swift,DatabaseSettingsSection.swift,PrepareMoveSheet.swift}`;
+- tests.
+
+Interfaces:
+
+- `@MainActor final class DatabaseRecoveryCenter: ObservableObject`, with
+  `init(cli: RecoveryCLI, pasteboard: ConcealedPasteboard)`,
+  `@Published private(set) var state: PrepareMoveModel.State`,
+  `func create()`, `func acknowledge()` (Done), `func forget() async throws`,
+  `func copyPhrase()`.
+- `package protocol ConcealedPasteboard`: `write(_ s: String) -> Int` (returns
+  the change count), `clearIfUnchanged(since: Int)`. The app's implementation
+  writes `NSPasteboard.general` with the `org.nspasteboard.ConcealedType`
+  marker, so clipboard managers skip it, and clears it after two minutes if
+  the change count is still ours.
+- `package struct DatabaseSettingsModel` built from `DatabaseKeyStatus`
+  (Task 12) and `RecoveryFileState` (Task 14): `statusLine`, `recoveryLine`,
+  `showsPrepare`, `showsForget`.
 
 Behaviour:
 
 - **Settings → System → new "Database" section**, between Workspace and AI:
-  - a status line from `DatabaseKeyStore.status`:
-    - "Encrypted · the key stays on this Mac";
-    - "Encrypted with a development key (not bound to this Mac)";
-    - "Not encrypted yet";
-  - **Move to another Mac…** opens `TransferExportSheet`:
-    1. A short explanation: what moves (everything in the database, memory,
-       recordings, attachments) and what does not (account sign-ins, phones,
-       agent analytics, which is rebuilt).
-    2. **Choose Location…** (`NSSavePanel`, default name
-       `Watchtower-<date>.wttransfer`).
-    3. A progress state.
-    4. The passphrase, shown **once**, in monospace groups, with **Copy** and
-       the line "Keep this passphrase: the file cannot be opened without it."
-    5. **Done** clears the passphrase from memory. Errors show the CLI sentence.
-  - The export runs in `DatabaseTransferCenter`, so closing Settings does not
-    stop it. The sheet reopens on the running export.
-- **Import sheet** (`TransferImportSheet`, shared): **Choose File…**
-  (`NSOpenPanel`, `.wttransfer`), a passphrase `SecureField`, and **Import**.
-  It runs `watchtower db transfer import FILE --passphrase-stdin --json` (with
-  `--replace` from the key-loss screen), writing the passphrase to the child's
-  stdin and never into argv. Then the app runs `migrateCompactOpen`, and
-  `reconcileOnboarding` completes from the imported profile. The CLI's wrong
-  passphrase sentence stays in the sheet with the field cleared. After
-  success: "Imported. Connect your accounts again in Settings → Connections."
-  and **Delete the transfer file** (to the Trash).
-- **Onboarding Goals step:** a link button, "Moving from another Mac?
-  Import…", shown only while no database exists.
+  - **Status line:** "Encrypted · the key stays on this Mac" /
+    "Encrypted with a development key (not bound to this Mac)" / "Not
+    encrypted yet".
+  - **Recovery line** (`mac` only): "Recovery phrase: not set up" / "set up on
+    <date>" / "damaged — make a new one" / "belongs to another database —
+    make a new one"; plus "Restored on this Mac on <date>" when the sidecar has
+    `restored_at`.
+  - **Prepare to move to a new Mac…** (`mac` with the key loaded): opens
+    `PrepareMoveSheet`. Hidden for `dev` and plaintext, where the status line
+    adds "Migration Assistant carries it as it is."
+  - **Forget Recovery Phrase…** (only when a recovery file is present): a
+    confirm alert, "The recovery file is deleted from this Mac. Copies of your
+    Watchtower folder made earlier still open with the old phrase." **Forget**
+    / **Cancel**. Runs `forget`; an error shows the CLI sentence in the alert.
+- **`PrepareMoveSheet`** (DesignKit), states from `PrepareMoveModel`:
+  1. **Intro:** "Prepare to move to a new Mac". Text: "Use Migration
+     Assistant to move from this Mac to the new one: it carries your
+     Watchtower data and your account sign-ins. Your database stays locked to
+     this Mac until you enter a recovery phrase on the new one. Keep the phrase
+     somewhere safe even if you're not moving: it also opens a copy of your
+     folder if this Mac stops working. Move Mac to Mac: Time Machine backups
+     don't include Watchtower's data. Your iPhone needs to be paired again
+     after the move." Then the warning "Anyone with this phrase and a copy of
+     your Watchtower folder can read your data." With a recovery file present,
+     also "This replaces your current recovery phrase; the old one stops
+     working with this Mac's file." Buttons: **Create Recovery Phrase** (or
+     **Replace Recovery Phrase**) and **Cancel**.
+  2. **Working:** a spinner; the sheet cannot be dismissed.
+  3. **Phrase:** shown **once** in monospace groups, **Copy** (concealed,
+     cleared after two minutes), and "Write it down or save it in your
+     password manager. Watchtower can't show it again." **Done** (the only
+     way out) calls `acknowledge()`, which drops the phrase.
+  4. **Error:** the CLI sentence and **Close**.
+- **The center keeps the phrase until Done.** Closing Settings, or the window,
+  while the phrase is showing keeps it in the center, and reopening the sheet
+  shows it again. Quitting the app drops it: the file then exists with a
+  phrase nobody saw, and the recovery line still says "set up", so the sheet
+  always offers Replace.
+- Creating never runs under the agent markers (the Desktop does not set them).
 
 Tests:
 
-- `TransferExportModelTests` (Core): the states, the passphrase cleared on Done
-  and on dismiss, a CLI error shown as is, and a cancel leaving nothing.
-- `TransferImportModelTests` (Core):
-  - the passphrase goes only to stdin (the fake `TransferCLI` records argv);
-  - wrong passphrase → field cleared;
-  - `--replace` only from the key screen;
-  - success → reopen requested.
-- `DatabaseTransferCenterTests`: `testExportSurvivesSheetClose`.
-- `OnboardingGoalsImportLinkTests`: the link shows only with no database.
-- `desktop-shots` of the export sheet's three states and the import sheet.
+- `DatabaseSettingsModelTests` (Core): the lines and buttons for `mac`
+  (each `RecoveryFileState`, with and without `restored_at`), `dev`,
+  plaintext, and a key error (no Prepare).
+- `PrepareMoveModelTests` (Core): Intro → Working → Phrase → Done; Replace
+  wording when present; a CLI error shown as is; the phrase is gone after
+  Done.
+- `DatabaseRecoveryCenterTests` (fake CLI and pasteboard):
+  - `testPhraseSurvivesSheetClose`;
+  - `testDoneDropsPhrase`;
+  - `testCopyIsConcealedAndClearedIfUnchanged` (and not cleared when the
+    owner copied something else);
+  - `testForgetErrorSurfaces`.
+- `desktop-shots` of the section (`mac` with and without a phrase, `dev`,
+  plaintext), the four sheet states and the Forget alert.
 
-Commands: `make test-swift FILTER='TransferExportModelTests|TransferImportModelTests|DatabaseTransferCenterTests|OnboardingGoalsImportLinkTests'`,
+Commands: `make test-swift FILTER='DatabaseSettingsModelTests|PrepareMoveModelTests|DatabaseRecoveryCenterTests'`,
 `make lint-swift`.
-Contracts: Task 7's JSON lines and `--passphrase-stdin`.
+Contracts: Task 7's `create`/`forget` JSON lines; `DatabaseKeyStore.status`
+(Task 12).
 
-## Task 15: the `cache_size` measurement (spec §5.5)
+## Task 16: the `cache_size` measurement (spec §5.5)
 
-Depends on: Task 4, Task 7.
+Depends on: Task 3, Task 4.
 
 Agent work, on a copy of an install. The copy is taken with `watchtower db shell`
 or `sqlite3 .backup` of a **copy**, into the scratchpad. It is encrypted with
-`db.ExportEncrypted` and a throwaway raw key through a test-only helper,
+`db.ExportEncrypted` (Task 3) and a throwaway raw key through a test-only helper,
 `internal/db/cmd/cachebench` (a `//go:build ignore` program, never built by
 `build-app.sh`), which then runs the Stage 1 query set:
 
@@ -1265,16 +1498,16 @@ Each runs on plaintext and on encrypted, at `CacheDefault`, `CacheCommand` and
   target from spec §5.5 (incremental LIKE scans) is opened and the cache is not
   raised.
 - The Desktop's inbox and search screens are checked by eye on a scratch build
-  pointed at an encrypted copy (Task 17's scratch workspace).
+  pointed at an encrypted copy (Task 18's scratch workspace).
 
 Commands: `go run ./internal/db/cmd/cachebench -db <scratch copy>` (the program
 prints a Markdown table).
 Contracts: none. The sizes in Task 4 change only through a follow-up commit
 if the data says so.
 
-## Task 16: docs and guide
+## Task 17: docs and guide
 
-Depends on: Task 5, Task 6, Task 7, Task 13, Task 14.
+Depends on: Task 5, Task 6, Task 7, Task 13, Task 14, Task 15.
 
 - `docs/features/db-encryption.md`: a Stage 2 section, as built. It covers:
   - `internal/dbkey` (kinds, item names, the pending protocol and its crash
@@ -1282,8 +1515,10 @@ Depends on: Task 5, Task 6, Task 7, Task 13, Task 14.
   - `db.KeySource` and the header rule;
   - `cache_size`;
   - the helper bundle and the store;
-  - `db shell`, `db key status`, `db start-fresh`, transfer;
-  - the key-loss screen;
+  - `db shell`, `db key status`, `db start-fresh`;
+  - the recovery file: format, the phrase, create / forget / unlock and the
+    unlock crash table, the Go↔Swift fixture;
+  - the key-loss screen and its recovery variants;
   - the Stage 3 seams (list below);
   - the gate results.
 
@@ -1292,7 +1527,11 @@ Depends on: Task 5, Task 6, Task 7, Task 13, Task 14.
   types and CLI verbs.
 - `docs/features/tray-daemon-lifecycle.md`: the `CLIBinaryStore` paragraph
   (bundle + symlink, the bundle digest and signature).
-- `docs/features/onboarding-v2.md`: the import link on Goals.
+- `docs/features/time-machine-exclusion.md`: one line under Entry points.
+  Migration Assistant may drop the attribute; the first launch on the new Mac
+  re-applies it, because `db migrate` applies it before opening the database
+  (so also while the key is missing). And under "Not covered": a Time Machine
+  backup holds no Watchtower data, so a move has to be Mac to Mac.
 - `docs/features/go-hub.md`: `findBridge` outermost `.app`, and the CLI-only
   Mac download is a bundle.
 - `docs/features/revoke-purge.md` line 93 (#603): replace with spec §7 — no
@@ -1312,26 +1551,30 @@ Depends on: Task 5, Task 6, Task 7, Task 13, Task 14.
     - new databases are encrypted, and the key stays on this Mac;
     - what a copy of the folder shows;
     - history before the switch is not scrubbed;
-    - recovery is the transfer file only;
-    - card "Move Watchtower to a new Mac".
-  - `docs/guide/reference/cli.md`: `db key status`, `db shell`, `db transfer export|import`,
-    `db start-fresh`.
-  - `docs/guide/reference/settings.md`: System → Database, Move to another Mac.
-  - `docs/guide/start/setup.md`: "Moving from another Mac? Import…" on the first
-    screen.
+    - recovery is the owner's recovery phrase only, made when asked; what a
+      copy with the phrase exposes;
+    - card "Move Watchtower to a new Mac": Prepare to move on the old Mac,
+      Migration Assistant Mac to Mac (not from Time Machine), enter the phrase,
+      pair the iPhone again, then make a new phrase or forget it.
+  - `docs/guide/reference/cli.md`: `db key status`, `db shell`,
+    `db key recovery create|forget|unlock`, `db start-fresh`.
+  - `docs/guide/reference/settings.md`: System → Database (the status and
+    recovery lines, Prepare to move to a new Mac…, Forget Recovery Phrase…).
   - `docs/guide/features/headless-host.md`: the Mac download is
     `Watchtower CLI.app`; link `Watchtower CLI.app/Contents/MacOS/watchtower`
     onto PATH; Linux databases stay unencrypted (per O1).
-  - `docs/guide/troubleshooting/database-cannot-be-unlocked.md` (new): the three
-    screens, what Start fresh keeps, and the transfer file. Added to
+  - `docs/guide/troubleshooting/database-cannot-be-unlocked.md` (new): the
+    screens and their variants, entering the recovery phrase, what to do with
+    no recovery file (make one on the old Mac, move again or copy
+    `dbkey.recovery`, Check Again), and what Start fresh keeps. Added to
     `docs/guide/troubleshooting/README.md` and `docs/guide/README.md`.
 
 Commands: `go test ./docs/guide/ ./internal/learn/`, `make lint-diff`, and a
 manual read against `WRITING.md`.
 
-## Task 17: manual checks on a signed scratch build
+## Task 18: manual checks on a signed scratch build
 
-Depends on: Task 8, Task 9, Task 13, Task 14.
+Depends on: Task 8, Task 9, Task 13, Task 14, Task 15.
 
 The owner or an agent with the owner watching for dialogs, on a Developer ID +
 profile build (`make app-dev`, which signs with the DevID profile), always on
@@ -1352,19 +1595,39 @@ feature note's Stage 2 section (team id redacted).
   "locked to the signed app" sentence, exit 1, no dialog.
 - [ ] `/usr/local/bin/watchtower` → `Contents/MacOS/watchtower` compatibility
   symlink: it runs and reads the key (G7).
-- [ ] Transfer round trip into a second macOS user account (its Keychain has no
-  key, so it is a new Mac):
-  1. Copy the workspace folder without the transfer: the key-loss screen.
-  2. Import the transfer file: the data is there, and accounts show reconnect.
-  3. Start fresh in a third run: files set aside, nothing deleted.
+- [ ] **G9, moving to a new Mac.** A second Mac with Migration Assistant is
+  preferred; without one, the scratch workspace and config copied with `ditto`
+  into a second macOS user account (its Keychain has no key, but this skips
+  Migration Assistant's handling of the exclusion attribute).
+  1. Without a recovery file: the key-loss screen shows Start fresh, Check
+     Again and Quit with the "no recovery file" text.
+  2. On the old account, Settings → System → Database → Prepare to move to a
+     new Mac…: the phrase shows once, Copy works, and `db key status` says
+     "Recovery phrase: set up". Move again.
+  3. On the new side: Enter recovery phrase… with one wrong character → the
+     sentence, the text kept; then the right phrase → Done, the app opens with
+     the data, the daemon syncs with the existing accounts (tokens moved), no
+     dialog at any step, and `db key status` says "restored on this Mac".
+  4. `bin/watchtower db key status` from the CLI reads the new key (the app
+     and the CLI both read what unlock made).
+  5. The data root has the Time Machine exclusion attribute again
+     (`xattr -p com.apple.metadata:com_apple_backup_excludeItem`).
+  6. Replace: Prepare again on the old account and copy the folder once more;
+     on a side not yet unlocked, the first phrase fails and the second works.
+  7. `watchtower db key recovery unlock` in a terminal (TTY, no echo) on a
+     third copy works the same.
+  8. Start fresh in another copy: the files and `dbkey.recovery` are set
+     aside as `.unreadable-<date>`, nothing deleted.
 - [ ] The CLI-only zip (`Watchtower CLI.app`, no app installed, in the second
   user account): `workspace init` creates a `mac` key, and `db key status` says
   bound to this Mac (G8).
+- [ ] Under a coding agent, `db key recovery create` and `unlock` and
+  `db start-fresh` refuse with the agent sentence.
 - [ ] Cleanup: the scratch workspaces are deleted. Their Keychain items are
   left (harmless, no delete command in v1), and the left key ids are recorded
   on the board.
 
-## Task 18: phase gate and umbrella gate
+## Task 19: phase gate and umbrella gate
 
 Depends on: every other task.
 
@@ -1372,7 +1635,7 @@ Controller:
 
 - `make test`, `make test-swift` (with the Kit and interface), `make lint-all`
   (with `make gen-interface-check`; no tower API changed);
-- `go test -race ./internal/dbkey ./internal/db/... ./internal/dbtransfer`;
+- `go test -race ./internal/dbkey ./internal/db/...`;
 - `go test ./cmd/...`;
 - `make test-scripts`;
 - `scripts/leak-check.sh` over the umbrella;
@@ -1394,8 +1657,8 @@ main, with the owner's approval.
   is harmless (the key is the same). The Stage 3 plan re-checks this.
 - `db.ClassifyFile`: Stage 3's "due" check (a `SQLite format 3` header on either
   file).
-- `db.ExportEncrypted(…, key, nil)` + `db.VerifyCopy`: Stage 3 §6.2 steps 2–3
-  verbatim. Stage 3 adds the exclusive lock, `renameatx_np(RENAME_SWAP)` and the
+- `db.ExportEncrypted(…, key)` + `db.VerifyCopy` (Task 3): Stage 3 §6.2 steps
+  2–3 verbatim. Stage 3 adds the exclusive lock, `renameatx_np(RENAME_SWAP)` and the
   leftovers.
 - `dbkey.Store.Capability()`: Stage 3's `skipped: no_keychain` for `dev` and
   unsupported builds.
@@ -1404,6 +1667,10 @@ main, with the owner's approval.
 - `Navigation.Screen.databaseKey` and `DatabaseKeyFailure`, reused by Stage 3's
   splash failures. `cache_size` budgets apply to any keyed handle, so encrypted
   installs get them with no further change.
+- `dbkey.recovery` is keyed by `key_id`, and Stage 3 keeps the key (it mints
+  once and encrypts both files with it), so a recovery file made before
+  Stage 3 on a Stage 2 install stays valid. A plaintext install has no
+  recovery file to carry over.
 - FILES-02 (#604 Stage B): `dbkey.Store.Existing(dir)` and Swift
   `DatabaseKeyStore.key(forDatabaseAt:)` return the raw key for its HKDF.
 
@@ -1439,7 +1706,7 @@ The fallbacks are spec §5.3's:
   entitlement pre-check (Decision 4) means no `SecItem` call happens on such a
   build. A G5 failure would only show up through some other code path, and is
   investigated before Task 5 merges.
-- **G6, G7 or G8** (plan-specific checks, below):
+- **G6, G7, G8 or G9** (plan-specific checks, below):
   - G7 failing (notarization refuses the `Contents/MacOS/watchtower` symlink):
     drop the symlink. `install.sh` links the helper. Existing
     `/usr/local/bin/watchtower` links break, and the release notes say to
@@ -1447,6 +1714,8 @@ The fallbacks are spec §5.3's:
   - G8 failing (the standalone bundle does not get the group): the CLI-only
     Mac download falls back to `dev` keys. That needs an owner decision before
     release.
+  - G9 failing: it uses only the operations G6 checks, so a failure is a bug
+    in Tasks 7 or 14, fixed before the umbrella PR. No fallback design.
   - The `--identifier watchtower` signature being refused: change
     `ownerconfirm.CLIIdentifier` to `com.watchtower.desktop.cli`
     (`internal/ownerconfirm`; its pinned requirement test changes, with no
@@ -1461,67 +1730,94 @@ The fallbacks are spec §5.3's:
   entitlements.
 - **G8:** the stapled `Watchtower CLI.app` from the CLI zip, on a Mac with no
   Watchtower.app, creates and reads a key with no prompt.
+- **G9:** on a second Mac (or a second macOS user) after Migration Assistant,
+  the recovery phrase unlocks the copied database, and the app and the CLI read
+  the key unlock made with no prompt. Manual, in Task 18.
+
+All four are also in spec §5.3's gate list.
 
 ## Owner decisions / visible changes
 
-Decisions needed before the matching task merges:
+Decided (accepted as recommended, board #1277, 2026-12-12):
 
-- **O1 (Task 1, 16).** Headless **Linux** hosts: new workspaces stay
-  **plaintext** (recommended: a key file beside the database protects nothing),
-  or a `dev` key. Spec §11 assumed no Linux binary.
-- **O2 (Task 8, 16).** The CLI-only Mac download becomes a `Watchtower CLI.app`
+- **O1 (Task 1, 17).** Headless **Linux** hosts: new workspaces stay
+  **plaintext** (a key file beside the database protects nothing). Spec §11
+  assumed no Linux binary.
+- **O2 (Task 8, 17).** The CLI-only Mac download becomes a `Watchtower CLI.app`
   bundle (the only way a headless Mac gets a Mac-bound key). The headless guide
   changes.
-- **O3 (Task 8).** `Contents/MacOS/watchtower` stays as a compatibility symlink
-  (recommended), so `install.sh` links survive updates. If G7 fails, they break
-  once.
-- **O4 (Tasks 5, 7).** `db transfer export`, `db transfer import` and
-  `db start-fresh` are refused under a coding agent, like `db shell --write`.
-  Spec §5.7 names only `--write`.
-- **O5 (Task 7).** Transfer contents beyond spec §5.8's list: `chat_files/` and
-  `project_files/` are included; `config.yaml` (settings), `workchat-attachments/`
-  and the MobileHub sidecar are not.
-- **O6 (Task 16).** Spec §10 says to record the `cache_size` numbers in the plan,
-  and the house rule keeps install-derived numbers out of the repo. The plan
-  puts the raw numbers on the board and the verdict in the note.
-- **O7 (Task 16).** Q3 (a)'s "tied to this Mac" notice is a Stage 3 item. New
-  Stage 2 installs are encrypted from day one and get only the guide page and a
-  Learn card, no notice. Should they get the notice now?
-- **O8 (Task 7).** BACKUP-01: `db transfer import` creating a workspace applies
-  the Time Machine exclusion. That adds a fourth entry point to the contract
-  text, with a guard `TestBackup01_TransferImportApplies` (stronger, but a
-  contract edit).
+- **O3 (Task 8).** `Contents/MacOS/watchtower` stays as a compatibility
+  symlink, so `install.sh` links survive updates. If G7 fails, they break once.
+- **O6 (Task 17).** The raw `cache_size` numbers go on the board and only the
+  verdict and sizes into the feature note (spec §10 said "in the plan"; the
+  house rule keeps install-derived numbers out of the repo).
+- **O7 (Task 17).** No "tied to this Mac" notice in Stage 2: new installs get
+  the guide page and a Learn card. The notice stays a Stage 3 item, reworded
+  for the recovery phrase (spec §12 Q3).
+
+Withdrawn with the transfer file: **O5** (transfer contents) and **O8**
+(BACKUP-01 entry point for `db transfer import`). BACKUP-01 does not change.
+
+Needed before the matching task merges:
+
+- **O4 (Tasks 5, 7).** Refused under a coding agent, like `db shell --write`:
+  `db key recovery create` (prints a secret), `db key recovery unlock` and
+  `db start-fresh` (owner decision), and also `db key recovery forget`
+  (recommended: an agent silently deleting the owner's only way to a new Mac
+  is destructive). Spec §5.7 now lists all four.
+- **O9 (Task 7).** `dbkey.recovery` is **kept** after a successful unlock
+  (recommended): the phrase keeps working with older copies of the folder
+  anyway, so deleting the file would remove the insurance without retiring
+  the phrase. The success text suggests making a new phrase or forgetting it
+  once the move is done.
 
 Visible changes:
 
 - **V1.** New top-level screen **"Watchtower can't unlock its database on this
-  Mac."**, in the main window where `AmbiguousWorkspaceView` shows. It has
-  Import / Start fresh / Quit, plus the "locked to the signed app" (Quit only),
-  "key not available yet" (Try Again) and "couldn't read its key" (Try Again,
-  Report a Problem) variants.
-- **V2.** **Start fresh** confirm alert. Files are renamed `.unreadable-<date>`,
-  never deleted.
+  Mac."**, in the main window where `AmbiguousWorkspaceView` shows. Variants:
+  - key missing, recovery file ready: **Enter recovery phrase…**, Start fresh,
+    Quit;
+  - key missing, no recovery file / a damaged one / one from another
+    database: text saying which and how to make one on the old Mac, Start
+    fresh, Check Again, Quit;
+  - wrong key: Start fresh, Check Again, Quit;
+  - "locked to the signed app": Quit only;
+  - "key not available yet": Try Again, Quit;
+  - "couldn't read its key": Try Again, Report a Problem, Quit.
+- **V2.** **Start fresh** confirm alert. Files (with `dbkey.recovery`) are
+  renamed `.unreadable-<date>`, never deleted.
 - **V3.** **Settings → System → Database** (new section in the existing System
-  pane): the status line and **Move to another Mac…** with the export sheet
-  (location, progress, the passphrase shown once with Copy).
-- **V4.** **Onboarding → Goals** (first screen): "Moving from another Mac?
-  Import…" and the import sheet (also opened from V1).
-- **V5.** CLI: `db key status [--json]` (text above), `db shell`,
-  `db transfer export|import`, `db start-fresh`. Key error sentences on every
-  command.
+  pane, between Workspace and AI): the status line, the recovery line
+  ("not set up", "set up on <date>", "damaged", "belongs to another
+  database", "restored on this Mac on <date>"), **Prepare to move to a new
+  Mac…** and **Forget Recovery Phrase…** (with its confirm alert). The
+  Prepare sheet: intro (Migration Assistant, the phone re-pairs, not from Time
+  Machine, the insurance use, the warning, Replace wording), working, the
+  phrase shown once with Copy, error.
+- **V4.** **Enter recovery phrase** sheet over V1: the phrase field, working,
+  the error sentence with the text kept, and Done ("Unlocked. Your accounts
+  keep working. Pair your iPhone again …"). Onboarding does not change: no
+  import link, no phrase at setup.
+- **V5.** CLI: `db key status [--json]` (with the recovery line), `db shell`,
+  `db key recovery create|forget|unlock`, `db start-fresh`. Key error
+  sentences on every command.
 - **V6.** A repo-built or ad-hoc CLI or app is refused on an installed app's
   database.
 - **V7.** The release CLI zip contains `Watchtower CLI.app`.
 - **V8.** New installs are encrypted. `sqlite3` no longer opens their database.
   Existing installs are unchanged until Stage 3.
+- **V9.** After a move, the iPhone pairs again (the hub's keys stay on the old
+  Mac); accounts keep working.
 
 ## Docs that change
 
 - `docs/features/`: `db-encryption.md`, `README.md`, `tray-daemon-lifecycle.md`,
-  `onboarding-v2.md`, `go-hub.md`, `revoke-purge.md`, `files-outside-db.md`.
+  `go-hub.md`, `revoke-purge.md`, `files-outside-db.md`,
+  `time-machine-exclusion.md` (one line each under Entry points and Not
+  covered).
 - `docs/guide/`: `concepts/privacy.md`, `reference/cli.md`,
-  `reference/settings.md`, `start/setup.md`, `features/headless-host.md`,
+  `reference/settings.md`, `features/headless-host.md`,
   `troubleshooting/database-cannot-be-unlocked.md` (new),
   `troubleshooting/README.md`, `README.md`.
 - `CLAUDE.md` (one sentence on `db shell`).
-- `docs/inventory/backup.md` only if O8 is approved.
+- `docs/inventory/`: no change (BACKUP-01 stays as is).
