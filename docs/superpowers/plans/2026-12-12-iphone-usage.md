@@ -190,9 +190,10 @@ Decode through `RelayCoder.makeDecoder()` (snake_case keys, ISO dates).
   - A provider is *shown* when its state is `ok`.
   - It is *stale* when `fetched_at` is more than 15 minutes old or `towerAway`. Staleness is per provider (F2).
   - Fresh Claude → `"Claude 5h N% · week N%"` from `session`/`weekly_all`.
-  - Fresh Codex → `"Codex N%"`, from the most restrictive limit: the first at 100 %, else a drawable will_hit, else the highest percent. This matches the mockup's `Codex 18%` and the Mac menu bar. If Claude is not shown, Codex uses Claude's long form `"Codex 5h N% · week N%"` (F7).
+  - Fresh Codex → `"Codex N%"`, from the most restrictive limit: the first at 100 %, else a drawable will_hit, else the highest percent. This matches the mockup's `Codex 18%` and the Mac menu bar. If Claude is not shown or is stale, Codex uses Claude's long form `"Codex 5h N% · week N%"` (F7).
   - A provider with a limit at 100 % → `"<Provider> <window> 100% · resets HH:mm"` for that limit. `<window>` is `5h`, `week`, or `Nh`/`Nd` from `window_mins`. `· resets HH:mm` is left out when `resets_at` is null. Mockup: `"◔ Claude 5h 100% · resets 16:30 · Codex 18%"`.
   - A stale provider → the short form `"<Provider> N%"`, where N is the highest percent of its primary limits, or of all limits when it has no primary one.
+  - **Staleness wins over 100 %.** A stale provider always takes the short form, untoned, even when a limit read 100 %, because its reset may already have passed. The 100 % form, its `.critical` tone and the dropped spend part come only from a *fresh* provider at 100 %.
 - **Line.** Built as `"◔ " + parts.joined(" · ")`:
   1. Every shown provider is stale → `["Limits as of HH:mm"]` (oldest `fetched_at` among them), then each provider's short form. No spend part. Tone `.stale`. Mockup: `"◔ Limits as of 14:05 · Claude 42% · Codex 18%"`.
   2. Otherwise the provider parts in order: Claude, then Codex. A stale one among fresh ones gets its short form with `" as of HH:mm"`; it is untoned and adds nothing to the line's tone. Then `"today $X.XX"` when spend is present and no provider is at 100 %. The mockup drops spend in the reached state.
@@ -203,7 +204,7 @@ Decode through `RelayCoder.makeDecoder()` (snake_case keys, ISO dates).
   - `.warning` if percent ≥ 80, or `projectionState == "will_hit"` and `hitAt > now` and (`resetsAt == nil` or `hitAt < resetsAt`).
   - Otherwise `.normal`.
 - **Tile subtitle**, always the line's tone:
-  - Fresh providers shown → `"Claude N% · Codex N%"`, listing only the shown ones. Claude = max(session, weekly_all); Codex = the most restrictive.
+  - At least one fresh provider → `"Claude N% · Codex N%"` over the shown providers, in that order. Claude = max(session, weekly_all); Codex = the most restrictive. A stale one among fresh ones is listed as `"<Provider> N% as of HH:mm"` and adds nothing to the tone, the same rule as the line.
   - Every shown provider stale → `"Limits as of HH:mm"`, `.stale`.
   - No provider shown, `plans_enabled` false → `"Plan limits are off on the Mac"`.
   - No provider shown, plans on → `"AI today $X.XX"` when spend is present, else `"No numbers yet"`.
@@ -231,6 +232,8 @@ Decode through `RelayCoder.makeDecoder()` (snake_case keys, ISO dates).
     - `testLimitWithoutResetHasNoResetText`;
     - `testTileFollowsLineTone`;
     - `testTilePolicyOffAndOldMac`;
+    - `testHundredWithOtherStale`: Claude fresh at 100 %, Codex fetched 20 min ago → `"◔ Claude 5h 100% · resets 16:30 · Codex 18% as of 13:40"`, `.critical`; tile `"Claude 100% · Codex 18% as of 13:40"`, `.critical`;
+    - `testStaleHundredIsShortAndUntoned`: Claude stale at 100 %, Codex fresh at 18 % → `"◔ Claude 100% as of 13:40 · Codex 5h 18% · week 33% · today $3.20"`, `.normal`. Codex takes the long form because Claude is not fresh;
     - `testTileWithSnapshotButNoNumbers`: plans off → `"Plan limits are off on the Mac"`; all stale → `"Limits as of HH:mm"`, `.stale`; plans on, nothing fetched, no spend → `"No numbers yet"`;
     - `testLowerBoundAndEstimateShowInMeta`: `cost_is_lower_bound` → meta ends `" · some calls have no price"`; `cost_is_estimate` → `" · partly estimated"`; the total keeps no prefix;
     - `testSpendRowsOrderAndWorkbenchMark` (Workbenches value starts with `"≈ "`; the total has no `≈`).
