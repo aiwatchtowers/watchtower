@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Push failure lines — mockup</title>
+<meta name="claude:search" content="A UI mockup of two warning lines in a Mac settings screen and an iPhone settings card. It shows how a linked phone row reports that Apple refused its notifications or that notifications are turned off on the phone. Light grey macOS-style settings panels next to an iOS grouped list.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1e1e1e);--card:light-dark(#f2f2f2,#2a2a2a);--ink:light-dark(#1d1d1f,#f2f2f2);--sub:light-dark(#6e6e73,#a1a1a6);--orange:light-dark(#e8740c,#ff9f0a);--red:light-dark(#d70015,#ff453a);--blue:#0a84ff;--ios:light-dark(#f2f2f7,#000);--iosc:light-dark(#fff,#1c1c1e);--sep:light-dark(#d1d1d6,#38383a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:32px;line-height:1.05;margin:0 0 6px}
+p.lead{color:var(--sub);margin:0 0 24px;max-width:70ch;font-size:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:32px;align-items:start}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+h2{font-size:17px;margin:0 0 12px}
+.state{font-size:13px;color:var(--sub);margin:22px 0 6px}
+.sec{font-size:13px;font-weight:600;color:var(--sub);margin:0 0 8px}
+.mac{background:var(--card);border-radius:10px;padding:14px 20px}
+.row{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.name{font-size:14px}
+.cap{font-size:12px;color:var(--sub)}
+.pill{background:light-dark(#d6e9ff,#0a3a66);color:var(--blue);border-radius:9px;padding:1px 8px;font-size:12px}
+.lines{margin:8px 0 10px;display:grid;gap:3px}
+.l{font-size:12px}.l.w{color:var(--orange)}.l.e{color:var(--red)}.l.n{color:var(--sub)}
+.new{outline:2px dashed var(--blue);outline-offset:3px;border-radius:3px}
+.g{display:grid;grid-template-columns:1fr auto;gap:8px 12px;font-size:12px;color:var(--sub)}
+.g a{color:var(--blue);text-decoration:none}
+.phone{background:var(--ios);border-radius:34px;padding:22px 14px 28px;max-width:360px;border:8px solid light-dark(#1d1d1f,#3a3a3c)}
+.ihead{font-size:13px;color:var(--sub);text-transform:none;margin:14px 14px 6px}
+.icard{background:var(--iosc);border-radius:12px}
+.irow{display:flex;justify-content:space-between;align-items:center;padding:11px 14px;font-size:16px;gap:10px}
+.irow+.irow{border-top:.5px solid var(--sep)}
+.ifoot{font-size:13px;color:var(--sub);margin:6px 14px 0}
+.sw{width:50px;height:30px;border-radius:15px;background:#34c759;position:relative;flex:none}
+.sw::after{content:"";position:absolute;right:2px;top:2px;width:26px;height:26px;border-radius:50%;background:#fff}
+.warn{display:block;padding:11px 14px}
+.warn .t{color:var(--orange);font-size:15px}
+.warn .b{color:var(--blue);font-size:16px;margin-top:6px;display:inline-block}
+.note{font-size:13px;color:var(--sub);margin-top:24px;max-width:80ch}
+</style>
+</head>
+<body>
+<main>
+<h1>When a push doesn't reach the phone</h1>
+<p class="lead">Two new lines, drawn on today's screens: Settings → Mobile → Phones on the Mac, and Settings → Notifications on the iPhone. The dashed outline marks what is new. The names are sample data.</p>
+<div class="grid">
+<section>
+<h2>Mac · Settings → Mobile → Phones</h2>
+<div class="state">A · Apple refused the alerts because of the relay's key</div>
+<div class="sec">Phones</div>
+<div class="mac">
+  <div class="row"><div><div class="name">Phone B</div><div class="cap">Same Apple ID · Linked 3 Oct · Relay</div></div><span class="pill">Relay</span></div>
+  <div class="lines">
+    <div class="l e new">Apple refuses alerts to this iPhone (BadEnvironmentKeyInToken) since 12 Dec, 14:05. This is a relay setup problem, not your phone.</div>
+    <div class="l n">Last alert: sent to relay</div>
+  </div>
+  <div class="g"><span>Asks to type into sessions</span><a>Allow…</a><span>Permission prompts off</span><a>Allow…</a></div>
+</div>
+
+<div class="state">B · Notifications are off on the iPhone</div>
+<div class="sec">Phones</div>
+<div class="mac">
+  <div class="row"><div><div class="name">Phone B</div><div class="cap">Same Apple ID · Linked 3 Oct · Relay</div></div><span class="pill">Relay</span></div>
+  <div class="lines">
+    <div class="l w new">Notifications are off on this iPhone. Turn them on in iOS Settings → Watchtower.</div>
+    <div class="l n">Last alert: sent to relay</div>
+  </div>
+  <div class="g"><span>Asks to type into sessions</span><a>Allow…</a><span>Permission prompts off</span><a>Allow…</a></div>
+</div>
+
+<div class="state">C · Both at once: both lines show, notifications first</div>
+<div class="sec">Phones</div>
+<div class="mac">
+  <div class="row"><div><div class="name">Phone B</div><div class="cap">Same Apple ID · Linked 3 Oct · Relay</div></div><span class="pill">Relay</span></div>
+  <div class="lines">
+    <div class="l w new">Notifications are off on this iPhone. Turn them on in iOS Settings → Watchtower.</div>
+    <div class="l e new">Apple refuses alerts to this iPhone (BadEnvironmentKeyInToken) since 12 Dec, 14:05. This is a relay setup problem, not your phone.</div>
+  </div>
+</div>
+</section>
+
+<section>
+<h2>iPhone · Settings → Notifications</h2>
+<div class="phone">
+  <div class="ihead">NOTIFICATIONS</div>
+  <div class="icard">
+    <div class="warn new"><div class="t">Notifications are off for Watchtower in iOS Settings, so alerts can't show.</div><span class="b">Open Settings</span></div>
+    <div class="irow"><span>When work stops</span><span class="sw"></span></div>
+  </div>
+  <div class="ifoot">Asks, approvals and finished or failed sessions, only while you're away from your tower.</div>
+</div>
+<p class="note">When notifications are on, the card is unchanged from today: only the "When work stops" switch. The iPhone shows no Apple-refusal line: the phone can't see what Apple answers the relay (spec, Design §3).</p>
+</section>
+</div>
+</main>
+</body>
+</html>
