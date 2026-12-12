@@ -166,3 +166,39 @@ func TestHooks_KeyUnavailableFailOpen(t *testing.T) {
 		})
 	}
 }
+
+// TestWorkbenchBrief_KeyErrorShowsTheSentence: on a key failure the brief
+// says the workbench is unavailable with the key's sentence, never the
+// opener's text with the database path, and still exits 0.
+func TestWorkbenchBrief_KeyErrorShowsTheSentence(t *testing.T) {
+	cases := []struct {
+		name, want string
+		setup      func(t *testing.T, w keyWorkspace)
+	}{
+		{"locked", keySentenceLocked, func(t *testing.T, w keyWorkspace) {
+			kc := w.macWorkspace(t)
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			withTestKeyStore(t, dbkey.NewStore(kc))
+		}},
+		{"key missing", keySentenceKeyMissing, func(t *testing.T, w keyWorkspace) {
+			kc := w.macWorkspace(t)
+			kc.Wipe()
+			withTestKeyStore(t, dbkey.NewStore(kc))
+		}},
+		{"no key source", keySentenceNoKeySource, func(t *testing.T, w keyWorkspace) {
+			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+			withTestKeyStore(t, nil)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			c.setup(t, w)
+			code, stdout, _ := execKeyCLI(t, keyHookCmds, "", "workbench", "brief", "--workbench", "1")
+			assert.Equal(t, 0, code)
+			assert.Contains(t, stdout, "workbench 1 is unavailable: "+c.want)
+			assert.NotContains(t, stdout, w.home)
+			assert.NotContains(t, stdout, "watchtower.db")
+		})
+	}
+}
