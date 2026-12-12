@@ -60,7 +60,7 @@ public final class WatchmanFeedbackModel {
     private var entries: [Int64: Entry] = [:]
     /// The decisions the records show, by item: a refusal of any other is a stray.
     private var shownItems: Set<Int64> = []
-    /// Each decision's session, from the record that showed it (a decision is judged only from there); kept after
+    /// Each decision's session, as the decision names it, else from the first record that showed it; kept after
     /// the record drops the decision (a Take back), so a stray refusal is drawn over its own session only.
     private var itemSessions: [Int64: Int64] = [:]
     @ObservationIgnored private var echoed: Set<String> = []
@@ -197,9 +197,12 @@ public final class WatchmanFeedbackModel {
     public func receive(records: [WatchmanSession]) {
         let decisions = records.flatMap { $0.goal?.decisions ?? [] }
         shownItems = Set(decisions.map(\.itemID))
+        // Sessions sharing a goal all list its decisions: the decision names its own session; one from an older tower
+        // (0) keeps the first record that showed it.
         for record in records {
-            for decision in record.goal?.decisions ?? [] where itemSessions[decision.itemID] != record.sessionID {
-                itemSessions[decision.itemID] = record.sessionID
+            for decision in record.goal?.decisions ?? [] {
+                let session = decision.sessionID != 0 ? decision.sessionID : itemSessions[decision.itemID] ?? record.sessionID
+                if itemSessions[decision.itemID] != session { itemSessions[decision.itemID] = session }
             }
         }
         for decision in decisions where !decision.feedback.isEmpty {
