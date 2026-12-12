@@ -10,7 +10,7 @@
  --com:#45b4e6;--kno:#b57bff;--wor:#f0923f;--acc:#ffa800;--amber:#ffa800;
  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Helvetica,sans-serif}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:radial-gradient(1200px 700px at 40% 20%,#2a1440,#0c0612);color:var(--ink);font-size:13px;min-height:100vh}
+body{margin:0;background:radial-gradient(1200px 700px at 40% 20%,#1c0d2b,#07030b);color:var(--ink);font-size:13px;min-height:100vh}
 .note{color:var(--dim);font-size:12px;text-align:center;padding:12px}
 .stage{display:flex;justify-content:center;padding:4px 16px 32px}
 .window{width:1240px;max-width:100%;background:var(--win);border:1px solid var(--line);border-radius:14px;box-shadow:0 30px 80px #000a;overflow:hidden}
@@ -25,7 +25,7 @@ body{margin:0;background:radial-gradient(1200px 700px at 40% 20%,#2a1440,#0c0612
 .modes button{background:none;border:0;color:var(--dim);padding:8px 14px;font-size:12.5px;cursor:pointer}
 .modes button.on{background:#3a2650;color:var(--ink)}
 .main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:14px;padding:6px 20px 14px}
-.mapwrap{position:relative;background:radial-gradient(circle at 50% 50%,#241334 0,#150b1e 70%);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.mapwrap{position:relative;background:radial-gradient(circle at 50% 50%,#170a22 0,#0b0511 70%);border:1px solid var(--line);border-radius:12px;overflow:hidden}
 svg{width:100%;height:auto;display:block}
 svg text{fill:var(--ink);font-family:inherit}
 .back{position:absolute;left:12px;top:12px;background:#24162fcc;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .3s}
@@ -385,16 +385,22 @@ const ST={com:{gw:0,ds:0,on:false},kno:{gw:0,ds:0,on:false},wor:{gw:0,ds:0,on:fa
 let hoverZ=null;
 function zoneAt(e){const m=svg.getScreenCTM();if(!m)return null;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());const dx=p.x-CX,dy=p.y-CY,r=Math.hypot(dx,dy);if(r<R0-14)return 'core';if(r>R1+50)return null;let a=Math.atan2(dy,dx)*180/Math.PI;return Z.find(z=>{let b=a;while(b<z.a0)b+=360;while(b>z.a0+360)b-=360;return b>=z.a0&&b<=z.a1;})?.id||null;}
 svg.addEventListener('pointermove',e=>{hoverZ=zoneAt(e);});svg.addEventListener('pointerleave',()=>{hoverZ=null;});
-/* the lookout's searchlight: an amber beam sweeps the map; what it passes lights up for a moment */
+/* the lookout's searchlight: a cone from the tower follows the pointer; a module it lands on lights up */
 const gBeam=el('g',{'pointer-events':'none'});gLife.after(gBeam);
-const BW=16;for(let k=0;k<8;k++){const a0=-BW+k*BW/8,a1=a0+BW/8;el('path',{d:arc(66,R1+14,a0,a1),fill:'#ffa800','fill-opacity':(0.012+0.016*k).toFixed(3)},gBeam);}
-{const[x1,y1]=pt(66,0),[x2,y2]=pt(R1+14,0);el('line',{x1,y1,x2,y2,stroke:'#ffd27a','stroke-opacity':.5,'stroke-width':1.2},gBeam);}
-const BEAM_T=9000;let beamLast=null;
-function beamTick(now){const on=!svg.classList.contains('focus')&&mode==='explore';gBeam.style.display=on?'':'none';if(!on){beamLast=null;return;}
- const ang=((now%BEAM_T)/BEAM_T)*360-180;gBeam.setAttribute('transform',`rotate(${ang.toFixed(2)} ${CX} ${CY})`);
- if(beamLast!==null){Z.forEach(z=>z.mods.forEach(id=>{const[x,y]=POS[id];const ma=Math.atan2(y-CY,x-CX)*180/Math.PI;const d=((ma-beamLast+540)%360)-180,d2=((ma-ang+540)%360)-180;
-   if(d>0&&d2<=0){const disc=nodeEl(id)?.querySelector('.disc');if(disc&&!disc._f){disc._f=1;const w=disc.getAttribute('stroke-width'),st=disc.getAttribute('stroke');disc.setAttribute('stroke','#ffc44d');disc.setAttribute('stroke-width',3.2);setTimeout(()=>{disc.setAttribute('stroke',st);disc.setAttribute('stroke-width',w);disc._f=0;},420);}}}));}
- beamLast=ang;}
+{const d=document.createElementNS(NS,'defs');d.innerHTML=`<radialGradient id="beamG" cx="${CX}" cy="${CY}" r="${R1+30}" gradientUnits="userSpaceOnUse"><stop offset=".15" stop-color="#ffc44d" stop-opacity=".30"/><stop offset=".7" stop-color="#ffa800" stop-opacity=".10"/><stop offset="1" stop-color="#ffa800" stop-opacity="0"/></radialGradient><radialGradient id="poolG"><stop offset="0" stop-color="#ffd27a" stop-opacity=".30"/><stop offset=".6" stop-color="#ffa800" stop-opacity=".10"/><stop offset="1" stop-color="#ffa800" stop-opacity="0"/></radialGradient>`;svg.prepend(d);}
+const BW=10;const beamCone=el('path',{d:`M${pt(64,-BW*.5)}L${pt(R1+30,-BW)}A${R1+30},${R1+30} 0 0 1 ${pt(R1+30,BW)}L${pt(64,BW*.5)}Z`,fill:'url(#beamG)'},gBeam);
+const pool=el('ellipse',{cx:CX+200,cy:CY,rx:62,ry:46,fill:'url(#poolG)'},gBeam);
+let bAng=-150,bTar=-150,bDist=230,bOn=0,bWant=0;const bLit=new Set();
+svg.addEventListener('mousemove',e=>{const m=svg.getScreenCTM();if(!m)return;const q=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());const r=Math.hypot(q.x-CX,q.y-CY);
+ bWant=r>R0-10&&r<R1+40?1:0;if(bWant){bTar=Math.atan2(q.y-CY,q.x-CX)*180/Math.PI;bDist=Math.max(R0+20,Math.min(R1-20,r));}});
+svg.addEventListener('mouseleave',()=>{bWant=0;});
+function beamTick(now){const on=!svg.classList.contains('focus')&&mode==='explore';gBeam.style.display=on?'':'none';if(!on){bOn=0;bLit.clear();return;}
+ bOn+=((bWant?1:0)-bOn)*.08;bAng+=(((bTar-bAng+540)%360)-180)*.12;
+ gBeam.style.opacity=bOn.toFixed(3);gBeam.setAttribute('transform',`rotate(${bAng.toFixed(2)} ${CX} ${CY})`);
+ pool.setAttribute('cx',(CX+bDist).toFixed(1));
+ Z.forEach(z=>z.mods.forEach(id=>{const[x,y]=POS[id];const ma=Math.atan2(y-CY,x-CX)*180/Math.PI;const inn=bOn>.5&&Math.abs(((ma-bAng+540)%360)-180)<BW*.8;
+  if(inn&&!bLit.has(id)){bLit.add(id);const disc=nodeEl(id)?.querySelector('.disc');if(disc&&!disc._f){disc._f=1;const w=disc.getAttribute('stroke-width'),st=disc.getAttribute('stroke');disc.setAttribute('stroke','#ffc44d');disc.setAttribute('stroke-width',3.2);setTimeout(()=>{disc.setAttribute('stroke',st);disc.setAttribute('stroke-width',w);disc._f=0;},420);}}
+  else if(!inn)bLit.delete(id);}));}
 /* opening: the three towers of the mark unfold into the three zones */
 if(!SHOT){const secs=[...gSec.querySelectorAll('.sector')];secs.forEach(g=>{g.style.transformOrigin=`${CX}px ${CY}px`;g.style.transform='scale(.15) rotate(-25deg)';g.style.opacity=0;});
  const mods=[...gNodes.querySelectorAll('.node')].filter(n=>n.dataset.id!=='center');mods.forEach(n=>{n.style.opacity=0;});LBL.forEach(l=>l.t.style.opacity=0);
