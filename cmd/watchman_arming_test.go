@@ -393,6 +393,34 @@ func TestWatchmanArm_AllRunningDropsASessionFinishedDuringPreparation(t *testing
 		require.Len(t, rows, 1)
 		assert.Equal(t, s1, rows[0].RefID)
 	})
+	// #2732 fix round 2 Q2: a workbench whose only confirmed session was
+	// dropped is not turned on: neither Watchman learning nor Agent
+	// analytics, and the first-time flag follows the workbenches armed.
+	t.Run("a workbench left without a session", func(t *testing.T) {
+		wb, _ := watchmanFixture(t)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		other, err := d.CreateWorkbench("second", t.TempDir())
+		require.NoError(t, err)
+		s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+		s2, _ := armSession(t, other, "claude", goalTarget(t, other), false)
+		watchmanArmBeforeWrite = func() {
+			_, err := d.Exec(finish, s2)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() { watchmanArmBeforeWrite = func() {} })
+		only := strconv.FormatInt(s1, 10) + "," + strconv.FormatInt(s2, 10)
+		r, out, err := armCLI(t, "arm", "--all-running", "--only", only, "--json")
+		require.NoError(t, err, out)
+		assert.Equal(t, []int64{s1}, r.Sessions, out)
+		assert.Equal(t, []int64{s2}, r.Dropped, out)
+		enabled, _, analytics := watchmanState(t, wb)
+		assert.True(t, enabled, "the armed session's workbench is turned on")
+		assert.True(t, analytics)
+		enabled, _, analytics = watchmanState(t, other)
+		assert.False(t, enabled, "the dropped session's workbench stays off")
+		assert.False(t, analytics)
+	})
 	t.Run("all of them", func(t *testing.T) {
 		wb, _ := watchmanFixture(t)
 		s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)

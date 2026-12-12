@@ -539,10 +539,10 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	// transaction, so a refused arm leaves it off.
 	var changed bool
 	var turned watchmangoal.TurnedOn
-	var gone []int64
+	var gone, kept []int64
 	watchmanArmBeforeWrite()
 	err = database.WithTx(func(tx *sql.Tx) (err error) {
-		if gone, err = watchmanStillArmable(tx, rows, workbenches); err != nil {
+		if gone, kept, err = watchmanStillArmable(tx, rows, workbenches); err != nil {
 			return err
 		}
 		if len(gone) > 0 {
@@ -558,6 +558,8 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 			if len(rows) == 0 {
 				return errNoConfirmedSession
 			}
+			// A workbench left with no session is not turned on.
+			turnOn = turnOn.Only(kept)
 		}
 		if turned, err = turnOn.WriteTx(tx, now); err != nil {
 			return err
@@ -577,6 +579,9 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	if len(gone) > 0 && watchmanArmFlagAllRunning {
 		out.Sessions = slices.DeleteFunc(out.Sessions, func(id int64) bool { return slices.Contains(gone, id) })
 		out.Dropped = append(out.Dropped, gone...)
+		if err == nil {
+			out.FirstTime = len(turnOn) > 0
+		}
 	}
 	if err != nil {
 		return err
@@ -599,26 +604,28 @@ var watchmanArmBeforeWrite = func() {}
 // watchmanStillArmable reads each session row again inside the arm's write
 // transaction and returns the ones that finished, are being deleted or moved
 // off the workbenches the arm was prepared for since watchmanArmRows, so the
-// CLI never reports a session armed that no longer runs.
-func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []int64) ([]int64, error) {
-	var gone []int64
+// CLI never reports a session armed that no longer runs, and the workbenches
+// of the ones still there.
+func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []int64) (gone, kept []int64, err error) {
 	for _, r := range rows {
 		if r.Scope != "session" {
 			continue
 		}
 		var workbench sql.NullInt64
-		err := tx.QueryRow(`SELECT project_id FROM terminal_sessions
+		err = tx.QueryRow(`SELECT project_id FROM terminal_sessions
 			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL, r.RefID).Scan(&workbench)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			gone = append(gone, r.RefID)
 		case err != nil:
-			return nil, fmt.Errorf("reading session %d: %w", r.RefID, err)
+			return nil, nil, fmt.Errorf("reading session %d: %w", r.RefID, err)
 		case !workbench.Valid || !slices.Contains(workbenches, workbench.Int64):
 			gone = append(gone, r.RefID)
+		default:
+			kept = append(kept, workbench.Int64)
 		}
 	}
-	return gone, nil
+	return gone, kept, nil
 }
 
 // watchmanArmGoal puts the goal of a single row's target in out, and unless
