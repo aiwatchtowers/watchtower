@@ -230,14 +230,9 @@ public struct ChatComposerField: View {
         .onChange(of: config.effectiveChipsKey) { _, key in
             fieldState.follow(key: key, bound: text, cache: .shared)
         }
-        .onChange(of: fieldState.chips) { _, chips in
-            // Stored under the key the chips belong to, which a key change re-seeds with them.
-            guard let key = fieldState.key else { return }
-            if chips.payloads.isEmpty {
-                ComposerChipsCache.shared.remove(key)
-            } else {
-                ComposerChipsCache.shared.store(chips, for: key)
-            }
+        .onChange(of: fieldState.cacheEntry) { _, entry in
+            // One snapshot of key and chips: a draft's chips never land under another draft's key.
+            ComposerChipsCache.shared.save(entry)
         }
         .composerFileDrop(enabled: onAttachFiles != nil, accept: acceptDropped)
     }
@@ -306,7 +301,8 @@ public struct ChatComposerField: View {
         return { display, offset in
             var probe = fieldState
             probe.display = display
-            onCursorChange(probe.pickerText(), probe.boundOffset(forDisplay: offset))
+            let cursor = probe.boundOffset(forDisplay: offset)
+            onCursorChange(probe.pickerText(cursor: cursor), cursor)
         }
     }
 
@@ -331,7 +327,8 @@ public struct ChatComposerField: View {
     /// G4's attach link: the over-limit chip's text goes to `onPasteData` as a file; its label leaves the field
     /// through the field's own write only once the file was taken and the label is still live with the same text.
     /// After the await the state first takes in whatever the binding got meanwhile, so an outside write survives and
-    /// an edit that removed the label wins. The payload stays stored, so ⌘Z brings the chip back (D11).
+    /// an edit that removed the label wins; when the field moved to another draft's key meanwhile, the field is left
+    /// alone (the file is attached, the text stays). The payload stays stored, so ⌘Z brings the chip back (D11).
     static func attachOverLimit(
         state: Binding<ComposerFieldState>,
         bound: Binding<String>,
@@ -339,7 +336,9 @@ public struct ChatComposerField: View {
     ) async {
         guard let number = state.wrappedValue.overLimitChip,
               let payload = state.wrappedValue.chipText(number) else { return }
-        guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName) else { return }
+        let key = state.wrappedValue.key
+        guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName),
+              state.wrappedValue.key == key else { return }
         var current = state.wrappedValue
         _ = current.external(bound: bound.wrappedValue)
         guard current.chipText(number) == payload, let range = current.liveRange(of: number) else {

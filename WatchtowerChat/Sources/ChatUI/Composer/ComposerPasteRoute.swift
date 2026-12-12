@@ -16,15 +16,21 @@ public enum ComposerPasteRoute: Equatable {
     public static func route(isImage: Bool, text: String?, inlinePastes: Bool) -> Self {
         if isImage { return inlinePastes ? .token : .chip }
         guard let text else { return .plain }
-        if isLink(text) { return .linkChip }
+        if linkParts(text) != nil { return .linkChip }
         guard PasteClassifier.isLong(text) else { return .plain }
         return inlinePastes ? .token : .fieldChip
     }
 
-    /// One web address and nothing else (whitespace around it aside), longer than `linkChipLength`.
-    private static func isLink(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.count > linkChipLength && !trimmed.contains(where: \.isWhitespace)
-            && LinkLabel.make(trimmed) != nil
+    /// A paste that is one web address longer than `linkChipLength`, split into the whitespace before it, the
+    /// address and the whitespace after it; nil for anything else. Whitespace is `Character.isWhitespace` throughout,
+    /// so routing, the stored address and the text kept around the label agree.
+    public static func linkParts(_ text: String) -> (leading: Substring, url: Substring, trailing: Substring)? {
+        let leading = text.prefix { $0.isWhitespace }
+        let rest = text.dropFirst(leading.count)
+        let trailingCount = rest.reversed().prefix { $0.isWhitespace }.count
+        let url = rest.dropLast(trailingCount)
+        guard url.count > linkChipLength, !url.contains(where: \.isWhitespace),
+              LinkLabel.make(String(url)) != nil else { return nil }
+        return (leading, url, rest.suffix(trailingCount))
     }
 }

@@ -70,6 +70,29 @@ final class ComposerFieldStateTests: XCTestCase {
         XCTAssertEqual(state.external(bound: first), .replace("see " + label))
     }
 
+    func testLabelTypedAfterASendStaysText() {
+        var state = ComposerFieldState(bound: "")
+        let label = pasted(log(20), into: &state)
+        _ = state.edited(display: label)
+        _ = state.external(bound: "")
+        XCTAssertEqual(state.edited(display: label), label, "a dormant chip never expands a typed label")
+        XCTAssertEqual(state.expandedText(), label)
+        XCTAssertNil(state.liveRange(of: 1))
+    }
+
+    func testLinkPasteWithAZeroWidthSpaceKeepsThePastedText() {
+        let url = "https://example.com/acme/widgets/pull/1169/files?tab=diff"
+        for text in ["\u{200B}" + url, url + "\u{200B}", "\u{200B} " + url + " \u{200B}"] {
+            var state = ComposerFieldState(bound: "")
+            let insert: String
+            switch state.paste(text: text, inlinePastes: false) {
+            case .plain: insert = text
+            case .chip(let label): insert = label
+            }
+            XCTAssertEqual(state.edited(display: insert), text)
+        }
+    }
+
     func testPasteSkipsANumberWhoseLabelIsTypedInTheDraft() {
         let typed = "[Pasted text #1 +20 lines]"
         var state = ComposerFieldState(bound: typed)
@@ -309,6 +332,29 @@ final class ComposerFieldStateTests: XCTestCase {
         XCTAssertEqual(state.lastWritten, bound)
     }
 
+    func testOverLimitAttachAcrossADraftSwitchLeavesTheNewDraftAlone() async {
+        let cache = ComposerChipsCache()
+        var initial = ComposerFieldState.initial(bound: "", key: "a", cache: cache)
+        let payload = String(repeating: "b", count: ChatLimits.maxTextScalars + 1)
+        let label = pasted(payload, into: &initial)
+        var bound = initial.edited(display: "see " + label)
+        var state = initial
+        let stateBinding = Binding(get: { state }, set: { state = $0 })
+        let boundBinding = Binding(get: { bound }, set: { bound = $0 })
+        // B, the draft switched to meanwhile, holds the same text under its own chip #1.
+        var other = ComposerChips()
+        _ = other.add(.text(payload))
+        cache.store(other, for: "b")
+        await ChatComposerField.attachOverLimit(state: stateBinding, bound: boundBinding) { _, _ in
+            bound = "draft b: " + payload
+            state.follow(key: "b", bound: bound, cache: cache)
+            return true
+        }
+        XCTAssertEqual(bound, "draft b: " + payload, "the attach never edits B")
+        XCTAssertEqual(state.key, "b")
+        XCTAssertEqual(state.display, "draft b: " + label)
+    }
+
     // MARK: - Picker
 
     func testPickerIgnoresATriggerInsideAChipPayload() {
@@ -320,8 +366,9 @@ final class ComposerFieldStateTests: XCTestCase {
         XCTAssertEqual(cursor, bound.utf16.count)
         XCTAssertNotNil(MentionTokenizer.activeMention(text: bound, cursor: cursor), "the raw text has a trigger")
         XCTAssertTrue(state.pickerBlocked(cursor: cursor), "Enter still sends")
-        XCTAssertEqual(state.pickerText().utf16.count, bound.utf16.count)
-        XCTAssertNil(MentionTokenizer.activeMention(text: state.pickerText(), cursor: cursor), "no picker opens")
+        let text = state.pickerText(cursor: cursor)
+        XCTAssertEqual(text.utf16.count, bound.utf16.count)
+        XCTAssertNil(MentionTokenizer.activeMention(text: text, cursor: cursor), "no picker opens")
     }
 
     func testPickerSeesATriggerTypedAfterAChip() {
@@ -330,11 +377,47 @@ final class ComposerFieldStateTests: XCTestCase {
         let bound = state.edited(display: label + " @bo")
         let cursor = bound.utf16.count
         XCTAssertFalse(state.pickerBlocked(cursor: cursor))
-        XCTAssertEqual(MentionTokenizer.activeMention(text: state.pickerText(), cursor: cursor)?.query, "bo")
-        XCTAssertTrue(state.pickerText().hasSuffix(" @bo"))
+        XCTAssertEqual(state.pickerText(cursor: cursor), bound, "the picker scans the real text")
+        XCTAssertEqual(MentionTokenizer.activeMention(text: bound, cursor: cursor)?.query, "bo")
+    }
+
+    func testPickerOpensRightAfterAChipEndingInWhitespace() {
+        for end in [" ", "\t"] {
+            var state = ComposerFieldState(bound: "")
+            let label = pasted(log(20) + "\nlast" + end, into: &state)
+            let bound = state.edited(display: label + "@alice")
+            let cursor = bound.utf16.count
+            XCTAssertFalse(state.pickerBlocked(cursor: cursor))
+            XCTAssertEqual(MentionTokenizer.activeMention(text: state.pickerText(cursor: cursor), cursor: cursor)?.query,
+                           "alice")
+        }
+    }
+
+    func testPickerSeesAMentionTypedRightBeforeALinkChip() {
+        var state = ComposerFieldState(bound: "")
+        let label = pasted("https://example.com/acme/widgets/pull/1169/files?tab=diff", into: &state)
+        let bound = state.edited(display: "@bob" + label)
+        let cursor = state.boundOffset(forDisplay: 4)
+        XCTAssertEqual(cursor, 4)
+        XCTAssertFalse(state.pickerBlocked(cursor: cursor))
+        XCTAssertEqual(state.pickerText(cursor: cursor), bound)
+        XCTAssertEqual(MentionTokenizer.activeMention(text: bound, cursor: cursor)?.query, "bob")
     }
 
     // MARK: - Cache
+
+    func testCacheSaveUsesTheKeyItsChipsBelongTo() {
+        let cache = ComposerChipsCache()
+        var state = ComposerFieldState.initial(bound: "", key: "a", cache: cache)
+        let label = pasted(log(20), into: &state)
+        _ = state.edited(display: label)
+        let snapshotA = state.cacheEntry
+        state.follow(key: "b", bound: "the other draft", cache: cache)
+        cache.save(snapshotA)
+        cache.save(state.cacheEntry)
+        XCTAssertEqual(cache.chips(for: "a"), snapshotA.chips)
+        XCTAssertNil(cache.chips(for: "b"), "A's chips never land under B's key")
+    }
 
     func testKeyChangeReseedsFromTheNewKeysCache() {
         let cache = ComposerChipsCache()

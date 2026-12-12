@@ -281,4 +281,22 @@ final class ComposerChipsTests: XCTestCase {
         XCTAssertTrue(c.labels.isEmpty)
         XCTAssertEqual(c.add(.link(url)), "[Link #2: example.com › pull/1169]")
     }
+
+    func testSleepKeepsPayloadsDormantUntilRetokenizeFindsThem() {
+        var c = ComposerChips()
+        let label = c.add(.text(log(15)))
+        c.sleep()
+        XCTAssertEqual(c.dormant, [1])
+        XCTAssertEqual(c.expand(label), label, "a typed label of a dormant chip stays text")
+        XCTAssertTrue(c.liveNumbers(in: label).isEmpty)
+        XCTAssertEqual(c.retokenize("see " + log(15)), "see " + label, "its text brings the chip back")
+        XCTAssertTrue(c.dormant.isEmpty)
+        XCTAssertEqual(c.expand("see " + label), "see " + log(15))
+    }
+
+    func testAddAvoidsALabelAlreadyInTheDisplay() {
+        var c = ComposerChips()
+        let typed = PasteTokens.textLabel(1, lines: 15)
+        XCTAssertEqual(c.add(.text(log(15)), avoiding: typed), PasteTokens.textLabel(2, lines: 15))
+    }
 }

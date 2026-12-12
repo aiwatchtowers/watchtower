@@ -40,4 +40,13 @@ public final class ComposerChipsCache {
         order.removeAll { $0 == key }
         order.append(key)
     }
+    /// Keeps a field's chips under the key they belong to; chips with no payload take the entry away.
+    public func save(_ entry: ComposerFieldState.CacheEntry) {
+        guard let key = entry.key else { return }
+        if entry.chips.payloads.isEmpty {
+            remove(key)
+        } else {
+            store(entry.chips, for: key)
+        }
+    }
 }

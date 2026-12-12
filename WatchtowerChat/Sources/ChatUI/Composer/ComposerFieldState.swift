@@ -34,6 +34,17 @@ public struct ComposerFieldState: Equatable {
         return state
     }
 
+    /// The chips with the key they belong to, as one value: the cache stores from this snapshot, so a key change
+    /// and a chip change in one update never put one draft's chips under another's key.
+    public struct CacheEntry: Equatable {
+        public let key: String?
+        public let chips: ComposerChips
+    }
+
+    public var cacheEntry: CacheEntry {
+        CacheEntry(key: key, chips: chips)
+    }
+
     /// The field's key changed while its view stayed (a surface reusing one field for another draft): start over
     /// from `key`'s cached chips, so one draft's payloads never show or get stored under another's key.
     @MainActor
@@ -69,13 +80,11 @@ public struct ComposerFieldState: Equatable {
         }
     }
 
-    /// A pasted link as its label, the whitespace around the URL left as text so the expanded paste is unchanged.
+    /// A pasted link as its label, the whitespace around the URL (the route's own split) left as text so the
+    /// expanded paste is unchanged.
     private mutating func linkChip(_ text: String) -> String {
-        let leading = text.prefix { $0.isWhitespace }
-        let rest = text.dropFirst(leading.count)
-        let url = rest.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trailing = rest.dropFirst(url.count)
-        return String(leading) + chips.add(.link(url), avoiding: display) + String(trailing)
+        guard let parts = ComposerPasteRoute.linkParts(text) else { return text }
+        return String(parts.leading) + chips.add(.link(String(parts.url)), avoiding: display) + String(parts.trailing)
     }
 
     public enum ExternalResult: Equatable {
@@ -87,14 +96,16 @@ public struct ComposerFieldState: Equatable {
         case replace(String)
     }
 
-    /// The binding changed to `bound`. The display follows it: empty clears the display but keeps the payloads (a
-    /// send or a switch to an empty draft; switching back brings the chips back); an appended tail that spells
+    /// The binding changed to `bound`. The display follows it: empty clears the display and makes the payloads
+    /// dormant (a send or a switch to an empty draft: a label typed afterwards stays text, while switching back to a
+    /// draft holding a payload's text brings its chip back); an appended tail that spells
     /// no chip is appended; anything else is re-derived with `retokenize`, chips surviving where their exact text is
     /// still there. Never asks for a binding write, so the field and an outside writer cannot ping-pong.
     public mutating func external(bound: String) -> ExternalResult {
         guard bound != lastWritten else { return .none }
         defer { lastWritten = bound }
         if bound.isEmpty {
+            chips.sleep()
             display = ""
             return .replace("")
         }
@@ -158,13 +169,14 @@ public struct ComposerFieldState: Equatable {
 
     // MARK: - Picker
 
-    /// The expanded text with every live chip's payload masked (same UTF-16 length, so offsets hold): what the
-    /// `@`/`/` picker scans, so no trigger opens inside a payload. Never written anywhere.
-    public func pickerText() -> String {
+    /// The expanded text for the `@`/`/` picker at bound `cursor`: the real text, except that a trigger reaching
+    /// into a chip's payload has its trigger character masked (same UTF-16 length, so offsets hold), so no picker
+    /// opens inside a payload. Never written anywhere.
+    public func pickerText(cursor: Int) -> String {
         var units = Array(expandedText().utf16)
         let mask = UInt16(UInt8(ascii: "x"))
-        for range in payloadRanges {
-            for index in range.location ..< NSMaxRange(range) { units[index] = mask }
+        while let trigger = blockedTrigger(in: String(decoding: units, as: UTF16.self), cursor: cursor) {
+            units[trigger.start] = mask
         }
         return String(decoding: units, as: UTF16.self)
     }
@@ -172,10 +184,14 @@ public struct ComposerFieldState: Equatable {
     /// True when the picker trigger before bound `cursor` reaches into a chip's payload: the key is not the
     /// picker's (Enter sends).
     public func pickerBlocked(cursor: Int) -> Bool {
-        let text = expandedText()
+        blockedTrigger(in: expandedText(), cursor: cursor) != nil
+    }
+
+    /// The trigger before `cursor` in `text` when the range it replaces overlaps a chip's payload.
+    private func blockedTrigger(in text: String, cursor: Int) -> ComposerTrigger? {
         guard let trigger = MentionTokenizer.activeSkill(text: text, cursor: cursor)
-            ?? MentionTokenizer.activeMention(text: text, cursor: cursor) else { return false }
-        return payloadRanges.contains { $0.location < cursor && NSMaxRange($0) > trigger.start }
+            ?? MentionTokenizer.activeMention(text: text, cursor: cursor) else { return nil }
+        return payloadRanges.contains { $0.location < cursor && NSMaxRange($0) > trigger.start } ? trigger : nil
     }
 
     /// Each live chip's payload range in the expanded text (UTF-16).

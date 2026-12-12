@@ -31,6 +31,9 @@ public struct ComposerChips: Equatable, Sendable {
     public private(set) var payloads: [Int: ComposerChip] = [:]
     public private(set) var labels: [Int: String] = [:]
     public private(set) var lastNumber = 0
+    /// Payloads kept after the draft was cleared from outside (a send, a switch to an empty draft): their labels
+    /// are not live, so a label typed later stays text. Only `retokenize` finding the payload's text wakes one.
+    public private(set) var dormant: Set<Int> = []
 
     public init() {}
 
@@ -126,6 +129,7 @@ public struct ComposerChips: Equatable, Sendable {
         for entry in entries {
             payloads[entry.number] = entry.chip
             labels[entry.number] = entry.label
+            dormant.remove(entry.number)
         }
     }
 
@@ -151,9 +155,12 @@ public struct ComposerChips: Equatable, Sendable {
             for number in shown.keys {
                 payloads[number] = nil
                 labels[number] = nil
+                dormant.remove(number)
             }
             claimed = claims(in: source)
         }
+        let woken = Set(claimed.map(\.label))
+        dormant = dormant.filter { labels[$0].map { !woken.contains($0) } ?? false }
         let result = NSMutableString(string: bound)
         for item in claimed.sorted(by: { $0.range.location > $1.range.location }) {
             result.replaceCharacters(in: item.range, with: item.label)
@@ -211,11 +218,19 @@ public struct ComposerChips: Equatable, Sendable {
     public mutating func reset() {
         payloads = [:]
         labels = [:]
+        dormant = []
+    }
+
+    /// Makes every stored payload dormant (the binding was cleared from outside): kept for `retokenize`, never
+    /// expanding a label typed afterwards.
+    public mutating func sleep() {
+        dormant = Set(payloads.keys)
     }
 
     private func live(in display: String) -> [(number: Int, range: NSRange)] {
         let text = display as NSString
         return labels.compactMap { number, label -> (number: Int, range: NSRange)? in
+            guard !dormant.contains(number) else { return nil }
             let found = Self.ranges(of: label, in: text)
             return found.count == 1 ? (number, found[0]) : nil
         }
