@@ -41,6 +41,8 @@ extension TerminalCenter {
     /// to the PTY itself; the pane's hints follow the host's delivery
     /// events (`deliveryEvent`). A second delivery while one is in its
     /// pause is only pasted, beside it (the host's pending Return).
+    /// `copyingWithoutPaste: false`: without bracketed paste nothing is
+    /// written and the clipboard is left alone (`.copied` all the same).
     func deliver(
         _ text: String,
         sessionID: Int64,
@@ -48,12 +50,14 @@ extension TerminalCenter {
         keepingFormatCharacters: Bool = false,
         delay: Duration? = nil,
         holdIfPromptText: Bool = false,
+        copyingWithoutPaste: Bool = true,
         refresh: @escaping @MainActor () async -> Bool = { true },
         submitIf canSubmit: @escaping @MainActor () -> Bool
     ) async -> HandoffDelivery {
         guard states[sessionID] == .running, let process = processes[sessionID] else { return .noSession }
         guard process.hostDelivers else {
             // A v1-only host: typed here, as before v2.
+            if !copyingWithoutPaste, !process.bracketedPasteMode { return .copied }
             return await typeLocally(text, sessionID: sessionID, keepingLineBreaks: keepingLineBreaks,
                                      keepingFormatCharacters: keepingFormatCharacters, delay: delay,
                                      refresh: refresh, submitIf: canSubmit)
@@ -102,14 +106,10 @@ extension TerminalCenter {
             logWithheld(sessionID, "held by the session host (\(reason))")
             return .held
         case .noPasteMode:
-            if case let .clipboard(copy) = WorkbenchCommentPrompt.terminalPayload(
-                text, bracketedPaste: false, keepingLineBreaks: keepingLineBreaks,
-                keepingFormatCharacters: keepingFormatCharacters
-            ) {
-                copyToClipboard(copy)
+            if copyingWithoutPaste {
+                copyForNoPaste(text, sessionID: sessionID, keepingLineBreaks: keepingLineBreaks,
+                               keepingFormatCharacters: keepingFormatCharacters)
             }
-            dropPasteHint(sessionID)
-            clipboardHints.insert(sessionID)
             return .copied
         case .interrupted:
             // The host had the line; it may sit in the prompt, Return or
@@ -120,6 +120,18 @@ extension TerminalCenter {
         case .noSession:
             return .noSession
         }
+    }
+
+    /// A session without bracketed paste: the line goes to the clipboard, with the pane's hint.
+    private func copyForNoPaste(_ text: String, sessionID: Int64, keepingLineBreaks: Bool, keepingFormatCharacters: Bool) {
+        if case let .clipboard(copy) = WorkbenchCommentPrompt.terminalPayload(
+            text, bracketedPaste: false, keepingLineBreaks: keepingLineBreaks,
+            keepingFormatCharacters: keepingFormatCharacters
+        ) {
+            copyToClipboard(copy)
+        }
+        dropPasteHint(sessionID)
+        clipboardHints.insert(sessionID)
     }
 
     /// The host's reply to the app's own line `id`. A line that sits (or may sit) in the

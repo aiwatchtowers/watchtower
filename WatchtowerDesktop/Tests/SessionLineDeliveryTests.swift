@@ -148,6 +148,28 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertFalse(typedText.contains { $0.contains("\n") }, "no line break typed: \(typedText)")
     }
 
+    /// The Watchman courier's line (#2732 H2): without bracketed paste it is not sent — never put on the clipboard,
+    /// no clipboard bar — and the caller hears `.copied`; any other line still goes to the clipboard as before.
+    func testALineThatMayNotUseTheClipboardLeavesItAlone() async throws {
+        let (_, s, _) = try await seed()
+        let vm = makeVM()
+        var copies: [String] = []
+        center.copyToClipboard = { copies.append($0) }
+        processes.forEach { $0.bracketedPasteMode = false }
+
+        let courier = await vm.lineDelivery.deliverLine("Global.", key: .watchmanCorrection(5), sessionID: s.id,
+                                                        copyingWithoutPaste: false) { _ in }
+        XCTAssertEqual(courier, .copied)
+        XCTAssertEqual(copies, [])
+        XCTAssertFalse(center.clipboardHints.contains(s.id))
+        XCTAssertTrue(typed.isEmpty)
+
+        let other = await vm.lineDelivery.deliverLine("Global.", key: .input("other"), sessionID: s.id) { _ in }
+        XCTAssertEqual(other, .copied)
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertTrue(center.clipboardHints.contains(s.id))
+    }
+
     /// A spec review round's line (#1121) is one line without format
     /// characters; a held one is not kept, the loop center tries it again.
     func testSpecReviewLineIsOneLineAndNotKeptWhenHeld() async throws {

@@ -17,23 +17,33 @@ package enum WatchmanJournalQueries {
         ts.id IS NOT NULL AS session_exists, i.target_id, i.kind, i.state, i.outcome,
         i.question, i.choice, i.rationale, i.precedent_ids, i.confidence, i.category, i.unsure, i.park_reason,
         i.delivery, i.error, i.cost_usd, i.created_at, i.decided_at, i.feedback, i.feedback_text, i.feedback_at, i.check_done_at,
-        i.owner_done_at, i.correction_sent_at,
+        i.owner_done_at, i.correction_sent_at, i.feedback_device,
         i.approved_head, i.fix_reason, i.fix_head, i.fix_requests, i.fix_requested_at,
         \(WatchmanFeedbackQueries.undoEligibleSQL("i")) AS undo_ok
         """
 
-    /// The corrections no session has had yet, judged at `since` or later, oldest first (at most `limit`): a phone's
-    /// Correct… (stored by the tower, never typed), or one this Mac could not send. The app delivers them on its own
-    /// (`WatchmanJournalViewModel.deliverUnsent`); older ones wait for the owner's Retry.
-    package static func unsentCorrections(_ db: Database, since: Date, limit: Int = 20) throws -> [WatchmanItem] {
-        try WatchmanItem.fetchAll(db, sql: """
+    /// The corrections a phone stored that no session has had yet, judged at `since` or later, oldest first: the
+    /// Mac's courier types them into their live sessions (`WatchmanJournalViewModel.deliverUnsent`, #2732 H2).
+    /// One written on this Mac (`feedback_device = ''`) is never the courier's: Correct… sends it, and an unsent
+    /// one waits for the owner's Retry. `excluding` (the ones this run already tried) is left out before `limit`
+    /// counts (H4), so a pile of held or failed ones never hides a newer one.
+    package static func unsentCorrections(
+        _ db: Database, since: Date, excluding: Set<Int64> = [], limit: Int = 20
+    ) throws -> [WatchmanItem] {
+        let skip = excluding.sorted()
+        let notIn = skip.isEmpty ? "" : "AND i.id NOT IN (\(Array(repeating: "?", count: skip.count).joined(separator: ",")))"
+        var arguments: StatementArguments = [AutomationDates.format(since)]
+        arguments += StatementArguments(skip)
+        arguments += [limit]
+        return try WatchmanItem.fetchAll(db, sql: """
             SELECT \(itemColumns)
             FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
             LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
             WHERE i.feedback = 'corrected' AND i.correction_sent_at IS NULL AND i.feedback_at >= ?
+              AND i.feedback_device != '' \(notIn)
             ORDER BY i.feedback_at, i.id
             LIMIT ?
-            """, arguments: [AutomationDates.format(since), limit])
+            """, arguments: arguments)
     }
 
     /// The newest `limit` nights that have an item, newest first. A night

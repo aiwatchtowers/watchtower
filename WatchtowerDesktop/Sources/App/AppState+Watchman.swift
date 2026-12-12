@@ -71,7 +71,21 @@ extension AppState {
                 }
                 return try await Self.startCorrectionSession(workbenches, item: item, line: line)
             },
-            open: { [weak self] in self?.navigateToWorkbench($0) }
+            open: { [weak self] in self?.navigateToWorkbench($0) },
+            settled: { [weak self] in self?.sessionLineDelivery?.hostRunsSettled ?? false },
+            typingDevices: {
+                let phones = try await MobileHubCLI(runner: ProcessCLIRunner.makeDefault()).phones()
+                return Set(phones.filter(\.typingAllowed).map(\.deviceID))
+            },
+            courierDeliver: { [weak self] line, itemID, sessionID in
+                guard let delivery = self?.sessionLineDelivery else { return .noSession }
+                let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
+                let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID,
+                                                      copyingWithoutPaste: false) { _ in }
+                // The courier's next sweep tries a held line again, after it reads the phone's grant again.
+                if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
+                return sent
+            }
         )
     }
 

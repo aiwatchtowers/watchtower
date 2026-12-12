@@ -211,12 +211,32 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
                        false)
     }
 
-    /// The corrections a Mac still owes a session (a phone's Correct…, or one the app could not send): corrected,
-    /// not sent, judged within the window; oldest first, with when it was judged (F1).
+    /// Why the courier did not send it reaches the phone (H7): the Mac writes it only while the correction is
+    /// unsent, and the send clears it, so the phone never shows Not sent beside Sent.
+    func testCorrectionProblemOnlyWhileUnsent() throws {
+        let queue = try TestDatabase.create()
+        let id = try queue.write { try item($0) }
+        let sql = "SELECT correction_problem FROM watchman_items WHERE id = ?"
+        let problem = { try queue.read { try String.fetchOne($0, sql: sql, arguments: [id]) } }
+        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.correctionProblem($0, itemID: id, reason: "x") },
+                       "not corrected")
+        try queue.write { _ = try WatchmanFeedbackQueries.correct($0, itemID: id, text: "Global") }
+        XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.correctionProblem($0, itemID: id, reason: "no grant") })
+        XCTAssertEqual(try problem(), "no grant")
+        XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.correctionSent($0, itemID: id) })
+        XCTAssertEqual(try problem(), "", "the send clears it")
+        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.correctionProblem($0, itemID: id, reason: "late") },
+                       "a late failure never lands on a sent one")
+        XCTAssertEqual(try problem(), "")
+    }
+
+    /// The corrections a Mac's courier owes a session (a phone's Correct…, #2732 H2): corrected on a phone, not
+    /// sent, judged within the window; oldest first, with when it was judged and by which phone (F1, H3). One
+    /// written on this Mac is never the courier's.
     func testUnsentCorrectionsWithinTheWindow() throws {
         let queue = try TestDatabase.create()
-        let (old, fresh, sent, okd) = try queue.write { db in
-            (try item(db), try item(db), try item(db), try item(db))
+        let (old, fresh, sent, okd, mac) = try queue.write { db in
+            (try item(db), try item(db), try item(db), try item(db), try item(db))
         }
         let now = second.addingTimeInterval(86_400)
         try queue.write { db in
@@ -225,10 +245,34 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
             _ = try WatchmanFeedbackQueries.correct(db, itemID: sent, text: "Gone", now: second.addingTimeInterval(60))
             _ = try WatchmanFeedbackQueries.correctionSent(db, itemID: sent)
             _ = try WatchmanFeedbackQueries.ok(db, itemID: okd)
+            _ = try WatchmanFeedbackQueries.correct(db, itemID: mac, text: "Mine", now: second.addingTimeInterval(60))
+            try db.execute(sql: "UPDATE watchman_items SET feedback_device = 'phone-a' WHERE id IN (?, ?, ?, ?)",
+                           arguments: [old, fresh, sent, okd])
         }
         let unsent = try queue.read { try WatchmanJournalQueries.unsentCorrections($0, since: now.addingTimeInterval(-86_400)) }
         XCTAssertEqual(unsent.map(\.id), [fresh])
         XCTAssertEqual(unsent.first?.feedbackText, "Global")
         XCTAssertEqual(unsent.first?.feedbackAt, second.addingTimeInterval(60))
+        XCTAssertEqual(unsent.first?.feedbackDevice, "phone-a")
+    }
+
+    /// H4: the limit counts only the corrections not tried yet this run, so 21 held or failed ones never hide a
+    /// newer one from the courier.
+    func testUnsentCorrectionsLimitAfterTheTriedOnes() throws {
+        let queue = try TestDatabase.create()
+        let ids = try queue.write { db in
+            try (0..<25).map { n in
+                let id = try item(db)
+                _ = try WatchmanFeedbackQueries.correct(db, itemID: id, text: "Fix \(n)",
+                                                        now: second.addingTimeInterval(Double(n)))
+                return id
+            }
+        }
+        try queue.write { try $0.execute(sql: "UPDATE watchman_items SET feedback_device = 'phone-a'") }
+        let tried = Set(ids.prefix(21))
+        let unsent = try queue.read {
+            try WatchmanJournalQueries.unsentCorrections($0, since: self.second, excluding: tried, limit: 20)
+        }
+        XCTAssertEqual(unsent.map(\.id), Array(ids.suffix(4)))
     }
 }

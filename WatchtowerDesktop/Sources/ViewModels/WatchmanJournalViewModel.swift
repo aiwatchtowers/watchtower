@@ -129,6 +129,14 @@ final class WatchmanJournalViewModel {
                                  _ onHeld: @escaping (SessionLineDelivery.HeldEvent) -> Void) async -> SessionLineDelivery.Delivery
         var startSession: @MainActor (_ item: WatchmanItem, _ line: String) async throws -> Int64
         var open: @MainActor (WorkbenchRoute) -> Void
+        /// The courier's (#2732 H1–H3): the launch's reattach of the session host's runs is done
+        /// (`SessionLineDelivery.hostRunsSettled`); the phones that may type into sessions now (PROJ-16's grant, by
+        /// hub device id); and its line into a live session — never the clipboard, never a new session, and a held
+        /// line is not kept in the session's queue (the next sweep tries it again, after the grant is read again).
+        var settled: @MainActor () -> Bool = { false }
+        var typingDevices: @Sendable () async throws -> Set<String> = { [] }
+        var courierDeliver: @MainActor (_ line: String, _ itemID: Int64, _ sessionID: Int64)
+            async -> SessionLineDelivery.Delivery = { _, _, _ in .noSession }
 
         /// Nothing reachable (the design shots): every write and send fails.
         static var none: Self {
@@ -212,10 +220,11 @@ final class WatchmanJournalViewModel {
     /// Corrections stored this run, by item id (Retry's text before the
     /// reread has it).
     @ObservationIgnored private var storedCorrections: [Int64: String] = [:]
-    /// The corrections no session has had, judged at the date or later (`WatchmanJournalQueries.unsentCorrections`).
-    @ObservationIgnored private let readUnsent: @Sendable (Date) async throws -> [WatchmanItem]
-    /// Items whose Correct… is being saved here: Correct… sends them, never the courier.
-    @ObservationIgnored private var saving: Set<Int64> = []
+    /// The phones' corrections no session has had, judged at the date or later, but for the ids given
+    /// (`WatchmanJournalQueries.unsentCorrections`).
+    @ObservationIgnored private let readUnsent: @Sendable (Date, Set<Int64>) async throws -> [WatchmanItem]
+    /// The courier's lines its session held: tried again on the next sweep.
+    @ObservationIgnored private var courierHeld: Set<Int64> = []
     /// The app's courier task (`startCourier`).
     @ObservationIgnored private var courier: Task<Void, Never>?
 
@@ -225,7 +234,7 @@ final class WatchmanJournalViewModel {
         calendar: Calendar = .current,
         pool: DatabasePool? = nil,
         actions: Actions = .none,
-        readUnsent: @escaping @Sendable (Date) async throws -> [WatchmanItem] = { _ in [] },
+        readUnsent: @escaping @Sendable (Date, Set<Int64>) async throws -> [WatchmanItem] = { _, _ in [] },
         tick: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.read = read
@@ -242,8 +251,8 @@ final class WatchmanJournalViewModel {
     convenience init(pool: DatabasePool, actions: Actions, calendar: Calendar = .current) {
         var actions = actions
         actions.write = Actions.write(pool)
-        let readUnsent: @Sendable (Date) async throws -> [WatchmanItem] = { since in
-            try await pool.read { try WatchmanJournalQueries.unsentCorrections($0, since: since) }
+        let readUnsent: @Sendable (Date, Set<Int64>) async throws -> [WatchmanItem] = { since, tried in
+            try await pool.read { try WatchmanJournalQueries.unsentCorrections($0, since: since, excluding: tried) }
         }
         self.init(read: {
             try await pool.read { db in
@@ -481,8 +490,6 @@ final class WatchmanJournalViewModel {
         draft.error = nil
         correcting = draft
         let wrote: Bool
-        saving.insert(item.id)
-        defer { saving.remove(item.id) }
         do {
             wrote = try await actions.write(.correct(item.id, text))
         } catch {
@@ -512,8 +519,8 @@ final class WatchmanJournalViewModel {
 
     // MARK: - Corrections sent on their own
 
-    /// How long a stored correction waits for this Mac to send it on its own; an older one waits for Retry (a Mac
-    /// away for longer would otherwise type a stale correction into a session that moved on).
+    /// How long a phone's stored correction waits for this Mac to send it on its own; an older one waits for Retry
+    /// (a Mac away for longer would otherwise type a stale correction into a session that moved on).
     nonisolated static let courierWindow: TimeInterval = 86_400
     /// How often the courier looks for a correction the phone stored.
     nonisolated static let courierInterval: Duration = .seconds(30)
@@ -524,34 +531,85 @@ final class WatchmanJournalViewModel {
         courier = Task { await self.deliverUnsentCorrections() }
     }
 
-    /// Sends every correction no session has had yet — the phone's Correct…, which the tower only stores, and one
-    /// this Mac stored but did not send before it quit — every `courierInterval`, until the calling task ends (the
-    /// app's, from launch: never only while the journal is on screen). The first sweep waits one interval, so the
-    /// sessions a launch reattaches are live by then and the line goes to its own session, not a new one.
+    /// The courier (#2732, the controller's ruling of fix round 2): every `courierInterval` until the calling task
+    /// ends (the app's, from launch), once the launch's reattach of the session host's runs is done (H1) — before
+    /// it, a session not live may only be one not reattached yet — it sweeps the phones' stored corrections.
     func deliverUnsentCorrections() async {
         while !Task.isCancelled {
+            if actions.settled() { await deliverUnsent() }
             await tick(Self.courierInterval)
-            guard !Task.isCancelled else { return }
-            await deliverUnsent()
         }
     }
 
-    /// One sweep: each unsent correction within the window goes once this run, as Correct…'s does (the live session,
-    /// else a new one); one this run already sent or tried, or one being saved here, is left alone. Delivery is at
-    /// least once: a crash between the send and its mark sends it again on the next run.
+    /// One sweep: a phone's correction within the window is typed into its session only while that session runs
+    /// on this Mac and the phone that sent it may type into sessions (read right before the tries, H3). Anything
+    /// else is Not sent with the reason, and Retry is the owner's, on Correct…'s path; the courier never starts a
+    /// session and never touches the clipboard (H2). One this run tried is not read again (H4) — but for a line its
+    /// session held, which is tried again here. Delivery is at least once: a crash between the send and its mark
+    /// sends it again on the next run.
     func deliverUnsent() async {
         let found: [WatchmanItem]
         do {
-            found = try await readUnsent(now().addingTimeInterval(-Self.courierWindow))
+            found = try await readUnsent(now().addingTimeInterval(-Self.courierWindow),
+                                         Set(sends.keys).subtracting(courierHeld))
         } catch {
             if !(error is CancellationError) {
                 NSLog("WatchmanJournal: reading the unsent corrections: %@", error.localizedDescription)
             }
             return
         }
-        for item in found where sends[item.id] == nil && !saving.contains(item.id) {
-            sends[item.id] = .sending
-            await deliver(item, text: storedCorrections[item.id] ?? item.feedbackText)
+        let ours = found.filter { !$0.feedbackDevice.isEmpty && (sends[$0.id] == nil || courierHeld.contains($0.id)) }
+        // A held one the read no longer has left the window (or its item went): Retry is the owner's.
+        for id in courierHeld.subtracting(found.map(\.id)) {
+            await courierFailed(id, WatchmanJournalCopy.waitedTooLong)
+        }
+        guard !ours.isEmpty else { return }
+        let typing: Set<String>
+        do {
+            typing = try await actions.typingDevices()
+        } catch {
+            NSLog("WatchmanJournal: reading the phones' typing grants: %@", error.localizedDescription)
+            for item in ours { await courierFailed(item.id, WatchmanJournalCopy.grantsUnread) }
+            return
+        }
+        for item in ours where sends[item.id] == nil || courierHeld.contains(item.id) {
+            await courierSend(item, typing: typing)
+        }
+    }
+
+    /// The courier's try of one phone correction.
+    private func courierSend(_ item: WatchmanItem, typing: Set<String>) async {
+        guard typing.contains(item.feedbackDevice) else {
+            return await courierFailed(item.id, WatchmanJournalCopy.phoneMayNotType)
+        }
+        guard item.sessionID > 0 else { return await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning) }
+        courierHeld.remove(item.id)
+        sends[item.id] = .sending
+        let line = WatchmanJournalCopy.correctionLine(item, text: item.feedbackText)
+        let delivery = await actions.courierDeliver(line, item.id, item.sessionID)
+        switch delivery {
+        case .submitted, .typed:
+            if let sent = Self.sentText(delivery, sessionID: item.sessionID) { sends[item.id] = .done(sent) }
+            await markSent(item.id)
+        case .held, .queued:
+            courierHeld.insert(item.id)
+            sends[item.id] = .done(WatchmanJournalCopy.waitingForSession(item.sessionID))
+        case .copied:
+            await courierFailed(item.id, WatchmanJournalCopy.noPaste)
+        case .noSession:
+            await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning)
+        }
+    }
+
+    private func courierFailed(_ itemID: Int64, _ reason: String) async {
+        courierHeld.remove(itemID)
+        sends[itemID] = .failed(WatchmanJournalCopy.notSent(reason))
+        // The phone that sent it shows the same reason (H7).
+        do {
+            _ = try await actions.write(.correctionProblem(itemID, reason))
+        } catch {
+            NSLog("WatchmanJournal: storing why the correction of item %lld was not sent: %@", itemID,
+                  error.localizedDescription)
         }
     }
 
@@ -647,18 +705,20 @@ final class WatchmanJournalViewModel {
         }
     }
 
-    /// This run's send state; else, for a correction stored but never delivered, Sending while the courier sends it
-    /// on its own (`deliverUnsent`), Not sent with Retry once it is older than that.
+    /// This run's send state; else, for a correction stored but never delivered: one written on this Mac is Not
+    /// sent with Retry (never sent on its own); a phone's is Sending while the courier may still take it
+    /// (`deliverUnsent`), Not sent with Retry once it is older than that.
     private func sendState(_ item: WatchmanItem) -> Send? {
         if let send = sends[item.id] { return send }
         guard item.correctionUnsent else { return nil }
+        guard !item.feedbackDevice.isEmpty else { return .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.appQuit)) }
         if let at = item.feedbackAt, at >= now().addingTimeInterval(-Self.courierWindow) { return .sending }
         return .failed(WatchmanJournalCopy.notSent(WatchmanJournalCopy.waitedTooLong))
     }
 
     /// The line is in the session's prompt (submitted, or typed for the
-    /// owner's Return). On the clipboard only, held or queued it is not: a
-    /// relaunch still offers Retry.
+    /// owner's Return), so it is stamped sent. On the clipboard only, held or
+    /// queued it is not: a relaunch shows Not sent with Retry (the owner's).
     private static func reachedSession(_ delivery: SessionLineDelivery.Delivery) -> Bool {
         delivery == .submitted || delivery == .typed
     }
