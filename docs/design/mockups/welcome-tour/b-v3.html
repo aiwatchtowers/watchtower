@@ -74,6 +74,15 @@ svg text{fill:var(--ink);font-family:inherit}
 .key .kb{transition:fill .2s,stroke-opacity .2s}.key:hover .kb{fill:#2a1b38;stroke-opacity:1}
 .key .led{animation:led 2.4s ease-in-out infinite}.key:nth-child(3n) .led{animation-delay:.8s}.key:nth-child(3n+1) .led{animation-delay:1.6s}
 @keyframes led{50%{opacity:.25}}
+.bglow,.bcore{transition:stroke-opacity .35s,stroke-width .35s}
+.hubhot .bglow{stroke-opacity:.34;stroke-width:8}
+.hubhot .bcore{stroke-opacity:1;stroke-width:2}
+.bflow{opacity:0;stroke-dasharray:2 22;transition:opacity .3s;filter:drop-shadow(0 0 3px var(--c)) drop-shadow(0 0 6px var(--c));animation:bflow .8s linear infinite}
+.hubhot .bflow{opacity:1}
+@keyframes bflow{to{stroke-dashoffset:-24}}
+.node[data-id=center]{transition:filter .35s}
+.hubhot .node[data-id=center]{filter:drop-shadow(0 0 16px rgba(255,168,0,.55))}
+.focus .bflow{opacity:0}
 .link-anim{stroke-dasharray:4 6;animation:dash 1.2s linear infinite}
 @keyframes dash{to{stroke-dashoffset:-20}}
 .kg{transition:opacity .5s}.focus .kg{opacity:0}
@@ -382,18 +391,20 @@ LIFE.core=(()=>{const g=el('g',{},gLife);const HUB=60;
      else{const bend=(zid==='kno'?.35:.18)*(k-1||.6);const cx=(sx+ex)/2-Math.sin(ang)*bend*30,cy=(sy+ey)/2+Math.cos(ang)*bend*30;
        mk=o=>`M${(sx+nx*o).toFixed(1)},${(sy+ny*o).toFixed(1)}Q${(cx+nx*o).toFixed(1)},${(cy+ny*o).toFixed(1)} ${(ex+nx*o*.5).toFixed(1)},${(ey+ny*o*.5).toFixed(1)}`;d=mk(0);var via=null;}
      const cap={fill:'none','stroke-linecap':'round','stroke-linejoin':'round'};
-     parts.push(el('path',{...cap,d,stroke:COL[0],'stroke-width':5,'stroke-opacity':.13},g));
+     parts.push(el('path',{...cap,d,stroke:COL[0],'stroke-width':5,'stroke-opacity':.13,class:'bglow'},g));
      [-3.2,3.2].forEach(o=>parts.push(el('path',{...cap,d:mk(o),stroke:COL[0],'stroke-width':.7,'stroke-opacity':.55},g)));
-     parts.push(el('path',{...cap,d,stroke:COL[1],'stroke-width':1.7,'stroke-opacity':.92},g));
+     parts.push(el('path',{...cap,d,stroke:COL[1],'stroke-width':1.7,'stroke-opacity':.92,class:'bcore'},g));
+     /* hover on the mark: light pulses run down every bridge into it */
+     const flow=el('path',{...cap,d,stroke:'#fff','stroke-width':2.2,class:'bflow',style:`animation-delay:${(-Math.random()).toFixed(2)}s;--c:${COL[0]}`},g);flow.style.visibility='hidden';
      if(via){const v=el('g',{},g);el('circle',{cx:via[0],cy:via[1],r:3.8,fill:COL[0]},v);el('circle',{cx:via[0],cy:via[1],r:1.5,fill:'#1a0c06'},v);parts.push(v);}
      const ref=el('path',{d,fill:'none',stroke:'none'},g);const L=ref.getTotalLength();
      parts.forEach(pp=>{if(pp.tagName==='path'){const l=pp.getTotalLength();pp.style.strokeDasharray=l;pp.style.strokeDashoffset=l;pp._l=l;}else pp.style.opacity=0;});
-     const br={zid,id,ref,L,parts,t0:zi*.35+k*.12};B[zid].push(br);ALL.push(br);});});
+     const br={zid,id,ref,L,parts,flow,t0:zi*.35+k*.12};B[zid].push(br);ALL.push(br);});});
  /* hub ports: one per bridge, lighting up as each lands */
  const ring=el('circle',{cx:CX,cy:CY,r:HUB+6,fill:'none',stroke:'#dfe6ff','stroke-opacity':0,'stroke-width':1,'stroke-dasharray':'2 6'},g);
  
  /* travellers: leave a zone over its bridge, pass the hub, enter the next zone as that zone's thing */
- const NEXT={com:'kno',kno:'wor',wor:'com'};const T=[];let last=0,hubFlash=0;
+ const NEXT={com:'kno',kno:'wor',wor:'com'};const T=[];let last=0,hubFlash=0,hubBeat=0;
  const shape=(gg,zid)=>{gg.innerHTML='';if(zid==='com'){el('rect',{x:-8,y:-6,width:16,height:12,rx:4,fill:'#162238',stroke:'#4c9bff','stroke-width':1.3},gg);const t=el('text',{x:0,y:3.5,'text-anchor':'middle','font-size':8,'font-weight':700},gg);t.textContent='#';t.style.fill='#4c9bff';}
    else if(zid==='kno'){el('circle',{r:3,fill:'#f1e4ff'},gg);}else{el('rect',{x:-7,y:-5.5,width:14,height:11,rx:2,fill:'#1a1408',stroke:'#ffd08a','stroke-width':1.3},gg);const t=el('text',{x:0,y:3.5,'text-anchor':'middle','font-size':8,'font-weight':700},gg);t.textContent='▢';t.style.fill='#ffd08a';}};
  const spawn=()=>{const zid=['com','kno','wor'][Math.floor(Math.random()*3)];const a=B[zid][Math.floor(Math.random()*B[zid].length)];const nz=Math.random()<.75?NEXT[zid]:NEXT[NEXT[zid]];const b=B[nz][Math.floor(Math.random()*B[nz].length)];
@@ -402,9 +413,11 @@ LIFE.core=(()=>{const g=el('g',{},gLife);const HUB=60;
    {const k=Math.max(0,Math.min(1,(t-.15)/.7));const e=k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;setGap(e*on);}
    ALL.forEach(br=>{const k=Math.max(0,Math.min(1,(t-CORE_MERGE-br.t0)/.6));const e=1-Math.pow(1-k,3);const v=ds>0?e*on:e;
      br.parts.forEach(pp=>{if(pp._l){pp.style.strokeDashoffset=pp._l*(1-v);}else pp.style.opacity=(k>.98?on:0).toFixed(2);});
+     br.flow.style.visibility=k>=1&&on>.5?'visible':'hidden';
      if(k>=1&&!br.landed){br.landed=1;hubFlash=1;}if(t<CORE_MERGE)br.landed=0;});
    const live=t>CORE_MERGE+1.9&&ds===0;
-   ring.setAttribute('stroke-opacity',((live?.5:0)*on).toFixed(2));ring.style.strokeDashoffset=-(now/40);
+   const hot=svg.classList.contains('hubhot');if(hot&&live&&now-hubBeat>900){hubBeat=now;hubFlash=1;}
+   ring.setAttribute('stroke-opacity',((live?(hot?.95:.5):0)*on).toFixed(2));ring.setAttribute('stroke',hot?'#ffc44d':'#dfe6ff');ring.style.strokeDashoffset=-(now/(hot?10:40));
    hubFlash=Math.max(0,hubFlash-.04);const core=nodeEl('center')?.querySelector('.disc');if(core)core.setAttribute('r',(58+hubFlash*5).toFixed(1));
    if(live&&now-last>170){last=now;spawn();}
    for(let i=T.length-1;i>=0;i--){const x=T[i];x.t+=x.sp;let q;
@@ -456,6 +469,7 @@ let INWARD=0;
 let FORCE=null;requestAnimationFrame(lifeTick);
 /* center */
 const core=el('g',{class:'node','data-id':'center'},gNodes);core.style.transform=`translate(${CX}px,${CY}px)`;
+core.addEventListener('mouseenter',()=>{if(!svg.classList.contains('focus'))svg.classList.add('hubhot');});core.addEventListener('mouseleave',()=>svg.classList.remove('hubhot'));
 el('circle',{cx:0,cy:0,r:58,fill:'url(#core)',stroke:'#ffa800','stroke-width':1.8,class:'disc'},core);
 /* the Watchtower mark: three towers on one U-shaped base (drawn in a 1024 box, like the app icon) */
 const MARK='M298,335 L298,760 A215,215 0 0 0 728,760 L728,520 L628,478 L628,760 A115,115 0 0 1 398,760 L398,300 Z M445,125 L578,68 L578,740 L445,740 Z'+
