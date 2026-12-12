@@ -149,8 +149,12 @@ package enum CLIBinaryStore {
     /// So the verdict is cached only against the on-disk identity — device,
     /// inode, size, mtime and ctime, re-read on every call — of the symlink
     /// (`lstat`), the store bundle's executable, its
-    /// `_CodeSignature/CodeResources` (which seals every other file) and its
-    /// `embedded.provisionprofile`, plus the bundled helper's executable. A
+    /// `_CodeSignature/CodeResources` and its `embedded.provisionprofile` —
+    /// the files exec and AMFI consult — plus the bundled helper's
+    /// executable. Another file of the bundle (its Info.plist, an added
+    /// file) rewritten after verification still hits the cached verdict:
+    /// nothing at exec reads it, and `installedPath` (the digest) still
+    /// catches it. A
     /// write(2)/truncate bumps a file's ctime (which a same-uid process
     /// cannot set back), and a rename-over gives it a new inode, so a bundle
     /// swapped after launch still misses the cache and is re-verified at the

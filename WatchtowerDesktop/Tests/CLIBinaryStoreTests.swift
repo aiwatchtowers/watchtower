@@ -168,6 +168,43 @@ final class CLIBinaryStoreTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: storeDir).sorted(), ["Watchtower CLI.app", "watchtower"])
     }
 
+    /// The swap itself fails (the bin dir turns read-only after the copy, so
+    /// `renamex_np` is refused): the previous store stays as it was.
+    func testSyncKeepsTheOldStoreWhenTheSwapFails() async throws {
+        let old = try makeBundle("old", exe: "v1")
+        _ = await sync(old)
+        let new = try makeBundle("new", exe: "v2")
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: storeDir) }
+        let outcome = await CLIBinaryStore.sync(
+            bundle: new, storeBundle: storeBundle, storeBinary: storeBinary,
+            afterTempCopy: { _ in try self.fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: self.storeDir) },
+            stopDaemon: {})
+        guard case .failed = outcome else { return XCTFail("expected .failed, got \(outcome)") }
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: storeDir)
+        XCTAssertEqual(storeExecutableContent(), "v1")
+        XCTAssertEqual(installed(old), storeBinary, "the previous store is still usable")
+        XCTAssertNil(installed(new))
+    }
+
+    /// The link cannot be written after a successful swap (a directory sits
+    /// at `bin/watchtower`): the new bundle is in place but nothing is handed
+    /// out — the store is empty, never half a bundle, and resolution falls
+    /// back to the app's bundle.
+    func testSyncHandsOutNothingWhenTheLinkFailsAfterTheSwap() async throws {
+        _ = await sync(try makeBundle("old", exe: "v1"))
+        try fm.removeItem(atPath: storeBinary)
+        try write(storeBinary + "/occupied", "x")
+        let new = try makeBundle("new", exe: "v2")
+        let outcome = await sync(new)
+        guard case .failed = outcome else { return XCTFail("expected .failed, got \(outcome)") }
+        XCTAssertEqual(CLIBinaryStore.bundleDigest(storeBundle), CLIBinaryStore.bundleDigest(new),
+                       "the swap happened before the link failed")
+        XCTAssertNil(installed(new))
+        XCTAssertNil(resolved(new) { _ in true })
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: storeDir).sorted(), ["Watchtower CLI.app", "watchtower"],
+                       "no temporary link is left behind")
+    }
+
     func testMissingBundleFailsAndLeavesStoreUntouched() async throws {
         let bundle = try makeBundle()
         _ = await sync(bundle)
@@ -305,8 +342,12 @@ final class CLIBinaryStoreTests: XCTestCase {
         XCTAssertNil(resolved(bundle) { _ in true }, "the cached verdict is not handed out for a rewritten executable")
 
         _ = await sync(bundle)
+        CLIBinaryStore.invalidateResolvedPath()
+        XCTAssertEqual(resolved(bundle) { _ in true }, storeBinary)
         try rewriteInPlace(storeBundle + "/Contents/Info.plist", "plisT")
         XCTAssertNil(installed(bundle), "every file of the bundle counts, not just the executable")
+        XCTAssertEqual(resolved(bundle) { _ in true }, storeBinary,
+                       "by design the cache keys only on the files exec and AMFI read; the Info.plist is not one")
     }
 
     func testInstalledPathRejectsNonExecutableCopy() async throws {
