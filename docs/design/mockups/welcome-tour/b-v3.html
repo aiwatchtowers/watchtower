@@ -717,14 +717,14 @@ document.getElementById('mExplore').onclick=()=>setMode('explore');
 document.getElementById('mFlows').onclick=()=>setMode('flows');
 document.getElementById('mWhere').onclick=()=>setMode('where');
 function flowList(){stopFlow();hint('Pick a story');
- side.innerHTML=`<span class="tag" style="background:#2c3550;color:#9db7ff">Synergy</span><h2>See it work together</h2>
+ side.innerHTML=`<span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">See it work together</span><h2>See it work together</h2>
  <p class="lead" style="margin-top:8px">Each story follows one piece of work as it moves between communication, knowledge and work. Pick one and watch it travel.</p>
  <div class="cards">${CAT.flows.map((f,i)=>{const zs=[...new Set(f.steps.map(s=>zoneOf(at(s.at))?.hex).filter(Boolean))];
    return`<div class="card" data-f="${i}"><b>${esc(f.title)}</b><span>${esc(f.payoff)}</span><div style="margin-top:6px">${zs.map(h=>`<i style="display:inline-block;width:18px;height:4px;border-radius:2px;margin-right:4px;background:${h}"></i>`).join('')}</div></div>`}).join('')}</div>`;
  side.querySelectorAll('.card').forEach(e=>e.onclick=()=>playFlow(+e.dataset.f));}
 function playFlow(fi){stopFlow();const f=CAT.flows[fi],run={stop:false};flowRun=run;hint('Watch the dot');
  const pts=f.steps.map(s=>POS[at(s.at)]);
- side.innerHTML=`<span class="tag" style="background:#2c3550;color:#9db7ff">Story</span><h2>${esc(f.title)}</h2>
+ side.innerHTML=`<span class="tag" style="background:rgba(255,168,0,.14);color:#ffc45c">Story</span><h2>${esc(f.title)}</h2>
  <div class="steps" style="margin-top:12px">${f.steps.map((s,i)=>{const z=zoneOf(at(s.at));return`<div class="step"><span class="n" style="background:${z?z.hex:'#9db7ff'}">${i+1}</span><span class="t"><span class="w">${esc(nameOf(s.at))}${z?' · '+z.n:''}${s.dev?`<i class="dvb ${s.dev}">${s.dev==='mac'?'⌘ MAC':'▯ IPHONE'}</i>`:''}</span>${esc(s.text)}</span></div>`}).join('')}</div>
  <div class="payoff" id="payoff">${esc(f.payoff)}</div>
  ${f.saved?`<div class="saved" id="saved"><div class="k">WHAT YOU SAVED TODAY</div><div class="sbig">${f.steps.reduce((x,s)=>x+(s.save||0),0)>=60?Math.floor(f.steps.reduce((x,s)=>x+(s.save||0),0)/60)+' h '+f.steps.reduce((x,s)=>x+(s.save||0),0)%60+' min':f.steps.reduce((x,s)=>x+(s.save||0),0)+' min'}</div>${f.saved.map(([k,v])=>`<div class="srow"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}<div class="snote">An illustration of a typical day, not a measurement.</div></div>`:''}

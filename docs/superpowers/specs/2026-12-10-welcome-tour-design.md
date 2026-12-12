@@ -1,141 +1,163 @@
-# Welcome tour — what Watchtower is, where it works, what is inside (design)
+# Welcome tour — what Watchtower is, where it runs, how it works together (design)
 
-**Status:** draft for the owner's review. **Board:** see the feature target. **Audience of this doc:** the designer drawing the screen and the builder planning it.
+**Status:** draft for the owner's review. **Board:** the feature target (Welcome tour, under First run). **Audience:** the builder planning it.
+
+**Mockup (the reference for look and motion):** [`docs/design/mockups/welcome-tour/b-v3.html`](../../design/mockups/welcome-tour/b-v3.html), with its data in `catalog.json` and `module-io.json` and the approved stories in [`stories/`](../../design/mockups/welcome-tour/stories/). Earlier rounds: `a-vs-b.html` (format comparison), `b-v2.html`.
 
 ## Intent
 
-A new customer finishes onboarding (Goals → Connect → Background AI) and lands in an app with twenty sidebar entries and no idea what ties them together. The welcome tour is one short, interactive screen that answers three questions in under a minute:
+A new customer finishes onboarding (Goals → Connect → Background AI) and lands in an app with twenty sidebar entries and no idea what ties them together. The welcome tour is one screen that answers three questions:
 
-1. **What is this?** Watchtower is an IAE, an *Integrated Agent Environment*: one place where your work (chat, mail, calendar, tickets, meetings) and your coding agents (Claude Code, Codex) meet, with an AI layer on top.
-2. **Where does it help me?** The surfaces you already work in (Slack, mail and calendar, Jira/Linear, the terminal with your agents, meetings, the iPhone) and what Watchtower does in each, plus the local-first story told honestly.
-3. **What is inside?** A quick look at the big modules, each with one line and a way to try it.
+1. **What is inside, and how does it fit?** Watchtower is an IAE, an *Integrated Agent Environment*: communication, knowledge and work in one environment. The modules sit on one map in three zones around a shared core, each with what flows into it and what comes out.
+2. **Where does it run?** On your computer. Not a cloud service: the Mac app and the tower run on your Mac; your AI is your own subscription; the iPhone is a window onto your tower over iCloud or the Relay; a headless tower can keep running on a machine you own. With honest availability badges and the security story.
+3. **How does it work together?** A few role stories (developer, product manager, team lead) play one working morning across the modules, the sources it pulls from, the Mac and the iPhone, and end with what you saved.
 
-It is short, skippable, and carries "a bit of technical stuff": enough to earn a developer's trust, never a lecture.
+It is skippable, carries "a bit of technical stuff" to earn a developer's trust, and is a little futuristic in look: the console style of the mockup.
 
 ## Goals
 
-- Read in 15 s per step, under a minute in all; every step skippable.
-- Leaves the customer with one concrete next action (a module to turn on or try).
-- Reopenable at any time from the **Help** menu, so the owner (and anyone) can look at it again.
+- The customer understands the three zones and that it all runs on their computer, in about a minute of looking.
+- Every module is one click from its "how it works" and from opening it.
+- Reopenable at any time from the **Help** menu.
 
 ## Non-goals
 
-- Not a replacement for onboarding: it collects no goals, connects nothing itself and writes no config except through actions the existing app already has.
+- Not a replacement for onboarding: it collects no goals, connects nothing itself and writes no config except through actions the app already has.
 - Not marketing for people who have not installed the app (no website, no share link).
-- Not a guided tour that drives the real UI (no coach marks over the sidebar).
+- Not a guided tour over the real UI (no coach marks).
 
 ## Anti-goals (a failure even if it works)
 
-- **Overclaiming "local".** Watchtower sends the text of AI requests to the customer's provider and reads their sources over the network. A screen that says "nothing leaves your Mac" is false; a developer who opens a network monitor catches it. Every privacy claim must match `docs/guide/concepts/privacy.md`.
-- **Long.** More than three steps, paragraphs instead of lines, or a video.
-- **Nagging.** Auto-showing again after the customer said close.
+- **Overclaiming "local".** Watchtower sends the text of AI requests to the customer's provider and reads their sources over the network. Every privacy and security claim must match `docs/guide/concepts/privacy.md` and the feature notes it rests on; a developer with a network monitor must not catch a lie.
+- **Presenting the planned as shipped.** Anything not in a release carries a **Planned** badge (Linux and Windows apps, Nightwatch).
+- **Fake measurements.** The minutes on the story scoreboards are an illustration and say so on the screen.
+- **Nagging.** Auto-showing again after **Don't show again**.
 - **Time- or day-adaptive content** (house rule): the screen is the same whenever it opens.
 
 ## When it shows
 
-- **Auto-show:** once onboarding finishes, the tour opens on landing, before Home is used. It then opens at every launch until the customer chooses **Don't show again**. Nothing else stops it: **Close** (✕ / Esc), **Skip**, **Start using Watchtower** and a tile action all close it for this launch only (owner: "until they explicitly close it", ask #1153).
-- **Existing installs** (onboarding finished before the version that ships this) follow exactly the same rule from their first launch of that version: every launch until **Don't show again**. (*Builder's call*, see Decisions.)
-- **Manual:** **Help → Welcome to Watchtower** opens it any time, whatever the flag. **Don't show again** there sets the flag too; nothing else changes it.
-- **Dismissed flag:** one app-wide `UserDefaults` key, `welcomeTour.dismissed` (Bool). App-wide, not per workspace: a person who said no once is not asked again in another workspace. No migration, no Go side, no dual path. (*Builder's call.*)
-- **Other launch windows:** the tour never opens on top of another blocking window. A new customer has nothing ahead of it: Background AI consent is onboarding's last step and What's New is not due on a fresh install, so the tour opens right after onboarding. On an existing install it waits until What's New has settled and the consent prompt, if due, is answered (the gate `BackgroundAIConsentPresenter` uses, `isWhatsNewSettled`) and opens in the same launch once they are. (*Builder's call.*)
+Unchanged from the first draft, already settled:
+
+- **Auto-show:** after onboarding finishes, the tour opens on landing, and then at every launch until the customer chooses **Don't show again**. Close, Esc, **Start using Watchtower** and opening a module close it for this launch only (ask #1153).
+- **Existing installs** follow the same rule from their first launch of the version that ships it. (*Builder's call.*)
+- **Manual:** **Help → Welcome to Watchtower** opens it whatever the flag.
+- **Dismissed flag:** one app-wide `UserDefaults` key, `welcomeTour.dismissed` (Bool); no Go side, no dual path. (*Builder's call.*)
+- **Other launch windows:** it never opens over another blocking prompt; on an existing install it waits until What's New has settled and the Background AI consent, if due, is answered (`isWhatsNewSettled`, the gate `BackgroundAIConsentPresenter` uses). (*Builder's call.*)
 
 ## The screen
 
-Its own window (`openWindow(id:)`, like Keyboard Shortcuts), not a sheet: the style guide keeps sheets for short blocking flows, and this one must stay open beside the app when it is reopened from Help. The window is centred over the main window, sized by its content with the design kit's spacing tokens (no fixed point sizes), not resizable. Three steps with a pager. Mockups: drawn from this spec as the next step and committed to `docs/design/mockups/welcome-tour/`; the spec links them once they exist, and the window goes to the owner as a review ask with its shots before merge (style guide). Header: step dots and **Skip**. Footer: **Don't show again** on the left, **Back** / **Next →** on the right; the last step's right button is **Start using Watchtower**.
+The tour takes the **whole content area of the main window**, not a popup and not a separate window, and hides the sidebar while it is open (conversation). macOS look with translucency:
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ ● ○ ○                                            Skip ✕ │
-│                                                         │
-│                  <step content>                         │
-│                                                         │
-│ Don't show again                       ← Back   Next →  │
-└─────────────────────────────────────────────────────────┘
-```
+- **Toolbar:** title *Welcome to Watchtower* with the sub-line *An IAE: communication, knowledge and work in one environment*; a segmented control with three modes, **Explore · Where it runs · See it work together**; **Don't show again** and the primary **Start using Watchtower** on the right.
+- **Map** on the left, over the whole height.
+- **Inspector** on the right: a glass panel, full height, no border (vibrancy material), about 380 pt wide. All explanatory text lives here.
 
-Keyboard: ← / → change steps, Esc closes, Return = primary button.
+Keyboard: Esc closes; ← / → move chapters in *Where it runs*.
 
-### Step 1 — What an IAE is
+### Mode 1 — Explore
 
-- Headline: **Your work and your agents, in one place.** Sub-line: *Watchtower is an IAE: an Integrated Agent Environment.*
-- A small animation (≤ 3 s, plays once, respects Reduce Motion): scattered source icons (Slack, mail, calendar, Jira, terminal) fold into one stream labelled *Inbox · Chat · Workbench*.
-- Three one-line "why it's for you" points: *It tells you what needs you.* · *It gives your Claude Code and Codex sessions a board to work from.* · *It remembers your work so you don't have to.*
-- Technical aside (small, monospaced, optional to read): *Go daemon + SwiftUI app + one encrypted SQLite database on your Mac.*
+- **The map:** a circle of three sectors around the Watchtower core: **Communication** (blue: Inbox, Your day, Catch-up, Tracks, Reactions, Meetings), **Knowledge** (purple: Knowledge graph, Chat, Search, Digests, Ideas & Decisions, People), **Work** (orange: Workbench, Targets, Watchman, Automations, Agent insights, Connectors). Thick, two-strand "bridges" link each zone to the core, equally weighted in all three zones.
+- **Life on hover:** each zone has its own quiet animation on hover (the mockup's `LIFE`), and a searchlight that marks modules in yellow; the highlight survives a module's pulse.
+- **Zone click:** the zone comes forward; the inspector explains the zone in two lines and lists its modules.
+- **Module click: the module console.** The module sits in the middle with its **IN** rows (what flows into it: sources and other modules) and **OUT** rows (what it gives back), each wired to the module. Hovering a row lights its wire, sweeps the row and fires pulses along the wire; clicking a row opens that module. The inspector shows the module's hook, what it does, an example, "under the hood", what it needs, and **Open <module>**.
+- Content comes from a catalog (the mockup's `catalog.json`: `name, hook, what, example, under_the_hood, needs, features, guide`) and an IN/OUT table (`module-io.json`).
 
-### Step 2 — Where you work, and what Watchtower does there
+### Mode 2 — Where it runs
 
-An interactive map: the Mac in the centre, the surfaces around it. Clicking (or hovering) a surface shows a 2–3 line panel beside the map: what Watchtower reads there and what it gives back.
+A console of layers, the mockup's style: a status line (`RUNS ON: YOUR COMPUTER · WATCHTOWER CLOUD: NONE`), framed panels, wires with locks on sealed links.
 
-| Surface | What it gives back (one line each, final copy by the builder from the guide) |
-|---|---|
-| Slack | Digests, tracks, what needs your reply, actions by emoji reaction |
-| Mail & calendar | Daily briefing, meeting prep, mail in the Inbox |
-| Jira / Linear | Tickets in your plan, status history |
-| Meetings | Recorded and transcribed on your Mac |
-| Terminal (Claude Code / Codex) | Workbench: sessions, a board, asks, reviews |
-| iPhone | Inbox, chat and agent asks on the phone |
+- **The host frame, "Runs on your computer":** the **Mac app** (*the window you work in*) wired to the **tower** (*background service*), and three keys inside: **Database · encrypted**, **Voice · on device**, **Local LLM · this machine**. Platform chips: **macOS · Available**, **Linux · Planned**, **Windows · Planned**.
+- **In · your sources** (Slack, Mail, Calendar, Jira · Linear, Meetings) wired into the tower.
+- **AI · yours, text only:** Claude (default, Claude Code) and Codex (reserve, Codex CLI).
+- **Channels to the iPhone, end to end:** **iCloud** (free, tens of seconds) and **Relay** (paid, live, under a second).
+- **Device · iPhone app:** Asks, Workbench, Calendar · recaps, Record, Chat (Relay).
+- **Always on · other towers:** **Headless tower** (any Mac or Linux box, via the Relay) and **Nightwatch** (*Planned*).
+- Clicking any element shows a small console callout beside it with 3–4 facts.
 
-**What's local**, a toggle or a second layer of the same map: the arrows change to show what goes where:
+**Navigation is a scrolling story** (ask #1219: option A plus the chapter rail of B). The inspector is one long article of five chapters — **01 Host · 02 AI · 03 iPhone · 04 Always on · 05 Security**; the chapter whose top passes the upper third of the panel reveals its layer on the console (earlier layers stay, later ones are dimmed). A **chapter rail** of five keys under the console shows where you are and jumps to a chapter; ← / → do the same. Each chapter ends with an **Availability** block (Available / Available · free / Available · paid / Planned). The article closes with **Explore the modules →**. The copy is the mockup's `STEPS`; its claims:
 
-- stays on the Mac: synced data, AI results, sign-ins, search index, meeting audio and transcription;
-- goes out: requests to the sources you connected, the text of AI requests to *your* provider (Claude or Codex), and, only if you turn it on, iPhone sync, end-to-end encrypted, through your own iCloud (or the Relay, once the phone app supports it): only ciphertext leaves;
-- never: no Watchtower account, no analytics, and no Watchtower server that can read your data. (*Builder's call:* "no Watchtower cloud" is not used, since the hosted Relay exists; the claim is "nothing readable", which the privacy page supports.)
+- the app and the tower run on your Mac; no Watchtower account, no Watchtower server holding your data; one database, encrypted at rest; closing the window leaves the tower running from the menu bar, **Pause Sync** stops it;
+- AI is your own Claude or Codex, with a preferred one and a reserve; only the text a task needs is sent; nothing runs in the background until allowed; companies can pin providers; a local model through Ollama, LM Studio or vLLM; speech recognised on the Mac (WhisperKit, Parakeet, Apple Speech);
+- the iPhone never talks to an AI provider and never holds your sources; two channels, both sealed end to end, keys only on your devices; iCloud vs Relay compared side by side (Relay: under a second, chat from the phone, drives a headless tower, pushed alerts, one iPhone for up to three Macs, we see sizes and timing, never content); pairing needs a 4-digit code confirmed on the Mac;
+- a headless tower runs on any machine you own (Mac mini, Mac Studio, Linux box, even a Raspberry Pi), listens on no port, reaches the phone only through the Relay, runs Workbench sessions only; Nightwatch, planned: your own always-on secure environment where agents run with your secrets in a hardware enclave, only you hold access, attestation proves its code, and you talk to it from the phone while your tower sleeps.
 
-Copy for this panel is taken from `docs/guide/concepts/privacy.md` and must change when that page does (a test pins the claim keys, see "Contracts").
+### Mode 3 — See it work together
 
-### Step 3 — What's inside
+A story list in the inspector; picking one plays it on the Explore map (conversation: the playing dot over a scroll-driven version).
 
-A grid of the big modules, about eight tiles: **Inbox**, **Chat**, **Workbench**, **Targets**, **Memory**, **Meetings**, **Catch Up / Digests**, **Automations**. Each tile: icon, name, one line; hover or click flips it to a second line of "how it works" (the technical bit) and its action.
-
-Each tile carries a state chip and one action, reused from Learn and feature readiness, never computed anew:
-
-- **In use**: the module's Learn signal is true (e.g. `workbench.bound`, `meeting.recorded`, `chat.used`, `automation.created`);
-- **Turn on**: the feature has a switch and it is off (`turnOnFeatureFromEmptyState`);
-- **Connect**: it needs a source that is not connected (`openAccountConnection`);
-- **Open**: otherwise (`openNavLink` to its screen).
-
-An action closes the tour for this launch (it does not set the flag) and performs it.
-
-**Before the signals load:** the window can open while `LearnCenter` and feature readiness are still loading. Tiles render at once with no chip and no action button; chips and actions appear together when both sources have loaded, never one guess replaced by another (no **Turn on** flicking to **In use**). If either source fails, or has not loaded within 3 s of the window opening, every tile falls back to **Open** (its screen, `openNavLink`), so each tile always has an action; when the late source arrives, chips and the other actions appear in one step. (*Builder's call* on the 3 s.) A new customer sees mostly Turn on / Open; that is the "onboarding" half of the screen.
+- **Playback:** a ball flies from module to module in order. It **enters** a module, the module **fills** with its zone colour and stays lightly tinted, and the ball flies on. The trail is drawn between modules and **stops at each module's rim**: no line crosses into a circle. Pace: about 2 s per hop, a pause of about 1.25 s on each step.
+- **Sources:** a step that pulls from or sends to an outside tool (Jira, Slack, Calendar, Mail, Confluence, Linear, GitHub) shows that tool as a chip on the rim, with pulses flowing in (or out, marked `→`). Past steps' chips stay as faint traces, so by the end the whole picture of where things came from and went is visible.
+- **Steps list:** each step shows the module, its zone and a **Mac** or **iPhone** badge, with the time at the start of its text; the current step is highlighted.
+- **Time saved:** a counter on the map adds each step's minutes; at the end the inspector shows the payoff line and a scoreboard, **What you saved today**, with the total and three lines, and the note *An illustration of a typical day, not a measurement.*
+- **Stories:** the three role stories, approved one by one: Developer (ask #1232), Product manager (ask #1235), Team lead (conversation), in `docs/design/mockups/welcome-tour/stories/`. They come first in the list; the catalog's eight single-thread stories follow (see Open questions).
 
 ## Approaches
 
-- **A. Three-step window with interactive steps 2 and 3** (chosen). Matches the three-beat structure; easy to draw, skip and reopen; interaction lives where it pays: the map and the module grid.
-- **B. One "tower map" screen** whose layers unfold on click. More striking, harder to draw, and its layers make a poor fit for a pager.
-- **C. Intro folded into the Goals step.** Cheapest, but leaves no place for the IAE pitch or the surfaces, and existing customers would never see it.
+**Format** (decided): A — a three-step pager window (first draft); **B — one map that unfolds, the chosen one** (conversation, after `a-vs-b.html`); C — an intro inside the Goals step.
+
+**How to build the screen** (open for the owner):
+
+- **1. Native SwiftUI** (`Canvas`/`Path` drawing, `TimelineView` animation, DesignKit for the inspector and toolbar). Fits the style guide and accessibility; costs a rewrite of the mockup's SVG, its motion and its hit-testing, which is most of the mockup.
+- **2. A bundled local page in a `WKWebView`** (the mockup turned into a shipped resource, no network, the data files generated from the catalog), with the toolbar and the inspector frame native. Keeps the look and motion exactly and is far cheaper; the map is a web view, so VoiceOver and keyboard focus need explicit work, and the style-guide rules apply only to the native frame.
+- **Recommendation: 2**, with the inspector text rendered in the page and the toolbar native; the app already ships local HTML previews (`docs/features/html-artifacts.md`), so the WebKit plumbing exists.
 
 ## Contracts
 
-- Text is English only (house rule for UI strings).
-- Module tiles reuse Learn's signals (`LearnSignal`) and feature readiness; the tour adds no new signal and no Go↔Swift dual path.
-- The privacy panel's claims live in one Swift table; each claim carries the phrase of `docs/guide/concepts/privacy.md` it rests on. A test reads that page from the repo and fails when a claim's phrase is no longer in it, so a privacy page edit that drops a promise breaks the build until the tour's copy follows.
-- The tour writes nothing but its dismissed flag; actions go through existing `AppState` entry points.
-- A user-facing change: `docs/guide/features/home.md` (or a new `welcome-tour.md`) and `docs/guide/features/menu.md` get the Help item, per `docs/guide/WRITING.md`; a Learn card points at **Help → Welcome to Watchtower**.
+- UI text is English only.
+- **One catalog** of modules (`hook, what, example, under_the_hood, needs, features, guide`) and one IN/OUT table, checked into the repo; a test fails when a sidebar module has no catalog entry or the catalog names a module that no longer exists.
+- **Privacy and security claims** in *Where it runs* live in one table, each with the phrase of `docs/guide/concepts/privacy.md` (or the feature note) it rests on; a test reads the page and fails when a phrase is gone.
+- **Availability badges** live in the same table; moving Linux, Windows or Nightwatch to *Available* is a one-line change made in the release that ships it.
+- **Open <module>** and opening a module from a console row go through existing `AppState` entry points (`openNavLink`); the tour writes nothing but its dismissed flag.
+- No Go side, no Go↔Swift dual path, no migration.
+- User-facing change: a guide page for the tour and the Help menu item, per `docs/guide/WRITING.md`; a Learn card points at **Help → Welcome to Watchtower**.
 
 ## Left to the builder
 
-- Final copy per surface and tile (from the guide pages), icon set, animation details within the limits above.
-- Tiles with no Learn signal (Inbox, Targets, Catch Up / Digests) never show **In use**; they show **Open**. Intended for v1: no new signal.
-- Exact list of the eight tiles if a module is hidden by MDM policy or a disabled feature: a hidden screen's tile is omitted, not shown disabled.
+- Final copy polish from the guide pages, within the claims above.
+- Reduce Motion: no hover life, no pulses, no ball flight — steps and layers switch without animation.
+- Modules hidden by MDM policy or a disabled feature: their node stays on the map dimmed, with the inspector saying why, so the map keeps its shape.
+- Window sizes below the mockup's: the inspector keeps its width; the map scales.
 
 ## v1 limits
 
-- No managed-preferences (MDM) key to turn the tour off; a managed install sees it like any other. A key can follow if a company asks.
+- No MDM key to turn the tour off.
+- Stories are fixed text, not built from the customer's own data.
+
+## Open questions for the owner
+
+- **How to build it:** native SwiftUI or the bundled page (recommendation: the bundled page).
+- **The eight old single-thread stories:** keep them under the three role stories, or drop them.
+- **IAE** is spelled out as *Integrated Agent Environment*; the term is not in the README or the guide yet, so shipping it means adding it there.
 
 ## Decisions
 
-- The screen has three beats: what an IAE is and why; the surfaces and what Watchtower does in each, with the local story; a quick look at the big modules. Short, interactive, a little technical. — conversation
-- It lives in the app, not on a website or behind a link. — ask #1153
-- It shows after a new customer's onboarding and keeps showing until the customer explicitly closes it; only **Don't show again** sets the flag. — ask #1153, conversation
-- It can be opened again at any time from the Help menu. — conversation
+- Three beats: what is inside and how it fits, where it runs and why it is local, how it works together; short, interactive, a little technical. — conversation
+- In the app, not on a website or behind a link. — ask #1153
+- Shows after a new customer's onboarding and at every launch until **Don't show again**; reopenable from the Help menu. — ask #1153, conversation
+- Format B: one map that unfolds, over the three-step pager. — conversation
+- Full content area of the main window, no sidebar, macOS look with translucency; a glass inspector, full height, no border. — conversation
+- Three modes, with *Where it runs* between *Explore* and *See it work together*. — conversation
+- Bridges to the core equally bold in all three zones, two-strand, restrained. — conversation
+- Module console: hover lives on the IN/OUT rows, not on the module mark. — conversation
+- The searchlight's yellow highlight survives a module's pulse. — conversation
+- No "One System" caption. — conversation
+- *Where it runs* in the console style of the module view, layered, not a cloud picture; the Mac app shown beside the tower; "runs on your computer". — conversation
+- iCloud and the Relay are two channels, described side by side with the Relay's benefits; the Relay is live, not "coming". — conversation
+- The iPhone app is shown as its own panel. — conversation
+- Database encryption is claimed ("encrypted at rest"). — conversation
+- Navigation in *Where it runs*: a scrolling article that drives the console, plus a chapter rail and arrow keys. — ask #1219
+- Linux and Windows apps in chapter 01, badged Planned; availability badges per chapter. — conversation
+- A headless tower runs on any Mac or Linux box. — conversation
+- Nightwatch is planned: your own always-on secure environment, agents with your secrets, only you have access, talk to it while the tower sleeps. — conversation
+- *See it work together* keeps the playing dot (no scroll-driven version, no pinball); the ball enters and fills a module; trails stop at rims; sources stay as traces; a slightly slower pace. — conversation
+- Role stories with Mac/iPhone per step and a "what you saved" ending; abstract copy, no invented specifics. — conversation
+- Developer story — ask #1232; Product manager story — ask #1235; Team lead story — conversation.
 
 ### Builder's calls (the owner confirms or overturns them in review)
 
-- Format A, a three-step window, over B (one tower map) and C (inside Goals): proposed in conversation; the owner said "continue" without picking.
-- IAE is spelled out as *Integrated Agent Environment*; the term is not in the README or the guide yet, so shipping it means adding it to both. **Open for the owner.**
 - Existing installs get the tour with the same rule as new ones.
 - The dismissed flag is app-wide `UserDefaults`, not per workspace.
-- The tour waits for What's New and the consent prompt on existing installs; a new customer sees it right after onboarding.
-- Its own window, not a sheet.
-- "No Watchtower cloud" is replaced by "no Watchtower server that can read your data", because the hosted Relay exists.
+- The tour waits for What's New and the consent prompt on existing installs.
+- The story scoreboard carries the line *An illustration of a typical day, not a measurement.*
+- Hidden modules stay on the map dimmed rather than disappear.
 - No MDM key in v1.
