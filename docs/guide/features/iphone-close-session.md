@@ -8,7 +8,7 @@ You are away from your desk and a finished session still holds a worktree. Close
 
 ## How it works
 
-Your tower does the work, so it must be awake. It stops the agent if it works, then runs the same cleanup as deleting a session on the Mac. It removes a worktree or branch only when the session made it, nothing unsaved is in it, and its commits are merged or pushed. A worktree the session does not own stays on disk; one made for it or handed to it can go.
+Your tower does the work, so it must be awake. It stops the agent if it works, then runs the same cleanup as deleting a session on the Mac. It removes a worktree or branch only when the session owns it (made for it or handed to it), nothing unsaved is in it, and its commits are merged or pushed. A worktree the session does not own stays on disk.
 
 If something is left, the tower keeps it and the session stays, as an ordinary finished session on both devices.
 
@@ -18,7 +18,7 @@ If something is left, the tower keeps it and the session stays, as an ordinary f
 <!-- learn
 id: iphone-close-session
 title: Close a session from your iPhone
-text: Choose **Close Session…** in **⋯**; its worktree and branch go once nothing unsaved is left.
+text: Choose **Close Session…** in **⋯**; its worktree and branch go when its work is saved and merged or pushed.
 area: iphone
 level: next
 kind: feature
@@ -34,7 +34,7 @@ It needs **Type into sessions** and the Mac's **Allow…**; see [Let the phone d
 ## When it's empty or wrong
 
 - **Not closed: work was kept**: the card lists each kept item and why. Commit or push the work and close the session again, or finish it in **Clean Up** on the Mac.
-- **Close Session… is missing**: first look for **Waiting for your Mac…** or **Closing on your tower…** in the feed; it hides while an earlier close is pending. Otherwise the phone may not type into sessions yet. Turn on **Type into sessions** and use the Mac's **Allow…**.
+- **Close Session… is missing**: first look in the feed for **Close · Sending…**, **Close · Waiting for your Mac…** or **Close · Closing on your tower…**; it hides while an earlier close is pending. Otherwise the phone may not type into sessions yet. Turn on **Type into sessions** and use the Mac's **Allow…**.
 - **Update Watchtower on your Mac to close sessions from here.**: your Mac runs an older Watchtower. The item stays, and the close is refused after you confirm. Update the Mac and try again.
 - **The tower stopped during the close. Your Mac finishes it.**: the close may not have started or may be done. Check the session on the Mac. If it is still hidden, restart Watchtower on the Mac; it finishes the cleanup when it starts or when its background service reconnects. That is the Mac's own delete, which can remove the session while unsaved or unpushed work stays on disk. If it cannot finish, the session shows there as **Not fully cleaned**.
 - **The agent did not stop. Nothing was closed.**: try again, or stop it on the Mac.
