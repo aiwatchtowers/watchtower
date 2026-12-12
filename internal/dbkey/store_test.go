@@ -646,13 +646,25 @@ func TestForNew_StaleSidecarOtherErrorsLeaveIt(t *testing.T) {
 			f.Fail("GetWrapped", &dbkey.OSStatusError{Op: "GetWrapped", Status: -25291})
 			return s
 		}, dbkey.ErrKeychain},
+		// The blob is there but the SE key lookup fails: a Keychain fault,
+		// not key loss, so the sidecar stays.
+		{"unwrap os status", func(t *testing.T) *dbkey.Store {
+			s, f := newMacStore(t)
+			seedMacItems(t, f, testKeyID, dbkey.KeyLen)
+			f.Fail("Unwrap", &dbkey.OSStatusError{Op: "find SE key", Status: -25291})
+			return s
+		}, dbkey.ErrKeychain},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, dir, dbkey.SidecarFile, sidecarJSON(t, testKeyID, dbkey.KindMac))
-			if _, err := tc.store(t).ForNew(dir); !errors.Is(err, tc.want) {
+			_, err := tc.store(t).ForNew(dir)
+			if !errors.Is(err, tc.want) {
 				t.Fatalf("ForNew = %v, want %v", err, tc.want)
+			}
+			if errors.Is(err, dbkey.ErrKeyMissing) {
+				t.Fatalf("ForNew = %v: read as key loss", err)
 			}
 			entries, _ := os.ReadDir(dir)
 			for _, e := range entries {
@@ -662,6 +674,35 @@ func TestForNew_StaleSidecarOtherErrorsLeaveIt(t *testing.T) {
 			}
 		})
 	}
+
+	// The positive side: a blob the SE key rejects is key loss, so with no
+	// database the sidecar is set aside and a fresh key minted.
+	t.Run("unwrap rejected without a database", func(t *testing.T) {
+		dir := t.TempDir()
+		s, f := newMacStore(t)
+		sidecar := sidecarJSON(t, testKeyID, dbkey.KindMac)
+		writeFile(t, dir, dbkey.SidecarFile, sidecar)
+		seedMacItems(t, f, testKeyID, dbkey.KeyLen)
+		tag := dbkey.SETagPrefix + testKeyID
+		if err := f.DeleteSEKey(group, tag); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.CreateSEKey(group, tag); err != nil { // another SE key: the blob no longer opens
+			t.Fatal(err)
+		}
+		key, err := s.ForNew(dir)
+		if err != nil || len(key) != dbkey.KeyLen {
+			t.Fatalf("ForNew = %x, %v", key, err)
+		}
+		setAside, err := os.ReadFile(filepath.Join(dir, dbkey.SidecarFile+".stale-"+fixedStamp))
+		if err != nil || !bytes.Equal(setAside, sidecar) {
+			t.Fatalf("set-aside sidecar = %q, %v", setAside, err)
+		}
+		sc, err := dbkey.ReadSidecar(dir)
+		if err != nil || sc.KeyID == testKeyID {
+			t.Fatalf("sidecar = %+v, %v; want a fresh key", sc, err)
+		}
+	})
 }
 
 // --- Existing ---
@@ -703,11 +744,36 @@ func TestExisting_Errors(t *testing.T) {
 				writeFile(t, dir, dbkey.SidecarFile, sidecarJSON(t, testKeyID, dbkey.KindMac))
 				return dbkey.NewStore(f)
 			}},
-		{name: "unwrap fails", want: dbkey.ErrKeyMissing,
+		{name: "unwrap rejected", want: dbkey.ErrKeyMissing,
 			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {
 				seedMac(t, f, dir, testKeyID)
-				f.Fail("Unwrap", &dbkey.OSStatusError{Op: "Unwrap", Status: -26275})
+				f.Fail("Unwrap", fmt.Errorf("%w: %w", dbkey.ErrUnwrapRejected, &dbkey.OSStatusError{Op: "unwrap", Status: -50}))
 				return dbkey.NewStore(f)
+			}},
+		// Any other Unwrap failure (here the SE key lookup) is a Keychain
+		// error, never key loss: only a rejected blob offers Start fresh.
+		{name: "unwrap os status", want: dbkey.ErrKeychain,
+			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {
+				seedMac(t, f, dir, testKeyID)
+				f.Fail("Unwrap", &dbkey.OSStatusError{Op: "find SE key", Status: -25291})
+				return dbkey.NewStore(f)
+			},
+			check: func(t *testing.T, _ *dbkeytest.FakeKeychain, err error) {
+				var st *dbkey.OSStatusError
+				if errors.Is(err, dbkey.ErrKeyMissing) || !errors.As(err, &st) || st.Status != -25291 {
+					t.Fatalf("want the OSStatusError carried and no key loss, got %v", err)
+				}
+			}},
+		{name: "unwrap unknown error", want: dbkey.ErrKeychain,
+			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {
+				seedMac(t, f, dir, testKeyID)
+				f.Fail("Unwrap", errors.New("something unexpected"))
+				return dbkey.NewStore(f)
+			},
+			check: func(t *testing.T, _ *dbkeytest.FakeKeychain, err error) {
+				if errors.Is(err, dbkey.ErrKeyMissing) {
+					t.Fatalf("an unknown error reads as key loss: %v", err)
+				}
 			}},
 		{name: "SE key wiped", want: dbkey.ErrKeyMissing,
 			setup: func(t *testing.T, dir string, f *dbkeytest.FakeKeychain) *dbkey.Store {

@@ -169,7 +169,8 @@ func (f *FakeKeychain) Unwrap(group, tag string, blob []byte) ([]byte, error) {
 	head := len(blobMagic) + 8
 	if len(blob) < head || !bytes.Equal(blob[:len(blobMagic)], blobMagic) ||
 		binary.BigEndian.Uint64(blob[len(blobMagic):head]) != serial {
-		return nil, &dbkey.OSStatusError{Op: "Unwrap", Status: statusDecode}
+		return nil, fmt.Errorf("%w: %w", dbkey.ErrUnwrapRejected,
+			&dbkey.OSStatusError{Op: "Unwrap", Status: statusDecode})
 	}
 	return transform(blob[head:], tag, serial), nil
 }

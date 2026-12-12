@@ -40,7 +40,9 @@ const (
 
 // Keychain is the Security.framework surface the store needs. Implementations
 // map errSecInteractionNotAllowed to ErrLocked, errSecItemNotFound to
-// ErrKeyMissing, and any other status to an *OSStatusError.
+// ErrKeyMissing, and any other status to an *OSStatusError. Unwrap marks a
+// blob its SE key refuses with ErrUnwrapRejected: the store reads only that,
+// and ErrKeyMissing, as key loss.
 type Keychain interface {
 	// AccessGroup returns this build's Keychain access group, or
 	// ErrNoEntitlement.
