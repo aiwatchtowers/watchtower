@@ -32,9 +32,10 @@ const SurfaceWatchman = "watchman"
 const SurfaceOrchestrator = "orchestrator"
 
 // narrowSurfaces are the chat surfaces that have the tools their row names
-// and nothing else: no shared tool, no surface-less tool, no get_action, no
-// Quick Connections server and no provider built-in. On such a surface only
-// the row decides, not Tool.Surfaces. A row may name reads and writes alike.
+// and nothing else: no shared tool, no surface-less tool, no get_action
+// unless its row names it, no Quick Connections server and no provider
+// built-in. On such a surface only the row decides, not Tool.Surfaces. A row
+// may name reads and writes alike.
 // Every check asks for a row here, never for one surface by name.
 // AGENT-04 pins the rows; a new one needs the owner's approval.
 var narrowSurfaces = map[string][]string{

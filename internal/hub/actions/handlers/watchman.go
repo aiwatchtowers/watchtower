@@ -276,9 +276,6 @@ func draftedCriteriaParam(r actions.Request) ([]string, bool) {
 	if json.Unmarshal(raw, &v) != nil {
 		return nil, false
 	}
-	if v == nil {
-		v = []string{}
-	}
 	return v, true
 }
 
