@@ -34,6 +34,8 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         /// 0: no session.
         package let sessionID: Int64
         package let rounds: [Round]
+        // `serves` and `changes` are decoded to keep Go's golden contract
+        // (internal/watchmangoal/testdata/progress.json); the Mac does not show them.
         /// The criteria it serves, by id, in the goal's order: those whose judge cited its PR, branch or commits.
         package let serves: [Int64]
         package let changes: Changes
