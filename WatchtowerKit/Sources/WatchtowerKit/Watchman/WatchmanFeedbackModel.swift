@@ -197,11 +197,13 @@ public final class WatchmanFeedbackModel {
     public func receive(records: [WatchmanSession]) {
         let decisions = records.flatMap { $0.goal?.decisions ?? [] }
         shownItems = Set(decisions.map(\.itemID))
-        // Sessions sharing a goal all list its decisions: the decision names its own session; one from an older tower
-        // (0) keeps the first record that showed it.
+        // Sessions sharing a goal all list its decisions: the decision names its own session when the records hold it;
+        // one from an older tower (0), or of a session out of the records, keeps the first record that showed it.
+        let shown = Set(records.map(\.sessionID))
         for record in records {
             for decision in record.goal?.decisions ?? [] {
-                let session = decision.sessionID != 0 ? decision.sessionID : itemSessions[decision.itemID] ?? record.sessionID
+                let own = decision.sessionID != 0 && shown.contains(decision.sessionID)
+                let session = own ? decision.sessionID : itemSessions[decision.itemID] ?? record.sessionID
                 if itemSessions[decision.itemID] != session { itemSessions[decision.itemID] = session }
             }
         }

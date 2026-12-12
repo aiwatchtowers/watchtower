@@ -147,6 +147,19 @@ final class WatchmanFeedbackModelTests: XCTestCase {
         XCTAssertEqual(older.strayProblems(in: 500), [])
     }
 
+    /// A decision whose own session is not among the records (out of the phone's window) stays on the first session
+    /// that showed it, so its refusal can still be seen and dismissed.
+    func testAStrayOfASessionOutOfTheRecordsStaysOnTheSessionThatShowedIt() async throws {
+        model.receive(records: [record(sessionID: 412, decisionSession: 300), record(sessionID: 500, decisionSession: 300)])
+        model.approve(decision)
+        await model.sending?.value
+        let first = try XCTUnwrap(sent.first)
+        model.receive(rows: [row(first, .failed, message: "Refused")])
+        model.receive(records: [])
+        XCTAssertEqual(model.strayProblems(in: 412), [.init(itemID: 7, text: "Refused")])
+        XCTAssertEqual(model.strayProblems(in: 500), [])
+    }
+
     /// After a relaunch the row's session is read off a record that showed the decision; a refusal whose session
     /// nothing tells is shown on every session's screen rather than on none.
     func testAStrayFromBeforeARelaunchFindsItsSessionInTheRecords() async throws {
