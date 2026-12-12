@@ -67,7 +67,7 @@ enum MobileSettingsShotFixtures {
         var size: NSSize {
             switch self {
             case .narrow: NSSize(width: 380, height: 760)
-            case .phoneRowFacts: NSSize(width: 640, height: 520)
+            case .phoneRowFacts: NSSize(width: 640, height: 700)
             case .phoneRowFactsNarrow: NSSize(width: 320, height: 760)
             case .keptRecordingsNarrow: NSSize(width: 380, height: 900)
             case .loading, .error, .off, .swiftBesideGo: NSSize(width: 640, height: 140)
