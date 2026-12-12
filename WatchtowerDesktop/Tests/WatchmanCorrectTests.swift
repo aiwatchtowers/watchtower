@@ -28,6 +28,11 @@ final class WatchmanCorrectTests: XCTestCase {
         /// The launch's reattach of the session host's runs is done.
         var settled = true
         var courierDelivery: SessionLineDelivery.Delivery = .submitted
+        /// The courier's line was cut off mid-way (the session host lost): it may be in the prompt.
+        var courierCutOff = false
+        /// Runs inside the delivery, before the paste's own grant check (`allowed`), which then runs: the grant
+        /// revoked during the delivery's state read. Nil = the check is not asked (the fake's default).
+        var beforePasteCheck: (() -> Void)?
         /// The session's run now (`Actions.sessionRun`).
         var run: Int? = 1
         /// Runs after each courier line (a grant revoked, a run restarted between two tries).
@@ -115,11 +120,16 @@ final class WatchmanCorrectTests: XCTestCase {
                 if recorder.typingFails { throw GrantsUnread() }
                 return recorder.typing
             },
-            courierDeliver: { line, itemID, sessionID in
+            courierDeliver: { line, itemID, sessionID, allowed in
                 recorder.calls.append("courier")
                 recorder.courierLines.append((line, itemID, sessionID))
                 defer { recorder.afterCourier?() }
-                return live ? recorder.courierDelivery : .noSession
+                guard live else { return .delivered(.noSession) }
+                if let before = recorder.beforePasteCheck {
+                    before()
+                    guard await allowed() else { return .delivered(.noSession) }
+                }
+                return recorder.courierCutOff ? .cutOff : .delivered(recorder.courierDelivery)
             },
             sessionRun: { _ in recorder.run }
         )
@@ -1012,6 +1022,47 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
         await vm.retrySend(1826)
         XCTAssertEqual(recorder.starts.count, 1, "the owner's Retry may start one")
+    }
+
+    /// #2732 S2: a line cut off mid-way (the session host lost during the paste) may or may not be in the prompt:
+    /// never stamped sent — Not sent with the reason, which the phone gets too; Retry is the owner's.
+    func testACutOffCourierLineIsNotStampedSent() async {
+        let recorder = Recorder()
+        recorder.courierCutOff = true
+        let vm = model([phoneCorrection], recorder: recorder,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.calls, ["courier", "write"])
+        XCTAssertEqual(recorder.writes,
+                       [.correctionProblem(1826, "the line to session 3 was cut off and may be in its prompt")])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine,
+                       "Not sent — the line to session 3 was cut off and may be in its prompt")
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+    }
+
+    /// #2732 S1: the grant is read again right before the paste, after the delivery's state read: one revoked
+    /// during that read types nothing and says why; one that cannot be read then types nothing either.
+    func testAGrantRevokedDuringTheDeliveryTypesNothing() async {
+        let recorder = Recorder()
+        recorder.beforePasteCheck = { recorder.typing = [] }
+        let vm = model([phoneCorrection], recorder: recorder,
+                       unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.typingReads, 2, "read before the line and again before the paste")
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, "this iPhone may not type into sessions")])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Not sent — this iPhone may not type into sessions")
+
+        let unread = Recorder()
+        unread.beforePasteCheck = { unread.typingFails = true }
+        let other = model([phoneCorrection], recorder: unread, unsent: unsentRows([phoneCorrection], recorder: unread))
+        await other.deliverUnsent()
+        XCTAssertEqual(unread.writes, [.correctionProblem(1826, "this Mac could not read the iPhone's permissions")])
+
+        let kept = Recorder()
+        kept.beforePasteCheck = {}
+        let granted = model([phoneCorrection], recorder: kept, unsent: unsentRows([phoneCorrection], recorder: kept))
+        await granted.deliverUnsent()
+        XCTAssertEqual(kept.writes, [.correctionSent(1826)], "a grant still held lets it go")
     }
 
     /// H2: a session without bracketed paste gets nothing from the courier: Not sent with Retry, never "On the

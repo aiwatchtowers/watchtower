@@ -115,6 +115,13 @@ final class WatchmanJournalViewModel {
         case failed(String)
     }
 
+    /// What became of the courier's line: where it went, or cut off mid-way (`SessionLineDelivery.wasCutOff`) — it
+    /// may or may not be in the prompt, so it is not counted sent.
+    enum CourierOutcome: Equatable {
+        case delivered(SessionLineDelivery.Delivery)
+        case cutOff
+    }
+
     /// What the journal's actions reach beyond its own reads. `write` runs
     /// one feedback write and says whether it wrote; `undo` sends Undo on a
     /// relevance close to Go (`watchman.undo_relevance`: the task's status is
@@ -138,8 +145,11 @@ final class WatchmanJournalViewModel {
         /// line is not kept in the session's queue (the next sweep tries it again, after the grant is read again).
         var settled: @MainActor () -> Bool = { false }
         var typingDevices: @Sendable () async throws -> Set<String> = { [] }
-        var courierDeliver: @MainActor (_ line: String, _ itemID: Int64, _ sessionID: Int64)
-            async -> SessionLineDelivery.Delivery = { _, _, _ in .noSession }
+        /// `allowed` is asked again right before the paste, after the delivery's fresh state read (the grant may
+        /// be revoked during it); false types nothing (`.delivered(.noSession)`).
+        var courierDeliver: @MainActor (_ line: String, _ itemID: Int64, _ sessionID: Int64,
+                                        _ allowed: @escaping @MainActor () async -> Bool)
+            async -> CourierOutcome = { _, _, _, _ in .delivered(.noSession) }
         /// The session's current run (`TerminalCenter.runs`); nil = none. A line held in one run never goes into
         /// another (PROJ-16's held-line rule, #2732 J3).
         var sessionRun: @MainActor (_ sessionID: Int64) -> Int? = { _ in nil }
@@ -729,7 +739,23 @@ final class WatchmanJournalViewModel {
         courierHeld[item.id] = nil
         sends[item.id] = .sending
         let line = WatchmanJournalCopy.correctionLine(item, text: item.feedbackText)
-        let delivery = await actions.courierDeliver(line, item.id, item.sessionID)
+        var refused: String?
+        let outcome = await actions.courierDeliver(line, item.id, item.sessionID) { [actions] in
+            // The grant again, after the delivery's state read: one revoked meanwhile types nothing (#2732 S1).
+            do {
+                if try await actions.typingDevices().contains(item.feedbackDevice) { return true }
+                refused = WatchmanJournalCopy.phoneMayNotType
+            } catch {
+                NSLog("WatchmanJournal: reading the phones' typing grants: %@", error.localizedDescription)
+                refused = WatchmanJournalCopy.grantsUnread
+            }
+            return false
+        }
+        guard case let .delivered(delivery) = outcome else {
+            // Cut off mid-way: maybe in the prompt, maybe not — never stamped sent; the owner looks (#2732 S2).
+            return await courierFailed(item.id, WatchmanJournalCopy.cutOff(item.sessionID))
+        }
+        if delivery == .noSession, let refused { return await courierFailed(item.id, refused) }
         switch delivery {
         case .submitted, .typed:
             if let sent = Self.sentText(delivery, sessionID: item.sessionID) { sends[item.id] = .done(sent) }

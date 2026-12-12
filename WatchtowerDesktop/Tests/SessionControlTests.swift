@@ -298,9 +298,49 @@ final class SessionControlTests: XCTestCase {
     // MARK: - The Watchman courier's line (#2732 fix round 4, PROJ-16 (2))
 
     /// The courier's line, with the agent read from the terminal center's row alone (no workbench cache).
-    private func courierLine(_ session: Int64, control: SessionControl) async -> SessionLineDelivery.Delivery {
+    private func courierLine(
+        _ session: Int64, control: SessionControl, allowed: @escaping @MainActor () async -> Bool = { true }
+    ) async -> WatchmanJournalViewModel.CourierOutcome {
         await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
-                                   control: control, center: center)
+                                   control: control, center: center, allowed: allowed)
+    }
+
+    /// #2732 S1: the phone's grant revoked during the delivery's own state read types nothing — the grant is read
+    /// again after that read, right before the paste.
+    func testTheCourierRereadsTheGrantAfterTheStateRead() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let control = try makeControl()
+        var granted = true
+        var order: [String] = []
+        delivery.refreshStates = {
+            order.append("read")
+            granted = false
+            return true
+        }
+
+        let sent = await courierLine(session, control: control) {
+            order.append("grant")
+            return granted
+        }
+
+        XCTAssertEqual(sent, .delivered(.noSession))
+        XCTAssertEqual(order, ["read", "grant"])
+        XCTAssertTrue(typed.isEmpty, "nothing typed once the grant is gone")
+    }
+
+    /// #2732 S2: a courier line cut off mid-way (the host's `.mayBeTyped`) is `.cutOff`, never a typed one.
+    func testTheCourierLineCutOffMidWayIsNotDelivered() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        processes[0].host.forced = .interrupted
+
+        let sent = await courierLine(session, control: try makeControl())
+
+        XCTAssertEqual(sent, .cutOff)
+        processes[0].host.forced = nil
+        let next = await courierLine(session, control: try makeControl())
+        XCTAssertNotEqual(next, .cutOff, "the mark is the last try's only")
     }
 
     /// A Codex session that works holds the courier's line, as it holds a phone's (`lineCheck`): nothing typed.
@@ -311,7 +351,7 @@ final class SessionControlTests: XCTestCase {
 
         let sent = await courierLine(session, control: control)
 
-        XCTAssertEqual(sent, .held)
+        XCTAssertEqual(sent, .delivered(.held))
         XCTAssertTrue(typed.isEmpty, "nothing typed into a working Codex session")
         XCTAssertNil(delivery.submittedAt(session))
     }
@@ -327,7 +367,7 @@ final class SessionControlTests: XCTestCase {
 
         let sent = await courierLine(session, control: control)
 
-        XCTAssertEqual(sent, .held)
+        XCTAssertEqual(sent, .delivered(.held))
         XCTAssertEqual(typed, typedBefore, "nothing more typed")
     }
 
@@ -340,7 +380,7 @@ final class SessionControlTests: XCTestCase {
 
         let sent = await courierLine(session, control: try makeControl())
 
-        XCTAssertEqual(sent, .submitted)
+        XCTAssertEqual(sent, .delivered(.submitted))
         XCTAssertFalse(typed.isEmpty)
     }
 
