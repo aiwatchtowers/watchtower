@@ -60,6 +60,10 @@ public final class WatchmanFeedbackModel {
     private var entries: [Int64: Entry] = [:]
     /// The decisions the records show, by item: a refusal of any other is a stray.
     private var shownItems: Set<Int64> = []
+    /// Decisions the tower refused as judged already or not judgeable (`conflict` codes `judged`/`not_judgeable`):
+    /// OK and Correct… stay off until the record shows them judged (or not judgeable), Dismiss or not — a judgement
+    /// sent before that is only refused again.
+    private var settledElsewhere: Set<Int64> = []
     @ObservationIgnored private var echoed: Set<String> = []
     @ObservationIgnored private var dismissedRows: Set<String> = []
     @ObservationIgnored private let link: Link
@@ -82,7 +86,7 @@ public final class WatchmanFeedbackModel {
 
     /// OK and Correct… are offered on a twin's decision nobody judged, with nothing from here on its way.
     public func canJudge(_ decision: WatchmanSession.Decision) -> Bool {
-        guard decision.isNew else { return false }
+        guard decision.isNew, !settledElsewhere.contains(decision.itemID) else { return false }
         if case .failed? = entries[decision.itemID]?.state { return true }
         return entries[decision.itemID] == nil
     }
@@ -191,6 +195,9 @@ public final class WatchmanFeedbackModel {
     public func receive(records: [WatchmanSession]) {
         shownItems = Set(records.flatMap { $0.goal?.decisions.map(\.itemID) ?? [] })
         for record in records {
+            for decision in record.goal?.decisions ?? [] where !decision.isNew {
+                settledElsewhere.remove(decision.itemID)
+            }
             for decision in record.goal?.decisions ?? [] where !decision.feedback.isEmpty {
                 guard let entry = entries[decision.itemID] else { continue }
                 if case .failed = entry.state { continue }
@@ -233,6 +240,9 @@ public final class WatchmanFeedbackModel {
         }
         // A judgement still on its way here is newer than any row; rows arrive oldest first.
         if let entry = entries[itemID], entry.id != row.id, !entry.isRow { return }
+        if row.reason == .conflict, case let .string(code)? = row.result?["code"], code == "judged" || code == "not_judgeable" {
+            settledElsewhere.insert(itemID)
+        }
         let undelivered = row.delivery == .undelivered || row.undeliveredReason != nil
         let text = undelivered ? link.undelivered() : row.failureText(fallback: WatchmanText.notDone)
         entries[itemID] = Entry(id: row.id, state: .failed(text), isRow: true)

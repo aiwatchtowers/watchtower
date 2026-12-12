@@ -96,6 +96,8 @@ public final class WatchmanSettingsModel {
     @ObservationIgnored private var dismissedRows: Set<String> = []
     /// Saves past `answerWindow`: a row of one still in the outbox no longer counts as a save on its way.
     @ObservationIgnored private var givenUpRows: Set<String> = []
+    /// Saves the tower applied: a late outbox snapshot that still shows one pending never opens it again.
+    @ObservationIgnored private var appliedRows: Set<String> = []
     @ObservationIgnored private let link: Link
     @ObservationIgnored private var reading: AnyObject?
     @ObservationIgnored private let now: @MainActor () -> Date
@@ -313,7 +315,10 @@ public final class WatchmanSettingsModel {
             if let write = Self.write(of: row) { giveBack(write) }
         }
         // A save from before a relaunch, or one the Not delivered list sent again.
-        if !isSaving, let row = mine.last(where: { $0.state == .pending && !givenUpRows.contains($0.id) }),
+        if !isSaving,
+           let row = mine.last(where: {
+               $0.state == .pending && !givenUpRows.contains($0.id) && !appliedRows.contains($0.id)
+           }),
            var write = Self.write(of: row) {
             write.queued = true
             takeBack(write)
@@ -399,6 +404,7 @@ public final class WatchmanSettingsModel {
 
     private func markApplied(_ applied: Write) {
         write = nil
+        appliedRows.insert(applied.id)
         let limit = now().addingTimeInterval(Self.appliedWait)
         mergeSaves.markApplied(id: applied.id, limit: limit)
         goalSaves.markApplied(id: applied.id, limit: limit)
