@@ -123,7 +123,7 @@ figcaption b{color:var(--ink)}
 <section class="notes">
 <h2>What is behind it</h2>
 <ul>
-<li>Frame 1 is read-only: the hub learns about the phone's requests (typing, permission prompts) from its device record, so a request the phone made is shown in blue as in Settings today.</li>
+<li>Frame 1 is read-only. Before Link the hub has only the phone's hello, which carries a typing request (shown in blue) but not a permission-prompt request; that one arrives with the device record after Link and is shown in frames 2 and 3. A phone linked before shows the grants it keeps on a re-link instead of the defaults drawn here.</li>
 <li>Frame 2 uses the same Allow… confirmations and Revoke as the Settings row: one write path (<code>hub allow</code>), nothing new to agree on.</li>
 <li>Alerts line comes from the push health work in #2837 (no token, delivered, notifications off on the iPhone, APNs refused). Until it lands the line shows today's alerts outcome.</li>
 <li>Last contact, model and app version: the phone already sends model and app version in its device record, but the hub keeps neither, and it keeps last contact only for the whole hub. Go work: store them per phone and add them to <code>hub status --json</code>.</li>

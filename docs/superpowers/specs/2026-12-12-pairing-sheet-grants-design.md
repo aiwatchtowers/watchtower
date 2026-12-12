@@ -14,6 +14,12 @@ What a linked iPhone may do on this Mac (type into sessions, start sessions, ans
 - D4. Mockup approved as drawn. — ask #2415
 - D5. Before Link the list is read-only; grants change only after Link, through the existing `hub allow`. — ask #2415
 
+### Where this spec departs from the mockup (author's, from the code; the owner confirms in this review)
+
+- A1. Frame 1 has a second case the mockup does not draw: a phone linked before keeps its earlier grants on a re-link, so the list shows those, not the defaults (see §1). The mockup's sample is the new-phone case.
+- A2. Frame 1 marks only a typing request in blue, not a permission-prompt request. The phone's hello (the only thing the hub has before Link) carries `typing_requested` and `start_sessions`; the permission-prompt request comes only with the device record after Link. Frame 2 and the Settings row mark both, as today. The mockup's notes are corrected to say so.
+- A3. The mockup's line "You can allow the rest after Link, here or in Settings → Mobile." stays as drawn, under the list in frame 1.
+
 ## What changes
 
 ### 1. Code check step (`sas`): read-only "After Link, this phone"
@@ -30,7 +36,7 @@ Under the code, a box lists every grant and what it will be after Link:
 
 Why two columns: a re-link keeps the owner's earlier grants (`link/keybox.go` reads `typing_allowed`, `permissions_allowed`, `start_sessions_granted` from the old row; `state.LinkDevice` keeps `chat_allowed`). Showing "Off" for a phone that will come back with typing allowed would lie.
 
-Data: the `sas` line already carries `device_id`. The sheet looks the id up in the phones `MobileSettingsModel` last read from `hub status --json` (case-insensitive, ids are stored uppercase). Not found means a new phone. The `sas` line gains one field, `typing_requested` (bool, from the pending request's `typingRequested`), so a new phone's typing request is shown. Permission-prompt requests come only with the device record after Link, so frame 1 never shows them.
+Data: the `sas` line already carries `device_id`. The sheet looks the id up in the phones `MobileSettingsModel` last read from `hub status --json` (case-insensitive, ids are stored uppercase). Not found means a new phone. The `sas` line gains one field, `typing_requested` (bool, from the pending request's `typingRequested`), so a new phone's typing request is shown. Permission-prompt requests come only with the device record after Link, so frame 1 never shows them (A2). Under the list: "You can allow the rest after Link, here or in Settings → Mobile." (A3).
 
 ### 2. Linked step: the same grants, live
 
@@ -56,7 +62,7 @@ Writers:
 | `model`, `app_version` | `link` device-record apply (`device_record.go`'s `UPDATE devices`) | each device record the phone sends |
 | `last_contact_at` | `hubRuntime.savePhoneContact` (daemon cycle) | at most one write per cycle |
 
-`actions.Config.Contact` becomes `func(device string, at time.Time)`; the runtime keeps the hub-wide `lastContact` as today (keep-awake, away watch) plus a per-device map. `savePhoneContact` writes the map in its existing single write: `UPDATE devices SET last_contact_at = MAX(COALESCE(last_contact_at, 0), ?) WHERE device_id = ?` per changed device, in one transaction with the `hub_meta` write.
+`actions.Config.Contact` becomes `func(device string, at time.Time)`; the runtime keeps the hub-wide `lastContact` as today (keep-awake, away watch) plus a per-device map. `savePhoneContact` is reworked. Today it returns early unless the hub-wide time is newer than the stored one, and then writes only `SetMeta(metaPhoneContactAt)`. New logic: the runtime keeps, beside the per-device map, the per-device time last saved; a cycle collects the devices whose time is newer than their saved one, plus the hub-wide time if newer, and writes them in one new `state.Store` method (`SavePhoneContacts`) as one write transaction: the `hub_meta` upsert, then per device `UPDATE devices SET last_contact_at = MAX(COALESCE(last_contact_at, 0), ?) WHERE device_id = ? COLLATE NOCASE`, as every other `devices` update by id does. Nothing changed means no transaction. After a commit the saved times move up; after a failure they stay, so the next cycle retries.
 
 Race and winner:
 - Link vs device record: both run in `BEGIN IMMEDIATE` transactions on the same row; the later commit wins. Both carry the phone's own values, so either result is correct.
@@ -72,6 +78,8 @@ Race and winner:
 | Linked row arrives before status shows it | Same as above, then the row appears | `testLinkedRowAppearsOnRefresh` |
 | Allow… fails | Existing `couldNotChange` error, shown in the sheet like on the row | reuse `MobileSettingsModelTests` grant-failure case on the shared view |
 | Daemon restarts between contacts | Per-device times not yet saved are lost (at most one cycle); the stored ones stay | `TestSavePhoneContactPerDevice` (Go, hub package) |
+| Contact save fails (busy, disk) | Nothing written (one transaction); saved times unchanged, next cycle retries | `TestSavePhoneContactRetriesAfterFailure` |
+| Device id in another case than stored | `COLLATE NOCASE` matches the row | `TestSavePhoneContactMatchesIdCaseInsensitively` (state package) |
 | Re-link | Grants shown before Link match what the hub keeps | `PairingSheetGrantsTests.testRelinkShowsStoredGrants`; Go: new `link` test `TestARelinkKeepsGrantsAndRefreshesFacts` (typing/permissions/start-sessions kept, `model`/`app_version` rewritten), beside `TestChatGrant_SurvivesRelink` |
 | Older hub without the new fields | Lines absent, nothing breaks (`decodeIfPresent`) | `MobileHubCLI` decoding test with the old JSON |
 | Older phone with no `app_version` | Part left out | Go device-record test with empty `AppVersion` |
@@ -89,13 +97,14 @@ Race and winner:
 
 ## Tasks
 
-1. **Go: hub facts.** Migration 00021, writers in `LinkDevice`/device record/`savePhoneContact`, `Contact(device, at)`, `hub status --json` fields `model`, `app_version`, `last_contact_at`, `work_alerts_off`, `sas` line `typing_requested`; tests above. `go test ./internal/hub/... ./cmd -run 'Hub'`.
-2. **Swift: status lines.** Decode the new fields in `MobileHubCLI`, add the Work alerts and "In touch" lines to the phone row; tests. Depends on: Task 1 (field names only).
-3. **Swift: pairing sheet.** Extract the grant grid into a shared view, read-only box on `sas`, live box on `linked`; tests. Depends on: Task 2.
-4. **Docs.** `docs/guide` Mobile page, `docs/features/go-hub.md` (new columns, `Contact` signature), `docs/features/README.md` summary line. Depends on: Tasks 1–3.
+1. **Go: hub facts.** Migration 00021, writers in `LinkDevice`/device record/`savePhoneContact` (`SavePhoneContacts`), `Contact(device, at)`, `hub status --json` fields `model`, `app_version`, `last_contact_at`, `work_alerts_off`, `sas` line `typing_requested`; tests above. Checks: `go test ./internal/hub/... ./cmd -run 'Hub'`, `make lint-diff`. Depends on: none.
+2. **Swift: status lines.** Decode the new fields in `MobileHubCLI`, add the Work alerts and "In touch" lines to the phone row; tests. Design shots: extend the Settings phone-row shots in `WatchtowerDesktop/Tests/DesignShots/DesignShotCatalog.swift` (wide and `-narrow`), look at them light and dark with `make desktop-shots DESKTOP_SHOTS=<dir>`. Checks: `make test-swift FILTER='MobileSettings|MobileHubCLI'`, `make lint-swift`. Depends on: Task 1 (field names only).
+3. **Swift: pairing sheet.** Extract the grant grid into a shared view, read-only box on `sas`, live box on `linked`; tests. Design shots: new `mobilePairingSAS`, `mobilePairingSASRelink`, `mobilePairingLinked` (each with `-narrow`), checked light and dark with `make desktop-shots`. Checks: `make test-swift FILTER='MobilePairing|MobileSettings|PairingSheetGrants'`, `make lint-swift`. Depends on: Task 2.
+4. **Docs.** `docs/guide` Mobile page, `docs/features/go-hub.md` (new columns, `Contact` signature), `docs/features/README.md` summary line. Checks: `go test ./docs/guide` (8 KB page cap). Depends on: Tasks 1–3.
 
 ## Out of scope
 
 - Setting grants before Link (D5).
 - Push health itself (#2837).
+- Phone-related settings that live on other tabs: Meetings (iPhone recordings start private), System → Workbench (the agent a phone start runs), the Diagnostics sheet and the Watchman hand-over. The owner's answer to ask #2414 narrowed the work to the pairing sheet and the phone's grants (D1, D2); these stay where they are.
 - Showing these lines on the phone.
