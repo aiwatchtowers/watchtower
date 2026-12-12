@@ -37,6 +37,10 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     public struct Plan: Codable, Equatable, Sendable {
         /// "claude" or "codex".
         public let provider: String
+        /// The product's name on screens ("Claude"), as the hub's registry gives it.
+        public let title: String
+        /// The tool that spends the plan on the Mac ("Claude Code").
+        public let tool: String
         /// "ok", "off", "unavailable" or "error".
         public let state: String
         /// A public reason code ("not_fetched", "unsupported_auth", "storage", …), "" with `ok`.
@@ -52,6 +56,8 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
 
         public init(
             provider: String,
+            title: String,
+            tool: String,
             state: String,
             reason: String = "",
             plan: String = "",
@@ -61,6 +67,8 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
             limitsMore: Int = 0
         ) {
             self.provider = provider
+            self.title = title
+            self.tool = tool
             self.state = state
             self.reason = reason
             self.plan = plan

@@ -132,6 +132,8 @@ type usagePayload struct {
 
 type usagePlan struct {
 	Provider    string       `json:"provider"`
+	Title       string       `json:"title"` // product name on screens, from the planusage registry
+	Tool        string       `json:"tool"`  // the tool that spends the plan
 	State       string       `json:"state"` // ok | off | unavailable | error
 	Reason      string       `json:"reason"`
 	Plan        string       `json:"plan"`
@@ -220,7 +222,7 @@ func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) 
 // plan is one provider's entry: PublicStatus' state, reason, plan, fetch
 // time and limits, never its LastError or Breakdown.
 func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePlan {
-	out := usagePlan{Provider: provider, Limits: []usageLimit{}}
+	out := usagePlan{Provider: provider, Title: planusage.SourceTitle(provider), Tool: planusage.SourceTool(provider), Limits: []usageLimit{}}
 	st, err := planusage.ReadStatus(s.o.DB, provider, enabled, now)
 	s.logChange("plan:"+provider, err, "hub slices: usage: reading the %s plan limits: %v", provider)
 	switch {

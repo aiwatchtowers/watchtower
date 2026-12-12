@@ -101,7 +101,10 @@ public enum UsagePresentation {
             let parts = ["Limits as of \(time(oldestFetch(shown, s), c))"] + shown.map(shortForm)
             return ("◔ " + parts.joined(separator: " · "), .stale)
         }
-        let claudeFresh = fresh.contains { $0.provider == claude }
+        // A plan that marks primary windows (Claude today) leads with its long
+        // form; plans without them shorten to one number beside it, and keep
+        // the long form when no fresh plan marks any.
+        let primaryFresh = fresh.contains(where: hasPrimary)
         let anyReached = fresh.contains { reachedLimit($0) != nil }
         var parts: [String] = []
         for plan in shown {
@@ -111,7 +114,7 @@ public enum UsagePresentation {
                 var part = "\(name(plan)) \(reachedName(reached, in: plan)) \(reached.percent)%"
                 if let reset = reached.resetsAt, reset > c.now { part += " · resets \(clock(reset, c))" }
                 parts.append(part)
-            } else if plan.provider == claude || !claudeFresh {
+            } else if hasPrimary(plan) || !primaryFresh {
                 parts.append(longForm(plan))
             } else {
                 parts.append("\(name(plan)) \(mostRestrictive(plan, c.now)?.percent ?? 0)%")
@@ -211,13 +214,15 @@ public enum UsagePresentation {
 
     // MARK: - Providers
 
-    private static let claude = "claude"
-
-    /// The providers with numbers, Claude first. None while plan limits are off.
+    /// The providers with numbers, in the hub's order. None while plan limits are off.
     private static func shownPlans(_ s: UsageSnapshot) -> [UsageSnapshot.Plan] {
         guard s.plansEnabled else { return [] }
-        let ok = s.plans.filter { $0.state == "ok" }
-        return ok.filter { $0.provider == claude } + ok.filter { $0.provider != claude }
+        return s.plans.filter { $0.state == "ok" }
+    }
+
+    /// Whether the provider marks its most telling windows as primary.
+    private static func hasPrimary(_ p: UsageSnapshot.Plan) -> Bool {
+        p.limits.contains(where: \.primary)
     }
 
     private static func isStale(_ p: UsageSnapshot.Plan, _ c: UsageContext) -> Bool {
@@ -229,18 +234,10 @@ public enum UsagePresentation {
         plans.compactMap(\.fetchedAt).min() ?? s.generatedAt
     }
 
-    private static func name(_ p: UsageSnapshot.Plan) -> String {
-        switch p.provider {
-        case "claude": "Claude"
-        case "codex": "Codex"
-        default: p.provider.prefix(1).uppercased() + p.provider.dropFirst()
-        }
-    }
+    private static func name(_ p: UsageSnapshot.Plan) -> String { p.title }
 
     /// The tool that signs in on the Mac, for the "doesn't apply" copy.
-    private static func tool(_ p: UsageSnapshot.Plan) -> String {
-        p.provider == claude ? "Claude Code" : name(p)
-    }
+    private static func tool(_ p: UsageSnapshot.Plan) -> String { p.tool }
 
     /// The first limit at 100 % among the most telling ones; nil when none is reached.
     private static func reachedLimit(_ p: UsageSnapshot.Plan) -> UsageSnapshot.Limit? {
@@ -257,11 +254,11 @@ public enum UsagePresentation {
     }
 
     /// A fresh provider's tile number: a reached limit's percent first, so the
-    /// number agrees with the red tone; else Claude's highest primary window
-    /// and Codex's most restrictive limit.
+    /// number agrees with the red tone; else the highest primary window when
+    /// the provider marks any (Claude), the most restrictive limit otherwise (Codex).
     private static func tilePercent(_ p: UsageSnapshot.Plan, _ now: Date) -> Int {
         if let reached = reachedLimit(p) { return reached.percent }
-        return p.provider == claude ? shortPercent(p) : mostRestrictive(p, now)?.percent ?? 0
+        return hasPrimary(p) ? shortPercent(p) : mostRestrictive(p, now)?.percent ?? 0
     }
 
     /// How the 100 % form names a reached limit: its window ("5h", "week") when

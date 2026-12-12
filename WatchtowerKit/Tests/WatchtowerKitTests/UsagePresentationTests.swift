@@ -34,7 +34,7 @@ final class UsagePresentationTests: XCTestCase {
     private func claude(
         fetched: Date?, session: Int = 42, reset: Date? = nil, projection: String = "", hitAt: Date? = nil
     ) -> Plan {
-        Plan(provider: "claude", state: "ok", plan: "Max", fetchedAt: fetched, limits: [
+        Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", plan: "Max", fetchedAt: fetched, limits: [
             self.session(session, reset: reset ?? at(16, 30), projection: projection, hitAt: hitAt),
             Limit(key: "weekly_all", label: "Weekly", windowMins: 10_080, percent: 61, resetsAt: at(9, 0, day: 14),
                   primary: true),
@@ -51,11 +51,12 @@ final class UsagePresentationTests: XCTestCase {
             limits.append(Limit(key: "codex_week", label: "Weekly", windowMins: 10_080, percent: week,
                                 resetsAt: at(11, 0, day: 17)))
         }
-        return Plan(provider: "codex", state: "ok", plan: "Pro", fetchedAt: fetched, limits: limits)
+        return Plan(provider: "codex", title: "Codex", tool: "Codex", state: "ok", plan: "Pro", fetchedAt: fetched, limits: limits)
     }
 
     private func unavailable(_ provider: String, _ reason: String) -> Plan {
-        Plan(provider: provider, state: "unavailable", reason: reason, fetchedAt: nil)
+        let (title, tool) = provider == "claude" ? ("Claude", "Claude Code") : ("Codex", "Codex")
+        return Plan(provider: provider, title: title, tool: tool, state: "unavailable", reason: reason, fetchedAt: nil)
     }
 
     private func period(
@@ -158,7 +159,7 @@ final class UsagePresentationTests: XCTestCase {
 
     func testAwayTowerShowsAsOfUntoned() {
         // Mockup 1b: Claude's highest primary limit reads 42 %.
-        let plan = Plan(provider: "claude", state: "ok", fetchedAt: at(14, 5),
+        let plan = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", fetchedAt: at(14, 5),
                         limits: [session(42, reset: at(16, 30))])
         let away = context(now: at(14, 10), away: true)
         let s = snapshot([plan, codex(fetched: at(14, 5))])
@@ -230,16 +231,16 @@ final class UsagePresentationTests: XCTestCase {
     }
 
     func testErrorAndOffProviderCards() {
-        let error = Plan(provider: "codex", state: "error", reason: "timeout", fetchedAt: nil)
+        let error = Plan(provider: "codex", title: "Codex", tool: "Codex", state: "error", reason: "timeout", fetchedAt: nil)
         XCTAssertEqual(UsagePresentation.providerCard(error, context()).statusLine,
                        "Couldn't read Codex limits on the Mac (timeout). The Mac retries on its own.")
-        let off = Plan(provider: "claude", state: "off", fetchedAt: nil)
+        let off = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "off", fetchedAt: nil)
         XCTAssertEqual(UsagePresentation.providerCard(off, context()).statusLine,
                        "Plan limits are off on the Mac (Feature Manager).")
     }
 
     func testFreshCardRowsAndMore() {
-        let plan = Plan(provider: "claude", state: "ok", plan: "Max", fetchedAt: at(13, 58),
+        let plan = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", plan: "Max", fetchedAt: at(13, 58),
                         limits: claude(fetched: nil, session: 86).limits, limitsMore: 2)
         let card = UsagePresentation.providerCard(plan, context())
         XCTAssertEqual(card.title, "Claude")
@@ -252,7 +253,7 @@ final class UsagePresentationTests: XCTestCase {
     }
 
     func testLimitWithoutResetHasNoResetText() {
-        let plan = Plan(provider: "claude", state: "ok", fetchedAt: at(13, 58), limits: [
+        let plan = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", fetchedAt: at(13, 58), limits: [
             session(42, reset: nil),
             Limit(key: "weekly_all", label: "Weekly", windowMins: 10_080, percent: 61, resetsAt: at(9, 0, day: 14),
                   primary: true),
@@ -261,7 +262,8 @@ final class UsagePresentationTests: XCTestCase {
         let rows = UsagePresentation.providerCard(plan, context()).rows
         XCTAssertEqual(rows.map(\.resetText), [nil, "Resets Mon 09:00", "Resets 16:30"])
         // At 100 % without a reset time the line drops "· resets".
-        let reached = Plan(provider: "claude", state: "ok", fetchedAt: at(13, 58), limits: [session(100, reset: nil)])
+        let reached = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", fetchedAt: at(13, 58),
+                           limits: [session(100, reset: nil)])
         assertLine(snapshot([reached]), nil, "◔ Claude 5h 100%", .critical)
     }
 
@@ -450,7 +452,7 @@ final class UsagePresentationTests: XCTestCase {
     }
 
     func testMostRestrictivePicksTheEarliestHit() {
-        let codex = Plan(provider: "codex", state: "ok", fetchedAt: at(13, 58), limits: [
+        let codex = Plan(provider: "codex", title: "Codex", tool: "Codex", state: "ok", fetchedAt: at(13, 58), limits: [
             Limit(key: "a", label: "5 hours", windowMins: 300, percent: 20, resetsAt: at(17, 10),
                   projectionState: "will_hit", hitAt: at(16, 50)),
             Limit(key: "b", label: "5 hours · Spark", windowMins: 300, percent: 10, resetsAt: at(17, 10),
@@ -475,13 +477,27 @@ final class UsagePresentationTests: XCTestCase {
         XCTAssertNil(UsagePresentation.spendCard(built14, period: "7d", later)?.countedSince)
     }
 
+    func testUnknownProviderReadsByItsDataNotItsName() {
+        // No name check: a plan without primary limits takes the most restrictive one, whatever it is called.
+        let acme = Plan(provider: "acme", title: "Acme", tool: "Acme CLI", state: "ok", fetchedAt: at(13, 58), limits: [
+            Limit(key: "a_5h", label: "5 hours", windowMins: 300, percent: 18, resetsAt: at(17, 10)),
+            Limit(key: "a_day", label: "Daily", windowMins: 1_440, percent: 9, resetsAt: at(0, 0, day: 13))
+        ])
+        assertLine(snapshot([claude(fetched: at(13, 58)), acme]), nil,
+                   "◔ Claude 5h 42% · week 61% · Acme 18% · today $3.20", .normal)
+        XCTAssertEqual(tile(snapshot([acme])).0, "Acme 18%")
+        let missing = Plan(provider: "acme", title: "Acme", tool: "Acme CLI", state: "unavailable",
+                           reason: "cli_missing", fetchedAt: nil)
+        XCTAssertEqual(UsagePresentation.providerCard(missing, context()).statusLine, "Acme CLI isn't installed on the Mac.")
+    }
+
     func testElapsedResetIsLeftOutOfTheLine() {
         let s = snapshot([claude(fetched: at(13, 58), session: 100, reset: at(13, 30)), codex(fetched: at(13, 58))])
         assertLine(s, nil, "◔ Claude 5h 100% · Codex 18%", .critical)
     }
 
     func testReachedSecondaryLimitNamesItselfAndDrivesTheTile() {
-        let plan = Plan(provider: "claude", state: "ok", fetchedAt: at(13, 58), limits: [
+        let plan = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", fetchedAt: at(13, 58), limits: [
             session(42, reset: at(16, 30)),
             Limit(key: "weekly_all", label: "Weekly", windowMins: 10_080, percent: 61, resetsAt: at(9, 0, day: 14),
                   primary: true),

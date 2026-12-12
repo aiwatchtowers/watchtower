@@ -26,6 +26,9 @@ final class UsageSnapshotTests: XCTestCase {
         let claude = try XCTUnwrap(snapshot.plans.first { $0.provider == "claude" })
         XCTAssertEqual(claude.state, "ok")
         XCTAssertEqual(claude.plan, "Max")
+        XCTAssertEqual(claude.title, "Claude")
+        XCTAssertEqual(claude.tool, "Claude Code")
+        XCTAssertEqual(snapshot.plans.map(\.provider), ["claude", "codex"])
         XCTAssertNil(claude.planClipped)
         let session = try XCTUnwrap(claude.limits.first { $0.key == "session" })
         XCTAssertEqual(session.percent, 42)
@@ -40,6 +43,8 @@ final class UsageSnapshotTests: XCTestCase {
         let codex = try XCTUnwrap(snapshot.plans.first { $0.provider == "codex" })
         XCTAssertEqual(codex.state, "unavailable")
         XCTAssertEqual(codex.reason, "not_fetched")
+        XCTAssertEqual(codex.title, "Codex")
+        XCTAssertEqual(codex.tool, "Codex")
         XCTAssertNil(codex.fetchedAt)
         XCTAssertTrue(codex.limits.isEmpty)
 
@@ -71,7 +76,8 @@ final class UsageSnapshotTests: XCTestCase {
     func testClippedFlagsAndMissingSpendDecode() throws {
         let json = """
         {"schema":1,"generated_at":1797084060,"plans_enabled":true,"spend":null,"spend_error":"failed",
-         "plans":[{"provider":"codex","state":"ok","reason":"","plan":"Pro…","plan_clipped":true,"fetched_at":1797084000,
+         "plans":[{"provider":"codex","title":"Codex","tool":"Codex","state":"ok","reason":"",
+           "plan":"Pro…","plan_clipped":true,"fetched_at":1797084000,
            "limits_more":3,"limits":[{"key":"abc~0123abcd","key_clipped":true,"label":"Long…","label_clipped":true,
              "window_mins":null,"percent":7,"resets_at":null,"primary":false,"projection_state":"","hit_at":null}]}],
          "future_field":"ignored"}

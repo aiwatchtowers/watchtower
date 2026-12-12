@@ -16,6 +16,8 @@ type subscriptionRow struct {
 	ordinaryUsageAllowed *bool
 }
 type subscriptionSource struct {
+	title            string // the product's name on screens: "Claude"
+	tool             string // the tool that spends it: "Claude Code"
 	identityRequired bool
 	load             func(ReadStore) (subscriptionRow, error)
 	normalize        func(WindowLimit) WindowLimit
@@ -25,6 +27,8 @@ type subscriptionSource struct {
 var subscriptionSourceOrder = []string{"claude", "codex"}
 var subscriptionSources = map[string]subscriptionSource{
 	"claude": {
+		title: "Claude",
+		tool:  "Claude Code",
 		load: func(store ReadStore) (subscriptionRow, error) {
 			status, err := store.GetPlanUsageStatus()
 			return subscriptionRow{status: status, identityKnown: true}, err
@@ -37,6 +41,8 @@ var subscriptionSources = map[string]subscriptionSource{
 		},
 	},
 	"codex": {
+		title:            "Codex",
+		tool:             "Codex",
 		identityRequired: true,
 		load: func(store ReadStore) (subscriptionRow, error) {
 			row, err := store.GetCodexPlanUsageStatus()
@@ -54,6 +60,24 @@ var subscriptionSources = map[string]subscriptionSource{
 
 // Sources returns the stable public subscription order, without exposing the registry.
 func Sources() []string { return append([]string(nil), subscriptionSourceOrder...) }
+
+// SourceTitle is a subscription's product name on screens ("Claude"); an
+// unknown source reads as its own name.
+func SourceTitle(name string) string {
+	if src, ok := subscriptionSources[name]; ok {
+		return src.title
+	}
+	return name
+}
+
+// SourceTool is the tool that spends a subscription ("Claude Code"); an
+// unknown source reads as its own name.
+func SourceTool(name string) string {
+	if src, ok := subscriptionSources[name]; ok {
+		return src.tool
+	}
+	return name
+}
 
 // HasSource validates a subscription product, not an AI transport.
 func HasSource(name string) bool { _, ok := subscriptionSources[name]; return ok }
