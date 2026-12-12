@@ -109,7 +109,11 @@ final class LiveSlack01GuardTests: XCTestCase {
         // Reads its own `inbox_tuning` conversations' titles for the picker (the
         // composed `ai query` child writes the title); never Live Slack
         // (claude.ai connectors and Codex apps are main-surface only).
-        "InboxTuningChatSurface.swift": "Inbox Tune chat, its own conversations' titles for the picker"
+        "InboxTuningChatSurface.swift": "Inbox Tune chat, its own conversations' titles for the picker",
+        // The goal chat's id and which messages are Watchman's notes (ids and
+        // `client_key` only, never message text); the panel only names the column.
+        "WatchmanGoalQueries.swift": "the goal chat's id and Watchman's note keys, no text",
+        "WatchmanGoalPanel.swift": "comment only"
     ]
 
     /// A new Swift file that touches the chat tables must either apply the mark
