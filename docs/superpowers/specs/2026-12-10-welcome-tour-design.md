@@ -167,7 +167,8 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - Role stories with Mac/iPhone per step and a "what you saved" ending; abstract copy, no invented specifics. — conversation
 - Developer story — ask #1232; Product manager story — ask #1235; Team lead story — ask #1239.
 
-- The spec was approved without comments on its open points, so each takes the option the spec recommends: the bundled local page in a `WKWebView` with a native toolbar; database encryption badged **Planned** until it ships, and the privacy page's Relay line corrected first; existing installs follow the new-install rule; hidden modules stay dimmed; the **Open** targets as listed; the catalog's stories stay below the role stories, each reviewed one by one. — ask #1246
+- The spec was approved without comments on its open points, so each takes the option the spec recommends, except how to build the screen, which is being discussed with the owner and recorded separately: database encryption badged **Planned** until it ships, and the privacy page's Relay line corrected first; existing installs follow the new-install rule; hidden modules stay dimmed; the **Open** targets as listed; the catalog's stories stay below the role stories. — ask #1246
+- The eight catalog stories are retold like the role stories, each with something at stake (a promise forgotten, a duplicate fix, a debate already decided), times, Mac/iPhone, source chips and a saved scoreboard; approved one by one: asks #1240, #1243, #1245, #1247, #1248, #1249, #1250, #1251. Their text lives in `docs/design/mockups/welcome-tour/stories/`.
 
 ### Builder's calls (the owner confirms or overturns them in review)
 
