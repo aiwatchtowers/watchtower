@@ -202,7 +202,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                 items: (0..<items).map {
                     OrchestratorWatchmanItem(id: Int64(100 + $0), source: "item", at: at, kind: "ask",
                                              state: "done", outcome: "answered", question: "Use EUR?", choice: "yes",
-                                             rationale: "", parkReason: "", decision: "", why: "")
+                                             rationale: "", parkReason: "", unsure: false, decision: "", why: "")
                 })
         }
     }
@@ -232,6 +232,25 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         await vm.ok(30)
         let written = await writes.all
         XCTAssertEqual(written, [.ok(30)])
+    }
+
+    /// A check nobody ran is cleared from the console (the Inbox no longer lists checks).
+    func testCheckNobodyRanOffersMarkDone() async throws {
+        let writes = WriteLog()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { write in await writes.add(write); return true }
+        let check = WatchmanItem(id: 31, workbenchID: 1, sessionID: 62, kind: "check", question: "Run the e2e?",
+                                 unsure: false, createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), checks: [check])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: actions)
+        let vm = try model(world([]), journal: journal)
+        await journal.load()
+        XCTAssertEqual(journal.feedState(31)?.canMarkDone, true)
+
+        await vm.markDone(31)
+        let written = await writes.all
+        XCTAssertEqual(written, [.checkDone(31)])
     }
 
     // MARK: - Confirm
@@ -684,7 +703,8 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         let vm = try model(world([group]), journal: journal)
         await vm.reload()
         let header = try XCTUnwrap(vm.group(group))
-        XCTAssertEqual(header.summary, "Watchman decided 1 · 1 unsure")
+        // Journalled unsure, but no decision yet: "unsure" counts among the decided only (the phone's rule too).
+        XCTAssertEqual(header.summary, "Watchman decided 1")
         XCTAssertEqual(header.items[1].state?.canJudge, false)
     }
 
@@ -694,12 +714,53 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         var group = watchman(items: 1, at: "2026-12-10T11:40:00Z")
         group.watchman?.items.append(OrchestratorWatchmanItem(
             id: 7, source: "decision", at: "2026-12-10T11:41:00Z", kind: "", state: "", outcome: "",
-            question: "", choice: "", rationale: "", parkReason: "", decision: "Keep EUR", why: "Billing is EUR"))
+            question: "", choice: "", rationale: "", parkReason: "", unsure: false, decision: "Keep EUR", why: "Billing is EUR"))
         let vm = try model(world([group]))
         await vm.reload()
         let header = try XCTUnwrap(vm.group(group))
         XCTAssertEqual(header.summary, "Watchman decided 2")
         XCTAssertNil(header.items[1].state, "a logged decision is not judged")
+    }
+
+    /// A stall's park is journalled unsure (D43) but is no decision: it is not counted unsure.
+    func testParkedItemIsNotCountedUnsure() async throws {
+        let parked = WatchmanItem(id: 100, workbenchID: 1, sessionID: 62, kind: "ask", outcome: "parked",
+                                  unsure: true, parkReason: "the agent stopped",
+                                  createdAt: Self.date("2026-12-10T09:30:00Z"))
+        let journal = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: Self.date("2026-12-10T00:00:00Z"), waiting: [parked])], deciding: []) },
+            now: { Self.date("2026-12-10T12:00:00Z") }, calendar: Self.calendar, actions: .none)
+        var group = watchman(items: 1, at: "2026-12-10T11:40:00Z")
+        group.watchman?.items[0].outcome = "parked"
+        group.watchman?.items[0].parkReason = "the agent stopped"
+        group.watchman?.items[0].unsure = true
+        let vm = try model(world([group]), journal: journal)
+        await vm.reload()
+        XCTAssertEqual(try XCTUnwrap(vm.group(group)).summary, "parked — the agent stopped")
+    }
+
+    /// A group with no session names its target as one, not as a session number.
+    func testTargetOnlyGroupSaysTarget() async throws {
+        var group = watchman(items: 1, at: "2026-12-10T11:40:00Z")
+        group.watchman?.sessionID = 0
+        group.watchman?.targetID = 42
+        group.watchman?.sessionTitle = "Billing"
+        let vm = try model(world([group]))
+        await vm.reload()
+        XCTAssertEqual(try XCTUnwrap(vm.group(group)).title, "target #42 Billing")
+    }
+
+    /// A failed or cut-off reply says so under its text.
+    func testFailedReplyHasANote() {
+        func message(_ role: String, _ status: String) -> OrchestratorMessageEntry {
+            OrchestratorMessageEntry(messageID: 1, role: role, text: "Partly", status: status, turnID: "t")
+        }
+        XCTAssertEqual(OrchestratorFeedViewModel.messageNote(message("assistant", "error")),
+                       OrchestratorFeedViewModel.answerFailed)
+        XCTAssertEqual(OrchestratorFeedViewModel.messageNote(message("assistant", "partial")),
+                       OrchestratorFeedViewModel.answerCut)
+        XCTAssertNil(OrchestratorFeedViewModel.messageNote(message("assistant", "complete")))
+        XCTAssertNil(OrchestratorFeedViewModel.messageNote(message("user", "error")))
     }
 
     func testOwnerBubbleStaysInTheColumn() {
@@ -711,6 +772,10 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertEqual(OrchestratorFeedViewModel.argsLines("{\"session_id\":63,\"text\":\"Stop now\"}"),
                        ["session id: 63", "text: Stop now"])
         XCTAssertEqual(OrchestratorFeedViewModel.argsLines(""), [])
+        // An undo's setting change reads as "key: from → value" ("" = the default).
+        XCTAssertEqual(OrchestratorFeedViewModel.argsLines(
+            "{\"action_id\":7,\"setting\":{\"key\":\"auto_merge\",\"from\":\"all\",\"value\":\"\"}}"),
+                       ["action id: 7", "auto merge: all → default"])
     }
 
     func testSetupEditShowsDiff() async throws {
@@ -758,7 +823,7 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
                     sessionID: 62, targetID: 0, sessionTitle: "Build billing", day: "2026-12-10",
                     items: [OrchestratorWatchmanItem(id: 30, source: "item", at: "2026-12-10T09:30:00Z", kind: "ask",
                                                      state: "done", outcome: outcome, question: "Use EUR?",
-                                                     choice: "yes", rationale: "", parkReason: "", decision: "",
+                                                     choice: "yes", rationale: "", parkReason: "", unsure: false, decision: "",
                                                      why: "")])
             }
         }

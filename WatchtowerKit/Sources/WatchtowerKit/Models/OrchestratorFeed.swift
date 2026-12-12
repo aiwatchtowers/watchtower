@@ -56,31 +56,41 @@ public struct OrchestratorRecord: Equatable, Sendable {
 /// The chat's Now paragraph.
 public struct OrchestratorNow: Decodable, Equatable, Sendable {
     public let body: String
+    /// The event it was built after ("after #5 finished"); "" = none named.
+    public let trigger: String
     /// When it was built, as the tower wrote it; "" = never.
     public let builtAt: String
     public let error: String
     /// Background AI is paused: the paragraph is not rebuilt by itself (D16).
     public let paused: Bool
+    /// The feed has an event at or after `builtAt`: the paragraph is behind it.
+    public let stale: Bool
 
-    public init(body: String, builtAt: String, error: String = "", paused: Bool = false) {
+    public init(
+        body: String, builtAt: String, trigger: String = "", error: String = "", paused: Bool = false, stale: Bool = false
+    ) {
         self.body = body
+        self.trigger = trigger
         self.builtAt = builtAt
         self.error = error
         self.paused = paused
+        self.stale = stale
     }
 
     enum CodingKeys: String, CodingKey {
-        case body
+        case body, trigger
         case builtAt = "built_at"
-        case error, paused
+        case error, paused, stale
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        trigger = try c.decodeIfPresent(String.self, forKey: .trigger) ?? ""
         builtAt = try c.decodeIfPresent(String.self, forKey: .builtAt) ?? ""
         error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
         paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        stale = try c.decodeIfPresent(Bool.self, forKey: .stale) ?? false
     }
 
     public var builtAtDate: Date? { OrchestratorTime.parse(builtAt) }
@@ -326,6 +336,8 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
         public let choice: String
         public let rationale: String
         public let parkReason: String
+        /// The twin was not sure (`watchman_items.unsure`); false on a logged decision.
+        public let unsure: Bool
         public let decision: String
         public let why: String
 
@@ -340,6 +352,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
             choice: String = "",
             rationale: String = "",
             parkReason: String = "",
+            unsure: Bool = false,
             decision: String = "",
             why: String = ""
         ) {
@@ -353,6 +366,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
             self.choice = choice
             self.rationale = rationale
             self.parkReason = parkReason
+            self.unsure = unsure
             self.decision = decision
             self.why = why
         }
@@ -360,7 +374,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case id, source, at, kind, state, outcome, question, choice, rationale
             case parkReason = "park_reason"
-            case decision, why
+            case unsure, decision, why
         }
 
         public init(from decoder: Decoder) throws {
@@ -376,13 +390,22 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
             choice = try text(.choice)
             rationale = try text(.rationale)
             parkReason = try text(.parkReason)
+            unsure = try c.decodeIfPresent(Bool.self, forKey: .unsure) ?? false
             decision = try text(.decision)
             why = try text(.why)
         }
 
-        /// An unsure finished decision: OK / Correct… are the owner's, on the Mac only (D21).
-        public var isUnsure: Bool { outcome == "unsure" || state == "unsure" }
-        public var isParked: Bool { state == "parked" }
+        /// A twin item it settled (the Mac's `WatchmanFeedbackQueries.isTwinDecision`: finished, not a check,
+        /// answered, approved or sent back), or a decision it logged.
+        public var isDecided: Bool {
+            source == "decision"
+                || (state == "done" && kind != "check" && ["answered", "approved", "changes"].contains(outcome))
+        }
+        /// An unsure decision: OK / Correct… are the owner's, on the Mac only (D21). Every item is journalled
+        /// unsure (D43), so only a decision counts.
+        public var isUnsure: Bool { unsure && isDecided }
+        /// Parked: `outcome = 'parked'`, whatever its state (the item stays `done`).
+        public var isParked: Bool { outcome == "parked" }
     }
 
     /// 0 = items of no session.

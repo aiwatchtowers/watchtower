@@ -96,6 +96,9 @@ func TestOrchestratorTurnOrigin_StalePhone(t *testing.T) {
 		{OriginMac, "", OriginMac},
 		{OriginPhone, now.Add(-9 * time.Minute).Format(time.RFC3339), OriginPhone},
 		{OriginPhone, now.Add(-11 * time.Minute).Format(time.RFC3339), OriginStale},
+		// A fractional send time just inside the window still acts.
+		{OriginPhone, now.Add(-10*time.Minute + 50*time.Millisecond).Format(time.RFC3339Nano), OriginPhone},
+		{OriginPhone, now.Add(-10*time.Minute - 50*time.Millisecond).Format(time.RFC3339Nano), OriginStale},
 		{OriginPhone, "", OriginStale},
 		{OriginPhone, "yesterday", OriginStale},
 		{"", "", ""},

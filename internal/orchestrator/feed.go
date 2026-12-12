@@ -118,8 +118,11 @@ type WatchmanItemEntry struct {
 	Choice     string    `json:"choice"`
 	Rationale  string    `json:"rationale"`
 	ParkReason string    `json:"park_reason"`
-	Decision   string    `json:"decision"`
-	Why        string    `json:"why"`
+	// Unsure: the twin was not sure (watchman_items.unsure); OK / Correct…
+	// are owed on the Mac. Always false on a decision.
+	Unsure   bool   `json:"unsure"`
+	Decision string `json:"decision"`
+	Why      string `json:"why"`
 }
 
 // MergeEntry is a merge waiting for the owner, shown while it is armed.
@@ -325,14 +328,14 @@ func feedActions(ctx context.Context, d *db.DB, wb, conv int64, cutoff time.Time
 // day.
 func feedWatchman(ctx context.Context, d *db.DB, wb int64, cutoff time.Time, since string) ([]Entry, error) {
 	rows, err := d.QueryContext(ctx, `SELECT x.id, x.source, x.session_id, x.target_id, COALESCE(s.title, ''), x.at, x.kind, x.state,
-			x.outcome, x.question, x.choice, x.rationale, x.park_reason, x.decision, x.why
+			x.outcome, x.question, x.choice, x.rationale, x.park_reason, x.unsure, x.decision, x.why
 		FROM (
 			SELECT id, 'item' AS source, COALESCE(session_id, 0) AS session_id, COALESCE(target_id, 0) AS target_id,
 				COALESCE(decided_at, created_at) AS at,
-				kind, state, outcome, question, choice, rationale, park_reason, '' AS decision, '' AS why
+				kind, state, outcome, question, choice, rationale, park_reason, unsure, '' AS decision, '' AS why
 			FROM watchman_items WHERE workbench_id = ?
 			UNION ALL
-			SELECT id, 'decision', COALESCE(session_id, 0), COALESCE(target_id, 0), created_at, '', '', '', '', '', '', '', decision, why
+			SELECT id, 'decision', COALESCE(session_id, 0), COALESCE(target_id, 0), created_at, '', '', '', '', '', '', '', 0, decision, why
 			FROM session_decisions WHERE workbench_id = ? AND decided_by = 'watchman'
 		) x LEFT JOIN terminal_sessions s ON s.id = x.session_id AND s.`+db.NotDeletingSQL+`
 		WHERE x.at >= ?
@@ -348,7 +351,7 @@ func feedWatchman(ctx context.Context, d *db.DB, wb int64, cutoff time.Time, sin
 		var session, target int64
 		var title, at string
 		if err := rows.Scan(&it.ID, &it.Source, &session, &target, &title, &at, &it.Kind, &it.State, &it.Outcome, &it.Question,
-			&it.Choice, &it.Rationale, &it.ParkReason, &it.Decision, &it.Why); err != nil {
+			&it.Choice, &it.Rationale, &it.ParkReason, &it.Unsure, &it.Decision, &it.Why); err != nil {
 			return nil, fmt.Errorf("reading a twin item of workbench %d: %w", wb, err)
 		}
 		if it.At, err = parseStamp(at); err != nil {

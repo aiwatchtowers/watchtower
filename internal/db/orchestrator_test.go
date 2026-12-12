@@ -142,6 +142,29 @@ func TestOrchestratorRetention_DeletesOlder(t *testing.T) {
 	assert.Equal(t, 1, actions, "agent_actions is the audit")
 }
 
+// TestOrchestratorRetention_FractionalKeyAtCutoffStays: a turn key stored
+// with a fraction half a second after a whole-second cutoff is not older than
+// the cutoff, and neither is its message, so both stay ("…:00.5Z" sorts before
+// "…:00Z" as a string, which once pruned the key first).
+func TestOrchestratorRetention_FractionalKeyAtCutoffStays(t *testing.T) {
+	d := openTestDB(t)
+	cutoff := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	at := cutoff.Add(500 * time.Millisecond)
+	conv := insertChatConversation(t, d, OrchestratorContextType, "1")
+	msg := insertChatMessage(t, d, conv, "user", "edge", float64(at.UnixNano())/1e9)
+	tx, err := d.Begin()
+	require.NoError(t, err)
+	require.NoError(t, InsertOrchestratorTurnTx(tx, "hub-edge", conv, msg, OrchestratorTurnAccess{}, at))
+	require.NoError(t, tx.Commit())
+
+	n, err := d.DeleteOrchestratorHistoryBefore(context.Background(), cutoff)
+	require.NoError(t, err)
+	assert.EqualValues(t, 0, n)
+	msgs, turns, _ := retentionState(t, d)
+	assert.Equal(t, []string{"edge"}, msgs)
+	assert.Equal(t, []string{"hub-edge"}, turns, "the key lives as long as its message")
+}
+
 // A real conversation is a parent chain (each message's parent is the one
 // before it), and parent_id cascades: the sweep must not take the fresh tail
 // with the old head.

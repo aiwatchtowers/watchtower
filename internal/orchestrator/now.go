@@ -116,6 +116,24 @@ func NowDue(ctx context.Context, d *db.DB, wb int64, now time.Time) (trigger str
 	return nowTrigger(kind, ref, status), true, nil
 }
 
+// NowStale reports whether workbench wb has an event at or after builtAt,
+// the paragraph's build time as stored: the paragraph is behind the feed
+// (the Mac's stale line, OrchestratorFeedQueries.newestNowEvent). An empty
+// or unreadable builtAt is never stale: there is no paragraph to age.
+func NowStale(ctx context.Context, d *db.DB, wb int64, builtAt string) (bool, error) {
+	built := parseNowTime(builtAt)
+	if built.IsZero() {
+		return false, nil
+	}
+	var stale bool
+	err := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (`+nowEvents+`) WHERE julianday(at) >= julianday(:built))`,
+		sql.Named("wb", wb), sql.Named("built", built.UTC().Format(time.RFC3339Nano))).Scan(&stale)
+	if err != nil {
+		return false, fmt.Errorf("reading workbench %d's events since its Now: %w", wb, err)
+	}
+	return stale, nil
+}
+
 // agentSessionsOf is workbench ?'s agent sessions not being deleted.
 const agentSessionsOf = `FROM terminal_sessions s WHERE s.project_id = ? AND s.kind IN ('claude', 'codex') AND s.` + db.NotDeletingSQL
 

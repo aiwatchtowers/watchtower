@@ -32,6 +32,15 @@ enum WatchmanSegmentText {
     static let interrupted = "interrupted — result unknown"
     static let refreshing = "Refreshing…"
     static let paused = "paused"
+    /// The compose turn lock refuses a second send while a turn runs (`turn_running`).
+    static let turnRunning = "A turn is running — send when it finishes"
+    /// Now lags: an event that rebuilds it came after the paragraph.
+    static func stale(_ time: String) -> String {
+        "Summary from \(time) — the feed below has newer events. Refresh to update."
+    }
+
+    /// "parked — why" (`outcome = 'parked'`, whatever its state).
+    static func parked(_ reason: String) -> String { reason.isEmpty ? "parked" : "parked — \(reason)" }
     static let today = "Today"
     static let yesterday = "Yesterday"
 
@@ -202,6 +211,8 @@ struct WatchmanSegmentState: Equatable {
 
     struct NowCard: Equatable {
         let time: String
+        /// "Now · 14:02, after #5 finished".
+        let header: String
         let body: String
         /// The stale or failed build's line, or "paused".
         let line: String?
@@ -215,6 +226,8 @@ struct WatchmanSegmentState: Equatable {
         let folded: Bool
         let summary: String
         let rows: [Row]
+        /// A folded day's Confirms still owed, drawn under its line.
+        var pinned: [Row] = []
     }
 
     enum Row: Equatable, Identifiable {
@@ -324,6 +337,8 @@ struct WatchmanSegmentState: Equatable {
     let clearSending: Bool
     let clearFailure: String?
     let turnRunning: Bool
+    /// Why Send waits; nil while it can send.
+    var sendLine: String? { turnRunning ? WatchmanSegmentText.turnRunning : nil }
     /// The next take-back undo window that closes: the view redraws then.
     let nextUndoDeadline: Date?
 
@@ -349,9 +364,17 @@ struct WatchmanSegmentState: Equatable {
         let refresh = inputs.taps.last { $0.command == .nowRefresh && $0.workbenchID == inputs.workbenchID }
         now = (chat?.now).map { now in
             let time = now.builtAtDate.map { $0.formatted(date: .omitted, time: .shortened) } ?? ""
-            let line: String? = now.paused ? WatchmanSegmentText.paused : (now.error.isEmpty ? nil : now.error)
+            let meta = [time, now.trigger].filter { !$0.isEmpty }.joined(separator: ", ")
+            let line: String? = if now.paused {
+                WatchmanSegmentText.paused
+            } else if !now.error.isEmpty {
+                now.error
+            } else {
+                now.stale ? WatchmanSegmentText.stale(time) : nil
+            }
             return NowCard(
-                time: time, body: now.body, line: line, refreshing: refresh.map { !$0.state.isFailed } ?? false,
+                time: time, header: meta.isEmpty ? "Now" : "Now · \(meta)", body: now.body, line: line,
+                refreshing: refresh.map { !$0.state.isFailed } ?? false,
                 refreshFailure: refresh?.state.failure)
         }
         let clear = inputs.taps.last { $0.command == .clear && $0.workbenchID == inputs.workbenchID }
@@ -399,27 +422,42 @@ struct WatchmanSegmentState: Equatable {
         var order: [String] = []
         var byDay: [String: [OrchestratorEntry]] = [:]
         var cleared: [OrchestratorEntry] = []
+        // Cleared actions folded apart still count in their day's line, as the tower counts them.
+        var clearedEvents: [String: Int] = [:]
         let pairs = entries.compactMap { entry -> (Int64, OrchestratorAction)? in
             if case let .action(action) = entry.body { (action.actionID, action) } else { nil }
         }
         let actions = Dictionary(pairs) { first, _ in first }
         for entry in entries {
-            // Clear chat keeps the actions as the audit: folded apart from the conversation.
-            if case let .action(action) = entry.body, action.cleared {
+            let day = entry.day(calendar: inputs.calendar)
+            // Clear chat keeps the actions as the audit: folded apart from the conversation. A Confirm still owed
+            // stays in its day.
+            if case let .action(action) = entry.body, action.cleared, action.status != "pending" {
                 cleared.append(entry)
+                clearedEvents[day, default: 0] += 1
                 continue
             }
-            let day = entry.day(calendar: inputs.calendar)
             if byDay[day] == nil { order.append(day) }
             byDay[day, default: []].append(entry)
         }
         var days = order.map { key -> Day in
             let dayEntries = byDay[key] ?? []
             let messages = dayEntries.filter { if case .message = $0.body { true } else { false } }.count
+            // A group counts each of its items: the tower's count.
+            let events = dayEntries.reduce(clearedEvents[key] ?? 0) { sum, entry in
+                switch entry.body {
+                case .message: sum
+                case let .watchman(group): sum + group.items.count
+                default: sum + 1
+                }
+            }
             let rows = dayEntries.map { row($0, inputs: inputs, actions: actions) }
+            let folded = key != today && !inputs.openDays.contains(key)
+            let owed = rows.filter { if case let .action(action) = $0 { action.confirm != nil } else { false } }
             return Day(
-                id: key, title: title(key, today: today, inputs: inputs), folded: key != today && !inputs.openDays.contains(key),
-                summary: WatchmanSegmentText.daySummary(events: dayEntries.count - messages, messages: messages), rows: rows)
+                id: key, title: title(key, today: today, inputs: inputs), folded: folded,
+                summary: WatchmanSegmentText.daySummary(events: events, messages: messages), rows: rows,
+                pinned: folded ? owed : [])
         }
         if !cleared.isEmpty {
             days.insert(Day(
@@ -539,27 +577,30 @@ struct WatchmanSegmentState: Equatable {
     }
 
     private static func groupRow(_ id: String, _ group: OrchestratorWatchmanGroup) -> GroupRow {
-        let parked = group.items.last { $0.isParked }
+        // The tower's words: an unsure decision is one of the decided; a park is no decision and never unsure.
+        let decided = group.items.filter(\.isDecided).count
         let unsure = group.items.filter(\.isUnsure).count
-        let decided = group.items.count - unsure - group.items.filter(\.isParked).count
-        let summary: String
-        if let parked {
-            summary = "parked · \(parked.parkReason)"
-        } else {
-            summary = "decided \(decided)" + (unsure > 0 ? " · \(unsure) unsure" : "")
-        }
-        let title = group.sessionID > 0 ? "#\(group.sessionID) \(group.sessionTitle)" : group.sessionTitle
+        var parts: [String] = []
+        if decided > 0 { parts.append("Watchman decided \(decided)") }
+        if unsure > 0 { parts.append("\(unsure) unsure") }
+        parts += group.items.filter(\.isParked).map { WatchmanSegmentText.parked($0.parkReason) }
+        let summary = parts.joined(separator: " · ")
+        // A group with no session is a target's: say so, or its number reads as a session's.
+        let number = group.sessionID > 0 ? "#\(group.sessionID)" : group.targetID > 0 ? "target #\(group.targetID)" : ""
+        let title = number.isEmpty ? group.sessionTitle : "\(number) \(group.sessionTitle)".trimmingCharacters(in: .whitespaces)
         let items = group.items.map { item in
             let text: String
             if item.isParked {
-                text = "parked — \(item.parkReason)"
+                text = WatchmanSegmentText.parked(item.parkReason)
             } else {
                 let what = [item.question, item.decision.isEmpty ? item.choice : item.decision].filter { !$0.isEmpty }
                 text = what.isEmpty ? item.kind : what.joined(separator: " → ")
             }
             return GroupRow.Item(id: "\(item.source)-\(item.id)", text: text, decideElsewhere: item.isUnsure)
         }
-        return GroupRow(id: id, sessionID: group.sessionID, title: title, summary: summary, parked: parked != nil, items: items)
+        return GroupRow(
+            id: id, sessionID: group.sessionID, title: title, summary: summary, parked: group.items.contains(where: \.isParked),
+            items: items)
     }
 
     private static func mergeRow(_ id: String, _ merge: OrchestratorMerge, inputs: Inputs) -> MergeRow {

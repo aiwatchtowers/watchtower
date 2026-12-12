@@ -229,7 +229,9 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 		if t.Grants != "" {
 			args = append(args, "--turn-grants", t.Grants)
 		}
-		args = append(args, "--turn-sent-at", t.SentAt.UTC().Format(time.RFC3339))
+		// RFC3339Nano: a send time cut to the second ages the turn (TurnOrigin
+		// parses both forms).
+		args = append(args, "--turn-sent-at", t.SentAt.UTC().Format(time.RFC3339Nano))
 	}
 	return args
 }

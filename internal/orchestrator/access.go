@@ -43,7 +43,7 @@ func TurnOrigin(origin, sentAt string, now time.Time) string {
 	if origin != OriginPhone {
 		return origin
 	}
-	sent, err := time.Parse(time.RFC3339, sentAt)
+	sent, err := time.Parse(time.RFC3339, sentAt) // accepts a fraction too (RFC3339Nano)
 	if err != nil || now.Sub(sent) > PhoneTurnMaxAge {
 		return OriginStale
 	}

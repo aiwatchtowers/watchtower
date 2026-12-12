@@ -207,6 +207,24 @@ func TestOrchestratorFeed_SessionlessItemsFoldByTarget(t *testing.T) {
 	assert.Equal(t, a, entries[0].Watchman.TargetID)
 }
 
+// The phone reads unsure from the feed: the Mac reads it from the journal.
+func TestOrchestratorFeed_ItemsCarryUnsure(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	sure := newItem(t, d, wb, 0, "Sure?", at(0, 10, 0, 0))
+	unsure := newItem(t, d, wb, 0, "Unsure?", at(0, 11, 0, 0))
+	exec(t, d, `UPDATE watchman_items SET unsure = 0 WHERE id = ?`, sure)
+	exec(t, d, `UPDATE watchman_items SET unsure = 1 WHERE id = ?`, unsure)
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	got := map[int64]bool{}
+	for _, it := range entries[0].Watchman.Items {
+		got[it.ID] = it.Unsure
+	}
+	assert.Equal(t, map[int64]bool{sure: false, unsure: true}, got)
+}
+
 func TestOrchestratorFeed_FinishedMergeHasNoCard(t *testing.T) {
 	d := db.OpenTestDB(t)
 	wb := newWorkbench(t, d)

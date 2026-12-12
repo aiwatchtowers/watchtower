@@ -639,6 +639,13 @@ final class OrchestratorFeedViewModel {
         setItemError(itemID, await journal.undo(itemID))
     }
 
+    /// Mark done on a check nobody ran (the Inbox lists only Waiting for you since the journal moved here).
+    func markDone(_ itemID: Int64) async {
+        itemErrors[itemID] = nil
+        await journal.markDone(itemID)
+        await journal.load()
+    }
+
     /// The item's last OK / Undo failure (or Undo's "nothing reopened").
     func itemError(_ itemID: Int64) -> String? {
         itemErrors[itemID]
@@ -659,7 +666,11 @@ final class OrchestratorFeedViewModel {
             $0.source == "decision"
                 || WatchmanFeedbackQueries.isTwinDecision(state: $0.state, kind: $0.kind, outcome: $0.outcome)
         }.count
-        let unsure = items.filter { $0.state?.unsure == true }.count
+        // Every item is journalled unsure (D43), a park included: count it among the twin's decisions only.
+        let unsure = items.filter {
+            $0.state?.unsure == true
+                && WatchmanFeedbackQueries.isTwinDecision(state: $0.item.state, kind: $0.item.kind, outcome: $0.item.outcome)
+        }.count
         var parts: [String] = []
         if decided > 0 { parts.append("Watchman decided \(decided)") }
         if unsure > 0 { parts.append("\(unsure) unsure") }
@@ -669,8 +680,9 @@ final class OrchestratorFeedViewModel {
         if let first = times.first, let last = times.last {
             span = clock(first) == clock(last) ? clock(first) : "\(clock(first))–\(clock(last))"
         }
-        let number = group.sessionID > 0 ? group.sessionID : group.targetID
-        let title = number > 0 ? "#\(number) \(group.sessionTitle)".trimmingCharacters(in: .whitespaces) : group.sessionTitle
+        // A group with no session is a target's: say so, or its number reads as a session's.
+        let number = group.sessionID > 0 ? "#\(group.sessionID)" : group.targetID > 0 ? "target #\(group.targetID)" : ""
+        let title = number.isEmpty ? group.sessionTitle : "\(number) \(group.sessionTitle)".trimmingCharacters(in: .whitespaces)
         let judgeable = items.contains { $0.state?.canJudge == true }
         return OrchestratorSessionGroup(
             id: entry.id, sessionID: group.sessionID, title: title, summary: parts.joined(separator: " · "),
@@ -731,6 +743,19 @@ final class OrchestratorFeedViewModel {
         return (object["session_id"] as? NSNumber)?.int64Value
     }
 
+    static let answerFailed = "The Watchman could not answer. Check what this turn did before you send it again."
+    static let answerCut = "The answer was cut off."
+
+    /// The line under a reply that failed or stopped part-way; nil for the owner's words and a whole reply.
+    static func messageNote(_ message: OrchestratorMessageEntry) -> String? {
+        guard message.role != "user" else { return nil }
+        switch message.status {
+        case "error": return answerFailed
+        case "partial": return answerCut
+        default: return nil
+        }
+    }
+
     /// A held call's arguments as "key: value" lines, for the Confirm card.
     static func argsLines(_ json: String) -> [String] {
         guard let data = json.data(using: .utf8),
@@ -739,6 +764,11 @@ final class OrchestratorFeedViewModel {
         }
         return object.keys.sorted().map { key in
             let value = object[key]
+            // An undo's setting change (the tower fills it in): "key: from → value", "" being the default.
+            if key == "setting", let change = value as? [String: Any], let name = change["key"] as? String {
+                func side(_ text: Any?) -> String { (text as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "default" }
+                return "\(name.replacingOccurrences(of: "_", with: " ")): \(side(change["from"])) → \(side(change["value"]))"
+            }
             let text: String
             if let string = value as? String {
                 text = string

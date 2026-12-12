@@ -337,9 +337,14 @@ func (s *orchestratorSource) chatFields(ctx context.Context, wb int64, p *orches
 	if err != nil {
 		return err //nolint:wrapcheck // names the workbench
 	}
+	stale, err := orchestrator.NowStale(ctx, s.d, wb, now.BuiltAt)
+	if err != nil {
+		return err //nolint:wrapcheck // names the workbench
+	}
 	paused := s.o.Paused != nil && s.o.Paused()
 	p.ConversationID, p.TurnRunning = &conv, &running
-	p.Now = &orchestratorNow{Body: now.Body, BuiltAt: now.BuiltAt, Error: now.Error, Paused: paused}
+	p.Now = &orchestratorNow{Body: now.Body, Trigger: now.Trigger, BuiltAt: now.BuiltAt, Error: now.Error,
+		Paused: paused, Stale: stale}
 	return nil
 }
 
@@ -356,10 +361,15 @@ type orchestratorPayload struct {
 }
 
 type orchestratorNow struct {
-	Body    string `json:"body"`
+	Body string `json:"body"`
+	// Trigger is the event the paragraph was built after (the card's
+	// "Now · 14:02, after #5 finished").
+	Trigger string `json:"trigger"`
 	BuiltAt string `json:"built_at"`
 	Error   string `json:"error"`
 	Paused  bool   `json:"paused"`
+	// Stale: an event of the feed at or after BuiltAt (the Mac's rule).
+	Stale bool `json:"stale"`
 }
 
 // orchestratorEntry is a feed entry with args_sha256 inside a pending action.

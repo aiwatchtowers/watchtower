@@ -174,7 +174,7 @@ struct WatchmanSegmentContent: View {
     private func nowCard(_ now: WatchmanSegmentState.NowCard) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack {
-                Text("Now · \(now.time)").font(TypeScale.kind).foregroundStyle(.secondary)
+                Text(now.header).font(TypeScale.kind).foregroundStyle(.secondary)
                 Spacer()
                 if state.chatTaps {
                     Button(now.refreshing ? WatchmanSegmentText.refreshing : WatchmanSegmentText.refresh) {
@@ -206,6 +206,10 @@ struct WatchmanSegmentContent: View {
                 Text("▸ \(day.title) · \(day.summary)").font(TypeScale.meta).foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
+            // A Confirm still owed is never folded away.
+            ForEach(day.pinned) { row in
+                rowView(row, proxy: proxy)
+            }
         } else {
             if day.folded {
                 Button {
@@ -424,6 +428,9 @@ struct WatchmanSegmentContent: View {
                 if let failure = state.clearFailure {
                     Text(failure).font(TypeScale.meta).foregroundStyle(.red)
                 }
+                if let line = state.sendLine {
+                    Text(line).font(TypeScale.meta).foregroundStyle(.secondary)
+                }
                 HStack(spacing: Spacing.regular) {
                     // An older tower without the Watchman chat record takes no Clear chat.
                     if state.chatTaps { moreMenu }
@@ -436,7 +443,8 @@ struct WatchmanSegmentContent: View {
                     } label: {
                         Image(systemName: "arrow.up.circle.fill").font(.title2).accessibilityLabel("Send")
                     }
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    // The draft stays while a turn runs: a send now would be refused `turn_running`.
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.sendLine != nil)
                 }
             }
             .padding(.horizontal, Spacing.large)

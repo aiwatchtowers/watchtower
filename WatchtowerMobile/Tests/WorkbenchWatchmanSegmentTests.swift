@@ -46,7 +46,7 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         let groups = read.days.flatMap(\.rows).compactMap { if case let .group(row) = $0 { row } else { nil } }
         let billing = try? XCTUnwrap(groups.first { $0.sessionID == 57 })
         XCTAssertEqual(billing?.title, "#57 feature/billing")
-        XCTAssertEqual(billing?.summary, "decided 3 · 1 unsure")
+        XCTAssertEqual(billing?.summary, "Watchman decided 4 · 1 unsure", "the tower's words: an unsure decision is one of the decided")
         XCTAssertEqual(billing?.items.filter(\.decideElsewhere).map(\.text), ["Drop the v1 tables?"])
         let coaches = read.days.flatMap(\.rows).compactMap { if case let .coach(row) = $0 { row } else { nil } }
         XCTAssertEqual(coaches.map(\.title), ["Run the linter before review"])
@@ -669,6 +669,80 @@ final class WorkbenchWatchmanSegmentTests: XCTestCase {
         let read = state(Fixture.inputs(client: client))
         XCTAssertFalse(messages(read).contains { $0.text == "elsewhere" })
         XCTAssertFalse(read.clearSending)
+    }
+
+    private func groups(_ state: WatchmanSegmentState) -> [WatchmanSegmentState.GroupRow] {
+        state.days.flatMap(\.rows).compactMap { if case let .group(row) = $0 { row } else { nil } }
+    }
+
+    /// A park is journalled unsure like every item (D43): it reads "parked — why", never "unsure", and is no decision.
+    func testParkedGroupIsNotUnsure() throws {
+        let onboarding = try XCTUnwrap(groups(state(Fixture.inputs())).first { $0.sessionID == 56 })
+        XCTAssertEqual(onboarding.summary, "parked — main is yours")
+        XCTAssertTrue(onboarding.parked)
+        XCTAssertEqual(onboarding.items.map(\.decideElsewhere), [false])
+        XCTAssertEqual(onboarding.items.map(\.text), ["parked — main is yours"])
+    }
+
+    /// A group with no session is a target's: its number says so.
+    func testTargetOnlyGroupSaysTarget() {
+        let log = Fixture.record([Fixture.group(1, at: "2026-12-12T13:40:00Z", session: 0, title: "Billing", items: [Fixture.item(5)])])
+        XCTAssertEqual(groups(state(Fixture.inputs(log: log, chat: nil))).first?.title, "target #3 Billing")
+    }
+
+    /// A day's line counts each journal item as an event, as the tower does — not one per group.
+    func testDaySummaryCountsItems() {
+        let log = Fixture.record([
+            Fixture.group(1, at: "2026-12-11T16:00:00Z", session: 55, title: "feature/search",
+                          items: [Fixture.item(1), Fixture.item(2), Fixture.item(3)])
+        ])
+        let read = state(Fixture.inputs(log: log))
+        XCTAssertEqual(read.days.first?.summary, "3 events, 1 message")
+    }
+
+    /// Clear chat folds the done actions away; a Confirm still owed stays in its day, and a folded day pins it.
+    func testPendingConfirmIsNeverFolded() throws {
+        let chat = Fixture.record([
+            Fixture.action(1, at: "2026-12-11T12:00:00Z", tool: "set_setting", status: "pending", sha: "abc", cleared: true),
+            Fixture.action(2, at: "2026-12-11T12:05:00Z", result: #"{"line":"Restarted #59"}"#, cleared: true),
+            Fixture.action(3, at: "2026-12-12T13:00:00Z", tool: "set_setting", status: "pending", sha: "def", cleared: true),
+            Fixture.message(4, at: "2026-12-12T13:58:00Z", text: "and now?")
+        ], chat: true)
+        let read = state(Fixture.inputs(log: nil, chat: chat))
+        func ids(_ rows: [WatchmanSegmentState.Row]) -> [Int64] {
+            rows.compactMap { if case let .action(action) = $0 { action.actionID } else { nil } }
+        }
+        let cleared = try XCTUnwrap(read.days.first { $0.id == WatchmanSegmentState.clearedDayID })
+        XCTAssertEqual(ids(cleared.rows), [2])
+        let yesterday = try XCTUnwrap(read.days.first { $0.id == "2026-12-11" })
+        XCTAssertTrue(yesterday.folded)
+        XCTAssertEqual(ids(yesterday.rows), [1])
+        XCTAssertEqual(ids(yesterday.pinned), [1], "a folded day still shows the Confirm owed")
+        XCTAssertEqual(yesterday.summary, "2 events, 0 messages", "the day counts its cleared actions too")
+        XCTAssertEqual(ids(rows(read)), [3], "today keeps its owed Confirm in place")
+        XCTAssertEqual(read.days.first { $0.id == "2026-12-12" }?.pinned.count, 0, "an open day pins nothing")
+    }
+
+    /// Now's header names what rebuilt it; an event after the paragraph says it lags.
+    func testNowTriggerAndStale() throws {
+        let card = #"{"body":"Two sessions run.","built_at":"2026-12-12T14:00:00Z","trigger":"after #5 finished","#
+            + #""error":"","paused":false,"stale":true}"#
+        let now = try XCTUnwrap(state(Fixture.inputs(chat: Fixture.record([], chat: true, now: card))).now)
+        let time = try XCTUnwrap(OrchestratorTime.parse("2026-12-12T14:00:00Z")).formatted(date: .omitted, time: .shortened)
+        XCTAssertEqual(now.header, "Now · \(time), after #5 finished")
+        XCTAssertEqual(now.line, "Summary from \(time) — the feed below has newer events. Refresh to update.")
+        let fresh = card.replacingOccurrences(of: #""stale":true"#, with: #""stale":false"#)
+        XCTAssertNil(try XCTUnwrap(state(Fixture.inputs(chat: Fixture.record([], chat: true, now: fresh))).now).line)
+        let failed = card.replacingOccurrences(of: #""error":"""#, with: #""error":"timeout""#)
+        XCTAssertEqual(try XCTUnwrap(state(Fixture.inputs(chat: Fixture.record([], chat: true, now: failed))).now).line, "timeout",
+                       "a failed build outranks the lag")
+    }
+
+    /// A send while a turn runs would be refused `turn_running`: Send waits, with the line, and the draft stays.
+    func testSendWaitsForTheRunningTurn() {
+        let running = state(Fixture.inputs(chat: Fixture.record([], chat: true, turnRunning: true)))
+        XCTAssertEqual(running.sendLine, "A turn is running — send when it finishes")
+        XCTAssertNil(state(Fixture.inputs()).sendLine)
     }
 }
 

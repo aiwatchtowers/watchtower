@@ -90,8 +90,10 @@ type OrchestratorWatchmanItem struct {
 	Choice     string `json:"choice"`
 	Rationale  string `json:"rationale"`
 	ParkReason string `json:"park_reason"`
-	Decision   string `json:"decision"`
-	Why        string `json:"why"`
+	// Unsure: the twin was not sure; always false on a decision.
+	Unsure   bool   `json:"unsure"`
+	Decision string `json:"decision"`
+	Why      string `json:"why"`
 }
 
 // OrchestratorMergeEntry is a merge waiting for the owner.

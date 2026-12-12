@@ -26,6 +26,13 @@ package struct OrchestratorMergeCardText: Equatable, Sendable {
     package let command: String?
     package let buttons: [Button]
 
+    /// The PR's own address from the card (https only); nil sends Open PR to the checkout's origin.
+    package static func prURL(_ card: OrchestratorMergeCard) -> URL? {
+        guard let text = card.prurl, let url = URL(string: text), url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
     package init(_ entry: OrchestratorMergeEntry) {
         let card = entry.card
         if !entry.ask.isEmpty {

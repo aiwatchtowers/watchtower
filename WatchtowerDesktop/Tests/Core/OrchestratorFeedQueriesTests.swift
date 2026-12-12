@@ -85,6 +85,18 @@ final class OrchestratorFeedQueriesTests: XCTestCase {
             ask: ask))
     }
 
+    /// Open PR goes to the PR's own address (a fork's upstream included) before the checkout's origin.
+    func testOpenPRUsesTheCardsURL() {
+        func card(_ url: String?) -> OrchestratorMergeCard {
+            OrchestratorMergeCard(pr: 12, prurl: url, base: "main", branch: "b", title: "t", hasCI: true)
+        }
+        XCTAssertEqual(OrchestratorMergeCardText.prURL(card("https://github.com/upstream/acme/pull/12")),
+                       URL(string: "https://github.com/upstream/acme/pull/12"))
+        XCTAssertNil(OrchestratorMergeCardText.prURL(card(nil)))
+        XCTAssertNil(OrchestratorMergeCardText.prURL(card("")))
+        XCTAssertNil(OrchestratorMergeCardText.prURL(card("file:///etc/passwd")))
+    }
+
     func testOwnerMergeCard() {
         // A PR: open it or say it is merged.
         let pr = card(pr: 12)

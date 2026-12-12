@@ -140,7 +140,7 @@ enum OrchestratorConsoleShotFixtures {
 
     private static func watchmanItem(_ id: Int64, at: String, question: String) -> OrchestratorWatchmanItem {
         OrchestratorWatchmanItem(id: id, source: "item", at: at, kind: "check", state: "done", outcome: "answered",
-                                 question: question, choice: "yes", rationale: "Matches the ledger.", parkReason: "",
+                                 question: question, choice: "yes", rationale: "Matches the ledger.", parkReason: "", unsure: false,
                                  decision: "", why: "")
     }
 

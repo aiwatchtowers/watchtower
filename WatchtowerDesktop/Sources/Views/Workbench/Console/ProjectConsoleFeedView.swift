@@ -59,6 +59,7 @@ enum OrchestratorFeedView {
     static let okTitle = "OK"
     static let correctTitle = "Correct…"
     static let retryTitle = "Retry"
+    static let markDoneTitle = WatchmanJournalCopy.markDone
     static let openSessionTitle = "Open session"
     static let openPRTitle = "Open PR"
     static let refreshTitle = "Refresh"
@@ -199,9 +200,14 @@ struct OrchestratorMessageView: View {
                     }
             }
         } else {
-            text
-                .padding(.vertical, Spacing.regular)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                text
+                if let note = OrchestratorFeedViewModel.messageNote(message) {
+                    Text(note).font(.caption).foregroundStyle(Tone.warning)
+                }
+            }
+            .padding(.vertical, Spacing.regular)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -399,6 +405,10 @@ struct OrchestratorSessionGroupView: View {
                 }
             }
         }
+        if state.canMarkDone {
+            Button(OrchestratorFeedView.markDoneTitle) { Task { await model.markDone(itemID) } }
+                .buttonStyle(.kitSecondary)
+        }
         if state.canUndo {
             Button(OrchestratorFeedView.undoTitle) { Task { await model.undoItem(itemID) } }
                 .buttonStyle(.kitQuiet)
@@ -451,7 +461,7 @@ struct OrchestratorMergeView: View {
     @ViewBuilder private func button(_ button: OrchestratorMergeCardText.Button, command: String?) -> some View {
         switch button {
         case .openPR(let number):
-            if let url = pullRequestURL(folder, number) {
+            if let url = OrchestratorMergeCardText.prURL(merge.card) ?? pullRequestURL(folder, number) {
                 Link(OrchestratorFeedView.openPRTitle, destination: url).buttonStyle(.kitSecondary)
             }
         case .iMergedIt:

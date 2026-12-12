@@ -148,8 +148,8 @@ type OrchestratorTurnRecord struct {
 // access, in the transaction that stores the owner's message. created_at
 // keeps at's full precision (RFC 3339 with fractions): the MCP child judges
 // a phone turn's age at it, and a whole second would let a turn just over
-// ten minutes old keep its grants. It still sorts against a whole-second
-// cutoff to within that second (the pruning's string compare).
+// ten minutes old keep its grants. The pruning compares it as a time
+// (julianday), never as a string: "…:00.5Z" sorts before "…:00Z".
 func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID int64, access OrchestratorTurnAccess, at time.Time) error {
 	if _, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at, origin, grants, sent_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, turnID, conv, ownerMessageID, at.UTC().Format(time.RFC3339Nano),
@@ -237,7 +237,8 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE id IN (`+old+`)`, at, OrchestratorContextType); err != nil {
 			return fmt.Errorf("deleting old orchestrator messages: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE created_at < ?`, orchestratorTime(cutoff)); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE julianday(created_at) < julianday(?)`,
+			cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
 			return fmt.Errorf("deleting old orchestrator turns: %w", err)
 		}
 		return nil

@@ -2740,6 +2740,7 @@ public struct OrchestratorWatchmanItem: Codable, Hashable, Sendable {
     public var choice: String
     public var rationale: String
     public var parkReason: String
+    public var unsure: Bool
     public var decision: String
     public var why: String
 
@@ -2754,6 +2755,7 @@ public struct OrchestratorWatchmanItem: Codable, Hashable, Sendable {
         choice: String,
         rationale: String,
         parkReason: String,
+        unsure: Bool,
         decision: String,
         why: String
     ) {
@@ -2767,6 +2769,7 @@ public struct OrchestratorWatchmanItem: Codable, Hashable, Sendable {
         self.choice = choice
         self.rationale = rationale
         self.parkReason = parkReason
+        self.unsure = unsure
         self.decision = decision
         self.why = why
     }
@@ -2782,6 +2785,7 @@ public struct OrchestratorWatchmanItem: Codable, Hashable, Sendable {
         case choice
         case rationale
         case parkReason = "park_reason"
+        case unsure
         case decision
         case why
     }

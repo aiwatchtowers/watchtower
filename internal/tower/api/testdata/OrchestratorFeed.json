@@ -58,6 +58,37 @@
             "choice": "yes",
             "rationale": "the tests pass",
             "park_reason": "",
+            "unsure": true,
+            "decision": "",
+            "why": ""
+          },
+          {
+            "id": 10,
+            "source": "item",
+            "at": "2026-12-10T10:05:00Z",
+            "kind": "merge",
+            "state": "done",
+            "outcome": "parked",
+            "question": "Merge it?",
+            "choice": "",
+            "rationale": "",
+            "park_reason": "merging into main is yours",
+            "unsure": false,
+            "decision": "",
+            "why": ""
+          },
+          {
+            "id": 11,
+            "source": "item",
+            "at": "2026-12-10T10:10:00Z",
+            "kind": "ask",
+            "state": "done",
+            "outcome": "approved",
+            "question": "Approve the plan?",
+            "choice": "approve",
+            "rationale": "it covers the spec",
+            "park_reason": "",
+            "unsure": false,
             "decision": "",
             "why": ""
           }

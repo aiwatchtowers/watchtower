@@ -696,6 +696,8 @@ final class WatchmanJournalViewModel {
         var sendFailed = false
         var canUndo = false
         var undoing = false
+        /// Mark done is offered: a check Watchman passed on that nobody ran.
+        var canMarkDone = false
     }
 
     /// The item's feed state; nil when it is not in the journal's nights.
@@ -706,7 +708,8 @@ final class WatchmanJournalViewModel {
             canJudge: item.unsure && card.canJudge
                 && WatchmanFeedbackQueries.isTwinDecision(state: item.state, kind: item.kind, outcome: item.outcome),
             unsure: item.unsure, feedbackLine: card.feedbackLine,
-            sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing)
+            sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing,
+            canMarkDone: item.isCheckNobodyRan)
     }
 
     private func item(_ id: Int64) -> WatchmanItem? {

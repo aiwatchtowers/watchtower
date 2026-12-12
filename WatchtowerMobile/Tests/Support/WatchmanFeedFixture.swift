@@ -15,11 +15,13 @@ enum WatchmanFeedFixture {
         return calendar
     }
 
-    static func record(_ entries: [String], chat: Bool = false, now: String? = nil, more: Bool = false) -> OrchestratorRecord? {
+    static func record(
+        _ entries: [String], chat: Bool = false, now: String? = nil, more: Bool = false, turnRunning: Bool = false
+    ) -> OrchestratorRecord? {
         var head = #"{"workbench_id":7,"more":\#(more),"#
         if chat {
             let card = now ?? #"{"body":"Two sessions run; #57 waits for review.","built_at":"2026-12-12T14:02:00Z","error":"","paused":false}"#
-            head += #""conversation_id":12,"turn_running":false,"now":\#(card),"#
+            head += #""conversation_id":12,"turn_running":\#(turnRunning),"now":\#(card),"#
         }
         return OrchestratorRecord.decode(Data((head + #""entries":["# + entries.joined(separator: ",") + "]}").utf8))
     }
@@ -68,15 +70,17 @@ enum WatchmanFeedFixture {
     static func item(
         _ id: Int64,
         source: String = "item",
-        outcome: String = "decided",
-        state: String = "finished",
+        kind: String = "ask",
+        outcome: String = "answered",
+        state: String = "done",
+        unsure: Bool = false,
         question: String = "",
         decision: String = "",
         park: String = ""
     ) -> String {
         #"""
-        {"id":\#(id),"source":"\#(source)","kind":"question","state":"\#(state)","outcome":"\#(outcome)",
-        "question":"\#(question)","decision":"\#(decision)","park_reason":"\#(park)"}
+        {"id":\#(id),"source":"\#(source)","kind":"\#(kind)","state":"\#(state)","outcome":"\#(outcome)",
+        "unsure":\#(unsure),"question":"\#(question)","decision":"\#(decision)","park_reason":"\#(park)"}
         """#
     }
 
@@ -113,10 +117,10 @@ enum WatchmanFeedFixture {
             group(1, at: "2026-12-11T16:00:00Z", session: 55, title: "feature/search", items: [item(1)]),
             group(2, at: "2026-12-12T13:40:00Z", session: 57, title: "feature/billing", items: [
                 item(10, question: "Keep the old API?", decision: "Yes"), item(11, question: "Retry count", decision: "3"),
-                item(12, question: "Name the flag", decision: "billing_v2"), item(13, outcome: "unsure", question: "Drop the v1 tables?")
+                item(12, question: "Name the flag", decision: "billing_v2"), item(13, unsure: true, question: "Drop the v1 tables?")
             ]),
             group(3, at: "2026-12-12T13:50:00Z", session: 56, title: "feature/onboarding", items: [
-                item(20, state: "parked", park: "main is yours")
+                item(20, outcome: "parked", unsure: true, park: "main is yours")
             ])
         ])
     }

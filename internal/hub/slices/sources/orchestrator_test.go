@@ -224,6 +224,33 @@ func TestOrchestratorChatSlice_Fields(t *testing.T) {
 	}
 }
 
+// TestOrchestratorChatSlice_NowTriggerAndStale: the phone's Now card names
+// its trigger and says when the feed has an event at or after the build, as
+// the Mac's does (spec §4 item 1, §5).
+func TestOrchestratorChatSlice_NowTriggerAndStale(t *testing.T) {
+	fx := newOrchFx(t)
+	built := orchNow.Add(-time.Minute)
+	if err := fx.d.SaveOrchestratorNow(context.Background(), fx.wb, "Two sessions run.", "after #5 finished", built, nil); err != nil {
+		t.Fatal(err)
+	}
+	src := OrchestratorChat(fx.d, fx.opts(true))
+	_, p := record(t, src)
+	now := p["now"].(map[string]any)
+	if now["trigger"] != "after #5 finished" || now["stale"] != false {
+		t.Fatalf("fresh now %v", now)
+	}
+	// A twin item decided after the build, in a fraction of the same second's
+	// neighbour: the paragraph is behind the feed.
+	if _, err := fx.d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, created_at, decided_at)
+		VALUES (?, 'ask', 'ask', 1, 'done', 'answered', ?, ?)`, fx.wb,
+		built.Add(-time.Hour).Format(time.RFC3339), built.Add(500*time.Millisecond).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, p := record(t, src); p["now"].(map[string]any)["stale"] != true {
+		t.Fatalf("an event after the build: now %v", p["now"])
+	}
+}
+
 // TestOrchestratorChatSlice_NoRowsYet: a workbench with no chat and no Now
 // still has its record, every field present.
 func TestOrchestratorChatSlice_NoRowsYet(t *testing.T) {

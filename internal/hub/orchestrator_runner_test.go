@@ -38,7 +38,7 @@ func flagValue(argv []string, flag string) (string, bool) {
 // allow and typing) — an unreadable record as no --turn-grants at all, which
 // the binding reads as read-only, and the phone's send time; never mac.
 func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
-	sent := time.Date(2026, 12, 1, 9, 12, 0, 0, time.FixedZone("x", 3*3600))
+	sent := time.Date(2026, 12, 1, 9, 12, 0, 900_000_000, time.FixedZone("x", 3*3600))
 	type tc struct {
 		name    string
 		devices deviceReader
@@ -80,7 +80,7 @@ func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
 			if c.want == "" && ok || c.want != "" && grants != c.want {
 				t.Fatalf("--turn-grants %q (present %v), want %q", grants, ok, c.want)
 			}
-			if at, _ := flagValue(cmd.Args, "--turn-sent-at"); at != "2026-12-01T06:12:00Z" {
+			if at, _ := flagValue(cmd.Args, "--turn-sent-at"); at != "2026-12-01T06:12:00.9Z" { // the fraction kept: a cut one ages the turn
 				t.Fatalf("--turn-sent-at %q", at)
 			}
 		})
