@@ -322,22 +322,41 @@ func TestBashRules_WriterThenPathRefused(t *testing.T) {
 	}
 }
 
-// D8 verify round: every branch of namesPath, and the writers D8 sees.
+// D8 verify rounds: next to a writer, any argument word of another part
+// cards, except head/tail counts; the writers D8 sees.
 func TestBashRules_WriterThenPathBranches(t *testing.T) {
 	h := newBuiltinHome(t)
 	p := h.policy(h.repo, rule("Bash", "git checkout"), rule("Bash", "head"), rule("Bash", "grep"),
 		rule("Bash", "git diff"), rule("Bash", "git log"), rule("Bash", "cat"), rule("Bash", "ls"),
-		rule("Bash", "pwd"), rule("Bash", "echo"), rule("Bash", "make build"), rule("Bash", "tail"))
+		rule("Bash", "pwd"), rule("Bash", "echo"), rule("Bash", "make build"), rule("Bash", "tail"),
+		rule("Bash", "file"), rule("Bash", "du"), rule("Bash", "git blame"), rule("Bash", "git status"),
+		rule("Bash", "go test"), rule("Bash", "git grep"))
 	for _, line := range []string{
-		"git checkout evil && head -- -link",      // every word after "--" is a path
-		"git checkout evil && head -- -5",         // even one that reads as a count
-		"git checkout evil && head --file=x",      // "--opt=value"
-		"git checkout evil && grep -fpats",        // a glued value with no "/"
-		"git checkout evil && git diff -Oorder",   // a glued value with no "/", after a subcommand
-		"git checkout evil && ls -C/x",            // a glued value with a "/"
-		"git log --output=out.txt && cat a",       // git --output writes a file
-		"git log --outp out.txt && cat a",         // any abbreviation of it
-		"git diff --o=out.txt | head -3 && cat a", // down to "--o"
+		"git checkout evil && head -- -link",
+		"git checkout evil && head -- -5",
+		"git checkout evil && head --file=x",
+		"git checkout evil && grep -fpats",
+		"git checkout evil && git diff -Oorder",
+		"git checkout evil && ls -C/x",
+		"git checkout evil && grep -f5", // a digit option value is still a file
+		"git checkout evil && git diff -O5",
+		"git checkout evil && file -m5",
+		"git checkout evil && du -X5",
+		"git checkout evil && git blame -S5 --",
+		"git checkout evil && grep -f -5",
+		"git checkout evil && grep -f --x",
+		"git checkout evil && grep -f --",
+		"git checkout evil && grep -5", // only head and tail get the count exemption
+		"git checkout evil && grep -n 5",
+		"git checkout evil && head -n5 x",   // the count is exempt, the operand is not
+		"make build && git log --oneline",   // a bare option counts too
+		"git log --output=out.txt && cat a", // git --output writes a file
+		"git log --outp out.txt && cat a",   // any abbreviation of it
+		"git diff --o=out.txt | head -3 && cat a",
+		"git grep -Oecho foo && head a",  // git grep -O runs a program
+		"git grep -nOecho foo && head a", // in a short cluster
+		"git grep --open-files-in-pager=vi foo && head a",
+		"git grep --op foo && head a",
 	} {
 		d := p.Decide(bash(line))
 		if d.Verdict != Ask || d.AlwaysKeys != nil || !strings.Contains(d.Reason, "may change what a later path points to") {
@@ -345,16 +364,43 @@ func TestBashRules_WriterThenPathBranches(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"make build && head -n5", // a digits-only glued count names no path
-		"make build && tail -50",
-		"make build && head -c10 --", // nothing after "--"
-		"pwd && ls src",              // pwd changes no file
+		"go test ./... 2>&1 | tail -5",
+		"git log | head",
+		"make build && git status",
+		"make build && head -n5",
+		"make build && tail -n 5",
+		"make build && tail -c 10",
+		"make build && head -c10",
+		"pwd && ls",
+		"pwd && ls src", // pwd changes no file
 		"echo hi && cat a",
-		"git log --oneline && cat a", // --oneline is not an abbreviation of --output
+		"git log --oneline && cat a",       // --oneline is not an abbreviation of --output
+		"git log -- --output && cat a",     // after "--" it is a path, not the option
+		"git grep foo -- -Oecho && head a", // likewise for -O
 	} {
 		if d := p.Decide(bash(line)); d.Verdict != Allow {
 			t.Errorf("%q = %+v; want Allow", line, d)
 		}
+	}
+}
+
+// file -C / --compile writes a compiled magic file.
+func TestBashRules_FileCompileRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "file"))
+	for _, line := range []string{"file -C", "file -bC", "file -Cm x", "file --compile", "file --co", "file --c"} {
+		if d := p.Decide(bash(line)); d.Verdict == Allow || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a card with no Allow always", line, d)
+		}
+	}
+	// After "--" a word is an operand, not an option.
+	for _, line := range []string{"file -- -fixture", "file -- -Cx", "file -- --files-from=x"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+	if d := h.policy(h.repo).Decide(bash("file -- -fixture")); len(d.AlwaysKeys) != 1 || d.AlwaysKeys[0] != AlwaysKey("Bash", "file") {
+		t.Errorf("file -- -fixture offers %v; want the file key", d.AlwaysKeys)
 	}
 }
 

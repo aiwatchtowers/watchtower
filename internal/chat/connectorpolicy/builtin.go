@@ -101,31 +101,55 @@ func isReadOnly(pattern string) bool { return readOnlyPrograms[pattern] }
 // not count them as writers.
 var nonWriters = map[string]bool{"echo": true, "pwd": true, "which": true, "date": true, "df": true}
 
-// gitOutputPatterns are the read-only git patterns whose --output writes
-// a file (#2874 T3 refuses it for a rule).
-var gitOutputPatterns = map[string]bool{"git log": true, "git show": true, "git diff": true}
-
 // canWrite reports a part D8 counts as changing files: not read-only and
-// not a nonWriter, or a git log/show/diff with --output in any
-// abbreviation down to "--o".
+// not a nonWriter, or a read-only git pattern given an option that writes
+// a file or runs a program: --output on git log/show/diff, -O /
+// --open-files-in-pager on git grep (#2874 T3 refuses both for a rule).
+// Long options count in any abbreviation down to three bytes.
 func canWrite(p bashPart) bool {
-	if gitOutputPatterns[p.pattern] && slices.ContainsFunc(p.words[2:], func(w string) bool { return longOptionPrefix(w, "--output", 3) }) {
-		return true
+	opts := options(p.words[1:])
+	switch p.pattern {
+	case "git log", "git show", "git diff":
+		if slices.ContainsFunc(opts, func(w string) bool { return longOptionPrefix(w, "--output") }) {
+			return true
+		}
+	case "git grep":
+		if slices.ContainsFunc(opts, func(w string) bool {
+			return longOptionPrefix(w, "--open-files-in-pager") || shortCluster(w, 'O')
+		}) {
+			return true
+		}
 	}
 	return !isReadOnly(p.pattern) && !nonWriters[p.pattern]
 }
 
+// options returns the words before a "--": after it every word is an
+// operand, not an option.
+func options(words []string) []string {
+	if i := slices.Index(words, "--"); i >= 0 {
+		return words[:i]
+	}
+	return words
+}
+
 // longOptionPrefix reports a word GNU-style option parsing reads as opt:
-// opt or an abbreviation of it at least min bytes long, with or without
-// "=value" (an ambiguous abbreviation only loses Allow always).
-func longOptionPrefix(w, opt string, minLen int) bool {
+// opt or an abbreviation of it down to three bytes ("--o"), with or
+// without "=value" (an ambiguous abbreviation only loses Allow always).
+func longOptionPrefix(w, opt string) bool {
 	name, _, _ := strings.Cut(w, "=")
-	return len(name) >= minLen && strings.HasPrefix(opt, name)
+	return len(name) >= len("--x") && strings.HasPrefix(opt, name)
+}
+
+// shortCluster reports a single-dash word holding the short option letter
+// anywhere in it (-f, -bf, -flist): a cluster or a glued value may hide it,
+// and counting both only loses Allow always.
+func shortCluster(w string, letter byte) bool {
+	return len(w) > 1 && w[0] == '-' && w[1] != '-' && strings.IndexByte(w[1:], letter) >= 0
 }
 
 // writerBesidePath reports a line of several parts where one part can
-// change files (canWrite) and another part names a path (D8, ask #2442):
-// the first may move or relink what the second's path points to after the
+// change files (canWrite) and another part takes arguments (D8, ask
+// #2442): the first may move or relink a file the second reads after the
 // gate placed it, so no rule covers the line.
 func writerBesidePath(parts []bashPart) bool {
 	for i, w := range parts {
@@ -133,7 +157,7 @@ func writerBesidePath(parts []bashPart) bool {
 			continue
 		}
 		for j, p := range parts {
-			if j != i && namesPath(p.words) {
+			if j != i && hasArguments(p.words) {
 				return true
 			}
 		}
@@ -141,38 +165,39 @@ func writerBesidePath(parts []bashPart) bool {
 	return false
 }
 
-// digitCount is a short option's glued number (-5, -50, -n5, -c10): a
-// count, not a path.
-var digitCount = regexp.MustCompile(`^-[a-zA-Z]?[0-9]+$`)
+// headTailCount is a head/tail count glued to its option or alone: -5,
+// -n5, -c10.
+var headTailCount = regexp.MustCompile(`^-[nc]?[0-9]+$`)
 
-// namesPath reports a command whose operands may name a path, agreeing
-// with pathCandidates: any word after the program (and after a subcommand
-// program's subcommand) that is not an option, every word after "--", a
-// long option with "=value", and a short option with anything glued to its
-// letter (-fpats, -Oorder, -C/x) unless that is a count (-n5). A bare
-// option ("-l", "--stat", "-") names none, so "go test ./... | tail -5"
-// stays ruled.
-func namesPath(words []string) bool {
+// hasArguments reports a command with any word after its program (and
+// after a subcommand program's subcommand): which option takes a file is
+// not guessed (grep -f5, git diff -O5, du -X5 all name one). The one
+// exemption is a head/tail count (-5, -n5, -n 5, -c10, -c 10), so
+// "go test ./... 2>&1 | tail -5" stays ruled.
+func hasArguments(words []string) bool {
 	start := 1
 	if subcommandPrograms[words[0]] {
 		start = 2
 	}
 	rest := words[min(start, len(words)):]
-	for i, w := range rest {
+	if words[0] != "head" && words[0] != "tail" {
+		return len(rest) > 0
+	}
+	for i := 0; i < len(rest); i++ {
 		switch {
-		case w == "--":
-			return i+1 < len(rest)
-		case !strings.HasPrefix(w, "-"):
-			return true
-		case strings.HasPrefix(w, "--"):
-			if _, v, _ := strings.Cut(w, "="); v != "" {
-				return true
-			}
-		case len(w) > 2 && !digitCount.MatchString(w):
+		case headTailCount.MatchString(rest[i]):
+		case (rest[i] == "-n" || rest[i] == "-c") && i+1 < len(rest) && isDigits(rest[i+1]):
+			i++
+		default:
 			return true
 		}
 	}
 	return false
+}
+
+// isDigits reports a non-empty word of ASCII digits only.
+func isDigits(w string) bool {
+	return w != "" && strings.Trim(w, "0123456789") == ""
 }
 
 // pipeFilters are the programs a part after a "|" may be ruled for: ones
@@ -181,18 +206,22 @@ func namesPath(words []string) bool {
 // sort -o, uniq's output operand, rg --pre, tar -T -, curl -K -).
 var pipeFilters = map[string]bool{"cat": true, "head": true, "tail": true, "wc": true, "grep": true, "jq": true}
 
-// filesFromOption reports a word by which prog reads a list of file names
-// from a file or stdin, names no word of the line carries, so
-// bashPathsInScope could never place them: --files0-from (GNU sort, wc,
-// du) and file's -f / --files-from, each long option in any abbreviation
-// down to "--f" and a short -f anywhere in a cluster (-bf, -flist).
-func filesFromOption(prog, w string) bool {
+// unruledOption reports an option that keeps prog off a rule:
+//   - one by which prog reads a list of file names from a file or stdin,
+//     names no word of the line carries, so bashPathsInScope could never
+//     place them: --files0-from (GNU sort, wc, du), file's -f / --files-from;
+//   - file's -C / --compile, which writes a compiled magic file.
+//
+// Long options count in any abbreviation down to "--f" / "--c", short
+// ones anywhere in a cluster (-bf, -flist, -bC). The caller passes only
+// the words before "--".
+func unruledOption(prog, w string) bool {
 	switch prog {
 	case "sort", "wc", "du":
-		return longOptionPrefix(w, "--files0-from", 3)
+		return longOptionPrefix(w, "--files0-from")
 	case "file":
-		return longOptionPrefix(w, "--files-from", 3) ||
-			!strings.HasPrefix(w, "--") && strings.HasPrefix(w, "-") && strings.Contains(w[1:], "f")
+		return longOptionPrefix(w, "--files-from") || shortCluster(w, 'f') ||
+			longOptionPrefix(w, "--compile") || shortCluster(w, 'C')
 	}
 	return false
 }
@@ -1022,7 +1051,7 @@ func rawWords(text string) []string {
 // the R-A allowlists (matched exactly, so "Git" or "./build.sh" never
 // match), a subcommand program without a plain subcommand word, go run, a
 // file operand (R-D: "@file", "file:"), or a list of file names read from
-// a file or stdin (filesFromOption).
+// a file or stdin, or file -C (unruledOption).
 func bashPartRule(words []string) (pattern, label string, ok bool) {
 	if len(words) == 0 {
 		return "", "", false
@@ -1035,7 +1064,7 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 		}
 	}
 	prog := words[0]
-	if slices.ContainsFunc(words[1:], func(w string) bool { return filesFromOption(prog, w) }) {
+	if slices.ContainsFunc(options(words[1:]), func(w string) bool { return unruledOption(prog, w) }) {
 		return "", "", false
 	}
 	if plainPrograms[prog] {
