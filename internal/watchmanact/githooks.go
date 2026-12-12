@@ -258,6 +258,11 @@ func RestoreHooks(ctx context.Context, worktree, workspace string) error {
 		return err
 	}
 	defer unlock()
+	return restoreHooksLocked(ctx, worktree, workspace)
+}
+
+// restoreHooksLocked is RestoreHooks for a caller holding lockHooks.
+func restoreHooksLocked(ctx context.Context, worktree, workspace string) error {
 	top, err := WorktreeRoot(ctx, worktree)
 	if err != nil {
 		return err

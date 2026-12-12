@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -179,4 +180,32 @@ func TestSyncArming_HooksFailed(t *testing.T) {
 			assert.Len(t, res.Sync.Armed, 1)
 		})
 	}
+}
+
+// A take-back whose restore is delayed past a concurrent hand-over never
+// strips the hooks that hand-over installs: the restore decides and acts
+// under the hooks lock, so the hand-over's install waits for it and lands
+// after it.
+func TestTakeBack_DelayedRestoreKeepsConcurrentHandOversHooks(t *testing.T) {
+	r := newArmingRig(t)
+	r.handOver(t)
+	again := r.deps
+	again.Sync = func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
+		return SyncArming(ctx, r.ws, r.d, before, nil)
+	}
+	done := make(chan error, 1)
+	afterRestoreRead = func() {
+		_, held, err := fsutil.TryLockFile(filepath.Join(r.ws, "watchman", "hooks.lock"))
+		assert.NoError(t, err)
+		assert.False(t, held, "the restore decides under the hooks lock")
+		go func() {
+			_, err := watchmangoal.UndoTakeBack(context.Background(), again, r.session, time.Time{})
+			done <- err
+		}()
+	}
+	t.Cleanup(func() { afterRestoreRead = func() {} })
+	_, err := watchmangoal.TakeBack(context.Background(), r.deps, r.session, "owner_ui")
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	assert.Equal(t, HooksDir(r.ws), r.hooksPath(), "the hand-over's hooks stay")
 }
