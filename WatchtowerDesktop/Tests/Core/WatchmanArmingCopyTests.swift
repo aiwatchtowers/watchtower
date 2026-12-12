@@ -157,7 +157,7 @@ final class WatchmanArmingCopyTests: XCTestCase {
                        "Answers for you in every session under #1820: the running ones and the ones started under it.")
         XCTAssertEqual(Copy.armFailed("no row"), "Couldn't hand it to Watchman: no row")
         XCTAssertEqual(Copy.takeBackFailed("busy"), "Couldn't take it back: busy")
-        XCTAssertTrue(Copy.handHelp.contains("Inbox → Watchman"))
+        XCTAssertTrue(Copy.handHelp.contains("the workbench's Watchman tab"))
         XCTAssertEqual(Copy.viaTargetHelp(targets: [4], direct: false), "Handed over through #4 — take #4 back on its panel")
         XCTAssertEqual(Copy.viaTargetHelp(targets: [4], direct: true),
                        "Handed over through #4 and directly — Take back here removes the direct hand-over; "

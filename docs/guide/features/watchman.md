@@ -96,45 +96,19 @@ since: next
 Per project, a design, spec or plan sent for review goes to you (it waits in your asks) or to Watchman. Set it in **Project setup → Who approves**, on the setup card or on the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.
 
 ### Read the night's journal
-<!-- learn
-id: watchman-journal
-title: Read what Watchman decided overnight
-text: Open **Inbox → Watchman** in the morning to see each night's decisions, what waits for you and what it cost.
-area: development
-level: power
-kind: feature
-since: 0.29.0
--->
+<!-- learn: none -->
 
-All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home's "Night: 14 decisions · 2 unsure" line opens it.
-
-- **WAITING FOR YOU**: what Watchman parked for you (a hard limit, a failure, a stopped agent) or handed back because it needs your hands.
-- **Decided**: each decision with what it chose, why, the earlier decisions it leaned on and its confidence (**Unsure** in this version).
-- **Checks nobody ran**: checks a session asked for that Watchman passed on.
-
-Its header shows the span, the Mac's sleep and the cost. A "Deciding: …" line shows what Watchman works on; with the daemon stopped, "Watchman is not running" sits above the last night. A menu narrows it to one workbench.
-
-### OK and Correct…
-<!-- learn
-id: watchman-feedback
-title: Teach Watchman from its night
-text: In **Inbox → Watchman**, press **OK** on a decision you agree with, or **Correct…** to say what you would have decided.
-area: development
-level: power
-kind: feature
-since: 0.29.0
--->
-
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided: the text goes to the session as a typed line, or, if the session ended, a new session starts on its target with it (not handed to Watchman). Your words are saved first, so a failed send shows "Not sent — …" with **Retry**. **Open session** opens it; **Mark done** clears a check or waiting item you dealt with.
+What Watchman decided, what waits for you and **OK**/**Correct…** live in each workbench's **Watchman** tab, with the project's chat: see [Watchman tab](watchman-tab.md). Home's **Journal ›** opens it; what needs your hands also stays in the Inbox as a **WAITING FOR YOU** card.
 
 ## When it's empty or wrong
 
-- **No night yet** in the journal: no session was handed over yet.
+- **No sessions handed** in the Watchman tab: no session was handed over yet.
 - **Not measured** on a category: too few decisions yet.
 - Finish looks thin: handover asks count as questions. An agent's commit without `Co-Authored-By` can count as yours.
 
 ## Related
 
+- [Watchman tab](watchman-tab.md)
 - [Agent analytics](agent-analytics.md)
 - [Agent coach](agent-coach.md)
 

@@ -41,9 +41,9 @@ done_when: workbench.bound
 
 ### Find your way around the workbench
 
-The window's title row carries the workbench: its name (with the sessions panel hidden, click it to switch workbench), then the **Session**, **Board** and **Files** tabs. At the right are the ⚡ automations menu, the **Analytics** icon, the split button and **…**. In **…**, **Show in Finder** comes first. Hover the name to see the folder's path.
+The window's title row carries the workbench: its name (with the sessions panel hidden, click it to switch workbench), then the **Session**, **Board** and **Watchman** tabs (and an open file's). At the right are the ⚡ automations menu, the **Analytics** icon, the split button and **…**. In **…**, **Show in Finder** comes first. Hover the name to see the folder's path.
 
-**Session** shows a session; with none open it opens the most recent one, or starts one. **Board** and **Files** each show their view. With the split on, a tab shows its view beside the other pane, and turning it off closes that pane.
+**Session** shows a session; with none open it opens the most recent one, or starts one. **Watchman** is the [project console](../watchman-tab.md); a file's tab shows the editor, ✕ closes it. With the split on, a tab shows its view beside the other pane, and turning it off closes that pane.
 
 Each session pane has a strip on top with the session's state dot and name and a ▾ to pick another session or start a new one, the branch, **Terminal | Workchat**, **Report** and **Review**. **Review** shows only when the session has something to review; see [Branch review](diff-review.md). The ▾ lists sessions in the panel's order, finished ones last. The branch shows once: on the strip of the session whose folder the page follows, or in the title row when no such pane is on screen. In a split, a Board, Files or Analytics pane gets a strip of the same look with a picker, expand and close.
 
@@ -95,7 +95,7 @@ Session or ask stuck? See [A Workbench session or ask is stuck](../../troublesho
 - [Branch review](diff-review.md): guided review of a session's changes.
 - [Reviewing a big branch](big-branch-review.md): chapters at once, danger first, AI per chapter.
 - [Branch reviewer](branch-reviewer.md): an independent, read-only reviewer to question about a branch.
-- [Methodology](methodology.md): the workflow file and **Agent Settings…**.
+- [Methodology](methodology.md): the workflow file and **Project Setup…**.
 - [Your instructions](instructions.md): standing directions every agent follows, and suggestions from what you repeat.
 - [Codex](codex.md): using Codex as the agent.
 

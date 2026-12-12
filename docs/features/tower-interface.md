@@ -93,6 +93,17 @@ Since the unified chat (#1822, [unified-chat.md](unified-chat.md)) the main chat
 
 `chatstore.RegisterCommands(r)` (`internal/chatstore/commands.go`, types in `internal/tower/api/chat.go`) registers the embedded chats' and queued drafts' writes as guarded writes (grant `chat`): `chat.new` (an embedded chat by `context`, `reuse` = find-or-create; a pinned `routing`, `api.ChatModelPick`, records the code question's provider and model), `set_title`, `delete` (an embedded chat of the given `context_type`, then its attachment folder), `set_model`, `context`, `reviewer_thread`, `code_question.delete_empty`, `draft.save|clear`, `message.append` (an embedded chat's notice or local row, `ChatMessageQueries.insert`) and `reply.finish` (an embedded reply as the Mac shows it after its turn: the surface's `postTurn` text, the empty-reply error, the "Already applied" failure — `finalizeEmbedded`; a `complete` one touches the conversation). A command that names a main chat is refused `not_permitted` ("Watchtower's chat writes this chat itself."): `chat.new` without a `context`, `chat.delete` without a `context_type`, `set_title` and `set_model` of a chat whose `context_type` is NULL (`refuseMainChatTx`), and `message.append`/`reply.finish` (socket only, embedded chats only), so nothing writes a main chat outside the engine's turn lock. The Go writers are pinned by `internal/chatstore/testdata/chat_writes.json` (`TestChatWritesCases`), the golden the deleted Swift writers were checked against; `ChatTablesWriteGuardTests` keeps Swift from writing a chat table again. `meetings.delete {transcript_id}` (registered beside them) is `MeetingTranscriptQueries.delete`: the recording's newest `meeting` chat and its messages, then the transcript row (recaps follow the schema: a private recording's go by trigger), the audio file removed after the commit. An embedded turn's own rows are `ai query --events v2 --persist --conversation N --turn T`'s (`cmd/ai_query_persist.go`, `chatstore.BeginEmbedded`; `owner_text` on stdin): it answers `started` before the first delta, and a failed write is a `save_error` line the Mac shows as the chat's banner.
 
+## Orchestrator commands (#2731)
+
+`orchestrator.RegisterCommands` (`internal/orchestrator/commands.go`, types in `internal/tower/api/orchestrator.go`; [watchman-orchestrator.md](watchman-orchestrator.md)):
+- `orchestrator.feed` — read; the Mac takes from it only what an interrupted action left (`AfterInterrupted`) and reads the rest through GRDB.
+- `orchestrator.setup` — read; no Swift caller, since the hub's `orchestrator_setup` slice builds from the same function.
+- `orchestrator.undo` and `orchestrator.clear` — owner gestures: over the socket only for the signed Desktop.
+- `orchestrator.now_refresh` — Refresh, owner-started.
+- `orchestrator.confirm` — the phone's Confirm: hub transport only, pinned to `args_sha256`.
+
+A hub call checks `Origin.Grants` in each handler. The phone reaches these commands only through `watchman_act`.
+
 ## Commands with no caller
 
 Registered, generated and tested, but no Swift or hub code calls them today (final review M1, kept by ruling); `tower.ping` is the builtin diagnostic. Each is socket-only in practice (the screen commands refuse the hub), so it adds surface, not reach.

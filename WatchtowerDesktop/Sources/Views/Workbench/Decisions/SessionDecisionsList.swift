@@ -217,7 +217,7 @@ struct SessionDecisionsLine: View {
 
 /// The workbench page's Decisions screen (board #2640): every decision of
 /// the workbench, narrowed by session and by who decided. A page screen
-/// over the workspace like Agent Settings, closed by its title-row crumb
+/// over the workspace like Project setup, closed by its title-row crumb
 /// or Esc.
 struct SessionDecisionsScreen: View {
     @Bindable var vm: WorkbenchesViewModel

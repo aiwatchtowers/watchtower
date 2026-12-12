@@ -266,6 +266,7 @@ Workbench
 - Tuning session (features/tuning-session.md)
 - Watchman (features/watchman.md)
 - Watchman finishes the target (features/watchman-finish.md)
+- Watchman tab (features/watchman-tab.md)
 
 Automations & AI
 - Chats (features/ai-chat.md)

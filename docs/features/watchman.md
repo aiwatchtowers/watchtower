@@ -172,6 +172,8 @@ The twin worker also leases `review_doc` items (a spec or plan review ask) and `
 
 ## The morning journal (phase 2, Task 16)
 
+**Since #2731 the journal lives in each workbench's Watchman tab** ([watchman-orchestrator.md](watchman-orchestrator.md)): the Inbox's **Watchman** entry now draws `WatchmanWaitingView` (in `WatchmanJournalView.swift`), only **WAITING FOR YOU**, with "What Watchman decided is in each project's Watchman tab." and **Open the journal**; Home's **Journal ›**, the strip menu's Journal (`WatchmanCenter.openJournal`) and that button all call `AppState.openWatchmanConsole`. What follows describes the night model and sections, which the console's session groups reuse; where it names the Inbox pane or `HomeLink.watchmanJournal` as the destination, read the console.
+
 The Inbox root lists one more built-in entry, **Watchman** (`InboxFolderEntry.watchman`, id `watchman`), while a workbench was ever turned on or any `watchman_items` row exists: the Go feed's `watchman` legacy card (`internal/inboxfeed`, `db.WatchmanJournalSummaryTx`; see inbox-core.md); its summary is `<n> waiting` (parked and handed items without feedback and failed handover starts, every night) and its detail the newest night's counts. Its reading pane is `WatchmanJournalView` over the app-wide `WatchmanJournalViewModel` (`AppState.watchmanJournal`): the nights on the left (one column with menus below `WatchmanJournalContent.splitWidth`), a workbench scope menu, and the night. Empty state: `EmptyStateCopyTable` key `inboxWatchman` (C1).
 
 - A night runs 12:00 to 12:00 local, built from calendar components so a DST day keeps noon (`WatchmanNight.start(of:)`, `end(of:)` = the next night's start); an item belongs to the night it was created in, a `watchman_gaps` span to every night it overlaps (`the Mac slept from <HH:MM> to <HH:MM>, nothing ran`). `WatchmanJournalQueries.nights(db, limit:)` reads the newest 30.
@@ -349,6 +351,9 @@ Both are idempotent and check the caller themselves: a socket caller must be the
 
 ## The orchestrator (project console, #2731)
 
+The console itself (the Watchman tab, its chat and tools, Now, the feed, Project setup, the phone segment) is [watchman-orchestrator.md](watchman-orchestrator.md). The Inbox no longer holds the twin's journal: it moved into that tab, and every "Journal ›" opens it (`AppState.openWatchmanConsole`). How it touches the twin:
+
+- **The first hand-over turns learning and Agent analytics on** inside `HandOver`'s arming transaction (`PlanTurnOn` estimates before it), for the chat's own workbench only; a refused or crashed hand-over leaves both off. `watchman arm` keeps its own first-arm path.
 - **The goal it reads is the one the Mac and the phone show.** The brief's session line and `hand_over` take a session's goal from `watchmangoal.ShownGoalTarget`, the Go copy of `shownGoalTarget` in `WatchmanGoalQueries.swift`: under an armed target, the nearest goal from the session's target up. A `hand_over` that names no goal for a session covered that way stores a copy of that goal on the session's own target.
 - **An armed session is not asked for review choices** (checkpoints C7): `hand_over` checks who merges and who approves only when it arms a session that is not armed yet, its own row or through a target.
 - **A goal change on an armed session goes through `set_goal`, never `hand_over`**: `hand_over` arms, so it would hand back a session the owner took back meanwhile.

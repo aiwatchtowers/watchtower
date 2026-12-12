@@ -12,7 +12,7 @@ package enum WatchmanArmingCopy {
     package static let handTo = "Watchman"
     package static let takeBack = "Take back"
     package static let handHelp = "Watchman answers for this session until you take it back; "
-        + "every decision lands in Inbox → Watchman"
+        + "every decision lands in the workbench's Watchman tab"
     package static let takeBackHelp = "Take this session back from Watchman"
     /// "#4", "#4 and #7", "#4, #7 and #9".
     private static func names(_ targets: [Int64]) -> String {
@@ -388,7 +388,7 @@ package enum WatchmanArmingCopy {
     /// The branch-protection check's line as the CLI prints it (spec §5 item 2).
     package static let protectionWarning = "main is not protected on GitHub — an agent's gh pr merge cannot be stopped here"
     package static let sheetBody = "Watchman answers for you in the sessions you hand it, whether you are here or "
-        + "not, until you take them back. Every decision lands in Inbox → Watchman with its reason."
+        + "not, until you take them back. Every decision lands in the workbench's Watchman tab with its reason."
 
     /// `name`: the session's number, or a target's workbench.
     package static func sheetTitle(_ name: String) -> String {
