@@ -614,6 +614,11 @@ extension DesignShotsTests {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
     }
 
+    /// The launch screens and Home only: the host screens of db encryption Stage 2's mockups (#1277).
+    func testLaunchShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-") || $0.name == "home-wide" })
+    }
+
     /// The auto-cleanup states only (board #1716), for iterating on them.
     func testAutoCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("auto-cleanup-") })

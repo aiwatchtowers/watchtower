@@ -500,6 +500,10 @@ A login password change does not lose it.
     party that can read the data.
 - Whether Watchtower should make backups on its own is Q3 (answered (a): manual only).
 
+**Mockups** of every screen in §5.8 and §8 (the key screen variants, Start fresh, Enter recovery phrase,
+Settings → System → Database, Prepare to move, Forget): [2026-12-12-db-encryption-mockups.html](2026-12-12-db-encryption-mockups.html);
+shots of the host screens: [assets/2026-12-12-db-encryption/](assets/2026-12-12-db-encryption/).
+
 ## 9. Plaintext copies around the database (list only — #604 decides)
 
 Owned by #603 (handled in Stage 3):

@@ -343,6 +343,10 @@ enum DesignShotCatalog {
             DesignShot(name: "settings-organization-policy", size: NSSize(width: 640, height: 760)) {
                 AnyView(HomeShotFixtures.organizationPolicy().shotFrame().detailBackground())
             },
+            // The launch screen the database key screen shares its place with (db encryption Stage 2, #1277).
+            DesignShot(name: "launch-ambiguous-workspace", size: NSSize(width: 900, height: 560)) {
+                AnyView(AmbiguousWorkspaceView(candidates: ["acme", "acme-labs"]) {}.detailBackground())
+            },
             DesignShot(name: "connections-blocked", size: NSSize(width: 900, height: 520)) {
                 AnyView(HomeShotFixtures.connectionsBlocked().shotFrame().detailBackground())
             },
