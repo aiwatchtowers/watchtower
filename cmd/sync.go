@@ -1631,7 +1631,7 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.SessionTitle = daemonSessionTitle(cfg, database)
 	// A session the phone closes is cleaned up here, as the Desktop's
 	// auto cleanup does, before the hub deletes its row.
-	o.SessionClose = daemonSessionClose(database, cfg.DBPath())
+	o.SessionClose = daemonSessionClose(database, logger, closeCleanupLock(cfg.DBPath(), cleanupLockWait))
 	// The Inbox Tune chat from the phone: each turn is this daemon's own
 	// binary as a composed `ai query` child, in the daemon's workspace, on
 	// its --config and the database the hub reads.

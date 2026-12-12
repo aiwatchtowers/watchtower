@@ -131,6 +131,10 @@ type linePort struct {
 	// duringStop, when set, runs once inside the next StopLaunch; a non-nil
 	// answer is that StopLaunch's (nothing stopped).
 	duringStop func() error
+	// stallLive, when set and true for a read, holds that Live until its
+	// context ends (a stalled host); stallStop does the same to StopLaunch.
+	stallLive func() bool
+	stallStop bool
 }
 
 func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
@@ -138,9 +142,14 @@ func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
 	f := p.duringLive
 	p.duringLive = nil
 	p.reads++
+	stall := p.stallLive
 	p.mu.Unlock()
 	if f != nil {
 		f()
+	}
+	if stall != nil && stall() {
+		<-ctx.Done()
+		return LiveRun{}, false, ctx.Err()
 	}
 	return p.fakePort.Live(ctx, id)
 }
@@ -171,11 +180,16 @@ func (p *linePort) Stop(_ context.Context, id int64) error {
 	return nil
 }
 
-func (p *linePort) StopLaunch(_ context.Context, id int64, launch uint64) error {
+func (p *linePort) StopLaunch(ctx context.Context, id int64, launch uint64) error {
 	p.mu.Lock()
 	f := p.duringStop
 	p.duringStop = nil
+	stall := p.stallStop
 	p.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if f != nil {
 		if err := f(); err != nil {
 			return err

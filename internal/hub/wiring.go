@@ -799,6 +799,11 @@ func towerInboxFeed(t *tower.Tower) sources.InboxFeed {
 	}
 }
 
+// closeListTimeout bounds each read of the session host's list for a phone
+// close: the host client honours only a context deadline, and a stalled
+// host must fail the close (its mark taken back), not hide the row.
+const closeListTimeout = 10 * time.Second
+
 // closeWithRuns is the daemon's cleanup with the live sessions filled from
 // the session host's list (the one the handlers' Live reads): Live before
 // the cleanup, LiveNow for its re-check before each removal. A host that
@@ -817,7 +822,9 @@ func closeWithRuns(
 		if lister == nil {
 			return nil, nil
 		}
-		runs, _, err := lister.RunsWithPrompts(ctx)
+		lctx, cancel := context.WithTimeout(ctx, closeListTimeout)
+		runs, _, err := lister.RunsWithPrompts(lctx)
+		cancel()
 		live, err := sessioncleanup.LiveRows(runs, err)
 		if err != nil {
 			return nil, fmt.Errorf("listing the running sessions: %w", err)

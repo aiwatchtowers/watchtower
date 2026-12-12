@@ -119,12 +119,15 @@ func CloseOutcome(res Result) (clean bool, kept []KeptItem) {
 	return len(kept) == 0, kept
 }
 
-// ApplyClose is the close's apply: r as the Desktop asks it (no item
-// filter, terminate on, RequireEnded off), with liveNow re-reading the
-// session host's live runs at every re-check, so a session started after
-// r.LiveSessions was read keeps what it is in.
+// ApplyClose is the close's apply: r as the Desktop delete asks it (no
+// item filter, terminate on, RequireEnded off, PruneBuilds on — the
+// unnamed apply of cmd/workbench_cleanup.go, the inventory's PROJ-18
+// build prune; the closed row is marked for deletion, so the session has
+// ended), with liveNow re-reading the session host's live runs at every
+// re-check, so a session started after r.LiveSessions was read keeps what
+// it is in.
 func ApplyClose(ctx context.Context, d Deps, r Request, liveNow func(context.Context) ([]int64, error)) (Result, error) {
-	r.liveNow, r.RequireEnded, r.NoTerminate = liveNow, false, false
+	r.liveNow, r.RequireEnded, r.NoTerminate, r.PruneBuilds = liveNow, false, false, true
 	return Apply(ctx, d, r, nil)
 }
 

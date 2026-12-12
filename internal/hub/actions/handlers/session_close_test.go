@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -322,17 +324,47 @@ func TestSessionClose_LockTimeoutClearsTheMark(t *testing.T) {
 	var markedDuring string
 	ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
 		markedDuring, _ = ce.mark(sid)
-		return CloseResult{}, errors.New("waiting for the repository lock: context deadline exceeded")
+		return CloseResult{}, fmt.Errorf("session cleanup: waiting for another cleanup of /w/repo/.git: %w", ErrCloseRepositoryBusy)
 	}
 
 	got := ce.closeSession(sid)
 
 	wantOutcome(t, got, wire.StatusFailed, reasonFailed)
-	wantMessage(t, got, "Could not clean up: waiting for the repository lock: context deadline exceeded. Nothing was removed.")
+	wantMessage(t, got, closeLockedMessage)
 	if markedDuring == "" {
 		t.Fatal("the row was not marked while the cleanup ran")
 	}
 	ce.wantRowUnmarked(sid)
+}
+
+// A cleanup error's text (paths, SQLite's words) stays on the tower: the
+// phone gets the spec's form with a safe description, the row back.
+func TestSessionClose_CleanupErrorTextStaysOnTheTower(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"other", errors.New("session cleanup: reading /w/repo: database disk image is malformed"),
+			"Could not clean up: " + closeFailedOther + ". Nothing was removed."},
+		{"slow", fmt.Errorf("session cleanup: git status in /w/repo: %w", context.DeadlineExceeded),
+			"Could not clean up: " + closeFailedSlow + ". Nothing was removed."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ce := newCloseEnv(t)
+			sid := ce.agentSession("claude")
+			ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) { return CloseResult{}, tc.err }
+
+			got := ce.closeSession(sid)
+
+			wantOutcome(t, got, wire.StatusFailed, reasonFailed)
+			wantMessage(t, got, tc.want)
+			if strings.Contains(got.Message, "/") || strings.Contains(got.Message, "malformed") {
+				t.Fatalf("message %q carries the error's text", got.Message)
+			}
+			ce.wantRowUnmarked(sid)
+		})
+	}
 }
 
 func TestSessionClose_GitRefusedIsKept(t *testing.T) {
@@ -513,4 +545,183 @@ func TestSessionClose_ReplayAfterStopIsOutcomeUnknown(t *testing.T) {
 	if n := len(ce.cleanups()); n != 1 {
 		t.Fatalf("%d cleanups, want 1", n)
 	}
+}
+
+// stateOf is the row's agent state columns, to compare across a close.
+func (ce *closeEnv) stateOf(sid int64) string {
+	ce.t.Helper()
+	var st string
+	err := ce.db.QueryRow(`SELECT COALESCE(agent_state,'') || '|' || COALESCE(agent_state_at,'') || '|' ||
+		COALESCE(finished_at,'') || '|' || COALESCE(last_active_at,'') FROM terminal_sessions WHERE id = ?`, sid).Scan(&st)
+	if err != nil {
+		ce.t.Fatal(err)
+	}
+	return st
+}
+
+// A kept close writes no agent state: the row resolves as the phone's Stop
+// alone leaves it (session_stop writes none either).
+func TestSessionClose_KeptLeavesTheStateStopLeaves(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.liveSession()
+	ce.onPoll = func() { ce.exit(sid) }
+	before := ce.stateOf(sid)
+	ce.cleanup = keptReturning(CloseItem{Kind: "worktree", Name: "wt", Reason: "uncommitted_changes"})
+
+	wantCloseResult(t, ce.closeSession(sid), closeOutcomeKept)
+
+	if after := ce.stateOf(sid); after != before {
+		t.Fatalf("state %q after the close, %q before", after, before)
+	}
+	ce.wantRowUnmarked(sid)
+}
+
+// trigger adds a SQLite trigger that refuses the statement it names.
+func (ce *closeEnv) trigger(name, when string) {
+	ce.t.Helper()
+	ce.exec(`CREATE TRIGGER ` + name + ` ` + when + ` BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
+}
+
+func TestSessionClose_MarkWriteFails(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.trigger("no_mark", `BEFORE UPDATE OF delete_requested_at ON terminal_sessions WHEN NEW.delete_requested_at IS NOT NULL`)
+
+	got := ce.closeSession(sid)
+
+	wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
+	wantMessage(t, got, closeMarkFailedMessage)
+	ce.wantRowUnmarked(sid)
+	if n := len(ce.cleanups()); n != 0 {
+		t.Fatalf("%d cleanups", n)
+	}
+}
+
+func TestSessionClose_TargetReadFails(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.exec(`ALTER TABLE projects RENAME TO projects_gone`)
+
+	got := ce.closeSession(sid)
+
+	wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
+	wantMessage(t, got, closeUnreadableMessage)
+	if n := len(ce.cleanups()); n != 0 {
+		t.Fatalf("%d cleanups", n)
+	}
+}
+
+// A DELETE that fails keeps the row (check_failed), visible again.
+func TestSessionClose_DeleteFailsIsKeptAndUnmarked(t *testing.T) {
+	ce := newCloseEnv(t)
+	sid := ce.agentSession("claude")
+	ce.trigger("no_delete", `BEFORE DELETE ON terminal_sessions`)
+
+	kept := wantCloseResult(t, ce.closeSession(sid), closeOutcomeKept)
+
+	if len(kept) != 1 || kept[0].Reason != closeReasonCheckFailed {
+		t.Fatalf("kept %+v", kept)
+	}
+	ce.wantRowUnmarked(sid)
+	if ev := ce.closedEvents(); len(ev) != 0 {
+		t.Fatalf("events %v", ev)
+	}
+}
+
+// A mark that cannot be taken back (both tries) is said: the row may stay
+// hidden until the Mac app's launch recovery — never a plain kept or a
+// "nothing was removed".
+func TestSessionClose_ClearFailsSaysTheRowMayStayHidden(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleanup func(context.Context, CloseRequest) (CloseResult, error)
+	}{
+		{"kept", keptReturning(CloseItem{Kind: "worktree", Name: "wt", Reason: "uncommitted_changes"})},
+		{"cleanup error", func(context.Context, CloseRequest) (CloseResult, error) {
+			return CloseResult{}, errors.New("session cleanup: boom")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ce := newCloseEnv(t)
+			sid := ce.agentSession("claude")
+			ce.cleanup = tc.cleanup
+			ce.trigger("no_clear", `BEFORE UPDATE OF delete_requested_at ON terminal_sessions WHEN NEW.delete_requested_at IS NULL`)
+
+			got := ce.closeSession(sid)
+
+			wantOutcome(t, got, wire.StatusFailed, reasonFailed)
+			wantMessage(t, got, closeHiddenMessage)
+			if m, gone := ce.mark(sid); gone || m == "" {
+				t.Fatalf("mark %q gone %v; the refused clear left it", m, gone)
+			}
+		})
+	}
+}
+
+// A host that stalls before the mark ends at the stop budget: nothing
+// marked, nothing cleaned.
+func TestSessionClose_StalledHostBeforeTheMark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallLive = func() bool { return true }
+		start := time.Now()
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
+		wantMessage(t, got, sessionHostUnreachableMessage)
+		if waited := time.Since(start); waited != closeStopWait {
+			t.Fatalf("gave up after %v, want the stop budget %v", waited, closeStopWait)
+		}
+		ce.wantRowUnmarked(sid)
+		if n := len(ce.cleanups()); n != 0 {
+			t.Fatalf("%d cleanups", n)
+		}
+	})
+}
+
+// A stop the host never answers ends within the stop budget.
+func TestSessionClose_StalledStopIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.liveSession()
+		ce.lp.stallStop = true
+		start := time.Now()
+
+		got := ce.closeSession(sid)
+
+		wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
+		wantMessage(t, got, closeStopFailedMessage)
+		if waited := time.Since(start); waited > closeStopWait {
+			t.Fatalf("waited %v past the stop budget", waited)
+		}
+		ce.wantRowUnmarked(sid)
+	})
+}
+
+// A host that stalls on the re-check after the cleanup ends at its own
+// bound: the row is kept (process_unknown) and visible again.
+func TestSessionClose_StalledRecheckKeepsTheRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ce := newCloseEnv(t)
+		sid := ce.agentSession("claude")
+		var cleaned atomic.Bool
+		ce.cleanup = func(context.Context, CloseRequest) (CloseResult, error) {
+			cleaned.Store(true)
+			return CloseResult{Kept: []CloseItem{}}, nil
+		}
+		ce.lp.stallLive = cleaned.Load
+		start := time.Now()
+
+		kept := wantCloseResult(t, ce.closeSession(sid), closeOutcomeKept)
+
+		if len(kept) != 1 || kept[0].Reason != closeReasonProcessUnknown {
+			t.Fatalf("kept %+v", kept)
+		}
+		if waited := time.Since(start); waited != closeHostCallTimeout {
+			t.Fatalf("re-check gave up after %v, want %v", waited, closeHostCallTimeout)
+		}
+		ce.wantRowUnmarked(sid)
+	})
 }

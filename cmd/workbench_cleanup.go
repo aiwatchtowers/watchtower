@@ -85,6 +85,10 @@ var cleanupDeps = func(database *db.DB) sessioncleanup.Deps {
 // under the Desktop's 10-minute limit on its background apply.
 const cleanupLockWait = 5 * time.Minute
 
+// errCleanupBusy is a lock wait that ended with another cleanup of the
+// repository still running (its text the CLI's error).
+var errCleanupBusy = errors.New("another cleanup of this repository is still running")
+
 // cleanupLockNotice is the stderr line of an apply that has to wait.
 const cleanupLockNotice = "watchtower: waiting for another cleanup of this repository to finish…"
 
@@ -115,7 +119,7 @@ func waitCleanupLock(ctx context.Context, path string, notice io.Writer, wait ti
 	defer cancel()
 	unlock, err = fsutil.LockFile(wctx, path)
 	if err != nil {
-		return nil, fmt.Errorf("another cleanup of this repository is still running: %w", err)
+		return nil, fmt.Errorf("%w: %w", errCleanupBusy, err)
 	}
 	return unlock, nil
 }

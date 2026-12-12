@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -58,21 +59,26 @@ const sessionCloseTimeout = 10 * time.Minute
 // daemonSessionClose is the hub's cleanup for a phone close (session_close,
 // phone session close spec §4.1): the auto cleanup's apply of one session
 // (sessioncleanup.ApplyClose), its live list the host's, and the
-// repository lock waited for as the CLI does (another cleanup of the same
-// repository ends first, at most cleanupLockWait). What it keeps comes
-// back by reason; a clean result is no kept item. dbPath keys the lock.
-func daemonSessionClose(database *db.DB, dbPath string) func(context.Context, handlers.CloseRequest) (handlers.CloseResult, error) {
+// repository lock taken through lock (the daemon's closeCleanupLock waits
+// for another cleanup of the same repository, at most cleanupLockWait, as
+// the CLI does). What it keeps comes back by reason; a clean result is no
+// kept item. A failure is logged here in full (paths and git's words stay
+// in the daemon's log) and goes back unwrapped for the handler to class; a
+// lock that never came free is handlers.ErrCloseRepositoryBusy.
+func daemonSessionClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error)) func(context.Context, handlers.CloseRequest) (handlers.CloseResult, error) {
 	return func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error) {
 		ctx, cancel := context.WithTimeout(ctx, sessionCloseTimeout)
 		defer cancel()
 		d := cleanupDeps(database)
-		d.Lock = func(ctx context.Context, repo string) (func(), error) {
-			return waitCleanupLock(ctx, sessioncleanup.LockPath(dbPath, repo), io.Discard, cleanupLockWait)
-		}
+		d.Lock = lock
 		req := sessioncleanup.Request{WorkbenchID: r.WorkbenchID, SessionID: r.SessionID, LiveSessions: r.Live}
 		res, err := sessioncleanup.ApplyClose(ctx, d, req, r.LiveNow)
 		if err != nil {
-			return handlers.CloseResult{}, fmt.Errorf("cleaning up session %d: %w", r.SessionID, err)
+			logger.Printf("session close: cleaning up session %d: %v", r.SessionID, err)
+			if errors.Is(err, errCleanupBusy) {
+				return handlers.CloseResult{}, fmt.Errorf("%w: %w", handlers.ErrCloseRepositoryBusy, err)
+			}
+			return handlers.CloseResult{}, err
 		}
 		_, kept := sessioncleanup.CloseOutcome(res)
 		out := handlers.CloseResult{Summary: res.Summary, Kept: make([]handlers.CloseItem, 0, len(kept))}
@@ -80,5 +86,14 @@ func daemonSessionClose(database *db.DB, dbPath string) func(context.Context, ha
 			out.Kept = append(out.Kept, handlers.CloseItem(k))
 		}
 		return out, nil
+	}
+}
+
+// closeCleanupLock is a phone close's repository lock: the CLI's wait for
+// another cleanup of the same repository (at most wait), keyed by dbPath,
+// with no notice line (nobody reads the daemon's stderr).
+func closeCleanupLock(dbPath string, wait time.Duration) func(context.Context, string) (func(), error) {
+	return func(ctx context.Context, repo string) (func(), error) {
+		return waitCleanupLock(ctx, sessioncleanup.LockPath(dbPath, repo), io.Discard, wait)
 	}
 }

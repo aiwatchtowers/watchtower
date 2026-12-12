@@ -7,6 +7,7 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"watchtower/internal/hub/actions/handlers"
@@ -84,4 +85,33 @@ func TestCloseWithRuns_PortWithoutAListRunsNothing(t *testing.T) {
 	if now, err := got.LiveNow(context.Background()); err != nil || len(now) != 0 {
 		t.Fatalf("LiveNow %v %v", now, err)
 	}
+}
+
+// stallingLister is a host list that answers only when its context ends.
+type stallingLister struct{}
+
+func (stallingLister) RunsWithPrompts(ctx context.Context) (map[int64]time.Time, map[int64]bool, error) {
+	<-ctx.Done()
+	return nil, nil, ctx.Err()
+}
+
+// A host list that stalls fails the close at its bound, before the cleanup.
+func TestCloseWithRuns_StalledHostFailsAtItsBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got handlers.CloseRequest
+		run := closeWithRuns(recordingCleanup(&got), struct {
+			handlers.SessionPort
+			stallingLister
+		}{livePort{}, stallingLister{}})
+		start := time.Now()
+
+		_, err := run(context.Background(), handlers.CloseRequest{SessionID: 5})
+
+		if !errors.Is(err, context.DeadlineExceeded) || got.SessionID != 0 {
+			t.Fatalf("err %v, cleanup ran with %+v", err, got)
+		}
+		if waited := time.Since(start); waited != closeListTimeout {
+			t.Fatalf("gave up after %v, want %v", waited, closeListTimeout)
+		}
+	})
 }

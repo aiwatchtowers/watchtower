@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"syscall"
@@ -199,5 +200,36 @@ func TestLiveRows_RunsBecomeRows(t *testing.T) {
 	live, err := LiveRows(map[int64]time.Time{4: {}, 9: {}}, nil)
 	if err != nil || !live[4] || !live[9] || len(live) != 2 {
 		t.Fatalf("runs: %v, %v", live, err)
+	}
+}
+
+// ApplyClose prunes the build output of the worktrees it keeps for their
+// work, as the Desktop delete's unnamed apply does: the closed row is
+// being deleted, so the session ended (PROJ-18 build prune).
+func TestApplyClose_PrunesKeptWorktreesBuild(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root, builds := f.unpushedWithBuild()
+	writeFile(t, filepath.Join(root, "notes.txt"), "untracked\n")
+	f.store.activity = append(f.store.activity, SessionActivity{ID: testSession, WorkbenchID: testWorkbench,
+		Title: "the session", DeleteRequested: true})
+	none := func(context.Context) ([]int64, error) { return nil, nil }
+
+	res, err := ApplyClose(context.Background(), f.deps(), Request{SessionID: testSession, WorkbenchID: testWorkbench}, none)
+
+	if err != nil {
+		t.Fatalf("ApplyClose: %v", err)
+	}
+	it := wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonUncommittedChanges, false)
+	if len(it.BuildsRemoved) != len(builds) {
+		t.Fatalf("builds removed %v, want %v", it.BuildsRemoved, builds)
+	}
+	for _, b := range builds {
+		if exists(b) {
+			t.Fatalf("%s is still there", b)
+		}
+	}
+	if !exists(filepath.Join(root, "notes.txt")) {
+		t.Fatal("the kept work went")
 	}
 }
