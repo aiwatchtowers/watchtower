@@ -1747,7 +1747,7 @@ All four are also in spec §5.3's gate list.
 
 ## Owner decisions / visible changes
 
-Open, answered in ask #1221 (spec §12.1 has the options and what changes on a refusal). Tasks assume the recommendation:
+Decided 2026-12-12, ask #1227: each as recommended (spec §12.1, §13):
 
 - **O1 (Task 1, 17).** Headless **Linux** hosts: new workspaces stay
   **plaintext** (a key file beside the database protects nothing). Spec §11
@@ -1773,7 +1773,7 @@ Open, answered in ask #1221 (spec §12.1 has the options and what changes on a r
 Withdrawn with the transfer file: **O5** (transfer contents) and **O8**
 (BACKUP-01 entry point for `db transfer import`). BACKUP-01 does not change.
 
-Also open, same ask:
+Also decided, same ask:
 
 - **O4 (Tasks 5, 7).** Refused under a coding agent, like `db shell --write`:
   `db key recovery create` (prints a secret), `db key recovery unlock` and

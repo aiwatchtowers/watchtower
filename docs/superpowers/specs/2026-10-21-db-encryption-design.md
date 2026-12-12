@@ -1,7 +1,7 @@
 # Database encryption with a key bound to this Mac — design (board #603)
 
 Date: 2026-10-21. Status: **approved by the owner on 2026-10-21 (ask #483), with option (a) for Q1–Q4** (§12); no code yet.
-**Revised 2026-12-12 (owner decision, board #1277):** moving to a new Mac works through Migration Assistant
+**Revised 2026-12-12 (owner decision, board #1277; revision approved, ask #1227, O1–O10 as recommended):** moving to a new Mac works through Migration Assistant
 plus a recovery phrase (§5.8, §8); the transfer export/import file is dropped. Depends on the spike #602
 (`docs/superpowers/specs/2026-10-21-sqlcipher-spike.md` on `spike/602-sqlcipher`); the owner chose its
 option **A — SQLCipher in stages**. Closes the Slack "strong encryption" requirement and the CASA item on
@@ -264,7 +264,7 @@ From Stage 2, `db.Open` on a path that does not exist creates the key (§5.2) an
 so does `OpenSidecar` for `agentlog.db`. Existing plaintext files keep opening as plaintext until Stage 3.
 The opener decides per file: no sidecar means plaintext, `kind` picks the provider.
 
-**Linux (O1, open; this text assumes (a)).** `internal/dbkey` has no provider off darwin, so on Linux
+**Linux (O1 (a), ask #1227).** `internal/dbkey` has no provider off darwin, so on Linux
 `db.Open` and `OpenSidecar` create plaintext files and never write a sidecar; an encrypted file with a
 `mac` sidecar copied onto Linux is refused with the §5.4 sentence. Tested by a `!darwin` test that a new
 workspace is plaintext with no `dbkey.json`, run on the Linux CI job. *If (b):* the `dev` provider is used
@@ -284,8 +284,8 @@ clone.
 - **Under an agent:** read-only use works (agents debug with it, as they use `sqlite3 -readonly` today).
   `--write` is refused when the automation/agent markers are set, the same rule as `approve` refused
   under an agent. The same refusal covers `db key recovery create` (it prints a secret),
-  `db key recovery unlock` and `db start-fresh` (§5.8, §8). Whether `db key recovery forget` is refused
-  too is open (O4, §12.1); this text assumes yes.
+  `db key recovery unlock` and `db start-fresh` (§5.8, §8). `db key recovery forget` is refused too
+  (O4 (a), ask #1227).
 - **Docs move from `sqlite3 -readonly` to `watchtower db shell`:** CLAUDE.md, `.claude/skills`, the
   dev notes, and `docs/guide` where it mentions the file.
 
@@ -370,7 +370,7 @@ holds carries the key across.
      this Mac's SE key and wrapped item for the **same** DB key.
   6. Rewrite `dbkey.json` with `restored_at` (temp file and rename). If the sidecar was missing, it is
      written from the recovery file's `key_id`, which step 4 proved.
-- `dbkey.recovery` is **kept** (open, O9 in §12.1; this text assumes the recommendation): the phrase still works with older copies of the folder anyway, so
+- `dbkey.recovery` is **kept** (O9 (a), ask #1227): the phrase still works with older copies of the folder anyway, so
   deleting the file would remove the insurance without retiring the phrase. The success text suggests
   making a new phrase or forgetting it once the move is done.
 - **Failure exits** (each with a sentence, and a test):
@@ -562,7 +562,7 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
   Phrase**. Working: a spinner, no buttons. Phrase: the phrase in six monospace groups, "Write it down or
   save it in your password manager. Watchtower can't show it again.", **Copy** (its label reads
   "Copied" for two seconds) and **Done**. Error: the CLI's sentence and **Close**.
-- **Home card** (only with O7 (b)): at the top of Home, above the first zone, once after onboarding.
+- **Home card** (O7 (b)): at the top of Home, above the first zone, once after onboarding.
   Text "Your Watchtower data is locked to this Mac. Create a recovery phrase so you can move it to a new
   Mac."; **Create Recovery Phrase…** opens Settings → System → Database with the Prepare sheet open;
   **Not Now** dismisses it for good.
@@ -681,8 +681,8 @@ Mac. Make a transfer file before you replace it." (b) can come later if asked.
 
 *Revised 2026-12-12 (board #1277):* the transfer file is replaced by the recovery phrase (§5.8), so (a)
 now reads "manual only: a recovery phrase, made when the owner asks", and the Stage 3 notice says
-"Prepare to move to a new Mac before you replace it." Whether new Stage 2 installs get a notice is open
-(O7, §12.1).
+"Prepare to move to a new Mac before you replace it." New Stage 2 installs get the one-time Home card
+(O7 (b), ask #1227).
 
 **Q4. Old plaintext `.bak` copies found beside the database.**
 
@@ -695,8 +695,8 @@ now reads "manual only: a recovery phrase, made when the owner asks", and the St
 ### 12.1 Stage 2 questions (open, ask #1221)
 
 Q1–Q4 above were answered on 2026-10-21. The questions below came up while planning Stage 2 and the
-recovery-phrase revision. **None is decided yet:** the text of §5 assumes the recommendation, and each
-item says what changes if the owner picks otherwise. They are answered in ask #1221.
+recovery-phrase revision. **Decided 2026-12-12 (ask #1227): each as recommended.** The alternatives stay
+below for the record.
 
 **O1. Headless Linux hosts** (the spec assumed no Linux binary; one ships now).
 - (a) New Linux workspaces stay plaintext; the guide says FileVault-like disk encryption is the owner's.
@@ -769,5 +769,5 @@ ways; Tasks 11, 12 and 14 grow.
 | Q1 (a) dev key file; Q2 (a) keep the SE wrap; Q3 (a) manual only; Q4 (a) list `.bak` copies in the Stage 3 notice | owner, ask #483 (2026-10-21) |
 | Stage 2 gate G1–G6 passed under the owner's team profile (G2 run by the owner with the screen locked) | gate run 2026-12-12, `docs/features/db-encryption.md` |
 | Moving to a new Mac: Migration Assistant plus a recovery phrase (b2: made on demand in Settings, b1: any time as insurance); the transfer export/import file is dropped | owner, in the session of 2026-12-12 (board #1277, decision recorded on the board) |
-| Only Go writes the Keychain; the Desktop unlocks by running the CLI and reads only the recovery file's header | open, O10 in §12.1 |
-| O1, O2, O3, O4, O6, O7, O9, O10 | open, §12.1 |
+| Only Go writes the Keychain; the Desktop unlocks by running the CLI and reads only the recovery file's header | owner, ask #1227 (O10 (a)) |
+| O1 (a), O2 (a), O3 (a), O4 (a), O6 (a), O7 (b), O9 (a), O10 (a) | owner, ask #1227 |
