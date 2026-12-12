@@ -398,7 +398,11 @@ final class DeviceSettings {
         guard let payload = devicePayload() else { return nil }
         do {
             try await transport.save([try CloudRecordFactory.record(for: payload, modifiedAt: payload.updatedAt)])
-            defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
+            // A save that carried an older permission than the current one (a reading landed while it was in flight)
+            // leaves the write owed: stamping it would let a relaunch skip the newer save for an hour.
+            if payload.notificationsOff == notificationsOff {
+                defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
+            }
             return nil
         } catch {
             Self.logger.error("device record write failed: \(error.localizedDescription, privacy: .public)")

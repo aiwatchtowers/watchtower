@@ -131,7 +131,12 @@ final class AppEnvironment {
     func add(_ session: HubSession) {
         sessions[session.hubID] = session
         if case .available = relay.availability { session.deviceSettings.reportsWorkAlertsOff = true }
-        if let notificationStatus { session.deviceSettings.applyNotificationPermission(notificationStatus) }
+        // A linked session added after a changed reading (Try Again reopening a Mac while the app is in the
+        // foreground, so no touch fires) owes its record now.
+        if let notificationStatus, session.deviceSettings.applyNotificationPermission(notificationStatus) {
+            let settings = session.deviceSettings
+            Task { await settings.sendNotificationChange() }
+        }
         unopenedHubIDs.remove(session.hubID)
         if !order.contains(session.hubID) {
             order.append(session.hubID)

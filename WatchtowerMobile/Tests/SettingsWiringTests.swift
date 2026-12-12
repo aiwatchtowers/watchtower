@@ -617,6 +617,61 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertEqual(payload.notificationsOff, true)
     }
 
+    /// Round 2, fix 1: a save already in flight when the permission changed does not stamp the record fresh, so a
+    /// relaunch before the newer save lands still finds the write owed.
+    func testAnOlderSaveLandingLateLeavesTheNewerWriteOwed() async throws {
+        let held = SpyTransport(holdSaves: true)
+        let defaults = try makeDefaults()
+        let first = try linkedSettings(held, defaults: defaults)
+        let older = Task { await first.noteNotificationPermission(.denied) }
+        await held.untilSaves(1)
+        XCTAssertTrue(first.applyNotificationPermission(.authorized))
+        await held.release(0)
+        await older.value
+
+        let relaunchSpy = SpyTransport()
+        let relaunched = try linkedSettings(relaunchSpy, defaults: defaults)
+        await relaunched.touchIfStale()
+        let writes = try await deviceWrites(relaunchSpy)
+        XCTAssertEqual(writes.count, 1, "the newer write is still owed after the older save landed")
+        XCTAssertEqual(writes.last?.notificationsOff, false)
+    }
+
+    /// Round 2, fix 2: a linked session added after a changed reading queues its record at once.
+    func testALinkedSessionAddedAfterAReadingWritesTheFlag() async throws {
+        let spy = SpyTransport()
+        let root = try makeMacsRoot([macLink(TestHub.acme, "Acme Mac")], active: TestHub.acme, transports: [TestHub.acme: spy])
+        let session = try XCTUnwrap(root.env.session(TestHub.acme))
+        root.env.dropSession(TestHub.acme)
+        await root.env.noteNotificationPermission(.denied)
+        XCTAssertNotNil(session.deviceSettings.linkedDevice, "the session is linked")
+        root.env.add(session)
+        await spy.untilSaves(1)
+        let count = await spy.saves.count
+        XCTAssertEqual(count, 1, "one write carries the new flag")
+        XCTAssertEqual(session.deviceSettings.notificationsOff, true)
+    }
+
+    /// Round 2, fix 4: two linked Macs through the environment; the second saves the latest reading while the
+    /// first Mac's save is held.
+    func testASecondMacSavesWhileTheFirstMacsSaveIsHeld() async throws {
+        let heldA = SpyTransport(holdSaves: true)
+        let spyB = SpyTransport()
+        let root = try makeMacsRoot(
+            [macLink(TestHub.acme, "Acme Mac"), macLink(TestHub.home, "Home Mac")], active: TestHub.acme,
+            transports: [TestHub.acme: heldA, TestHub.home: spyB]
+        )
+        let reading = Task { await root.env.noteNotificationPermission(.denied) }
+        await heldA.untilSaves(1)
+        await spyB.untilSaves(1)
+        let savesB = await spyB.saves.count
+        XCTAssertEqual(savesB, 1, "the second Mac did not wait on the first")
+        XCTAssertEqual(root.env.session(TestHub.home)?.deviceSettings.notificationsOff, true)
+        await heldA.release(0)
+        await reading.value
+        XCTAssertEqual(root.env.session(TestHub.acme)?.deviceSettings.notificationsOff, true)
+    }
+
     /// The line shows only while notifications are off; its copy is the mockup's.
     func testNotificationsOffBannerShown() async throws {
         XCTAssertEqual(
@@ -1087,7 +1142,13 @@ final class SettingsWiringTests: XCTestCase {
 
     /// A live-kind root over in-memory hubs `links` (the Mac-removed ones in
     /// `frozen`), `active` on screen.
-    private func makeMacsRoot(_ links: [LinkRecord], active: String, frozen: Set<String> = []) throws -> AppRoot {
+    private func makeMacsRoot(
+        _ links: [LinkRecord], active: String, frozen: Set<String> = [], transports: [String: SpyTransport] = [:]
+    ) throws -> AppRoot {
+        // `.live` sessions read the phone-wide permission from the shared app-group suite: keep it clean around each root.
+        let shared = UserDefaults(suiteName: AppEnvironment.appGroupID)
+        shared?.removeObject(forKey: "notifications.off")
+        addTeardownBlock { shared?.removeObject(forKey: "notifications.off") }
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("settings-macs-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: base) }
         let paths = HubPaths(
@@ -1112,7 +1173,7 @@ final class SettingsWiringTests: XCTestCase {
         let factory = HubSessionFactory { _, hubID, route, device in
             try paths.prepare(hubID)
             let session = try HubSession(
-                transport: InMemoryCloudTransport(),
+                transport: transports[hubID] ?? InMemoryCloudTransport(),
                 replicaPath: paths.replicaPath(hubID),
                 backend: .live,
                 hubID: hubID,
