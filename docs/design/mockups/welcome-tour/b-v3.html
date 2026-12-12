@@ -216,16 +216,16 @@ const SHOT=location.hash.endsWith('-shot');
 const CAT=JSON.parse(document.getElementById('cat').textContent);
 /* role stories: one piece of work across many sources, Mac and iPhone; played by the same dot as the other stories */
 CAT.flows.unshift(
- {id:'dev-day',title:'Developer: a task from Jira to done',payoff:'Five sources, one context. Nobody re-explained the task, and nothing went out without your OK.',
-  saved:[['Context hunting','45 min'],['App switches','23'],['Re-explaining the task','0 times']],steps:[
+ {id:'dev-day',title:'Developer: a task from Jira to done',payoff:'Five sources, one context. You were done by half past one instead of five, nobody re-explained the task, and nothing went out without your OK.',
+  saved:[['Done at','13:30, not 17:00'],['Context hunting','1 h 10 min'],['App switches','23']],steps:[
   {at:'inbox',dev:'mac',src:['jira'],save:5,text:'09:10 · A task lands in Jira. Inbox puts it on top and says why it matters.'},
-  {at:'meetings',dev:'mac',src:['calendar'],save:10,text:'11:00 · A call with product, recorded and transcribed on your Mac.'},
-  {at:'ideas',dev:'mac',save:10,text:'The decisions from the call are saved and linked to the task.'},
-  {at:'people-memory',dev:'iphone',src:['slack'],save:10,text:'12:40 · The team discusses it in Slack. You reply from the iPhone; the thread joins the task’s context.'},
-  {at:'targets',dev:'mac',save:15,text:'14:00 · The task becomes a target, with a brief written from everything so far.'},
-  {at:'workbench',dev:'mac',out:['github'],save:20,text:'14:20 · Agents build it in your repo, with the whole context at hand.'},
-  {at:'inbox',dev:'iphone',save:5,text:'16:05 · An agent asks before a risky change. You approve from the iPhone.'},
-  {at:'chat',dev:'mac',out:['confluence','jira'],save:15,text:'17:30 · Watchtower drafts the doc update and the testing notes. They go to Confluence and Jira after your OK.'}]},
+  {at:'meetings',dev:'mac',src:['calendar'],save:15,text:'09:30 · A call with product, recorded and transcribed on your Mac.'},
+  {at:'ideas',dev:'mac',save:20,text:'The decisions from the call are saved and linked to the task.'},
+  {at:'people-memory',dev:'iphone',src:['slack'],save:20,text:'10:00 · The team discusses it in Slack. You reply from the iPhone; the thread joins the task’s context.'},
+  {at:'workbench',dev:'mac',save:30,text:'10:30 · The task goes onto your Workbench board, with a brief written from everything so far.'},
+  {at:'workbench',dev:'mac',out:['github'],save:60,text:'10:32 · Agents design it with you first, then build it in your repo with your approvals and the whole context at hand.'},
+  {at:'inbox',dev:'iphone',save:20,text:'12:00 · While you are at lunch, an agent asks before a risky change. You approve from the iPhone.'},
+  {at:'chat',dev:'mac',out:['confluence','jira'],save:40,text:'13:30 · You review the work with Watchtower first. Then it drafts the doc update and the testing notes; they go to Confluence and Jira after your OK.'}]},
  {id:'pm-day',title:'Product manager: a customer call becomes a plan',payoff:'What the customer said, what was decided and what got planned stay linked. Next quarter you can still ask why.',
   saved:[['Notes and follow-ups','40 min'],['Searching old threads','30 min'],['Conflicting decisions caught','1']],steps:[
   {at:'your-day',dev:'iphone',src:['mail','slack','calendar'],save:10,text:'08:40 · Your day on the iPhone, on the way in: what moved overnight and what is waiting for you.'},

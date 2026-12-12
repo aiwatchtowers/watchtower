@@ -9,21 +9,21 @@ The minutes and the scoreboard lines are an illustration of a typical day, not a
 | # | Time | Device | Module | Sources | Saved | Text |
 |---|------|--------|--------|---------|-------|------|
 | 1 | 09:10 | Mac | Inbox | in: Jira | 5 min | A task lands in Jira. Inbox puts it on top and says why it matters. |
-| 2 | 11:00 | Mac | Meetings | in: Calendar | 10 min | A call with product, recorded and transcribed on your Mac. |
-| 3 | — | Mac | Ideas & Decisions | — | 10 min | The decisions from the call are saved and linked to the task. |
-| 4 | 12:40 | iPhone | Knowledge graph | in: Slack | 10 min | The team discusses it in Slack. You reply from the iPhone; the thread joins the task's context. |
-| 5 | 14:00 | Mac | Targets | — | 15 min | The task becomes a target, with a brief written from everything so far. |
-| 6 | 14:20 | Mac | Workbench | out: GitHub | 20 min | Agents build it in your repo, with the whole context at hand. |
-| 7 | 16:05 | iPhone | Inbox | — | 5 min | An agent asks before a risky change. You approve from the iPhone. |
-| 8 | 17:30 | Mac | Chat | out: Confluence, Jira | 15 min | Watchtower drafts the doc update and the testing notes. They go to Confluence and Jira after your OK. |
+| 2 | 09:30 | Mac | Meetings | in: Calendar | 15 min | A call with product, recorded and transcribed on your Mac. |
+| 3 | — | Mac | Ideas & Decisions | — | 20 min | The decisions from the call are saved and linked to the task. |
+| 4 | 10:00 | iPhone | Knowledge graph | in: Slack | 20 min | The team discusses it in Slack. You reply from the iPhone; the thread joins the task's context. |
+| 5 | 10:30 | Mac | Workbench | — | 30 min | The task goes onto your Workbench board, with a brief written from everything so far. |
+| 6 | 10:32 | Mac | Workbench | out: GitHub | 1 h | Agents design it with you first, then build it in your repo with your approvals and the whole context at hand. |
+| 7 | 12:00 | iPhone | Inbox | — | 20 min | While you are at lunch, an agent asks before a risky change. You approve from the iPhone. |
+| 8 | 13:30 | Mac | Chat | out: Confluence, Jira | 40 min | You review the work with Watchtower first. Then it drafts the doc update and the testing notes; they go to Confluence and Jira after your OK. |
 
-**Payoff:** Five sources, one context. Nobody re-explained the task, and nothing went out without your OK.
+**Payoff:** Five sources, one context. You were done by half past one instead of five, nobody re-explained the task, and nothing went out without your OK.
 
-**What you saved today: 1 h 30 min**
+**What you saved today: 3 h 30 min**
 
-- Context hunting: 45 min
+- Done at: 13:30, not 17:00
+- Context hunting: 1 h 10 min
 - App switches: 23
-- Re-explaining the task: 0 times
 
 ## 2. Product manager: a customer call becomes a plan
 
