@@ -117,7 +117,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 **Why locked:** The verdicts decide when a goal is reached and the session is given back; a verdict anyone else could set would end the work without the evidence the judge checks.
 
 **Test guards:**
-- `internal/watchmanact/judge_test.go::TestWATCHMAN07_OnlyJudgeWritesVerdicts` (no other non-test file writes the verdict columns)
+- `internal/watchmanact/judge_test.go::TestWATCHMAN07_OnlyJudgeWritesVerdicts` (scans the non-test Go under `internal/` and `cmd/` for SQL that writes `verdict`: only `judge.go` writes a met or not_met, and the owner's edit only resets to open; it does not guard `why`, evidence or `judged_at`)
 - `internal/watchmangoal/goal_test.go::TestWATCHMAN07_EditResetsVerdict` (a changed text starts `open` with an `owner_edit` event)
 
 **Locked since:** 2026-12-12
@@ -148,15 +148,15 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/hub/actions/handlers/watchman_test.go::TestHubWatchmanHandOver_Reviews` (phone: `reviews_unset`, `reviews_changed`, `not_permitted`, nothing written)
 - `internal/watchmangoal/handover_test.go::TestHandOver_WithoutReviews` (every origin, the orchestrator's too)
 - `internal/hub/actions/handlers/watchman_act_test.go::TestWatchmanAct_ReviewKeysNeedPermissions` (the phone's writes of the three keys need `permissions`)
+- `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_OwnersReviewIsParked` (design, spec, plan: parked, no model call, the ask open, the session told; the same against a goal, an instruction and a learned rule that say "approve")
+- `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_SwitchDuringTheDecision` (switched to `me` during the model call: no answer, no mark, parked)
+- `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_SwitchDuringTheLabel` (switched to `me` during the label call: the verdict call never starts, parked)
+- supporting: `cmd/mcp_test.go::TestMCP_NoWatchmanSettingsWrite` (no tool writes the keys); `internal/workbenchfolders/merge_test.go::TestMerge_StricterReviews`, `::TestMerge_LoneWatchmanReviewIsDropped`; `internal/watchmanact/twin_review_owner_test.go` (`TestReviewDoc_OtherAndUnsetAreWatchmans`, `_LegacyTypeFromPath`, `_OwnersReviewWaitsForTheLoop`, `_SettingsUnread`, `_LeasedAgainReadsTheSetting`, `_ParkedStaysTheOwners`, `_OwnersReviewWhileLearning`, `_SettingsUnreadInTheAnswer`, `_LearningUnread`, `_LeaseReadsTheAskOnce`)
 
 **Added 2026-12-12 (decision 53, additive):** a new hand-over is also refused until the project has chosen who merges (`ErrAutoMergeUnset`, hub code `merge_unset`), under the same exceptions; guards:
 - `internal/watchmangoal/handover_test.go::TestHandOver_WithoutMergeChoice`
 - `internal/hub/actions/handlers/watchman_test.go::TestHubWatchmanHandOver_MergeUnset`
 - `cmd/watchman_reviews_test.go::TestWatchmanArm_NoHandOverBeforeWhoMerges`
-- `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_OwnersReviewIsParked` (design, spec, plan: parked, no model call, the ask open, the session told; the same against a goal, an instruction and a learned rule that say "approve")
-- `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_SwitchDuringTheDecision` (switched to `me` during the model call: no answer, no mark, parked)
-- `internal/watchmanact/twin_review_owner_test.go::TestWATCHMAN09_SwitchDuringTheLabel` (switched to `me` during the label call: the verdict call never starts, parked)
-- supporting: `cmd/mcp_test.go::TestMCP_NoWatchmanSettingsWrite` (no tool writes the keys); `internal/workbenchfolders/merge_test.go::TestMerge_StricterReviews`, `::TestMerge_LoneWatchmanReviewIsDropped`; `internal/watchmanact/twin_review_owner_test.go` (`TestReviewDoc_OtherAndUnsetAreWatchmans`, `_LegacyTypeFromPath`, `_OwnersReviewWaitsForTheLoop`, `_SettingsUnread`, `_LeasedAgainReadsTheSetting`, `_ParkedStaysTheOwners`, `_OwnersReviewWhileLearning`, `_SettingsUnreadInTheAnswer`, `_LearningUnread`, `_LeaseReadsTheAskOnce`)
 
 **Locked since:** 2026-12-10
 
