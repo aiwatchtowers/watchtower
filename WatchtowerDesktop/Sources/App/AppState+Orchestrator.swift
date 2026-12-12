@@ -97,14 +97,14 @@ extension AppState {
                 self?.workbenchesViewModel?.openProjectSetup(projectID: wb, section: .watchman)
             },
             turnRuns: { [weak self] conversationID in
-                guard let conversationID else { return false }
+                guard let conversationID else { return .idle }
                 let key = OrchestratorChatSurface.key(workbenchID: wb, conversationID: conversationID)
-                if self?.embeddedChatCenter.loaded(key)?.isBusy == true { return true }
+                if self?.embeddedChatCenter.loaded(key)?.isBusy == true { return .running }
                 do {
-                    return try ChatTurnLockProbe.isHeld(dbPath: dbPath, conversationID: conversationID)
+                    return try ChatTurnLockProbe.isHeld(dbPath: dbPath, conversationID: conversationID) ? .running : .idle
                 } catch {
                     NSLog("Orchestrator: probing the turn lock of %lld failed: %@", conversationID, "\(error)")
-                    return false
+                    return .unknown // not idle: a reply streamed from the phone is no "cut off" (decision #81)
                 }
             },
             backgroundPaused: { [weak self] in self?.backgroundAI.isAllowed == false },

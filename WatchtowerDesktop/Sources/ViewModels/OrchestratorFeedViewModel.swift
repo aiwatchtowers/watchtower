@@ -147,8 +147,8 @@ final class OrchestratorFeedViewModel {
         var openSession: @MainActor (_ sessionID: Int64) async -> SessionReveal
         var openProjectSetup: @MainActor () -> Void
         /// A turn of this chat runs: this Mac's own or another process's
-        /// (the phone's, through the turn lock).
-        var turnRuns: @MainActor (_ conversationID: Int64?) -> Bool
+        /// (the phone's, through the turn lock); `.unknown` when the lock could not be probed, which is no idle.
+        var turnRuns: @MainActor (_ conversationID: Int64?) -> TurnProbe
         /// Background AI is paused.
         var backgroundPaused: @MainActor () -> Bool
         /// What interrupted actions left (Go's `AfterInterrupted`, through
@@ -161,7 +161,7 @@ final class OrchestratorFeedViewModel {
         static var none: Self {
             Self(read: { _ in .empty }, undo: { _ in OrchestratorUndoResult(applied: false, text: "") },
                  clear: {}, refresh: {}, merged: { _, _ in }, mergeIsSet: { true }, setupHeld: { false }, coach: { _, _ in nil },
-                 openSession: { _ in .shown }, openProjectSetup: {}, turnRuns: { _ in false },
+                 openSession: { _ in .shown }, openProjectSetup: {}, turnRuns: { _ in .idle },
                  backgroundPaused: { false }, interrupted: { _ in [:] }, changeStamp: { nil })
         }
     }
@@ -196,7 +196,12 @@ final class OrchestratorFeedViewModel {
     var showsSetupCard: Bool { mergeMissing || deps.setupHeld() }
     /// Bumped by a refusal that opens the setup card: the view scrolls to it.
     private(set) var setupCardFocus = 0
+    /// What the chat's turn probe found (`Deps.turnRuns`).
+    enum TurnProbe: Equatable { case idle, running, unknown }
+
     private(set) var composerDisabled = false
+    /// The last turn probe failed: whether a turn runs is unknown, so no partial reply is taken for one cut off.
+    private var turnUnknown = false
     /// Partial replies this model saw while no turn ran: they were cut off,
     /// whatever turn starts next.
     private var settledPartials: Set<Int64> = []
@@ -362,15 +367,20 @@ final class OrchestratorFeedViewModel {
     }
 
     /// The composer is off while a turn of this chat runs, the phone's too.
+    /// A probe that fails keeps the composer as it was and decides nothing about partial replies (decision #81).
     func followTurn() {
-        composerDisabled = deps.turnRuns(snapshot.conversationID)
+        switch deps.turnRuns(snapshot.conversationID) {
+        case .idle: (composerDisabled, turnUnknown) = (false, false)
+        case .running: (composerDisabled, turnUnknown) = (true, false)
+        case .unknown: turnUnknown = true
+        }
         recordSettledPartials()
     }
 
     /// Asked right after the turn state: a reload's snapshot is recorded by
     /// the followTurn at its end, never against a stale composer state.
     private func recordSettledPartials() {
-        guard !composerDisabled else { return }
+        guard !composerDisabled, !turnUnknown else { return }
         for message in snapshot.entries.compactMap(\.message) where message.status == "partial" {
             settledPartials.insert(message.messageID)
         }
@@ -762,9 +772,10 @@ final class OrchestratorFeedViewModel {
 
     /// The note this feed draws under a message: the reply of the turn still running is `partial` while it
     /// streams, so it is no "cut off" until that turn ends. A partial reply already seen with no turn
-    /// running was cut off, and keeps its note while the next send's turn starts.
+    /// running was cut off, and keeps its note while the next send's turn starts. While the turn state is
+    /// unknown the newest one may still stream, so it is no "cut off" either.
     func note(_ message: OrchestratorMessageEntry) -> String? {
-        if message.status == "partial", composerDisabled, !settledPartials.contains(message.messageID) {
+        if message.status == "partial", composerDisabled || turnUnknown, !settledPartials.contains(message.messageID) {
             let newest = snapshot.entries.compactMap(\.message).filter { $0.role == "assistant" }.map(\.messageID).max()
             if newest == message.messageID { return nil }
         }
