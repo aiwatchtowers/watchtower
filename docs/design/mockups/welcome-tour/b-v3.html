@@ -728,12 +728,12 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
    p:['The <b>iPhone app</b> is a window onto your tower: asks to approve, boards and live agent sessions, your day and meeting recaps. Record a meeting on the phone and the Mac does the transcript.',
       'The phone never talks to an AI provider and never holds your sources. It shows what the tower sends and sends your actions back over one of <b>two channels</b>. Both are sealed end to end: the keys live only on your Mac and your phone.'],
    cmp:[['iCloud','#45b4e6','Free · your own private iCloud',['A change takes tens of seconds','Asks, boards, sessions, calendar, recaps','Apple stores ciphertext only']],
-        ['Relay','#ffa800','Paid add-on · Watchtower relay',['Under a second: a change shows as you tap','Chat with your AI from the phone','Drives a headless tower or Nightwatch','Alerts pushed the moment they happen','One iPhone, up to three Macs','We see sizes and timing, never content']]],
+        ['Relay','#ffa800','Paid add-on · Watchtower relay',['Under a second: a change shows as you tap','Chat with your AI from the phone','Drives a headless tower','Alerts pushed the moment they happen','One iPhone, up to three Macs','We see sizes and timing, never content']]],
    post:['Linking a phone takes a 4-digit code confirmed on the Mac, so a photographed QR code alone cannot pair one.']},
-  {t:'It can keep running',tag:'ALWAYS ON',av:[['Headless tower on a Mac','ok'],['Headless tower on Linux','ok']],
-   p:['A Mac sleeps. When you want agents working through the night, there are two ways to keep a tower awake.',
+  {t:'It can keep running',tag:'ALWAYS ON',av:[['Headless tower on a Mac','ok'],['Headless tower on Linux','ok'],['Nightwatch','plan']],
+   p:['A Mac sleeps. When you want your agents working through the night, there are two ways to keep a tower awake.',
       'A <b>headless tower</b> on any machine you own: a Mac mini or a Mac Studio in the corner, or a Linux box, even a Raspberry Pi. No window: it runs as a service and its sessions survive restarts. It listens on no port and reaches your phone only through the relay. It runs Workbench sessions with Claude Code or Codex, not your mail or Slack.',
-      '<b>Nightwatch</b>, the always-on hub, runs inside a secure enclave. Before your devices trust it, attestation proves which code it is running.']},
+      '<b>Nightwatch</b>, coming next, is your own secure environment that never sleeps. Your agents run there with your secrets, sealed inside a hardware enclave: only you hold the access, not us. Attestation proves which code is running before your devices trust it. While your tower sleeps, you keep talking to Nightwatch from your phone.']},
   {t:'Safe by design',tag:'SECURITY',p:['Everything on the console is yours: your computer, your accounts, your AI, your devices. Here is what keeps it that way.'],sec:1}];
  const SEC=[['Local-first','No Watchtower account, cloud or analytics.'],['Encrypted at rest','One encrypted database on your Mac.'],['Sealed to the phone','iCloud and the relay see ciphertext only.'],
   ['Nothing behind your back','Background AI waits for your allow; writes need your approval.'],['Sign-ins stay yours','Tokens are files only you can read; logs never hold message text.'],['Company controls','IT can pin AI providers; bulk reads are capped and audited.']];
@@ -746,14 +746,14 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   claude:{t:'Claude',c:K,f:['Default, through Claude Code','Your own subscription','Gets only the text a task needs']},
   codex:{t:'Codex',c:K,f:['Through the Codex CLI','Reserve: takes over at a limit','Your own subscription']},
   icloud:{t:'iCloud',c:C,f:['Free, your own private iCloud','Off until you turn on Mobile sync','Sealed end to end; Apple sees ciphertext','Pair with a 4-digit code on the Mac','Tens of seconds per change']},
-  relay:{t:'Relay',c:A,f:['Under a second; changes show as you tap','Chat with your AI from the phone','Needed for headless towers and Nightwatch','Pushed alerts, one iPhone for up to three Macs','We see sizes and timing, never content','Phones prove themselves with App Attest']},
+  relay:{t:'Relay',c:A,f:['Under a second; changes show as you tap','Chat with your AI from the phone','Needed for headless towers','Pushed alerts, one iPhone for up to three Macs','We see sizes and timing, never content','Phones prove themselves with App Attest']},
   'phone-asks':{t:'Asks',c:C,f:['Everything waiting on you, one tap away','Approve, answer, pick an option','Alerts when an agent needs you']},
   'phone-wb':{t:'Workbench',c:C,f:['Boards and targets','Live agent sessions','Approve permission prompts, steer, stop']},
   'phone-cal':{t:'Calendar · recaps',c:C,f:['Your day with prep','Meeting recaps and transcripts']},
   'phone-rec':{t:'Record',c:C,f:['Record a meeting anywhere','The Mac does the transcript and recap']},
   'phone-chat':{t:'Chat',c:A,f:['Ask your AI from the phone','The tower runs it; the phone never talks to a provider','Needs the relay']},
   headless:{t:'Headless tower',c:W,f:['Any Mac (mini, Studio) or a Linux box, even a Pi','No UI, runs as a service','Outbound only, listens on no port','Workbench sessions: Claude Code or Codex']},
-  night:{t:'Nightwatch',c:K,f:['Always-on hub','Runs inside a secure enclave','Attestation proves its code first']},
+  night:{t:'Nightwatch · planned',c:K,f:['Your own secure environment, always on','Agents run there with your secrets','Sealed in an enclave: only you have access','Talk to it from your phone while your tower sleeps']},
   slack:{t:'Slack',c:C,f:['Mentions, DMs, threads','Read into your Mac','Replies only after you approve']},
   mail:{t:'Mail',c:C,f:['Mail to you','Read into your Mac']},
   calendar:{t:'Calendar',c:C,f:['Meetings and prep','Read into your Mac']},
@@ -835,7 +835,7 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   /* step 4: always on — towers that never sleep */
   const s4=S(4);
   frame(s4,250,560,400,44+42,'ALWAYS ON · OTHER TOWERS','02',W);
-  const p1=row(s4,260,596,186,'headless','▤','Headless tower','any Mac or Linux box',W,'l','RELAY');const p2=row(s4,454,596,186,'night','⛨','Nightwatch','always-on hub',K,'l');
+  const p1=row(s4,260,596,186,'headless','▤','Headless tower','any Mac or Linux box',W,'l','RELAY');const p2=row(s4,454,596,186,'night','⛨','Nightwatch','your secure enclave',K,'l','PLANNED');
   const ab=el('g',{transform:'translate(540,646)'},s4);el('rect',{x:0,y:-7,width:110,height:14,rx:2,fill:'#120a1a',stroke:G},ab);T(ab,55,3.3,'✓ ATTESTED · ENCLAVE',{fs:7,mono:1,ls:.6,a:'middle',fill:G,fw:700});
   const dPort=[678,346];/* both reach your phone over the relay */
   wire(s4,`M650,614 C700,614 630,${dPort[1]} ${dPort[0]},${dPort[1]}`,W,'lock',9);
@@ -843,7 +843,7 @@ const WH=(()=>{let g=null,step=0,call=null;const A='#ffa800',C='#45b4e6',K='#b57
   const s5=S(5);
   el('rect',{x:244,y:106,width:412,height:412,rx:6,fill:'none',stroke:G,'stroke-width':1.2,'stroke-dasharray':'6 6',class:'perim'},s5);
   el('rect',{x:252,y:116,width:396,height:2,fill:G,'fill-opacity':.7,class:'hscan'},s5);
-  const LED=[['ENCRYPTED AT REST',22],['SEALED LINKS',212],['ATTESTED HUB',372],['NO CLOUD ACCOUNT',532],['WRITES NEED YOU',712]];
+  const LED=[['ENCRYPTED AT REST',22],['SEALED LINKS',212],['KEYS ON YOUR DEVICES',372],['NO CLOUD ACCOUNT',532],['WRITES NEED YOU',712]];
   LED.forEach(([t,x])=>{el('circle',{cx:x+4,cy:72,r:3.5,fill:G,class:'led'},s5);T(s5,x+14,75.5,t,{fs:8.5,mono:1,ls:1.4,fill:G});});
   /* chapter rail: where you are in the story, click to jump */
   const rail=el('g',{class:'wrail'},g);T(rail,22,730,'CHAPTER',{fs:8,mono:1,ls:1.6,fill:'#8d7fa0'});
