@@ -37,7 +37,8 @@ var browserIDNA = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.CheckJoine
 // keys it: IDNA (browserIDNA, so "\u0130.example" is "xn--i-9bb.example"),
 // one trailing dot trimmed (after the mapping, so an ideographic full stop
 // counts), then lower case. An invalid domain (a disallowed rune, bad
-// punycode, an empty label) is an error.
+// punycode, an empty label, any byte outside [a-z0-9_.-] such as a space,
+// "%", "/", ":" or "@") is an error.
 func browserDomain(d string) (string, error) {
 	a, err := browserIDNA.ToASCII(d)
 	if err != nil {
@@ -47,7 +48,16 @@ func browserDomain(d string) (string, error) {
 	if a == "" || slices.Contains(strings.Split(a, "."), "") {
 		return "", fmt.Errorf("invalid domain %q: empty label", d)
 	}
+	if i := strings.IndexFunc(a, notHostRune); i >= 0 {
+		return "", fmt.Errorf("invalid domain %q: character %q", d, a[i])
+	}
 	return a, nil
+}
+
+// notHostRune is a rune a stored domain key never has: keys are [a-z0-9_.-]
+// (an underscore stays, browsers accept it).
+func notHostRune(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '.' && r != '-'
 }
 
 // validBrowserDomains is ds as browserDomain, without the invalid ones
