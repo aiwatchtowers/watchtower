@@ -22,6 +22,8 @@ private final class LineProbeSession: TerminalSessionProcess {
     var bracketedPasteMode = true
     private(set) var inputs: [[UInt8]] = []
     let host = FakeHostDelivery()
+    /// False: a v1-only host, the app types the line itself.
+    var hostDelivers = true
 
     init() {
         host.write = { [weak self] in self?.inputs.append($0) }
@@ -168,6 +170,42 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertEqual(other, .copied)
         XCTAssertEqual(copies.count, 1)
         XCTAssertTrue(center.clipboardHints.contains(s.id))
+    }
+
+    /// J4 (#2732 fix round 3): `holdIfPromptText` holds on a v1-only host too (the app types the line there): over
+    /// the owner's draft nothing is written and the caller hears `.held`; on an empty prompt it is typed.
+    func testAV1HostHoldsALineOverTheOwnersDraft() async throws {
+        let (_, s, _) = try await seed()
+        processes.forEach { $0.hostDelivers = false }
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        XCTAssertTrue(center.promptHoldsText(s.id))
+
+        let held = await center.deliver("Global.", sessionID: s.id, holdIfPromptText: true,
+                                        copyingWithoutPaste: false) { true }
+        XCTAssertEqual(held, .held)
+        XCTAssertTrue(typed.isEmpty, "nothing typed over the draft: \(typedText)")
+
+        let beside = await center.deliver("Global.", sessionID: s.id, holdIfPromptText: false) { true }
+        XCTAssertEqual(beside, .pasted, "a line not asked to hold is typed beside the draft, as before")
+    }
+
+    /// The courier's no-paste path at the center (#2732 H2) on both hosts: without bracketed paste a line that may
+    /// not use the clipboard is not written, the clipboard and its bar are left alone, and the caller hears
+    /// `.copied` — with a v2 host (the host answers `noPasteMode`) and a v1-only one (the app's own check).
+    func testNoPasteWithoutTheClipboardOnBothHosts() async throws {
+        let (_, s, _) = try await seed()
+        var copies: [String] = []
+        center.copyToClipboard = { copies.append($0) }
+        processes.forEach { $0.bracketedPasteMode = false }
+        for v1 in [false, true] {
+            processes.forEach { $0.hostDelivers = !v1 }
+            let sent = await center.deliver("Global.", sessionID: s.id, holdIfPromptText: true,
+                                            copyingWithoutPaste: false) { true }
+            XCTAssertEqual(sent, .copied, v1 ? "v1" : "v2")
+        }
+        XCTAssertEqual(copies, [])
+        XCTAssertFalse(center.clipboardHints.contains(s.id))
+        XCTAssertTrue(typed.isEmpty)
     }
 
     /// A spec review round's line (#1121) is one line without format
