@@ -294,6 +294,52 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(try makeControl().lineCheck(session), .hold(.agentBusy))
     }
 
+    // MARK: - The Watchman courier's line (#2732 fix round 4, PROJ-16 (2))
+
+    private func courierLine(_ session: Int64, control: SessionControl, agent: AgentKind?) async -> SessionLineDelivery.Delivery {
+        await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
+                                   control: control) { agent }
+    }
+
+    /// A Codex session that works holds the courier's line, as it holds a phone's (`lineCheck`): nothing typed.
+    func testTheCourierHoldsItsLineForABusyAgent() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let control = try makeControl()
+
+        let sent = await courierLine(session, control: control, agent: .codex)
+
+        XCTAssertEqual(sent, .held)
+        XCTAssertTrue(typed.isEmpty, "nothing typed into a working Codex session")
+        XCTAssertNil(delivery.submittedAt(session))
+    }
+
+    /// A line the app submitted a moment ago, and no hook since: the courier's next line waits, for Claude Code too.
+    func testTheCourierHoldsItsLineJustAfterASubmit() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let control = try makeControl()
+        let first = await delivery.deliverLine("First", key: .input("action-1"), sessionID: session) { _ in }
+        XCTAssertEqual(first, .submitted)
+        let typedBefore = typed
+
+        let sent = await courierLine(session, control: control, agent: .claude)
+
+        XCTAssertEqual(sent, .held)
+        XCTAssertEqual(typed, typedBefore, "nothing more typed")
+    }
+
+    /// Claude Code takes a line while it works (`takesLineWhileWorking`), so the courier's goes, as a phone's does.
+    func testTheCourierLineGoesIntoAWorkingClaudeSession() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+
+        let sent = await courierLine(session, control: try makeControl(), agent: .claude)
+
+        XCTAssertEqual(sent, .submitted)
+        XCTAssertFalse(typed.isEmpty)
+    }
+
     func testLineCheckSessionGoneWithoutStatus() async throws {
         let session = try await liveSession()
 

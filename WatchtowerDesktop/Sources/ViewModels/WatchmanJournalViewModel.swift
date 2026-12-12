@@ -237,6 +237,9 @@ final class WatchmanJournalViewModel {
     /// The courier's lines their session held, each with the run it was held in: tried again on the next sweep,
     /// only into that run.
     @ObservationIgnored private var courierHeld: [Int64: CourierHold] = [:]
+    /// The courier's reasons whose write failed: written again on the next sweep, so the phone still learns why.
+    /// The correction stays this run's (`sends`), so a retried reason never makes it deliverable again.
+    @ObservationIgnored private var unstoredProblems: [Int64: String] = [:]
     /// The app's courier task (`startCourier`).
     @ObservationIgnored private var courier: Task<Void, Never>?
 
@@ -562,6 +565,7 @@ final class WatchmanJournalViewModel {
     /// its reason stored, so the phone shows Not sent (J5). Delivery is at least once: a crash between the send
     /// and its mark sends it again on the next run.
     func deliverUnsent() async {
+        await storeUnstoredProblems()
         let since = now().addingTimeInterval(-Self.courierWindow)
         let sweep: WatchmanJournalQueries.UnsentSweep
         do {
@@ -572,7 +576,7 @@ final class WatchmanJournalViewModel {
             }
             return
         }
-        // A held one the read no longer has was OK'd, sent or deleted since: the journal's reread shows it.
+        // A held one the read no longer has was sent elsewhere or deleted since: the journal's reread shows it.
         for id in Set(courierHeld.keys).subtracting(sweep.held.map(\.id)) {
             courierHeld[id] = nil
             sends[id] = nil
@@ -595,23 +599,32 @@ final class WatchmanJournalViewModel {
     }
 
     /// The courier's try of one phone correction: the phone's grant is read right before the line (J2), and a
-    /// held one goes only into the run it was held in (J3).
+    /// held one goes only into the run it was held in (J3). The free local checks come before the grant read, so a
+    /// line that cannot go costs no CLI call; after that await the correction must still be the courier's (an
+    /// owner's Retry may have claimed it) and still within the window.
     private func courierSend(_ item: WatchmanItem) async {
-        let typing: Set<String>
+        guard item.sessionID > 0, !heldRunMoved(item) else {
+            return await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning)
+        }
+        let typing: Set<String>?
         do {
             typing = try await actions.typingDevices()
         } catch {
             NSLog("WatchmanJournal: reading the phones' typing grants: %@", error.localizedDescription)
-            return await courierFailed(item.id, WatchmanJournalCopy.grantsUnread)
+            typing = nil
         }
+        // Claimed meanwhile: a fresh one has a state of the owner's now (a held one keeps its hold).
+        guard courierHeld[item.id] != nil || sends[item.id] == nil else { return }
+        guard (item.feedbackAt ?? .distantPast) >= now().addingTimeInterval(-Self.courierWindow) else {
+            return await courierFailed(item.id, WatchmanJournalCopy.waitedTooLong)
+        }
+        guard let typing else { return await courierFailed(item.id, WatchmanJournalCopy.grantsUnread) }
         guard typing.contains(item.feedbackDevice) else {
             return await courierFailed(item.id, WatchmanJournalCopy.phoneMayNotType)
         }
-        guard item.sessionID > 0 else { return await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning) }
+        // Read again with no await before the line: the run may have changed during the grant read.
+        guard !heldRunMoved(item) else { return await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning) }
         let run = actions.sessionRun(item.sessionID)
-        if let held = courierHeld[item.id], held.run != run {
-            return await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning)
-        }
         courierHeld[item.id] = nil
         sends[item.id] = .sending
         let line = WatchmanJournalCopy.correctionLine(item, text: item.feedbackText)
@@ -630,13 +643,32 @@ final class WatchmanJournalViewModel {
         }
     }
 
+    /// A held line whose session's run ended or changed since it was held (J3).
+    private func heldRunMoved(_ item: WatchmanItem) -> Bool {
+        guard let held = courierHeld[item.id] else { return false }
+        return held.run != actions.sessionRun(item.sessionID)
+    }
+
     private func courierFailed(_ itemID: Int64, _ reason: String) async {
         courierHeld[itemID] = nil
         sends[itemID] = .failed(WatchmanJournalCopy.notSent(reason))
-        // The phone that sent it shows the same reason (H7).
+        // The phone that sent it shows the same reason (H7); a failed write is tried again on the next sweep.
+        await storeProblem(itemID, reason)
+    }
+
+    private func storeUnstoredProblems() async {
+        for (itemID, reason) in unstoredProblems.sorted(by: { $0.key < $1.key }) {
+            await storeProblem(itemID, reason)
+        }
+    }
+
+    /// Writes why the courier did not send it (CAS `correction_sent_at IS NULL`, so a send wins over it).
+    private func storeProblem(_ itemID: Int64, _ reason: String) async {
         do {
             _ = try await actions.write(.correctionProblem(itemID, reason))
+            unstoredProblems[itemID] = nil
         } catch {
+            unstoredProblems[itemID] = reason
             NSLog("WatchmanJournal: storing why the correction of item %lld was not sent: %@", itemID,
                   error.localizedDescription)
         }

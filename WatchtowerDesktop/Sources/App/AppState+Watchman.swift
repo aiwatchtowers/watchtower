@@ -78,16 +78,34 @@ extension AppState {
                 return Set(phones.filter(\.typingAllowed).map(\.deviceID))
             },
             courierDeliver: { [weak self] line, itemID, sessionID in
-                guard let delivery = self?.sessionLineDelivery else { return .noSession }
-                let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
-                let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID,
-                                                      copyingWithoutPaste: false) { _ in }
-                // The courier's next sweep tries a held line again, after it reads the phone's grant again.
-                if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
-                return sent
+                guard let delivery = self?.sessionLineDelivery, let workbenches = self?.workbenchesViewModel,
+                      let control = workbenches.sessionControl else { return .noSession }
+                return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
+                                              control: control) { [weak workbenches] in
+                    workbenches?.terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == sessionID }?.kind.agent
+                }
             },
             sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) }
         )
+    }
+
+    /// The courier's line (#2732): PROJ-12's delivery with bracketed paste only (never the clipboard), behind
+    /// PROJ-16's condition (2) as a phone's line (`SessionControl.phoneLineGate`, by the session's agent). A held or
+    /// queued line leaves the session's queue: the courier's next sweep tries it again, after it reads the phone's
+    /// grant again.
+    static func courierLine(
+        _ line: String,
+        itemID: Int64,
+        sessionID: Int64,
+        delivery: SessionLineDelivery,
+        control: SessionControl,
+        agent: @escaping @MainActor () -> AgentKind?
+    ) async -> SessionLineDelivery.Delivery {
+        let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
+        let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
+                                              copyingWithoutPaste: false) { _ in }
+        if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
+        return sent
     }
 
     /// The journal's Undo: one press per item (`watchman.undo_relevance:<id>`,
