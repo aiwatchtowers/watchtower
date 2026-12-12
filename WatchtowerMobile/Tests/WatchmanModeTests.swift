@@ -519,6 +519,35 @@ final class WatchmanFeedbackPhoneTests: XCTestCase {
         XCTAssertEqual(WatchmanPhoneText.judgement(verdict: "ok", text: ""), "You said OK")
     }
 
+    /// A correction the tower stored says whether it reached the session; nothing calls it lost while the Mac has
+    /// yet to send it (F1 of #2732). An OK has no such line.
+    func testACorrectionSaysWhetherItReachedTheSession() {
+        let unsent = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it")
+        let sent = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected", feedbackText: "Drop it",
+                                            correctionSentAt: Date(timeIntervalSince1970: 1_765_000_300))
+        XCTAssertEqual(WatchmanPhoneText.correctionDelivery(unsent, verdict: "corrected"),
+                       "Your Mac types it into the session while Watchtower runs there; its journal says if it can't")
+        XCTAssertEqual(WatchmanPhoneText.correctionDelivery(sent, verdict: "corrected"), "Sent to the session")
+        XCTAssertNil(WatchmanPhoneText.correctionDelivery(unsent, verdict: "ok"))
+    }
+
+    /// A refusal whose decision left the record (pushed out by newer lines) stays on the session screen until
+    /// Dismiss, which dismisses its row (F7 of #2732).
+    func testARefusalWhoseDecisionLeftTheRecordStaysUntilDismiss() async throws {
+        let hub = try hubWithADecision()
+        let feedback = hub.center.feedback
+        feedback.correct(Self.decision, text: "Drop the v1 reader")
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) != nil }, "the correction queued")
+        let row = try XCTUnwrap(try hub.row(.watchmanFeedback))
+        try hub.publish(WatchmanHub.record(armed: true, goal: true, decisions: []))
+        try await hub.refuse(row, reason: nil, message: "Your tower could not save your judgement — try again", code: nil)
+        try await pollBounded({ !feedback.strayProblems.isEmpty }, "the refusal arrived")
+        XCTAssertEqual(feedback.strayProblems, [.init(itemID: 12, text: "Your tower could not save your judgement — try again")])
+        feedback.dismissProblem(12)
+        XCTAssertEqual(feedback.strayProblems, [])
+        try await pollBounded({ (try? hub.row(.watchmanFeedback)) == nil }, "the row dismissed")
+    }
+
     /// The chat draws OK / Correct… under the decision's line only.
     func testTheChatAccessoryFollowsTheDecisionsLine() throws {
         let hub = try hubWithADecision()

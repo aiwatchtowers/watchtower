@@ -121,6 +121,18 @@ enum WatchmanPhoneText {
 
     static func corrected(_ text: String) -> String { "You corrected: \(text)" }
 
+    static let correctionSent = "Sent to the session"
+    static let correctionOnItsWay = "Your Mac types it into the session while Watchtower runs there; its journal says if it can't"
+    static let correctionTooLong = "Keep it under 4,000 characters"
+    static let otherDecision = "A Watchman decision no longer shown here"
+
+    /// Where a correction the tower stored stands: typed into a session (or a new one started with it), or waiting
+    /// for the Mac, which sends it on its own. Nil for an OK, and while the judgement is still on its way.
+    static func correctionDelivery(_ decision: WatchmanSession.Decision, verdict: String) -> String? {
+        guard verdict == "corrected" else { return nil }
+        return decision.correctionSentAt == nil ? correctionOnItsWay : correctionSent
+    }
+
     /// The stored judgement, as the decision shows it.
     static func judgement(verdict: String, text: String) -> String {
         verdict == "corrected" ? corrected(text) : okGiven

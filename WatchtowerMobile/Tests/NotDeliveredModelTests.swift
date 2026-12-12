@@ -98,7 +98,11 @@ final class NotDeliveredModelTests: XCTestCase {
              "Change Watchman's instruction on “Session report”"),
             (.watchmanTakeBack, "terminal_session-10", [:], "Take back “Session report”"),
             (.watchmanUndoTakeBack, "terminal_session-999", [:], "Hand a session back to Watchman"),
-            (.watchmanGoalSet, "workbench_target-415", [:], "Set the goal of “Archive Closed Targets Now”")
+            (.watchmanGoalSet, "workbench_target-415", [:], "Set the goal of “Archive Closed Targets Now”"),
+            (.watchmanFeedback, "watchman_item-12", ["verdict": .string("ok"), "text": .string("")],
+             "OK a Watchman decision"),
+            (.watchmanFeedback, "watchman_item-12", ["verdict": .string("corrected"), "text": .string("Drop it")],
+             "Correct a Watchman decision")
         ]
         for (kind, entity, params, expected) in cases {
             let row = item("a", kind, entity: entity, params: params)

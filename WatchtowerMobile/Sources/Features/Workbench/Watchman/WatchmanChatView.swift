@@ -92,6 +92,19 @@ struct WatchmanChatView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
         }
+        // A judgement refused after its decision left every record: nothing else would show why.
+        ForEach(feedback.strayProblems, id: \.itemID) { problem in
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    Text(WatchmanPhoneText.otherDecision).font(TypeScale.meta).foregroundStyle(.secondary)
+                    Text(problem.text).font(TypeScale.meta).foregroundStyle(PhoneTone.red.color)
+                }
+                Spacer(minLength: Spacing.regular)
+                Button(WatchmanPhoneText.dismiss) { feedback.dismissProblem(problem.itemID) }.font(TypeScale.meta)
+            }
+            .padding(.horizontal, Spacing.large)
+            .padding(.vertical, Spacing.small)
+        }
     }
 }
 

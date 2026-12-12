@@ -14,6 +14,9 @@ struct WatchmanJudgeRow: View {
                 Text(WatchmanPhoneText.judgement(verdict: shown.verdict, text: shown.text))
                     .font(TypeScale.meta)
                     .foregroundStyle(.secondary)
+                if !isOnItsWay, let delivery = WatchmanPhoneText.correctionDelivery(decision, verdict: shown.verdict) {
+                    Text(delivery).font(TypeScale.meta).foregroundStyle(.secondary)
+                }
             }
             if case .waits? = feedback.state(of: decision.itemID) {
                 Text(WatchmanText.sentWaits).font(TypeScale.meta).foregroundStyle(.secondary)
@@ -37,6 +40,14 @@ struct WatchmanJudgeRow: View {
         }
     }
 
+    /// The judgement is still going to the tower: its own line says so.
+    private var isOnItsWay: Bool {
+        switch feedback.state(of: decision.itemID) {
+        case .sending?, .waits?: true
+        default: false
+        }
+    }
+
     /// The chat's accessory: OK / Correct… under a line that is one of the goal's decisions, nothing under any other.
     static func accessory(record: WatchmanSession?, feedback: WatchmanFeedbackModel) -> (Int64) -> AnyView? {
         { messageID in
@@ -46,8 +57,8 @@ struct WatchmanJudgeRow: View {
     }
 }
 
-/// Correct…: what Watchman should have done. Send is off while it is blank; the text goes to your tower as the
-/// decision's correction.
+/// Correct…: what Watchman should have done. Send is off while it is blank or over the tower's limit; the text goes
+/// to your tower as the decision's correction, and your Mac types it into the session.
 struct WatchmanCorrectSheet: View {
     let decision: WatchmanSession.Decision
     let send: (String) -> Void
@@ -61,6 +72,8 @@ struct WatchmanCorrectSheet: View {
                 Section(WatchmanPhoneText.answered) { Text(decision.choice).font(TypeScale.rowTitle) }
                 Section {
                     TextField(WatchmanPhoneText.correctPlaceholder, text: $text, axis: .vertical).lineLimit(3...10)
+                } footer: {
+                    if isTooLong { Text(WatchmanPhoneText.correctionTooLong).foregroundStyle(PhoneTone.red.color) }
                 }
             }
             .navigationTitle(WatchmanPhoneText.correctTitle)
@@ -72,11 +85,15 @@ struct WatchmanCorrectSheet: View {
                         send(text)
                         dismiss()
                     }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!WatchmanFeedbackModel.canSend(correction: text))
                 }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var isTooLong: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !WatchmanFeedbackModel.canSend(correction: text)
     }
 }
 
