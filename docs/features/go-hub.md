@@ -1175,7 +1175,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   another one stored is `conflict` / `judged` ("You already judged this decision"); an item that is not a finished
   twin decision is `conflict` / `not_judgeable`; a gone item `not_found`; a blank correction `invalid_params`. It nudges
   `watchman_session`, is idempotent (not claimed begun) and waits queued while the Mac sleeps. A correction from the
-  phone is only stored here, with the sending device in `feedback_device` (00225; '' for the Mac's journal). The Mac
+  phone is only stored here, with the sending device in `feedback_device` (00229; '' for the Mac's journal). The Mac
   app's courier types it into the item's session only while that session runs on the Mac with bracketed paste and the
   phone still holds the typing grant (PROJ-16), read right before the try; it never starts a session or copies
   (watchman.md, Correct…). The slice's decision then carries `correction_sent_at` ("Sent to the session"), or

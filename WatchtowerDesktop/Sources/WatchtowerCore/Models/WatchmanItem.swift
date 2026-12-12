@@ -52,7 +52,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var ownerDoneAt: Date?
     /// The owner's correction reached a session (typed, or a new session).
     package var correctionSentAt: Date?
-    /// The phone that judged it (its hub device id, 00225); "" = this Mac. The courier types only a phone's
+    /// The phone that judged it (its hub device id, 00229); "" = this Mac. The courier types only a phone's
     /// correction, and only while that phone may type into sessions.
     package var feedbackDevice: String
     /// Merge items (00215): the PR head the review approved.
