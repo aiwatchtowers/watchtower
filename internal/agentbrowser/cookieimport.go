@@ -86,7 +86,17 @@ func copyCookieDBOnce(src string) (path string, cleanup func(), err error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("agentbrowser: temp dir for a cookie copy: %w", err)
 	}
-	cleanup = func() { _ = os.RemoveAll(dir) } // best effort: a private 0700 dir; the stale-temp sweep removes a leftover
+	// The hold keeps another process's stale-temp sweep off a live copy: an
+	// import can wait on the Keychain prompt for longer than the sweep's age.
+	release, err := fsutil.HoldTempHome(dir)
+	if err != nil {
+		_ = os.RemoveAll(dir) // best effort: a private 0700 dir; the sweep removes a leftover
+		return "", nil, fmt.Errorf("agentbrowser: holding the cookie copy: %w", err)
+	}
+	cleanup = func() {
+		_ = os.RemoveAll(dir) // best effort, as above
+		release()
+	}
 	path = filepath.Join(dir, filepath.Base(src))
 	if err := copyFile(src, path); err != nil {
 		cleanup()

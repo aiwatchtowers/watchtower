@@ -140,6 +140,7 @@ func firefoxDefaultProfile(root string) (string, error) {
 	installDefault := ""
 	for _, s := range sections {
 		if d := s.keys["Default"]; strings.HasPrefix(s.name, "Install") && d != "" {
+			d = filepath.Clean(resolve(d, true))
 			if installDefault != "" && installDefault != d {
 				return "", ErrFirefoxProfileAmbiguous
 			}
@@ -150,7 +151,7 @@ func firefoxDefaultProfile(root string) (string, error) {
 		}
 	}
 	if installDefault != "" {
-		return resolve(installDefault, true), nil
+		return installDefault, nil
 	}
 	for _, p := range profiles {
 		if p["Default"] == "1" {

@@ -247,3 +247,19 @@ func TestImportFirefoxParentDomainCookiesOfAGrantedHost(t *testing.T) {
 		t.Fatalf("cookies = %v, want parentdomain, self, selfdomain", got)
 	}
 }
+
+func TestImportFirefoxSameInstallDefaultRelativeAndAbsolute(t *testing.T) {
+	root := t.TempDir()
+	abs := filepath.Join(root, "Profiles", "a")
+	ini := "[Install1111]\nDefault=Profiles/a\n\n[Install2222]\nDefault=" + abs + "/\n"
+	if err := os.WriteFile(filepath.Join(root, "profiles.ini"), []byte(ini), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := firefoxDefaultProfile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != abs {
+		t.Fatalf("profile = %s, want %s", got, abs)
+	}
+}

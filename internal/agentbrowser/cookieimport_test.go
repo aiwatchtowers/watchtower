@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	"watchtower/internal/fsutil"
 )
 
 // privateTempDir points os.TempDir at a fresh directory, so a test can see
@@ -227,4 +230,54 @@ func TestParentDomainsStopAtRegistrableDomain(t *testing.T) {
 			t.Errorf("parentDomains(%q) = %v, want %v", in, got, want)
 		}
 	}
+}
+
+// A live copy (an import waiting on the Keychain prompt) is held, so another
+// process's stale-temp sweep keeps it however old it looks; once its holder
+// is gone (a killed import) the sweep removes it.
+func TestCopyDirIsHeldAgainstTheSweep(t *testing.T) {
+	tmp := privateTempDir(t)
+	src := filepath.Join(t.TempDir(), "Cookies")
+	if err := os.WriteFile(src, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, cleanup, err := copyCookieDB(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if n, err := fsutil.SweepStaleTemp(10*time.Minute, later); err != nil || n != 0 {
+		t.Fatalf("SweepStaleTemp = %d, %v; want the held copy kept", n, err)
+	}
+	if _, err := os.Stat(cp); err != nil {
+		t.Fatalf("held copy swept: %v", err)
+	}
+	// A dead holder: the hold file stays, unlocked (this process's lock
+	// stays on the old, unlinked inode).
+	hold := filepath.Join(filepath.Dir(cp), ".wt-hold")
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := fsutil.SweepStaleTemp(10*time.Minute, later); err != nil || n != 1 {
+		t.Fatalf("SweepStaleTemp = %d, %v; want the unheld copy removed", n, err)
+	}
+	cleanup() // releases the hold; the dir is already gone
+	assertEmptyDir(t, tmp)
+}
+
+func TestCopyCleanupRemovesHeldDir(t *testing.T) {
+	tmp := privateTempDir(t)
+	src := filepath.Join(t.TempDir(), "Cookies")
+	if err := os.WriteFile(src, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, cleanup, err := copyCookieDB(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	assertEmptyDir(t, tmp)
 }
