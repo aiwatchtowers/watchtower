@@ -766,6 +766,56 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertEqual(writes.last?.notificationsOff, false, "the follow-up sent the reading")
     }
 
+    /// Breaker: a follow-up that saved sends a relay route's queue once, from its own detached flush. Callers'
+    /// flushes: the denied write's one. The closing `sendNotificationChange` finds nothing owed and flushes nothing.
+    /// The detached flush is resumed by the follow-up's end ahead of the write queued behind it, so it has run when
+    /// that write returns.
+    func testAFollowUpThatSavedFlushesOnce() async throws {
+        let held = SpyTransport(holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
+        let settings = try linkedSettings(held)
+        await held.release(0)
+        await settings.noteNotificationPermission(.authorized)
+        var flushes = 0
+        settings.sendAfterWrite = { flushes += 1 }
+
+        let denied = Task { await settings.noteNotificationPermission(.denied) }
+        await held.untilSaves(2)
+        XCTAssertFalse(settings.applyNotificationPermission(.authorized))
+        await held.release(1, 2)
+        await denied.value
+        await settings.sendNotificationChange() // queued behind the follow-up; nothing owed, no flush
+
+        let saves = await held.saves.count
+        XCTAssertEqual(saves, 3, "the follow-up saved")
+        XCTAssertEqual(flushes, 2, "the denied write's flush, then the follow-up's own")
+    }
+
+    /// Breaker: a follow-up that skips (the queued toggle's save carried the reading) flushes nothing. Callers'
+    /// flushes: the denied write's and the toggle's.
+    func testAFollowUpThatSkipsDoesNotFlush() async throws {
+        let held = SpyTransport(holdSaves: true)
+        addTeardownBlock { await held.releaseAll() }
+        let settings = try linkedSettings(held)
+        await held.release(0)
+        await settings.noteNotificationPermission(.authorized)
+        var flushes = 0
+        settings.sendAfterWrite = { flushes += 1 }
+
+        let denied = Task { await settings.noteNotificationPermission(.denied) }
+        await held.untilSaves(2)
+        let toggle = Task { await settings.setTypingRequested(true) }
+        try await poll { settings.typingRequested }
+        XCTAssertFalse(settings.applyNotificationPermission(.authorized))
+        await held.release(1, 2, 3)
+        _ = await (denied.value, toggle.value)
+        await settings.sendNotificationChange() // queued behind the follow-up; nothing owed, no flush
+
+        let saves = await held.saves.count
+        XCTAssertEqual(saves, 3, "the follow-up skipped")
+        XCTAssertEqual(flushes, 2, "the denied write's and the toggle's flushes only")
+    }
+
     /// Round 4, fix 2: a save that omits the flag (the reading unknown) drops the per-Mac last-sent value, since
     /// the hub reads the omission as false; a later "denied" is then written, not skipped as equal.
     func testASaveOmittingTheFlagForgetsTheLastSentValue() async throws {
