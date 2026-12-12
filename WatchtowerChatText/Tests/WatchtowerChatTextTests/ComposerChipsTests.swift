@@ -187,6 +187,50 @@ final class ComposerChipsTests: XCTestCase {
         XCTAssertEqual(c.expand(display), "\(log(20)) https://example.com/%5BPasted%20text%20%231%20+20%20lines%5D")
     }
 
+    func testExpandChipKeepsTheExpandedTextWhenItsPayloadHoldsALiveLabel() throws {
+        var c = ComposerChips()
+        let first = c.add(.text(log(20)))
+        let second = c.add(.text(log(15) + "\n" + first))
+        let display = "\(first) \(second)"
+        let bound = c.expand(display)
+        let expanded = try XCTUnwrap(c.expandChip(2, in: display))
+        XCTAssertEqual(c.expand(expanded), bound, "expanding a chip never changes the expanded text")
+        XCTAssertEqual(c.liveNumbers(in: expanded), [])
+    }
+
+    func testExpandChipNeverRevivesAStoredLabelItsPayloadHolds() throws {
+        var c = ComposerChips()
+        let gone = c.add(.text(log(20)))
+        let holder = c.add(.text(log(15) + "\n" + gone))
+        let display = "see \(holder)"
+        let bound = c.expand(display)
+        let expanded = try XCTUnwrap(c.expandChip(2, in: display))
+        XCTAssertEqual(c.expand(expanded), bound)
+        XCTAssertNil(c.payloads[1], "a stored chip whose label the expansion spells is forgotten")
+        XCTAssertNotNil(c.payloads[2], "the expanded chip stays stored for undo (D11)")
+    }
+
+    func testExpandChipOfAPlainChip() throws {
+        var c = ComposerChips()
+        let label = c.add(.link(url))
+        XCTAssertEqual(c.expandChip(1, in: "x \(label) y"), "x \(url) y")
+        XCTAssertNil(c.expandChip(1, in: "x \(label) \(label)"), "a dead chip has nothing to expand")
+        XCTAssertNil(c.expandChip(7, in: "x"))
+    }
+
+    func testRetokenizeRestoresAPasteHoldingAnOlderChipsPayload() {
+        var c = ComposerChips()
+        let link = c.add(.link(url))
+        let log1 = log(15) + "\nfetched " + url
+        let log2 = log(16) + "\nnote " + link
+        let first = c.add(.text(log1))
+        let second = c.add(.text(log2))
+        let bound = "\(log1)\n\(log2)"
+        let display = c.retokenize(bound)
+        XCTAssertEqual(display, "\(first)\n\(second)", "the outer paste wins over a payload nested in it")
+        XCTAssertEqual(c.expand(display), bound)
+    }
+
     func testResetDropsPayloadsButNeverReusesNumbers() {
         var c = ComposerChips()
         _ = c.add(.text(log(15)))

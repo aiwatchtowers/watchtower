@@ -77,6 +77,14 @@ final class ComposerListsTests: XCTestCase {
                        .init(text: "9. a\n10. b", selection: NSRange(location: 3, length: 2)))
     }
 
+    func testCaretAtTheLineStartMovesWithTheIndent() {
+        XCTAssertEqual(ComposerLists.indent(text: "- a", selection: caret(0)), .init(text: "  - a", selection: caret(2)))
+        XCTAssertEqual(ComposerLists.indent(text: "x\n- a", selection: caret(2)),
+                       .init(text: "x\n  - a", selection: caret(4)))
+        XCTAssertEqual(ComposerLists.indent(text: "- a", selection: NSRange(location: 0, length: 3)),
+                       .init(text: "  - a", selection: NSRange(location: 2, length: 3)), "a selection start moves too")
+    }
+
     func testCRLFLineEnds() {
         XCTAssertEqual(newline("- a\r\n- \r\nb", at: 7), .init(text: "- a\r\n\r\nb", selection: caret(5)))
         XCTAssertEqual(newline("- a\r\nb", at: 3), .init(text: "- a\n- \r\nb", selection: caret(6)))

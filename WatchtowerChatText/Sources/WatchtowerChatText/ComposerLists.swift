@@ -56,8 +56,8 @@ public enum ComposerLists {
         if let number = item.number {
             edits.merge(renumber(&lines, after: index, level: level, from: number + 1)) { first, _ in first }
         }
-        let location = map(selection.location, from: old, to: lines, edits: edits)
-        let end = map(NSMaxRange(selection), from: old, to: lines, edits: edits)
+        let location = map(selection.location, from: old, to: lines, edits: edits, keepsLineStart: false)
+        let end = map(NSMaxRange(selection), from: old, to: lines, edits: edits, keepsLineStart: selection.length > 0)
         return ComposerTextEdit(text: lines.joined(separator: "\n"),
                                 selection: NSRange(location: location, length: end - location))
     }
@@ -69,12 +69,20 @@ public enum ComposerLists {
     }
 
     /// Where UTF-16 `offset` of `old` lands in `new` after `edits` (keyed by line): after an edited prefix it moves
-    /// with the text, inside one it stays inside, clamped to the line start; the line start itself stays put.
-    private static func map(_ offset: Int, from old: [String], to new: [String], edits: [Int: PrefixEdit]) -> Int {
+    /// with the text, inside one it stays inside, clamped to the line start. With `keepsLineStart` (the end of a
+    /// non-empty selection) the line start itself stays put, so the selection does not grow into the next line; a
+    /// caret or a selection start there moves with the text.
+    private static func map(
+        _ offset: Int,
+        from old: [String],
+        to new: [String],
+        edits: [Int: PrefixEdit],
+        keepsLineStart: Bool
+    ) -> Int {
         let (index, start) = line(at: offset, in: old)
         let newStart = new.prefix(index).reduce(0) { $0 + ($1 as NSString).length + 1 }
         let column = offset - start
-        guard column > 0, let edit = edits[index] else { return newStart + column }
+        guard column > 0 || !keepsLineStart, let edit = edits[index] else { return newStart + column }
         return newStart + max(0, column + edit.new - edit.old)
     }
 

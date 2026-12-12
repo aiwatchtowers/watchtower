@@ -71,7 +71,37 @@ public struct ComposerChips: Equatable, Sendable {
         return result as String
     }
 
-    /// The display for an expanded text the field did not write (§4.3). Payloads go in number order; payloads with
+    /// The display after "Expand to text" on live chip `number`, nil when it is not live. `expand` of the result is
+    /// `expand(display)`: when the payload spells another live chip's label, that chip would lose its liveness (two
+    /// copies), so it is expanded too and forgotten; a stored chip whose label the edit makes live is forgotten.
+    /// The expanded chip stays stored (D11) unless its own payload spells its label once.
+    public mutating func expandChip(_ number: Int, in display: String) -> String? {
+        let before = live(in: display)
+        guard before.contains(where: { $0.number == number }), payloads[number] != nil else { return nil }
+        var opened: Set<Int> = [number]
+        while true {
+            let result = NSMutableString(string: display)
+            for chip in before.reversed() where opened.contains(chip.number) {
+                guard let payload = payloads[chip.number]?.payload else { continue }
+                result.replaceCharacters(in: chip.range, with: payload)
+            }
+            let after = liveNumbers(in: result as String)
+            let lost = before.map(\.number).filter { !opened.contains($0) && !after.contains($0) }
+            if !lost.isEmpty {
+                opened.formUnion(lost)
+                continue
+            }
+            let kept = Set(before.map(\.number)).subtracting(opened)
+            for dropped in after.subtracting(kept).union(opened.subtracting([number])) {
+                payloads[dropped] = nil
+                labels[dropped] = nil
+            }
+            return result as String
+        }
+    }
+
+    /// The display for an expanded text the field did not write (§4.3). Payloads go longest first (then by number), so
+    /// a paste that holds an older chip's payload is restored whole instead of losing to the nested one; payloads with
     /// identical text (UTF-16, as the search) form a group whose k-th member takes the group's k-th occurrence in
     /// `bound`. A group is chipped only when its occurrences are unambiguous: no more occurrences than members (a
     /// text held more often than it was pasted stays text); with fewer, the first members take them. A payload whose
@@ -105,9 +135,11 @@ public struct ComposerChips: Equatable, Sendable {
     /// The ranges of `source` that `retokenize` turns into labels, with those labels.
     private func claims(in source: NSString) -> [(range: NSRange, label: String)] {
         let numbers = payloads.keys.sorted()
+        let length = { (number: Int) in payloads[number]?.payload.utf16.count ?? 0 }
+        let order = numbers.sorted { length($0) != length($1) ? length($0) > length($1) : $0 < $1 }
         var claimed: [(range: NSRange, label: String)] = []
         var grouped = Set<Int>()
-        for number in numbers where !grouped.contains(number) {
+        for number in order where !grouped.contains(number) {
             guard let text = payloads[number]?.payload else { continue }
             let group = numbers.filter { payloads[$0]?.payload.utf16.elementsEqual(text.utf16) == true }
             grouped.formUnion(group)
