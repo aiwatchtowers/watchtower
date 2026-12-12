@@ -1130,7 +1130,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   goal and on an `owner_edit` history row) is the target the hand-over's draft came from, written as that event's
   evidence `{kind: "target", label: "drafted"}` only for a new goal (`SetRequest.DraftedFrom`, the hand-over's
   `drafted_from` param); 0 or absent = typed, or an older tower. `decisions` are the newest 40 decision lines of the
-  goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement and `correction_sent_at` (a correction that reached a session); `judgeable` is
+  goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement, `correction_sent_at` (a correction that reached a session) and `correction_problem`
+  (why the Mac's courier did not send it, absent once sent or from an older Mac); `judgeable` is
   the Desktop's own predicate (`db.WatchmanTwinDecisionSQL`). A line whose item is gone is left out. An older tower
   sends none of them; the phone then shows no History, tag or buttons.
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
@@ -1174,9 +1175,12 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   another one stored is `conflict` / `judged` ("You already judged this decision"); an item that is not a finished
   twin decision is `conflict` / `not_judgeable`; a gone item `not_found`; a blank correction `invalid_params`. It nudges
   `watchman_session`, is idempotent (not claimed begun) and waits queued while the Mac sleeps. A correction from the
-  phone is only stored here; the Mac app's courier types it into the session (or starts one) on its own within ~30 s
-  while the app runs (watchman.md, Correct…), and the slice's decision carries `correction_sent_at` once it went, so
-  the phone says "Sent to the session". A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
+  phone is only stored here, with the sending device in `feedback_device` (00225; '' for the Mac's journal). The Mac
+  app's courier types it into the item's session only while that session runs on the Mac with bracketed paste and the
+  phone still holds the typing grant (PROJ-16), read right before the try; it never starts a session or copies
+  (watchman.md, Correct…). The slice's decision then carries `correction_sent_at` ("Sent to the session"), or
+  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your Mac."); with neither the phone says only
+  "Saved. Your Mac sends it to the session when it can." (an older Mac never reports). A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
   and the text a result echoes is clipped to the same limit. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
 
 - **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a

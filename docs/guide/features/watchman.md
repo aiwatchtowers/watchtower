@@ -125,7 +125,7 @@ kind: feature
 since: 0.29.0
 -->
 
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided: the text is typed into the session, or, if it ended, a new session starts on its target with it (not handed to Watchman); one made on the iPhone goes the same way. A failed send shows "Not sent — …" with **Retry**. **Open session** opens it; **Mark done** clears a check or waiting item you dealt with.
+**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session, or, if it ended, starts a new one on its target (not handed to Watchman); one from the iPhone goes only into a session live on your Mac, if the iPhone may type. If not, you see "Not sent — …" with **Retry**. **Open session** opens it; **Mark done** clears a check or waiting item.
 
 ## When it's empty or wrong
 
