@@ -799,6 +799,24 @@ final class OrchestratorFeedViewModelTests: XCTestCase {
         XCTAssertEqual(vm.note(try XCTUnwrap(streaming.message)), OrchestratorFeedViewModel.answerCut, "the turn ended part-way")
     }
 
+    /// A reply cut off while no turn ran keeps its note when the owner sends
+    /// again: the composer goes off before the new turn's rows exist, so the
+    /// cut reply is still the newest one then.
+    func testCutReplyKeepsItsNoteWhenTheNextSendStarts() async throws {
+        let cut = entry("message-2", .message, at: "2026-12-10T10:01:00Z") {
+            $0.message = OrchestratorMessageEntry(messageID: 2, role: "assistant", text: "Part", status: "partial", turnID: "t2")
+        }
+        let world = world([message(1), cut])
+        let vm = try model(world)
+        await vm.reload()
+        vm.followTurn()
+        XCTAssertEqual(vm.note(try XCTUnwrap(cut.message)), OrchestratorFeedViewModel.answerCut)
+        world.turnRunning = true
+        vm.followTurn()
+        XCTAssertEqual(vm.note(try XCTUnwrap(cut.message)), OrchestratorFeedViewModel.answerCut,
+                       "the next send's turn does not hide the earlier cut reply")
+    }
+
     func testOwnerBubbleStaysInTheColumn() {
         XCTAssertEqual(OrchestratorMessageView.bubbleWidth(500), 350)
         XCTAssertEqual(OrchestratorMessageView.bubbleWidth(1_400), ProjectConsoleView.maxWidth * 0.7)

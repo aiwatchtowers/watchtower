@@ -821,6 +821,7 @@ func (db *DB) SetWatchmanItemError(id int64, was, errText string) (bool, error) 
 // error was no longer was or the item is no longer armed.
 func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, claimed bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
+		//nolint:gosec // G202: watchmanStartArmed is a constant predicate built once from a constant table name; every value is a bound arg.
 		res, err := tx.Exec(`UPDATE watchman_items SET error = ?, attempts = attempts + 1
 			WHERE id = ? AND state = 'done' AND error = ? AND `+watchmanStartArmed,
 			errText, id, was)

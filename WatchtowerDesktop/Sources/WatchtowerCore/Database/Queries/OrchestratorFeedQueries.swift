@@ -311,7 +311,7 @@ package enum OrchestratorFeedQueries {
     private static func merges(_ db: Database, workbenchID wb: Int64) throws -> [Keyed] {
         let rows = try Row.fetchAll(db, sql: """
             SELECT w.id, COALESCE(w.session_id, 0) AS session_id, COALESCE(w.target_id, 0) AS target_id,
-                w.owner_merge_since, w.owner_merge_card, COALESCE(w.owner_merge_ask, '') AS ask,
+                w.owner_merge_since, w.owner_merge_card, COALESCE(w.owner_merge_ask, '') AS owner_ask,
                 CASE WHEN w.workbench_folder_id IS NULL THEN p.folder_path ELSE f.folder_path END AS folder
             FROM watchman_items w
             JOIN projects p ON p.id = w.workbench_id
@@ -329,7 +329,7 @@ package enum OrchestratorFeedQueries {
             let card = cardText.flatMap { try? JSONDecoder().decode(OrchestratorMergeCard.self, from: Data($0.utf8)) }
                 ?? OrchestratorMergeCard(pr: -1, base: "", branch: "", title: "", hasCI: false)
             let merge = OrchestratorMergeEntry(itemID: id, sessionID: session, targetID: target, since: sinceText,
-                                               card: card, ask: row["ask"])
+                                               card: card, ask: row["owner_ask"])
             let folder: String? = row["folder"]
             return Keyed(id: "merge-\(id)", kind: .merge, at: at, row: id) {
                 $0.merge = merge

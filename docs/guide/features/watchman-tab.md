@@ -46,7 +46,7 @@ text: Open a workbench's **Watchman** tab to see each session's decisions, what 
 area: development
 level: power
 kind: feature
-since: 0.29.0
+since: next
 replaces: [watchman-journal]
 changed: The journal moved from the Inbox into each workbench's **Watchman** tab.
 -->
@@ -61,7 +61,7 @@ text: In a workbench's **Watchman** tab, press **OK** on a decision you agree wi
 area: development
 level: power
 kind: feature
-since: 0.29.0
+since: next
 replaces: [watchman-feedback]
 changed: The buttons moved from the Inbox into each workbench's **Watchman** tab.
 -->

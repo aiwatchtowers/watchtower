@@ -20,7 +20,7 @@ extension AppState {
                 .first { $0.id == session }?.projectID
             if target == nil, let pool {
                 target = try? await pool.read { db in
-                    try Int64.fetchOne(db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ?",
+                    try Int64.fetchOne(db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
                                        arguments: [session])
                 }
             }

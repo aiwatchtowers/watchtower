@@ -140,8 +140,7 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 		// A row recorded before the Workbench rename reads under the
 		// tool's current name, the one this session lists.
 		view.Tool = tools.CanonicalToolName(row.Tool)
-		res, out, err := jsonResult(view)
-		return fenceResult(binding, "get_action", res), out, err
+		return fenceResult(binding, "get_action", jsonResult(view)), nil, nil
 	})
 }
 
@@ -186,9 +185,9 @@ func (h callHooks) gateCall(ctx context.Context, t *tools.Tool, args json.RawMes
 
 // result is jsonResult(v) passed through the result check.
 func (h callHooks) result(v any) (*mcpsdk.CallToolResult, error) {
-	res, _, err := jsonResult(v)
-	if err != nil || res.IsError || h.resultCheck == nil {
-		return res, err
+	res := jsonResult(v)
+	if res.IsError || h.resultCheck == nil {
+		return res, nil
 	}
 	text, ok := res.Content[0].(*mcpsdk.TextContent)
 	if !ok {

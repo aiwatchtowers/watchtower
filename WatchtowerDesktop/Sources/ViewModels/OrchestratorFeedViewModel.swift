@@ -197,6 +197,9 @@ final class OrchestratorFeedViewModel {
     /// Bumped by a refusal that opens the setup card: the view scrolls to it.
     private(set) var setupCardFocus = 0
     private(set) var composerDisabled = false
+    /// Partial replies this model saw while no turn ran: they were cut off,
+    /// whatever turn starts next.
+    private var settledPartials: Set<Int64> = []
     private(set) var loadError: String?
     /// Refresh's own failure, shown as the Now banner.
     private(set) var refreshError: String?
@@ -361,6 +364,16 @@ final class OrchestratorFeedViewModel {
     /// The composer is off while a turn of this chat runs, the phone's too.
     func followTurn() {
         composerDisabled = deps.turnRuns(snapshot.conversationID)
+        recordSettledPartials()
+    }
+
+    /// Asked right after the turn state: a reload's snapshot is recorded by
+    /// the followTurn at its end, never against a stale composer state.
+    private func recordSettledPartials() {
+        guard !composerDisabled else { return }
+        for message in snapshot.entries.compactMap(\.message) where message.status == "partial" {
+            settledPartials.insert(message.messageID)
+        }
     }
 
     /// The clock passed a take-back's undo window or midnight.
@@ -748,9 +761,10 @@ final class OrchestratorFeedViewModel {
     static let answerCut = "The answer was cut off."
 
     /// The note this feed draws under a message: the reply of the turn still running is `partial` while it
-    /// streams, so it is no "cut off" until that turn ends.
+    /// streams, so it is no "cut off" until that turn ends. A partial reply already seen with no turn
+    /// running was cut off, and keeps its note while the next send's turn starts.
     func note(_ message: OrchestratorMessageEntry) -> String? {
-        if message.status == "partial", composerDisabled {
+        if message.status == "partial", composerDisabled, !settledPartials.contains(message.messageID) {
             let newest = snapshot.entries.compactMap(\.message).filter { $0.role == "assistant" }.map(\.messageID).max()
             if newest == message.messageID { return nil }
         }
