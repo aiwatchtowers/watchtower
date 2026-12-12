@@ -1,0 +1,72 @@
+{
+  "_comment": "Shared by Go's TestOrchestratorFeed_SharedCases and Swift's OrchestratorFeedQueriesTests: each case runs its SQL on an empty schema, reads the feed of workbench_id since `since`, and expects these entry ids in this order. Both tests read the watchman groups' local days in UTC (Go pins time.Local, Swift passes the zone), so the days here are UTC days. Sample data only.",
+  "cases": [
+    {
+      "name": "every source, one order",
+      "workbench_id": 1,
+      "since": "2026-12-09T00:00:00Z",
+      "sql": [
+        "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme-web', '/repo/acme-web'), (2, 'acme-api', '/repo/acme-api')",
+        "INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id) VALUES (62, 1, 'claude', 'Build billing', '/repo/acme-web', 'cs-62'), (63, 1, 'claude', 'Docs', '/repo/acme-web', 'cs-63'), (70, 2, 'claude', 'Elsewhere', '/repo/acme-api', 'cs-70')",
+        "INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 62, '2026-12-09T08:00:00Z', 'cli')",
+        "INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (5, '', 'orchestrator', '1', 0, 0), (6, '', 'orchestrator', '2', 0, 0)",
+        "INSERT INTO chat_messages (id, conversation_id, role, text, created_at, turn_id) VALUES (10, 5, 'user', 'Stop the docs session', 1796904000.5, 'turn-1'), (11, 5, 'assistant', 'Stopped #63.', 1796904003.0, 'turn-1'), (12, 5, 'system', 'hidden', 1796904004.0, 'turn-1'), (13, 6, 'user', 'other workbench', 1796904000.0, 'turn-9')",
+        "INSERT INTO agent_actions (id, tool, args_json, reason, surface, conversation_id, context_type, context_id, turn_id, status, created_at) VALUES (20, 'stop_session', '{}', 'asked', 'orchestrator', 5, 'orchestrator', '1', 'turn-1', 'applied', '2026-12-10T12:00:00Z'), (21, 'move_target', '{}', 'asked', 'orchestrator', 5, 'orchestrator', '1', 'turn-0', 'applied', '2026-12-10T11:00:00Z'), (22, 'stop_session', '{}', 'asked', 'orchestrator', 6, 'orchestrator', '2', 'turn-9', 'applied', '2026-12-10T12:00:00Z')",
+        "INSERT INTO watchman_items (id, workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at, decided_at) VALUES (30, 1, 62, 'check', 'round', 30, 'done', 'answered', 'Use EUR?', 'yes', '2026-12-10T09:00:00Z', '2026-12-10T09:30:00Z'), (31, 1, 63, 'check', 'round', 31, 'done', 'parked', 'Which page?', '', '2026-12-10T10:00:00Z', NULL), (32, 1, 62, 'check', 'round', 32, 'done', 'answered', 'Ship it?', 'no', '2026-12-09T13:00:00Z', '2026-12-09T13:00:00Z'), (33, 2, 70, 'check', 'round', 33, 'done', 'answered', 'Elsewhere?', 'yes', '2026-12-10T09:00:00Z', '2026-12-10T09:00:00Z')",
+        "INSERT INTO session_decisions (id, workbench_id, session_id, decided_by, decision, created_at) VALUES (40, 1, 62, 'watchman', 'Kept the old API', '2026-12-10T09:45:00Z'), (41, 1, 62, 'owner', 'Owner said so', '2026-12-10T09:50:00Z')",
+        "INSERT INTO watchman_items (id, workbench_id, session_id, kind, ref_kind, ref_id, state, created_at, owner_merge_since, owner_merge_card) VALUES (50, 1, 62, 'merge', 'session', 62, 'queued', '2026-12-10T10:30:00Z', '2026-12-10T10:30:00Z', '{\"pr\":12,\"base\":\"main\",\"branch\":\"feature/billing\",\"title\":\"Billing\",\"has_ci\":true}'), (51, 1, 63, 'merge', 'session', 63, 'queued', '2026-12-10T10:40:00Z', '2026-12-10T10:40:00Z', '{\"pr\":13}')",
+        "INSERT INTO coach_proposals (id, fingerprint, kind, destination, workbench_id, title, why, metric, sources, created_at) VALUES (60, 'fp-a', 'add', 'session', 1, 'Shorter briefs', 'because', 'corrections', 2, '2026-12-08T08:00:00Z'), (61, 'fp-b', 'add', 'session', 1, 'Declined one', 'because', 'corrections', 2, '2026-12-10T08:00:00Z')",
+        "UPDATE coach_proposals SET status = 'declined' WHERE id = 61"
+      ],
+      "want": [
+        "coach-60",
+        "watchman-62-2026-12-09",
+        "watchman-62-2026-12-10",
+        "merge-50",
+        "watchman-63-2026-12-10",
+        "action-21",
+        "message-10",
+        "action-20",
+        "message-11"
+      ]
+    },
+    {
+      "name": "since cuts the chat and the twin, never a waiting card",
+      "workbench_id": 1,
+      "since": "2026-12-10T12:00:00.250Z",
+      "sql": [
+        "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme-web', '/repo/acme-web')",
+        "INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id) VALUES (62, 1, 'claude', 'Build billing', '/repo/acme-web', 'cs-62')",
+        "INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 62, '2026-12-09T08:00:00Z', 'cli')",
+        "INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (5, '', 'orchestrator', '1', 0, 0)",
+        "INSERT INTO chat_messages (id, conversation_id, role, text, created_at, turn_id) VALUES (10, 5, 'user', 'early', 1796904000.1, 'turn-1'), (11, 5, 'user', 'late', 1796904000.5, 'turn-2')",
+        "INSERT INTO agent_actions (id, tool, args_json, reason, surface, conversation_id, context_type, context_id, turn_id, status, created_at) VALUES (20, 'stop_session', '{}', 'asked', 'orchestrator', 5, 'orchestrator', '1', 'turn-1', 'applied', '2026-12-10T12:00:00Z'), (21, 'stop_session', '{}', 'asked', 'orchestrator', 5, 'orchestrator', '1', 'turn-2', 'applied', '2026-12-10T12:00:00Z')",
+        "INSERT INTO watchman_items (id, workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, created_at, decided_at) VALUES (30, 1, 62, 'check', 'round', 30, 'done', 'answered', 'Old', '2026-12-10T11:00:00Z', '2026-12-10T11:00:00Z')",
+        "INSERT INTO watchman_items (id, workbench_id, session_id, kind, ref_kind, ref_id, state, created_at, owner_merge_since, owner_merge_card) VALUES (50, 1, 62, 'merge', 'session', 62, 'queued', '2026-12-10T10:30:00Z', '2026-12-10T10:30:00Z', 'not json')",
+        "INSERT INTO coach_proposals (id, fingerprint, kind, destination, workbench_id, title, why, metric, sources, created_at) VALUES (60, 'fp-a', 'add', 'session', 1, 'Shorter briefs', 'because', 'corrections', 2, '2026-12-08T08:00:00Z')"
+      ],
+      "want": [
+        "coach-60",
+        "merge-50",
+        "message-11",
+        "action-21"
+      ]
+    },
+    {
+      "name": "items of no session fold by target; a session folds whatever its target",
+      "workbench_id": 1,
+      "since": "2026-12-01T00:00:00Z",
+      "sql": [
+        "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme-web', '/repo/acme-web')",
+        "INSERT INTO targets (id, text, period_start, period_end, status, project_id) VALUES (7, 'Billing', '2026-12-01', '2026-12-31', 'todo', 1), (8, 'Docs', '2026-12-01', '2026-12-31', 'todo', 1)",
+        "INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, delete_requested_at) VALUES (62, 1, 'claude', 'Being deleted', '/repo/acme-web', 'cs-62', '2026-12-10T08:00:00Z')",
+        "INSERT INTO watchman_items (id, workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, created_at, decided_at) VALUES (30, 1, NULL, 7, 'handover', 'target', 7, 'done', 'handed', '2026-12-10T09:00:00Z', '2026-12-10T09:00:00Z'), (31, 1, NULL, 8, 'handover', 'target', 8, 'done', 'handed', '2026-12-10T10:00:00Z', '2026-12-10T10:00:00Z'), (32, 1, 62, 7, 'check', 'round', 32, 'done', 'answered', '2026-12-10T11:00:00Z', '2026-12-10T11:00:00Z'), (33, 1, 62, 8, 'check', 'round', 33, 'done', 'answered', '2026-12-10T11:30:00Z', '2026-12-10T11:30:00Z')"
+      ],
+      "want": [
+        "watchman-target-7-2026-12-10",
+        "watchman-target-8-2026-12-10",
+        "watchman-62-2026-12-10"
+      ]
+    }
+  ]
+}

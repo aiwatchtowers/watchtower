@@ -40,7 +40,7 @@ New nitpicks cannot keep the loop alive. From round 2 a new finding must be abou
 
 The ask appears when nothing is left for the agent: every finding is fixed or disputed. It also appears when the two **stopped making progress**: a round in which none of the agent's fixes held up ends the loop. So does round 8. It also appears at once if the reviewer fails or cannot start, the session is gone, or the agent does not answer a round within 30 minutes. Findings the agent never answered (for example, new findings of the last round) are listed under **Not answered by the author** with the reviewer's reason: press **Fix** to send one to the agent, or **Skip**.
 
-The agent files a plan for review only after you answered its spec: a plan filed while the spec's ask is still open is refused.
+The order is design (a mockup), spec, plan. Each waits until you approve or dismiss the one before. A design has no reviewer.
 
 Specs and plans from a session with no reviewer, other documents and asks that were already open keep the plain review ask.
 

@@ -87,9 +87,9 @@ final class InstructionsSettingsSectionTests: XCTestCase {
         try settings.inspect().find(button: "Open Analytics").tap()
         XCTAssertEqual(opened, 1)
 
-        let agent = block(pointer: CoachPointer(text: AgentSettingsScreen.coachPointerText(analyticsOn: true)) {})
+        let agent = block(pointer: CoachPointer(text: ProjectSetupScreen.coachPointerText(analyticsOn: true)) {})
         XCTAssertNoThrow(try agent.inspect().find(text: "Suggestions for this workbench come from the coach."))
-        XCTAssertEqual(AgentSettingsScreen.coachPointerText(analyticsOn: false), "Turn on Analytics to get the coach's suggestions.")
+        XCTAssertEqual(ProjectSetupScreen.coachPointerText(analyticsOn: false), "Turn on Analytics to get the coach's suggestions.")
         XCTAssertThrowsError(try block(pointer: nil).inspect().find(button: "Open Analytics"))
     }
 }

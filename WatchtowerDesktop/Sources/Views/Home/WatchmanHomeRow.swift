@@ -3,11 +3,12 @@ import WatchtowerCore
 
 /// Home's Watchman block (Home switches spec, "5 · Watchman"), as tall as
 /// its content: the title and last night in one line, which opens the
-/// journal in the Inbox, with "Journal ›" on the right; a quiet night says
+/// journal — the project console of the newest twin item
+/// (`AppState.openWatchmanConsole`, D17) — with "Journal ›" on the right; a quiet night says
 /// so. A failed read says so with Retry (C11), never the quiet line and
 /// never Turn On. With Watchman off (on for no workbench) it says what
 /// Watchman does, with **Turn On** — Home's only `.kitPrimary` (C7) — which
-/// opens Settings → Profile → Watchman; Journal › hides.
+/// opens the most recently used workbench's Watchman pane; Journal › hides.
 struct WatchmanHomeRow: View {
     /// nil: nothing decided or parked last night (or tonight).
     let counts: WatchmanNightCounts?

@@ -86,6 +86,9 @@ final class SessionLineDelivery {
     /// permission-prompt hold.
     typealias Gate = @MainActor (_ sessionID: Int64) -> GateAnswer
 
+    /// A line's own condition only an async read can tell (`deliverLine`'s `freshCheck`): false drops it.
+    typealias FreshCheck = @MainActor () async -> Bool
+
     enum GateAnswer {
         /// Paste it.
         case go
@@ -157,19 +160,29 @@ final class SessionLineDelivery {
     /// a held line goes later, and `onHeldEvent` hears each try. It is
     /// called only for a held line, never for the result returned here.
     /// `gate`, when given, is asked before every paste of the line (its
-    /// first and each held retry).
+    /// first and each held retry). `freshCheck`, when given, is awaited once
+    /// the synchronous checks let the line go — the last await before the
+    /// paste, after which they run again — and a false one drops the line
+    /// (`.noSession`): a condition only an async read can tell (the Watchman
+    /// courier's phone grant, #2811). `copyingWithoutPaste: false` (the Watchman
+    /// courier's line, #2732): a session without bracketed paste gets nothing
+    /// and the clipboard is left alone — `.copied` says it did not go.
     func deliverLine(
         _ line: String,
         key: LineKey,
         sessionID: Int64,
         gate: Gate? = nil,
+        freshCheck: FreshCheck? = nil,
+        copyingWithoutPaste: Bool = true,
         onHeldEvent: @escaping (HeldEvent) -> Void
     ) async -> Delivery {
-        let delivery = await deliver(line, key: key, sessionID: sessionID, gate: gate)
+        let delivery = await deliver(line, key: key, sessionID: sessionID, gate: gate, freshCheck: freshCheck,
+                                     copying: copyingWithoutPaste)
         if delivery == .held || delivery == .queued {
             heldCount += 1
             queueHeldLine(HeldLine(order: heldCount, key: key, sessionID: sessionID, line: line,
-                                   run: terminalCenter?.runs[sessionID], gate: gate,
+                                   run: terminalCenter?.runs[sessionID], gate: gate, freshCheck: freshCheck,
+                                   copying: copyingWithoutPaste,
                                    behindAnother: delivery == .queued, onEvent: onHeldEvent))
         }
         return delivery
@@ -234,6 +247,11 @@ final class SessionLineDelivery {
     /// only be one not reattached yet.
     var hostRunsSettled: Bool { terminalCenter?.hostRunsSettled == true }
 
+    /// The session's current process run (`TerminalCenter.runs`); nil = none.
+    func run(_ sessionID: Int64) -> Int? {
+        terminalCenter?.runs[sessionID]
+    }
+
     /// Whether the session runs now.
     func isLive(_ sessionID: Int64) -> Bool {
         terminalCenter?.liveIDs.contains(sessionID) == true
@@ -258,7 +276,10 @@ final class SessionLineDelivery {
         held.gate = gate
         removeHeldLine(held)
         let sameRun = terminalCenter?.runs[sessionID] == held.run
-        let delivery = sameRun ? await deliver(held.line, key: key, sessionID: sessionID, gate: gate) : .noSession
+        let delivery = sameRun
+            ? await deliver(held.line, key: key, sessionID: sessionID, gate: gate, freshCheck: held.freshCheck,
+                            copying: held.copying)
+            : .noSession
         if delivery == .held || delivery == .queued {
             held.behindAnother = delivery == .queued
             queueHeldLine(held)
@@ -295,7 +316,9 @@ final class SessionLineDelivery {
         removeHeldLine(held)
         let sameRun = terminalCenter?.runs[held.sessionID] == held.run
         let delivery = sameRun
-            ? await deliver(held.line, key: held.key, sessionID: held.sessionID, gate: held.gate) : .noSession
+            ? await deliver(held.line, key: held.key, sessionID: held.sessionID, gate: held.gate,
+                            freshCheck: held.freshCheck, copying: held.copying)
+            : .noSession
         if delivery == .held || delivery == .queued {
             var again = held
             again.behindAnother = delivery == .queued
@@ -316,8 +339,10 @@ final class SessionLineDelivery {
     /// waits for the owner's Return. While the agent works, Claude Code
     /// queues the submitted line for its next turn. Without bracketed paste
     /// the line is copied, never typed. A line's `gate` that holds it holds
-    /// it before the paste.
-    private func deliver(_ line: String, key: LineKey, sessionID: Int64, gate: Gate?) async -> Delivery {
+    /// it before the paste; `copying: false` leaves the clipboard alone.
+    private func deliver(
+        _ line: String, key: LineKey, sessionID: Int64, gate: Gate?, freshCheck: FreshCheck? = nil, copying: Bool = true
+    ) async -> Delivery {
         holdCauses[key] = nil
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
@@ -336,25 +361,19 @@ final class SessionLineDelivery {
         // permission prompt shown since: hold, and try again on the next
         // read that succeeds (`SessionAgentStateCenter.onRead`).
         let fresh = await ownRead()
-        // A relaunch during the read is a new run: the line was meant for
-        // the one before, whose brief has it (board #387).
-        guard center.liveIDs.contains(sessionID), center.runs[sessionID] == run else { return .noSession }
-        if !fresh || needsApproval(sessionID) {
-            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun,
-                  fresh ? "permission prompt (needsApproval)" : "state read failed")
-            holdCauses[key] = fresh ? .needsApproval : .stateReadFailed
-            return .held
-        }
-        switch gate?(sessionID) ?? .go {
-        case .go:
-            break
-        case .hold:
-            NSLog("%@: session %lld: %@ held — its own condition", key.logSource, sessionID, key.logNoun)
-            holdCauses[key] = .gate
-            return .held
-        case .drop:
-            NSLog("%@: session %lld: %@ dropped — it is over", key.logSource, sessionID, key.logNoun)
-            return .noSession
+        if let refused = refusal(key: key, sessionID: sessionID, run: run, fresh: fresh, gate: gate) { return refused }
+        // The line's own async condition (a CLI call) only for a line the free checks above let go; the state may
+        // change during its await, so they run again after it, with nothing awaited between them and the paste.
+        if let freshCheck {
+            guard await freshCheck() else {
+                NSLog("%@: session %lld: %@ dropped — its fresh check refused it", key.logSource, sessionID, key.logNoun)
+                // `.noSession`, as a gate's `.drop`: the line is over and leaves the queue. The caller that passed
+                // the check knows its own reason (the Watchman courier records it, #2811).
+                return .noSession
+            }
+            if let refused = refusal(key: key, sessionID: sessionID, run: run, fresh: fresh, gate: gate) {
+                return refused
+            }
         }
         // The session host types it (`Deliver`): the pre-check and the
         // re-check after the pause are this side's, the paste, the pause,
@@ -364,6 +383,7 @@ final class SessionLineDelivery {
                                           keepingFormatCharacters: key.keepsFormatCharacters,
                                           delay: center.inputProfile(sessionID).submitSettle,
                                           holdIfPromptText: key.holdsOverPromptText,
+                                          copyingWithoutPaste: copying,
                                           refresh: reread) { [weak self] in
             self?.mayReturn(key: key, sessionID: sessionID) ?? false
         }
@@ -378,6 +398,32 @@ final class SessionLineDelivery {
         case .copied: return .copied
         case .held: return .held
         case .noSession: return .noSession
+        }
+    }
+
+    /// The synchronous checks before a paste: what becomes of the line when one refuses it, nil when all let it go.
+    private func refusal(key: LineKey, sessionID: Int64, run: Int, fresh: Bool, gate: Gate?) -> Delivery? {
+        // A relaunch during the read is a new run: the line was meant for
+        // the one before, whose brief has it (board #387).
+        guard let center = terminalCenter, center.liveIDs.contains(sessionID), center.runs[sessionID] == run else {
+            return .noSession
+        }
+        if !fresh || needsApproval(sessionID) {
+            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun,
+                  fresh ? "permission prompt (needsApproval)" : "state read failed")
+            holdCauses[key] = fresh ? .needsApproval : .stateReadFailed
+            return .held
+        }
+        switch gate?(sessionID) ?? .go {
+        case .go:
+            return nil
+        case .hold:
+            NSLog("%@: session %lld: %@ held — its own condition", key.logSource, sessionID, key.logNoun)
+            holdCauses[key] = .gate
+            return .held
+        case .drop:
+            NSLog("%@: session %lld: %@ dropped — it is over", key.logSource, sessionID, key.logNoun)
+            return .noSession
         }
     }
 
@@ -481,6 +527,9 @@ private struct HeldLine {
     /// held; it never goes into a later run (that run's brief has it).
     let run: Int?
     var gate: SessionLineDelivery.Gate?
+    let freshCheck: SessionLineDelivery.FreshCheck?
+    /// False: without bracketed paste it is not put on the clipboard (`deliverLine`'s `copyingWithoutPaste`).
+    let copying: Bool
     /// Its last try found another line going to the session (`.queued`):
     /// that line's end tries it again.
     var behindAnother: Bool

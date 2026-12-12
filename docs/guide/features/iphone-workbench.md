@@ -21,7 +21,7 @@ The phone gets no terminal output. The Mac sends the session's dialog while the 
 
 The phone keeps the last 20 chats, up to 7 days, encrypted on the phone only. A kept chat shows at once with **as of 12 min ago** under it; the fresh one replaces it. A long chat can show its newest 40 messages first, under **Loading earlier messages…**.
 
-A Claude Code session takes your line while it works and reads it at its next step. A Codex session takes your line when idle: while it works, the Mac holds the line until Codex stops. If the Mac refuses a line, the line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
+A Claude Code session takes your line while it works and reads it at its next step. A Codex session takes it when idle; while it works, the Mac holds it. A refused line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
 ## Using it
 
@@ -45,7 +45,7 @@ The top of **Inbox** is the old Now. Tab roots have no large title: the top row 
 
 The **Inbox** tab's badge counts asks, permission prompts and failed runs to continue on the tower on screen, plus the Inbox's waiting rows. The app icon counts only the first part, over all your towers.
 
-A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), then **N older** folded. **N closed** at the end holds answered asks. The board's counts show on **Board**; a group there counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks.
+A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), **N older** folded. **N closed** at the end holds answered asks. The board's counts show on **Board**; a group there counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks. **Watchman**: [the console](watchman-tab.md).
 
 ### Follow a session
 <!-- learn

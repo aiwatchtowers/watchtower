@@ -1176,5 +1176,78 @@
       "recipe_text": "",
       "diff": []
     }
+  },
+  {
+    "name": "watchman_goal_set",
+    "tool": "watchman_goal_set",
+    "args": "{\"target_id\": 4, \"goal\": \"Export works for every acme account\", \"criteria\": [\"The file opens\", \"Tests pass\"], \"revision\": 2, \"reason\": \"You asked for it\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Change the goal",
+      "summary": [
+        "Goal: Export works for every acme account",
+        "Done when:",
+        "• The file opens",
+        "• Tests pass"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_instruction_set",
+    "tool": "watchman_instruction_set",
+    "args": "{\"scope\": \"target\", \"ref_id\": 4, \"text\": \"Keep the old format.\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Change the instruction",
+      "summary": [
+        "Instruction for target #4:",
+        "Keep the old format."
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_instruction_removed",
+    "tool": "watchman_instruction_set",
+    "args": "{\"scope\": \"session\", \"ref_id\": 73, \"text\": \"\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Change the instruction",
+      "summary": [
+        "Remove the instruction for session #73"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_agent_line",
+    "tool": "watchman_agent_line",
+    "args": "{\"session_id\": 73, \"text\": \"Run the tests\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Send a line to the agent",
+      "summary": [
+        "To the agent of session #73:",
+        "Run the tests"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
   }
 ]

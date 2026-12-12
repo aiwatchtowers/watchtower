@@ -100,7 +100,7 @@ final class PastingTextViewTests: XCTestCase {
     /// The pasted image reaches the chat's draft: the bytes the field hands over, named as `ChatComposerTextInput`
     /// names them, staged by the chat's paste hook.
     func testPastedImageReachesTheChatDraft() throws {
-        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }) { _ in }
         let view = textView()
         view.onPasteImages = { images in
             for data in images {
@@ -116,7 +116,7 @@ final class PastingTextViewTests: XCTestCase {
 
     /// Four images at most per send: the fifth is refused with "Up to 4 images", the + has no room left.
     func testChatTakesFourImagesAtMost() throws {
-        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }) { _ in }
         let data = try png()
         XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
         for _ in 0..<4 {
@@ -132,7 +132,7 @@ final class PastingTextViewTests: XCTestCase {
 
     /// "Up to 4 images" shows only after a refusal, and goes once an image is removed.
     func testCapNoticeOnlyAfterARefusalWhileFull() throws {
-        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }) { _ in }
         let data = try png()
         for _ in 0..<4 { XCTAssertNil(center.attach(data: data, fileName: "Pasted image.png", conversation: 7)) }
         let full = center.drafts.draft(7).attachments
@@ -144,7 +144,7 @@ final class PastingTextViewTests: XCTestCase {
 
     /// A draft past the cap (a queued message's files restored beside new pills) is refused at send and kept.
     func testSendRefusesMoreThanFourImages() async throws {
-        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }) { _ in }
         let data = try png()
         for _ in 0..<5 { XCTAssertNil(center.attach(data: data, fileName: "Pasted image.png", conversation: 7)) }
         center.client.setGate(ChatsGateModel(ChatFixture.inputs()))

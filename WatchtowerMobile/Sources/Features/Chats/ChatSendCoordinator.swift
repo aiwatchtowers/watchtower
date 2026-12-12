@@ -459,7 +459,7 @@ final class ChatSendCoordinator {
     /// One chat action that is not a turn (a new chat, Stop, a read mark, a row action, a picker): queued, then its
     /// echo awaited with the same patience as a turn. Nothing is kept across a kill: none of these carries the
     /// owner's text.
-    func request<P: ActionParams>(_ params: P) async -> Echo {
+    func request<P: ActionParams>(_ params: P, entity: String? = nil) async -> Echo {
         requestsInFlight += 1
         var record = ChatOutgoingSend.untracked
         defer {
@@ -467,7 +467,7 @@ final class ChatSendCoordinator {
             if let id = record.turnActionID { early[id] = nil }
             if sendsInFlight == 0, requestsInFlight == 0 { early.removeAll() }
         }
-        return await run(params, record: &record, \.turnActionID, keeps: false)
+        return await run(params, entity: entity, record: &record, \.turnActionID, keeps: false)
     }
 
     /// One file to the hub (`chat_attachment`): sent, then its echo awaited. The plaintext goes once the hub holds
@@ -618,11 +618,15 @@ final class ChatSendCoordinator {
 
     /// Queues `params`, notes its action id in the kept send, then waits for the echo.
     private func run<P: ActionParams>(
-        _ params: P, record: inout ChatOutgoingSend, _ slot: WritableKeyPath<ChatOutgoingSend, String?>, keeps: Bool = true
+        _ params: P,
+        entity: String? = nil,
+        record: inout ChatOutgoingSend,
+        _ slot: WritableKeyPath<ChatOutgoingSend, String?>,
+        keeps: Bool = true
     ) async -> Echo {
         let id: String
         do {
-            id = try await sender(params)
+            id = try await sender(params, entity: entity)
         } catch {
             Self.logger.warning("chat action not queued: \(String(describing: type(of: error)), privacy: .public)")
             return .failed(ChatActionFailure(reason: nil, message: Self.couldNotSend))

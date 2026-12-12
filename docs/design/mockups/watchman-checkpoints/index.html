@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watchman approval checkpoints</title>
+<meta name="claude:search" content="Mockups of choosing, per project, who approves the design, the spec and the plan: the owner or an AI watchman. Shows the hand-over sheet, the first-run setup card, the project setup section and the project chat of a macOS workbench app, and the same on an iPhone.">
+<style>
+:root{color-scheme:dark;--bg:#111113;--win:#1b1b1d;--side:#202022;--ink:#e6e6e8;--mut:#8e8e93;--ter:#5c5c60;--card:rgba(255,255,255,.06);--hov:rgba(255,255,255,.09);--sel:rgba(10,132,255,.24);--acc:#3b8cff;--hair:rgba(255,255,255,.09);--ok:#30d158;--pur:#bf5af2}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 -apple-system,system-ui,sans-serif;overflow-x:clip;padding:24px max(3vw,12px)}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
+.note{color:var(--mut);max-width:980px;margin:0 0 12px}
+.win{background:var(--win);border:1px solid var(--hair);border-radius:10px;overflow:hidden;max-width:1400px;display:grid;grid-template-columns:44px 230px minmax(0,1fr) 280px;grid-template-rows:auto 1fr;min-height:520px}
+.rail{background:#161618;border-right:1px solid var(--hair);display:flex;flex-direction:column;align-items:center;gap:16px;padding-top:14px;color:var(--ter)}
+.sp{background:var(--side);border-right:1px solid var(--hair);padding:10px 8px;font-size:12px}
+.sp .wb{font-weight:600;font-size:14px;margin:2px 6px 10px}
+.sp .h{font-size:11px;color:var(--mut);margin:12px 6px 4px;text-transform:uppercase;letter-spacing:.04em}
+.ss{padding:5px 6px;border-radius:8px}.ss .t{display:flex;gap:7px;align-items:center;font-weight:500}.ss .m{color:var(--mut);font-size:11px;margin-left:14px}
+.dot{width:7px;height:7px;border-radius:4px;flex:none;background:var(--ok)}.d-p{background:var(--pur)}.d-i{background:var(--ter)}
+.ctr{display:flex;flex-direction:column;border-right:1px solid var(--hair)}
+.rail,.sp{grid-row:1/3}.top{grid-column:3/5;background:#0e0e10}
+.hdr{display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--hair)}.hdr .n{font-weight:700;font-size:15px}
+.hdr .ic{color:var(--mut);font-size:14px}.hdr .warn{color:#ff9f0a;font-size:12px}
+.tools{margin-left:auto;display:flex;gap:16px;align-items:center;color:var(--mut);font-size:13px}.tools .goto{font-size:12.5px}
+.sbtn{border:1px solid var(--hair);background:var(--card);border-radius:7px;padding:3px 10px;color:var(--ink);font-size:12px;white-space:nowrap}
+.cap{border:1px solid var(--hair)}
+.cap{display:flex;gap:2px;background:var(--card);border-radius:9px;padding:2px}
+.cap span{padding:4px 11px;border-radius:7px;color:var(--mut);font-size:12.5px}.cap .on{background:var(--sel);color:var(--ink);font-weight:600}
+.strip{display:flex;gap:10px;align-items:center;padding:5px 14px;border-bottom:1px solid var(--hair);font-size:11.5px;color:var(--mut)}
+.strip b{color:var(--ink);font-weight:500}.strip .r{margin-left:auto}
+.pill{background:var(--card);border-radius:6px;padding:2px 8px;color:var(--ink)}
+.feed{flex:1;padding:18px 0}
+.col{max-width:640px;margin:0 auto;padding:0 18px}
+.setup{background:var(--card);border:1px solid rgba(191,90,242,.35);border-radius:12px;padding:16px 18px}
+.setup .tt{font-size:16px;font-weight:700;display:flex;gap:8px;align-items:center}
+.setup .sub{color:var(--mut);margin:4px 0 14px}
+.q{margin:12px 0 4px;font-weight:600}.q small{display:block;color:var(--mut);font-weight:400;font-size:11.5px}
+.segm{display:flex;background:rgba(0,0,0,.25);border-radius:8px;padding:2px;margin-top:6px}
+.segm span{flex:1;text-align:center;padding:5px 6px;border-radius:7px;color:var(--mut);font-size:12px}.segm .on{background:var(--sel);color:var(--ink);font-weight:600}
+.ta{background:rgba(0,0,0,.25);border-radius:8px;padding:8px 10px;font-size:12px;color:var(--ter);margin:6px 0 0;min-height:44px}
+.go{display:flex;gap:10px;align-items:center;margin-top:16px}
+.btn{font-size:12px;padding:4px 12px;border-radius:6px;background:var(--hov);white-space:nowrap}.btn.p{background:var(--acc);color:#fff;font-weight:600}
+.hint{color:var(--mut);font-size:11.5px}
+.own{background:#0a64d0;color:#fff;border-radius:14px 14px 4px 14px;padding:7px 11px;margin:10px 0 6px auto;max-width:75%;width:fit-content}
+.act{display:flex;gap:7px;align-items:flex-start;font-size:12.5px;color:var(--mut);padding:2px 0}.act b{color:var(--ink);font-weight:500}
+.ok{color:var(--ok)}.ref{color:var(--acc)}
+.cmp{margin:8px auto 12px;max-width:604px;width:calc(100% - 36px);border:1px solid var(--hair);border-radius:10px;padding:9px 11px;color:var(--ter)}
+.askp{padding:14px;color:var(--mut);font-size:12px}
+.set{max-width:640px;margin:0 auto;padding:0 18px}
+.set h3{font-size:12px;margin:18px 0 6px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.sc{background:var(--card);border-radius:10px;padding:2px 12px}
+.sr{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--hair)}.sr:last-child{border-bottom:0}
+.sr .l{flex:1}.sr .l small{display:block;color:var(--mut);font-size:11.5px}
+.sw{width:30px;height:18px;border-radius:9px;background:var(--ok);position:relative;flex:none}.sw::after{content:"";position:absolute;right:2px;top:2px;width:14px;height:14px;border-radius:7px;background:#fff}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.phones{display:flex;gap:22px;flex-wrap:wrap}
+.ph{width:300px;height:560px;background:#000;border:1px solid var(--hair);border-radius:38px;display:flex;flex-direction:column;overflow:hidden}
+.ph .sb{display:flex;justify-content:space-between;padding:12px 26px 6px;font-size:11px}
+.ph .nv{display:flex;align-items:center;padding:4px 14px 6px}.ph .nv .bk{color:var(--acc)}.ph .nv .tt{flex:1;text-align:center;font-weight:600;font-size:15px}
+.seg{display:flex;margin:2px 14px 8px;background:var(--card);border-radius:8px;padding:2px}.seg span{flex:1;text-align:center;font-size:11.5px;padding:4px;border-radius:7px;color:var(--mut)}.seg .on{background:#2c2c2e;color:var(--ink);font-weight:600}
+.ph .bd{flex:1;padding:0 12px}
+.ph .setup{padding:12px}.ph .segm span{font-size:11px;padding:5px 2px}
+.ph .cmp{margin:6px 12px 22px;border-radius:18px;width:auto}
+.lab{color:var(--mut);font-size:11.5px;max-width:300px;margin:6px 4px 0}
+@media(max-width:1100px){.win{grid-template-columns:minmax(0,1fr)}.top{grid-column:1}.tools{display:none}.rail,.sp,.askp{display:none}.ctr{border-right:0}}
+.cps{display:grid;grid-template-columns:auto 190px;gap:6px 14px;align-items:center;margin-top:8px}
+.cps .segm{margin:0}.cps small{color:var(--mut);font-size:11.5px;margin-left:6px}
+.new{outline:1.5px dashed var(--pur);outline-offset:6px;border-radius:6px;margin:16px 0}
+.row{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}
+.sheet2{width:540px;max-width:100%;background:#262628;border-radius:12px;border:1px solid var(--hair);padding:20px 22px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
+.sheet2 h3{margin:0 0 6px;font-size:16px}.fl{font-weight:600;margin:12px 0 4px}
+.fld{background:rgba(0,0,0,.25);border-radius:7px;padding:6px 9px;margin-bottom:5px}
+.box{background:var(--card);border-radius:8px;padding:12px;margin:14px 0;font-size:12.5px;display:flex;flex-direction:column;gap:12px}
+.box>div{display:flex;gap:9px}.box>.new{margin:4px}.box .ic{color:var(--mut);width:16px;flex:none}
+.radio span{display:flex;gap:7px;align-items:center;margin-top:5px}.rb{width:13px;height:13px;border-radius:7px;border:1px solid var(--mut);flex:none}.rb.on{border:4px solid var(--acc);background:#fff}
+.foot{display:flex;justify-content:flex-end;gap:8px}.cd{border:1px solid var(--hair);border-radius:8px;padding:8px 10px!important;margin:4px 0}
+.set .sr .cps small{display:inline}.ph .cps{grid-template-columns:1fr 150px}.ph .new{outline-offset:3px}.ph{height:610px}
+.w1{grid-template-columns:minmax(0,1fr);min-height:0;max-width:760px}.w1 .top{grid-column:1}.w1 .ctr{border-right:0}
+@media(max-width:600px){.cps{grid-template-columns:1fr 150px}.cps small{display:none}.segm{flex-wrap:wrap}}
+</style></head><body>
+<h1>Who approves the design, the spec and the plan</h1>
+<p class="note">Target #2732, after ask #2303. The dashed parts are new; everything else is the approved setup card, Project setup section and hand-over sheet. <b>Me</b>: Watchman leaves that review in your asks and the session waits for you. <b>Watchman</b>: it reads the review and answers it. Merges keep their own setting. A release is always yours and is no setting. Sample data (acme).</p>
+<h2>1 · First hand-over on a project</h2>
+<div class="row"><div class="sheet2">
+<h3>Hand #412 to Watchman?</h3><div class="hint">The text, the goal and the criteria above this part do not change.</div>
+<div class="box">
+<div><span class="ic">✋</span><span>Merging to main, messages to people and releases stay yours: Watchman parks them.</span></div>
+<div class="new"><span class="ic">☑</span><div style="flex:1"><b>Who approves on this project</b><div class="cps"><div>Design<small>mockups and layouts</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Spec<small>what gets built</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Plan<small>how it is split into tasks</small></div><div class="segm"><span>Me</span><span class=on>Watchman</span></div></div><div class="hint" style="margin-top:7px">Pre-filled from your last project.</div></div></div>
+<div><span class="ic">⤵</span><div class="radio"><b>Who merges on this project</b><span><i class="rb"></i>I merge — Watchman stops at a reviewed, green branch</span><span><i class="rb on"></i>Watchman merges tasks into the umbrella; I merge into main</span><span><i class="rb"></i>Watchman merges everything, main included</span></div></div>
+</div><div class="foot"><span class="btn">Cancel</span><span class="btn p">Hand over</span></div></div>
+<div class="sheet2"><h3>Every later hand-over</h3>
+<div class="box">
+<div class="new"><span class="ic">☑</span><span>Approvals on this project: design and spec are yours; Watchman approves plans. <span class="ref">Project settings ›</span></span></div>
+<div><span class="ic">⤵</span><span>Merging on this project: Watchman merges tasks into the umbrella; the umbrella into main stays yours. <span class="ref">Project settings ›</span></span></div>
+</div><div class="hint">Read-only, so one hand-over never changes the project for its other sessions. A project that already has its merge choice but not these three is asked only these three.</div></div></div>
+<h2>2 · The project's first-run card</h2>
+<div class="win w1"><div class="top"><div class="hdr"><span class="ic">◫</span><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div></div><div class="strip"><span class="dot d-p"></span><b>Watchman</b> · watching 2 sessions · none handed over</div></div><div class="ctr"><div class="feed"><div class="col"><div class="setup">
+<div class="tt"><span class="dot d-p"></span>Three things for acme-web</div>
+<div class="sub">Asked once per project. This only shapes how it drives the sessions you hand it. It never releases and never writes to people.</div>
+<div class="new"><div class="q" style="margin-top:0">Who approves before work goes on? <small>Yours wait in your asks. Watchman answers the rest.</small></div><div class="cps"><div>Design<small>mockups and layouts</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Spec<small>what gets built</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Plan<small>how it is split into tasks</small></div><div class="segm"><span>Me</span><span class=on>Watchman</span></div></div></div>
+<div class="q">Who merges finished work? <small>A big piece of work is split into tasks; each task is merged into the feature's own branch, and that branch is merged into main once at the end.</small></div><div class="segm"><span>I merge everything</span><span class="on">Watchman merges tasks, I merge into main</span><span>Watchman merges everything</span></div>
+<div class="q">Goal for this project <small>Optional. What it steers toward on every decision here.</small></div><div class="ta">e.g. Never touch billing without asking me. Prefer small PRs.</div>
+<div class="go"><span class="btn p">Save</span><span class="hint">Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below.</span></div>
+</div></div></div></div></div>
+<h2>3 · Project setup → Watchman</h2>
+<div class="win w1"><div class="top"><div class="hdr"><span class="ic">◫</span><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div></div><div class="strip"><b>Project setup</b></div></div><div class="ctr"><div class="feed"><div class="set"><h3>Watchman</h3><div class="sc">
+<div class="sr new" style="margin:8px 0"><div class="l">Who approves<small>Yours wait in your asks. A change counts from the next review; one already waiting for you stays yours.</small><div class="cps"><div>Design<small>mockups and layouts</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Spec<small>what gets built</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Plan<small>how it is split into tasks</small></div><div class="segm"><span>Me</span><span class=on>Watchman</span></div></div></div></div>
+<div class="sr"><div class="l">Who merges<small>I merge everything · Watchman merges tasks, I merge into main · Watchman merges everything</small></div><span class="pill">Watchman merges tasks ⌄</span></div>
+<div class="sr"><div class="l">Goal<small>Never touch billing without asking me. Prefer small PRs.</small></div><span class="btn">Edit</span></div>
+</div></div></div></div></div>
+<h2>4 · Said in the project chat</h2>
+<div class="win w1"><div class="top"><div class="hdr"><span class="ic">◫</span><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div></div><div class="strip"><span class="dot d-p"></span><b>Watchman</b> · 1 session handed over</div></div><div class="ctr"><div class="feed"><div class="col">
+<div class="own">show me the plans here too</div>
+<div class="act"><span class="ok">✓</span><span><b>Plans on acme-web:</b> now you approve them · <span class="ref">undo</span></span></div>
+<div class="own">you can approve specs yourself</div>
+<div class="act cd"><span class="ok">?</span><span><b>Watchman approves specs on acme-web.</b> This gives it more freedom, so it waits for your tap.<br><span class="btn p" style="display:inline-block;margin-top:6px">Confirm</span> <span class="btn">Cancel</span></span></div>
+</div></div><div class="cmp">Ask about the project, nudge a session, change the setup…</div></div></div>
+<h2>5 · iPhone</h2>
+<div class="phones">
+<div><div class="ph"><div class="sb"><span>9:41</span><span>100%</span></div><div class="nv"><span class="bk">‹ Workbench</span><span class="tt">acme-web</span></div><div class="seg"><span>Sessions</span><span>Board</span><span class="on">Watchman</span></div><div class="bd"><div class="setup"><div class="tt"><span class="dot d-p"></span>Three things for acme-web</div>
+<div class="new"><div class="q" style="margin-top:0">Who approves?</div><div class="cps"><div>Design</div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Spec</div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Plan</div><div class="segm"><span>Me</span><span class=on>Watchman</span></div></div></div><div class="q">Who merges?</div><div class="segm"><span>Me</span><span class="on">Tasks: Watchman</span><span>All: Watchman</span></div><div class="q">Goal <small>Optional</small></div><div class="ta">e.g. Never touch billing…</div><div class="go"><span class="btn p" style="margin-left:auto">Save</span></div></div></div></div><p class="lab">The first-run card. Project setup on the phone gets the same three rows.</p></div>
+<div><div class="ph"><div class="sb"><span>9:41</span><span>100%</span></div><div class="nv"><span class="bk">Cancel</span><span class="tt">Hand over</span><span class="bk">Hand over</span></div><div class="bd"><div class="q">Goal</div><div class="ta" style="color:inherit">Users can export and re-import all app settings as one file</div>
+<div class="new"><div class="q" style="margin-top:0">Who approves on this project</div><div class="cps"><div>Design</div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Spec</div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Plan</div><div class="segm"><span>Me</span><span class=on>Watchman</span></div></div></div><div class="q">Who merges on this project</div><div class="segm"><span>Me</span><span class="on">Tasks: Watchman</span><span>All: Watchman</span></div></div></div><p class="lab">The first hand-over from the phone. Later it is one read-only line, as on the Mac.</p></div></div>
+<h2>6 · Other states of the sheet</h2>
+<div class="row">
+<div class="sheet2"><h3>The settings could not be read</h3><div class="hint">No values are guessed. Hand over works again after a good Retry.</div>
+<div class="box"><div class="new"><span class="ic">☑</span><span>Could not read who approves on this project: database is locked <span class="ref">Retry</span></span></div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn p" style="opacity:.4">Hand over</span></div></div>
+<div class="sheet2"><h3>Chosen elsewhere while the sheet was open</h3><div class="hint">Nothing was handed over. Reload shows the saved choice; the typed goal stays.</div>
+<div class="box"><div class="new"><span class="ic">☑</span><div style="flex:1"><b>Who approves on this project</b><div class="cps"><div>Design<small>mockups and layouts</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Spec<small>what gets built</small></div><div class="segm"><span class=on>Me</span><span>Watchman</span></div><div>Plan<small>how it is split into tasks</small></div><div class="segm"><span>Me</span><span class=on>Watchman</span></div></div></div></div></div>
+<div class="new" style="color:#ff9f0a;font-size:12px">⚠ Who approves was set elsewhere. Check it, then hand over again. <span class="ref">Reload</span></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn p">Hand over</span></div></div>
+<div class="sheet2"><h3>Hand acme-web to Watchman?</h3><div class="hint">Opened from a target's panel. The project already has work handed over and no choice yet, so the rows start at what happens now.</div>
+<div class="box"><div><span class="ic">❯</span><span>Target #97 Export settings</span></div>
+<div class="new"><span class="ic">☑</span><div style="flex:1"><b>Who approves on this project</b><div class="cps"><div>Design<small>mockups and layouts</small></div><div class="segm"><span>Me</span><span class=on>Watchman</span></div><div>Spec<small>what gets built</small></div><div class="segm"><span>Me</span><span class=on>Watchman</span></div><div>Plan<small>how it is split into tasks</small></div><div class="segm"><span>Me</span><span class=on>Watchman</span></div></div><div class="hint" style="margin-top:7px">Now: Watchman approves all three, as before.</div></div></div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn p">Hand over</span></div></div>
+<div class="sheet2"><h3>Opened from the menu bar</h3><div class="hint">Hand all running sessions to Watchman.</div>
+<div class="box"><div><span class="ic">❯</span><span>Hands over 2 sessions:<br>#412 Export settings<br>#415 Import settings</span></div>
+<div><span class="ic">⊖</span><span>1 running session has no goal yet, so it is left out. Hand it over from the session itself.</span></div>
+<div class="new"><span class="ic">⊖</span><span>1 running session is on a project where you have not chosen who approves, so it is left out. Hand it over from the session itself.</span></div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn p">Hand over</span></div></div></div>
+<p class="note">A design review needs no new card: it looks like any other document review in your asks.</p>
+</body></html>

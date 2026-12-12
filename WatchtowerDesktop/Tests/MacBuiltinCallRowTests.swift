@@ -42,6 +42,19 @@ final class MacBuiltinCallRowTests: XCTestCase {
     }
 }
 
+/// A Watchman proposal is approved word for word, and the Inbox row cuts its summary to two lines: Approve stays on the
+/// native card that Edit… opens, which shows the stored text whole.
+@MainActor
+final class MacWatchmanRowTests: XCTestCase {
+    func testPendingRowOpensTheCardInsteadOfApproving() {
+        for tool in ChatAgentAction.watchmanTools {
+            let row = AgentAction(id: 8, tool: tool, external: true, argsJSON: #"{"text":"Run the tests"}"#, status: "pending")
+            XCTAssertEqual(MacAgentActionCard.rowButtons(for: row, sessionHolds: false), [.reject, .edit], tool)
+            XCTAssertEqual(ChatUI.AgentActionCard.pendingApproval(for: row, editsSlack: true), .plain, tool)
+        }
+    }
+}
+
 /// A chat's workbench-tool proposal pins `workbench_id` in its args (#2595 Task 2): the Mac Inbox row and card name the
 /// workbench, not the raw id (carryover 6); "#<id>" when the workbench is gone.
 @MainActor

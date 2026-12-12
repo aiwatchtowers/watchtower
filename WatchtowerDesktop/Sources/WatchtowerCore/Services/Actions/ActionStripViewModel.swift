@@ -430,8 +430,10 @@ package final class ActionStripViewModel {
 
     /// An approval's decision as `inbox.act approval` on its card `a<id>`:
     /// Approve pinned to the arguments drawn, Edit…'s changes as `patch`.
-    private func decide(_ decision: AgentActionFeed.TowerDecision, _ id: Int64) async -> String? {
-        guard let towerWrites else { return nil }
+    /// Also the decisions of a chat whose proposals only the daemon can run
+    /// (`WatchmanChat`). A sentence when it was refused.
+    package func decide(_ decision: AgentActionFeed.TowerDecision, _ id: Int64) async -> String? {
+        guard let towerWrites else { return TowerText.daemonDown }
         let pressed = markPressed(.proposal(id))
         let params: ActParams
         switch decision {

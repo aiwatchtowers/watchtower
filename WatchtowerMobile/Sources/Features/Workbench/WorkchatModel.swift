@@ -31,6 +31,7 @@ enum ComposerState: Equatable {
 enum WorkchatMenuItem: Hashable {
     case stop, finish, interrupt, report
     case openTarget(Int64)
+    case handToWatchman
 
     var title: String {
         switch self {
@@ -39,6 +40,7 @@ enum WorkchatMenuItem: Hashable {
         case .interrupt: "Interrupt"
         case .report: "Report and timeline"
         case .openTarget: "Open board target"
+        case .handToWatchman: WatchmanPhoneText.handToWatchman
         }
     }
 
@@ -49,6 +51,7 @@ enum WorkchatMenuItem: Hashable {
         case .interrupt: "escape"
         case .report: "chart.bar.doc.horizontal"
         case .openTarget: "square.grid.2x2"
+        case .handToWatchman: "eye"
         }
     }
 }
@@ -158,14 +161,15 @@ struct WorkchatModel: Equatable {
     }
 
     /// The actions menu: what the session takes now, then the report and
-    /// the board target, which every session has.
-    static func menu(actions: SessionActionsModel, targetID: Int64?) -> [WorkchatMenuItem] {
+    /// the board target, which every session has, and the hand-over to Watchman while the tower offers it.
+    static func menu(actions: SessionActionsModel, targetID: Int64?, handsOver: Bool = false) -> [WorkchatMenuItem] {
         var items: [WorkchatMenuItem] = []
         if actions.canStop { items.append(.stop) }
         if actions.showsFinish { items.append(.finish) }
         if actions.canInterrupt { items.append(.interrupt) }
         items.append(.report)
         if let targetID { items.append(.openTarget(targetID)) }
+        if handsOver { items.append(.handToWatchman) }
         return items
     }
 

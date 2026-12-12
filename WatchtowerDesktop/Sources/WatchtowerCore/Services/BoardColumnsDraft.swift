@@ -135,6 +135,23 @@ package struct BoardColumnsDraft: Equatable {
         columns.swapAt(index, index + offset)
     }
 
+    /// Project setup's drag order (#2731 §4.3): `columnID` dropped on
+    /// `target`, another column of its status.
+    package func canMove(_ columnID: Int64, onto target: Int64) -> Bool {
+        guard columnID != target,
+              let column = columns.first(where: { $0.columnID == columnID }),
+              let other = columns.first(where: { $0.columnID == target }) else { return false }
+        return column.status == other.status
+    }
+
+    /// Takes `target`'s place; the columns between shift by one.
+    package mutating func move(_ columnID: Int64, onto target: Int64) {
+        guard canMove(columnID, onto: target),
+              let from = columns.firstIndex(where: { $0.columnID == columnID }),
+              let to = columns.firstIndex(where: { $0.columnID == target }) else { return }
+        columns.insert(columns.remove(at: from), at: to)
+    }
+
     /// Delete Column; deleting a status's last one returns it to implicit.
     package mutating func deleteColumn(_ columnID: Int64) {
         columns.removeAll { $0.columnID == columnID }

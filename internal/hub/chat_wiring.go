@@ -23,10 +23,12 @@ import (
 // them —, the requests the phone made, the relay-only capability and the
 // timer that republishes what only time changes.
 
-// chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed is
-// dropped and republished with them (a grant change, a watch lapse).
+// chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed and
+// the orchestrator chat are dropped and republished with them (a grant
+// change, a watch lapse).
 var chatKinds = []hubslices.Kind{hubslices.KindChatList, hubslices.KindChatFeed, hubslices.KindChatPage, hubslices.KindChatSearch,
-	hubslices.KindTuneFeed}
+	hubslices.KindTuneFeed,
+	hubslices.KindOrchestratorChat}
 
 // chatTickEvery is how often the chat timer looks at what time alone
 // changes (a watch or request ending, a lease going stale, a grant or the
@@ -138,7 +140,9 @@ func (h *hubRuntime) chatDeps(o Options, w *wiring, path string) *handlers.ChatD
 // (an "answering" chat turning back to read); a phone's chat grant toggled
 // in the sidecar; a watched Tune chat's turn lock taken or freed with no
 // commit (a child killed with kill -9). And the heartbeat and tune_feed when
-// the chat capability changed (the transport switching).
+// the chat capability changed (the transport switching); orchestrator_chat
+// when an orchestrator turn's lock is taken or freed, or the background AI
+// is paused or resumed (turn_running and now.paused, no commit for either).
 type chatTimer struct {
 	watches *sources.ChatWatches
 	// tune and held (nil = no Tune) are the Tune sheet's watches and a
@@ -148,11 +152,21 @@ type chatTimer struct {
 	fresh     func(nowMS int64) ([]int64, error)
 	grant     func() (bool, error)
 	available func() (bool, string)
-	now       func() time.Time
-	publish   func(kinds ...hubslices.Kind)
+	// orch (nil = no orchestrator slices) is an OrchestratorTurnWatch's
+	// Read; a failed read keeps the last state seen.
+	orch func(ctx context.Context) (string, error)
+	// ctx is run's: a stop ends a read the timer waits on.
+	ctx     context.Context
+	now     func() time.Time
+	publish func(kinds ...hubslices.Kind)
+	// grantMoved (nil = publish) takes the chat kinds when the grant moved
+	// without a control op (the last chat phone removed): past a kind's
+	// failure backoff, as OpAllow does.
+	grantMoved func(kinds ...hubslices.Kind)
 
 	primed                bool
 	lastChat, lastCap     string
+	lastOrch              string
 	lastLeases, lastGrant string
 }
 
@@ -170,22 +184,39 @@ func (c *chatTimer) check() {
 	if fresh, err := c.fresh(now.UnixMilli()); err == nil {
 		c.lastLeases = fmt.Sprint(fresh)
 	}
+	grant := c.lastGrant
 	if g, err := c.grant(); err == nil {
-		c.lastGrant = fmt.Sprint(g)
+		grant = fmt.Sprint(g)
 	}
-	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, c.lastGrant,
+	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, grant,
 		c.tuneLocks(now))
 	on, reason := c.available()
 	capSig := fmt.Sprint(on, reason)
+	orch := c.lastOrch
+	if c.orch != nil {
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background() // a test's check without run
+		}
+		if s, err := c.orch(ctx); err == nil {
+			orch = s
+		}
+	}
 	if c.primed {
-		if chat != c.lastChat {
+		if orch != c.lastOrch {
+			c.publish(hubslices.KindOrchestratorChat)
+		}
+		switch {
+		case grant != c.lastGrant && c.grantMoved != nil:
+			c.grantMoved(chatKinds...)
+		case chat != c.lastChat:
 			c.publish(chatKinds...)
 		}
 		if capSig != c.lastCap {
 			c.publish(hubslices.KindHeartbeat, hubslices.KindTuneFeed)
 		}
 	}
-	c.primed, c.lastChat, c.lastCap = true, chat, capSig
+	c.primed, c.lastChat, c.lastCap, c.lastOrch, c.lastGrant = true, chat, capSig, orch, grant
 }
 
 // tuneLocks is each watched Tune chat with its turn lock's state (a failed
@@ -205,6 +236,7 @@ func (c *chatTimer) tuneLocks(now time.Time) string {
 
 // run checks every chatTickEvery until ctx ends.
 func (c *chatTimer) run(ctx context.Context) {
+	c.ctx = ctx
 	t := time.NewTicker(chatTickEvery)
 	defer t.Stop()
 	c.check()

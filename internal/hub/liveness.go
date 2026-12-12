@@ -22,7 +22,7 @@ const (
 )
 
 // livenessKinds are the kinds a change of the running sessions republishes.
-var livenessKinds = []slices.Kind{"workbench", "terminal_session", "session_timeline", "permission_request", slices.KindSessionChat, slices.KindAskAlert}
+var livenessKinds = []slices.Kind{"workbench", "terminal_session", "session_timeline", "permission_request", slices.KindSessionChat, slices.KindAskAlert, slices.KindWatchmanSession}
 
 // runLister is a session port that can list this workspace's running
 // sessions in one call without starting a host (sessionstart.Port.RunsWithPrompts): the

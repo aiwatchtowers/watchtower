@@ -237,6 +237,7 @@ func TestVerdictOptional(t *testing.T) {
 		{"review with a question, no doc_type", KindReview, "", one, true},
 		{"review with a question, spec", KindReview, "spec", one, false},
 		{"review with a question, plan", KindReview, "plan", one, false},
+		{"review with a question, design", KindReview, "design", one, false},
 		{"review without questions, other", KindReview, "other", none, false},
 		{"question with questions", KindQuestion, "", one, false},
 		{"check", KindCheck, "", check, false},

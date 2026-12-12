@@ -52,7 +52,11 @@ final class NotDeliveredModelTests: XCTestCase {
         let allow = try PermissionAnswerParams(requestID: 7, behavior: .allow).wireParams()
         let deny = try PermissionAnswerParams(requestID: 7, behavior: .deny).wireParams()
         let run = try AutomationRunParams(workbenchID: DemoSeed.acmeID, confirmed: true).wireParams()
-        let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
+        let acme = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.name)
+        func watchman(_ id: Int64) throws -> [String: JSONValue] {
+            try WatchmanSettingsSetParams(requestID: "r", workbenchID: id, autoMerge: .off, goal: nil).wireParams()
+        }
+        let cases: [(ActionKind, String?, [String: JSONValue], String)] = try [
             (.askAnswer, "owner_ask-109", pick, "Answer “Which menu wording?” — Archive Now"),
             (.askAnswer, "owner_ask-110", approve, "Answer “Review the ask guard plan” — Approved"),
             (.askAnswer, "owner_ask-999", pick, "Answer an ask — Archive Now"),
@@ -71,7 +75,41 @@ final class NotDeliveredModelTests: XCTestCase {
             (.permissionAnswer, "terminal_session-12", deny, "Deny a permission request"),
             (.automationRun, "automation-71", run, "Run “Release notes”"),
             (.automationRun, "automation-999", run, "Run an automation"),
+            (.watchmanAct, nil, watchman(DemoSeed.acmeID), "Save Watchman settings for “\(acme)”"),
+            (.watchmanAct, nil, watchman(999), "Save Watchman settings for a workbench"),
+            (.watchmanAct, nil, ["command": .string("watchman.merged")], "Tell Watchman a merge is done"),
+            (.watchmanAct, nil, [:], "A Watchman action"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.undo")], "Undo a Watchman action"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.confirm")], "Answer a Watchman confirmation"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.clear")], "Clear the Watchman chat"),
+            (.watchmanAct, nil, ["command": .string("orchestrator.now_refresh")], "Refresh the Watchman's Now"),
+            (.tuneTurn, nil, OrchestratorTurnParams(workbenchID: 7, text: "stop #59", clientKey: "k1").wireParams(),
+             "Send “stop #59” to the Watchman"),
+            (.tuneTurn, nil, ["context_type": .string("session")], "An action from this iPhone"),
             (.boardTargetPriority, "workbench_target-415", [:], "An action from this iPhone")
+        ]
+        for (kind, entity, params, expected) in cases {
+            let row = item("a", kind, entity: entity, params: params)
+            XCTAssertEqual(ActionSummary.text(for: row, snapshot: snapshot), expected, "\(kind.rawValue) \(entity ?? "-")")
+        }
+    }
+
+    func testTheWatchmanModeSummaries() throws {
+        let snapshot = try demoSnapshot(now: now)
+        let edit: [String: JSONValue] = ["target_id": .integer(415), "goal": .string("g"),
+                                         "criteria": .array([.string("c")]), "revision": .integer(1)]
+        let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
+            (.watchmanHandOver, "terminal_session-10", [:], "Hand “Session report” to Watchman"),
+            (.watchmanGoalEdit, "terminal_session-10", edit, "Change Watchman's goal on “Session report”"),
+            (.watchmanInstructionEdit, "terminal_session-10", ["instruction": .string("i")],
+             "Change Watchman's instruction on “Session report”"),
+            (.watchmanTakeBack, "terminal_session-10", [:], "Take back “Session report”"),
+            (.watchmanUndoTakeBack, "terminal_session-999", [:], "Hand a session back to Watchman"),
+            (.watchmanGoalSet, "workbench_target-415", [:], "Set the goal of “Archive Closed Targets Now”"),
+            (.watchmanFeedback, "watchman_item-12", ["verdict": .string("ok"), "text": .string("")],
+             "OK a Watchman decision"),
+            (.watchmanFeedback, "watchman_item-12", ["verdict": .string("corrected"), "text": .string("Drop it")],
+             "Correct a Watchman decision")
         ]
         for (kind, entity, params, expected) in cases {
             let row = item("a", kind, entity: entity, params: params)

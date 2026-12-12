@@ -110,12 +110,13 @@ func ParseAnswer(raw []byte) (Answer, error) {
 
 // VerdictOptional reports whether an answer to the ask may carry no verdict:
 // a review whose payload has at least one question and whose stored
-// doc_type is neither spec nor plan (other, or empty on a row filed before
-// doc_type existed). Its questions are the decision; a spec or plan review
-// always needs a verdict, because the spec review loop and the Watchman
-// twin read it. The Swift OwnerAsk.isVerdictOptional is its twin.
+// doc_type is none of design, spec and plan (other, or empty on a row filed
+// before doc_type existed). Its questions are the decision; a design, spec or
+// plan review always needs a verdict, because the spec review loop, the
+// design→spec→plan order and the Watchman twin read it. The Swift
+// OwnerAsk.isVerdictOptional is its twin.
 func VerdictOptional(kind, docType string, p Payload) bool {
-	return kind == KindReview && len(p.Questions) > 0 && docType != "spec" && docType != "plan"
+	return kind == KindReview && len(p.Questions) > 0 && docType != "design" && docType != "spec" && docType != "plan"
 }
 
 // ValidateAnswer checks a parsed answer against the ask it answers: a

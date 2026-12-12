@@ -30,7 +30,7 @@ struct WorkbenchListView: View {
                     BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
                 }
                 .navigationDestination(for: SessionRoute.self) { route in
-                    WorkchatView(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+                    SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
                 }
                 .navigationDestination(for: SessionChatRoute.self) { route in
                     SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)

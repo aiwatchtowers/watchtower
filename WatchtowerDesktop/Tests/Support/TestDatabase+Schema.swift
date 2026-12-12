@@ -2516,7 +2516,7 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
     pattern    TEXT NOT NULL,
-    created_at TEXT NOT NULL,
+    created_at TEXT NOT NULL, added_via TEXT CHECK (added_via IN ('chat', 'cli')),
     UNIQUE (kind, pattern)
 );
 CREATE TABLE IF NOT EXISTS "watchman_precedents" (
@@ -2673,7 +2673,7 @@ CREATE TABLE IF NOT EXISTS "watchman_items" (
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
     fix_requested_at TEXT,
-    workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time (NULL = the home folder)
+    workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT, feedback_device TEXT NOT NULL DEFAULT '', correction_problem TEXT NOT NULL DEFAULT '',  -- merge: the item's repository, read once at queue time (NULL = the home folder)
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE TABLE IF NOT EXISTS watchman_relevance (
@@ -2769,6 +2769,91 @@ CREATE TABLE IF NOT EXISTS "watchman_instructions" (
     text       TEXT NOT NULL,             -- trimmed, at most 2000 runes
     updated_at TEXT NOT NULL,             -- RFC 3339 UTC
     PRIMARY KEY (scope, ref_id)
+);
+CREATE TABLE IF NOT EXISTS watchman_project_settings (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    value        TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,   -- UTC, fixed-width nanoseconds (sorts as text)
+    PRIMARY KEY (workbench_id, key)
+);
+CREATE TABLE IF NOT EXISTS watchman_goals (
+    target_id      INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    goal           TEXT NOT NULL,              -- trimmed, 1..500 runes
+    revision       INTEGER NOT NULL DEFAULT 1, -- bumped by every owner write of goal or criteria
+    updated_at     TEXT NOT NULL,              -- RFC 3339 UTC, as every time here unless noted
+    updated_by     TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
+    judge_due_at   TEXT,                       -- set by a trigger (spec §5); NULL = nothing to judge
+    judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
+    judge_runs_day TEXT,                       -- local date of the counter below
+    judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
+    judged_at      TEXT,
+    reached_at     TEXT                        -- set by goal reached (spec §5), cleared by any owner write of the goal
+);
+CREATE TABLE IF NOT EXISTS watchman_criteria (
+    id        INTEGER PRIMARY KEY,
+    target_id INTEGER NOT NULL REFERENCES watchman_goals(target_id) ON DELETE CASCADE,
+    pos       INTEGER NOT NULL,
+    text      TEXT NOT NULL,                   -- trimmed, 1..300 runes; at most 12 per goal
+    verdict   TEXT NOT NULL DEFAULT 'open' CHECK (verdict IN ('open','met','not_met')),
+    why       TEXT NOT NULL DEFAULT '',
+    evidence  TEXT NOT NULL DEFAULT '[]',      -- JSON [{kind: commit|test|file|review|target, ref, label}]
+    judged_at TEXT,
+    UNIQUE (target_id, pos)
+);
+CREATE TABLE IF NOT EXISTS watchman_criterion_events (
+    id           INTEGER PRIMARY KEY,
+    target_id    INTEGER NOT NULL,
+    criterion_id INTEGER NOT NULL,
+    at           TEXT NOT NULL,
+    verdict      TEXT NOT NULL,
+    why          TEXT NOT NULL DEFAULT '',
+    evidence     TEXT NOT NULL DEFAULT '[]',
+    by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
+);
+CREATE TABLE IF NOT EXISTS watchman_takebacks (
+    session_id INTEGER PRIMARY KEY,
+    scope      TEXT NOT NULL,                  -- the deleted watchman_arming row
+    ref_id     INTEGER NOT NULL,
+    armed_by   TEXT NOT NULL,
+    taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
+);
+CREATE TABLE IF NOT EXISTS orchestrator_now (
+    workbench_id INTEGER PRIMARY KEY,
+    body         TEXT NOT NULL,
+    trigger      TEXT NOT NULL,
+    built_at     TEXT NOT NULL,
+    error        TEXT,
+    error_at     TEXT,
+    finished_ids TEXT NOT NULL DEFAULT '[]' -- JSON array of the agent sessions finished when the last good build read; one not finished now was resumed
+);
+CREATE TABLE IF NOT EXISTS orchestrator_undo (
+    action_id   INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json  TEXT NOT NULL,
+    undone_at   TEXT
+);
+CREATE TABLE IF NOT EXISTS orchestrator_turns (
+    turn_id           TEXT PRIMARY KEY,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    owner_message_id  INTEGER NOT NULL,
+    created_at        TEXT NOT NULL,
+    -- The turn's access, read by its MCP child (never from env): origin
+    -- (mac, phone or '' = reads only), grants (JSON), sent_at (RFC 3339, the
+    -- phone's send time; a phone turn older than ten minutes reads only).
+    origin            TEXT NOT NULL DEFAULT '',
+    grants            TEXT NOT NULL DEFAULT '',
+    sent_at           TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS orchestrator_answers (
+    ask_id      INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id   INTEGER NOT NULL,
+    answered_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
+    target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    revision  INTEGER NOT NULL
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
@@ -3149,6 +3234,12 @@ CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conve
 CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
 CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
+CREATE INDEX IF NOT EXISTS watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_watchman_goal ON chat_conversations(context_id) WHERE context_type = 'watchman_goal';
+CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
+    ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
+CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;
@@ -3571,6 +3662,12 @@ END;
 CREATE TRIGGER IF NOT EXISTS review_reviewer_threads_ad AFTER DELETE ON review_reviewer_threads
 BEGIN
   DELETE FROM chat_conversations WHERE id = OLD.conversation_id AND context_type = 'review_reviewer';
+END;
+CREATE TRIGGER IF NOT EXISTS targets_watchman_chat_ad AFTER DELETE ON targets
+BEGIN
+    DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
+    DELETE FROM chat_queued_drafts
+    WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
 END;
 """#
 }

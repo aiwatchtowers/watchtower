@@ -183,7 +183,11 @@ func droppingSocket(t *testing.T) string {
 // reapAll kills every hosted process group and waits until the host reaped each.
 func (w *world) reapAll() { sessionhosttest.ReapSessions(w.t, w.socket) }
 
-// launched waits until the host runs row and its stub is up (paste mode on).
+// launched waits until the host runs row and its stub claude is up (paste mode
+// on). A test that starts one calls it before it ends: until its last step the
+// stub writes through child processes, and one killed by reapAll can outlive
+// the stub, which is all the host reaps, and still write into w.stub while the
+// test's cleanup removes it.
 func (w *world) launched(row int64) sessionhost.SessionInfo {
 	w.t.Helper()
 	var got sessionhost.SessionInfo
@@ -343,6 +347,7 @@ func TestSessionStartOwnWorktreeWhenAnAgentWorksInTheFolder(t *testing.T) {
 
 	folder, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "third", Place: "folder"})
 	require.NoError(t, err)
+	w.launched(folder.SessionID)
 	assert.Equal(t, w.folder, w.row(folder.SessionID).folder, "folder is honoured even with an agent there")
 }
 
@@ -589,10 +594,6 @@ func TestSessionStartTitleAndAutomationRunReachTheRowAndTheLaunch(t *testing.T) 
 
 	require.NoError(t, Finish(context.Background(), w.deps(), begun.SessionID, "folder", "sweep the board", false))
 	w.launched(begun.SessionID)
-	eventually(t, "the stub ran", func() bool {
-		_, err := os.Stat(filepath.Join(w.stub, "run."+strconv.FormatInt(begun.SessionID, 10)))
-		return err == nil
-	})
 	assert.Equal(t, strconv.FormatInt(run, 10), w.stubFile("run", begun.SessionID))
 	assert.Contains(t, w.stubFile("argv", begun.SessionID), "sweep the board")
 	assert.Empty(t, w.stubFile("origin", begun.SessionID), "an owner-triggered run's session carries no origin")
@@ -614,10 +615,6 @@ func TestSessionOfABackgroundRunIsAdmittedAsItsRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, Finish(context.Background(), w.deps(), begun.SessionID, "folder", "sweep", false))
 	w.launched(begun.SessionID)
-	eventually(t, "the stub recorded its origin", func() bool {
-		_, err := os.Stat(filepath.Join(w.stub, "origin."+strconv.FormatInt(begun.SessionID, 10)))
-		return err == nil
-	})
 	unit := "run:" + strconv.FormatInt(run, 10)
 	assert.Equal(t, "background\n"+unit, w.stubFile("origin", begun.SessionID))
 

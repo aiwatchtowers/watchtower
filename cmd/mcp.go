@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,13 +18,15 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/automations"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/connectmcp"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
-	"watchtower/internal/inboxtune"
+	"watchtower/internal/fsutil"
 	internalmcp "watchtower/internal/mcp"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
 )
@@ -262,12 +265,46 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if mcpFlagSurface == tools.AutomationSurface || mcpFlagAutomationRun != 0 || mcpFlagAutomationTools != nil {
 		return mcpAutomationOptions(cfg, database)
 	}
-	binding, err := mcpChatBinding(turn, turnFunc)
+	binding, err := checkedChatBinding(database, turn, turnFunc)
 	if err != nil {
 		return nil, err
 	}
-	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+}
+
+// checkedChatBinding is the chat binding the flags name, checked against the
+// stored conversation, with the console turn's write gate.
+func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (tools.Binding, error) {
+	binding, err := mcpChatBinding(turn, turnFunc)
+	if err != nil {
+		return tools.Binding{}, err
+	}
+	if err := checkNarrowContext(database, binding.Surface, binding.ConversationID, binding.ContextID); err != nil {
+		return tools.Binding{}, err
+	}
+	if binding.Surface == tools.SurfaceOrchestrator {
+		access, err := checkOrchestratorBinding(database, binding.ConversationID, turn, os.Getenv)
+		if err != nil {
+			return tools.Binding{}, err
+		}
+		// What this turn may write: the access stored with its key (a phone
+		// turn's grants; a phone turn sent over ten minutes before its turn
+		// was composed reads only — the clock its prompt's stale note was
+		// decided on), never the environment. An unreadable time reads only,
+		// with one diagnostic line.
+		origin := ""
+		switch at, found, err := db.OrchestratorTurnRecordedAt(database, binding.ConversationID, turn); {
+		case err != nil:
+			fmt.Fprintf(mcpStderr, "watchtower: reading when turn %s was composed: %v; this turn only reads\n", turn, err)
+		case !found:
+			fmt.Fprintf(mcpStderr, "watchtower: turn %s has no recorded compose time; this turn only reads\n", turn)
+		default:
+			origin = orchestrator.TurnOrigin(access.Origin, access.SentAt, at)
+		}
+		binding.TurnGate = orchestrator.ParseAccess(origin, access.Grants).Allows
+	}
+	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
+	return binding, nil
 }
 
 // chatWorkbenchFlag is the chat workbench hint's flag on `mcp --chat`, `ai
@@ -303,25 +340,150 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,
 		ContextType: mcpFlagContextType, ContextID: mcpFlagContextID, ChatProjectID: mcpFlagChatProject,
 	}
-	if err := checkTuningBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
+	if err := checkComposedBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
 		return tools.Binding{}, err
 	}
 	return b, nil
 }
 
-// checkTuningBinding is what the Inbox's Tune chat must name: its
-// conversation and its context type. `ai query` checks it too, so a turn
-// missing either fails before the provider starts instead of running without
-// its MCP child. Other surfaces pass.
-func checkTuningBinding(surface string, conversation int64, contextType string) error {
-	if surface != tools.SurfaceInboxTuning {
+// composedSurface is the composed chat that owns a tool surface, with its
+// context type; ok is false for the surface of no composed chat.
+func composedSurface(surface string) (contextType string, kind composeKind, ok bool) {
+	for contextType, kind := range composeKinds {
+		if kind.Surface == surface {
+			return contextType, kind, true
+		}
+	}
+	return "", composeKind{}, false
+}
+
+// checkComposedBinding is what a composed chat (the Inbox's Tune chat, the
+// Watchman chat) must name on its surface: its conversation and its context
+// type. `ai query` checks it too, so a turn missing either fails before the
+// provider starts instead of running without its MCP child. Other surfaces
+// pass.
+func checkComposedBinding(surface string, conversation int64, contextType string) error {
+	want, _, ok := composedSurface(surface)
+	if !ok {
 		return nil
 	}
 	if conversation <= 0 {
 		return fmt.Errorf("--surface %s needs --conversation N", surface)
 	}
-	if contextType != inboxtune.ContextType {
-		return fmt.Errorf("--surface %s needs --context-type %s", surface, inboxtune.ContextType)
+	if contextType != want {
+		return fmt.Errorf("--surface %s needs --context-type %s", surface, want)
+	}
+	return nil
+}
+
+// checkOrchestratorBinding is who may mount the console chat's tools (spec
+// 2026-12-09-watchman-orchestrator-design §6.2, Binding), checked after the
+// composed checks: conversation is a console chat; turn is its newest turn
+// the owner started (the newest orchestrator_turns row, whose owner message
+// has role user), its reply is still in flight (`partial`) and it is running
+// (its turn lock is held); env carries that turn in
+// WATCHTOWER_ORCHESTRATOR_TURN, which only `ai query --compose orchestrator`
+// sets on its own child; and env carries no terminal session's or automation
+// run's marker. The provider CLI's own markers (CLAUDECODE, CODEX_*) are not
+// checked here: the claude CLI sets CLAUDECODE on every MCP server it starts,
+// and `ai query` refused to start the turn under any of them. It answers the
+// turn's stored access.
+func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, env func(string) string) (db.OrchestratorTurnAccess, error) {
+	refuse := func(format string, a ...any) (db.OrchestratorTurnAccess, error) {
+		return db.OrchestratorTurnAccess{}, fmt.Errorf("--surface %s: "+format, append([]any{tools.SurfaceOrchestrator}, a...)...)
+	}
+	ctx := context.Background()
+	if conversation <= 0 {
+		return refuse("needs --conversation N")
+	}
+	if _, err := orchestrator.ContextID(ctx, database, conversation); err != nil {
+		return refuse("%w", err)
+	}
+	if turn == "" || env(orchestrator.TurnEnv) != turn {
+		return refuse("serves only the child of its own turn (%s=<--turn>)", orchestrator.TurnEnv)
+	}
+	for _, name := range []string{terminalSessionEnv, automations.RunEnvMarker} {
+		if env(name) != "" {
+			return refuse("refused under an agent (%s is set)", name)
+		}
+	}
+	rec, found, err := db.OrchestratorTurn(database, conversation, turn)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if !found {
+		return refuse("turn %q is not a turn the owner started in conversation %d", turn, conversation)
+	}
+	newest, err := db.NewestOrchestratorTurn(database, conversation)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if newest != turn {
+		return refuse("turn %q is not the conversation's newest turn", turn)
+	}
+	var role string
+	err = database.QueryRowContext(ctx, `SELECT role FROM chat_messages WHERE id = ? AND conversation_id = ?`,
+		rec.OwnerMessageID, conversation).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "user") {
+		return refuse("turn %q has no owner message", turn)
+	}
+	if err != nil {
+		return refuse("reading the turn's owner message: %w", err)
+	}
+	var inFlight bool
+	if err := database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = ?
+		AND turn_id = ? AND role = 'assistant' AND status = 'partial')`, conversation, turn).Scan(&inFlight); err != nil {
+		return refuse("reading the turn's reply: %w", err)
+	}
+	if !inFlight {
+		return refuse("turn %q has no reply in flight", turn)
+	}
+	var file string
+	if err := database.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return refuse("reading the database file: %w", err)
+	}
+	lockPath, err := chatstore.TurnLockPathFor(file, conversation)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	held, err := fsutil.ProbeLockFile(lockPath)
+	if err != nil {
+		return refuse("probing the turn lock: %w", err)
+	}
+	if !held {
+		return refuse("turn %q is not running", turn)
+	}
+	return rec.Access, nil
+}
+
+// checkNarrowContext checks a chat binding against the stored conversation.
+// The chat of a narrow surface opens on that surface only: any other one
+// would give its turn the other surface's tools. On a narrow surface the
+// conversation is also the chat of that very context (for the Watchman chat,
+// of that target).
+func checkNarrowContext(database *db.DB, surface string, conversation int64, contextID string) error {
+	for _, kind := range composeKinds {
+		if conversation <= 0 || kind.Surface == surface || !tools.NarrowSurface(kind.Surface) {
+			continue
+		}
+		_, err := kind.ContextID(context.Background(), database, conversation)
+		if err == nil {
+			return fmt.Errorf("--surface %s: conversation %d opens only on --surface %s", surface, conversation, kind.Surface)
+		}
+		if !errors.Is(err, kind.NotThisKind) {
+			return fmt.Errorf("--surface %s: %w", surface, err)
+		}
+	}
+	_, kind, ok := composedSurface(surface)
+	if !ok || !tools.NarrowSurface(surface) {
+		return nil
+	}
+	got, err := kind.ContextID(context.Background(), database, conversation)
+	if err != nil {
+		return fmt.Errorf("--surface %s: %w", surface, err)
+	}
+	if got != contextID {
+		return fmt.Errorf("--surface %s: --context-id %q is not the conversation's", surface, contextID)
 	}
 	return nil
 }
@@ -510,10 +672,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	dbPath := cfg.DBPath()
-	if mcpFlagDBPath != "" {
-		dbPath = mcpFlagDBPath
-	}
+	dbPath := mcpDBPath(cfg)
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
@@ -562,4 +721,14 @@ func writeAutomationReadyFile() error {
 		return fmt.Errorf("writing the automation ready file: %w", err)
 	}
 	return nil
+}
+
+// mcpDBPath is the database path `mcp` opens: --db-path, else the
+// workspace's. Tools that need a file beside it (the tuning reports'
+// agentlog.db) derive it from this same logical path.
+func mcpDBPath(cfg *config.Config) string {
+	if mcpFlagDBPath != "" {
+		return mcpFlagDBPath
+	}
+	return cfg.DBPath()
 }

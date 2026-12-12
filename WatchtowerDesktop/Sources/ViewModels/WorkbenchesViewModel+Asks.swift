@@ -141,7 +141,7 @@ extension WorkbenchesViewModel {
     /// app. A covered terminal never takes the keyboard (typing into an
     /// agent the owner cannot see, then Return, would submit).
     func isObscured(sessionID: Int64, projectID: Int64) -> Bool {
-        // A page screen (Clean Up, Agent Settings) covers the whole
+        // A page screen (Clean Up, Project setup) covers the whole
         // workspace: no terminal behind it takes the keyboard.
         if pageCovered(projectID: projectID) { return true }
         guard asks.drawerExpanded else { return false }

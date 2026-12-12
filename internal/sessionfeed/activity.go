@@ -223,25 +223,30 @@ func codexOpenCalls(tail []byte) []openCall {
 // call's JS source.
 var customCmdRe = regexp.MustCompile(`\bcmd\s*:\s*("(?:[^"\\]|\\.)*")`)
 
+// customCommand is that literal's text; "" when the source has none.
+func customCommand(input string) string {
+	var cmd string
+	if m := customCmdRe.FindStringSubmatch(input); m == nil || json.Unmarshal([]byte(m[1]), &cmd) != nil {
+		return ""
+	}
+	return cmd
+}
+
 func customToolSummary(name, input string) string {
-	if m := customCmdRe.FindStringSubmatch(input); m != nil {
-		var cmd string
-		if json.Unmarshal([]byte(m[1]), &cmd) == nil {
-			if cmd = firstLine(cmd); cmd != "" {
-				return clipSummary(cmd)
-			}
-		}
+	if cmd := firstLine(customCommand(input)); cmd != "" {
+		return clipSummary(cmd)
 	}
 	return clipSummary(name)
 }
 
-func codexSummary(name, arguments string) string {
+// codexArgv reads a function call's command: its words, or one string.
+func codexArgv(arguments string) []string {
 	var args struct {
 		Command json.RawMessage `json:"command"`
 		Cmd     json.RawMessage `json:"cmd"`
 	}
 	if json.Unmarshal([]byte(arguments), &args) != nil {
-		return clipSummary(name)
+		return nil
 	}
 	raw := args.Command
 	if len(raw) == 0 {
@@ -251,18 +256,49 @@ func codexSummary(name, arguments string) string {
 	var parts []string
 	switch {
 	case json.Unmarshal(raw, &parts) == nil && len(parts) > 0:
-		s = strings.Join(parts, " ")
+		return parts
 	case json.Unmarshal(raw, &s) == nil:
+		return []string{s}
 	}
-	if s = firstLine(s); s == "" {
-		return clipSummary(name)
+	return nil
+}
+
+// codexCommand is the shell text of a function call's command, without the
+// "bash -lc" around it.
+func codexCommand(arguments string) string {
+	argv := codexArgv(arguments)
+	if len(argv) == 3 && strings.HasPrefix(argv[1], "-") && strings.HasSuffix(argv[1], "c") {
+		return argv[2]
+	}
+	return strings.Join(argv, " ")
+}
+
+func codexSummary(name, arguments string) string {
+	if s := firstLine(strings.Join(codexArgv(arguments), " ")); s != "" {
+		return clipSummary(s)
+	}
+	return clipSummary(name)
+}
+
+func toolSummary(name string, input json.RawMessage) string {
+	s := firstLine(toolDetail(name, input))
+	if s == "" && name == "Bash" {
+		var in struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(input, &in)
+		s = firstLine(in.Command)
+	}
+	if s == "" {
+		s = name
 	}
 	return clipSummary(s)
 }
 
-func toolSummary(name string, input json.RawMessage) string {
+// toolDetail is what a call is about, uncut and never a shell command; ""
+// when only the tool's name is left to tell.
+func toolDetail(name string, input json.RawMessage) string {
 	var in struct {
-		Command     string `json:"command"`
 		Description string `json:"description"`
 		FilePath    string `json:"file_path"`
 		Notebook    string `json:"notebook_path"`
@@ -271,38 +307,29 @@ func toolSummary(name string, input json.RawMessage) string {
 		Query       string `json:"query"`
 	}
 	_ = json.Unmarshal(input, &in)
-	s := ""
 	switch name {
-	case "Bash":
-		s = firstLine(in.Description)
-		if s == "" {
-			s = firstLine(in.Command)
-		}
+	case "Bash", "Agent", "Task":
+		return in.Description
 	case "Edit", "Write", "MultiEdit", "NotebookEdit", "Read":
 		if p := firstNonEmpty(in.FilePath, in.Notebook); p != "" {
-			s = filepath.Base(p)
+			return filepath.Base(p)
 		}
 	case "Grep", "Glob":
-		s = in.Pattern
-	case "Agent", "Task":
-		s = in.Description
+		return in.Pattern
 	case "WebFetch":
 		if u, err := url.Parse(in.URL); err == nil {
-			s = u.Host
+			return u.Host
 		}
 	case "WebSearch":
-		s = in.Query
+		return in.Query
 	default:
 		if rest, ok := strings.CutPrefix(name, "mcp__"); ok {
 			if server, tool, ok := strings.Cut(rest, "__"); ok && tool != "" {
-				s = tool + " · " + server
+				return tool + " · " + server
 			}
 		}
 	}
-	if s = firstLine(s); s == "" {
-		s = name
-	}
-	return clipSummary(s)
+	return ""
 }
 
 func firstNonEmpty(a, b string) string {

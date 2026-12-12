@@ -165,6 +165,22 @@ func TestChatDelete_RemovesTheTuneLockFileAfterCommit(t *testing.T) {
 	assert.FileExists(t, target, "only a Tune chat has a turn lock")
 }
 
+// TestChatDelete_RemovesTheWatchmanLockFile: a goal's chat is composed too.
+func TestChatDelete_RemovesTheWatchmanLockFile(t *testing.T) {
+	tw, d, _ := chatTower(t)
+	_, err := d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+		VALUES (3, '', 'watchman_goal', '7', 1, 1)`)
+	require.NoError(t, err)
+	var file string
+	require.NoError(t, d.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file))
+	lock := TurnLockPath(filepath.Dir(file), 3)
+	require.NoError(t, os.MkdirAll(filepath.Dir(lock), 0o700))
+	require.NoError(t, os.WriteFile(lock, nil, 0o600))
+	resp := callChat(t, tw, "chat.delete", "d1", json.RawMessage(`{"conversation_id":3,"context_type":"watchman_goal"}`), "socket")
+	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
+	assert.NoFileExists(t, lock)
+}
+
 // TestTurnLockPathFor_ResolvesASymlinkedFile: a database reached through a
 // symlinked file (or folder) names the lock beside the real file.
 func TestTurnLockPathFor_ResolvesASymlinkedFile(t *testing.T) {
@@ -247,4 +263,24 @@ func TestNewestTuneReply_BothOrders(t *testing.T) {
 	_, found, err = NewestTuneReply(context.Background(), d, newEmbeddedConversation(t, d))
 	require.NoError(t, err)
 	assert.False(t, found, "another surface's chat is not a Tune chat")
+}
+
+// A decision line or a goal's report written after the newest reply leaves a
+// Retry of that reply valid.
+func TestNewestReply_SkipsWatchmanNotes(t *testing.T) {
+	d, _, _ := newStore(t)
+	var conv, reply int64
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'inbox_tuning', '3', 1, 1) RETURNING id`).Scan(&conv))
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id, client_key)
+		VALUES (?, 'assistant', 'reply', 'complete', 10, 'a', 'phone-1') RETURNING id`, conv).Scan(&reply))
+	for i, key := range []string{db.WatchmanItemChatKey(7), db.WatchmanChatKeyPrefix + "reached:1:2"} {
+		_, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+			VALUES (?, 'assistant', 'note', ?, '', ?)`, conv, 20+i, key)
+		require.NoError(t, err)
+	}
+	got, found, err := NewestTuneReply(context.Background(), d, conv)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, TuneNewestReply{ByOrder: reply, MaxID: reply}, got)
 }

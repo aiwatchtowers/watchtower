@@ -481,7 +481,7 @@ final class ScreenshotTourTests: XCTestCase {
         var rows: [ScreenshotHost.IndexRow] = []
         let holds: @Sendable (Duration) async throws -> Void = { _ in try await Task.sleep(for: .seconds(86_400)) }
         func center(_ feed: ChatFeed?) -> ChatsCenter {
-            let center = ChatsCenter(sender: ChatSender { _, _ in "" }, sleep: holds)
+            let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }, sleep: holds)
             var snapshot = ChatsSnapshot(list: list)
             if let feed { snapshot.feeds[feed.conversation.id] = ChatFeedEntry(feed: feed, payload: Data()) }
             center.apply(snapshot)
@@ -545,7 +545,7 @@ final class ScreenshotTourTests: XCTestCase {
         searches: [String: ChatSearch] = [:],
         sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in try await Task.sleep(for: .seconds(86_400)) }
     ) -> ChatsCenter {
-        let center = ChatsCenter(sender: ChatSender { _, _ in "" }, sleep: sleep)
+        let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }, sleep: sleep)
         center.apply(ChatsSnapshot(list: list, searches: searches))
         return center
     }

@@ -45,7 +45,7 @@ type WorkAlertConfig struct {
 // WorkAlert is the ask_alert slice (WorkAlertSlice, workbench-remote spec
 // §5.2), record ask_alert-<key>: one alert per stop of work in a published
 // workbench — a new open ask, a pending permission request, a session that
-// finished, waits for input or failed — pushed only while the owner is away
+// finished, waits for input or failed, a goal Watchman reached — pushed only while the owner is away
 // (a stop left open at the Mac pushes once when the owner leaves; a session
 // stop only when it began within 30 minutes before the departure), never
 // twice, and published for 7 days after its push or until the stop resolves.
@@ -104,6 +104,16 @@ type alertReads struct {
 	asks     []alertAsk
 	requests []pendingRequest
 	sessions []alertSession
+	goals    []alertGoal
+}
+
+// alertGoal is a goal Watchman reached and its newest session on the phone
+// (nil = none shown).
+type alertGoal struct {
+	targetID, workbenchID int64
+	sessionID             *int64
+	title                 string
+	reachedAt             time.Time
 }
 
 func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
@@ -130,7 +140,7 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 		return nil, err
 	}
 	names, asks, requests, sessions := rd.names, rd.asks, rd.requests, rd.sessions
-	all := alertCandidates(asks, requests, sessions, stamp)
+	all := append(alertCandidates(asks, requests, sessions, stamp), goalCandidates(rd.goals)...)
 
 	// A stop an ask or a request stood for stays theirs once they resolve
 	// (seen-only cover- rows, never pushed).
@@ -258,7 +268,72 @@ func (s *workAlertSource) read(ctx context.Context, tx *sql.Tx, live Liveness, h
 		}
 		rd.sessions = append(rd.sessions, a)
 	}
-	return rd, nil
+	rd.goals, err = reachedGoals(ctx, tx, rd.names, rd.sessions, now)
+	return rd, err
+}
+
+// reachedGoals is the goals of the published workbenches reached within
+// WorkAlertLifetime, each with the last active of the shown sessions bound
+// to its target or below it.
+func reachedGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time) ([]alertGoal, error) {
+	//nolint:gosec // G202: db.NotDeletingSQL is a package constant; every value is a bound arg.
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE reached(goal, at) AS (
+			SELECT target_id, reached_at FROM watchman_goals WHERE reached_at IS NOT NULL AND datetime(reached_at) >= datetime(?)),
+		down(goal, id) AS (SELECT goal, goal FROM reached UNION SELECT d.goal, t.id FROM targets t JOIN down d ON t.parent_id = d.id)
+		SELECT r.goal, r.at, g.project_id, s.id FROM reached r JOIN targets g ON g.id = r.goal AND g.project_id IS NOT NULL
+		LEFT JOIN down d ON d.goal = r.goal
+		LEFT JOIN terminal_sessions s ON s.target_id = d.id AND s.`+db.NotDeletingSQL+`
+		ORDER BY r.goal, s.last_active_at DESC, s.id DESC`, now.Add(-WorkAlertLifetime).UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, fmt.Errorf("reading the reached goals: %w", err)
+	}
+	defer rows.Close()
+	titles := map[int64]string{}
+	for _, s := range shown {
+		titles[s.id] = s.title
+	}
+	var out []alertGoal
+	for rows.Next() {
+		var (
+			g       alertGoal
+			at      string
+			session sql.NullInt64
+		)
+		if err := rows.Scan(&g.targetID, &at, &g.workbenchID, &session); err != nil {
+			return nil, fmt.Errorf("reading the reached goals: %w", err)
+		}
+		reached := parseDate(at)
+		if _, published := names[g.workbenchID]; !published || reached == nil {
+			continue
+		}
+		g.reachedAt = reached.Time
+		if n := len(out); n == 0 || out[n-1].targetID != g.targetID {
+			out = append(out, g)
+		}
+		last := &out[len(out)-1]
+		if title, ok := titles[session.Int64]; ok && session.Valid && last.sessionID == nil {
+			last.sessionID, last.title = int64Ptr(session.Int64), title
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the reached goals: %w", err)
+	}
+	return out, nil
+}
+
+// goalCandidates is one alert per reached goal. It travels as a session stop
+// — the phone's event list is closed — under a key of its own, so it opens
+// the goal's session and the session's later moves do not sweep it.
+func goalCandidates(goals []alertGoal) []alertCandidate {
+	out := make([]alertCandidate, 0, len(goals))
+	for _, g := range goals {
+		out = append(out, alertCandidate{
+			key:   "goal-" + strconv.FormatInt(g.targetID, 10) + "-" + strconv.FormatInt(g.reachedAt.UnixMilli(), 10),
+			event: eventSessionStopped, workbenchID: g.workbenchID, sessionID: g.sessionID,
+			startedAt: g.reachedAt, title: g.title, body: "Goal reached",
+		})
+	}
+	return out
 }
 
 // awaySince is when the owner left the Mac and whether they are away: the

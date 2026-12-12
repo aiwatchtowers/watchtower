@@ -22,20 +22,20 @@ struct ChatRoute: Hashable {
 }
 
 /// Sends one chat action through the hub's outbox and returns its action id (the key its echo comes back under).
-/// Chat actions carry no entity (spec §4.5).
+/// Chat actions carry no entity (spec §4.5), except the start of a session's Watchman chat, which names its session.
 struct ChatSender {
-    let send: @MainActor (ActionKind, [String: JSONValue]) async throws -> String
+    let send: @MainActor (ActionKind, String?, [String: JSONValue]) async throws -> String
 
     @MainActor
     @discardableResult
-    func callAsFunction<P: ActionParams>(_ params: P) async throws -> String {
-        try await send(P.actionKind, try params.wireParams())
+    func callAsFunction<P: ActionParams>(_ params: P, entity: String? = nil) async throws -> String {
+        try await send(P.actionKind, entity, try params.wireParams())
     }
 
     @MainActor
     static func through(_ outbox: ActionOutbox) -> Self {
-        Self { kind, params in
-            try await outbox.enqueue(kind: kind, entityRecordName: nil, params: params)
+        Self { kind, entity, params in
+            try await outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
         }
     }
 }
@@ -219,7 +219,9 @@ final class ChatsCenter {
         .chatNew, .chatTurn, .chatCancel, .chatFeedRequest, .chatPage, .chatSearch, .chatRead, .chatBranchSelect,
         .chatManage, .chatActionAnswer, .chatEntitySearch, .chatSkillsList,
         // The Inbox Tune kinds go through the same sender, echoes and refusals (`TuneChatClient`).
-        .tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest
+        .tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest,
+        // A session's Watchman chat opens with its own kind and then runs on the Tune kinds.
+        .watchmanChatStart
     ]
 
     private(set) var snapshot = ChatsSnapshot()
@@ -300,7 +302,17 @@ final class ChatsCenter {
     /// shows only for its own turn), and the conversation and composer on it. The conversation is the newest Tune
     /// chat, which the session asks for once the hub answers (`tune_start`, `new` false).
     func tuneSession(folderID: Int64, deviceID: String?) -> InboxTuneSession {
-        let client = TuneChatClient(center: self, folderID: folderID, deviceID: deviceID, sleep: sleep)
+        session(TuneChatClient(center: self, folderID: folderID, deviceID: deviceID, sleep: sleep))
+    }
+
+    /// One session's Watchman chat (`watchman_chat_start` for its target), on the same sheet machinery as Tune.
+    func watchmanChat(sessionID: Int64, targetID: Int64, deviceID: String?) -> InboxTuneSession {
+        let chat = TuneChatClient.WatchmanChat(sessionID: sessionID, targetID: targetID)
+        return session(TuneChatClient(center: self, folderID: 0, watchman: chat, deviceID: deviceID, sleep: sleep))
+    }
+
+    private func session(_ client: TuneChatClient) -> InboxTuneSession {
+        let folderID = client.folderID
         let conversation = ChatConversationModel(client: client, conversationID: nil, clock: SleepClock(sleep: sleep))
         let session = InboxTuneSession(center: self, folderID: folderID, client: client, conversation: conversation)
         tuneSessions.removeAll { $0.session == nil }

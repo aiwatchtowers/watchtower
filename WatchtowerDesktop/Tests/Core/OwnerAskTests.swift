@@ -136,9 +136,9 @@ final class OwnerAskTests: XCTestCase {
         ]))
     }
 
-    /// The same seven rows as Go's `TestVerdictOptional` (internal/asks):
-    /// a review with a question and a doc_type other than spec or plan may
-    /// be answered without a verdict.
+    /// The same eight rows as Go's `TestVerdictOptional` (internal/asks):
+    /// a review with a question and a doc_type other than design, spec or
+    /// plan may be answered without a verdict.
     func testIsVerdictOptional() throws {
         let one = OwnerAskPayload(questions: [
             ChatQuestion(id: "1", question: "Which?", options: [.init(label: "A"), .init(label: "B")])
@@ -150,6 +150,7 @@ final class OwnerAskTests: XCTestCase {
             VerdictCase(name: "review with a question, no doc_type", kind: .review, docType: "", payload: one, want: true),
             VerdictCase(name: "review with a question, spec", kind: .review, docType: "spec", payload: one, want: false),
             VerdictCase(name: "review with a question, plan", kind: .review, docType: "plan", payload: one, want: false),
+            VerdictCase(name: "review with a question, design", kind: .review, docType: "design", payload: one, want: false),
             VerdictCase(name: "review without questions, other", kind: .review, docType: "other", payload: none, want: false),
             VerdictCase(name: "question with questions", kind: .question, docType: "", payload: one, want: false),
             VerdictCase(name: "check", kind: .check, docType: "", payload: check, want: false)

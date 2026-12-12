@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
@@ -277,7 +279,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if o.Tune != nil && mode == policy.MobileAllowed && dbPath != "" {
 		w.tune = newTuneRunner(tuneRunnerConfig{
 			Exe: o.Tune.Exe, Workspace: o.Tune.Workspace, Config: o.Tune.Config, DBPath: dbPath, Provider: o.Tune.Provider,
-			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock,
+			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock, Devices: st,
 		})
 		tune = &sources.TuneFeedOptions{
 			Available: func() bool { on, _ := h.chatAvailable(); return on },
@@ -285,10 +287,12 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			Turns:     w.tune,
 		}
 	}
+	orch := orchestratorOptions(dbPath)
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
 		Home:     home, Away: away, Active: h.phoneLinked, View: h.sup.desktopView,
+		Activity:       o.Activity,
 		OnChatChange:   func() { h.publishSoon(slices.KindSessionChat) },
 		OnReportChange: func() { h.publishSoon(reportKinds...) },
 		OnGitChange:    func() { h.publishSoon("workbench") },
@@ -300,6 +304,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
+		Orchestrator:   orch,
 	})
 	if err != nil {
 		w.close()
@@ -319,11 +324,12 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		}
 		w.chatTimer = &chatTimer{
 			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
-			available: h.chatAvailable, now: clock, publish: h.publishSoon,
+			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
 		}
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
+		w.chatTimer.orch = sources.NewOrchestratorTurnWatch(o.DB, *orch).Read
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
@@ -384,6 +390,7 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 		ChatWatches: watches, Sealer: sealer, LateEcho: lateEcho, ServerHost: hubKindOf(o.Desktop) == wire.HubKindServer,
 		Answerer:   o.Answerer,
 		Tower:      o.Tower,
+		Watchman:   o.Watchman,
 		UploadsDir: phoneUploadsDir(o),
 	}
 	// Typed nils stay nil interfaces.
@@ -463,6 +470,20 @@ func (w *wiring) openWatch(ctx context.Context, main *db.DB, touched, clock func
 	w.watchDB = r
 	w.watch = slices.NewChangeWatch(conn, sources.ChangeTables, touched, clock)
 	w.watchConnClose = conn.Close
+}
+
+// orchestratorOptions wires the orchestrator slices: the Now card reads
+// paused while the background AI is off, and a turn runs while its turn
+// lock is held (none without a database file).
+func orchestratorOptions(dbPath string) *sources.OrchestratorOptions {
+	o := &sources.OrchestratorOptions{
+		Paused: func() bool { return !aiconsent.Current().Allowed() },
+		Logf:   log.Printf,
+	}
+	if dbPath != "" {
+		o.LockPath = func(conv int64) (string, error) { return chatstore.TurnLockPathFor(dbPath, conv) }
+	}
+	return o
 }
 
 // mainFile is the file of the database's main schema; an in-memory database

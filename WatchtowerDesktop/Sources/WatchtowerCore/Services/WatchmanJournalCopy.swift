@@ -27,8 +27,11 @@ package enum WatchmanJournalCopy {
 
     /// The `EmptyStateCopyTable` key of the journal with no night (C1).
     package static let emptyCopyKey = "inboxWatchman"
-    package static let emptyHint = "Use Hand to Watchman on a session strip, or Hand all running sessions to Watchman "
+    package static let emptyHint = "Use Watchman on a session strip, or Hand all running sessions to Watchman "
         + "in the menu bar."
+    /// The journal narrowed to a session Watchman did nothing in.
+    package static let emptySession = "Watchman has decided nothing in this session yet."
+    package static let emptySessionHint = "Pick \(scopeAll) above to see every session."
     package static let loading = "Reading the journal…"
     package static let readFailed = "Couldn't read the journal. The decisions are stored; nothing was lost."
     package static let retry = "Retry"
@@ -262,14 +265,29 @@ package enum WatchmanJournalCopy {
         "Waiting to go into session \(sessionID) — it is on a permission prompt"
     }
 
+    /// The courier's line, held by its session (a permission prompt, the owner's text in the prompt): it goes on a
+    /// later sweep.
+    package static func waitingForSession(_ sessionID: Int64) -> String {
+        "Waiting to go into session \(sessionID)"
+    }
+
     package static func startedSession(_ sessionID: Int64) -> String {
         "Started session \(sessionID) with your correction"
     }
 
-    /// A stored correction found unsent on a fresh read.
+    /// A phone's correction found unsent past the day the app sends one in on its own.
+    package static let waitedTooLong = "it waited over a day for this Mac"
+    /// A correction written on this Mac found unsent on a fresh read (never sent on its own, #2732 H2).
     package static let appQuit = "the app quit before it went"
+    /// Why the courier did not type a phone's correction (#2732 H2, H3); the owner's Retry sends it.
+    package static let phoneMayNotType = "this iPhone may not type into sessions"
+    package static let grantsUnread = "this Mac could not read the iPhone's permissions"
+    package static let sessionNotRunning = "its session is not running on this Mac"
+    package static let noPaste = "its session cannot take a pasted line"
     /// Correct… lost to another judgement of the same decision.
     package static let alreadyJudged = "This decision was already judged; your text is kept here."
+    /// OK lost to another judgement of the same decision.
+    package static let judgedElsewhere = "This decision was already judged."
 
     /// A held correction's session stopped before it went.
     package static let sessionStopped = "the session stopped before it went"
@@ -313,6 +331,11 @@ package enum WatchmanJournalCopy {
         var context = "Watchman decided \"\(question(item))\""
         if !item.choice.isEmpty { context += " as \"\(oneLine(item.choice))\"" }
         return "\(context) while I was away. My correction: \(words)"
+    }
+
+    /// "14:10" in `calendar`'s zone.
+    package static func time(_ date: Date, calendar: Calendar) -> String {
+        format(date, "HH:mm", calendar)
     }
 
     // MARK: - Private

@@ -54,3 +54,17 @@ func TestNewQuerier_AppliesOptions(t *testing.T) {
 	assert.Contains(t, codexArgs, "pinned")
 	assert.Contains(t, codexArgs, folder)
 }
+
+// NoMCP mounts no server although the run names a database.
+func TestNewQuerier_NoMCP(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	for _, noMCP := range []bool{false, true} {
+		o := Options{Config: &config.Config{ClaudePath: "/usr/bin/false", CodexPath: "/usr/bin/false"}, DBPath: "/data/acme.db", NoMCP: noMCP}
+		for provider, args := range map[string][]string{
+			"claude": For("claude").NewQuerier(o).(*ai.Client).ArgsForTest("sys", "user"),
+			"codex":  For("codex").NewQuerier(o).(*codex.Client).ArgsForTest("sys", "user"),
+		} {
+			assert.Equal(t, !noMCP, strings.Contains(strings.Join(args, " "), "/data/acme.db"), "%s noMCP=%v: %v", provider, noMCP, args)
+		}
+	}
+}

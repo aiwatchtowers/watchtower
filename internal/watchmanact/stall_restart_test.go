@@ -1084,7 +1084,7 @@ func TestStall_CapWithNoCardWrittenStillParks(t *testing.T) {
 // cleanup of the ended session leaves it alone.
 func TestStall_ReplacementTakesOverTheWorktree(t *testing.T) {
 	e := newRestartEnv(t)
-	wt := fakeWorkTree(t, realDir(t, t.TempDir()))
+	wt := fakeWorkTree(t, realDir(t, t.TempDir()), "wt/export")
 	e.stallEnv.mu.Lock()
 	e.folder = wt
 	e.stallEnv.mu.Unlock()
@@ -1160,9 +1160,9 @@ func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
 // only that worktree's ledger row goes with it.
 func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
 	base := realDir(t, t.TempDir())
-	acme := fakeWorkTree(t, filepath.Join(base, "acme"))
-	side := fakeWorkTree(t, filepath.Join(base, "side"))
-	otherWt := fakeWorkTree(t, filepath.Join(base, "other-wt"))
+	acme := fakeWorkTree(t, filepath.Join(base, "acme"), "wt/export")
+	side := fakeWorkTree(t, filepath.Join(base, "side"), "wt/export")
+	otherWt := fakeWorkTree(t, filepath.Join(base, "other-wt"), "wt/export")
 	cases := []struct {
 		name        string
 		start       string // the replacement's folder
@@ -1201,11 +1201,13 @@ func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
 	}
 }
 
-// fakeWorkTree makes dir a git work tree for the ledger's root lookup: a
-// ".git" directory is what gitdir.FindWorkTree stops at.
-func fakeWorkTree(t *testing.T, dir string) string {
+// fakeWorkTree makes dir a git work tree for the ledger's root lookup, on
+// branch: a ".git" directory is what gitdir.FindWorkTree stops at, and its
+// HEAD is the branch the hand-over checks the placement against.
+func fakeWorkTree(t *testing.T, dir, branch string) string {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/"+branch+"\n"), 0o644))
 	return dir
 }
 

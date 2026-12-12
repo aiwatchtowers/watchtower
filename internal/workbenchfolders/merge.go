@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,6 +123,12 @@ var mergeTables = []mergeTable{
 	{table: "watchman_profile", column: "workbench_id", op: opDedupe},
 	{table: "watchman_cursors", column: "workbench_id", op: opDrop},
 	{table: "watchman_backtests", column: "workbench_id", op: opMove},
+	// The Now paragraph is rebuilt from the merged state: B's is dropped (00225).
+	{table: "orchestrator_now", column: "workbench_id", op: opDrop},
+	// The project's settings (00223): the stricter of the two was written onto
+	// the surviving bench first (stricterWatchmanSettings), so its row stays;
+	// a lone review left to Watchman is gone by now.
+	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
 	// A merge item's NULL folder means B's home, as a target's does
 	// (#2568 X3).
 	{table: "watchman_items", column: "workbench_id", op: opCustom, apply: pinWatchmanItemsThenMove},
@@ -226,6 +233,9 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 		if err := m.readWatchmanGoals(ctx, tx); err != nil {
 			return err
 		}
+		if err := stricterWatchmanSettings(ctx, tx, from, into); err != nil {
+			return fmt.Errorf("merging the Watchman settings of workbench %d: %w", from, err)
+		}
 		for _, t := range mergeTables {
 			if mergeStepHook != nil {
 				if err := mergeStepHook(t.table); err != nil {
@@ -266,6 +276,62 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 	}
 	report.Reinstall = reinstallPlaces(report.MovedFolders, cwds)
 	return report, nil
+}
+
+// stricterWatchmanSettings writes from's Watchman setting onto into for each
+// key both benches store where from's is stricter, so the opDedupe that
+// follows keeps the stricter one: a merge never lets Watchman do more (D15).
+// Both are stored rows, ranked as stored: "" or an unlisted value reads as the
+// strictest. The row keeps from's updated_at — a merge is not a save, so it
+// must not become the last saved value. A key only from stores moves with the
+// dedupe, though into's missing row is not the loosest for every key: a
+// missing auto_merge or review row means the owner did not choose yet, which
+// a new hand-over asks for (decision 53, WATCHMAN-09). A review left to
+// Watchman is dropped for that reason; a lone auto_merge still moves, so the
+// merged bench counts as chosen (left as is until the owner rules on it).
+func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, f.updated_at, i.value FROM watchman_project_settings f
+		JOIN watchman_project_settings i ON i.workbench_id = ? AND i.key = f.key
+		WHERE f.workbench_id = ?`, into, from)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type pick struct{ key, value, at string }
+	var picks []pick
+	for rows.Next() {
+		var key, fromV, fromAt, intoV string
+		if err := rows.Scan(&key, &fromV, &fromAt, &intoV); err != nil {
+			return err
+		}
+		vals, listed := db.WatchmanProjectSettingKeys[key]
+		fromRank, intoRank := max(slices.Index(vals, fromV), 0), max(slices.Index(vals, intoV), 0)
+		if listed && fromRank < intoRank {
+			// The value as read: a garbled one lands as the strictest listed.
+			picks = append(picks, pick{key, vals[fromRank], fromAt})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Free the connection's read before the writes below.
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, p := range picks {
+		if _, err := tx.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
+			WHERE workbench_id = ? AND key = ?`, p.value, p.at, into, p.key); err != nil {
+			return err
+		}
+	}
+	for _, key := range db.WatchmanReviewKeys {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchman_project_settings
+			WHERE workbench_id = ?1 AND key = ?2 AND value = 'watchman'
+				AND NOT EXISTS (SELECT 1 FROM watchman_project_settings i WHERE i.workbench_id = ?3 AND i.key = ?2)`, from, key, into); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // run applies t to the merged bench's rows.
@@ -570,6 +636,16 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	if err := closeChatProposals(ctx, tx, m); err != nil {
 		return err
 	}
+	// The orchestrator chat is keyed by the bare workbench id, not `<wb>:`; its
+	// open actions are closed, never moved (the approval hash omits the bench).
+	reason := fmt.Sprintf("workbench %d (%s) was merged into workbench %d (%s); ask the chat again",
+		m.from, m.fromName, m.into, m.intoName)
+	closed, notify, err := m.d.MergeOrchestratorChatTx(tx, m.from, m.into, reason)
+	if err != nil {
+		return err //nolint:wrapcheck // db names the row
+	}
+	m.report.ClosedActions = append(m.report.ClosedActions, closed...)
+	m.afterCommit = append(m.afterCommit, notify)
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1)
 		WHERE context_type IN ('code_question', ?, ?, ?) AND substr(context_id, 1, length(?)) = ?`,
 		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, db.SessionDecisionDiscussContextType, from, from); err != nil {
@@ -592,7 +668,7 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	}
 	// A branch name never holds a colon (git refuses one): a rest with a
 	// colon is already `f<folder>:<branch>`.
-	_, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? ||
+	_, err = tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? ||
 		CASE WHEN instr(substr(context_id, length(?) + 1), ':') > 0 THEN '' ELSE 'f' || ? || ':' END
 		|| substr(context_id, length(?) + 1)
 		WHERE context_type = 'review_reviewer' AND substr(context_id, 1, length(?)) = ?`,

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -178,7 +179,7 @@ func (g *tuneRunnerRig) marked(turn, name string) bool {
 }
 
 func (g *tuneRunnerRig) start(conv int64, turn string) (handlers.TuneStart, error) {
-	return g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: conv, Folder: "7", TurnID: turn, Text: "secret words",
+	return g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: conv, ContextType: "inbox_tuning", ContextID: "7", TurnID: turn, Text: "secret words",
 		Device: "phone-A"})
 }
 
@@ -326,7 +327,7 @@ func TestTuneRunner_ChildStderrNeverReachesTheLog(t *testing.T) {
 		t.Fatalf("a silent child logged %q", logged.String())
 	}
 	g := newTuneRunnerRig(t)
-	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"})
 	if _, ok := cmd.Stderr.(*tuneStderr); err != nil || !ok {
 		t.Fatalf("the child's stderr is %T (%v)", cmd.Stderr, err)
 	}
@@ -620,7 +621,7 @@ func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Workspace: "zenith", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
 	})
 	t.Setenv("HOME", t.TempDir()) // a different default config: never read
-	cmd, _, err := r.w.tune.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	cmd, _, err := r.w.tune.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +630,7 @@ func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := append([]string{"/opt/hub/watchtower"}, TuneArgv("zenith", "/hub/config.yaml", dbPath,
-		handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K"}, true)...)
+		handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K"}, true)...)
 	if !slices.Equal(cmd.Args, want) {
 		t.Fatalf("argv %q\nwant %q", cmd.Args, want)
 	}
@@ -644,7 +645,7 @@ func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 func TestChat04_TuneTurnArgvCarriesNoContent(t *testing.T) {
 	g := newTuneRunnerRig(t)
 	text := "the owner's private words"
-	cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: text})
+	cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +663,7 @@ func TestChat04_TuneTurnArgvCarriesNoContent(t *testing.T) {
 
 func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
 	g := newTuneRunnerRig(t)
-	turn := handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"}
+	turn := handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"}
 	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": false} {
 		g.r.c.Provider = func() string { return provider }
 		cmd, _, err := g.r.command(turn)
@@ -677,11 +678,33 @@ func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
 	}
 }
 
+// A Watchman chat's turn mounts its own surface, bound to the chat's target,
+// and has no Tune purpose; a provider that runs no CLI child gets no tools.
+func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": false} {
+		g.r.c.Provider = func() string { return provider }
+		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Join(cmd.Args, " ")
+		if !strings.Contains(argv, "--compose watchman_goal") || strings.Contains(argv, "--purpose") ||
+			strings.Contains(argv, "--tools chat --surface watchman --context-type watchman_goal --context-id 31") != tools ||
+			strings.Contains(argv, "--tools") != tools {
+			t.Errorf("%s: argv %q", provider, argv)
+		}
+	}
+	if got := slices.Sorted(maps.Keys(composedChats)); !slices.Equal(got, slices.Sorted(slices.Values(chatstore.ComposedContextTypes))) {
+		t.Fatalf("the hub runs %v, the chat store lists %v", got, chatstore.ComposedContextTypes)
+	}
+}
+
 func TestBGAI02_TuneChildIsOwner(t *testing.T) {
 	g := newTuneRunnerRig(t)
 	t.Setenv(aiconsent.EnvOrigin, "background")
 	t.Setenv(aiconsent.EnvAdmitted, "1")
-	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}

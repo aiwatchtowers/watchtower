@@ -185,11 +185,15 @@ func TestQueryReserveCapable_EveryChatSurfaceNeedsConnections(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AI.Provider = "claude"
 	missing := t.TempDir()
-	for _, surface := range tools.ChatSurfaces() {
+	for _, surface := range tools.AllChatSurfaces() {
 		_, err := queryReserveCapable(cfg, missing, "chat", surface, "")("codex")
 		require.Error(t, err, surface)
 	}
 	ok, err := queryReserveCapable(cfg, missing, "", "main", "")("codex")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	// The Watchman chat mounts no connection (ask #2332), so it needs none.
+	ok, err = queryReserveCapable(cfg, missing, "chat", tools.SurfaceWatchman, "")("codex")
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -213,7 +217,7 @@ func TestQueryReserveCapable_EveryChatSurfaceRefusesAReserveThatCannotMount(t *t
 	}))
 	require.NoError(t, database.Close())
 
-	for _, surface := range tools.ChatSurfaces() {
+	for _, surface := range tools.AllChatSurfaces() {
 		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface, "")("codex")
 		require.NoError(t, err, surface)
 		assert.False(t, ok, "%s: a reserve that drops the connection is refused", surface)
@@ -244,7 +248,7 @@ func TestQueryReserveCapable_UnmountableConnectionDoesNotBlockTheReserve(t *test
 	}
 	require.NoError(t, database.Close())
 
-	for _, surface := range tools.ChatSurfaces() {
+	for _, surface := range tools.AllChatSurfaces() {
 		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface, "")("codex")
 		require.NoError(t, err, surface)
 		assert.True(t, ok, "%s: a connection that is never mounted does not block the reserve", surface)

@@ -6,7 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
 )
@@ -49,6 +53,9 @@ func workbenchOf(_ context.Context, d *db.DB, b Binding) (*db.Workbench, error) 
 // does — only that workbench's targets and folder files (ask #2118, PROJ-01,
 // PROJ-08). Every other tool runs in a chat as in a chat with no workbench.
 func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage, b Binding) (json.RawMessage, Binding, error) {
+	if b.Surface == SurfaceOrchestrator {
+		return orchestratorWorkbench(ctx, d, args, b)
+	}
 	if !t.AcceptsWorkbenchArg {
 		if !t.needsWorkbench && !t.seesChatWorkbench && KnownChatSurface(b.Surface) {
 			b.WorkbenchID = 0
@@ -76,6 +83,48 @@ func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage
 		return nil, b, err
 	}
 	return rest, b, nil
+}
+
+// orchestratorWorkbench is workbenchArgOf on the orchestrator surface (spec
+// 2026-12-09-watchman-orchestrator-design §6.2): every tool works on the
+// conversation's workbench, which must still exist, and no call may name one,
+// not even the bound one (its schema there shows no workbench_id).
+func orchestratorWorkbench(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (json.RawMessage, Binding, error) {
+	if trimmed := bytes.TrimSpace(args); len(trimmed) > 0 && string(trimmed) != "null" {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(args, &m); err != nil {
+			return nil, b, &ValidationError{Msg: "arguments must be a JSON object"}
+		}
+		if _, ok := m[workbenchIDArg]; ok {
+			return nil, b, &ValidationError{Msg: "this chat works on its own workbench only: leave " + workbenchIDArg + " out"}
+		}
+	}
+	if b.WorkbenchID <= 0 {
+		return nil, b, &ValidationError{Msg: "this chat's workbench no longer exists"}
+	}
+	if _, err := workbenchOf(ctx, d, b); err != nil {
+		return nil, b, err
+	}
+	return args, b, nil
+}
+
+// withoutWorkbenchArg is s without its workbench_id property (and out of
+// Required); s itself when it has none. s is never changed.
+func withoutWorkbenchArg(s *jsonschema.Schema) *jsonschema.Schema {
+	if s == nil {
+		return s
+	}
+	if _, ok := s.Properties[workbenchIDArg]; !ok && !slices.Contains(s.Required, workbenchIDArg) {
+		return s
+	}
+	c := *s
+	c.Properties = maps.Clone(s.Properties)
+	delete(c.Properties, workbenchIDArg)
+	c.Required = slices.DeleteFunc(slices.Clone(s.Required), func(n string) bool { return n == workbenchIDArg })
+	if len(c.Required) == 0 {
+		c.Required = nil
+	}
+	return &c
 }
 
 // splitWorkbenchArg takes workbench_id out of args: its value (0 when

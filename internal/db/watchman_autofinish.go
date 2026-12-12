@@ -63,12 +63,14 @@ func QueueWatchmanMergeTx(tx *sql.Tx, it WatchmanItem) (id int64, inserted bool,
 // at kept, one more fix request counted and the attempt not spent
 // (attempts-1). requestedAt is stamped as fix_requested_at, which
 // DeferWatchmanItem never moves (DeferFixStartWatchmanItem stamps it for a
-// refused fix start), so the wait's deadline survives a restart. False when
-// the lease is stale.
-func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, head string, requestedAt time.Time) (bool, error) {
+// refused fix start), so the wait's deadline survives a restart. The item is
+// off the owner-merge gate: its card and gesture are dropped (served and now:
+// ownerMergeNotBefore). False when the lease is stale.
+func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, head string, requestedAt time.Time, served OwnerMergeAsk, now time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0),
-			not_before = ?, fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), reason, head, wmTime(requestedAt), id, wmTime(lease))
+			`+ownerMergeNotBefore+`, fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?,
+			`+dropOwnerMerge+`
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, served.Ask, served.At, wmTime(now), wmTime(notBefore), reason, head, wmTime(requestedAt), id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("putting watchman item %d to wait for a fix: %w", id, err)
 	}
@@ -81,9 +83,12 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 // fix's reason, head and fix_requested_at set, one more fix request counted,
 // the state left deciding. A pass that leases the item again finds fix_head
 // set and goes to the wait (spec 2026-12-02 §6a), so the line is typed at
-// most once per head. False when the lease is stale.
+// most once per head. The owner-merge marker and card are dropped (a fix is
+// not the owner's merge), the gesture is left to the write that ends the pass,
+// which reads whether it came meanwhile. False when the lease is stale.
 func (db *DB) NoteFixRequestWatchmanItem(id int64, lease time.Time, reason, head string, at time.Time) (bool, error) {
-	res, err := db.Exec(`UPDATE watchman_items SET fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?
+	res, err := db.Exec(`UPDATE watchman_items SET fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?,
+			owner_merge_since = NULL, owner_merge_card = NULL
 		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, reason, head, wmTime(at), id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("noting the fix request of watchman item %d: %w", id, err)
@@ -93,10 +98,11 @@ func (db *DB) NoteFixRequestWatchmanItem(id int64, lease time.Time, reason, head
 }
 
 // UnnoteFixRequestWatchmanItem takes back NoteFixRequestWatchmanItem's note
-// when nothing was typed (no live session took the line): fix_head emptied,
-// the request uncounted and fix_requested_at put back to prev (nil = NULL),
-// so the item is decided again as a fresh request. False when the lease is
-// stale.
+// when nothing was typed (no live session took the line, or it was dropped):
+// fix_head emptied, the request uncounted and fix_requested_at put back to
+// prev (nil = NULL), so the item is decided again as a fresh request. A fix
+// session started before prev does not count for that request, so a dropped
+// one is taken back with prev = now. False when the lease is stale.
 func (db *DB) UnnoteFixRequestWatchmanItem(id int64, lease time.Time, prev *time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET fix_head = '', fix_requests = MAX(fix_requests - 1, 0), fix_requested_at = ?
 		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmNullTime(prev), id, wmTime(lease))
@@ -113,12 +119,14 @@ func (db *DB) UnnoteFixRequestWatchmanItem(id int64, lease time.Time, prev *time
 // spent and no fix request counted. fix_requested_at keeps the first
 // refusal's time (fix_head stays empty, so the item is still decided as a
 // fresh request): a merge item is one request cycle, since a pushed head
-// supersedes it and the new review queues a new item. False when the lease
-// is stale.
-func (db *DB) DeferFixStartWatchmanItem(id int64, lease, notBefore time.Time, reason string, requestedAt time.Time) (bool, error) {
+// supersedes it and the new review queues a new item. The owner-merge card
+// and gesture are dropped (served and now: ownerMergeNotBefore). False when
+// the lease is stale.
+func (db *DB) DeferFixStartWatchmanItem(id int64, lease, notBefore time.Time, reason string, requestedAt time.Time, served OwnerMergeAsk, now time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
-			not_before = ?, fix_reason = ?, fix_requested_at = COALESCE(fix_requested_at, ?)
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), reason, wmTime(requestedAt), id, wmTime(lease))
+			`+ownerMergeNotBefore+`, fix_reason = ?, fix_requested_at = COALESCE(fix_requested_at, ?),
+			`+dropOwnerMerge+`
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, served.Ask, served.At, wmTime(now), wmTime(notBefore), reason, wmTime(requestedAt), id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("deferring the fix start of watchman item %d: %w", id, err)
 	}
@@ -146,16 +154,16 @@ func (db *DB) WatchmanFixStartMade(targetID, itemID int64, since time.Time) (mad
 	return true, startedAt, nil
 }
 
-// NoteDecidingWatchmanItemError sets the error of a deciding item under the
-// caller's lease (a mark a later pass reads, e.g. a merge call in flight).
-// False when the lease is stale.
-func (db *DB) NoteDecidingWatchmanItemError(id int64, lease time.Time, errText string) (bool, error) {
-	res, err := db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ? AND state = 'deciding' AND lease_until = ?`, errText, id, wmTime(lease))
-	if err != nil {
-		return false, fmt.Errorf("noting watchman item %d: %w", id, err)
+// WatchmanFixSession is the session the newest confirmed fix start of the
+// merge item itemID made (0 = none).
+func (db *DB) WatchmanFixSession(itemID int64) (int64, error) {
+	var id int64
+	err := db.QueryRow(`SELECT session_id FROM watchman_starts WHERE item_id = ? AND cause = ? AND ok = 1
+		ORDER BY id DESC LIMIT 1`, itemID, WatchmanStartFix).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading the fix session of watchman item %d: %w", itemID, err)
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return id, nil
 }
 
 // RewaitFixWatchmanItem puts a deciding merge item back to waiting_fix until
@@ -163,11 +171,13 @@ func (db *DB) NoteDecidingWatchmanItemError(id int64, lease time.Time, errText s
 // looked at its PR during a fix wait (errText then carries the latest
 // refusal of a fix session's place, read by the wait's park), or one whose
 // fix request NoteFixRequestWatchmanItem recorded before its line was typed;
-// the fix's reason, head, count and fix_requested_at stay as they are. False
-// when the lease is stale.
-func (db *DB) RewaitFixWatchmanItem(id int64, lease, notBefore time.Time, errText string) (bool, error) {
-	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0), not_before = ?, error = ?
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), errText, id, wmTime(lease))
+// the fix's reason, head, count and fix_requested_at stay as they are, the
+// owner-merge card and gesture are dropped (served and now:
+// ownerMergeNotBefore). False when the lease is stale.
+func (db *DB) RewaitFixWatchmanItem(id int64, lease, notBefore time.Time, errText string, served OwnerMergeAsk, now time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0),
+			`+ownerMergeNotBefore+`, error = ?, `+dropOwnerMerge+`
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, served.Ask, served.At, wmTime(now), wmTime(notBefore), errText, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("putting watchman item %d back to wait for a fix: %w", id, err)
 	}
@@ -711,6 +721,30 @@ func (db *DB) WatchmanBranchFixRequests(ctx context.Context, itemID int64) (int,
 // PR merged by someone else (the owner by hand): that merge is the owner's.
 const WatchmanMergedBySomeoneElse = "merged by someone else"
 
+// WatchmanMergedByOwner is the rationale of a merge item that waited for the
+// owner (its project's auto_merge stopped it) and found the merge landed; and
+// WatchmanSettledByOwner of one the owner settled on his word, without a
+// check (#2730). Both merges are the owner's, as WatchmanMergedBySomeoneElse.
+const (
+	WatchmanMergedByOwner  = "merged by the owner"
+	WatchmanSettledByOwner = "settled by the owner without a check"
+)
+
+// WatchmanOwnerMergeRationale reports whether a merged item with this
+// rationale is the owner's merge, not Watchman's (WATCHMAN-03).
+func WatchmanOwnerMergeRationale(rationale string) bool {
+	switch rationale {
+	case WatchmanMergedBySomeoneElse, WatchmanMergedByOwner, WatchmanSettledByOwner:
+		return true
+	}
+	return false
+}
+
+// WatchmanOwnerMergeClause is WatchmanOwnerMergeRationale as the WHERE clause
+// of a finished item (alias-free columns).
+const WatchmanOwnerMergeClause = `outcome = 'merged' AND rationale IN ('` +
+	WatchmanMergedBySomeoneElse + `', '` + WatchmanMergedByOwner + `', '` + WatchmanSettledByOwner + `')`
+
 // WatchmanMergeCallPrefix leads the error of a merge item once its gh pr
 // merge was called: "<prefix>#<n> at <RFC3339>" (the PR and the call time).
 // The mark stays on the item in every state after.
@@ -719,8 +753,8 @@ const WatchmanMergeCallPrefix = "gh pr merge called "
 // WatchmanMergedPRNumbers are the PRs of workbench folder folderID that
 // Watchman's merge step merged or called the merge on: every merge item
 // carrying the merge-call mark, whatever its state, and every one finished
-// merged with a "PR #<n> into <base>" choice not found merged by someone
-// else. The git learning source leaves them out (WATCHMAN-03).
+// merged with a "PR #<n> into <base>" choice that is not the owner's
+// (WatchmanOwnerMergeRationale). The git learning source leaves them out (WATCHMAN-03).
 func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID int64) (map[int64]bool, error) {
 	home, err := db.homeFolderOrZero(ctx, workbenchID)
 	if err != nil {
@@ -745,7 +779,7 @@ func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID
 				out[n] = true
 			}
 		}
-		if outcome == "merged" && rationale != WatchmanMergedBySomeoneElse {
+		if outcome == "merged" && !WatchmanOwnerMergeRationale(rationale) {
 			if _, err := fmt.Sscanf(choice, "PR #%d into", &n); err == nil && n > 0 {
 				out[n] = true
 			}

@@ -43,11 +43,12 @@ final class KitFixtureTests: XCTestCase {
     }
 
     /// The 15 branch kinds, then `probe`, then the 16 workbench kinds, the 12 chat kinds (pinned in
-    /// WorkbenchMirrorFixtureTests), the phone Inbox's `inbox_act` and the 4 Inbox Tune kinds.
+    /// WorkbenchMirrorFixtureTests), the phone Inbox's `inbox_act`, `watchman_act`, the 4 Inbox Tune kinds
+    /// and the 9 Watchman mode kinds (`watchman_feedback` the ninth).
     func testActionKindsKeepTheBranchKindsPlusProbe() {
         XCTAssertEqual(ActionKind.probe.rawValue, "probe")
         XCTAssertEqual(ActionKind.allCases.firstIndex(of: .probe), 15)
-        XCTAssertEqual(ActionKind.allCases.count, 49)
+        XCTAssertEqual(ActionKind.allCases.count, 59)
     }
 
     func testReasonCodesAreExactlyTheSpecList() {

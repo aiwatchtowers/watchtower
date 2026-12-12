@@ -32,11 +32,12 @@ type Deps struct {
 	// Store is the prompt store over the executing database.
 	Store func(d *db.DB) *prompts.Store
 	// AgentReport is `agents report --workbench wb --days days --agent agent
-	// --json` (days 0 = the whole retention, agent "" = both agents).
-	AgentReport func(ctx context.Context, wb int64, days int, agent string) (any, error)
-	// AgentSession is `agents report --workbench wb --session uuid --json`;
-	// an unknown session wraps ErrNotFound.
-	AgentSession func(ctx context.Context, wb int64, uuid string) (any, error)
+	// --json` (days 0 = the whole retention, agent "" = both agents), read
+	// from d — the tool's own database — and its agent analytics file.
+	AgentReport func(ctx context.Context, d *db.DB, wb int64, days int, agent string) (any, error)
+	// AgentSession is `agents report --workbench wb --session uuid --json`
+	// over d as AgentReport; an unknown session wraps ErrNotFound.
+	AgentSession func(ctx context.Context, d *db.DB, wb int64, uuid string) (any, error)
 	// LLMUsage is `usage llm --since period --json` (today, 7d or 30d).
 	LLMUsage func(ctx context.Context, period string) (any, error)
 	// Now is the clock of the 30-day spend and a proposal's time; no default.

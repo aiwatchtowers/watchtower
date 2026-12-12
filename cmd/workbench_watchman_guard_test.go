@@ -278,7 +278,7 @@ func TestWatchmanGuard_OwnerLimitDenied(t *testing.T) {
 	_, folder := guardSession(t, true)
 	var path string
 	d := openAgentsTestMain(t, &path)
-	_, err := d.AddWatchmanExtraLimit("command", "terraform apply")
+	_, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
 	var store *countingGuardStore
 	out, _ := runGuardHook(guardDeps(t, &store), guardInput(t, "Bash", map[string]string{"command": "terraform apply -auto-approve"}, folder))

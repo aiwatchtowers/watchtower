@@ -44,6 +44,7 @@ import (
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/customtracks"
 	"watchtower/internal/logredact"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/reactioncmd"
 	"watchtower/internal/sessions"
 	"watchtower/internal/sync"
@@ -130,15 +131,19 @@ type Daemon struct {
 	logger              *log.Logger
 	wakeCh              <-chan time.Duration // WatchWake: how long the machine slept
 	triggerCh           <-chan struct{}
-	automationWakeCh    <-chan struct{}  // AutomationWakeSignal watcher (WatchAutomationWake)
-	watchmanWakeCh      chan struct{}    // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
-	watchmanTwin        WatchmanTwin     // nil = the twin worker is not wired (SetWatchmanTwin)
-	watchmanTwinCycle   chan struct{}    // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
-	watchmanRelWake     chan struct{}    // the relevance pass's wake (wakeWatchmanRelevance)
-	watchmanLearnWake   chan struct{}    // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
-	watchmanLearnCycle  chan struct{}    // each cycle's nudge to the learner (nudgeWatchmanLearner)
-	watchmanLearnFailed map[int64]bool   // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
-	automationScheduler AutomationRunner // nil = automations not wired
+	automationWakeCh    <-chan struct{}                                // AutomationWakeSignal watcher (WatchAutomationWake)
+	watchmanWakeCh      chan struct{}                                  // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
+	watchmanTwin        WatchmanTwin                                   // nil = the twin worker is not wired (SetWatchmanTwin)
+	watchmanTwinOn      atomic.Bool                                    // the twin worker's loop runs (WatchmanTwinRunning)
+	watchmanTwinCycle   chan struct{}                                  // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
+	watchmanJudge       func(ctx context.Context, now time.Time) error // nil = the goal judge is not wired (SetWatchmanJudge)
+	watchmanRelWake     chan struct{}                                  // the relevance pass's wake (wakeWatchmanRelevance)
+	watchmanLearnWake   chan struct{}                                  // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
+	watchmanLearnCycle  chan struct{}                                  // each cycle's nudge to the learner (nudgeWatchmanLearner)
+	watchmanLearnFailed map[int64]bool                                 // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
+	orchestratorNow     *orchestrator.NowRefresher                     // the Now paragraph's builds (SetOrchestratorNow); nil = not wired
+	orchestratorRetain  time.Time                                      // the last orchestrator retention run (cycle goroutine only)
+	automationScheduler AutomationRunner                               // nil = automations not wired
 	automationExecutor  AutomationRunner
 	automationEvents    AutomationEvents // nil = no event automations
 	cycleEvents         AutomationEvents // this sync cycle's bus, nil = none (beginAutomationEvents); runSync and startupCalendarSync only
@@ -650,6 +655,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// items waited for) before the forwarder.
 	stopTwin := d.startWatchmanTwin(ctx)
 	defer stopTwin()
+	// The goal judge, stopped (a run in hand put back) before the twin.
+	stopJudge := d.startWatchmanJudge(ctx)
+	defer stopJudge()
 	// The learner, woken with the twin: stopped (its pass ended) before the
 	// twin, which it nudges when a workbench is learned.
 	stopLearner := d.startWatchmanLearner(ctx)
@@ -660,6 +668,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer stopMessages()
 	stopSessionCleanup := d.startSessionCleanup(ctx)
 	defer stopSessionCleanup()
+	if r := d.orchestratorNow; r != nil {
+		defer r.Close() // a Refresh build in hand is cancelled and waited for
+	}
 
 	// Calendars first on startup: a calendar sync takes seconds, while the
 	// first cycle's Slack sync of a fresh install takes minutes and runSync
@@ -798,6 +809,9 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	d.phaseKnowledgeIndex(ctx)
 	// Watchman's learning, profiles and weekly backtest (background AI).
 	d.phaseWatchmanAI(ctx)
+	// The Watchman tab's Now paragraphs (background AI) and its chat's
+	// 14-day retention (mechanical).
+	d.orchestratorPhases(ctx, time.Now())
 	// After the knowledge index: the fill is mechanical (no AI) and needs no
 	// fresh sync — Slack sync's own writes already reach the new index
 	// through the triggers — so it runs once the cycle's sync is done.

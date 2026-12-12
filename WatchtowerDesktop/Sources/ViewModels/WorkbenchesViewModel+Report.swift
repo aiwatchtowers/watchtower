@@ -195,4 +195,30 @@ extension WorkbenchesViewModel {
         let remote = await readOriginRemote(URL(fileURLWithPath: project.folderPath, isDirectory: true))
         gitHubRepositories[project.id] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))
     }
+
+    /// A merge card's PR page (#2731): the repository of the folder its
+    /// item was queued for (its session's, a final item's target's, else the
+    /// home folder), never a guess — PR numbers are per repository. The
+    /// folder comes with the card from the same feed read, so a requeued
+    /// item never pairs its new PR with its old repository. Nil (no Open PR)
+    /// while that folder's remote is unread, when the folder is gone, or off
+    /// GitHub.
+    func pullRequestURL(folder: String?, number: Int) -> URL? {
+        guard let folder, case let repository?? = folderGitHubRepositories[folder] else { return nil }
+        return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
+    }
+
+    /// Reads the `origin` of each merge card's folder once, keyed by folder
+    /// path, so consoles of several workbenches share it and never undo each
+    /// other's reads; a tick with every remote known reads nothing.
+    func loadMergeRepositories(_ entries: [OrchestratorFeedEntry]) async {
+        let folders = Set(entries.compactMap { $0.merge == nil ? nil : $0.mergeFolder })
+        for folder in folders.sorted() {
+            guard folderGitHubRepositories[folder] == nil, folderGitHubRepositoryReads.insert(folder).inserted
+            else { continue }
+            let remote = await readOriginRemote(URL(fileURLWithPath: folder, isDirectory: true))
+            folderGitHubRepositoryReads.remove(folder)
+            folderGitHubRepositories[folder] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))
+        }
+    }
 }

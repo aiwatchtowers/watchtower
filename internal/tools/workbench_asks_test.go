@@ -197,9 +197,11 @@ func TestAskOwnerSchemaTeachesTheReviewRoute(t *testing.T) {
 			"this folder filed as kind review with doc_type other and questions",
 		"questions": "up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several " +
 			"labels. On a review with doc_type other they are the decision: answering them is the answer",
-		"doc_type": "review only: spec | plan | other; a spec or plan gets an independent reviewer agent before " +
-			"the owner opens it and always needs a verdict (default: from the path — a file under specs/ or named " +
-			"*-design.md is a spec, so pass other for a decision document)",
+		"doc_type": "review only: design | spec | plan | other; design = a mockup or a layout to approve before " +
+			"the spec (a Markdown file that links it), named on every round; file them in the order design, spec, " +
+			"plan, the next one only after an approval; a spec or plan gets an independent reviewer agent before " +
+			"the owner opens it; a design, spec or plan always needs a verdict (default: from the path, never " +
+			"design — a file under specs/ or named *-design.md is a spec, so pass other for a decision document)",
 	} {
 		p := tool.InputSchema.Properties[prop]
 		require.NotNil(t, p, prop)

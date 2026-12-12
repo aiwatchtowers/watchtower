@@ -196,11 +196,11 @@ final class HubSession {
     /// The Workbench slices as the Inbox root, the Workbench tab and the tab badge
     /// draw them: one observation for the app's lifetime.
     let workbenchReplica = WorkbenchReplicaModel()
-    /// This hub's AI chats (iPhone chat spec §6): the chat records, the chat sender, the list's search and row
-    /// actions.
+    /// This hub's AI chats (iPhone chat spec §6): the chat records, the sender, the list's search and row actions.
     let chats: ChatsCenter
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
+    let watchman: HubWatchman
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
     /// The workbench images uploading for a workchat line, a session start or a new target (`stagedImages`).
@@ -584,6 +584,7 @@ final class HubSession {
         (chats, chatUploads) = Self.makeChats(outbox, secure, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
+        watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
         // change at the same moment.
@@ -867,12 +868,11 @@ final class HubSession {
         await outbox.setFlushReportObserver { [weak self] report in
             Task { @MainActor in self?.outboxBacklog.lastFlushStopped = report.stoppedOn != nil }
         }
-        // Before any fetch, so no applied echo goes unseen: an ask answer's
-        // delivery, a start's session id.
+        // Before any fetch, so no applied echo goes unseen: an ask answer's delivery, a start's session id.
         await outbox.setAppliedObserver(
             Self.appliedObserver(
                 askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-                chats: chats, inbox: inbox, overlays: overlays
+                chats: chats, inbox: inbox, watchman: watchman, overlays: overlays
             )
         )
         // The chats' prefetch asks this session whether the hub answers, never a screen.
@@ -1836,111 +1836,6 @@ final class HubSession {
     /// anything is sealed, so no seq of the old replica is reused.
     func raiseSeqFloor(_ floor: UInt64) throws {
         try Self.persistSeqFloor(floor, in: store)
-    }
-
-    /// The replica keeps the hub's envelopes and opens them with the phone's key store; the outbox, the uploader
-    /// and the link flow seal, and the feed opens, through one SecureTransport. Without device keys or a hub
-    /// every seal throws keysUnavailable and the replica refuses every batch. F29: the seq ceiling persists in
-    /// the replica; a wipe carries the old one over (`seqFloor`).
-    private static func sealedStack(
-        transport: any CloudSyncTransport & Sendable,
-        replicaPath: String,
-        keys: PhoneKeys?,
-        seqFloor: UInt64,
-        observesSuspension: Bool,
-        route: HubRoute?
-    ) throws -> (store: ReplicaStore, secure: SecureTransport, keys: any SecureKeyProvider, hasDeviceKeys: Bool) {
-        let wired = try deviceKeys(keys)
-        let phoneKeys = wired?.keys ?? PhoneKeys.unlinked()
-        // The key-less store is in memory: creating its throwaway identity touches no Keychain.
-        let keyDeviceID = try wired?.deviceID ?? phoneKeys.store.identity().deviceID
-        let store = try ReplicaStore(
-            path: replicaPath,
-            opener: EnvelopeReplicaOpener(hubID: phoneKeys.hubID, deviceID: keyDeviceID, keys: phoneKeys.store),
-            observesSuspension: observesSuspension
-        )
-        // The tokens belong to one route's transport store (R12): a session on another route reads its own from the
-        // start and sweeps what that full read did not return. A kill mid-move is healed here too.
-        if let route, try store.adoptRoute(transportKind(of: route).rawValue) {
-            logger.notice("the hub's route changed: the replica re-reads it")
-        }
-        try persistSeqFloor(seqFloor, in: store)
-        let seq = SeqAllocator(
-            load: { max(try store.envelopeSeqCeiling(), seqFloor) },
-            store: { try store.setEnvelopeSeqCeiling($0) }
-        )
-        let keys = try PhoneKeyProvider(store: phoneKeys.store, hubID: phoneKeys.hubID, seq: seq)
-        let secure = SecureTransport(inner: transport, keys: keys, rollback: store)
-        return (store, secure, keys, wired != nil)
-    }
-
-    /// A route return onto a transport store whose cursor is above 0 reports no load by itself (board #1497): a
-    /// pending sweep asks the relay transport for the whole data zone again, unless a load is already running.
-    private static func restartPendingLoad(_ transport: any CloudSyncTransport, _ store: ReplicaStore) throws {
-        guard let relay = transport as? HostedRelayTransport, try store.sweepsAfterFullPull() else { return }
-        try relay.restartDataLoadIfIdle()
-    }
-
-    /// Final review (Phone I-2, Desktop I-1): the floor a wipe carried over is stored in the new replica at
-    /// once, not at its first seal, so a second wipe before any seal (Unlink, then a scan) carries it on
-    /// instead of reading 0. An unreadable stored ceiling is replaced by the floor.
-    private static func persistSeqFloor(_ seqFloor: UInt64, in store: ReplicaStore) throws {
-        guard seqFloor > 0 else { return }
-        let stored: UInt64
-        do {
-            stored = try store.envelopeSeqCeiling()
-        } catch ReplicaStoreError.unreadableSeqCeiling {
-            stored = 0
-        }
-        if stored < seqFloor {
-            try store.setEnvelopeSeqCeiling(seqFloor)
-        }
-    }
-
-    /// Each session seals for, and opens with, its own hub's keys only (the demo runs its Macs on the demo
-    /// pairing): another hub's keys throw. Returns whether the hub's link keys are stored; a hub without them
-    /// has its transport store's queue wiped here, before anything could start its engine.
-    private static func ownHubLink(
-        _ keys: PhoneKeys?, hubID: String, kind: SessionBackend, transportStore: TransportStore?
-    ) throws -> HubLinkPresence {
-        guard kind == .live else { return .present }
-        if let keys, keys.hubID != hubID {
-            throw HubSessionError.keysOfAnotherHub
-        }
-        let presence = linkPresence(keys)
-        if presence == .absent {
-            dropUnsentQueue(of: transportStore)
-        }
-        return presence
-    }
-
-    /// Whether `keys`' hub has its link keys stored; nil keys have none.
-    private static func linkPresence(_ keys: PhoneKeys?) -> HubLinkPresence {
-        guard let keys else { return .absent }
-        do {
-            return try keys.store.hubSigningKey(keys.hubID) != nil ? .present : .absent
-        } catch {
-            logger.warning("hub link keys unreadable: \(String(describing: error), privacy: .public)")
-            return .unknown
-        }
-    }
-
-    /// Empties a key-less hub's transport store before anything could start
-    /// its engine: nothing it holds may reach CloudKit.
-    private static func dropUnsentQueue(of transportStore: TransportStore?) {
-        guard let transportStore else { return }
-        do {
-            try transportStore.wipe()
-        } catch {
-            logger.error("key-less hub's send queue not wiped: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    /// `keys` when they can seal for their hub: the store holds a device id
-    /// (read, never created: F14) and the hub id is a UUID.
-    private static func deviceKeys(_ keys: PhoneKeys?) throws -> (keys: PhoneKeys, deviceID: UUID)? {
-        guard let keys, UUID(uuidString: keys.hubID) != nil, let deviceID = try keys.store.deviceID() else { return nil }
-        return (keys, deviceID)
     }
 
     /// Asks a CloudKit transport to send its queue now (the unlinked record

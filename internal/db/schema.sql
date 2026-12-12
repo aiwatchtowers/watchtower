@@ -2869,7 +2869,7 @@ CREATE TABLE IF NOT EXISTS owner_asks (
     chat_asked_at    TEXT NOT NULL DEFAULT '',   -- origin chat only: when it was asked in the terminal; '' otherwise
     withdrawn_at     TEXT NOT NULL DEFAULT '',   -- when it was withdrawn (00107); '' while not, and for asks withdrawn before 00107
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, -- the automation run the ask belongs to (00122); NULL = not an automation's
-    doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: spec | plan | other (00158); '' for any other ask
+    doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: design | spec | plan | other (00158); '' for any other ask
     doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- review asks: the folder doc_path is relative to; NULL = the home folder (00209)
     CHECK ((kind = 'review') = (doc_path != '')),
     CHECK ((status IN ('answered','delivered')) = (answer != ''))
@@ -4136,7 +4136,7 @@ CREATE TABLE IF NOT EXISTS watchman_arming (
     scope    TEXT NOT NULL CHECK (scope IN ('session','target')),
     ref_id   INTEGER NOT NULL,            -- session or target id
     armed_at TEXT NOT NULL,               -- RFC 3339 UTC
-    armed_by TEXT NOT NULL,               -- 'desktop' | 'cli'
+    armed_by TEXT NOT NULL,               -- desktop | cli | phone | orchestrator | watchman
     UNIQUE (scope, ref_id)
 );
 
@@ -4168,12 +4168,14 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     error         TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
     decided_at    TEXT,
-    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- written by the Desktop only
+    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- the owner's: the Desktop's journal, or the phone (db.WatchmanItemFeedback, same predicate)
     feedback_text TEXT NOT NULL DEFAULT '',
     feedback_at   TEXT,
     check_done_at TEXT,
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
+    feedback_device TEXT NOT NULL DEFAULT '',  -- the phone that judged (hub device id); '' = the Mac (00229)
+    correction_problem TEXT NOT NULL DEFAULT '',  -- why the Mac's courier did not send a phone's correction; Mac-only, while correction_sent_at IS NULL (00229)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
     approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix
@@ -4181,11 +4183,16 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
     fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
     workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
+    owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00223); NULL = not waiting on the owner
+    owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
+    owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
+    owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
+CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
 
 -- The stall watch's count per handed session (00212), written only by the
 -- twin worker and pruned with the arming: pings since the last progress (a
@@ -4241,7 +4248,20 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
     pattern    TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    added_via  TEXT CHECK (added_via IN ('chat','cli')),   -- 'chat' | 'cli' | NULL for rows from before 00223
     UNIQUE (kind, pattern)
+);
+
+-- A project's Watchman settings (00223); a missing row is the default
+-- (auto_merge: all). Keys and values are validated in Go
+-- (db.WatchmanProjectSettingKeys); auto_merge: 'off' | 'umbrella' | 'all',
+-- an unknown stored value reads as 'off'.
+CREATE TABLE IF NOT EXISTS watchman_project_settings (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    value        TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,   -- UTC, fixed-width nanoseconds (sorts as text)
+    PRIMARY KEY (workbench_id, key)
 );
 
 -- The owner's instruction for a handed session or target (00211), or a workbench's project goal (00221): apart from
@@ -4254,6 +4274,75 @@ CREATE TABLE IF NOT EXISTS watchman_instructions (
     PRIMARY KEY (scope, ref_id)
 );
 
+-- Watchman mode (00224): the goal and acceptance criteria of a target.
+CREATE TABLE IF NOT EXISTS watchman_goals (
+    target_id      INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    goal           TEXT NOT NULL,              -- trimmed, 1..500 runes
+    revision       INTEGER NOT NULL DEFAULT 1, -- bumped by every owner write of goal or criteria
+    updated_at     TEXT NOT NULL,              -- RFC 3339 UTC, as every time here unless noted
+    updated_by     TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
+    judge_due_at   TEXT,                       -- set by a trigger (spec §5); NULL = nothing to judge
+    judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
+    judge_runs_day TEXT,                       -- local date of the counter below
+    judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
+    judged_at      TEXT,
+    reached_at     TEXT                        -- set by goal reached (spec §5), cleared by any owner write of the goal
+);
+
+CREATE TABLE IF NOT EXISTS watchman_criteria (
+    id        INTEGER PRIMARY KEY,
+    target_id INTEGER NOT NULL REFERENCES watchman_goals(target_id) ON DELETE CASCADE,
+    pos       INTEGER NOT NULL,
+    text      TEXT NOT NULL,                   -- trimmed, 1..300 runes; at most 12 per goal
+    verdict   TEXT NOT NULL DEFAULT 'open' CHECK (verdict IN ('open','met','not_met')),
+    why       TEXT NOT NULL DEFAULT '',
+    evidence  TEXT NOT NULL DEFAULT '[]',      -- JSON [{kind: commit|test|file|review|target, ref, label}]
+    judged_at TEXT,
+    UNIQUE (target_id, pos)
+);
+
+-- The last revision of a goal taken away (00227): a goal set again on the
+-- target starts above it, so a holder of the old revision is stale.
+CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
+    target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    revision  INTEGER NOT NULL
+);
+
+-- Append-only: a criterion's History and the timeline. No FK: the daemon's
+-- upkeep prunes the events of a goal that is gone.
+CREATE TABLE IF NOT EXISTS watchman_criterion_events (
+    id           INTEGER PRIMARY KEY,
+    target_id    INTEGER NOT NULL,
+    criterion_id INTEGER NOT NULL,
+    at           TEXT NOT NULL,
+    verdict      TEXT NOT NULL,
+    why          TEXT NOT NULL DEFAULT '',
+    evidence     TEXT NOT NULL DEFAULT '[]',
+    by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
+);
+CREATE INDEX IF NOT EXISTS watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
+
+-- What Undo of a Take back restores; one per session, kept 38 s.
+CREATE TABLE IF NOT EXISTS watchman_takebacks (
+    session_id INTEGER PRIMARY KEY,
+    scope      TEXT NOT NULL,                  -- the deleted watchman_arming row
+    ref_id     INTEGER NOT NULL,
+    armed_by   TEXT NOT NULL,
+    taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
+);
+
+-- The trigger below runs for every deleted target.
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_watchman_goal ON chat_conversations(context_id) WHERE context_type = 'watchman_goal';
+
+-- A target's Watchman chat (context_id = the target id) and its queued
+-- drafts go with the target, a workbench's cascade included.
+CREATE TRIGGER IF NOT EXISTS targets_watchman_chat_ad AFTER DELETE ON targets
+BEGIN
+    DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
+    DELETE FROM chat_queued_drafts
+    WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END;
+
 -- The owner's "Allow always" rules for a chat's built-in tools (00220). Edit
 -- covers Write/NotebookEdit, Read covers Grep/Glob/LS. pattern: a Bash program
 -- (plus subcommand), an Edit workbench folder, a Read folder or a WebFetch host.
@@ -4264,3 +4353,55 @@ CREATE TABLE IF NOT EXISTS chat_tool_rules (
     created_at TEXT NOT NULL,             -- RFC 3339 UTC
     UNIQUE (tool, pattern)
 );
+
+-- Watchman orchestrator (00225): the Now paragraph of a workbench (one writer,
+-- BuildNow's upsert; no foreign key, DeleteWorkbench and Merge handle the row).
+CREATE TABLE IF NOT EXISTS orchestrator_now (
+    workbench_id INTEGER PRIMARY KEY,
+    body         TEXT NOT NULL,
+    trigger      TEXT NOT NULL,
+    built_at     TEXT NOT NULL,
+    error        TEXT,
+    error_at     TEXT,
+    finished_ids TEXT NOT NULL DEFAULT '[]' -- JSON array of the agent sessions finished when the last good build read; one not finished now was resumed
+);
+
+-- What Undo of an orchestrator action restores; one row per action.
+CREATE TABLE IF NOT EXISTS orchestrator_undo (
+    action_id   INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json  TEXT NOT NULL,
+    undone_at   TEXT
+);
+
+-- The phone's turn keys (turn id hub-<client_key>), apart from the messages so a
+-- resend after a Clear still finds its turn. Deleting the conversation deletes
+-- them; owner_message_id is not a key (the message may be gone).
+CREATE TABLE IF NOT EXISTS orchestrator_turns (
+    turn_id           TEXT PRIMARY KEY,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    owner_message_id  INTEGER NOT NULL,
+    created_at        TEXT NOT NULL,
+    -- The turn's access, read by its MCP child (never from env): origin
+    -- (mac, phone or '' = reads only), grants (JSON), sent_at (RFC 3339, the
+    -- phone's send time; a phone turn older than ten minutes reads only).
+    origin            TEXT NOT NULL DEFAULT '',
+    grants            TEXT NOT NULL DEFAULT '',
+    sent_at           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
+
+-- Who answered an ask from the project's Watchman chat (00226): written in
+-- the answer's own compare-and-set transaction, so a row means the chat's
+-- answer won; the twin's learning sources leave the ask out (D7). action_id
+-- has no foreign key: the provenance outlives a pruned action row.
+CREATE TABLE IF NOT EXISTS orchestrator_answers (
+    ask_id      INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id   INTEGER NOT NULL,
+    answered_at TEXT NOT NULL
+);
+
+-- One orchestrator chat per workbench (context_id = the workbench id).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
+    ON chat_conversations(context_id) WHERE context_type = 'orchestrator';

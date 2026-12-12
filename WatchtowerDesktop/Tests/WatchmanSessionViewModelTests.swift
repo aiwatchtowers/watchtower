@@ -1,0 +1,575 @@
+import ChatUI
+import ChatWire
+import DesignKit
+import Foundation
+import GRDB
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+import XCTest
+
+/// The session's Watchman view model (spec 2026-12-09-watchman-mode §4): what the side panel lists, where its rows
+/// lead, Progress and back, OK on a decision line, the judging banners, the goal-reached report, and each read or
+/// write that fails or changes under an open drill-in.
+@MainActor
+final class WatchmanSessionViewModelTests: XCTestCase {
+    private struct Boom: Error {}
+
+    /// The reads the model makes, answered in order; the last answer repeats.
+    private final class Reads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answers: [Result<WatchmanSessionSnapshot?, Error>]
+        private(set) var count = 0
+
+        init(_ answers: [Result<WatchmanSessionSnapshot?, Error>]) { self.answers = answers }
+
+        func next() throws -> WatchmanSessionSnapshot? {
+            lock.lock()
+            defer { lock.unlock() }
+            count += 1
+            let answer = answers.count > 1 ? answers.removeFirst() : answers[0]
+            return try answer.get()
+        }
+
+        func set(_ answer: Result<WatchmanSessionSnapshot?, Error>) {
+            lock.lock()
+            answers = [answer]
+            lock.unlock()
+        }
+    }
+
+    private final class Recorder {
+        var progressReads = 0
+        var progressTargets: [Int64] = []
+        var progress: [Result<WatchmanProgress, WatchmanCenter.EditProblem>] = []
+        var oks: [Int64] = []
+        var okLine: String?
+        var corrected: [Int64] = []
+        /// Runs once inside the next Progress read, before it answers.
+        var during: (() async -> Void)?
+    }
+
+    private let now = Date(timeIntervalSince1970: 1_796_895_600) // 2026-12-10T09:40:00Z
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        return calendar
+    }
+
+    // MARK: - Fixtures
+
+    private func panel(
+        criteria: [WatchmanGoalPanel.Criterion]? = nil,
+        reachedAt: Date? = nil,
+        judgeDue: Bool = false,
+        judgeFailures: Int = 0,
+        judgeRunsDay: String = "",
+        judgeRuns: Int = 0
+    ) -> WatchmanGoalPanel {
+        WatchmanGoalPanel(
+            session: 42, workbenchID: 1, targetID: 4, goal: "Ship the cache layer", revision: 2,
+            criteria: criteria ?? [
+                .init(id: 1, text: "Hit rate over 80%", verdict: .met, why: "Measured 86%",
+                      evidence: [.init(kind: "test", ref: "TestHitRate", label: "TestHitRate")]),
+                .init(id: 2, text: "No stale reads", verdict: .notMet, why: "One stale read in the soak"),
+                .init(id: 3, text: "Docs updated")
+            ],
+            reachedAt: reachedAt, judgeDue: judgeDue, judgeFailures: judgeFailures, judgeRunsDay: judgeRunsDay,
+            judgeRuns: judgeRuns, autoMerge: "off"
+        )
+    }
+
+    private func item(_ id: Int64, outcome: String = "answered", feedback: String = "") -> WatchmanItem {
+        WatchmanItem(id: id, sessionID: 42, targetID: 4, outcome: outcome, question: "Per workbench or global?",
+                     choice: "Per workbench", rationale: "You split settings per workbench.", confidence: "low",
+                     createdAt: now, decidedAt: now, feedback: feedback)
+    }
+
+    private func snapshot(_ panel: WatchmanGoalPanel? = nil, items: [WatchmanItem]? = nil) -> WatchmanSessionSnapshot {
+        let items = items ?? [item(7), item(8, outcome: "parked")]
+        return WatchmanSessionSnapshot(panel: panel ?? self.panel(),
+                                       decisions: WatchmanDecisions(items: items, total: items.count, new: 1),
+                                       waiting: [item(9, outcome: "parked")])
+    }
+
+    private func progress(now line: String = "running tests", target: Int64 = 4) throws -> WatchmanProgress {
+        let json = Data("""
+            {"target_id":\(target),"met":1,"total":3,"merged":1,"tasks":2,"running":1,"rounds_today":2,"decisions":2,
+            "corrections":0,"items":[{"target_id":5,"title":"Store","stage":"merged","blocked":false,"now":"",
+            "since_change_ns":0,"session_id":0,"rounds":null},{"target_id":6,"title":"Evict","stage":"code",
+            "blocked":false,"now":"\(line)","since_change_ns":60000000000,"session_id":42,"rounds":null}],
+            "timeline":[{"at":"2026-12-10T08:00:00Z","kind":"criterion","text":"Hit rate: met","ref":"criterion:1"}]}
+            """.utf8)
+        return try JSONDecoder().decode(WatchmanProgress.self, from: json)
+    }
+
+    private func model(_ reads: Reads, _ recorder: Recorder) -> WatchmanSessionViewModel {
+        WatchmanSessionViewModel(sessionID: 42, deps: .init(
+            read: { _ in try reads.next() },
+            progress: { _, _, target in
+                recorder.progressReads += 1
+                recorder.progressTargets.append(target)
+                if let during = recorder.during {
+                    recorder.during = nil
+                    await during()
+                }
+                return recorder.progress.count > 1 ? recorder.progress.removeFirst()
+                    : recorder.progress.first ?? .failure(.init(line: "no fake answer"))
+            },
+            ok: { item in
+                recorder.oks.append(item.id)
+                return recorder.okLine
+            },
+            correct: { recorder.corrected.append($0.id) },
+            tick: { _ in throw CancellationError() },
+            now: { [now] in now },
+            calendar: utc
+        ))
+    }
+
+    private func ready(_ snapshot: WatchmanSessionSnapshot? = nil,
+                       progress: Result<WatchmanProgress, WatchmanCenter.EditProblem>? = nil)
+        async throws -> (WatchmanSessionViewModel, Reads, Recorder) {
+        let reads = Reads([.success(snapshot ?? self.snapshot())])
+        let recorder = Recorder()
+        recorder.progress = [try progress ?? .success(self.progress())]
+        let model = model(reads, recorder)
+        await model.watch()
+        XCTAssertEqual(model.phase, .ready)
+        return (model, reads, recorder)
+    }
+
+    // MARK: - The panel
+
+    func testPanelRowsFromGoal() async throws {
+        let (model, _, recorder) = try await ready()
+        XCTAssertEqual(model.panel?.goal, "Ship the cache layer")
+        XCTAssertEqual(model.panel?.criteria.map(\.verdict), [.met, .notMet, .open])
+        XCTAssertEqual(model.snapshot?.decisions.items.map(\.id), [7, 8])
+        XCTAssertEqual(recorder.progressReads, 1, "the tasks come from Progress, read once on open")
+        XCTAssertEqual(model.tasks.map(\.targetID), [5, 6])
+        XCTAssertEqual(model.liveLine, WatchmanSessionCopy.liveLine("running tests"), "this session's task is live")
+        XCTAssertEqual(model.leftForOwner.map(\.id), [9], "what waits for the owner is left for the owner")
+    }
+
+    /// A session working on the goal's target itself has no task: its live line comes from Progress's root
+    /// fields, and the task totals stay without it.
+    func testSessionOnTheGoalsOwnTargetHasALiveLine() async throws {
+        let json = Data("""
+            {"target_id":4,"met":0,"total":1,"merged":0,"tasks":1,"running":0,"rounds_today":0,"decisions":0,
+            "corrections":0,"items":[{"target_id":5,"title":"Store","stage":"plan","blocked":false,"now":"",
+            "since_change_ns":0,"session_id":0,"rounds":null}],"timeline":[],
+            "root_session_id":42,"root_now":"writing the plan"}
+            """.utf8)
+        let progress = try JSONDecoder().decode(WatchmanProgress.self, from: json)
+        let (model, _, _) = try await ready(progress: .success(progress))
+        XCTAssertEqual(model.liveLine, WatchmanSessionCopy.liveLine("writing the plan"))
+        XCTAssertEqual(model.tasks.map(\.targetID), [5], "the root is no task")
+        XCTAssertEqual(WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks), "Plan · 0/1 ›")
+    }
+
+    // MARK: - Read from the database
+
+    /// The model over a real database: the panel and one item by id as the app reads them.
+    private func model(
+        _ pool: DatabasePool,
+        session: Int64,
+        _ recorder: Recorder,
+        hold: (@Sendable (Int64) async -> Void)? = nil
+    ) -> WatchmanSessionViewModel {
+        WatchmanSessionViewModel(sessionID: session, deps: .init(
+            read: { session in try await pool.read { try WatchmanSessionSnapshot.read($0, session: session) } },
+            progress: { _, _, target in
+                recorder.progressReads += 1
+                recorder.progressTargets.append(target)
+                if let during = recorder.during {
+                    recorder.during = nil
+                    await during()
+                }
+                return recorder.progress.count > 1 ? recorder.progress.removeFirst()
+                    : recorder.progress.first ?? .failure(.init(line: "no fake answer"))
+            },
+            ok: { _ in nil },
+            correct: { _ in },
+            item: { id in
+                await hold?(id)
+                return try await pool.read { try WatchmanJournalQueries.items($0, ids: [id]).first }
+            },
+            tick: { _ in throw CancellationError() },
+            now: { [now] in now },
+            calendar: utc
+        ))
+    }
+
+    /// A session under an armed group shows the group's goal: Progress is read for that goal, not the session's
+    /// own target; a read that answers after the view moved to another goal is dropped and the shown one read.
+    func testProgressFollowsTheGoalOnScreen() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (group, task, session) = try await pool.write { db -> (Int64, Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: group)
+            try TestDatabase.insertWatchmanGoal(db, target: group, verdicts: ["open"])
+            try TestDatabase.armWatchman(db, "target", group)
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: task)
+            return (group, task, session)
+        }
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(target: group)), .success(try progress(target: task))]
+        let model = model(pool, session: session, recorder)
+        // While the group's Progress runs, the task gets a goal of its own: the view moves to it.
+        recorder.during = {
+            try? await pool.write { try TestDatabase.insertWatchmanGoal($0, target: task, verdicts: ["open"]) }
+            await model.load()
+        }
+        await model.watch()
+        XCTAssertEqual(model.panel?.targetID, task)
+        XCTAssertEqual(recorder.progressTargets, [group, task], "the shown goal's Progress, read again once it moved")
+        XCTAssertEqual(model.progress?.targetID, task, "the group's late answer is not shown under the task's goal")
+    }
+
+    /// A decision line older than the panel's capped list still opens: it is read by its id, and stays open
+    /// across the next reread.
+    func testDecisionOutsideTheListOpensByItsID() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (session, oldest) = try await pool.write { db -> (Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: goal)
+            var ids: [Int64] = []
+            for minute in 0...WatchmanJournalQueries.panelDecisions {
+                try db.execute(sql: """
+                    INSERT INTO watchman_items (workbench_id, target_id, session_id, kind, ref_kind, ref_id, state,
+                        outcome, question, created_at, decided_at)
+                    VALUES (?, ?, ?, 'ask', 'ask', ?, 'done', 'answered', ?, ?, ?)
+                    """, arguments: [project, goal, session, minute + 1, "Q\(minute)",
+                                     String(format: "2026-12-10T%02d:%02d:00Z", minute / 60, minute % 60),
+                                     String(format: "2026-12-10T%02d:%02d:00Z", minute / 60, minute % 60)])
+                ids.append(db.lastInsertedRowID)
+            }
+            return (session, ids[0])
+        }
+        let model = model(pool, session: session, Recorder())
+        await model.watch()
+        XCTAssertNil(model.snapshot?.decisions.items.first { $0.id == oldest }, "past the panel's cap")
+        model.open(.decision(oldest))
+        await untilObserved { model.route == .decision(oldest) }
+        XCTAssertEqual(model.decision(oldest)?.question, "Q0")
+        await model.load()
+        XCTAssertEqual(model.route, .decision(oldest), "a reread keeps it open")
+    }
+
+    /// A session with more decisions than the panel lists; the two oldest are past the cap.
+    private struct PastTheCap {
+        let pool: DatabasePool
+        let path: String
+        let session: Int64
+        let first: Int64
+        let second: Int64
+    }
+
+    private func decisionsPastTheCap() async throws -> PastTheCap {
+        let (pool, path) = try TestDatabase.createPool()
+        let (session, ids) = try await pool.write { db -> (Int64, [Int64]) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: goal)
+            var ids: [Int64] = []
+            for minute in 0...(WatchmanJournalQueries.panelDecisions + 1) {
+                try db.execute(sql: """
+                    INSERT INTO watchman_items (workbench_id, target_id, session_id, kind, ref_kind, ref_id, state,
+                        outcome, question, created_at, decided_at)
+                    VALUES (?, ?, ?, 'ask', 'ask', ?, 'done', 'answered', ?, ?, ?)
+                    """, arguments: [project, goal, session, minute + 1, "Q\(minute)",
+                                     String(format: "2026-12-10T%02d:%02d:00Z", minute / 60, minute % 60),
+                                     String(format: "2026-12-10T%02d:%02d:00Z", minute / 60, minute % 60)])
+                ids.append(db.lastInsertedRowID)
+            }
+            return (session, ids)
+        }
+        return PastTheCap(pool: pool, path: path, session: session, first: ids[0], second: ids[1])
+    }
+
+    /// Two older decisions opened one after the other: the first one's read comes back last and loses.
+    func testLateDecisionReadLosesToTheNewerOpen() async throws {
+        let fixture = try await decisionsPastTheCap()
+        let (pool, session, first, second) = (fixture.pool, fixture.session, fixture.first, fixture.second)
+        defer { TestDatabase.cleanup(path: fixture.path) }
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let model = model(pool, session: session, Recorder()) { id in
+            guard id == first else { return }
+            for await _ in released { break }
+        }
+        await model.watch()
+        XCTAssertNil(model.snapshot?.decisions.items.first { $0.id == first || $0.id == second }, "past the cap")
+        let late = model.open(.decision(first))
+        await model.open(.decision(second))?.value
+        XCTAssertEqual(model.route, .decision(second))
+        release.yield()
+        await late?.value
+        XCTAssertEqual(model.route, .decision(second), "the late read of the first one loses")
+        XCTAssertEqual(model.decision(second)?.question, "Q1")
+        XCTAssertNil(model.decision(first))
+    }
+
+    /// The periodic reread of the open decision A comes back after the owner opened B (read while the reread was
+    /// out): B stands.
+    func testLateRereadLosesToADecisionOpenedMeanwhile() async throws {
+        let fixture = try await decisionsPastTheCap()
+        let (pool, session, first, second) = (fixture.pool, fixture.session, fixture.first, fixture.second)
+        defer { TestDatabase.cleanup(path: fixture.path) }
+        let gate = RereadGate(first: first, second: second)
+        let model = model(pool, session: session, Recorder()) { await gate.pass($0) }
+        await model.watch()
+        await model.open(.decision(first))?.value
+        XCTAssertEqual(model.decision(first)?.question, "Q0")
+        await gate.holdNext()
+        let openSecond = model.open(.decision(second))
+        let reload = Task { await model.load() }
+        await gate.rereadStarted()
+        await gate.releaseSecond()
+        await openSecond?.value
+        XCTAssertEqual(model.route, .decision(second))
+        await gate.releaseFirst()
+        await reload.value
+        XCTAssertEqual(model.route, .decision(second))
+        XCTAssertEqual(model.decision(second)?.question, "Q1", "the reread of the first one does not replace it")
+    }
+
+    func testGoalLessSessionKeepsThePlainLook() async {
+        let model = model(Reads([.success(nil)]), Recorder())
+        await model.watch()
+        XCTAssertEqual(model.phase, .legacy)
+        XCTAssertNil(model.progress, "no goal, no Progress read")
+    }
+
+    func testCriterionRowOpensDetail() async throws {
+        let (model, _, _) = try await ready()
+        model.open(.criterion(2))
+        XCTAssertEqual(model.route, .criterion(2))
+        XCTAssertEqual(model.criterion(2)?.why, "One stale read in the soak")
+        model.back()
+        XCTAssertEqual(model.route, .status)
+        model.open(.criterion(99))
+        XCTAssertEqual(model.route, .status, "a row that is not there opens nothing")
+        model.open(.task(6))
+        XCTAssertEqual(model.route, .task(6))
+        model.open(.decision(7))
+        XCTAssertEqual(model.route, .decision(7))
+    }
+
+    func testProgressRouteAndBack() async throws {
+        let (model, _, recorder) = try await ready()
+        model.openProgress()
+        XCTAssertTrue(model.showsProgress)
+        await model.readProgress()
+        XCTAssertGreaterThanOrEqual(recorder.progressReads, 2, "opening Progress reads it afresh")
+        XCTAssertEqual(model.progress?.timeline.first?.ref, .criterion(1))
+        model.closeProgress()
+        XCTAssertFalse(model.showsProgress)
+        // The Plan header reads as the way in too (spec §6, "from the bar or Plan ›").
+        XCTAssertEqual(WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks), "Plan · 1/2 ›")
+        XCTAssertEqual(WatchmanSessionCopy.plan(merged: nil, tasks: nil), "Plan ›")
+    }
+
+    // MARK: - Failures under the view
+
+    func testProgressReadFailureKeepsTheLastGood() async throws {
+        let (model, _, recorder) = try await ready()
+        recorder.progress = [.failure(.init(line: "watchman progress: workbench 1 not found"))]
+        await model.readProgress()
+        XCTAssertEqual(model.progressError, "watchman progress: workbench 1 not found")
+        XCTAssertEqual(model.tasks.map(\.targetID), [5, 6], "the last good Progress stays")
+        recorder.progress = [try .success(progress(now: ""))]
+        await model.readProgress()
+        XCTAssertNil(model.progressError, "a good read clears the error")
+        XCTAssertNil(model.liveLine, "an empty Now shows nothing")
+    }
+
+    func testFirstProgressReadFailsShowsTheLine() async throws {
+        let (model, _, _) = try await ready(progress: .failure(.init(line: "Couldn't read Progress")))
+        XCTAssertNil(model.progress)
+        XCTAssertEqual(model.progressError, "Couldn't read Progress")
+        XCTAssertTrue(model.tasks.isEmpty)
+    }
+
+    func testFirstReadFailsThenALaterOneMarksStale() async throws {
+        let reads = Reads([.failure(Boom())])
+        let model = model(reads, Recorder())
+        await model.load()
+        XCTAssertEqual(model.phase, .failed(WatchmanSessionCopy.readFailed))
+        reads.set(.success(snapshot()))
+        await model.load()
+        XCTAssertEqual(model.phase, .ready, "Retry reads again")
+        reads.set(.failure(Boom()))
+        await model.load()
+        XCTAssertEqual(model.phase, .ready, "a later failure keeps what is shown")
+        XCTAssertTrue(model.stale)
+        reads.set(.success(snapshot()))
+        await model.load()
+        XCTAssertFalse(model.stale)
+    }
+
+    func testGoalEditedElsewhereClosesAGoneCriterion() async throws {
+        let (model, reads, _) = try await ready()
+        model.open(.criterion(2))
+        reads.set(.success(snapshot(panel(criteria: [.init(id: 1, text: "Hit rate over 80%", verdict: .met)]))))
+        await model.load()
+        XCTAssertEqual(model.route, .status, "the criterion is gone from the edited goal")
+        model.open(.criterion(1))
+        reads.set(.success(snapshot(panel(criteria: [.init(id: 1, text: "Hit rate over 90%")]))))
+        await model.load()
+        XCTAssertEqual(model.route, .criterion(1), "a criterion still there stays open, with its new text")
+        XCTAssertEqual(model.criterion(1)?.text, "Hit rate over 90%")
+    }
+
+    func testTakenBackElsewhereWhileADrillInIsOpen() async throws {
+        let (model, reads, _) = try await ready()
+        model.open(.decision(7))
+        model.openProgress()
+        reads.set(.success(nil))
+        await model.load()
+        XCTAssertEqual(model.phase, .legacy, "the goal is gone with the session")
+        XCTAssertEqual(model.route, .status)
+        XCTAssertFalse(model.showsProgress)
+    }
+
+    // MARK: - OK and Correct…
+
+    func testDecisionLineOKWritesFeedback() async throws {
+        let (model, reads, recorder) = try await ready()
+        let before = reads.count
+        await model.ok(item(7))
+        XCTAssertEqual(recorder.oks, [7])
+        XCTAssertNil(model.feedbackLines[7])
+        XCTAssertEqual(reads.count, before + 1, "a stored OK reads the panel again")
+        await model.ok(item(9, feedback: "ok"))
+        XCTAssertEqual(recorder.oks, [7], "a decision already judged offers no OK")
+        model.correct(item(7))
+        XCTAssertEqual(recorder.corrected, [7])
+    }
+
+    func testOKRefusedOrNotSavedShowsItsLine() async throws {
+        let (model, reads, recorder) = try await ready()
+        recorder.okLine = WatchmanJournalCopy.judgedElsewhere
+        let before = reads.count
+        await model.ok(item(7))
+        XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.judgedElsewhere)
+        XCTAssertEqual(reads.count, before, "nothing stored, nothing to read again")
+        XCTAssertTrue(model.savingOK.isEmpty, "the button comes back")
+        recorder.okLine = WatchmanJournalCopy.saveFailed("disk full")
+        await model.ok(item(7))
+        XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.saveFailed("disk full"))
+        model.correct(item(7))
+        XCTAssertNil(model.feedbackLines[7], "Correct… starts over")
+    }
+
+    // MARK: - Banners and the report
+
+    func testJudgingPausedBanner() async throws {
+        let paused = panel(judgeDue: true, judgeRunsDay: "2026-12-10", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
+        let (model, _, _) = try await ready(snapshot(paused))
+        XCTAssertEqual(model.judgeTrouble, .paused)
+        XCTAssertEqual(WatchmanSessionCopy.judgingPaused, "Judging paused until tomorrow")
+        let yesterday = panel(judgeDue: true, judgeRunsDay: "2026-12-09", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
+        let (fresh, _, _) = try await ready(snapshot(yesterday))
+        XCTAssertNil(fresh.judgeTrouble, "yesterday's runs do not pause today")
+    }
+
+    func testCouldntJudgeBanner() async throws {
+        let (model, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown)))
+        XCTAssertEqual(model.judgeTrouble, .failing)
+        XCTAssertEqual(WatchmanSessionCopy.couldntJudge, "Couldn't judge · retry")
+        let (fine, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown - 1)))
+        XCTAssertNil(fine.judgeTrouble)
+    }
+
+    func testGoalReachedShowsReport() async throws {
+        let (model, _, _) = try await ready(snapshot(panel(reachedAt: now, judgeFailures: 5)))
+        XCTAssertTrue(model.isReached)
+        XCTAssertNil(model.judgeTrouble, "a reached goal shows no judging trouble")
+        let messages = [10, 11, 12, 13].map {
+            ChatFeed.Message(id: $0, role: "assistant", text: "note \($0)", createdAt: now)
+        }
+        let marks: [Int64: WatchmanChatMark] = [
+            10: .goalReached(handedAt: nil), 11: .decision(item: 7), 12: .goalReached(handedAt: nil)
+        ]
+        let shown = WatchmanFeed.messages(messages, marks: marks, reached: 12)
+        XCTAssertEqual(shown.map(\.role), ["assistant", ChatMessageRow.systemRole, ChatMessageRow.systemRole, "assistant"],
+                       "the newest report is the card, an older one stays a note, a decision is its line")
+        let notReached = WatchmanFeed.messages(messages, marks: marks, reached: nil)
+        XCTAssertEqual(notReached.map(\.role), ["assistant", ChatMessageRow.systemRole, "assistant", "assistant"],
+                       "once the goal is written again the report is a note")
+    }
+
+    /// #2811 (P4): a task's review round still open is shown running, never done; a closed one passed or sent back.
+    func testAnOpenReviewRoundIsNotShownDone() throws {
+        func round(_ json: String) throws -> WatchmanProgress.Round {
+            try JSONDecoder().decode(WatchmanProgress.Round.self, from: Data(json.utf8))
+        }
+        let open = WatchmanMarks.round(try round(#"{"start":"2026-12-10T08:00:00Z","sent_back":false}"#))
+        XCTAssertNotEqual(open.0, "✓")
+        XCTAssertNotEqual(open.1, Tone.success)
+        let passed = WatchmanMarks.round(try round(#"{"start":"2026-12-10T08:00:00Z","end":"2026-12-10T09:00:00Z"}"#))
+        XCTAssertEqual(passed.0, "✓")
+        XCTAssertEqual(passed.1, Tone.success)
+        let back = WatchmanMarks.round(
+            try round(#"{"start":"2026-12-10T08:00:00Z","end":"2026-12-10T09:00:00Z","sent_back":true}"#))
+        XCTAssertEqual(back.0, "✗")
+        XCTAssertEqual(back.1, Tone.error)
+    }
+}
+
+/// Holds the item reads of the reread test: the second decision's read, and the first one's reread once
+/// `holdNext` is called, each until released (a release that comes first lets the read through);
+/// `rereadStarted` returns once that reread is waiting.
+private actor RereadGate {
+    let first: Int64
+    let second: Int64
+    private var holding = false
+    private var released: Set<Int64> = []
+    private var waiting: [Int64: CheckedContinuation<Void, Never>] = [:]
+    private var started: CheckedContinuation<Void, Never>?
+
+    init(first: Int64, second: Int64) {
+        self.first = first
+        self.second = second
+    }
+
+    func holdNext() { holding = true }
+
+    func pass(_ id: Int64) async {
+        guard holding, id == first || id == second, !released.contains(id) else { return }
+        if id == first {
+            started?.resume()
+            started = nil
+        }
+        await withCheckedContinuation { waiting[id] = $0 }
+    }
+
+    func rereadStarted() async {
+        if waiting[first] != nil { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    func releaseSecond() { release(second) }
+    func releaseFirst() { release(first) }
+
+    private func release(_ id: Int64) {
+        released.insert(id)
+        waiting.removeValue(forKey: id)?.resume()
+    }
+}

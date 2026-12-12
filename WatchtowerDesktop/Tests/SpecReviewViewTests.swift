@@ -398,6 +398,7 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertTrue(Pres.applies(kind: .review, docType: "spec", isOpen: true, hasCLI: true))
         XCTAssertTrue(Pres.applies(kind: .review, docType: "plan", isOpen: true, hasCLI: true))
         XCTAssertFalse(Pres.applies(kind: .review, docType: "other", isOpen: true, hasCLI: true), "never waits for a review that cannot come")
+        XCTAssertFalse(Pres.applies(kind: .review, docType: "design", isOpen: true, hasCLI: true), "a design goes straight to the owner")
         XCTAssertFalse(Pres.applies(kind: .review, docType: "", isOpen: true, hasCLI: true))
         XCTAssertFalse(Pres.applies(kind: .review, docType: "spec", isOpen: false, hasCLI: true))
         XCTAssertFalse(Pres.applies(kind: .review, docType: "spec", isOpen: true, hasCLI: false))

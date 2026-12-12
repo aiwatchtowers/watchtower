@@ -1,0 +1,418 @@
+// Package watchmangoal is the goal a target is handed to Watchman with, and
+// its acceptance criteria (watchman mode spec §§1, 2): reading and writing
+// them, the hand-over and the take back of a session, and the goal board.
+// It never imports internal/watchmanact (which imports it): the arming
+// effects outside the database come in through Deps.
+package watchmangoal
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"watchtower/internal/db"
+)
+
+const (
+	maxGoalRunes      = 500
+	maxCriterionRunes = 300
+	maxCriteria       = 12
+)
+
+// Evidence is one thing the judge saw for a verdict.
+type Evidence struct {
+	Kind  string `json:"kind"` // commit | test | file | review | target
+	Ref   string `json:"ref"`
+	Label string `json:"label"`
+}
+
+// Criterion is one "Done when" line. Only the judge writes its verdict
+// (WATCHMAN-07); an owner's edit of the text makes a new, open criterion.
+type Criterion struct {
+	ID       int64      `json:"id"`
+	Pos      int        `json:"pos"`
+	Text     string     `json:"text"`
+	Verdict  string     `json:"verdict"` // open | met | not_met
+	Why      string     `json:"why"`
+	Evidence []Evidence `json:"evidence"`
+	JudgedAt *time.Time `json:"judged_at"`
+}
+
+// Goal is a target's goal with its criteria in order.
+type Goal struct {
+	TargetID      int64       `json:"target_id"`
+	Goal          string      `json:"goal"`
+	Revision      int         `json:"revision"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+	UpdatedBy     string      `json:"updated_by"` // owner_ui | owner_chat | owner_phone | orchestrator
+	Criteria      []Criterion `json:"criteria"`
+	JudgeDueAt    *time.Time  `json:"judge_due_at"`
+	JudgedAt      *time.Time  `json:"judged_at"`
+	ReachedAt     *time.Time  `json:"reached_at"`
+	JudgeFailures int         `json:"judge_failures"`
+	JudgeRuns     int         `json:"judge_runs"`
+	// JudgePaused: a run is due and today's runs are used up ("Judging paused
+	// until tomorrow").
+	JudgePaused bool `json:"judge_paused"`
+
+	judgeRunsDay string // the local date JudgeRuns counts
+}
+
+// MaxJudgeRuns is how many judge runs a goal gets on one local day.
+const MaxJudgeRuns = 12
+
+// JudgeDay is now's local date, as judge_runs_day keeps it.
+func JudgeDay(now time.Time) string { return now.Local().Format(time.DateOnly) }
+
+// JudgeRunsOn is how many judge runs the goal had on now's local day.
+func (g Goal) JudgeRunsOn(now time.Time) int {
+	if g.judgeRunsDay != JudgeDay(now) {
+		return 0
+	}
+	return g.JudgeRuns
+}
+
+// JudgePausedAt is JudgePaused at now.
+func (g Goal) JudgePausedAt(now time.Time) bool {
+	return g.JudgeDueAt != nil && g.ReachedAt == nil && g.JudgeRunsOn(now) >= MaxJudgeRuns
+}
+
+// SetRequest replaces a target's goal and its whole criteria list. Revision
+// is the one the caller read; 0 for a target without a goal.
+type SetRequest struct {
+	TargetID int64
+	Goal     string
+	Criteria []string
+	By       string // Goal.UpdatedBy
+	Revision int
+	// DraftedFrom is the target whose draft filled the sheet, 0 = typed. A
+	// new goal (Revision 0) drafted from its own target notes it on the
+	// owner_edit events of its criteria (DraftedFromEvidence); anything else
+	// is ignored.
+	DraftedFrom int64
+	// DraftedCriteria are the criteria the draft wrote (trimmed on use): only
+	// those carry the draft mark, not one the owner typed next to them. Nil
+	// (a client older than the list) marks every new criterion.
+	DraftedCriteria []string
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// Get reads targetID's goal; sql.ErrNoRows (wrapped) when it has none.
+func Get(ctx context.Context, d *db.DB, targetID int64) (Goal, error) {
+	// One snapshot: the criteria belong to the revision read with them.
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Goal{}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return GetTx(ctx, tx, targetID)
+}
+
+// GetTx is Get inside the caller's transaction.
+func GetTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
+	g, err := readGoal(ctx, tx, targetID)
+	if err != nil {
+		return Goal{}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
+	}
+	return g, nil
+}
+
+// ShownGoalTarget is the target whose goal a session on targetID works
+// under, as the Mac and the phone show it: the nearest target with a goal
+// from targetID up when an armed target (targetID itself or an ancestor)
+// covers it or that goal is reached (reaching it deletes the arming, and its
+// card stays shown); otherwise targetID. It mirrors shownGoalTarget in
+// WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanGoalQueries.swift
+// step for step; a parent cycle ends the walk.
+func ShownGoalTarget(ctx context.Context, q db.Querier, targetID int64) (int64, error) {
+	visited := map[int64]bool{}
+	var nearest int64
+	covered := false
+	for id, ok := targetID, true; ok && !visited[id]; {
+		visited[id] = true
+		var hasGoal, reached, armed bool
+		var parent sql.NullInt64
+		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?1),
+			EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?1 AND reached_at IS NOT NULL),
+			EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?1),
+			(SELECT parent_id FROM targets WHERE id = ?1)`, id).Scan(&hasGoal, &reached, &armed, &parent)
+		if err != nil {
+			return 0, fmt.Errorf("reading the goal shown for target %d: %w", targetID, err)
+		}
+		if nearest == 0 && hasGoal {
+			nearest = id
+			covered = covered || reached
+		}
+		covered = covered || armed
+		id, ok = parent.Int64, parent.Valid
+	}
+	if covered && nearest != 0 {
+		return nearest, nil
+	}
+	return targetID, nil
+}
+
+func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
+	g := Goal{TargetID: targetID, Criteria: []Criterion{}}
+	var updated string
+	var due, judged, reached, day sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT goal, revision, updated_at, updated_by, judge_due_at, judged_at, reached_at, judge_failures, judge_runs, judge_runs_day
+		FROM watchman_goals WHERE target_id = ?`, targetID).
+		Scan(&g.Goal, &g.Revision, &updated, &g.UpdatedBy, &due, &judged, &reached, &g.JudgeFailures, &g.JudgeRuns, &day)
+	if err != nil {
+		return Goal{}, err
+	}
+	if g.UpdatedAt, err = time.Parse(time.RFC3339, updated); err != nil {
+		return Goal{}, err
+	}
+	for _, f := range []struct {
+		to   **time.Time
+		from sql.NullString
+	}{{&g.JudgeDueAt, due}, {&g.JudgedAt, judged}, {&g.ReachedAt, reached}} {
+		if *f.to, err = optionalTime(f.from); err != nil {
+			return Goal{}, err
+		}
+	}
+	g.judgeRunsDay = day.String
+	g.JudgePaused = g.JudgePausedAt(time.Now())
+	rows, err := tx.QueryContext(ctx, `SELECT id, pos, text, verdict, why, evidence, judged_at
+		FROM watchman_criteria WHERE target_id = ? ORDER BY pos`, targetID)
+	if err != nil {
+		return Goal{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c Criterion
+		var evidence string
+		var judged sql.NullString
+		if err := rows.Scan(&c.ID, &c.Pos, &c.Text, &c.Verdict, &c.Why, &evidence, &judged); err != nil {
+			return Goal{}, err
+		}
+		if err := json.Unmarshal([]byte(evidence), &c.Evidence); err != nil {
+			return Goal{}, fmt.Errorf("evidence of criterion %d: %w", c.ID, err)
+		}
+		if c.JudgedAt, err = optionalTime(judged); err != nil {
+			return Goal{}, err
+		}
+		g.Criteria = append(g.Criteria, c)
+	}
+	return g, rows.Err()
+}
+
+func optionalTime(s sql.NullString) (*time.Time, error) {
+	if !s.Valid {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339, s.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// normalize trims the goal and the criteria, drops blank criteria and
+// refuses what Set refuses without reading the database: ErrEmpty,
+// ErrDuplicateCriterion (exact text, case kept), a limit passed or a NUL
+// (the Desktop reads a text up to its first NUL).
+func normalize(goal string, criteria []string) (string, []string, error) {
+	goal = strings.TrimSpace(goal)
+	seen := map[string]bool{}
+	var kept []string
+	for _, c := range criteria {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if seen[c] {
+			return "", nil, fmt.Errorf("%w: %s", ErrDuplicateCriterion, c)
+		}
+		if n := utf8.RuneCountInString(c); n > maxCriterionRunes {
+			return "", nil, fmt.Errorf("a criterion has %d characters, at most %d are kept", n, maxCriterionRunes)
+		}
+		seen[c] = true
+		kept = append(kept, c)
+	}
+	if goal == "" || len(kept) == 0 {
+		return "", nil, ErrEmpty
+	}
+	if strings.ContainsRune(goal+strings.Join(kept, ""), 0) {
+		return "", nil, errors.New("the goal or a criterion contains a NUL character")
+	}
+	if n := utf8.RuneCountInString(goal); n > maxGoalRunes {
+		return "", nil, fmt.Errorf("the goal has %d characters, at most %d are kept", n, maxGoalRunes)
+	}
+	if len(kept) > maxCriteria {
+		return "", nil, fmt.Errorf("%d criteria, at most %d are kept", len(kept), maxCriteria)
+	}
+	return goal, kept, nil
+}
+
+// Set is SetTx in its own transaction, now.
+func Set(ctx context.Context, d *db.DB, r SetRequest) (Goal, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return Goal{}, fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	g, err := SetTx(tx, r, time.Now())
+	if err != nil {
+		return Goal{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Goal{}, fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)
+	}
+	return g, nil
+}
+
+// SetTx writes the goal and replaces the criteria list inside tx: ErrStale
+// when the stored revision is not r.Revision, else the refusals of
+// normalize. A criterion whose text is unchanged keeps its row and verdict;
+// any other starts open with an owner_edit event. Every write bumps the
+// revision, clears reached_at and makes the judge due; the owner's own write
+// gets its run even when the day's runs are used up.
+func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
+	goal, criteria, err := normalize(r.Goal, r.Criteria)
+	if err != nil {
+		return Goal{}, err
+	}
+	if err := setGoal(tx, r, goal, now); err != nil {
+		return Goal{}, err
+	}
+	if err := setCriteria(tx, r.TargetID, criteria, r.openedEvidence, now); err != nil {
+		return Goal{}, fmt.Errorf("setting the criteria of target %d: %w", r.TargetID, err)
+	}
+	if err := MarkJudgeDue(tx, r.TargetID, now); err != nil {
+		return Goal{}, err
+	}
+	return GetTx(context.Background(), tx, r.TargetID)
+}
+
+// openedEvidence is the evidence of a new criterion's owner_edit event: the
+// draft mark for a criterion of a new goal drafted from its own target, when
+// the draft wrote it.
+func (r SetRequest) openedEvidence(text string) string {
+	if r.Revision != 0 || r.DraftedFrom == 0 || r.DraftedFrom != r.TargetID {
+		return "[]"
+	}
+	if r.DraftedCriteria != nil && !slices.ContainsFunc(r.DraftedCriteria, func(c string) bool { return strings.TrimSpace(c) == text }) {
+		return "[]"
+	}
+	return draftedFromEvidence(r.TargetID)
+}
+
+// setGoal is the compare-and-set of the goal row on r.Revision.
+func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
+	var revision int
+	err := tx.QueryRow(`SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
+		r.TargetID).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("target %d does not exist: %w", r.TargetID, err)
+	}
+	if err == nil && revision != r.Revision {
+		return ErrStale
+	}
+	if err == nil {
+		// A new row carries on above a cleared goal's revision (ClearTx).
+		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
+				1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
+			ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
+				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL,
+				judge_runs = CASE WHEN ?5 THEN MIN(judge_runs, ?6) ELSE judge_runs END`,
+			r.TargetID, goal, stamp(now), r.By, strings.HasPrefix(r.By, "owner_"), MaxJudgeRuns-1)
+	}
+	if err != nil {
+		return fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)
+	}
+	return nil
+}
+
+// ClearTx takes the target's goal away (its criteria cascade; the events
+// are the daemon upkeep's to prune) while it is at revision, else ErrStale.
+// The revision is kept, so a goal set again starts above it. The goal's chat
+// and its queued drafts go too, as trigger targets_watchman_chat_ad drops
+// them with the target: one conversation per goal. The goal's chat is one
+// opened at or after the goal's last write — its birth for the one caller,
+// the orchestrator's undo of a first goal nothing changed since (updated_at
+// has whole seconds, so a chat opened in that second just before counts as
+// the goal's). An older chat (opened before any goal: watchman_chat_start, a
+// session armed without one) is not the goal's and stays whole, with its
+// drafts.
+func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) error {
+	var updated string
+	err := tx.QueryRowContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ? RETURNING updated_at`,
+		targetID, revision).Scan(&updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStale
+	}
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
+	born, err := time.Parse(time.RFC3339, updated)
+	if err != nil {
+		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+	}
+	// Its messages cascade (chat_messages.conversation_id ON DELETE CASCADE).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)
+		AND created_at >= ?`, db.WatchmanGoalContextType, targetID, float64(born.Unix())); err != nil {
+		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	// The drafts of every chat but the older ones kept (a draft's key ends
+	// in its conversation id).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_drafts
+		WHERE substr(surface_key, 1, length('watchman_goal.' || ?1 || '.')) = 'watchman_goal.' || ?1 || '.'
+		AND substr(surface_key, length('watchman_goal.' || ?1 || '.') + 1) NOT IN (
+			SELECT CAST(id AS TEXT) FROM chat_conversations WHERE context_type = ?2 AND context_id = CAST(?1 AS TEXT))`,
+		targetID, db.WatchmanGoalContextType); err != nil {
+		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_cleared_goals (target_id, revision) VALUES (?, ?)
+		ON CONFLICT(target_id) DO UPDATE SET revision = excluded.revision`, targetID, revision); err != nil {
+		return fmt.Errorf("keeping the revision of target %d's goal: %w", targetID, err)
+	}
+	return nil
+}
+
+// setCriteria replaces the list; a new criterion's owner_edit event carries
+// the evidence (JSON) opened gives for its text.
+func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened func(text string) string, now time.Time) error {
+	// Out of the way of UNIQUE (target_id, pos); what stays negative is gone
+	// from the list.
+	if _, err := tx.Exec(`UPDATE watchman_criteria SET pos = -1 - pos WHERE target_id = ?`, targetID); err != nil {
+		return err
+	}
+	for pos, text := range criteria {
+		res, err := tx.Exec(`UPDATE watchman_criteria SET pos = ? WHERE target_id = ? AND text = ?`, pos, targetID, text)
+		if err != nil {
+			return err
+		}
+		kept, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if kept > 0 {
+			continue
+		}
+		// The id is above every id the events know, not only the live rows:
+		// a reused one would show a removed criterion's history as this one's.
+		var id int64
+		if err := tx.QueryRow(`INSERT INTO watchman_criteria (id, target_id, pos, text)
+			SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM watchman_criteria), 0),
+				COALESCE((SELECT MAX(criterion_id) FROM watchman_criterion_events), 0)), ?, ?, ?
+			RETURNING id`, targetID, pos, text).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, evidence, by)
+			VALUES (?, ?, ?, 'open', ?, 'owner_edit')`, targetID, id, stamp(now), opened(text)); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`DELETE FROM watchman_criteria WHERE target_id = ? AND pos < 0`, targetID)
+	return err
+}

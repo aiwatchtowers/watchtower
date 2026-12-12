@@ -4,17 +4,65 @@ import WatchtowerCore
 import WatchtowerInterface
 
 extension AppState {
+    /// The one way to the Watchman's journal (spec 2026-12-09 §4.4, D17):
+    /// the project console — the Watchman pane of a workbench, whose feed
+    /// holds the twin's items with OK / Correct…. `workbenchID` opens that
+    /// workbench; else `session`'s workbench; else the workbench of the
+    /// newest twin item; with none, the plain Workbench tab. Home's
+    /// "Journal ›", the strip menu's Journal and any later caller come here.
+    /// An owner who left for another tab during the read stays there.
+    func openWatchmanConsole(workbenchID: Int64? = nil, session: Int64? = nil) async {
+        let origin = selectedDestination
+        let pool = workbenchesViewModel?.dbPool ?? databaseManager?.dbPool
+        var target = workbenchID
+        if target == nil, let session {
+            target = workbenchesViewModel?.terminalSessions.values.lazy.flatMap { $0 }
+                .first { $0.id == session }?.projectID
+            if target == nil, let pool {
+                target = try? await pool.read { db in
+                    try Int64.fetchOne(db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
+                                       arguments: [session])
+                }
+            }
+        }
+        if target == nil, let pool {
+            target = try? await pool.read(OrchestratorFeedQueries.newestTwinWorkbench)
+        }
+        guard selectedDestination == origin else { return }
+        if let target {
+            navigateToWorkbench(WorkbenchRoute(projectID: target, pane: .watchman))
+        } else {
+            selectedDestination = .workbench
+        }
+    }
+
     /// The arm sheet's session titles and its instruction pre-fill, read
     /// from `watchman_instructions` before each sheet (tuning spec D7), and
-    /// the Settings Goal field's (#2707) with its compare-and-set Save
-    /// (#2727 §6).
+    /// the goal's (#2707) with its compare-and-set Save (#2727 §6); the rows
+    /// of Project setup (#2730); the strip menu's Journal; and the arming,
+    /// followed in the database from here on (spec 2026-12-09-watchman-mode §4).
     func wireWatchmanSheets(dbPool: DatabasePool) {
+        watchmanCenter?.observeArming(pool: dbPool)
+        watchmanCenter?.openJournal = { [weak self] session in
+            Task { await self?.openWatchmanConsole(session: session) }
+        }
+        wireWatchmanSessionView(dbPool: dbPool)
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
         watchmanCenter?.readInstruction = { scope in
             try await dbPool.read { try WatchmanInstructionQueries.text($0, scope: scope) }
         }
+        watchmanCenter?.readGoalSnapshot = { scope, shown in
+            try await dbPool.read { try WatchmanGoalQueries.snapshot($0, scope: scope, shown: shown) }
+        }
+        watchmanCenter?.readTrayStandings = { try await dbPool.read(WatchmanGoalQueries.trayStandings) }
+        watchmanCenter?.openProjectSettings = { [weak self] workbench in
+            self?.navigateToWorkbench(WorkbenchRoute(projectID: workbench, pane: .watchman))
+        }
         watchmanCenter?.readGoal = { workbench in
             try await dbPool.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: workbench) }
+        }
+        watchmanCenter?.readProjectRows = { workbench in
+            try await dbPool.read { try WatchmanProjectSettingsQueries.rows($0, workbenchID: workbench) }
         }
         watchmanCenter?.writeGoal = { save in
             try await dbPool.write { db in
@@ -23,6 +71,40 @@ extension AppState {
                 )
             }
         }
+    }
+
+    /// The morning journal, with its courier of the corrections no session has had (a phone's Correct…, which the
+    /// tower only stores, #2732 F1) running from launch, so a phone correction reaches its session while the journal
+    /// is off screen.
+    func makeWatchmanJournal(pool: DatabasePool) -> WatchmanJournalViewModel {
+        let journal = WatchmanJournalViewModel(pool: pool, actions: watchmanJournalActions())
+        journal.startCourier()
+        return journal
+    }
+
+    /// What a session's Watchman view reads and reaches: the goal and its
+    /// decisions, the chat (one per goal), the shared journal's OK and
+    /// Correct…. An approval in the chat is decided by the daemon
+    /// (`ActionStripViewModel.decide`), never by a CLI child.
+    private func wireWatchmanSessionView(dbPool: DatabasePool) {
+        watchmanCenter?.readPanel = { session in
+            try await dbPool.read { try WatchmanSessionSnapshot.read($0, session: session) }
+        }
+        watchmanCenter?.readItem = { id in
+            try await dbPool.read { try WatchmanJournalQueries.items($0, ids: [id]).first }
+        }
+        watchmanCenter?.journal = { [weak self] in self?.watchmanJournal }
+        let writes = chatWrites
+        watchmanCenter?.chats = WatchmanChats(
+            find: { try await WatchmanChatSurface.conversation(target: $0, dbPool: dbPool, writes: writes) },
+            make: { [center = embeddedChatCenter, remember = embeddedChats.rememberCenter, weak self] target, conversation in
+                WatchmanChat(targetID: target, conversationID: conversation, dbPool: dbPool, center: center,
+                             decide: { [weak self] decision, id in
+                                 guard let inbox = self?.actionStripViewModel else { return TowerText.daemonDown }
+                                 return await inbox.decide(decision, id)
+                             },
+                             remember: remember)
+            })
     }
 
     /// What the morning journal's Correct… and Open session reach (spec
@@ -49,8 +131,43 @@ extension AppState {
                 }
                 return try await Self.startCorrectionSession(workbenches, item: item, line: line)
             },
-            open: { [weak self] in self?.navigateToWorkbench($0) }
+            open: { [weak self] in self?.navigateToWorkbench($0) },
+            settled: { [weak self] in self?.sessionLineDelivery?.hostRunsSettled ?? false },
+            typingDevices: {
+                let phones = try await MobileHubCLI(runner: ProcessCLIRunner.makeDefault()).phones()
+                return Set(phones.filter(\.typingAllowed).map(\.deviceID))
+            },
+            courierDeliver: { [weak self] line, itemID, sessionID, mayType in
+                guard let self, let delivery = sessionLineDelivery,
+                      let control = workbenchesViewModel?.sessionControl else { return .noSession }
+                return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
+                                              control: control, center: terminalCenter, mayType: mayType)
+            },
+            sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) }
         )
+    }
+
+    /// The courier's line (#2732): PROJ-12's delivery with bracketed paste only (never the clipboard), behind
+    /// PROJ-16's condition (2) as a phone's line (`SessionControl.phoneLineGate`, by the agent of the session's row
+    /// in `center`, which a launch reattach fills even for a workbench never opened; none = the strict check). A held or
+    /// queued line leaves the session's queue: the courier's next sweep tries it again, after it reads the phone's
+    /// grant again. `mayType` reads that grant once more after the session's state read, the last await before the
+    /// paste, so a grant revoked during it types nothing (#2811).
+    static func courierLine(
+        _ line: String,
+        itemID: Int64,
+        sessionID: Int64,
+        delivery: SessionLineDelivery,
+        control: SessionControl,
+        center: TerminalCenter,
+        mayType: @escaping SessionLineDelivery.FreshCheck
+    ) async -> SessionLineDelivery.Delivery {
+        let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
+        let agent: @MainActor () -> AgentKind? = { [weak center] in center?.agent(of: sessionID) }
+        let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
+                                              freshCheck: mayType, copyingWithoutPaste: false) { _ in }
+        if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
+        return sent
     }
 
     /// The journal's Undo: one press per item (`watchman.undo_relevance:<id>`,

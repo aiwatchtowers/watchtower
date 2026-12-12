@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"reflect"
-	"strings"
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
@@ -81,7 +80,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 	if err := json.Unmarshal([]byte(ask.Payload), &payload); err != nil {
 		return failed(reasonWriteFailed, fmt.Sprintf("ask %d: its payload cannot be read", askID))
 	}
-	given, err := decodeAnswer(rawAnswer)
+	given, err := askanswer.DecodeAnswer(rawAnswer)
 	if err != nil {
 		return failed(reasonInvalidAnswer, "The answer could not be read: "+err.Error())
 	}
@@ -97,8 +96,8 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 	if err != nil {
 		return writeFailed("ask_answer: reading the spec review's comments", err, "Your tower could not read the spec review's comments — try again")
 	}
-	answer = normalizeAnswer(answer, payload)
-	if problem := answerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
+	answer = askanswer.NormalizeAnswer(answer, payload)
+	if problem := askanswer.AnswerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
 		return failed(reasonInvalidAnswer, problem.Error())
 	}
 	res, err := h.d.Answerer.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer})
@@ -129,7 +128,7 @@ func (h *Handlers) rerun(r actions.Request, ask *db.OwnerAsk, payload asks.Paylo
 		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	stored, err := asks.ParseAnswer([]byte(ask.Answer))
-	if err != nil || !reflect.DeepEqual(stored, normalizeAnswer(given, payload)) {
+	if err != nil || !reflect.DeepEqual(stored, askanswer.NormalizeAnswer(given, payload)) {
 		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	delivery, err := h.keptDelivery(r.RecordName)
@@ -225,99 +224,4 @@ func (h *Handlers) keptDelivery(record string) (string, error) {
 		return "", fmt.Errorf("reading a kept delivery: %w", err)
 	}
 	return delivery, nil
-}
-
-// decodeAnswer reads the phone's answer object. A JSON error, an unknown
-// verdict or an unknown item state is "could not be read" (Swift's typed
-// decoding refuses them); every other rule is answerProblem's.
-func decodeAnswer(raw json.RawMessage) (asks.Answer, error) {
-	var a asks.Answer
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return asks.Answer{}, err
-	}
-	switch a.Verdict {
-	case "", asks.VerdictApproved, asks.VerdictChanges:
-	default:
-		return asks.Answer{}, fmt.Errorf("verdict: must be approved or changes")
-	}
-	for i, c := range a.Checklist {
-		switch c.State {
-		case asks.StateOK, asks.StateBroken, asks.StateSkipped:
-		default:
-			return asks.Answer{}, fmt.Errorf("checklist[%d].state: must be ok, broken or skipped", i)
-		}
-	}
-	return a, nil
-}
-
-// normalizeAnswer is OwnerAskAnswer.normalized: text trimmed, and each check
-// item the answer leaves out marked skipped after the ones it marks. A
-// dismissal marks nothing: its note alone is trimmed. Lists are never nil, so
-// the stored JSON has [] where Swift writes [].
-func normalizeAnswer(a asks.Answer, p asks.Payload) asks.Answer {
-	out := asks.Answer{
-		Answers: []asks.QuestionAnswer{}, Checklist: []asks.CheckAnswer{}, Comments: []asks.Comment{},
-		Dismissed: a.Dismissed, Note: strings.TrimSpace(a.Note), Verdict: a.Verdict,
-	}
-	if a.Dismissed {
-		out.Answers = nonNilAnswers(a.Answers)
-		out.Checklist = append(out.Checklist, a.Checklist...)
-		out.Comments = append(out.Comments, a.Comments...)
-		return out
-	}
-	for _, q := range a.Answers {
-		labels := q.Labels
-		if labels == nil {
-			labels = []string{}
-		}
-		out.Answers = append(out.Answers, asks.QuestionAnswer{ID: q.ID, Labels: labels, Other: strings.TrimSpace(q.Other)})
-	}
-	marked := map[string]bool{}
-	for _, c := range a.Checklist {
-		marked[c.ID] = true
-		out.Checklist = append(out.Checklist, asks.CheckAnswer{ID: c.ID, Note: strings.TrimSpace(c.Note), State: c.State})
-	}
-	for _, item := range p.Checklist {
-		if !marked[item.ID] {
-			out.Checklist = append(out.Checklist, asks.CheckAnswer{ID: item.ID, State: asks.StateSkipped})
-		}
-	}
-	for _, c := range a.Comments {
-		c.Body = strings.TrimSpace(c.Body)
-		out.Comments = append(out.Comments, c)
-	}
-	return out
-}
-
-func nonNilAnswers(in []asks.QuestionAnswer) []asks.QuestionAnswer {
-	out := make([]asks.QuestionAnswer, 0, len(in))
-	for _, q := range in {
-		if q.Labels == nil {
-			q.Labels = []string{}
-		}
-		out = append(out, q)
-	}
-	return out
-}
-
-// answerProblem is the first rule for which Go's reader (asks.ParseAnswer
-// then asks.ValidateAnswer) would refuse a as the answer to an ask of kind,
-// stored docType and payload p: an answer with a problem is never written,
-// or get_ask would fail on it for good.
-func answerProblem(kind, docType string, p asks.Payload, a asks.Answer) error {
-	if kind == db.AskKindFolder {
-		// A folder suggestion's answer acts on the Mac (put the folder on
-		// the bench, quiet, decline); a bare note from the phone would close
-		// it with none of that done. The phone still lists it.
-		return errors.New("Answer this one on the Mac.") //nolint:staticcheck // ST1005: the owner-facing sentence, shown as is
-	}
-	encoded, err := askanswer.EncodeAnswer(a)
-	if err != nil {
-		return err
-	}
-	parsed, err := asks.ParseAnswer([]byte(encoded))
-	if err != nil {
-		return err
-	}
-	return asks.ValidateAnswer(kind, docType, p, parsed)
 }

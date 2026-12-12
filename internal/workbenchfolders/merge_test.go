@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -726,6 +727,61 @@ func TestMergePinsWatchmanItemsToBsHome(t *testing.T) {
 	assert.False(t, moved, "no false folder drift after the merge")
 }
 
+// D15: a merge never loosens a project's Watchman setting — the survivor
+// keeps the stricter auto_merge of the two; with one row only, it survives
+// (no row is all, the loosest).
+func TestMergeWorkbench_WatchmanSettingsStricterWins(t *testing.T) {
+	ctx := context.Background()
+	const fromAt, intoAt = "2026-12-09T09:00:00.000000000Z", "2026-12-09T10:00:00.000000000Z"
+	for _, tc := range []struct {
+		name       string
+		from, into string // "-" = no row; "" is a stored empty value
+		want       string // "-" = no row on the survivor
+		wantAt     string // the survivor row's updated_at: the winner's own
+	}{
+		{"from stricter", "off", "all", "off", fromAt},
+		{"into stricter", "all", "umbrella", "umbrella", intoAt},
+		{"from umbrella into all", "umbrella", "all", "umbrella", fromAt},
+		{"equal", "umbrella", "umbrella", "umbrella", intoAt},
+		{"only from", "off", "-", "off", fromAt},
+		{"only into", "-", "umbrella", "umbrella", intoAt},
+		{"only from, all", "all", "-", "all", fromAt},
+		{"garbled from reads off", "bogus", "all", "off", fromAt},
+		{"empty into reads off", "umbrella", "", "off", intoAt},
+		{"neither", "-", "-", "-", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme-web", dir(t, "acme-web"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			for _, r := range []struct {
+				wb    int64
+				v, at string
+			}{{b, tc.from, fromAt}, {a, tc.into, intoAt}} {
+				if r.v == "-" {
+					continue
+				}
+				_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at)
+					VALUES (?, 'auto_merge', ?, ?)`, r.wb, r.v, r.at)
+				require.NoError(t, err)
+			}
+			_, err := Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := db.WatchmanEffectiveSettings(d, a)
+			require.NoError(t, err)
+			if tc.want == "-" {
+				assert.Equal(t, db.WatchmanSetting{Value: "all", Source: "default"}, s.Values["auto_merge"])
+			} else {
+				assert.Equal(t, db.WatchmanSetting{Value: tc.want, Source: "project"}, s.Values["auto_merge"])
+				var at string
+				require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'`, a).Scan(&at))
+				assert.Equal(t, tc.wantAt, at, "a merge is not a save: LastSaved must not move")
+			}
+			assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, b))
+		})
+	}
+}
+
 // setGoal stores workbench wb's Watchman project goal.
 func setGoal(t *testing.T, d *db.DB, wb int64, text string) {
 	t.Helper()
@@ -851,4 +907,159 @@ func TestMergeAppendsAGoalOfExactlyTheLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, GoalAppended, rep.GoalMerged)
 	assert.Equal(t, map[int64]string{a: goalA + label + goalB}, goalRows(t, d))
+}
+
+// mergeSetting merges bench b into a, whose rows of key are from and into
+// ("-" = none), and returns the survivor's row as stored ("-" = none).
+func mergeSetting(t *testing.T, key, from, into string) (value, at string) {
+	t.Helper()
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	for _, r := range []struct {
+		wb    int64
+		v, at string
+	}{{b, from, "from"}, {a, into, "into"}} {
+		if r.v == "-" {
+			continue
+		}
+		_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)`, r.wb, key, r.v, r.at)
+		require.NoError(t, err)
+	}
+	_, err := Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, b))
+	err = d.QueryRow(`SELECT value, updated_at FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`, a, key).Scan(&value, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "-", ""
+	}
+	require.NoError(t, err)
+	return value, at
+}
+
+// A review the owner kept on either bench stays his after the merge.
+func TestMerge_StricterReviews(t *testing.T) {
+	for _, key := range db.WatchmanReviewKeys {
+		for _, tc := range []struct{ from, into, want, wantAt string }{
+			{"me", "watchman", "me", "from"},
+			{"watchman", "me", "me", "into"},
+			{"me", "me", "me", "into"},
+			{"watchman", "watchman", "watchman", "into"},
+			{"bogus", "watchman", "me", "from"}, // an unlisted value reads me
+		} {
+			t.Run(key+" "+tc.from+" into "+tc.into, func(t *testing.T) {
+				value, at := mergeSetting(t, key, tc.from, tc.into)
+				assert.Equal(t, tc.want, value)
+				assert.Equal(t, tc.wantAt, at)
+			})
+		}
+	}
+}
+
+// The surviving project's owner never chose: the merged-in bench's
+// "watchman" does not choose for him, its "me" does.
+func TestMerge_LoneWatchmanReviewIsDropped(t *testing.T) {
+	for _, key := range db.WatchmanReviewKeys {
+		for from, want := range map[string]string{"watchman": "-", "me": "me", "bogus": "bogus"} {
+			t.Run(key+" "+from, func(t *testing.T) {
+				value, _ := mergeSetting(t, key, from, "-")
+				assert.Equal(t, want, value)
+			})
+		}
+		t.Run(key+" only into", func(t *testing.T) {
+			value, _ := mergeSetting(t, key, "-", "watchman")
+			assert.Equal(t, "watchman", value, "the survivor's own choice stands")
+		})
+	}
+	value, _ := mergeSetting(t, "auto_merge", "all", "-")
+	assert.Equal(t, "all", value, "a lone merge choice moves")
+}
+
+// The orchestrator chat is keyed by the bare workbench id: a merge moves it
+// when the surviving bench has none and otherwise drops the merged bench's,
+// with its pending actions rejected (never a card that acts on the wrong
+// project).
+func TestMerge_OrchestratorChat(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T, fromChat, intoChat bool) (d *db.DB, from, into, fromConv, intoConv, fromAction int64) {
+		t.Helper()
+		d = testDB(t)
+		into = bench(t, d, "acme", dir(t, "acme"))
+		from = bench(t, d, "tools", dir(t, "tools"))
+		chat := func(wb int64) int64 {
+			res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+				VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb, 10))
+			require.NoError(t, err)
+			id, err := res.LastInsertId()
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, 'user', 'hi', 1)`, id)
+			require.NoError(t, err)
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				return db.InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(wb, 10), id, 1, db.OrchestratorTurnAccess{}, time.Now())
+			}))
+			return id
+		}
+		if fromChat {
+			fromConv = chat(from)
+		}
+		if intoChat {
+			intoConv = chat(into)
+		}
+		res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, surface, context_type, context_id, status)
+			VALUES ('stop_session', '{}', 'orchestrator', 'orchestrator', ?, 'pending')`, strconv.FormatInt(from, 10))
+		require.NoError(t, err)
+		fromAction, err = res.LastInsertId()
+		require.NoError(t, err)
+		require.NoError(t, d.SaveOrchestratorNow(ctx, from, "from now", "t", time.Now(), nil))
+		require.NoError(t, d.SaveOrchestratorNow(ctx, into, "into now", "t", time.Now(), nil))
+		return d, from, into, fromConv, intoConv, fromAction
+	}
+	convContext := func(t *testing.T, d *db.DB, conv int64) (string, bool) {
+		var s string
+		err := d.QueryRow(`SELECT context_id FROM chat_conversations WHERE id = ?`, conv).Scan(&s)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false
+		}
+		require.NoError(t, err)
+		return s, true
+	}
+
+	t.Run("only from has a chat", func(t *testing.T) {
+		d, from, into, fromConv, _, action := setup(t, true, false)
+		report, err := Merge(ctx, d, from, into, nil)
+		require.NoError(t, err)
+		got, ok := convContext(t, d, fromConv)
+		require.True(t, ok)
+		assert.Equal(t, strconv.FormatInt(into, 10), got)
+		var status, actCtx, reason string
+		require.NoError(t, d.QueryRow(`SELECT status, context_id, error FROM agent_actions WHERE id = ?`, action).Scan(&status, &actCtx, &reason))
+		assert.Equal(t, "rejected", status, "an open action is closed, not moved: its approval hash omits the bench")
+		assert.Equal(t, strconv.FormatInt(from, 10), actCtx)
+		assert.Contains(t, reason, "was merged into")
+		assert.Contains(t, report.ClosedActions, action)
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, from))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, into))
+	})
+
+	t.Run("both have one", func(t *testing.T) {
+		d, from, into, fromConv, intoConv, action := setup(t, true, true)
+		report, err := Merge(ctx, d, from, into, nil)
+		require.NoError(t, err)
+		assert.Contains(t, report.ClosedActions, action)
+		_, ok := convContext(t, d, fromConv)
+		assert.False(t, ok, "from's chat is deleted")
+		got, ok := convContext(t, d, intoConv)
+		require.True(t, ok)
+		assert.Equal(t, strconv.FormatInt(into, 10), got)
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, intoConv))
+		var status string
+		require.NoError(t, d.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, action).Scan(&status))
+		assert.Equal(t, "rejected", status)
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, from))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, into))
+	})
 }

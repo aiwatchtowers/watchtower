@@ -636,7 +636,7 @@ final class HomeViewTests: XCTestCase {
     }
 
     /// Watchman off (on for no workbench): the tile says what it does and
-    /// offers Turn On, which opens Settings → Profile → Watchman; on, it opens
+    /// offers Turn On, which opens a workbench's Watchman; on, it opens
     /// the journal.
     func testWatchmanOffShowsTurnOn() throws {
         var links: [HomeLink] = []
@@ -646,7 +646,7 @@ final class HomeViewTests: XCTestCase {
         XCTAssertTrue(try texts(off).contains(WatchmanHomeRow.offLine))
         XCTAssertThrowsError(try off.inspect().find(button: "Journal ›"))
         try off.inspect().find(button: "Turn On").tap()
-        XCTAssertEqual(links, [.watchmanSettings])
+        XCTAssertEqual(links, [.watchmanTurnOn])
 
         let night = WatchmanNightCounts(start: Self.feedNow, decided: 4, unsure: 1, waiting: 0)
         let on = makeContent(HomeSnapshot(gettingReady: .hidden, firstSync: nil, feed: Self.feed(), watchman: night)) {
@@ -654,7 +654,7 @@ final class HomeViewTests: XCTestCase {
         }
         XCTAssertThrowsError(try on.inspect().find(button: "Turn On"))
         try on.inspect().find(button: "Journal ›").tap()
-        XCTAssertEqual(links, [.watchmanSettings, .watchmanJournal])
+        XCTAssertEqual(links, [.watchmanTurnOn, .watchmanJournal])
     }
 
     /// Links and Learn are one quiet line under the blocks: Briefing · Day

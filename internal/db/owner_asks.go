@@ -39,7 +39,7 @@ type OwnerAsk struct {
 	WithdrawnAt     string // when it was withdrawn (created_at's format); '' while not, or withdrawn before 00107
 	// AutomationRunID is the automation run the ask belongs to (00122); NULL = not an automation's.
 	AutomationRunID sql.NullInt64
-	// DocType is a review ask's document kind (00158): spec | plan | other; '' for any other ask.
+	// DocType is a review ask's document kind (00158): design | spec | plan | other; '' for any other ask.
 	DocType string
 	// DocFolderID is the workbench folder DocPath is relative to (00209);
 	// NULL = the home folder.
@@ -204,22 +204,6 @@ func (db *DB) InsertOwnerAsk(tx *sql.Tx, a OwnerAsk) (id, superseded int64, err 
 	return id, superseded, nil
 }
 
-// OpenSpecAskOfSession returns the id of an open spec review ask of the
-// session, hidden in its author loop or not; 0 when there is none.
-func (db *DB) OpenSpecAskOfSession(sessionID int64) (int64, error) {
-	var id int64
-	err := db.QueryRow(`SELECT id FROM owner_asks
-		WHERE session_id = ? AND status = 'open' AND kind = 'review' AND doc_type = 'spec'
-		ORDER BY id LIMIT 1`, sessionID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("finding the session's open spec ask: %w", err)
-	}
-	return id, nil
-}
-
 // FolderAskPayload is a folder ask's payload (00209, spec 2026-11-18 §4 item
 // 4): the folder the agent suggests, its repository root, how many tool
 // calls of the session touched it, the agent's reason and, when the folder
@@ -370,7 +354,18 @@ func (db *DB) OwnerAskOpenTx(tx *sql.Tx, id int64) (bool, error) {
 // GetOwnerAskByID returns ask id of any workbench, snapshot included, or
 // ErrAskNotFound: for a caller that knows only the id (the spec reviewer).
 func (db *DB) GetOwnerAskByID(id int64) (*OwnerAsk, error) {
-	cols, err := db.askCols(true)
+	return db.getOwnerAskByID(id, true)
+}
+
+// GetOwnerAskMetaByID is GetOwnerAskByID with the document snapshot left
+// empty: for a caller that needs only the status, the type and the path
+// (Watchman's lease filter, once per probe).
+func (db *DB) GetOwnerAskMetaByID(id int64) (*OwnerAsk, error) {
+	return db.getOwnerAskByID(id, false)
+}
+
+func (db *DB) getOwnerAskByID(id int64, withSnapshot bool) (*OwnerAsk, error) {
+	cols, err := db.askCols(withSnapshot)
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"watchtower/internal/specreview"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // Twin reviews (spec 2026-11-16-watchman-design §3, §5, D46): a spec or
@@ -161,7 +163,7 @@ func (j *job) deferMoved(ctx context.Context) {
 // putBack defers the item for reviewWait with this attempt's cost.
 func (j *job) putBack(moved bool) {
 	notBefore := j.now().Add(reviewWait)
-	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, j.outcome("").CostUSD, moved); err != nil {
+	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, j.outcome("").CostUSD, moved, false, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
 	}
@@ -170,19 +172,20 @@ func (j *job) putBack(moved bool) {
 
 // --- review_doc --------------------------------------------------------
 
-// decideReviewDoc is a spec or plan review ask: it waits while the review
-// runs or its author loop is open, then decides approve or changes (or
-// owner, when the document may change a contract: its fact line is the
-// item's Fact) over the review's findings, and answers the verdict with
-// the twin's marks (AnswerMarks) in one transaction. A review with
-// questions parks first, before the spec review is read for its findings
-// (a verdict-optional one has none, and a failed read must not turn the
-// park into a retry): verdict-optional, its context is in the document
-// (reasonDocContextUnread); a spec or plan review, its questions are the
-// owner's (reasonReviewQuestionsOwners). park itself re-reads the spec
-// review (loopReopened), so a spec or plan review with questions whose
-// review or author loop is running is released every ReleaseBackoff while
-// the loop runs, and parked once it ends.
+// decideReviewDoc is a design, spec or plan review ask: it waits while the
+// review runs or its author loop is open, parks one the project leaves to the
+// owner with no model call (reviewIsTwins, WATCHMAN-09), then decides
+// approve or changes (or owner, when the document may change a contract: its
+// fact line is the item's Fact) over the review's findings, and answers the
+// verdict with the twin's marks (AnswerMarks) in one transaction. A review
+// with questions parks first, before the spec review is read for its
+// findings (a verdict-optional one has none, and a failed read must not turn
+// the park into a retry): verdict-optional, its context is in the document
+// (reasonDocContextUnread); a design, spec or plan review, its questions are
+// the owner's (reasonReviewQuestionsOwners). park itself re-reads the spec
+// review (loopReopened), so a review with questions whose review or author
+// loop is running is released every ReleaseBackoff while the loop runs, and
+// parked once it ends.
 func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 	if asks.VerdictOptional(asks.KindReview, j.ask.DocType, p) {
 		j.park(ctx, reasonDocContextUnread)
@@ -202,6 +205,9 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 	}
 	if reviewBusy(row) {
 		j.deferItem()
+		return
+	}
+	if !j.reviewIsTwins(ctx) {
 		return
 	}
 	result, loop, err := reviewFindings(row)
@@ -224,7 +230,8 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		return
 	}
 	fact := docFact(dir, !unresolved, j.ask.DocSnapshot)
-	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryReviewDoc, Options: withOwner(ReviewOptions, fact), Findings: findings}, fact) {
+	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryReviewDoc, Options: withOwner(ReviewOptions, fact), Findings: findings,
+		Situation: watchman.Redact(j.t.goalNotMet(ctx, j.it.TargetID))}, fact) {
 		return
 	}
 	verdict, outcome := asks.VerdictChanges, OutcomeChanges
@@ -406,7 +413,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	dec, err := t.d.Decide(ctx, watchman.Item{
 		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode,
 		Options: withOwner(ReviewOptions, fact), Contract: fact != "", Fact: fact,
-		Situation: watchman.Redact(reviewSituation(it.Question, place)), DecidedBefore: j.now(),
+		Situation: watchman.Redact(reviewSituation(it.Question, t.goalNotMet(ctx, it.TargetID), place)), DecidedBefore: j.now(),
 	})
 	if err != nil {
 		j.decideFailed(ctx, err)
@@ -535,11 +542,51 @@ func (j *job) roundFor(place ReviewPlace) (*db.ReviewRound, error) {
 	return &r, nil
 }
 
+// goalNotMet lists the criteria of the goal over targetID the judge marked
+// not met, each with its reason, for a review of that work; "" without a
+// goal or such a criterion. A read that fails is logged: the review goes on
+// without it.
+func (t *Twin) goalNotMet(ctx context.Context, targetID int64) string {
+	if targetID == 0 {
+		return ""
+	}
+	goalTarget, err := db.WatchmanGoalFor(ctx, t.d.DB, targetID)
+	if err != nil || goalTarget == 0 {
+		if err != nil {
+			log.Printf("watchman twin: reading the goal over target %d: %v", targetID, err)
+		}
+		return ""
+	}
+	goal, err := watchmangoal.Get(ctx, t.d.DB, goalTarget)
+	if err != nil {
+		log.Printf("watchman twin: reading the goal over target %d: %v", targetID, err)
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range goal.Criteria {
+		if c.Verdict != "not_met" {
+			continue
+		}
+		b.WriteString("\n- " + oneLine(c.Text, judgeTextMax))
+		if c.Why != "" {
+			b.WriteString(": " + oneLine(c.Why, judgeTextMax))
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "The goal's criteria that were not met when last judged:" + b.String()
+}
+
 // reviewSituation is what the model reviews: the session's summary, the
 // reviewer's AI overview and the diff stat. The contract fact line is the
 // item's Fact, which the model reads first and the clip never reaches.
-func reviewSituation(summary string, place ReviewPlace) string {
+// notMet (goalNotMet) stands before the long parts, so the clip leaves it.
+func reviewSituation(summary, notMet string, place ReviewPlace) string {
 	parts := []string{"A coding session finished and asks for a review of its changes."}
+	if notMet != "" {
+		parts = append(parts, notMet)
+	}
 	if s := strings.TrimSpace(summary); s != "" {
 		parts = append(parts, "The session's summary:\n"+s)
 	}
@@ -1015,7 +1062,9 @@ func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, err
 // gitbin.Locate found with gitbin.ReadArgs (no fsmonitor command, no hook,
 // no signature program, whatever the checkout's config says) under
 // gitbin.Exec's non-interactive environment; any other command runs as
-// ExecRun does. A failed git keeps exec's error (its exit code) and adds
+// ExecRun does. merge-tree reads blobs, which git would fetch from origin in a
+// partial clone: there it fails instead (GIT_NO_LAZY_FETCH, and no allowed
+// protocol for a git older than that variable). A failed git keeps exec's error (its exit code) and adds
 // git's stderr.
 func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	if name != "git" {
@@ -1025,7 +1074,11 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	if !ok {
 		return nil, gitbin.ErrUnavailable
 	}
-	out, stderr, err := gitbin.Exec(ctx, dir, nil, bin, gitbin.ReadArgs(args...)...)
+	var env []string
+	if slices.Contains(args, "merge-tree") {
+		env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+	}
+	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {
 		if msg := strings.TrimSpace(string(stderr)); msg != "" {
 			return out, fmt.Errorf("%w: %s", err, msg)

@@ -129,6 +129,37 @@ final class AgentActionCardDecisionTests: XCTestCase {
         let connector = action(tool: ConnectorCallProposal.tool, status: "pending", error: "")
         XCTAssertEqual(AgentActionCard.pendingApproval(for: connector, editsSlack: false), .session)
     }
+
+    private func proposal(_ tool: String, stored: Bool = false, complete: Bool) -> ChatAgentAction {
+        ChatAgentAction(id: 9, tool: tool, external: true, argsJSON: #"{"text":"Run the tests"}"#, argsStored: stored,
+                        argsSHA256: "b2", argsComplete: complete, status: "pending")
+    }
+
+    /// A goal, an instruction and an agent's line are approved word for word: the card never cuts their text, and one
+    /// cut on its way here offers no Approve. Other tools keep their bound and their Approve.
+    func testWatchmanProposalIsShownWholeOrNotApproved() {
+        XCTAssertEqual(ChatAgentAction.watchmanTools.count, 3)
+        for tool in ChatAgentAction.watchmanTools {
+            let whole = proposal(tool, complete: true)
+            XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole), tool)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain, tool)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: proposal(tool, complete: false), editsSlack: false), .none, tool)
+            XCTAssertTrue(AgentActionCard.watchmanCut(proposal(tool, complete: false)), "the card says why")
+            let row = proposal(tool, stored: true, complete: true)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain, tool)
+        }
+        let jira = proposal("create_jira_issue", complete: false)
+        XCTAssertEqual(AgentActionCard.bodyLineLimit(for: jira), AgentActionCard.payloadLineLimit)
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: jira, editsSlack: false), .plain)
+        XCTAssertFalse(AgentActionCard.watchmanCut(jira))
+    }
+
+    func testDismissNoteNamesTheToolsChat() {
+        for tool in ChatAgentAction.watchmanTools {
+            XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: tool)), "Ask Watchman to propose it again.", tool)
+        }
+        XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: "propose_inbox_route")), "Ask Tune to propose it again.")
+    }
 }
 
 /// The state the screens hand the card (mobile Inbox spec §12.4): every new field defaults off, so the Mac and the

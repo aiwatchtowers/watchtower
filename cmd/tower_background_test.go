@@ -18,7 +18,7 @@ func TestTowerBackground_WaitsForARunWithinTheBudget(t *testing.T) {
 			finished = true
 		})
 		start := time.Now()
-		b.wait(towerBackgroundBudget)
+		b.wait()
 		if !finished || time.Since(start) != 5*time.Second {
 			t.Fatalf("wait returned after %v, finished %v", time.Since(start), finished)
 		}
@@ -27,7 +27,7 @@ func TestTowerBackground_WaitsForARunWithinTheBudget(t *testing.T) {
 		var b towerBackground
 		b.run(func() { time.Sleep(time.Hour) })
 		start := time.Now()
-		b.wait(towerBackgroundBudget)
+		b.wait()
 		if waited := time.Since(start); waited != towerBackgroundBudget {
 			t.Fatalf("waited %v, want the budget", waited)
 		}

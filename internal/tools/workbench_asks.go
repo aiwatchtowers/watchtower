@@ -265,7 +265,7 @@ type askOwnerArgs struct {
 	Questions     []asks.Question      `json:"questions,omitempty" jsonschema:"up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several labels. On a review with doc_type other they are the decision: answering them is the answer"`
 	Checklist     []asks.ChecklistItem `json:"checklist,omitempty" jsonschema:"check only: 1-30 steps for the owner to run"`
 	DocPath       string               `json:"doc_path,omitempty" jsonschema:"review only, required: the .md/.markdown/.txt file of this folder to review (relative or absolute); its text at this moment is what the owner sees"`
-	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: spec | plan | other; a spec or plan gets an independent reviewer agent before the owner opens it and always needs a verdict (default: from the path — a file under specs/ or named *-design.md is a spec, so pass other for a decision document)"`
+	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: design | spec | plan | other; design = a mockup or a layout to approve before the spec (a Markdown file that links it), named on every round; file them in the order design, spec, plan, the next one only after an approval; a spec or plan gets an independent reviewer agent before the owner opens it; a design, spec or plan always needs a verdict (default: from the path, never design — a file under specs/ or named *-design.md is a spec, so pass other for a decision document)"`
 	PreviousAskID int64                `json:"previous_ask_id,omitempty" jsonschema:"an earlier ask of this workbench of the same kind this one follows up; if still open it is withdrawn as superseded"`
 	TargetID      int64                `json:"target_id,omitempty" jsonschema:"the workbench target the ask is about"`
 	Level         string               `json:"level,omitempty" jsonschema:"quick (one question, 2-3 short options, answered with one tap) or full (the owner opens the ask); default: from its shape. quick on a shape that is not one is stored full with level_note saying why"`
@@ -347,10 +347,7 @@ func NewAskOwner(sessionEnv func() string, launch SpecReviewLauncher, wake func(
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return &ValidationError{Msg: "invalid arguments"}
 			}
-			if err := scopeAskOwner(ctx, d, b, a, callSessionEnv(b, sessionEnv)); err != nil {
-				return err
-			}
-			return planAfterSpec(ctx, d, b, a, callSessionEnv(b, sessionEnv))
+			return scopeAskOwner(ctx, d, b, a, callSessionEnv(b, sessionEnv))
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a askOwnerArgs
@@ -415,8 +412,12 @@ func scopeAskOwner(ctx context.Context, d *db.DB, b Binding, a askOwnerArgs, ses
 	if err != nil {
 		return err
 	}
-	_, err = readSessionReviewDoc(ctx, d, p, session, a.DocPath)
-	return err
+	doc, err := readSessionReviewDoc(ctx, d, p, session, a.DocPath)
+	if err != nil || !session.Valid {
+		return err
+	}
+	// fileAsk re-checks in the insert's transaction.
+	return docAfterEarlier(d, session.Int64, specreview.ClassifyDoc(a.DocType, doc.Rel), a.PreviousAskID)
 }
 
 // askLevel is the level ask_owner stores: full when the agent asks for it,
@@ -436,9 +437,10 @@ func askLevel(requested, kind string, p asks.Payload) (level, note string) {
 }
 
 // fileAsk inserts the ask (superseding an open previous ask in the same
-// transaction) and then indexes a review's document and links its target to
-// the ask's session, both best-effort: a failed index is the result's
-// index_warning, a failed link its session_link_warning, never a failed ask.
+// transaction, which also re-checks the order of documents) and then indexes
+// a review's document and links its target to the ask's session, both
+// best-effort: a failed index is the result's index_warning, a failed link
+// its session_link_warning, never a failed ask.
 // A question ask of a session that has another open one filed within
 // seriesHintWindow carries the series hint. An armed session's ask then
 // queues the Watchman twin's item, best-effort (queueWatchmanAsk).
@@ -501,6 +503,12 @@ func fileAsk(ctx context.Context, d *db.DB, b Binding, a askOwnerArgs, sessionEn
 	}
 	var id, superseded int64
 	err = d.WithTx(func(tx *sql.Tx) error {
+		if a.Kind == asks.KindReview && ask.SessionID.Valid {
+			// Again after Scope: an earlier document may have been filed since.
+			if err := docAfterEarlier(tx, ask.SessionID.Int64, specreview.DocType(ask.DocType), a.PreviousAskID); err != nil {
+				return err
+			}
+		}
 		id, superseded, err = d.InsertOwnerAsk(tx, ask)
 		return err
 	})

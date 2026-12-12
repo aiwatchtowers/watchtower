@@ -4,8 +4,9 @@ import WatchtowerCore
 /// The slim bar on top of every pane of a session — its terminal, Workchat,
 /// report or Branch review (spec 2026-10-20-workbench-header §2, compacted by
 /// spec 2026-12-09-workbench-header-compact): `session ▾`, the status chip,
-/// the folder chip, one Terminal/Workchat button, Report, Review, and in a
-/// split expand and close. Each strip acts on its own pane and session
+/// the folder chip, Watchman, one Terminal/Workchat button, Report, Review,
+/// and in a split expand and close. While Watchman has the session its
+/// button covers the mode button's place too (spec 2026-12-09-watchman-mode §4). Each strip acts on its own pane and session
 /// (call 8); the folder chip opens the branch popover only on the strip
 /// whose session sets the page's code root (call 9); no pane picker
 /// (call 10).
@@ -43,10 +44,7 @@ struct WorkbenchSessionStrip: View {
             // A shell has no Workchat, report or branch of its own: no mode
             // button, Report or Review (spec 2026-11-27-workbench-shell-session rule 6).
             if vm.offersSessionViews(sessionID, projectID: project.id) {
-                modeButton()
-                    // The button never truncates; the session name and the crumbs do.
-                    .fixedSize()
-                    .layoutPriority(1)
+                if !vm.layout(projectID: project.id).isWithWatchman(sessionID) { modeButton() }
                 viewToggle("Report", view: .report)
                 // Review only while this session has something to review or its
                 // Branch review pane is on screen (board #712, spec §5).
@@ -95,7 +93,7 @@ struct WorkbenchSessionStrip: View {
                     }
                 }
             }
-        ), help: "Show this session's \(target.isWorkchat ? "Workchat" : "terminal") in this pane (⌃`)")
+        ), help: "Show this session's \(target.isWorkchat ? "Workchat" : "terminal") in this pane (⌃`)", width: StripButton.width)
         .segmentCapsule()
         .disabled(shownElsewhere)
     }
@@ -106,7 +104,7 @@ struct WorkbenchSessionStrip: View {
     private func viewToggle(_ label: String, view: WorkspaceView) -> some View {
         let target: WorkspacePane = view == .report ? .sessionReport(sessionID) : .changes(sessionID)
         let visible = vm.layout(projectID: project.id).visiblePanes
-        return KitStripToggle(label, isOn: Binding(
+        let isOn = Binding(
             get: { visible.contains(target) },
             set: { on in
                 if on {
@@ -115,8 +113,10 @@ struct WorkbenchSessionStrip: View {
                     vm.closePane(target, projectID: project.id)
                 }
             }
-        ), help: view == .report ? "Show this session's report beside its terminal" : WorkspaceView.changes.help)
-        .segmentCapsule()
+        )
+        let help = view == .report ? "Show this session's report beside its terminal" : WorkspaceView.changes.help
+        return KitStripToggle(label, isOn: isOn, help: help, width: StripButton.width)
+            .segmentCapsule()
     }
 }
 

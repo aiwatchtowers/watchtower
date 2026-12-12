@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/ollama"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
@@ -85,7 +86,7 @@ var (
 // queryPurposes are the --purpose values ai query accepts: embedded chats
 // whose turns the usage ledger shows apart from the plain chat.
 var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true, "ask.explain": true,
-	"decision.discuss": true, inboxtune.ChatPurpose: true}
+	"decision.discuss": true, inboxtune.ChatPurpose: true, orchestrator.ChatPurpose: true}
 
 var aiCmd = &cobra.Command{
 	Use:   "ai",
@@ -203,11 +204,17 @@ func init() {
 	aiQueryCmd.Flags().BoolVar(&aiFlagPersist, "persist", false,
 		"save the turn's rows here (an embedded chat): needs --events v2, --conversation and --turn; owner_text rides --prompt-stdin")
 	aiQueryCmd.Flags().StringVar(&aiFlagCompose, "compose", "",
-		"build the turn's prompts from the database (inbox_tuning only, with --persist): stdin's prompt is the owner's text, and no system_prompt")
+		"build the turn's prompts from the database ("+composeKindNames()+"; with --persist): stdin's prompt is the owner's text, and no system_prompt")
 	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
 		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
-		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat); exit 2 on any other value")
+		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat); exit 2 on any other value")
+	aiQueryCmd.Flags().StringVar(&aiFlagTurnOrigin, "turn-origin", "",
+		"with --compose orchestrator: where the owner typed the turn (mac | phone); any other value reads only")
+	aiQueryCmd.Flags().StringVar(&aiFlagTurnGrants, "turn-grants", "",
+		"with --turn-origin phone: what this phone may do (a comma list of typing, start_sessions, permissions, or none)")
+	aiQueryCmd.Flags().StringVar(&aiFlagTurnSentAt, "turn-sent-at", "",
+		"with --turn-origin phone: when the phone sent the turn (RFC 3339); a turn older than 10 minutes reads only")
 }
 
 // queryContext tags ctx with the --purpose value for the LLM usage ledger.
@@ -342,6 +349,16 @@ func childDBPath(dbPath string) string {
 	return anchored
 }
 
+// checkQueryNarrowContext is checkNarrowContext for the run's flags.
+func checkQueryNarrowContext(dbPath string) error {
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return fmt.Errorf("opening the database: %w", err)
+	}
+	defer func() { _ = database.Close() }()
+	return checkNarrowContext(database, aiFlagSurface, aiFlagConversation, aiFlagContextID)
+}
+
 func runAIQuery(cmd *cobra.Command, args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	if aiFlagEvents != "v1" && aiFlagEvents != "v2" {
@@ -365,7 +382,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if aiFlagTools == "chat" {
-		if err := checkTuningBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType); err != nil {
+		if err := checkComposedBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType); err != nil {
 			emitError(enc, err.Error())
 			return nil
 		}
@@ -380,6 +397,13 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	if err := checkQueryCompose(cmd); err != nil {
 		emitError(enc, err.Error())
 		return nil
+	}
+	if aiFlagCompose == db.OrchestratorContextType {
+		// The console chat acts without a card, so only the owner starts
+		// its turn: never an agent's shell (spec §6.2, Binding).
+		if err := refuseUnderAgent("start a project console turn"); err != nil {
+			return err
+		}
 	}
 	prompt, systemPrompt, err := queryInput(args, os.Stdin)
 	if err != nil {
@@ -427,18 +451,33 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		dbPath = cfg.DBPath()
 	}
 
+	if aiFlagTools == "chat" && aiFlagCompose == "" && aiFlagConversation > 0 {
+		// beginCompose checks a composed turn, under its own error codes; a
+		// narrow surface without a conversation was refused above.
+		if err := checkQueryNarrowContext(dbPath); err != nil {
+			emitError(enc, err.Error())
+			return nil
+		}
+	}
+
 	readFolder, err := resolveReadFolder(cmd, dbPath, cfg.AI.Provider)
 	if err != nil {
 		return err
 	}
+
+	// Before the prompts are composed: a Stop ends that too (it may wait for
+	// the turn lock, git and transcripts).
+	ctx, cancel := notifyShutdownContext(context.Background(), stderrLogf)
+	defer cancel()
 
 	// A composed turn's prompts are Go's; the owner's instructions are
 	// appended to its system prompt below, once, as for every embedded
 	// chat. Its turn lock is held to the process's end, after the persisted
 	// turn's final write (defers run in reverse).
 	if aiFlagCompose != "" {
+		composeLive = func(ctx context.Context) (map[int64]bool, error) { return hostRuns(ctx, cfg) }
 		ignoreSIGPIPE()
-		composed, err := beginCompose(dbPath, prompt)
+		composed, err := beginCompose(ctx, cfg, dbPath, prompt)
 		if err != nil {
 			emitComposeError(enc, err)
 			return nil
@@ -465,6 +504,16 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
+	if aiFlagCompose == db.OrchestratorContextType && aiFlagTools == "chat" {
+		// The console chat's MCP child checks this turn and reads its
+		// access from the turn's row (checkOrchestratorBinding); only the
+		// turn id rides the environment.
+		if err := os.Setenv(orchestrator.TurnEnv, aiFlagTurn); err != nil {
+			emitError(enc, fmt.Sprintf("setting %s: %v", orchestrator.TurnEnv, err))
+			return nil
+		}
+		queryOpts.MCPEnvVars = []string{orchestrator.TurnEnv}
+	}
 	aiClient, cleanup, err := newQueryClient(cfg, dbPath, queryOpts)
 	if err != nil {
 		emitError(enc, fmt.Sprintf("preparing tools: %v", err))
@@ -480,8 +529,6 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use Claude or Codex for questions about code", cfg.AI.Provider)))
 	}
 
-	ctx, cancel := notifyShutdownContext(context.Background(), stderrLogf)
-	defer cancel()
 	ctx, err = queryContext(ctx, aiFlagPurpose)
 	if err != nil {
 		return err
@@ -983,6 +1030,30 @@ func chatMCPArgs() []string {
 	}
 	if aiFlagChatWorkbench > 0 {
 		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiFlagChatWorkbench, 10))
+	}
+	return append(args, configScopeArgs()...)
+}
+
+// configScopeArgs hands this process's --config and --workspace to a child
+// `watchtower` (the chat's MCP server), so it reads the same workspace's
+// database and host; an absolute default is left out. The child starts in
+// another folder, so a relative config path — a relative
+// WATCHTOWER_CONFIG_PATH default included — is joined to this process's
+// working folder; an absolute one goes as given (never cleaned: through a
+// symlink, "a/link/.." is not "a"). --workspace is a name, not a path.
+func configScopeArgs() []string {
+	var args []string
+	if flagConfig != "" && (flagConfig != defaultConfigPath() || !filepath.IsAbs(flagConfig)) {
+		path := flagConfig
+		if !filepath.IsAbs(path) {
+			if cwd, err := os.Getwd(); err == nil {
+				path = filepath.Join(cwd, path)
+			}
+		}
+		args = append(args, "--config", path)
+	}
+	if flagWorkspace != "" {
+		args = append(args, "--workspace", flagWorkspace)
 	}
 	return args
 }

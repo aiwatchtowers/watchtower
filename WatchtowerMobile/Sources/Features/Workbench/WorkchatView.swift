@@ -37,9 +37,18 @@ struct WorkchatView: View {
     @State private var doneDisclosure = WorkchatAgents.DoneDisclosure.automatic
     @State private var startingSession = false
     @State private var openSession: SessionRoute?
+    /// Opens the hand-over sheet; nil while the tower offers no hand-over (an older Mac, or Watchman has the session).
+    private let handOver: (() -> Void)?
 
-    init(replica: WorkbenchReplicaModel, sessionID: Int64, store: ReplicaStore, requester: SessionChatRequester) {
+    init(
+        replica: WorkbenchReplicaModel,
+        sessionID: Int64,
+        store: ReplicaStore,
+        requester: SessionChatRequester,
+        handOver: (() -> Void)? = nil
+    ) {
         self.replica = replica
+        self.handOver = handOver
         _chat = State(initialValue: Self.chatModel(sessionID: sessionID, store: store, requester: requester))
     }
 
@@ -94,7 +103,7 @@ struct WorkchatView: View {
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
         }
         .navigationDestination(item: $openSession) { route in
-            Self(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+            SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
         }
         .sheet(isPresented: $showsAgents) {
             if let model {
@@ -393,7 +402,7 @@ struct WorkchatView: View {
 
     private func menu(_ session: TerminalSessionState, targetID: Int64?) -> some View {
         Menu {
-            ForEach(WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID), id: \.self) { item in
+            ForEach(WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID, handsOver: handOver != nil), id: \.self) { item in
                 Button(item.title, systemImage: item.systemImage, role: item == .stop ? .destructive : nil) { run(item) }
             }
         } label: {
@@ -411,6 +420,7 @@ struct WorkchatView: View {
         case .interrupt: perform { try await env.sessionInputs.interrupt(sessionID: sessionID) }
         case .report: showsReport = true
         case let .openTarget(id): openTarget = BoardTargetRoute(id: id)
+        case .handToWatchman: handOver?()
         }
     }
 

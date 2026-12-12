@@ -133,7 +133,7 @@ func runAgentsEnable(cmd *cobra.Command, _ []string) error {
 
 // enableAgentAnalytics turns analytics on for a workbench and runs the
 // one-time move of the analytics rows out of watchtower.db (#849); the daemon
-// imports the history. `agents enable` and `watchman learn --start` share it.
+// imports the history.
 func enableAgentAnalytics(cmd *cobra.Command, database *db.DB, al *agentlogdb.DB, alPath string, workbenchID int64) error {
 	if err := database.SetWorkbenchAgentAnalytics(workbenchID, true); err != nil {
 		return err
@@ -310,16 +310,35 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 
 // agentsReportValue is `agents report`'s value: one session's detail when
 // session is set, else the workbench's overview from since (zero = the whole
-// retention) for agent (all, claude or codex). The tuning session's report reads
-// (tuningDeps) call it too, so both read the same JSON.
+// retention) for agent (all, claude or codex), over the workspace's database.
 func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
-	lang := agentreport.LangOf(cfg.Digest.Language)
 	database, al, _, err := openAgentsDBs(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer database.Close()
 	defer al.Close()
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent)
+}
+
+// agentsReportOn is agentsReportValue over database — a handle the caller
+// already holds, opened from any path (`mcp --db-path`) — and the agent
+// analytics file at alPath, which the caller derives from the same logical
+// path it opened (agentlogdb.PathFor), as `agents report` does from the
+// configured one. The tuning session's report reads (tuningDeps) call it
+// with their tool's own database, so both read the same JSON from the same
+// files.
+func agentsReportOn(cfg *config.Config, database *db.DB, alPath string, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	al, err := agentlogdb.Open(alPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer al.Close()
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent)
+}
+
+func agentsReportFrom(cfg *config.Config, database *db.DB, al *agentlogdb.DB, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	lang := agentreport.LangOf(cfg.Digest.Language)
 	if session != "" {
 		det, err := agentreport.BuildSession(database, al, wb, session, now, lang)
 		return nil, det, err

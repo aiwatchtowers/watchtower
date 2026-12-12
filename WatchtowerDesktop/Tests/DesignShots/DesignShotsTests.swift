@@ -72,6 +72,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxListShotFixtures.shots)
     }
 
+    /// The project console's feed alone (#2731 Task 12).
+    func testOrchestratorConsoleShotsRender() throws {
+        try renderShots(OrchestratorConsoleShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)
@@ -80,6 +85,11 @@ final class DesignShotsTests: XCTestCase {
     /// Chat action cards as compact rows alone (spec 2026-12-06-chat-compact-action-cards).
     func testCompactActionCardsShotsRender() throws {
         try renderShots(CompactActionCardsShotFixtures.shots)
+    }
+
+    /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
+    func testWatchmanGoalSheetShotsRender() throws {
+        try renderShots(WatchmanGoalSheetShotFixtures.shots)
     }
 
     func testReviewerShotsRender() throws {
@@ -408,6 +418,11 @@ final class DesignShotsTests: XCTestCase {
         let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
                                   "company-overview-codeOpen-narrow", "company-overview-codePaste"]
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
+    /// The session's Watchman view (#2732): chat, Progress, goal reached.
+    func testWatchmanSessionShotsRender() throws {
+        try renderShots(WatchmanSessionShotFixtures.shots)
     }
 
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.

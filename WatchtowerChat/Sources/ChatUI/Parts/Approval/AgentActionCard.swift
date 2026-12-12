@@ -184,11 +184,17 @@ public struct AgentActionCard: View {
         ActionSummaryLines.summaryLines(for: action)
     }
 
+    /// How far one body line runs. A payload's raw args can run to 4000 characters: bounded, as the phone's card always
+    /// was, but for a Watchman proposal, approved word for word.
+    static func bodyLineLimit(for action: ChatAgentAction) -> Int? {
+        action.argsStored || ChatAgentAction.watchmanTools.contains(action.tool) ? nil : payloadLineLimit
+    }
+
+    static let payloadLineLimit = 12
+
     /// The summary lines the card draws. A payload's empty lines are left out: a daemon one version behind sends no
     /// `args_display` and does not say whether it was clipped, which reads as one empty line. A row draws its lines as
     /// they are.
-    static let payloadLineLimit = 12
-
     static func bodyLines(for action: ChatAgentAction, workbenchName: ((Int64) -> String?)? = nil) -> [String] {
         let lines = ActionSummaryLines.displayLines(for: action, workbenchName: workbenchName)
         return action.argsStored ? lines : lines.filter { !$0.isEmpty }
@@ -333,10 +339,9 @@ public struct AgentActionCard: View {
             }
         } else {
             ForEach(Self.bodyLines(for: action, workbenchName: services.workbenchName), id: \.self) { line in
-                // A payload's raw args can run to 4000 characters: bounded, as the phone's card always was.
                 Text(line)
                     .font(.callout)
-                    .lineLimit(action.argsStored ? nil : Self.payloadLineLimit)
+                    .lineLimit(Self.bodyLineLimit(for: action))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

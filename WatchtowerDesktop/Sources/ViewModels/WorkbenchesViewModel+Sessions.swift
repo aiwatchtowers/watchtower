@@ -90,11 +90,56 @@ extension WorkbenchesViewModel {
         }
     }
 
+    /// The workbench's layout with the sessions Watchman has in their
+    /// Watchman view (spec 2026-12-09-watchman-mode §4). While the arming is
+    /// not read yet it is as it was saved.
     func layout(projectID: Int64) -> WorkspaceLayout {
-        layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+        withWatchman(
+            layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+        )
+    }
+
+    /// Files took another pane's slot: that pane is kept for when its last
+    /// file closes (#2731 §4.1); Files out of both slots, it is dropped.
+    /// Slots, not what is visible: expanding or collapsing a pane replaces
+    /// nothing.
+    private func noteFilesReplacing(old: WorkspaceLayout, new: WorkspaceLayout, projectID: Int64) {
+        let before = old.slots, after = new.slots
+        guard after.contains(.files) else {
+            filesReplacedPanes[projectID] = nil
+            return
+        }
+        guard !before.contains(.files),
+              let replaced = before.first(where: { !after.contains($0) }) else { return }
+        filesReplacedPanes[projectID] = replaced
+    }
+
+    /// The arming moved: each layout saves the Watchman views its reconcile gives. Converted only on read, a
+    /// session's Watchman view fell back to its terminal once the goal was reached — and after a restart — though
+    /// the report stays in that view (spec D12).
+    func keepWatchmanPanes() {
+        for projectID in Set(layouts.keys).union(terminalSessions.keys) {
+            let stored = layouts[projectID]
+                ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+            // The layout keeps what the Watchman view replaced (`handedPanes`): Take back puts it back.
+            let shown = layout(projectID: projectID)
+            if (shown.primary, shown.secondary, shown.expanded, shown.handedPanes)
+                != (stored.primary, stored.secondary, stored.expanded, stored.handedPanes) {
+                setLayout(shown, projectID: projectID)
+            }
+        }
+    }
+
+    private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
+        guard let held = watchman?.heldSessions else { return layout }
+        var layout = layout
+        layout.reconcile(watchmanSessions: held, reached: watchman?.reachedSessions ?? [])
+        return layout
     }
 
     func setLayout(_ layout: WorkspaceLayout, projectID: Int64) {
+        let layout = withWatchman(layout)
+        noteFilesReplacing(old: self.layout(projectID: projectID), new: layout, projectID: projectID)
         layouts[projectID] = layout
         // The ask drawer sits beside its session's terminal: once that
         // session leaves the screen, the drawer (and the stack's highlight)

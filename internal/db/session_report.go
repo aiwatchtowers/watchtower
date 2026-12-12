@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,6 +24,29 @@ type PRState struct {
 	MergedAt    string
 	CheckedAt   string
 }
+
+// PRCacheRef is the workbench_pr_states key of a target's pr value (a
+// number, #number or a pull request URL) and the number, when one can be
+// read: "pr:<n>" with n canonical (#0042 keys as pr:42). A value that holds
+// no number keys by its text, number not Valid. The session report's writer
+// and every reader key by it.
+func PRCacheRef(raw string) (string, sql.NullInt64) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	digits := s
+	if i := strings.LastIndex(s, "/pull/"); i >= 0 {
+		digits = s[i+len("/pull/"):]
+		if j := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }); j >= 0 {
+			digits = digits[:j]
+		}
+	}
+	if n, err := strconv.ParseInt(digits, 10, 64); err == nil && n > 0 {
+		return "pr:" + strconv.FormatInt(n, 10), sql.NullInt64{Int64: n, Valid: true}
+	}
+	return "pr:" + s, sql.NullInt64{}
+}
+
+// BranchCacheRef is the workbench_pr_states key of a branch.
+func BranchCacheRef(branch string) string { return "branch:" + branch }
 
 // LinkSessionTarget records that terminal session sessionID's agent wrote to
 // target targetID: first_at is set on the first link and kept, last_at moves
@@ -136,26 +161,21 @@ func (db *DB) SessionBindings(workbenchID int64) ([]SessionBinding, error) {
 // itself. It writes no link row per leaf: the binding stamp on the session is
 // what takes the subtree's leaves for the progress count.
 func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
+	return db.WithTx(func(tx *sql.Tx) error { return SetSessionTargetTx(tx, sessionID, targetID) })
+}
+
+// SetSessionTargetTx is SetSessionTarget inside the caller's transaction.
+func SetSessionTargetTx(tx *sql.Tx, sessionID int64, targetID sql.NullInt64) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	boundAt := sql.NullString{String: now, Valid: targetID.Valid}
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`UPDATE terminal_sessions SET target_id = ?, target_bound_at = ? WHERE id = ?`,
 		targetID, boundAt, sessionID); err != nil {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
 	}
-	if targetID.Valid {
-		if err := upsertStatusLink(tx, sessionID, targetID.Int64, now); err != nil {
-			return err
-		}
+	if !targetID.Valid {
+		return nil
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
-	}
-	return nil
+	return upsertStatusLink(tx, sessionID, targetID.Int64, now)
 }
 
 // SessionLinkedTargets is the ids of the targets session sessionID's agent

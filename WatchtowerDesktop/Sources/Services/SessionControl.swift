@@ -72,6 +72,24 @@ final class SessionControl {
         return .go
     }
 
+    /// PROJ-16's condition (2) for a phone's line the Mac types itself (the Watchman courier, #2732), asked at each
+    /// try: `workchatLineCheck` for an agent whose capability row `takesLineWhileWorking`, else `lineCheck`, as the
+    /// Workchat and the hub pick; a session gone drops the line. `agent` nil (a kind not known yet) keeps `lineCheck`.
+    func phoneLineGate(
+        agent: @escaping @MainActor () -> AgentKind?,
+        caps: @escaping (AgentKind) -> AgentSessionCaps = AgentSessionCaps.of
+    ) -> SessionLineDelivery.Gate {
+        { [weak self] sessionID in
+            guard let self else { return .drop }
+            let takesWhileWorking = agent().map { caps($0).takesLineWhileWorking } ?? false
+            switch takesWhileWorking ? workchatLineCheck(sessionID) : lineCheck(sessionID) {
+            case .go: return .go
+            case .hold: return .hold
+            case .sessionGone: return .drop
+            }
+        }
+    }
+
     /// Whether the session's agent works now (a turn or background agents).
     func isWorking(_ sessionID: Int64) -> Bool {
         status(sessionID).map(Self.isWorking) ?? false

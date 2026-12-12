@@ -217,9 +217,9 @@ type Deps struct {
 	// Unfinished is the typed phone lines whose end was not stored, shared
 	// by every hub of the process; nil = a set of this hub's own.
 	Unfinished *Unfinished
-	// Tower is the daemon's tower the phone Inbox's inbox_act calls
-	// (inbox.act, as the Mac does over the socket); nil = this hub has no
-	// Inbox, and inbox_act is refused not_supported.
+	// Tower is the daemon's tower that inbox_act and watchman_act call (as
+	// the Mac does over the socket); nil = this hub has no Inbox, and both
+	// are refused not_supported.
 	Tower *tower.Tower
 	// NameSession names a session started from the phone without a target
 	// after its brief (#2720): fire and forget — the hub runs it on its
@@ -227,6 +227,9 @@ type Deps struct {
 	// no naming here (the provisional title stays until the Mac's title
 	// poll names the session).
 	NameSession func(sessionID int64, brief string)
+	// Watchman is what the hand-over to Watchman from the phone runs on; nil
+	// = the watchman_* kinds are refused not_supported.
+	Watchman *WatchmanDeps
 }
 
 // Handlers is the registered handler set: its in-memory state (asks being
@@ -326,8 +329,13 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	for _, k := range startStopKinds {
 		reg(k, h.sessionStartStop)
 	}
+	for kind, fn := range h.watchmanKinds() {
+		reg(kind, fn)
+	}
 	// The phone Inbox: idempotent or not per verb (inboxActOptions).
 	d.Register(inboxActKind, h.inboxAct, inboxActOptions())
+	// Watchman's commands from the phone: idempotent or not per command.
+	d.Register(watchmanActKind, h.watchmanAct, watchmanActOptions())
 	return h
 }
 
