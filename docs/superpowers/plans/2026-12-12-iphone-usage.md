@@ -4,7 +4,7 @@
 
 **Goal:** the hub publishes one `usage` record (Claude/Codex plan limits plus the tower's AI spend for today, 7 days and 30 days), and the iPhone shows it as a line at the top of Inbox, an Apps tile, and a Usage screen.
 
-**Architecture:** a new Go slice source in `internal/hub/slices/sources` reads plan status through `planusage.ReadStatus` and gets spend from a func that `cmd` injects (`buildUsageLLMReport`). It caches the payload for 60 s. The Kit decodes the record and owns all the copy and tone in a pure `UsagePresentation`. The phone reads the replica through a `UsageReplicaModel` (the `CalendarReplicaModel` pattern).
+**Architecture:** a new Go slice source in `internal/hub/slices/sources` reads plan status through `planusage.ReadStatus` and gets spend from a func that `cmd` injects (`buildUsageLLMReport`). It caches the payload for 30 s (half the publisher's full-diff period). The Kit decodes the record and owns all the copy and tone in a pure `UsagePresentation`. The phone reads the replica through a `UsageReplicaModel` (the `CalendarReplicaModel` pattern).
 
 **Tech Stack:** Go 1.26 (hub, `wire`, synctest), Swift (WatchtowerKit, SwiftUI iOS 17, GRDB replica).
 
@@ -21,7 +21,7 @@
 - Stale = `fetched_at` older than 15 minutes, or the tower is away.
 - Read-only: nothing on the phone sends anything to the Mac (D3). Pull-to-refresh re-reads the replica only.
 - Caps: at most 20 limits per provider (the rest counted in `limits_more`); `label` and `plan` at most 80 characters, with a `<field>_clipped` flag.
-- Throttle: rebuild at most once per 60 s (`MinGap`). Tests use a fake clock or synctest, never wall-clock waits.
+- Throttle: rebuild at most once per 30 s (`MinGap`, `FullDiffEvery/2`; changed from 60 s in Task 1 review — a 60 s gap equal to the full-diff period let a change wait two periods). Tests use a fake clock or synctest, never wall-clock waits.
 - No free text from the Mac on the phone: no `last_error`, no error strings, only codes (`spend_error` is a class).
 - Copy (exact): "Usage"; "Not on this Mac yet"; "Off by your organization's policy"; "Limits as of HH:mm"; "Plan limits are off on the Mac"; "Spend unavailable on the Mac"; "Counted since d MMM"; "From <tower> · updated N min ago"; segments "Today", "7 days", "30 days"; spend rows "Watchtower", "Your automations", "Chats", "Workbenches".
 - Public repo: fixtures use `acme` / `Acme Mac` and made-up numbers only.
@@ -72,7 +72,7 @@ type UsageOptions struct {
     PlansEnabled func() (bool, error) // nil = enabled
     Spend        func(ctx context.Context, now time.Time) (UsageSpend, error) // nil = spend_error "unavailable"
     Now          func() time.Time
-    MinGap       time.Duration // 0 = 60 s
+    MinGap       time.Duration // 0 = FullDiffEvery/2 (30 s)
 }
 func Usage(o UsageOptions) hubslices.Source
 
