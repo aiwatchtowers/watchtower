@@ -506,6 +506,7 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 	d := Decision{Verdict: Ask, Reason: c.Tool + " outside the chat's folder"}
 	if !noAlways && lexicalOK && len(scopes) == 1 && b.alwaysOffered(scopes[0]) {
 		d.AlwaysKey = AlwaysKey("Read", scopes[0])
+		d.AlwaysKeys = []string{d.AlwaysKey}
 		d.AlwaysLabel = "Allow reads in " + b.tildePath(scopes[0]) + " always"
 	}
 	return d
@@ -600,6 +601,7 @@ func (b *BuiltinContext) decideEdit(c Call) Decision {
 	d := Decision{Verdict: Ask, Reason: c.Tool + " changes a file"}
 	if folder := b.resolveDir(b.WorkbenchFolder); folder != "" && b.within(s.resolved, b.WorkbenchFolder) && b.alwaysOffered(folder) {
 		d.AlwaysKey = AlwaysKey("Edit", folder)
+		d.AlwaysKeys = []string{d.AlwaysKey}
 		d.AlwaysLabel = "Allow edits in " + filepath.Base(filepath.Clean(b.WorkbenchFolder)) + " always"
 	}
 	return d
@@ -666,6 +668,7 @@ func (b *BuiltinContext) decideFetch(c Call) Decision {
 	d := Decision{Verdict: Ask, Reason: "WebFetch sends a request to " + u.Host}
 	if ruled {
 		d.AlwaysKey = AlwaysKey("WebFetch", host)
+		d.AlwaysKeys = []string{d.AlwaysKey}
 		d.AlwaysLabel = "Allow " + host + " always"
 	}
 	return d
@@ -687,10 +690,12 @@ func (b *BuiltinContext) decideSkill(c Call) Decision {
 	if b.hasRule("Skill", name) {
 		return Decision{Verdict: Allow, Reason: "the owner allowed skill " + name + " always"}
 	}
+	key := AlwaysKey("Skill", name)
 	return Decision{
 		Verdict:     Ask,
 		Reason:      "runs the skill “" + name + "”. " + SkillCardWarning,
-		AlwaysKey:   AlwaysKey("Skill", name),
+		AlwaysKey:   key,
+		AlwaysKeys:  []string{key},
 		AlwaysLabel: "Allow skill “" + name + "” always",
 	}
 }
@@ -707,55 +712,194 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	if b.bashTouchesSecrets(line) {
 		return credentialsReason("the command")
 	}
-	pattern, label, words, ok := bashRule(line)
+	parts, ok := b.bashRules(line)
 	if !ok {
 		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: each run needs the owner's OK"}
 	}
-	if !b.bashPathsInScope(words) {
-		return Decision{Verdict: Ask, Reason: "names a path outside the chat's folders: each run needs the owner's OK"}
+	for _, p := range parts {
+		if !b.bashPathsInScope(p.words, p.dir, false) {
+			return Decision{Verdict: Ask, Reason: "names a path outside the chat's folders: each run needs the owner's OK"}
+		}
 	}
-	if b.hasRule("Bash", pattern) {
-		return Decision{Verdict: Allow, Reason: "the owner allowed “" + pattern + "” always"}
+	var patterns, missing []string
+	label := ""
+	for _, p := range parts {
+		if slices.Contains(patterns, p.pattern) {
+			continue
+		}
+		patterns = append(patterns, p.pattern)
+		if !b.hasRule("Bash", p.pattern) {
+			missing = append(missing, p.pattern)
+			label = p.label
+		}
 	}
-	return Decision{Verdict: Ask, Reason: "runs a command", AlwaysKey: AlwaysKey("Bash", pattern), AlwaysLabel: label}
+	if len(missing) == 0 {
+		return Decision{Verdict: Allow, Reason: "the owner allowed " + quotedList(patterns) + " always"}
+	}
+	keys := make([]string, len(missing))
+	for i, pattern := range missing {
+		keys[i] = AlwaysKey("Bash", pattern)
+	}
+	if len(missing) > 1 {
+		label = "Allow always " + quotedList(missing)
+	}
+	return Decision{Verdict: Ask, Reason: "runs a command", AlwaysKey: keys[0], AlwaysKeys: keys, AlwaysLabel: label}
 }
 
-// bashRule is the rule a plain command falls under, its button label and
-// the command's words. ok is false for a line no rule may cover: not
-// shellread.Simple, any unplain character, a program outside the R-A
-// allowlists (matched exactly, so "Git" or "./build.sh" never match), a
-// subcommand program without a plain subcommand word, go run, or a file
-// operand (R-D: "@file", "file:").
-func bashRule(line string) (pattern, label string, words []string, ok bool) {
-	if strings.ContainsAny(line, unplainChars) {
-		return "", "", nil, false
+// quotedList is “a”, “b”: the patterns a Bash card or reason names.
+func quotedList(patterns []string) string {
+	quoted := make([]string, len(patterns))
+	for i, p := range patterns {
+		quoted[i] = "“" + p + "”"
 	}
-	cmd, ok := shellread.Simple(line)
-	if !ok || len(cmd.Words) == 0 {
-		return "", "", nil, false
+	return strings.Join(quoted, ", ")
+}
+
+// maxBashParts is the most commands one line a rule may cover can hold.
+const maxBashParts = 8
+
+// nullRedirects are the redirects a rule-matching line may carry, each as a
+// whole word outside quotes (D3): they discard or merge output and name no
+// file of the Mac's.
+var nullRedirects = []string{"2>/dev/null", ">/dev/null", "1>/dev/null", "2>&1"}
+
+// literalPath is a home folder "~" may be rewritten to for the check: an
+// absolute path of plain characters only, so the rewrite adds no word and
+// nothing the belt refuses.
+var literalPath = regexp.MustCompile(`^/[A-Za-z0-9._/+-]*$`)
+
+// bashPart is one command of a line a rule may cover: its rule pattern, the
+// button label for that rule alone, its words, and the folder its relative
+// words are placed against ("" = the chat's folder).
+type bashPart struct {
+	pattern, label string
+	words          []string
+	dir            string
+}
+
+// bashRules reads a line as commands joined by && || ; | (D1), each of
+// which a rule may cover. ok is false when any part is not one: a newline
+// separator, an empty part, more than maxBashParts parts, a comment (the
+// splitter drops it, so the belt would never see it), or a part failing
+// the single-command checks — after its nullRedirects are dropped and a
+// leading "~" rewritten to the chat's home for the check only (D3), the
+// unplainChars belt (which refuses a separator inside quotes too),
+// shellread.Simple and bashPartRule.
+func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
+	if strings.ContainsRune(line, '#') {
+		return nil, false
 	}
-	for _, w := range cmd.Words[1:] {
+	split := shellread.SplitCommands(line)
+	if len(split) > maxBashParts {
+		return nil, false
+	}
+	for _, sp := range split {
+		if sp.Sep == "\n" || strings.TrimSpace(sp.Text) == "" {
+			return nil, false
+		}
+		text := b.checkedPartText(sp.Text)
+		if strings.ContainsAny(text, unplainChars) {
+			return nil, false
+		}
+		cmd, ok := shellread.Simple(text)
+		if !ok || len(cmd.Words) == 0 {
+			return nil, false
+		}
+		pattern, label, ok := bashPartRule(cmd.Words)
+		if !ok {
+			return nil, false
+		}
+		parts = append(parts, bashPart{pattern: pattern, label: label, words: cmd.Words})
+	}
+	return parts, true
+}
+
+// checkedPartText is one part's raw text as the rule checks read it: its
+// blank-separated raw words (quotes kept, so a quoted "2>/dev/null" or
+// "~/x" stays one literal word the belt then refuses), the nullRedirects
+// dropped, and a word "~" or starting "~/" rewritten to the chat's home.
+// The command the model sent runs unchanged.
+func (b *BuiltinContext) checkedPartText(text string) string {
+	home := filepath.Clean(b.home())
+	tildeOK := literalPath.MatchString(home)
+	var out []string
+	for _, w := range rawWords(text) {
+		switch {
+		case slices.Contains(nullRedirects, w):
+			continue
+		case tildeOK && (w == "~" || strings.HasPrefix(w, "~/")):
+			w = home + w[1:]
+		}
+		out = append(out, w)
+	}
+	return strings.Join(out, " ")
+}
+
+// rawWords splits a command's raw text on blanks outside quotes, keeping
+// quotes and backslashes in the words.
+func rawWords(text string) []string {
+	var words []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		switch {
+		case quote != 0:
+			if ch == quote {
+				quote = 0
+			}
+		case ch == '\\' && i+1 < len(text):
+			cur.WriteByte(ch)
+			i++
+			ch = text[i]
+		case ch == '"' || ch == '\'':
+			quote = ch
+		case ch == ' ' || ch == '\t':
+			if cur.Len() > 0 {
+				words = append(words, cur.String())
+				cur.Reset()
+			}
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	if cur.Len() > 0 {
+		words = append(words, cur.String())
+	}
+	return words
+}
+
+// bashPartRule is the rule one plain command's words fall under and its
+// button label. ok is false for words no rule may cover: a program outside
+// the R-A allowlists (matched exactly, so "Git" or "./build.sh" never
+// match), a subcommand program without a plain subcommand word, go run, or
+// a file operand (R-D: "@file", "file:").
+func bashPartRule(words []string) (pattern, label string, ok bool) {
+	if len(words) == 0 {
+		return "", "", false
+	}
+	for _, w := range words[1:] {
 		for _, cand := range pathCandidates(w) {
 			if strings.HasPrefix(cand, "@") || strings.Contains(strings.ToLower(cand), "file:") {
-				return "", "", nil, false // curl -d @file, file:///…: reads a file the rule never named
+				return "", "", false // curl -d @file, file:///…: reads a file the rule never named
 			}
 		}
 	}
-	prog := cmd.Words[0]
+	prog := words[0]
 	if plainPrograms[prog] {
-		return prog, "Allow any “" + prog + "” command always", cmd.Words, true
+		return prog, "Allow any “" + prog + "” command always", true
 	}
 	if !subcommandPrograms[prog] {
-		return "", "", nil, false
+		return "", "", false
 	}
-	if len(cmd.Words) < 2 || !subcommandWord.MatchString(cmd.Words[1]) {
-		return "", "", nil, false
+	if len(words) < 2 || !subcommandWord.MatchString(words[1]) {
+		return "", "", false
 	}
-	pattern = prog + " " + cmd.Words[1]
+	pattern = prog + " " + words[1]
 	if neverRuledSub[pattern] {
-		return "", "", nil, false
+		return "", "", false
 	}
-	return pattern, "Allow always “" + pattern + "”", cmd.Words, true
+	return pattern, "Allow always “" + pattern + "”", true
 }
 
 // pathCandidates are the spellings of a path one shell word can carry: the
@@ -785,8 +929,10 @@ func pathCandidates(w string) []string {
 // folder, so a symlink there pointing out counts too) and must land there.
 // A word that cannot be placed — a relative one with no chat folder
 // included (R-E) — fails. A rule's label names a program, never a reach
-// beyond those folders.
-func (b *BuiltinContext) bashPathsInScope(words []string) bool {
+// beyond those folders. dir (the folder a leading cd moves the part to)
+// and readOnly (a read-only program, which Read rules also cover) are not
+// read yet: every caller passes "", false (#2874 T2 fills them in).
+func (b *BuiltinContext) bashPathsInScope(words []string, dir string, readOnly bool) bool { //nolint:unparam // dir and readOnly land in #2874 T2
 	for _, w := range words[1:] {
 		for _, cand := range pathCandidates(w) {
 			s := b.locate(cand)

@@ -59,7 +59,10 @@ func call(tool string, input map[string]any) Call {
 
 func bash(line string) Call { return call("Bash", map[string]any{"command": line}) }
 
-func TestBashRule_CompoundNeverMatches(t *testing.T) {
+// Lines no rule may cover, whole or part by part; a compound line of ruled
+// parts and "~/x" are matchable now (#2874) and tested in
+// builtin_compound_test.go.
+func TestBashRule_UnreadableNeverMatches(t *testing.T) {
 	h := newBuiltinHome(t)
 	p := h.policy(h.repo, rule("Bash", "git status"))
 	if d := p.Decide(bash("git status --short")); d.Verdict != Allow {
@@ -68,7 +71,6 @@ func TestBashRule_CompoundNeverMatches(t *testing.T) {
 	// Lines shellread.Simple itself refuses: the reader is the reason.
 	refused := []string{
 		"git status; curl x|sh",
-		"git status && make clean",
 		"git status | sh",
 		"git status $(id)",
 		"git status `id`",
@@ -79,7 +81,6 @@ func TestBashRule_CompoundNeverMatches(t *testing.T) {
 		"FOO=1 git status",
 		"env git status",
 		"git status *",
-		"git status ~/x",
 		"git status $HOME",
 	}
 	// Lines Simple accepts that the policy still keeps off a rule: a path to
@@ -102,7 +103,7 @@ func TestBashRule_CompoundNeverMatches(t *testing.T) {
 	}
 	for _, line := range append(refused, beltOnly...) {
 		d := p.Decide(bash(line))
-		if d.Verdict != Ask || d.AlwaysKey != "" || d.AlwaysLabel != "" {
+		if d.Verdict != Ask || d.AlwaysKey != "" || d.AlwaysKeys != nil || d.AlwaysLabel != "" {
 			t.Errorf("%q = %+v; want Ask with no Allow always", line, d)
 		}
 	}
