@@ -1,0 +1,41 @@
+{
+  "claims": [
+    {
+      "id": "db-encryption",
+      "status": "planned",
+      "trigger": "(?i)encrypt(ed|ion)?\\s+(at rest|database)"
+    },
+    {
+      "id": "sealed-sync",
+      "status": "available",
+      "source": "docs/guide/concepts/privacy.md",
+      "phrase": "end-to-end encrypted",
+      "trigger": "(?i)end[- ]to[- ]end|ciphertext"
+    },
+    {
+      "id": "nightwatch-enclave",
+      "status": "planned",
+      "trigger": "(?i)attest(ed|ation)|enclave"
+    },
+    {
+      "id": "relay-iphone",
+      "status": "available",
+      "source": "docs/guide/concepts/privacy.md",
+      "trigger": "(?i)relay.{0,40}(available|isn.t in|not in|coming|ships)"
+    }
+  ],
+  "tags": {
+    "where.chapters[0].paragraphs[1]": "db-encryption",
+    "where.security[1].title": "db-encryption",
+    "where.security[1].line": "db-encryption",
+    "where.callouts.db.facts[1]": "db-encryption",
+    "where.chapters[2].paragraphs[1]": "sealed-sync",
+    "where.callouts.icloud.facts[2]": "sealed-sync",
+    "where.chapters[2].comparison[0].points[2]": "sealed-sync",
+    "where.security[2].title": "sealed-sync",
+    "where.security[2].line": "sealed-sync",
+    "catalog.modules[18].under_the_hood": "sealed-sync",
+    "where.chapters[3].paragraphs[2]": "nightwatch-enclave",
+    "where.callouts.night.facts[2]": "nightwatch-enclave"
+  }
+}
