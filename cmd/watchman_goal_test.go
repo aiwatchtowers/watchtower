@@ -707,3 +707,21 @@ func TestWatchmanGoalDraft_AllowedUnderAgent(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, `"goal"`)
 }
+
+// A hand-over file's drafted_criteria marks only the criteria the draft wrote.
+func TestWatchmanArm_HandOverFileDraftedCriteria(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	chooseReviews(t, wb)
+	chooseMerge(t, wb)
+	target := plainTarget(t, wb)
+	s1, _ := armSession(t, wb, "claude", target, false)
+	tid := strconv.FormatInt(target, 10)
+	file := instructionFile(t, `{"target_id": `+tid+`, "goal": "ship it", "criteria": ["drafted", "typed"], "revision": 0,
+		"drafted_from": `+tid+`, "drafted_criteria": ["drafted"]}`)
+	_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--hand-over-file", file)
+	require.NoError(t, err, out)
+	assert.Equal(t, 1, countIn(t, `SELECT COUNT(*) FROM watchman_criterion_events e JOIN watchman_criteria c ON c.id = e.criterion_id
+		WHERE e.target_id = `+tid+` AND c.text = 'drafted' AND e.evidence LIKE '%"drafted"%'`))
+	assert.Equal(t, 0, countIn(t, `SELECT COUNT(*) FROM watchman_criterion_events e JOIN watchman_criteria c ON c.id = e.criterion_id
+		WHERE e.target_id = `+tid+` AND c.text = 'typed' AND e.evidence LIKE '%"drafted"%'`))
+}

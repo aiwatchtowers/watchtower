@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,6 +96,10 @@ type SetRequest struct {
 	// owner_edit events of its criteria (DraftedFromEvidence); anything else
 	// is ignored.
 	DraftedFrom int64
+	// DraftedCriteria are the criteria the draft wrote (trimmed on use): only
+	// those carry the draft mark, not one the owner typed next to them. Nil
+	// (a client older than the list) marks every new criterion.
+	DraftedCriteria []string
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -277,17 +282,26 @@ func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	if err := setGoal(tx, r, goal, now); err != nil {
 		return Goal{}, err
 	}
-	opened := "[]"
-	if r.Revision == 0 && r.DraftedFrom != 0 && r.DraftedFrom == r.TargetID {
-		opened = draftedFromEvidence(r.TargetID)
-	}
-	if err := setCriteria(tx, r.TargetID, criteria, opened, now); err != nil {
+	if err := setCriteria(tx, r.TargetID, criteria, r.openedEvidence, now); err != nil {
 		return Goal{}, fmt.Errorf("setting the criteria of target %d: %w", r.TargetID, err)
 	}
 	if err := MarkJudgeDue(tx, r.TargetID, now); err != nil {
 		return Goal{}, err
 	}
 	return GetTx(context.Background(), tx, r.TargetID)
+}
+
+// openedEvidence is the evidence of a new criterion's owner_edit event: the
+// draft mark for a criterion of a new goal drafted from its own target, when
+// the draft wrote it.
+func (r SetRequest) openedEvidence(text string) string {
+	if r.Revision != 0 || r.DraftedFrom == 0 || r.DraftedFrom != r.TargetID {
+		return "[]"
+	}
+	if r.DraftedCriteria != nil && !slices.ContainsFunc(r.DraftedCriteria, func(c string) bool { return strings.TrimSpace(c) == text }) {
+		return "[]"
+	}
+	return draftedFromEvidence(r.TargetID)
 }
 
 // setGoal is the compare-and-set of the goal row on r.Revision.
@@ -363,8 +377,8 @@ func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) erro
 }
 
 // setCriteria replaces the list; a new criterion's owner_edit event carries
-// evidence (JSON) opened.
-func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened string, now time.Time) error {
+// the evidence (JSON) opened gives for its text.
+func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened func(text string) string, now time.Time) error {
 	// Out of the way of UNIQUE (target_id, pos); what stays negative is gone
 	// from the list.
 	if _, err := tx.Exec(`UPDATE watchman_criteria SET pos = -1 - pos WHERE target_id = ?`, targetID); err != nil {
@@ -392,7 +406,7 @@ func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened string, n
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, evidence, by)
-			VALUES (?, ?, ?, 'open', ?, 'owner_edit')`, targetID, id, stamp(now), opened); err != nil {
+			VALUES (?, ?, ?, 'open', ?, 'owner_edit')`, targetID, id, stamp(now), opened(text)); err != nil {
 			return err
 		}
 	}

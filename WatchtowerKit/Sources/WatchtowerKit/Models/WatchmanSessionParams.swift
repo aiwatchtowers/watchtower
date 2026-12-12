@@ -18,10 +18,13 @@ public struct WatchmanHandOverParams: ActionParams {
     /// The target whose draft filled the sheet; nil when the goal was typed. The tower notes it on a new goal of that
     /// same target only ("drafted from #N"); an older tower ignores it.
     public var draftedFrom: Int64?
+    /// The criteria sent that the draft wrote, with `draftedFrom`: only these carry the draft's mark, not one the
+    /// owner typed beside them. An older tower ignores it and marks every new criterion.
+    public var draftedCriteria: [String]?
 
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
-        case goal, criteria, revision, autoMerge, reviews, draftedFrom
+        case goal, criteria, revision, autoMerge, reviews, draftedFrom, draftedCriteria
     }
 }
 
@@ -38,10 +41,12 @@ public struct WatchmanGoalEditParams: ActionParams {
     public let autoMerge: String?
     /// The target the draft of a legacy session's first goal was written from, as on a hand-over; nil otherwise.
     public var draftedFrom: Int64?
+    /// The criteria sent that the draft wrote, as on a hand-over.
+    public var draftedCriteria: [String]?
 
     enum CodingKeys: String, CodingKey {
         case targetID = "targetId"
-        case goal, criteria, revision, autoMerge, draftedFrom
+        case goal, criteria, revision, autoMerge, draftedFrom, draftedCriteria
     }
 }
 

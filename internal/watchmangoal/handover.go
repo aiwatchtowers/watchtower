@@ -94,6 +94,8 @@ type HandOverRequest struct {
 	// DraftedFrom is the target whose draft filled the sheet, 0 = typed or
 	// drafted from a session without a target (SetRequest.DraftedFrom).
 	DraftedFrom int64
+	// DraftedCriteria are the criteria the draft wrote (SetRequest.DraftedCriteria).
+	DraftedCriteria []string
 }
 
 type HandOverResult struct {
@@ -292,7 +294,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 			return err
 		}
 		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy,
-			Revision: r.Revision, DraftedFrom: r.DraftedFrom}, now); err != nil {
+			Revision: r.Revision, DraftedFrom: r.DraftedFrom, DraftedCriteria: r.DraftedCriteria}, now); err != nil {
 			return err
 		}
 		if r.AutoMerge != nil {

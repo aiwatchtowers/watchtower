@@ -507,6 +507,21 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(phone.last.params["drafted_from"])
     }
 
+    func testSendsOnlyTheDraftsCriteriaAsDrafted() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        phone.model.openHandOver(targetText: "Export")
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        phone.model.receiveApplied(phone.action(result: [
+            "target_id": .integer(318), "goal": .string("Drafted"), "criteria": .array([.string("A"), .string("B")])
+        ]))
+        form.criteria = [.init(text: "A"), .init(text: "Mine")]
+        await phone.submit()
+        XCTAssertEqual(phone.last.params["drafted_from"], .integer(318))
+        XCTAssertEqual(phone.last.params["drafted_criteria"], .array([.string("A")]), "Mine is the owner's, not the draft's")
+    }
+
     func testDraftForAnotherTargetOrLateIsDropped() async throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record())

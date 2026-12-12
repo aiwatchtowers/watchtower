@@ -157,3 +157,33 @@ func TestDecisions_LinesWithTheirFeedback(t *testing.T) {
 	assert.Len(t, decisions(t, d, target, 1), 1)
 	assert.Empty(t, decisions(t, d, newTarget(t, d, wb, 0), 50))
 }
+
+// A sheet the draft filled where the owner typed one more criterion: only the
+// criteria the draft wrote carry the draft mark (DraftedCriteria); a request
+// without the list (an older client) marks every new criterion as before.
+func TestHistory_DraftedOnlyTheDraftsCriteria(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	g, err := setAt(d, SetRequest{TargetID: target, Goal: "ship it", Criteria: []string{"a", "typed"}, By: "owner_ui",
+		DraftedFrom: target, DraftedCriteria: []string{" a ", "gone"}}, testNow)
+	require.NoError(t, err)
+	h, drafted := history(t, d, target)
+	assert.Equal(t, target, drafted)
+	assert.Equal(t, target, h[g.Criteria[0].ID][0].DraftedFrom)
+	assert.Zero(t, h[g.Criteria[1].ID][0].DraftedFrom, "a criterion the owner typed is not the draft's")
+
+	old := newTarget(t, d, wb, 0)
+	g, err = setAt(d, SetRequest{TargetID: old, Goal: "ship it", Criteria: []string{"a", "b"}, By: "owner_ui", DraftedFrom: old}, testNow)
+	require.NoError(t, err)
+	h, _ = history(t, d, old)
+	for _, c := range g.Criteria {
+		assert.Equal(t, old, h[c.ID][0].DraftedFrom, "criterion %q", c.Text)
+	}
+
+	none := newTarget(t, d, wb, 0)
+	_, err = setAt(d, SetRequest{TargetID: none, Goal: "ship it", Criteria: []string{"typed"}, By: "owner_ui",
+		DraftedFrom: none, DraftedCriteria: []string{}}, testNow)
+	require.NoError(t, err)
+	_, drafted = history(t, d, none)
+	assert.Zero(t, drafted, "an empty list marks nothing")
+}

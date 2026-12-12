@@ -334,7 +334,9 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   shows it, after a relaunch too (the outbox row); a refusal shows the hub's sentence with **Dismiss**. The record's
   judgement wins over the phone's own. The task detail adds **Serves** (the criteria with their marks, each opening
   its detail) and **Changes** (PR or branch, `+a −d`, commits); the criterion detail adds **History**; the hand-over
-  sheet tags a drafted goal **drafted from #N** and sends `drafted_from`. **In chat** does not scroll to the line.
+  sheet tags a drafted goal **drafted from #N** and sends `drafted_from` with `drafted_criteria` (the sent criteria the
+  draft wrote: only those get the mark; without the list, from an older phone, every new criterion does). **In chat**
+  does not scroll to the line.
 
 ## Watchman mode: the goal, the hand-over and the judge (#2732, migration 00224)
 

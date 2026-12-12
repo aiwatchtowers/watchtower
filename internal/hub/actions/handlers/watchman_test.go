@@ -640,6 +640,27 @@ func TestHubWatchmanGoalEdit_DraftedFrom(t *testing.T) {
 	}
 }
 
+// drafted_criteria narrows the draft mark to the criteria the draft wrote: one
+// the owner typed beside them is not the draft's. A malformed list is refused.
+func TestHubWatchmanGoalEdit_DraftedCriteria(t *testing.T) {
+	e := newWatchmanSessionEnv(t)
+	target := e.handOver()
+	if _, err := e.db.Exec(`DELETE FROM watchman_goals WHERE target_id = ?`, target); err != nil {
+		t.Fatal(err)
+	}
+	bad := goalOf(target, 0)
+	bad["drafted_from"], bad["drafted_criteria"] = target, "Tests pass"
+	wantOutcome(t, e.act("watchman_goal_edit", e.sid, bad), wire.StatusFailed, reasonInvalidParams)
+	params := goalOf(target, 0)
+	params["criteria"] = []string{"Tests pass", "Typed by hand"}
+	params["drafted_from"], params["drafted_criteria"] = target, []string{"Tests pass"}
+	wantOutcome(t, e.act("watchman_goal_edit", e.sid, params), wire.StatusApplied, "")
+	if got := e.scalar(`SELECT group_concat(c.text) FROM watchman_criterion_events e JOIN watchman_criteria c ON c.id = e.criterion_id
+		WHERE e.target_id = ? AND e.by = 'owner_edit' AND e.evidence LIKE '%"drafted"%'`, target); got != "Tests pass" {
+		t.Errorf("drafted criteria: %q", got)
+	}
+}
+
 // An instruction edit writes the session's instruction and nothing of its
 // goal: the revision, reached_at and the judge's due time stay, so another
 // editor of the goal is not refused as stale. A session taken back gets none.
