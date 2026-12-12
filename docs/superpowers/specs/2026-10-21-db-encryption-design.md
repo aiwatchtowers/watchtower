@@ -101,7 +101,10 @@ local data on a move to a new Mac.
   the C sources; the output is still static C plus system frameworks. Notarization does not change.
 - **`.goreleaser.yaml`** builds `CGO_ENABLED=0` for darwin+linux × amd64/arm64. No workflow, Makefile
   target or `/release` step invokes it. **It is deleted.** There is no Linux or Intel release binary any
-  more: the CLI is the Mac app's companion, and its key lives in the Mac Keychain. The `brews` tap entry
+  more: the CLI is the Mac app's companion, and its key lives in the Mac Keychain. *Superseded since:* the Go
+  hub (phase 2) ships a native Linux CLI tarball for headless hub hosts, built on Linux runners against
+  OpenSSL (`scripts/build-linux.sh`, `.github/workflows/linux-build.yml`); goreleaser stays deleted. Its
+  databases follow O1 (§5.6). The `brews` tap entry
   goes with it (confirm the tap is unused before deleting).
 - **Ubuntu CI jobs** (Go Test, race shards, lint, code index) build the same fork against OpenSSL
   (`libssl-dev` is on the runner image; an explicit `apt-get install` keeps that from breaking quietly).
@@ -260,6 +263,12 @@ keep today's sizes.
 From Stage 2, `db.Open` on a path that does not exist creates the key (§5.2) and an encrypted file, and
 so does `OpenSidecar` for `agentlog.db`. Existing plaintext files keep opening as plaintext until Stage 3.
 The opener decides per file: no sidecar means plaintext, `kind` picks the provider.
+
+**Linux (O1, open; this text assumes (a)).** `internal/dbkey` has no provider off darwin, so on Linux
+`db.Open` and `OpenSidecar` create plaintext files and never write a sidecar; an encrypted file with a
+`mac` sidecar copied onto Linux is refused with the §5.4 sentence. Tested by a `!darwin` test that a new
+workspace is plaintext with no `dbkey.json`, run on the Linux CI job. *If (b):* the `dev` provider is used
+on Linux as on an unsigned darwin build.
 
 ### 5.7 `watchtower db shell`
 
@@ -529,7 +538,7 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
     "OSStatus <n>"; **Try Again**, **Report a Problem…** (the app's existing item), **Quit**.
 - **Start fresh confirm** (alert over the key screen). Title "Start fresh?"; message "Your current
   database is kept as an unreadable file and Watchtower starts empty. Accounts need to be connected
-  again."; **Start Fresh** (destructive, default) and **Cancel**.
+  again."; **Start Fresh** (destructive) and **Cancel** (default), as in the Forget confirm: one Enter never sets the database aside.
 - **Enter recovery phrase sheet.** Title "Enter your recovery phrase"; a monospace field, hint "24
   letters and digits, in six groups of four"; **Cancel**, **Unlock** (disabled until the input normalizes
   to a phrase). Working: a spinner and "Unlocking…", the field disabled, Cancel and Unlock hidden. Wrong
@@ -548,8 +557,7 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
 - **Forget confirm** (alert). Title "Forget the recovery phrase?"; message "The recovery file is deleted
   from this Mac. Copies of your Watchtower folder made earlier still open with the old phrase.";
   **Forget** (destructive) and **Cancel** (default).
-- **Prepare sheet.** Title "Prepare to move to a new Mac" in every state. Intro: the text drawn in the
-  mockups (5a), plus "This replaces your current recovery phrase; the old one stops working with this
+- **Prepare sheet.** Title "Prepare to move to a new Mac" in every state. Intro: "Use Migration Assistant to move from this Mac to the new one: it carries your Watchtower data and your account sign-ins. Your database stays locked to this Mac until you enter a recovery phrase on the new one. Keep the phrase somewhere safe even if you're not moving: it also opens a copy of your folder if this Mac stops working. Move Mac to Mac: Time Machine backups don't include Watchtower's data. Your iPhone needs to be paired again after the move." and, in secondary text, "Anyone with this phrase and a copy of your Watchtower folder can read your data.", plus "This replaces your current recovery phrase; the old one stops working with this
   Mac's file." when a file exists; **Cancel** and **Create Recovery Phrase** / **Replace Recovery
   Phrase**. Working: a spinner, no buttons. Phrase: the phrase in six monospace groups, "Write it down or
   save it in your password manager. Watchtower can't show it again.", **Copy** (its label reads
@@ -635,7 +643,8 @@ the owner made.
 - **No plaintext export or `db decrypt`.** Support uses `db shell`, and downgrades are fixed forward.
 - **No database split.** Session state stays in `watchtower.db`; the spike showed hooks are fine.
 - **The phone and the hub sidecar stay unkeyed**; they already hold sealed data.
-- **No Linux or Intel release binary.** goreleaser is deleted rather than ported to cgo cross-builds.
+- **No Intel release binary, and no keyed Linux databases.** goreleaser is deleted rather than ported to
+  cgo cross-builds; the native Linux CLI of the Go hub keeps plaintext databases (O1 (a)).
 - **No full `sqlite3` clone**: about six dot-commands.
 - **No lease lock** (§7).
 - **No key broker or socket** unless gate G1/G4 fails.
@@ -740,8 +749,17 @@ means the local-only data (boards, asks, chats, automations, transcripts, memory
 - (b) Delete it after unlock.
 
 **Recommendation: (a).** The phrase still opens any older copy of the folder, so deleting the file
-removes the insurance without retiring the phrase. *If (b):* step 7 of the unlock flow (§5.8) deletes
+removes the insurance without retiring the phrase. *If (b):* a new step after step 6 of the unlock flow (§5.8) deletes
 the file and the success text changes.
+
+**O10. Who writes the Keychain.**
+- (a) Only Go: the CLI creates, unlocks and forgets keys under `dbkey.lock`; the Desktop runs the CLI for
+  them and only reads keys (and the recovery file's header).
+- (b) Both sides write, each under the same flock.
+
+**Recommendation: (a).** One writer means one lock discipline and one fixture direction (Go makes, Swift
+reads), which G6 checked. *If (b):* the Swift side gets the create/unlock code and the fixture runs both
+ways; Tasks 11, 12 and 14 grow.
 
 ## 13. Decisions
 
@@ -749,7 +767,7 @@ the file and the success text changes.
 |---|---|
 | SQLCipher in stages (option A of the spike #602) | owner, spike review |
 | Q1 (a) dev key file; Q2 (a) keep the SE wrap; Q3 (a) manual only; Q4 (a) list `.bak` copies in the Stage 3 notice | owner, ask #483 (2026-10-21) |
-| Stage 2 gate G1, G3, G4, G5 passed under the owner's team profile; G2, G6 pending | gate run 2026-12-12, `docs/features/db-encryption.md` |
+| Stage 2 gate G1–G6 passed under the owner's team profile (G2 run by the owner with the screen locked) | gate run 2026-12-12, `docs/features/db-encryption.md` |
 | Moving to a new Mac: Migration Assistant plus a recovery phrase (b2: made on demand in Settings, b1: any time as insurance); the transfer export/import file is dropped | owner, in the session of 2026-12-12 (board #1277, decision recorded on the board) |
-| Only Go writes the Keychain; the Desktop unlocks by running the CLI and reads only the recovery file's header | this revision, follows the plan's rule that one side owns key creation |
-| O1, O2, O3, O4, O6, O7, O9 | open, §12.1, ask #1221 |
+| Only Go writes the Keychain; the Desktop unlocks by running the CLI and reads only the recovery file's header | open, O10 in §12.1 |
+| O1, O2, O3, O4, O6, O7, O9, O10 | open, §12.1 |

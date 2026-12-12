@@ -121,6 +121,9 @@ this plan assumes it passes. "If the gate fails" is near the end.
    - darwin without it → `dev` (`dbkey.dev`, 0600);
    - other platforms → no key: new files stay plaintext. **Owner decision O1**:
      the headless Linux host now ships, which spec §11 did not foresee.
+     Test (Linux CI job): `TestOpen_NewWorkspacePlaintextOffDarwin` — a new
+     workspace's `watchtower.db` and `agentlog.db` start with `SQLite format 3`
+     and no `dbkey.json` is written; a copied `mac` sidecar is refused (spec §5.6).
 6. **The CLI helper bundle:**
    - Path `Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`.
    - `CFBundleIdentifier` is `com.watchtower.desktop.cli`, and the bundle has
@@ -1757,6 +1760,8 @@ Open, answered in ask #1221 (spec §12.1 has the options and what changes on a r
 - **O6 (Task 17).** The raw `cache_size` numbers go on the board and only the
   verdict and sizes into the feature note (spec §10 said "in the plan"; the
   house rule keeps install-derived numbers out of the repo).
+- **O10 (Tasks 7, 11, 12, 14).** Only Go writes the Keychain; the Desktop runs
+  the CLI to unlock (recommended, spec §12.1).
 - **O7 (Tasks 15, 17).** Recommended (b): new installs get, besides the guide
   page, a Learn card and the Settings status line "Recovery phrase: not set up", a
   one-time Home card after onboarding: "Your Watchtower data is locked to this
