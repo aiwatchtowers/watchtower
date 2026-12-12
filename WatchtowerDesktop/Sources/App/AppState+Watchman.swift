@@ -139,8 +139,10 @@ extension AppState {
     ) async -> WatchmanJournalViewModel.CourierOutcome {
         let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
         let agent: @MainActor () -> AgentKind? = { [weak center] in center?.agent(of: sessionID) }
+        let noHeldEvents: (SessionLineDelivery.HeldEvent) -> Void = { _ in }
         let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
-                                              preflight: { _ in await allowed() }, copyingWithoutPaste: false) { _ in }
+                                              preflight: { _ in await allowed() }, copyingWithoutPaste: false,
+                                              onHeldEvent: noHeldEvents)
         if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
         return sent == .typed && delivery.wasCutOff(key) ? .cutOff : .delivered(sent)
     }

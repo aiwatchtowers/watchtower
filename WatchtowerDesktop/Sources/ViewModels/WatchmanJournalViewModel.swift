@@ -751,6 +751,12 @@ final class WatchmanJournalViewModel {
             }
             return false
         }
+        await courierSettle(item, outcome, refused: refused, run: run)
+    }
+
+    /// What the courier's line came to: sent, held for the next sweep, or Not sent with its reason (`refused` is the
+    /// grant re-read's, when that stopped it).
+    private func courierSettle(_ item: WatchmanItem, _ outcome: CourierOutcome, refused: String?, run: Int?) async {
         guard case let .delivered(delivery) = outcome else {
             // Cut off mid-way: maybe in the prompt, maybe not — never stamped sent; the owner looks (#2732 S2).
             return await courierFailed(item.id, WatchmanJournalCopy.cutOff(item.sessionID))

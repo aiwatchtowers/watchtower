@@ -33,7 +33,10 @@ final class WatchmanFeedbackModelTests: XCTestCase {
     private let decision = WatchmanSession.Decision(itemID: 7, messageID: 91, sessionID: 412, question: "Which cache?", choice: "SQLite")
 
     private func row(
-        _ sent: Sent, _ state: PendingAction.State = .pending, message: String? = nil, delivery: Delivery? = nil,
+        _ sent: Sent,
+        _ state: PendingAction.State = .pending,
+        message: String? = nil,
+        delivery: Delivery? = nil,
         result: [String: JSONValue]? = nil
     ) -> PendingAction {
         PendingAction(
