@@ -7,10 +7,10 @@ import XCTest
 /// (`internal/hub/slices/sources/testdata/usage_tower.json`) decodes as is.
 final class UsageSnapshotTests: XCTestCase {
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent() // WatchtowerKitTests
-        .deletingLastPathComponent() // Tests
-        .deletingLastPathComponent() // WatchtowerKit
-        .deletingLastPathComponent() // repository root
+        .deletingLastPathComponent() // drops this file's name: now Tests/WatchtowerKitTests/
+        .deletingLastPathComponent() // now WatchtowerKit/Tests/
+        .deletingLastPathComponent() // now WatchtowerKit/
+        .deletingLastPathComponent() // now the repository root
         .appendingPathComponent("internal/hub/slices/sources/testdata/usage_tower.json")
 
     private func fixture() throws -> UsageSnapshot {

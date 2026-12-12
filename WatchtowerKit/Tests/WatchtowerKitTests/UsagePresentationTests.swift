@@ -75,9 +75,9 @@ final class UsagePresentationTests: XCTestCase {
     }
 
     private func snapshot(
-        _ plans: [Plan], enabled: Bool = true, spend: UsageSnapshot.Spend?? = .none
+        _ plans: [Plan], enabled: Bool = true, spend: UsageSnapshot.Spend?? = .none, generated: Date? = nil
     ) -> UsageSnapshot {
-        UsageSnapshot(generatedAt: at(14, 0), plansEnabled: enabled, plans: plans,
+        UsageSnapshot(generatedAt: generated ?? at(14, 0), plansEnabled: enabled, plans: plans,
                       spend: spend ?? self.spend, spendError: "")
     }
 
@@ -357,5 +357,98 @@ final class UsagePresentationTests: XCTestCase {
         XCTAssertEqual(try meta(19_200_000, calls: 3_424), "19.2M tokens · 3424 calls")
         XCTAssertEqual(try meta(999_960, calls: 2), "1M tokens · 2 calls")
         XCTAssertEqual(try meta(512, calls: 2), "512 tokens · 2 calls")
+    }
+
+    // MARK: - Fix round 1
+
+    func testPolicyOffWinsOverACachedSnapshot() {
+        // F14: the replica may still hold the record the hub published before workbench_only.
+        let s = snapshot([claude(fetched: at(13, 58)), codex(fetched: at(13, 58))])
+        let policy = context(policyOff: true)
+        XCTAssertNil(line(s, policy))
+        XCTAssertEqual(tile(s, policy).0, "Off by your organization's policy")
+        XCTAssertEqual(tile(s, policy).1, .normal)
+    }
+
+    func testUnpricedTodayKeepsTheLine() {
+        let unpriced = UsageSnapshot.Spend(ledgerSince: nil, periods: [period(cost: nil)])
+        let plansOff = snapshot([], enabled: false, spend: unpriced)
+        assertLine(plansOff, nil, "◔ AI today 214 calls · no price", .normal)
+        let noNumbers = snapshot([unavailable("claude", "not_fetched")], spend: unpriced)
+        XCTAssertEqual(tile(noNumbers).0, "AI today 214 calls")
+        assertLine(snapshot([claude(fetched: at(13, 58)), codex(fetched: at(13, 58))], spend: unpriced),
+                   nil, "◔ Claude 5h 42% · week 61% · Codex 18% · today 214 calls · no price", .normal)
+        // No calls and no price: nothing to say about today.
+        let idle = UsageSnapshot.Period(period: "today", costUsd: nil, tokens: 0, calls: 0,
+                                        watchtower: nil, ownAutomations: nil, chats: nil, workbenches: nil)
+        let empty = snapshot([unavailable("claude", "not_fetched")],
+                             spend: UsageSnapshot.Spend(ledgerSince: nil, periods: [idle]))
+        XCTAssertNil(line(empty))
+        XCTAssertEqual(tile(empty).0, "No numbers yet")
+    }
+
+    func testYesterdaysSpendIsNotToday() {
+        let built = at(23, 50, day: 11)
+        let afterMidnight = context(now: at(0, 5))
+        let spendOnly = snapshot([unavailable("claude", "not_fetched")], generated: built)
+        XCTAssertNil(line(spendOnly, afterMidnight))
+        XCTAssertEqual(tile(spendOnly, afterMidnight).0, "No numbers yet")
+        let withPlans = snapshot([claude(fetched: at(23, 58, day: 11)), codex(fetched: at(23, 58, day: 11))],
+                                 generated: built)
+        assertLine(withPlans, afterMidnight, "◔ Claude 5h 42% · week 61% · Codex 18%", .normal)
+        // Before midnight the same record still says today.
+        assertLine(withPlans, context(now: at(23, 59, day: 11)),
+                   "◔ Claude 5h 42% · week 61% · Codex 18% · today $3.20", .normal)
+        // The screen keeps the periods.
+        XCTAssertNotNil(UsagePresentation.spendCard(withPlans, period: "today", afterMidnight))
+    }
+
+    func testStaleTileUsesTheLineNumber() {
+        // A stale Codex whose will_hit window is not its highest: line and tile both say 33 %.
+        let s = snapshot([claude(fetched: at(13, 58)),
+                          codex(fetched: at(13, 40), week: 33, projection: "will_hit", hitAt: at(16, 0))])
+        assertLine(s, nil, "◔ Claude 5h 42% · week 61% · Codex 33% as of 13:40 · today $3.20", .normal)
+        XCTAssertEqual(tile(s).0, "Claude 61% · Codex 33% as of 13:40")
+    }
+
+    func testMostRestrictivePicksTheEarliestHit() {
+        let codex = Plan(provider: "codex", state: "ok", fetchedAt: at(13, 58), limits: [
+            Limit(key: "a", label: "5 hours", windowMins: 300, percent: 20, resetsAt: at(17, 10),
+                  projectionState: "will_hit", hitAt: at(16, 50)),
+            Limit(key: "b", label: "5 hours · Spark", windowMins: 300, percent: 10, resetsAt: at(17, 10),
+                  projectionState: "will_hit", hitAt: at(15, 0)),
+            Limit(key: "c", label: "Weekly", windowMins: 10_080, percent: 30, resetsAt: at(11, 0, day: 17))
+        ])
+        let s = snapshot([claude(fetched: at(13, 58)), codex])
+        assertLine(s, nil, "◔ Claude 5h 42% · week 61% · Codex 10% · today $3.20", .warning)
+        XCTAssertEqual(tile(s).0, "Claude 61% · Codex 10%")
+    }
+
+    func testCountedSinceFollowsTheSnapshotDay() {
+        // Built on 12 Dec, read on 15 Dec: the 7-day window starts 5 Dec (from the build), so a ledger
+        // from 6 Dec is younger; counted from "now" it would start 8 Dec and say nothing.
+        let s = snapshot([], spend: UsageSnapshot.Spend(ledgerSince: at(8, 0, day: 6), periods: [period("7d")]))
+        let later = context(now: at(14, 0, day: 15))
+        XCTAssertEqual(UsagePresentation.spendCard(s, period: "7d", later)?.countedSince, "Counted since 6 Dec")
+    }
+
+    func testElapsedResetIsLeftOutOfTheLine() {
+        let s = snapshot([claude(fetched: at(13, 58), session: 100, reset: at(13, 30)), codex(fetched: at(13, 58))])
+        assertLine(s, nil, "◔ Claude 5h 100% · Codex 18%", .critical)
+    }
+
+    func testReachedSecondaryLimitNamesItselfAndDrivesTheTile() {
+        let plan = Plan(provider: "claude", state: "ok", fetchedAt: at(13, 58), limits: [
+            session(42, reset: at(16, 30)),
+            Limit(key: "weekly_all", label: "Weekly", windowMins: 10_080, percent: 61, resetsAt: at(9, 0, day: 14),
+                  primary: true),
+            Limit(key: "weekly_scoped:opus", label: "Weekly · Opus", windowMins: 10_080, percent: 100,
+                  resetsAt: at(9, 0, day: 14))
+        ])
+        let s = snapshot([plan, codex(fetched: at(13, 58))])
+        assertLine(s, nil, "◔ Claude Weekly · Opus 100% · resets Mon 09:00 · Codex 18%", .critical)
+        let tile = tile(s)
+        XCTAssertEqual(tile.0, "Claude 100% · Codex 18%")
+        XCTAssertEqual(tile.1, .critical)
     }
 }

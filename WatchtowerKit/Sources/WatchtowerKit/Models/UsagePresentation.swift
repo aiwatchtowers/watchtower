@@ -87,13 +87,14 @@ public enum UsagePresentation {
 
     // MARK: - Inbox line and Apps tile
 
-    /// The Inbox line; nil = no line (no snapshot, or nothing to say).
+    /// The Inbox line; nil = no line (no snapshot, the organization's policy
+    /// is off, or nothing to say).
     public static func inboxLine(_ s: UsageSnapshot?, _ c: UsageContext) -> (text: String, tone: UsageTone)? {
-        guard let s else { return nil }
+        guard let s, !c.policyOff else { return nil }
         let shown = shownPlans(s)
         if shown.isEmpty {
-            guard let today = todayCost(s) else { return nil }
-            return ("◔ AI today \(money(today))", .normal)
+            guard let today = todayText(s, c, line: true) else { return nil }
+            return ("◔ AI today \(today)", .normal)
         }
         let fresh = shown.filter { !isStale($0, c) }
         if fresh.isEmpty {
@@ -107,8 +108,8 @@ public enum UsagePresentation {
             if isStale(plan, c) {
                 parts.append("\(shortForm(plan)) as of \(time(plan.fetchedAt ?? s.generatedAt, c))")
             } else if let reached = reachedLimit(plan) {
-                var part = "\(name(plan)) \(window(reached)) \(reached.percent)%"
-                if let reset = reached.resetsAt { part += " · resets \(time(reset, c))" }
+                var part = "\(name(plan)) \(reachedName(reached, in: plan)) \(reached.percent)%"
+                if let reset = reached.resetsAt, reset > c.now { part += " · resets \(clock(reset, c))" }
                 parts.append(part)
             } else if plan.provider == claude || !claudeFresh {
                 parts.append(longForm(plan))
@@ -116,29 +117,27 @@ public enum UsagePresentation {
                 parts.append("\(name(plan)) \(mostRestrictive(plan, c.now)?.percent ?? 0)%")
             }
         }
-        if !anyReached, let today = todayCost(s) { parts.append("today \(money(today))") }
+        if !anyReached, let today = todayText(s, c, line: true) { parts.append("today \(today)") }
         return ("◔ " + parts.joined(separator: " · "), tone(fresh, c.now))
     }
 
     /// The Apps tile's subtitle, in the Inbox line's tone.
     public static func tileSubtitle(_ s: UsageSnapshot?, _ c: UsageContext) -> (text: String, tone: UsageTone) {
-        guard let s else {
-            return (c.policyOff ? "Off by your organization's policy" : "Not on this Mac yet", .normal)
-        }
+        if c.policyOff { return ("Off by your organization's policy", .normal) }
+        guard let s else { return ("Not on this Mac yet", .normal) }
         let shown = shownPlans(s)
         if shown.isEmpty {
             if !s.plansEnabled { return ("Plan limits are off on the Mac", .normal) }
-            if let today = todayCost(s) { return ("AI today \(money(today))", .normal) }
+            if let today = todayText(s, c, line: false) { return ("AI today \(today)", .normal) }
             return ("No numbers yet", .normal)
         }
         let fresh = shown.filter { !isStale($0, c) }
         if fresh.isEmpty { return ("Limits as of \(time(oldestFetch(shown, s), c))", .stale) }
         let parts = shown.map { plan in
-            let percent = plan.provider == claude
-                ? plan.limits.filter(\.primary).map(\.percent).max() ?? shortPercent(plan)
-                : mostRestrictive(plan, c.now)?.percent ?? 0
-            let part = "\(name(plan)) \(percent)%"
-            return isStale(plan, c) ? "\(part) as of \(time(plan.fetchedAt ?? s.generatedAt, c))" : part
+            if isStale(plan, c) {
+                return "\(shortForm(plan)) as of \(time(plan.fetchedAt ?? s.generatedAt, c))"
+            }
+            return "\(name(plan)) \(tilePercent(plan, c.now))%"
         }
         return (parts.joined(separator: " · "), tone(fresh, c.now))
     }
@@ -198,7 +197,8 @@ public enum UsagePresentation {
             if p.costIsEstimate { meta += " · partly estimated" }
         }
         var since: String?
-        if let ledgerSince = spend.ledgerSince, let start = periodStart(period, c), ledgerSince > start {
+        if let ledgerSince = spend.ledgerSince, let start = periodStart(period, from: s.generatedAt, c),
+           ledgerSince > start {
             since = "Counted since \(format("d MMM", ledgerSince, c))"
         }
         let rows = [
@@ -249,11 +249,27 @@ public enum UsagePresentation {
         return primaries.first ?? p.limits.first { $0.percent >= 100 }
     }
 
-    /// The first limit at 100 %, else a drawable will_hit, else the highest percent.
+    /// The first limit at 100 %, else the drawable will_hit with the earliest
+    /// hit (as the Mac ranks them), else the highest percent.
     private static func mostRestrictive(_ p: UsageSnapshot.Plan, _ now: Date) -> UsageSnapshot.Limit? {
         p.limits.first { $0.percent >= 100 }
-            ?? p.limits.first { willHit($0, now) }
+            ?? p.limits.filter { willHit($0, now) }.min { ($0.hitAt ?? .distantFuture) < ($1.hitAt ?? .distantFuture) }
             ?? p.limits.max { $0.percent < $1.percent }
+    }
+
+    /// A fresh provider's tile number: a reached limit's percent first, so the
+    /// number agrees with the red tone; else Claude's highest primary window
+    /// and Codex's most restrictive limit.
+    private static func tilePercent(_ p: UsageSnapshot.Plan, _ now: Date) -> Int {
+        if let reached = reachedLimit(p) { return reached.percent }
+        return p.provider == claude ? shortPercent(p) : mostRestrictive(p, now)?.percent ?? 0
+    }
+
+    /// How the 100 % form names a reached limit: its window ("5h", "week") when
+    /// it is a primary one or the provider marks none (Codex); its own label
+    /// otherwise, so a reached "Weekly · Opus" never reads like Claude's week.
+    private static func reachedName(_ l: UsageSnapshot.Limit, in p: UsageSnapshot.Plan) -> String {
+        l.primary || !p.limits.contains(where: \.primary) ? window(l) : l.label
     }
 
     /// "<Provider> N%": the highest percent of the primary limits, or of all
@@ -333,8 +349,17 @@ public enum UsagePresentation {
 
     // MARK: - Formats
 
-    private static func todayCost(_ s: UsageSnapshot) -> Double? {
-        s.spend?.periods.first { $0.period == "today" }?.costUsd
+    /// Today's spend for the line ("$3.20", or "214 calls · no price" when no
+    /// call had a price) and the tile ("$3.20" or "214 calls"). nil without
+    /// calls, or when the snapshot was built on an earlier day than `now`:
+    /// its "today" is not today any more.
+    private static func todayText(_ s: UsageSnapshot, _ c: UsageContext, line: Bool) -> String? {
+        guard c.calendar.isDate(s.generatedAt, inSameDayAs: c.now),
+              let today = s.spend?.periods.first(where: { $0.period == "today" }) else { return nil }
+        if let cost = today.costUsd { return money(cost) }
+        guard today.calls > 0 else { return nil }
+        let calls = "\(today.calls) \(plural(today.calls, "call"))"
+        return line ? calls + " · no price" : calls
     }
 
     private static func money(_ value: Double) -> String {
@@ -359,16 +384,21 @@ public enum UsagePresentation {
 
     private static func resetText(_ l: UsageSnapshot.Limit, _ c: UsageContext) -> String? {
         guard let reset = l.resetsAt, reset > c.now else { return nil }
-        let sameDay = c.calendar.isDate(reset, inSameDayAs: c.now)
-        return "Resets " + format(sameDay ? "HH:mm" : "EEE HH:mm", reset, c)
+        return "Resets " + clock(reset, c)
     }
 
-    /// The first moment a period counts: today's midnight, or 7/30 days back.
-    private static func periodStart(_ period: String, _ c: UsageContext) -> Date? {
+    /// "16:30" later today, "Mon 09:00" on a later day.
+    private static func clock(_ date: Date, _ c: UsageContext) -> String {
+        format(c.calendar.isDate(date, inSameDayAs: c.now) ? "HH:mm" : "EEE HH:mm", date, c)
+    }
+
+    /// The first moment a period counts, from when the Mac built it: that
+    /// day's midnight, or 7/30 days back.
+    private static func periodStart(_ period: String, from built: Date, _ c: UsageContext) -> Date? {
         switch period {
-        case "today": c.calendar.startOfDay(for: c.now)
-        case "7d": c.now.addingTimeInterval(-7 * 86_400)
-        case "30d": c.now.addingTimeInterval(-30 * 86_400)
+        case "today": c.calendar.startOfDay(for: built)
+        case "7d": built.addingTimeInterval(-7 * 86_400)
+        case "30d": built.addingTimeInterval(-30 * 86_400)
         default: nil
         }
     }
@@ -378,11 +408,31 @@ public enum UsagePresentation {
     }
 
     private static func format(_ pattern: String, _ date: Date, _ c: UsageContext) -> String {
+        formatters.string(pattern, date, c.calendar)
+    }
+
+    private static let formatters = FormatterCache()
+}
+
+/// DateFormatters by pattern, calendar and time zone: building one costs more
+/// than formatting, and the line and tile are drawn on every replica change.
+/// DateFormatter is not Sendable, so the cache keeps them behind a lock and
+/// formats under it too.
+private final class FormatterCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cache: [String: DateFormatter] = [:]
+
+    func string(_ pattern: String, _ date: Date, _ calendar: Calendar) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = "\(pattern)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
+        if let formatter = cache[key] { return formatter.string(from: date) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = c.calendar
-        formatter.timeZone = c.calendar.timeZone
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
         formatter.dateFormat = pattern
+        cache[key] = formatter
         return formatter.string(from: date)
     }
 }
