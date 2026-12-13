@@ -268,14 +268,45 @@ func payingPhones(active transport.Kind, acct *relayv1.AccountState, known bool,
 	return out
 }
 
+// apnsFailures is the linked phones' APNs refusals (device id to reason and
+// the time APNs first gave it, to the minute) the account state carries, with
+// payingPhones' rules: empty off the relay, nil (unknown) on the relay while
+// no account state is known. A phone with no refusal is absent.
+func apnsFailures(active transport.Kind, acct *relayv1.AccountState, known bool, devices []state.Device) map[string]ApnsFailure {
+	out := map[string]ApnsFailure{}
+	if active != transport.KindRelay {
+		return out
+	}
+	if !known {
+		return nil
+	}
+	failed := map[string]*relayv1.SlotHolder{}
+	for _, p := range acct.GetPhones() {
+		if p.GetPushFailure() != "" {
+			failed[p.GetPhoneDeviceId()] = p
+		}
+	}
+	for _, d := range devices {
+		if p, ok := failed[d.RelayDeviceID]; ok && d.RelayDeviceID != "" {
+			f := ApnsFailure{Reason: p.GetPushFailure()}
+			if ms := p.GetPushFailureAt(); ms > 0 {
+				f.At = rfc3339(time.UnixMilli(ms).Truncate(time.Minute))
+			}
+			out[d.ID] = f
+		}
+	}
+	return out
+}
+
 // relayFacts is the running hub's relay indicators for the status: the
-// relay's health (nil without a relay), the paying phones (nil: unknown) and
-// the phones whose mailbox is full. devicesRead false (the linked phones
-// could not be read) keeps the mailbox flags and leaves paying unknown.
-func (h *hubRuntime) relayFacts(devices []state.Device, devicesRead bool) (*RelayHealth, []string, []string) {
+// relay's health (nil without a relay), the paying phones (nil: unknown), the
+// phones whose mailbox is full and the APNs refusals (nil: unknown).
+// devicesRead false (the linked phones could not be read) keeps the mailbox
+// flags and leaves paying and the refusals unknown.
+func (h *hubRuntime) relayFacts(devices []state.Device, devicesRead bool) (*RelayHealth, []string, []string, map[string]ApnsFailure) {
 	rt := h.relayT()
 	if h.health == nil || rt == nil {
-		return nil, []string{}, []string{}
+		return nil, []string{}, []string{}, map[string]ApnsFailure{}
 	}
 	var connected bool
 	if c, ok := rt.(connectedReporter); ok {
@@ -294,5 +325,6 @@ func (h *hubRuntime) relayFacts(devices []state.Device, devicesRead bool) (*Rela
 	if a, ok := rt.(accountKnower); ok {
 		acct, known = a.KnownAccountState()
 	}
-	return &health, payingPhones(h.tr.Kind(), acct, known && devicesRead, devices), full
+	return &health, payingPhones(h.tr.Kind(), acct, known && devicesRead, devices), full,
+		apnsFailures(h.tr.Kind(), acct, known && devicesRead, devices)
 }

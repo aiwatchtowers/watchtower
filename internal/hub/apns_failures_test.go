@@ -1,0 +1,137 @@
+package hub
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"watchtower/internal/hub/transport"
+	"watchtower/internal/hub/transport/relay/relayv1"
+)
+
+// failAt is 14:05:37 on some day, in Unix ms.
+var failAt = time.Date(2026, 12, 1, 14, 5, 37, 0, time.UTC)
+
+func TestStatusApnsFailures(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newHealthRig(t)
+		acct := &relayv1.AccountState{Phones: []*relayv1.SlotHolder{
+			{PhoneDeviceId: g.phones[0].RelayDeviceID, Paying: true, PushFailure: "BadEnvironmentKeyInToken", PushFailureAt: failAt.UnixMilli()},
+			{PhoneDeviceId: g.phones[1].RelayDeviceID, Paying: true},
+		}}
+		want := map[string]ApnsFailure{g.phones[0].ID: {Reason: "BadEnvironmentKeyInToken", At: "2026-12-01T14:05:00Z"}}
+		if got := apnsFailures(transport.KindRelay, acct, true, g.phones); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		b, err := json.Marshal(Status{ApnsFailures: want})
+		if err != nil || !strings.Contains(string(b), `"apns_failures":{"`+g.phones[0].ID+`":{"reason":"BadEnvironmentKeyInToken","at":"2026-12-01T14:05:00Z"}}`) {
+			t.Fatalf("status json = %s, %v", b, err)
+		}
+	})
+}
+
+func TestApnsFailuresNullBeforeAccountRead(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newHealthRig(t)
+		if got := apnsFailures(transport.KindRelay, &relayv1.AccountState{}, false, g.phones); got != nil {
+			t.Fatalf("unknown: %#v, want nil", got)
+		}
+		if got := apnsFailures(transport.KindCloudKit, nil, false, g.phones); got == nil || len(got) != 0 {
+			t.Fatalf("off the relay: %#v, want empty", got)
+		}
+		b, err := json.Marshal(Status{}.withLists())
+		if err != nil || !strings.Contains(string(b), `"apns_failures":null`) {
+			t.Fatalf("an unknown map = %s, %v; want null", b, err)
+		}
+	})
+}
+
+// An account state without the field (an old relay) or with no refusal reads
+// as known and empty.
+func TestPushFailureAbsentInAccountState(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newHealthRig(t)
+		acct := &relayv1.AccountState{Phones: []*relayv1.SlotHolder{{PhoneDeviceId: g.phones[0].RelayDeviceID, Paying: true}}}
+		got := apnsFailures(transport.KindRelay, acct, true, g.phones)
+		if got == nil || len(got) != 0 {
+			t.Fatalf("got %#v, want {}", got)
+		}
+		b, _ := json.Marshal(Status{ApnsFailures: got})
+		if !strings.Contains(string(b), `"apns_failures":{}`) {
+			t.Fatalf("json = %s", b)
+		}
+	})
+}
+
+func TestApnsFailuresOnlyLinkedPhones(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newHealthRig(t)
+		acct := &relayv1.AccountState{Phones: []*relayv1.SlotHolder{
+			{PhoneDeviceId: "not-linked", PushFailure: "BadTopic", PushFailureAt: failAt.UnixMilli()},
+			{PhoneDeviceId: "", PushFailure: "BadTopic"},
+		}}
+		if got := apnsFailures(transport.KindRelay, acct, true, g.phones); len(got) != 0 {
+			t.Fatalf("got %v, want none", got)
+		}
+	})
+}
+
+// A phone whose failure reads "" on the next read leaves the map.
+func TestPushFailureClearedOnRecheck(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newHealthRig(t)
+		ph := &relayv1.SlotHolder{PhoneDeviceId: g.phones[0].RelayDeviceID, PushFailure: "BadTopic", PushFailureAt: failAt.UnixMilli()}
+		if got := apnsFailures(transport.KindRelay, &relayv1.AccountState{Phones: []*relayv1.SlotHolder{ph}}, true, g.phones); len(got) != 1 {
+			t.Fatalf("with a failure: %v", got)
+		}
+		ph.PushFailure, ph.PushFailureAt = "", 0
+		if got := apnsFailures(transport.KindRelay, &relayv1.AccountState{Phones: []*relayv1.SlotHolder{ph}}, true, g.phones); got == nil || len(got) != 0 {
+			t.Fatalf("cleared: %#v, want {}", got)
+		}
+	})
+}
+
+// TestPushFailureReadAtStart: a refusal the relay already holds when the
+// hub reads its account state shows in the status without any control, and
+// a refusal changed or cleared at the relay follows through the control.
+func TestPushFailureReadAtStart(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r := startOnRelay(t, false)
+		l := r.link()
+		dev := r.device(t)
+		r.srv.SetPushFailure(dev.RelayDeviceID, "BadEnvironmentKeyInToken", failAt.UnixMilli())
+		r.admit(l)
+		want := ApnsFailure{Reason: "BadEnvironmentKeyInToken", At: rfc3339(failAt.Truncate(time.Minute))}
+		eventually(t, "the failure in the status", func() bool {
+			return r.rec.last().ApnsFailures[dev.ID] == want
+		})
+		r.srv.SetPushFailure(dev.RelayDeviceID, "", 0)
+		eventually(t, "the failure cleared", func() bool {
+			m := r.rec.last().ApnsFailures
+			return m != nil && len(m) == 0
+		})
+	})
+}
+
+func TestReadStatusDeadProcessDropsApnsFailures(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		dir := t.TempDir()
+		b, err := json.Marshal(statusFile{Status: Status{
+			State: StateRunning, ApnsFailures: map[string]ApnsFailure{"A": {Reason: "BadTopic", At: "x"}},
+		}, PID: 0, Run: "gone"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, statusFileName), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := ReadStatus(dir)
+		if err != nil || s.State != StateOff || s.ApnsFailures != nil {
+			t.Fatalf("dead run's status = %+v, %v", s, err)
+		}
+	})
+}

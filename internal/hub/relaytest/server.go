@@ -134,6 +134,7 @@ type Server struct {
 	pairings map[string]pairing            // open pairing slots by id
 	slots    map[string][]string           // phone → the hubs (Macs) its account holds, sorted
 	paying   map[string]bool               // phone → paying; a phone not here pays
+	pushFail map[string]pushFailure        // phone → APNs refusal in its slot holder
 	nextSlot int
 
 	vouches     map[string]map[string]time.Time // phone → hub → when its pending vouch expires
@@ -178,7 +179,7 @@ func start(t testing.TB, inMemory bool) *Server {
 		blobs: map[string][]byte{}, attZone: map[string]string{},
 		pageLimit: 500, ready: make(chan struct{}), opSeen: make(chan struct{}),
 		kinds: map[string]relayv1.DeviceKind{}, pairings: map[string]pairing{},
-		slots: map[string][]string{}, paying: map[string]bool{}, conns: map[string]*conn{}, pending: map[string][]frame{},
+		slots: map[string][]string{}, paying: map[string]bool{}, pushFail: map[string]pushFailure{}, conns: map[string]*conn{}, pending: map[string][]frame{},
 		vouches: map[string]map[string]time.Time{}, vouchNonces: map[string]string{}, now: time.Now, dropAfter: map[string]int{}, mute: map[string]int{},
 	}
 	mux := http.NewServeMux()
@@ -490,6 +491,24 @@ func (s *Server) SetPaying(phone string, paying bool) {
 	s.mu.Unlock()
 }
 
+// pushFailure is a phone's APNs refusal as the account state carries it.
+type pushFailure struct {
+	reason string
+	atMs   int64
+}
+
+// SetPushFailure sets the APNs refusal the account state lists for phone
+// ("" clears it) and sends Control{PUSH_HEALTH_CHANGED} to every hub the
+// phone holds in a slot.
+func (s *Server) SetPushFailure(phone, reason string, atMs int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pushFail[phone] = pushFailure{reason: reason, atMs: atMs}
+	for _, mac := range s.slots[phone] {
+		s.controlLocked(mac, relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED, phone)
+	}
+}
+
 // DropAfterNext makes the next WebSocket request of op run as usual and then
 // cuts its socket before the answer goes out: the client cannot know whether
 // the op ran (it did).
@@ -750,7 +769,7 @@ func (s *Server) accountState(caller string) *relayv1.AccountState {
 	sort.Strings(phones)
 	for _, phone := range phones {
 		if slices.Contains(s.slots[phone], caller) {
-			st.Phones = append(st.Phones, &relayv1.SlotHolder{PhoneDeviceId: phone, Paying: s.pays(phone)})
+			st.Phones = append(st.Phones, &relayv1.SlotHolder{PhoneDeviceId: phone, Paying: s.pays(phone), PushFailure: s.pushFail[phone].reason, PushFailureAt: s.pushFail[phone].atMs})
 		}
 	}
 	return st
