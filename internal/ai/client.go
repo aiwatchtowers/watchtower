@@ -274,7 +274,7 @@ func (c *Client) childEnviron() []string {
 		}
 	}
 	if c.chatGated() {
-		return append(claude.WithoutEnv(base, append(claude.GatedChildEnvDrop, "GIT_OPTIONAL_LOCKS")),
+		return append(claude.WithoutEnv(base, slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"})),
 			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv, claude.GitNoOptionalLocksEnv)
 	}
 	return append(base, "PATH="+claude.RichPATH())

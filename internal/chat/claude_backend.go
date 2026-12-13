@@ -409,7 +409,7 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 func claudeEnv(o ClaudeOptions) []string {
 	env := append(os.Environ(), "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
-	env = claude.WithoutEnv(append(env, o.Env...), append(claude.GatedChildEnvDrop, "GIT_OPTIONAL_LOCKS"))
+	env = claude.WithoutEnv(append(env, o.Env...), slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"}))
 	return append(env, claude.GitNoOptionalLocksEnv)
 }
 
