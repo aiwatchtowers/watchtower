@@ -181,7 +181,7 @@ type cliUsage struct {
 
 // tokens is the envelope's usage as a block, the cache writes split by TTL.
 func (u cliUsage) tokens() llmusage.Tokens {
-	return llmusage.ClaudeTokens(u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
+	return claude.Tokens(u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
 		u.CacheCreation.FiveMin, u.CacheCreation.OneHour, u.OutputTokens)
 }
 
@@ -200,7 +200,7 @@ type cliResponse struct {
 	Error      json.RawMessage `json:"error"`
 	Usage      cliUsage        `json:"usage"`
 	// ModelUsage is the per-model usage the CLI reports, keyed by the
-	// model's full name (llmusage.ModelFromUsage).
+	// model's full name (claude.ModelFromUsage).
 	ModelUsage map[string]json.RawMessage `json:"modelUsage"`
 }
 
