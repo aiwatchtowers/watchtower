@@ -228,8 +228,49 @@ func TestHooks_KeyFailureSaysItsSentence(t *testing.T) {
 				assert.Contains(t, stdout, keySentenceKeyMissing)
 				return
 			}
+			if c.kind == agentkind.Claude && slices.Contains(c.argv, "--pre-tool-use") {
+				// PROJ-13: silent (TestProj13_PreToolUseKeyFailurePrintsNothing).
+				assert.Empty(t, stderr)
+				return
+			}
 			assert.Contains(t, stderr, "watchtower: ", "a hook line")
 			assert.Contains(t, stderr, keySentenceKeyMissing)
+		})
+	}
+}
+
+// TestProj13_PreToolUseKeyFailurePrintsNothing: PROJ-13's PreToolUse ask
+// guard, whose database open meets a key failure (locked, missing, no key
+// source), prints nothing on stdout or stderr and exits 0, as on a missing
+// or locked database: the tool runs.
+func TestProj13_PreToolUseKeyFailurePrintsNothing(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, w keyWorkspace)
+	}{
+		{"locked", func(t *testing.T, w keyWorkspace) {
+			kc := w.macWorkspace(t)
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			withTestKeyStore(t, dbkey.NewStore(kc))
+		}},
+		{"key missing", func(t *testing.T, w keyWorkspace) {
+			kc := w.macWorkspace(t)
+			kc.Wipe()
+			withTestKeyStore(t, dbkey.NewStore(kc))
+		}},
+		{"no key source", func(t *testing.T, w keyWorkspace) {
+			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+			withTestKeyStore(t, nil)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			c.setup(t, w)
+			in := `{"hook_event_name":"PreToolUse","session_id":"sess-1","tool_name":"AskUserQuestion","tool_input":{}}`
+			code, stdout, stderr := execKeyCLI(t, keyHookCmds, in, "workbench", "ask-guard", "--workbench", "1", "--pre-tool-use")
+			assert.Equal(t, 0, code)
+			assert.Empty(t, stdout, "PROJ-13: the tool runs")
+			assert.Empty(t, stderr, "PROJ-13: nothing on stderr")
 		})
 	}
 }
