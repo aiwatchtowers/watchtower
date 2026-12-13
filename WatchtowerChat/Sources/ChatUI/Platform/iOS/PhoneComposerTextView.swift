@@ -306,7 +306,11 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         // the same count is the field's own write (the over-limit link), whatever the marker still says.
         let outside = appliedSerial == wiring.outsideSerial ? .none : wiring.outside
         appliedSerial = wiring.outsideSerial
-        guard shown != display else { return }
+        guard shown != display else {
+            // An outside rewrite clears the undo stack even when the view already shows its text (D12).
+            if case .replace = outside { view.undoManager?.removeAllActions() }
+            return
+        }
         let before = view.selectedRange
         switch outside {
         case .append(let tail) where display == shown + tail && sameDraft:
@@ -319,10 +323,14 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         case .none where sameDraft:
             // The field's own write (the over-limit link taking a label out): undo puts back the text the view
             // showed just before — the latest synced text, so never one from before an outside write — and the
-            // caret it had, so it never lands inside a label (typing there would break the chip).
+            // caret it had, moved to a label's end when it sat inside one (typing there would break the chip).
             let end = NSRange(location: (display as NSString).length, length: 0)
+            let label = wiring.state.wrappedValue.chips.liveRanges(in: shown).first {
+                $0.location < before.location && before.location < NSMaxRange($0)
+            }
+            let caret = label.map { NSRange(location: NSMaxRange($0), length: 0) } ?? before
             apply(display, selection: end, report: false) {
-                $0.undoOutside(to: shown, selection: before, from: display, selection: end)
+                $0.undoOutside(to: shown, selection: caret, from: display, selection: end)
             }
         default:
             // Any other write (a send, a queued message, a refusal putting text back, a draft switch, an outside

@@ -372,6 +372,7 @@ final class ChatComposerPhoneTests: XCTestCase {
                                             inlinePastes: false, canAttach: true, outsideSerial: serial)
         editor.sync()
         XCTAssertEqual(view.text, label)
+        XCTAssertEqual(view.undoManager?.canUndo ?? false, false, "an outside rewrite clears undo even when unseen")
 
         // The field's own write under the same count: the label leaves.
         states.state.display = ""
@@ -379,6 +380,36 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(view.text, "")
         view.undoManager?.undo()
         XCTAssertEqual(view.text, label, "the field's own write is undoable, not taken as the stale rewrite")
+        XCTAssertEqual(view.undoManager?.canUndo ?? false, false, "nothing from before the rewrite replays")
+    }
+
+    /// A caret the owner moved inside the label before the over-limit link took it out comes back at the label's
+    /// end on undo, so typing keeps the chip live (fix round 5).
+    func testPhoneOverLimitAttachUndoSnapsCaretOutOfLabel() async throws {
+        let box = Box()
+        let view = try host(box)
+        let big = (1...40).map { _ in String(repeating: "x", count: 1_000) }.joined(separator: "\n")
+        pasteChip(view, big)
+        let label = view.text ?? ""
+        let length = (label as NSString).length
+
+        box.text = big + " @Anna "
+        XCTAssertTrue(pump { view.text == label + " @Anna " })
+        view.selectedRange = NSRange(location: 5, length: 0)
+        pump()
+
+        let wiring = try XCTUnwrap(try editor(view).wiring)
+        await ChatComposerField.attachOverLimit(state: wiring.state, bound: wiring.bound) { _, _ in true }
+        XCTAssertTrue(pump { view.text == " @Anna " }, view.text)
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, label + " @Anna ")
+        XCTAssertEqual(view.selectedRange, NSRange(location: length, length: 0), "the caret is at the label's end")
+        view.insertText("!")
+        pump()
+        XCTAssertEqual(view.text, label + "! @Anna ")
+        XCTAssertEqual(box.text, big + "! @Anna ", "the label is still a live chip")
     }
 
     /// An outside append (dictation) is one undo step that leaves the owner's typing undoable before it (carry 1).
