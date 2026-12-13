@@ -194,6 +194,9 @@ type ControlAnswer struct {
 	MovesToRelay bool `json:"moves_to_relay,omitempty"`
 	// Request (a sas event) names the waiting request (link.RequestID).
 	Request string `json:"request,omitempty"`
+	// TypingRequested (a sas event): the phone's hello asks to type into
+	// sessions.
+	TypingRequested bool `json:"typing_requested,omitempty"`
 	// At is when a desktop heartbeat was written; UploadID, Status and
 	// TranscriptID a recording job after a claim or finish; AudioPath the
 	// claimed job's audio file (claim only: Desktop never derives it).
@@ -426,7 +429,7 @@ const pairQueue = 64
 // too, when it asked for both codes.
 func (s *supervisor) broadcast(ev link.PairEvent) {
 	a := ControlAnswer{Event: ev.Kind, OK: true, URL: ev.URL, DeviceID: ev.DeviceID, Name: ev.Name, Code: ev.Code, Reason: ev.Reason,
-		MovesToRelay: ev.MovesToRelay, Request: ev.Request}
+		MovesToRelay: ev.MovesToRelay, Request: ev.Request, TypingRequested: ev.TypingRequested}
 	if !ev.ExpiresAt.IsZero() {
 		at := ev.ExpiresAt
 		a.ExpiresAt = &at

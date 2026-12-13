@@ -18,6 +18,10 @@ const (
 	// MetaTransport is the transport the hub runs on, "cloudkit" | "relay"
 	// (adoption writes "cloudkit").
 	MetaTransport = "transport"
+	// MetaPhoneContactAt is the last contact of any phone (RFC 3339), kept
+	// across restarts: the keep-awake's 24-hour window outlives a hub restart
+	// (the Swift hub's sidecar kept it the same way). SavePhoneContacts writes it.
+	MetaPhoneContactAt = "phone_contact_at"
 	// MetaMailboxFullPhones is the device ids (a JSON list, nothing else)
 	// whose relay mailbox refused the hub's write as over quota, until a
 	// write to that phone's mailbox succeeds or the phone is unlinked.

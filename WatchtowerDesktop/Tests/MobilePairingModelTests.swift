@@ -57,7 +57,7 @@ final class MobilePairingModelTests: XCTestCase {
         XCTAssertTrue(model.showsCode, "the QR stays while the phone is awaited")
 
         session.push(#"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827"}"#)
-        await waitUntil("the code") { model.step == .sas(code: "4827", phone: "Phone A") }
+        await waitUntil("the code") { model.step == .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false) }
         XCTAssertEqual(Model.linkQuestion("Phone A"), "Link \u{201C}Phone A\u{201D}?")
 
         model.confirm(true, answering: try XCTUnwrap(model.question))
@@ -67,7 +67,7 @@ final class MobilePairingModelTests: XCTestCase {
         XCTAssertFalse(model.showsCode)
 
         session.push(#"{"event":"linked","device_id":"AAAA0001"}"#)
-        await waitUntil("linked") { model.step == .linked("Phone A") }
+        await waitUntil("linked") { model.step == .linked(phone: "Phone A", deviceID: "AAAA0001") }
         XCTAssertEqual(Model.linkedTitle("Phone A"), "Linked Phone A")
         XCTAssertEqual(Model.linkedDetail, "It shows this Mac's board and sessions now.")
     }
@@ -219,24 +219,24 @@ final class MobilePairingModelTests: XCTestCase {
         let secondYes = #"{"code":"1093","confirm":true,"moves_to_relay":true,"request":"fedcba9876543210"}"#
 
         model.receive(first)
-        XCTAssertEqual(model.step, .sas(code: "4827", phone: "Phone A"))
+        XCTAssertEqual(model.step, .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false))
         XCTAssertEqual(model.question, Model.Question(code: "4827", movesToRelay: false, request: "0123456789abcdef"))
         XCTAssertNil(model.relayMoveWarning)
         let drawnOnFirst = try XCTUnwrap(model.question)
 
         // A changed request before the answer: the new code and warning replace the shown ones.
         model.receive(second)
-        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A"))
+        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false))
         XCTAssertEqual(model.relayMoveWarning, Model.relayMoveWarning("Work Mac"))
 
         // A Link click on the first line that runs after the second arrived answers nothing.
         model.confirm(true, answering: drawnOnFirst)
         XCTAssertTrue(session.sent.isEmpty, "a yes for a request the owner no longer sees")
-        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A"))
+        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false))
 
         // An identical reprint while asking changes nothing and sends nothing.
         model.receive(second)
-        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A"))
+        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false))
         XCTAssertEqual(model.relayMoveWarning, Model.relayMoveWarning("Work Mac"))
         XCTAssertTrue(session.sent.isEmpty)
 
@@ -256,7 +256,7 @@ final class MobilePairingModelTests: XCTestCase {
         // The request changed after Link (code_changed): the new line asks
         // again with its own values. Not a failure.
         model.receive(first)
-        XCTAssertEqual(model.step, .sas(code: "4827", phone: "Phone A"))
+        XCTAssertEqual(model.step, .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false))
         XCTAssertNil(model.relayMoveWarning, "the newest line moves nothing")
         model.confirm(true, answering: try XCTUnwrap(model.question))
         XCTAssertEqual(session.sent, [secondYes, firstYes])
@@ -265,7 +265,7 @@ final class MobilePairingModelTests: XCTestCase {
         model.receive(second)
         let refuseDrawn = try XCTUnwrap(model.question)
         model.receive(first.replacingOccurrences(of: "Phone A", with: "Phone A (renamed)"))
-        XCTAssertEqual(model.step, .sas(code: "4827", phone: "Phone A (renamed)"), "a new name shows")
+        XCTAssertEqual(model.step, .sas(code: "4827", phone: "Phone A (renamed)", deviceID: "AAAA0001", typingRequested: false), "a new name shows")
         model.confirm(false, answering: refuseDrawn)
         XCTAssertEqual(session.sent.count, 2, "a no for a request the owner no longer sees")
         model.confirm(false, answering: try XCTUnwrap(model.question))
@@ -299,13 +299,19 @@ final class MobilePairingModelTests: XCTestCase {
         XCTAssertEqual(model.step, .waiting, "the same question: keep waiting")
 
         model.receive(line("5310", moves: false))
-        XCTAssertEqual(model.step, .sas(code: "5310", phone: "Phone A"), "a new code under the same id asks again")
+        XCTAssertEqual(
+            model.step, .sas(code: "5310", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false),
+            "a new code under the same id asks again"
+        )
         XCTAssertNil(model.relayMoveWarning)
         model.confirm(true, answering: try XCTUnwrap(model.question))
         XCTAssertEqual(model.step, .waiting)
 
         model.receive(line("5310", moves: true))
-        XCTAssertEqual(model.step, .sas(code: "5310", phone: "Phone A"), "a changed move under the same id asks again")
+        XCTAssertEqual(
+            model.step, .sas(code: "5310", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false),
+            "a changed move under the same id asks again"
+        )
         XCTAssertEqual(model.relayMoveWarning, Model.relayMoveWarning("Work Mac"))
         model.confirm(true, answering: try XCTUnwrap(model.question))
         XCTAssertEqual(session.sent, [
@@ -328,7 +334,7 @@ final class MobilePairingModelTests: XCTestCase {
         let yes = #"{"code":"4827","confirm":true,"moves_to_relay":true,"request":""}"#
 
         session.push(line)
-        await waitUntil("the code") { model.step == .sas(code: "4827", phone: "Phone A") }
+        await waitUntil("the code") { model.step == .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false) }
         model.confirm(true, answering: try XCTUnwrap(model.question))
         XCTAssertEqual(session.sent, [yes])
         XCTAssertEqual(model.step, .waiting)
@@ -357,7 +363,7 @@ final class MobilePairingModelTests: XCTestCase {
         model.confirm(false, answering: try XCTUnwrap(model.question))
         XCTAssertEqual(model.step, .waiting)
         model.receive(current) // printed again after code_changed
-        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A"))
+        XCTAssertEqual(model.step, .sas(code: "1093", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false))
         model.confirm(false, answering: try XCTUnwrap(model.question))
         XCTAssertEqual(session.sent, [
             #"{"code":"4827","confirm":false,"moves_to_relay":false,"request":"0123456789abcdef"}"#,
@@ -377,7 +383,7 @@ final class MobilePairingModelTests: XCTestCase {
             await model.start()
             let session = try XCTUnwrap(streamer.sessions.last)
             session.push(sas)
-            await waitUntil("the code") { model.step == .sas(code: "4827", phone: "Phone A") }
+            await waitUntil("the code") { model.step == .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: false) }
             if afterLink {
                 model.confirm(true, answering: try XCTUnwrap(model.question))
                 XCTAssertEqual(model.step, .waiting)
@@ -467,6 +473,21 @@ final class MobilePairingModelTests: XCTestCase {
         model.receive(sas + #","moves_to_relay":true}"#)
         await model.start()
         XCTAssertNil(model.relayMoveWarning, "a new code clears it")
+    }
+
+    /// #2865 (spec 2026-12-12, failure table): the hub closes after `sas`;
+    /// the read-only grants box goes with the code step.
+    func testFailedStepShowsNoGrantBox() async throws {
+        let streamer = FakePairStreamer()
+        let model = makeModel(streamer, clock: Clock(start))
+        await model.start()
+        let session = try XCTUnwrap(streamer.sessions.first)
+        session.push(#"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","typing_requested":true}"#)
+        await waitUntil("the code") { model.grantsPreview != nil }
+        session.end()
+        await waitUntil("failed") { if case .failed = model.step { true } else { false } }
+        XCTAssertNil(model.grantsPreview)
+        XCTAssertNil(model.linkedPhone)
     }
 
     func testTheQRImageScansBackToTheLinkURL() throws {

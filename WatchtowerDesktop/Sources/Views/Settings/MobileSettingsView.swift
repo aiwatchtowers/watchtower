@@ -77,7 +77,7 @@ struct MobileSettingsView: View {
         .task(id: presence) { await model.windowVisibility(presence) }
         .onDisappear { model.disappeared() }
         .sheet(item: Binding(get: { model.pairing }, set: { if $0 == nil { model.pairingDismissed() } })) { sheet in
-            MobilePairingSheet(model: sheet) { model.pairingDismissed() }
+            MobilePairingSheet(model: sheet, settings: model) { model.pairingDismissed() }
                 .task { await sheet.start() }
         }
         .modifier(MobileSettingsDialogs(model: model))
@@ -320,44 +320,10 @@ private struct MobilePhoneRow: View {
                     MobileIndicatorLines(lines: row.indicatorLines)
                 }
             }
-            Grid(alignment: .leading, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.small) {
-                grantRow(Copy.typingLabel(row), requested: row.typingRequested, allowed: row.typing,
-                         onAllow: { model.requestAllow(row) }, onRevoke: { Task { await model.allow(row.id, Copy.typingGrant, false) } })
-                grantRow(Copy.startSessionsLabel(row), requested: false, allowed: row.startSessionsGranted,
-                         enabled: row.typing || row.startSessionsGranted,
-                         onAllow: { model.requestStartSessionsAllow(row) },
-                         onRevoke: { Task { await model.allow(row.id, Copy.startSessionsGrant, false) } })
-                grantRow(Copy.permissionsLabel(row), requested: row.permissionsRequested, allowed: row.permissions,
-                         onAllow: { model.requestPermissionsAllow(row) },
-                         onRevoke: { Task { await model.allow(row.id, Copy.permissionsGrant, false) } })
-                chatRow
-            }
-            .disabled(busy)
+            MobilePhoneGrantsView(model: model, row: row)
         }
         .kitRow(isSelected: false)
         .onHover { hovered = $0 }
-    }
-
-    /// The `chat` grant as a switch (spec 2026-11-15 §5, mockup 4b): on by
-    /// default, so it asks nothing either way.
-    private var chatRow: some View {
-        GridRow(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(Copy.chatTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(Copy.chatCaption)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(Copy.chatTitle, isOn: Binding(get: { row.chat }, set: { on in Task { await model.setChat(row, on) } }))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .gridColumnAlignment(.trailing)
-        }
-        .controlSize(.small)
     }
 
     private var lines: some View {
@@ -381,33 +347,6 @@ private struct MobilePhoneRow: View {
                 .buttonStyle(KitQuietButtonStyle(label: Tone.error))
                 .disabled(busy)
         }
-    }
-
-    private func grantRow(
-        _ label: String,
-        requested: Bool,
-        allowed: Bool,
-        enabled: Bool = true,
-        onAllow: @escaping () -> Void,
-        onRevoke: @escaping () -> Void
-    ) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(requested && !allowed ? Color.accentColor : Color.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Group {
-                if allowed {
-                    Button(Copy.revokeTitle, action: onRevoke)
-                } else {
-                    Button(Copy.allowTitle, action: onAllow)
-                }
-            }
-            .buttonStyle(.kitQuiet)
-            .gridColumnAlignment(.trailing)
-            .disabled(!enabled)
-        }
-        .controlSize(.small)
     }
 }
 
@@ -456,10 +395,13 @@ private struct MobileRecordingsSection: View {
     }
 }
 
-/// The confirmations (Allow… for each grant, Remove…, Discard…) and the rename field.
-private struct MobileSettingsDialogs: ViewModifier {
+/// The Allow… confirmations of a phone's grants (`MobilePhoneGrantsView`),
+/// on the view that shows the grants: Settings → Mobile, or the pairing
+/// sheet over it (a dialog of the view under a sheet would not show).
+struct MobileGrantDialogs: ViewModifier {
     typealias Copy = MobileSettingsModel
     let model: MobileSettingsModel
+    var active = true
 
     // Each action takes the presented value, never `model.pending…`: the
     // dismissal clears that before the confirm runs (#1163).
@@ -467,7 +409,7 @@ private struct MobileSettingsDialogs: ViewModifier {
         content
             .confirmationDialog(
                 Copy.allowQuestion(name: model.pendingAllow?.name ?? Copy.thisPhone),
-                isPresented: Binding(get: { model.pendingAllow != nil }, set: { if !$0 { model.pendingAllow = nil } }),
+                isPresented: Binding(get: { active && model.pendingAllow != nil }, set: { if !$0 { model.pendingAllow = nil } }),
                 presenting: model.pendingAllow
             ) { phone in
                 Button(Copy.allowConfirmTitle) { Task { await model.confirmAllow(phone) } }
@@ -478,7 +420,7 @@ private struct MobileSettingsDialogs: ViewModifier {
             .confirmationDialog(
                 Copy.startSessionsQuestion(name: model.pendingStartSessionsAllow?.name ?? Copy.thisPhone),
                 isPresented: Binding(
-                    get: { model.pendingStartSessionsAllow != nil }, set: { if !$0 { model.pendingStartSessionsAllow = nil } }
+                    get: { active && model.pendingStartSessionsAllow != nil }, set: { if !$0 { model.pendingStartSessionsAllow = nil } }
                 ),
                 presenting: model.pendingStartSessionsAllow
             ) { phone in
@@ -490,7 +432,7 @@ private struct MobileSettingsDialogs: ViewModifier {
             .confirmationDialog(
                 Copy.permissionsQuestion(name: model.pendingPermissionsAllow?.name ?? Copy.thisPhone),
                 isPresented: Binding(
-                    get: { model.pendingPermissionsAllow != nil }, set: { if !$0 { model.pendingPermissionsAllow = nil } }
+                    get: { active && model.pendingPermissionsAllow != nil }, set: { if !$0 { model.pendingPermissionsAllow = nil } }
                 ),
                 presenting: model.pendingPermissionsAllow
             ) { phone in
@@ -499,6 +441,20 @@ private struct MobileSettingsDialogs: ViewModifier {
             } message: { _ in
                 Text(Copy.permissionsMessage)
             }
+    }
+}
+
+/// The confirmations (Allow… for each grant, Remove…, Discard…) and the rename field.
+private struct MobileSettingsDialogs: ViewModifier {
+    typealias Copy = MobileSettingsModel
+    let model: MobileSettingsModel
+
+    // Each action takes the presented value, never `model.pending…`: the
+    // dismissal clears that before the confirm runs (#1163).
+    func body(content: Content) -> some View {
+        content
+            // While the pairing sheet is up, it asks the Allow… questions itself.
+            .modifier(MobileGrantDialogs(model: model, active: model.pairing == nil))
             .confirmationDialog(
                 Copy.removeQuestion(name: model.removeSubject?.name ?? Copy.thisPhone),
                 isPresented: Binding(get: { model.pendingRemove != nil }, set: { if !$0 { model.pendingRemove = nil } }),
@@ -629,7 +585,7 @@ private struct MobileRelayRow: View {
 }
 
 /// Indicator lines in their tones; each wraps.
-private struct MobileIndicatorLines: View {
+struct MobileIndicatorLines: View {
     let lines: [MobileSettingsModel.HubLine]
 
     var body: some View {
