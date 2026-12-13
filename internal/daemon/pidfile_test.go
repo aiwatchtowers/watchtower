@@ -642,3 +642,33 @@ func TestWritePID_CreatesPrivateDirectories(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
+
+// TestRemoveOwnPID: the file goes only while it names this process; a file
+// another daemon claimed, or none at all, is left as it is.
+func TestRemoveOwnPID(t *testing.T) {
+	t.Run("names us", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "daemon.pid")
+		if err := WritePID(path); err != nil {
+			t.Fatal(err)
+		}
+		RemoveOwnPID(path)
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("pid file still there: %v", err)
+		}
+	})
+	t.Run("names another pid", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "daemon.pid")
+		other := fmt.Sprintf("%d %d %s", os.Getpid()+1, time.Now().Unix(), pidFileFormatTag)
+		if err := os.WriteFile(path, []byte(other), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		RemoveOwnPID(path)
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != other {
+			t.Fatalf("a successor's pid file was touched: %q, %v", data, err)
+		}
+	})
+	t.Run("no file", func(t *testing.T) {
+		RemoveOwnPID(filepath.Join(t.TempDir(), "daemon.pid")) // no panic, nothing created
+	})
+}
