@@ -1290,6 +1290,7 @@ final class AppState {
         connectedSourcesRefresh = Task { await refreshConnectedSources() }
         // A re-run may have just added the Meetings goal.
         autoDownloadTranscriptionModel()
+        recordRecoveryPhraseCardKey() // the key this onboarding minted (O7 (b))
     }
 
     /// Re-runs the full launch bootstrap after onboarding completes or is skipped,

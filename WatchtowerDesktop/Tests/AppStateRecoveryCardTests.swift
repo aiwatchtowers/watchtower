@@ -1,0 +1,147 @@
+import Foundation
+import XCTest
+@testable import WatchtowerDesktop
+@testable import WatchtowerCore
+import WatchtowerTestSupport
+
+/// The recovery phrase Home card through AppState (spec §8.1 "Home card",
+/// O7 (b)): onboarding records the key it minted, the card's buttons, and
+/// the route to Settings → System → Database with Prepare. A fake sidecar
+/// and recovery file read; the memory lives in the isolated suite.
+@MainActor
+final class AppStateRecoveryCardTests: XCTestCase {
+    private static let keyA = "0123456789abcdef0123456789abcdef"
+    private static let keyB = "fedcba9876543210fedcba9876543210"
+
+    private var sidecar: DatabaseKeySidecar?
+    private var file = RecoveryFileState.absent
+    /// The card's memory: its own suite, so a second AppState (a relaunch)
+    /// finds what the first one wrote.
+    private var suiteName = ""
+    private var cardDefaults = UserDefaults.standard
+
+    override func setUp() async throws {
+        suiteName = "AppStateRecoveryCardTests-\(UUID().uuidString)"
+        cardDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    }
+
+    override func tearDown() async throws {
+        cardDefaults.removePersistentDomain(forName: suiteName)
+    }
+
+    private static func sidecar(_ keyID: String, _ kind: DatabaseKeySidecar.Kind = .mac) -> DatabaseKeySidecar {
+        DatabaseKeySidecar(format: 1, keyID: keyID, kind: kind, createdAt: "2026-12-14T10:00:00Z", restoredAt: nil)
+    }
+
+    private func makeAppState() -> AppState {
+        let appState = AppState.isolated()
+        appState.databaseKeyRecovery.readSidecar = { [weak self] in self?.sidecar }
+        appState.databaseKeyRecovery.readFile = { [weak self] in self?.file ?? .absent }
+        appState.databaseKeyRecovery.cardStore = RecoveryPhraseCardStore(defaults: cardDefaults)
+        return appState
+    }
+
+    /// Onboarding ends as `leaveOnboardingStep` ends it.
+    private func finishOnboarding(_ appState: AppState) async {
+        appState.completeOnboarding()
+        await appState.stopSidebarCounts()?.value
+    }
+
+    func testOnboardingFinishRecordsEligibleMacKey() async {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA, .dev)
+        await finishOnboarding(appState)
+        XCTAssertNil(appState.databaseKeyRecovery.cardStore.memory.eligibleKeyID, "dev never qualifies")
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard)
+
+        sidecar = Self.sidecar(Self.keyA)
+        await finishOnboarding(appState)
+        XCTAssertEqual(appState.databaseKeyRecovery.cardStore.memory,
+                       RecoveryPhraseCardMemory(eligibleKeyID: Self.keyA, dismissed: false))
+        XCTAssertNotNil(appState.databaseKeyRecovery.homeCard, "shown on a new install")
+
+        // A re-run of onboarding on the same key keeps a dismissed card dismissed.
+        appState.dismissRecoveryPhraseCard()
+        await finishOnboarding(appState)
+        XCTAssertEqual(appState.databaseKeyRecovery.cardStore.memory,
+                       RecoveryPhraseCardMemory(eligibleKeyID: Self.keyA, dismissed: true))
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard)
+    }
+
+    func testStartFreshThenOnboardingShowsCardForNewKey() async throws {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA)
+        await finishOnboarding(appState)
+        appState.dismissRecoveryPhraseCard()
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard)
+
+        // Start fresh, then the onboarding that follows mints key B.
+        appState.databaseKeyFailure = .keyMissing
+        let cli = FakeCLIRunner(stdout: Data(#"{"ok":true,"set_aside":["watchtower.db"]}"#.utf8))
+        appState.startFreshRunner = { cli }
+        await appState.startFreshFromKeyScreen()
+        XCTAssertTrue(appState.needsOnboarding)
+        appState.refreshRecoveryPhraseCard()
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard, "not during onboarding")
+
+        sidecar = Self.sidecar(Self.keyB)
+        file = .absent
+        await finishOnboarding(appState)
+        XCTAssertNotNil(appState.databaseKeyRecovery.homeCard, "a new key shows the card once more")
+        XCTAssertEqual(appState.databaseKeyRecovery.cardStore.memory,
+                       RecoveryPhraseCardMemory(eligibleKeyID: Self.keyB, dismissed: false))
+    }
+
+    func testCreateRoutesToSystemDatabaseWithPrepare() async {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA)
+        await finishOnboarding(appState)
+        var opens = 0
+        appState.openSettingsWindow = { opens += 1 }
+        appState.settingsTab = .general
+
+        appState.createRecoveryPhraseFromHome()
+
+        XCTAssertEqual(appState.settingsTab, .system)
+        XCTAssertTrue(appState.databaseSettingsPrepareRequested)
+        XCTAssertEqual(opens, 1)
+        XCTAssertTrue(appState.databaseKeyRecovery.cardStore.memory.dismissed)
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard, "the card shows once")
+    }
+
+    func testNotNowDismissesForThisKey() async {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA)
+        await finishOnboarding(appState)
+        appState.dismissRecoveryPhraseCard()
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard)
+
+        // A relaunch: a new AppState over the same memory, Home appearing.
+        let relaunched = makeAppState()
+        relaunched.refreshRecoveryPhraseCard()
+        XCTAssertNil(relaunched.databaseKeyRecovery.homeCard, "a relaunch")
+
+        // A re-run of onboarding on the same key.
+        await finishOnboarding(relaunched)
+        XCTAssertNil(relaunched.databaseKeyRecovery.homeCard, "a re-run on the same key")
+
+        // A recovery file made, then forgotten: still hidden.
+        file = .ready(createdAt: "2026-12-15T10:00:00Z")
+        relaunched.refreshRecoveryPhraseCard()
+        XCTAssertNil(relaunched.databaseKeyRecovery.homeCard)
+        file = .absent
+        relaunched.refreshRecoveryPhraseCard()
+        XCTAssertNil(relaunched.databaseKeyRecovery.homeCard, "a forgotten file does not bring it back")
+    }
+
+    /// The card waits for onboarding, and a recovery file hides it.
+    func testCardFollowsTheFile() async {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA)
+        await finishOnboarding(appState)
+        XCTAssertNotNil(appState.databaseKeyRecovery.homeCard)
+        file = .ready(createdAt: "2026-12-15T10:00:00Z")
+        appState.refreshRecoveryPhraseCard()
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard, "making a phrase hides it")
+    }
+}

@@ -20,6 +20,9 @@ final class DatabaseRecoveryCenter: ObservableObject {
     /// Bumped when a create or a forget finishes: the recovery file may have
     /// changed, so Settings reads its lines again. Never carries the phrase.
     @Published private(set) var revision = 0
+    /// Home's Create Recovery Phrase… asked Settings to open the Prepare
+    /// sheet; the Database section answers it once it has read its lines.
+    @Published private(set) var prepareRequested = false
     /// Forget runs; its button is off.
     @Published private(set) var isForgetting = false
     /// Forget's refusal, the CLI's sentence; the confirm shows it again,
@@ -54,6 +57,22 @@ final class DatabaseRecoveryCenter: ObservableObject {
     /// for Done.
     func open(replacing: Bool) {
         state.open(replacing: replacing)
+    }
+
+    /// Sets or withdraws a request to open the Prepare sheet
+    /// (`AppState.openDatabaseSettings(prepare:)`).
+    func requestPrepare(_ requested: Bool) {
+        prepareRequested = requested
+    }
+
+    /// The Database section has read its lines: a pending request opens the
+    /// Prepare sheet when Prepare is offered (a `mac` key that loads), and
+    /// is cleared either way, so it opens at most once.
+    func answerPrepareRequest(_ model: DatabaseSettingsModel?) {
+        guard prepareRequested else { return }
+        prepareRequested = false
+        guard let model, model.showsPrepare else { return }
+        open(replacing: model.hasRecoveryFile)
     }
 
     /// Cancel on the intro, Close on an error, or the sheet dismissed: the

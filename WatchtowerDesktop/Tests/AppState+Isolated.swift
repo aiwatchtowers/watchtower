@@ -54,6 +54,9 @@ extension AppState {
         // Never reads this Mac's recovery file nor runs its CLI.
         appState.databaseKeyRecovery.readFile = { .absent }
         appState.databaseKeyRecovery.cli = { nil }
+        // The Home card reads no live sidecar and keeps its memory in the suite.
+        appState.databaseKeyRecovery.readSidecar = { nil }
+        appState.databaseKeyRecovery.cardStore = RecoveryPhraseCardStore(defaults: defaults)
         // The banner Start's wait for the daemon runs on a clock that moves
         // only when slept on: its bound is a count of polls, not real time.
         let startClock = SleptOnClock()
