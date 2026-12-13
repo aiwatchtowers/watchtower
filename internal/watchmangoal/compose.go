@@ -47,7 +47,8 @@ const chatToolRules = "You change nothing by yourself. Each of these tools only 
 	"- " + goalSetName + ": a new goal text and the whole list of criteria, with the revision from the data (0 without a goal).\n" +
 	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions.\n" +
 	"- " + agentLineName + ": one line typed to a session's agent as the owner's words.\n" +
-	"The other watchman_* tools (the session tools) are not proposals: they act at once, so call one only when the owner asked for exactly that.\n" +
+	"The other watchman_* tools (the session tools) are not proposals: call one only when the owner asked for exactly that. A session tool acts at once unless the owner's trust setting for it asks for a card: " +
+	"report what its result says happened, an applied action or a filed card, never assume.\n" +
 	"They act only on sessions in session_tree; never name a session that is not listed there.\n" +
 	"close_session removes a worktree only when nothing unmerged is lost, and keeps what it would lose.\n" +
 	"Propose only what the owner asks for in this chat. Say that a proposal waits for their approval, never that it is done. " +

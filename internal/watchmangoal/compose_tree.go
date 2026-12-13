@@ -29,6 +29,20 @@ func renderTree(tree []db.GoalTreeSession, running map[int64]bool, liveErr error
 		note = treeUnknownNote
 	}
 	lines = []string{}
+	if liveErr == nil { // sessions the host runs first, so the cut never hides one
+		ordered := make([]db.GoalTreeSession, 0, len(tree))
+		for _, s := range tree {
+			if running[s.ID] {
+				ordered = append(ordered, s)
+			}
+		}
+		for _, s := range tree {
+			if !running[s.ID] {
+				ordered = append(ordered, s)
+			}
+		}
+		tree = ordered
+	}
 	for i, s := range tree {
 		if i == maxTreeLines {
 			lines = append(lines, fmt.Sprintf("… %d more", len(tree)-maxTreeLines))
@@ -46,7 +60,7 @@ func renderTree(tree []db.GoalTreeSession, running map[int64]bool, liveErr error
 			parts = append(parts, fmt.Sprintf("target #%d", s.TargetID))
 		}
 		parts = append(parts, fmt.Sprintf("%q", flatTitle(s.Title)))
-		if s.LastTurnAt.Valid {
+		if s.LastTurnAt.Valid && s.State != "starting" { // a starting row's stamp is the launch, not a turn
 			parts = append(parts, "last turn "+ago(now.Sub(s.LastTurnAt.Time)))
 		}
 		lines = append(lines, strings.Join(parts, " · "))
