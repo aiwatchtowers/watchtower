@@ -512,6 +512,16 @@ final class AppState {
     /// every daemon start is refused (`shutdownChat(forGood:)`).
     @ObservationIgnored var stoppingForGood = false
 
+    /// The key screen (spec §8; AppState+DatabaseKey.swift): the failure (it
+    /// blocks onboarding and every daemon start), the open it came from, a
+    /// running action, Start fresh's refusal; the CLI and Sync Now are seams.
+    var databaseKeyFailure: DatabaseKeyFailure?
+    @ObservationIgnored var databaseKeyFailureSource = DatabaseKeyFailureSource.launch
+    var isDatabaseKeyActionRunning = false
+    var startFreshError: String?
+    @ObservationIgnored var startFreshRunner: @MainActor () -> (any CLIRunnerProtocol)? = { ProcessCLIRunner.makeDefault() }
+    @ObservationIgnored lazy var traySyncNow: @MainActor () async -> Void = { [daemonManager] in await daemonManager.syncNow() }
+
     /// Test seams for the two steps of finishing onboarding that spawn CLI
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
@@ -934,7 +944,7 @@ final class AppState {
         }
     }
 
-    @ObservationIgnored var onboardingDatabaseOpen: Task<String?, Never>?
+    @ObservationIgnored var onboardingDatabaseOpen: Task<OnboardingDatabaseOpenFailure?, Never>?
 
     /// The completion sequence is running: every step's Continue is off, so
     /// a second click cannot run it (or Goals' writes) again.
@@ -945,6 +955,11 @@ final class AppState {
 
     func clearOnboardingStepError() {
         onboardingStepError = nil
+    }
+
+    /// An onboarding open's failure on the step; none for a key failure.
+    func showOnboardingOpenFailure(_ failure: OnboardingDatabaseOpenFailure) {
+        onboardingStepError = failure.stepError
     }
 
     /// Moves past `step`: to the next step `route` runs — opening the
@@ -961,7 +976,7 @@ final class AppState {
         onboardingStepError = nil
         let next = route.step(after: step)
         if next == .connect, let failure = await openDatabaseForOnboarding() {
-            onboardingStepError = "Could not open the database: \(failure)"
+            showOnboardingOpenFailure(failure)
             return
         }
         guard next == .complete else {
@@ -974,7 +989,7 @@ final class AppState {
         await OnboardingCompletion.finish(
             markOnboardingDone: {
                 if let failure = await openDatabaseForOnboarding() {
-                    onboardingStepError = "Could not open the database: \(failure)"
+                    showOnboardingOpenFailure(failure)
                     return false
                 }
                 guard let manager = databaseManager else { return false }
@@ -1527,23 +1542,6 @@ final class AppState {
         ensureDaemonTask = Task { _ = await item.value }
     }
 
-    /// What onboarding's steps need once the database is open: the database
-    /// itself, the owner, the connected sources and the account view models
-    /// behind the Connect sheets. Nothing here asks macOS for anything.
-    func wireOnboardingDatabase(_ manager: DatabaseManager) async {
-        databaseManager = manager
-        errorMessage = nil
-        await refreshOwner()
-        await refreshConnectedSources()
-        guard slackAccountsViewModel == nil else { return }
-        initEmailAccounts(dbPool: manager.dbPool)
-        initCalendarAccounts(dbPool: manager.dbPool)
-        initGoogleAccounts(dbPool: manager.dbPool)
-        initSlackAccountsAndConnectFlow(dbPool: manager.dbPool)
-        initJiraAccounts(dbPool: manager.dbPool)
-        linearAccountsViewModel = .started { [weak self] in await self?.accountsChanged() }
-    }
-
     @ObservationIgnored private var appDatabaseWired = false
 
     /// Mirrors Go's `DefaultInitialHistDays`.
@@ -2028,7 +2026,7 @@ final class AppState {
 
     /// A Slack/Google/Jira/email account-list reload: re-resolves the owner
     /// (OWNER-02) and the connected sources the sidebar gates on.
-    private func accountsChanged() async {
+    func accountsChanged() async {
         await refreshOwner()
         await refreshConnectedSources()
     }

@@ -34,19 +34,27 @@ extension AppState {
     /// not open it (no workspace until Goals' Continue). Only what the steps
     /// need (`wireOnboardingDatabase`); completion wires the rest. A no-op
     /// when the database is open; concurrent calls share one open. Returns
-    /// the failure to show, nil on success.
-    func openDatabaseForOnboarding() async -> String? {
+    /// the failure, nil on success. A key failure (the database `workspace
+    /// init` created cannot be unlocked: a locked Keychain, a build without
+    /// the entitlement, a copied-in `dbkey.json`) sets `databaseKeyFailure`,
+    /// so the key screen shows in place of onboarding, and never wires the
+    /// database or starts the daemon.
+    func openDatabaseForOnboarding() async -> OnboardingDatabaseOpenFailure? {
         if databaseManager != nil { return nil }
         if let onboardingDatabaseOpen { return await onboardingDatabaseOpen.value }
-        let open = Task<String?, Never> { [migrateDatabase, openDatabase] in
+        let open = Task<OnboardingDatabaseOpenFailure?, Never> { [migrateDatabase, openDatabase] in
             let opened = await ProcessPipes.offPool {
                 migrateDatabase()
                 return Result { try openDatabase() }
             }
             switch opened {
+            case .failure(let keyFailure as DatabaseKeyFailure):
+                showDatabaseKeyScreen(keyFailure, source: .onboarding)
+                return .key(keyFailure)
             case .failure(let error):
-                return error.localizedDescription
+                return .message(error.localizedDescription)
             case .success(let manager):
+                databaseKeyFailure = nil
                 await wireOnboardingDatabase(manager)
                 // A fresh install now has the workspace its launch lacked:
                 // the daemon starts, without sync until onboarding finishes.
@@ -59,6 +67,23 @@ extension AppState {
         let failure = await open.value
         onboardingDatabaseOpen = nil
         return failure
+    }
+
+    /// What onboarding's steps need once the database is open: the database
+    /// itself, the owner, the connected sources and the account view models
+    /// behind the Connect sheets. Nothing here asks macOS for anything.
+    func wireOnboardingDatabase(_ manager: DatabaseManager) async {
+        databaseManager = manager
+        errorMessage = nil
+        await refreshOwner()
+        await refreshConnectedSources()
+        guard slackAccountsViewModel == nil else { return }
+        initEmailAccounts(dbPool: manager.dbPool)
+        initCalendarAccounts(dbPool: manager.dbPool)
+        initGoogleAccounts(dbPool: manager.dbPool)
+        initSlackAccountsAndConnectFlow(dbPool: manager.dbPool)
+        initJiraAccounts(dbPool: manager.dbPool)
+        linearAccountsViewModel = .started { [weak self] in await self?.accountsChanged() }
     }
 
     /// The live database path for the compaction step. No database yet (a
@@ -85,11 +110,21 @@ extension AppState {
     }
 
     /// `initialize()` when the database could not be opened: on a fresh
-    /// install (no workspace yet) that is onboarding's starting point.
+    /// install (no workspace yet) that is onboarding's starting point. A key
+    /// failure shows the key screen instead and stops there: onboarding is
+    /// never reconciled (it would run `workspace init` over the workspace
+    /// whose key is lost) and no daemon is brought back.
     func handleLaunchDatabaseFailure(_ error: Error) async {
         print("[AppState] database open failed: \(error.localizedDescription)")
         errorMessage = error.localizedDescription
         databaseManager = nil
+        if let keyFailure = error as? DatabaseKeyFailure {
+            ambiguousWorkspaces = []
+            showDatabaseKeyScreen(keyFailure, source: .launch)
+            isLoading = false
+            return
+        }
+        databaseKeyFailure = nil
         if case WatchtowerDatabaseError.ambiguousWorkspace(let names) = error {
             ambiguousWorkspaces = names
         } else {
@@ -130,12 +165,18 @@ extension AppState {
     /// it once the steps end. A refused restart (`restartOnChain`,
     /// `bringUpDaemonInBackground`) is remembered for the restore after a
     /// failed open. A quit that landed before or during the step keeps them
-    /// off too. Logs the refused `caller`. The account view models'
+    /// off too, and so does the key screen (`databaseKeyFailure`): no daemon
+    /// runs against a database its key did not open. Logs the refused
+    /// `caller`. The account view models'
     /// `restartLoggingQueued` is exempt: they are built after the database
     /// opens.
     func daemonStartBlocked(_ caller: String) -> Bool {
         if stoppingForGood {
             NSLog("[Watchtower] %@ skipped: the app is quitting or wiping its data", caller)
+            return true
+        }
+        if databaseKeyFailure != nil {
+            NSLog("[Watchtower] %@ skipped: the database's key did not open it", caller)
             return true
         }
         guard launchDatabaseStepsRunning || databaseCompactionInProgress || quitDuringCompaction else { return false }
@@ -166,6 +207,7 @@ extension AppState {
         do {
             let manager = try await migrateCompactOpen().get()
             ambiguousWorkspaces = []
+            databaseKeyFailure = nil
             // Before the splash hides, so Day Plan / Briefings never flash
             // the no-owner state on an install that has one.
             await wireOnboardingDatabase(manager)
