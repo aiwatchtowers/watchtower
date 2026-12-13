@@ -24,9 +24,16 @@ The agent can edit only the list of added folders, through a new workbench MCP t
 | D4 | The design is approved as drawn. | Ask #2534 |
 | D5 | The "disk over 90 %" alert is a separate target and is not part of this spec. | Conversation 2026-12-13 |
 | D6 | Only the automatic passes (the session part of `AutoRun` and the repository pass) obey the mode. An explicit owner action still works under every mode: a Desktop delete (its background unnamed apply), the phone's session close (`ApplyClose`), and the Clean Up screen (sweep and apply of named items). The cache folder list is a fact that every path uses. | This spec. Recommended in the task brief; owner sign-off is part of the spec review. |
-| D7 | The agent may add a folder, and may remove any added row (its own or the owner's), but cannot switch a detected row on or off. Removing a row only makes the cleanup keep more, so the agent cannot use it to delete anything. Adding goes through the same refusals as the owner's add. | This spec (brief's recommendation, kept minimal) |
+| D7 | The agent may add a folder and may remove only rows an agent added (any session's). A row the owner added is removed only by the owner (Desktop, or the CLI outside an agent). The agent cannot switch a detected row on or off. Adding goes through the same refusals as the owner's add. | This spec (review round 1; replaces the first draft, which let the agent remove owner rows) |
 | D8 | Storage is a new column `projects.worktree_cleanup` for the mode plus a new table `workbench_cache_folders` for the rows, not a JSON column (§5.1). | This spec |
-| D9 | The engine keeps today's prune timing. A kept worktree that is not locked loses its caches when the session ends. A locked worktree, and every worktree in the repository pass, loses them after 72 h idle. The approved captions are corrected to match (§8.2). | This spec. Open question Q1 |
+| D9 | **Differs from the approved mockup text.** The engine keeps today's prune timing: a kept worktree that is not locked loses its caches when the session ends; a locked worktree, and every worktree in the repository pass, loses them after 72 h idle. Dropping at session end frees more disk, which is the point of the feature. The approved caption ("once it has been idle 3 days") is corrected to match (§8.2); the owner sees the change at spec review. | This spec (review round 1) |
+| D10 | The #1878 guard stays: an ignored file outside a known or declared cache still keeps the worktree whole (`ignored_files`; `TestProj18_IgnoredPlanLedgerKeepsTheWorktree` unchanged). The fix for agent junk such as `.derived-mobile` is to declare it as a cache folder, not to relax W10. | Incident #1878 / PROJ-18 guard; this spec (review round 1) |
+| D11 | "Merged" in the mode label means what the engine does today: a worktree goes when its HEAD is in the default branch **or on a remote ref** (W7 `catchUnpushed` → `isContained` = `inDefault` or `onRemote`, `inventory.go:400`). A pushed, unmerged, unlocked worktree is therefore removed today; its commits are safe on the remote and the branch follows B4 (`catchBranchUnpushed`, same rule). A locked worktree is kept until its branch is merged with a commit of its own and it is 72 h idle (W3 `catchLocked` / `lockedMayGo`). This spec keeps both rules unchanged; the caption says "merged or pushed" (§8.2). | Code (verified 2026-12-13); this spec (review round 1) |
+| D12 | A worktree that belongs to a session follows that session's workbench (mode and cache folders), on every path. Only a worktree with no owning session uses the strictest mode and the intersection of cache lists across the workbenches whose folders are in that repository. | This spec (review round 1; replaces the first draft's per-repository rule) |
+| D13 | Process holding is not changed: any process whose cwd or executable is inside the worktree (and any current-user process whose cwd is unknown) still keeps the worktree and its caches. Killing or ignoring processes is a separate decision, a separate target (to be filed). | This spec (review round 1) |
+| D14 | The prune keeps its worktree-wide process check; it is not narrowed to "a process inside the cache folder". A build runs with its cwd at the project root (`swift build`, `npm i`, `cargo build`), not inside `.build`/`node_modules`/`target`, and the scanner reads only cwd and executable (`procs.go`, `lsof -d cwd,txt`), not open files; a narrowed check would delete under a running build. | Code (`builds.go` `catchAnyProcess`, `deps.go` `OrphansIn`); this spec (review round 1) |
+| D15 | Detected kinds also cover Next.js `.next` (beside `next.config.js/mjs/ts`) and Maven `target` (beside `pom.xml`). `dist` and `out` are not kinds: they are often committed or hand-made release output, and a marker cannot tell them apart; a project adds them by hand. | This spec (review round 1) |
+| D16 | A session skipped under `leave` for longer than the 14-day window is still cleaned up after the mode returns: the repository pass reaches every idle worktree under `.claude/worktrees` that no session works in, whatever the age of its owner (§3.5). No new code is needed. | Code (`repopass.go` `passCandidates`, `catches.go` `catchRecentOwner`); this spec (review round 1) |
 
 ## 2. What exists (verified 2026-12-13)
 
@@ -66,10 +73,16 @@ The agent can edit only the list of added folders, through a new workbench MCP t
 | Value | Label | Session part of `AutoRun` | Repository pass |
 |---|---|---|---|
 | `NULL` / `remove_merged` | Remove merged, drop caches | Today's behaviour. | Today's behaviour. |
-| `caches_only` | Drop caches only | Applies with `KeepWorktrees` (§4.4). A worktree or branch that would be removed is kept with the new reason `cleanup_setting`. The worktree still loses its caches under the existing prune rules. | Same, with `KeepWorktrees`. Pending branches (`pending.go`) are not finished. They stay recorded until the mode returns to `remove_merged`. |
-| `leave` | Leave everything | The workbench's candidates are skipped. No apply runs and no result is saved, so the session is still due when the mode changes within the 14-day window. | A repository whose effective mode is `leave` is skipped. |
+| `caches_only` | Drop caches only | Applies with `KeepWorktrees` (§4.2). A worktree or branch that would be removed is kept with the new reason `cleanup_setting`. The worktree still loses its caches under the existing prune rules. | A candidate whose mode (below) is `caches_only` is kept as `cleanup_setting`, its caches pruned. Pending branches (`pending.go`) are finished only when every workbench of the repository is `remove_merged`; otherwise they stay recorded. |
+| `leave` | Leave everything | The workbench's candidates are skipped. No apply runs and no result is saved, so the session is still due when the mode changes within the 14-day window (later, §3.5). | A candidate whose mode is `leave` is dropped from the candidates: no removal, no prune, no item. |
 
-**Shared repository.** The repository pass covers a repository once, even when folders of several workbenches lie in it (`passRepos`). Its effective mode is the strictest of those workbenches' modes, in the order `leave` > `caches_only` > `remove_merged`. Its effective cache list is the intersection: a detected kind counts only if no sharing workbench switched it off, and an added path counts only if every sharing workbench lists it. The session part uses the session's own workbench.
+**Which workbench a worktree follows (D12).** One function, `settingsOf(w)`, answers for every path:
+
+- **Session part, Desktop delete, phone close:** the applied session's workbench. Its worktrees are the session's own.
+- **Repository pass and the Clean Up sweep:** the workbenches of the sessions that recorded the worktree (`b.rootOwners[w.Root]`, loaded by `loadOwners`; each owner's `SessionActivity.WorkbenchID`). One owner workbench → its mode and folders. Several (a rare cross-workbench reuse) → the strictest of them.
+- **No owning session** (a Claude Code `agent-*` or hand-made lane worktree): the strictest mode across the workbenches whose live folders are in this repository (`passRepos` sees them all once the dedup keeps the list of workbench ids per key), and the intersection of their cache lists.
+
+Strictest is `leave` > `caches_only` > `remove_merged`. The intersection keeps a detected kind only if no workbench in the set switched it off, and an added path only if every workbench in the set lists it.
 
 **Explicit paths ignore the mode** (D6). A Desktop delete, the phone's close and the Clean Up screen behave as today. All three use the cache list (§3.2).
 
@@ -84,7 +97,8 @@ There is one Go table, `cacheKinds` in `internal/sessioncleanup/cachefolders.go`
 | `.build` | Swift package | `Package.swift` | Unchanged: `workspace-state.json` inside (today's `buildKinds`). |
 | `DerivedData` | Xcode build, found by its contents | `Package.swift`, `*.xcodeproj`, `project.yml` | Unchanged: by content, any name (`derivedDataByContent`). |
 | `node_modules` | Node | `package.json` | `package.json` in the same parent. |
-| `target` | Rust | `Cargo.toml` | `Cargo.toml` in the same parent. |
+| `target` | Rust or Maven | `Cargo.toml` or `pom.xml` | One of those in the same parent. |
+| `.next` | Next.js | `next.config.js`, `next.config.mjs`, `next.config.ts` | One of those in the same parent. |
 | `.venv`, `.pytest_cache` | Python | `pyproject.toml` or `requirements.txt` | One of those in the same parent. |
 | `.gradle`, `build` | Gradle | `settings.gradle(.kts)` or `build.gradle(.kts)` | One of those in the same parent. |
 
@@ -105,10 +119,17 @@ Rules:
   (built-in W10 names) ∪ (enabled cacheKinds) ∪ (added paths) − (off kinds)
   ```
 
-  The set is resolved for the session's workbench, for the intersection described in §3.1 in the repository pass, and for the Clean Up screen's workbench in a sweep. W10 (`cacheAt`), `findBuilds` (prune and activity) and the `--disk` count all read it. A fresh re-check reads it again.
+  The set is resolved per worktree by `settingsOf(w)` (§3.1). W10 (`cacheAt`), `findBuilds` (prune and activity) and the `--disk` count all read it. A fresh re-check reads it again.
 - **Trash.** A new kind or an added path is moved aside with the existing `removeBuildDir`. The marker body is `trashMarkerOf(kind)`; for an added path the kind is `added`. `isTrashLeftover` accepts every body `cacheKinds` can write, plus `added`. A marked trash leftover is finished whatever the list says now, because the marker proves the folder is ours, as it does today.
 
-### 3.3 On disk
+### 3.3 Merged, pushed and ignored files (D10, D11)
+
+The mode does not change what "may go" means; it only says whether the automatic passes act on it.
+
+- **Merged or pushed.** An unlocked worktree passes W7 when its HEAD is in the default branch or on any remote ref (`catchUnpushed` → `isContained`, `inventory.go:400`). So a branch pushed and not merged loses its worktree today; the commits are on the remote, and the local branch goes under B4 by the same test. The PR may still change, but the worktree is recreated from the remote branch when needed. This spec keeps it. A **locked** worktree (Watchtower's plan worktrees) stays until its branch is merged with a commit of its own and it is 72 h idle (W3). That is unchanged too.
+- **Ignored files.** W10 is unchanged in shape: an ignored file outside the cache set keeps the worktree as `ignored_files` (#1878). The cache set is what grows (§3.2). Junk such as `.derived-mobile` stops holding a worktree once the owner or an agent adds it as a cache folder.
+
+### 3.4 On disk
 
 `watchtower workbench worktree-cleanup <id> --disk --json` works over every linked worktree (not main, not prunable) that `git worktree list` gives for the repositories of the workbench's live folders. That is the set the Clean Up screen lists. It reports:
 
@@ -119,6 +140,24 @@ Rules:
 - `partial`: true when the 60 s budget ran out or a walk failed.
 
 It is read-only and takes no lock. **Clean Up…** calls the existing `openCleanupScreen(projectID:)`.
+
+### 3.5 After a long `leave` (D16)
+
+The session part looks only at sessions that ended within `autoWindow` (14 days). A session skipped under `leave` for longer is no longer its candidate when the mode returns. The repository pass still reaches its worktree: `passCandidates` (`repopass.go`) takes every linked worktree under the main checkout's `.claude/worktrees` that no session works in and that is 72 h idle, whatever its owner's age. In the sweep the owner check is `catchRecentOwner`, which keeps only for a live or recently active, unfinished owner. Watchtower places session worktrees under `.claude/worktrees`, so every session worktree is in reach. After the switch back, the next pass removes or prunes it under the new mode, at most `sweepBatch` (20) removals per repository per pass. No new code; one test pins it (`TestProj18_LeaveOverTheWindowIsCleanedByTheRepositoryPass`).
+
+### 3.6 Why caches piled up today
+
+The owner saw about 110 GB of worktree caches even though the #2131 and #2402 prune had shipped. Reading the code gives these causes:
+
+| # | Cause (code) | Fixed here? |
+|---|---|---|
+| C1 | **Lane worktrees with no Watchtower session.** SDD lanes (`.claude/worktrees/agent-*`, `lane-*`) come from Claude Code's `isolation: worktree` or a controller's `git worktree add`; no session row records them. The session part never sees them; only the repository pass does, and only when they sit under the main checkout's `.claude/worktrees`, are 72 h idle (`passCandidates`, `catchPruneIdle` in a sweep), and no live session's cwd is inside (W6). A lane worktree made elsewhere is never reached. | Partly. Caches of reached lane worktrees now include every kind and declared folder. A lane outside `.claude/worktrees` stays out of reach on purpose (it may be the owner's hand-made checkout): Known limits. |
+| C2 | **Only Swift caches were prunable.** `buildKinds` knew `.build` and DerivedData only. `node_modules`, `target`, `.venv`, `.next` and the rest were never dropped, and any other ignored folder (`.derived-mobile`, logs) also kept the whole worktree (W10). | Yes: `cacheKinds` (§3.2) and declared folders. |
+| C3 | **Any process in the worktree blocks the prune**, not only the removal: `pruneCatches` includes `catchAnyProcess`, which uses `OrphansIn` over the worktree root (cwd or executable inside). A shell, an editor's terminal or a dev server left open there keeps every cache in it. Worse, a current-user process whose cwd lsof could not read counts for every worktree (`OrphansIn`: `ProcUnknown`), so one such process blocks every prune on the machine for that pass. | No (D13, D14). Known limits; separate target (to be filed). |
+| C4 | **The 72 h idle rule in the repository pass** waits for every worktree to be quiet three days; a lane touched every other day never qualifies. Activity is the newest mtime of the tree's build folders and admin dir (`idle.go`). | No: it is the guard that keeps a build in use. Known limits. |
+| C5 | **Retries stop after 14 days.** The session part retries a kept session hourly while `leftWork` holds, but only within `autoWindow`. After that only the repository pass (C1, C4) can help. A worktree kept for uncommitted changes whose builds were checked is settled (`leftWork`), so it is not retried at all; that is right, its caches were already dropped. | Unchanged; covered by the repository pass (§3.5). |
+| C6 | **Budgets.** The repository pass has 10 min (`repoPassBudget`) and the `holdsForeignGit`/W10 walks 20 s each (`nestedScanBudget`); a tree over budget is kept (`check_failed`). A huge `node_modules` can exceed it. | No: fail closed by design. Known limits. |
+| C7 | **Counting.** APFS clones of `.build` (CLAUDE.md seeds worktrees with `cp -cR`) are counted in full by `du`-style sizes, so the shown total is higher than the space a prune frees. | No: the On disk line reports allocated bytes like the Clean Up screen. Known limits. |
 
 ## 4. Components
 
@@ -174,8 +213,9 @@ Each of these is one statement. None of them holds a transaction across git or d
   - `pruneReasons` gains `cleanup_setting`.
 - `idle.go` `activityNewest` goes through `findBuilds` with the set, so a busy `node_modules` or `target` counts as activity.
 - `auto.go` and `repopass.go` apply the mode (§3.1):
-  - `Request.KeepWorktrees` (unexported setter, set only by `autoApply` / `passBatch`).
-  - A `leave` skip in `sessionPart` and `passRepos`, recording every sharing workbench per key.
+  - `settingsOf(w)` on the builder (§3.1): the applied session's workbench, else the owners' workbenches from `rootOwners` + `activity`, else every workbench of the repository. `passRepo` keeps the list of workbench ids per key instead of the first one only.
+  - `Request.KeepWorktrees` (unexported, set only by `autoApply` / `passBatch`): the removal step asks `settingsOf(w)` and keeps a `caches_only` worktree (and its branch) as `cleanup_setting`.
+  - A `leave` skip in `sessionPart` (by the session's workbench) and in `passCandidates` (by `settingsOf(w)`).
   - No `finishPending` outside `remove_merged`.
   - The mode re-check in the removal and prune re-checks.
 - `reasons.go` adds `ReasonCleanupSetting = "cleanup_setting"`. Its `closeGroups` entry is `GroupKeptOnPurpose`; the close never produces it, but the table must cover every code. `testdata/reason_codes.json` and `outcome_groups.json` are regenerated. `leftWork` treats it as "may change", so the hourly retry picks the session up again once the owner switches back within the 14-day window.
@@ -188,7 +228,7 @@ Each of these is one statement. None of them holds a transaction across git or d
 - `--mode remove-merged|caches-only|leave`.
 - `--add <path>` / `--remove <path>`: added rows; the CLI is the owner, so `added_by = owner`.
 - `--off <kind>` / `--on <kind>`: detected rows.
-- `--disk`: §3.3.
+- `--disk`: §3.4.
 
 At most one write flag is allowed per call. Every write is refused under an agent (`refuseUnderAgent("change the worktree cleanup")`), because agents use the MCP tool. A refusal of an add exits 0 with `--json` and carries `refused: {code, message}`, following the methodology pattern. A database or git failure exits 1 with the error on stderr, and nothing is written.
 
@@ -225,7 +265,7 @@ The spec adds a new tool, `set_cache_folder`, with `Surfaces: sessionToolSurface
 - **Validate:** `action` is in the set, and `path` and `reason` are given. There is no `mode` field, and `decodeStrict` refuses unknown fields, so the agent cannot set the mode by any argument.
 - **Scope / Execute.**
   - `add` runs `CheckCacheFolderAdd` against the bound workbench's folders and returns the refusal text verbatim as a `ValidationError`; it is the same text the CLI and the screen show. On success it writes `added_by = agent` with `session_label`. A duplicate returns the stored row (`existing: true`).
-  - `remove` deletes an `added` row only. Removing a detected kind name is refused with "detected folders can only be switched off by the owner, in Project setup". Removing a path that is not on the list is `removed: false`, not an error.
+  - `remove` deletes an `added` row with `added_by = agent` only (`DELETE … WHERE added_by = 'agent'`, one statement, so an owner row is never touched even in a race). Removing a row the owner added is refused with "`<path>` was added by the owner; only the owner removes it, in Project setup". Removing a detected kind name is refused with "detected folders can only be switched off by the owner, in Project setup". Removing a path that is not on the list is `removed: false`, not an error. The CLI (owner, outside an agent) removes any added row.
 - **The workbench skill is not edited.** The tool's description teaches it, so no devpack skill version bump is needed.
 
 ### 4.5 Desktop
@@ -252,7 +292,7 @@ The spec adds a new tool, `set_cache_folder`, with `Surfaces: sessionToolSurface
 |---|---|---|
 | Owner, Desktop | mode, add, remove, off/on | `WorkbenchCLI` → `watchtower workbench worktree-cleanup` |
 | Owner, a Terminal by hand | same | same CLI (refused under an agent marker) |
-| Agent | add, remove `added` rows | MCP `set_cache_folder` |
+| Agent | add; remove agent-added rows | MCP `set_cache_folder` |
 | Workbench delete | all rows | `ON DELETE CASCADE` |
 
 Each write is a single autocommit statement under the database's `busy_timeout`. Races resolve like this:
@@ -260,6 +300,7 @@ Each write is a single autocommit statement under the database's `busy_timeout`.
 - **Same path added twice** (owner and agent, or two agents): `UNIQUE` keeps the first row, its `added_by` and its date. The second writer gets `existed: true` and the stored row back.
 - **Add and remove at once:** the later statement wins, and both callers get the state after their own statement. The Desktop re-reads after every write.
 - **Mode against anything:** the mode is a separate column and does not conflict with row writes.
+- **Agent against an owner's row:** the agent's delete carries `added_by = 'agent'` in its `WHERE`, so it cannot remove a row the owner added, even if the owner re-added the same path a moment before. A path an agent added and the owner later wants to keep stays agent-added (first writer wins); the owner can remove and re-add it to own it.
 - **Agent against owner's off:** an agent's add of a kind the owner switched off is refused ("already a detected cache folder"), so the agent cannot override an off.
 - **A pass reading while a write commits:** the pass sees the write at its next fresh re-check. A change committed before that re-check wins. A folder that was already renamed into trash when the change commits is finished, because the decision for it was made on the facts before the change.
 
@@ -279,6 +320,8 @@ The cleanup writers exclude each other through the repository cleanup lock, unch
 1. **Before each folder**, `mayPrune` runs on fresh facts: `catchAnyProcess` (any process with its cwd in the worktree or running from it, orphan or not), W6 (a session working in it), W8 (a git operation in progress), and `catchPruneIdle`. A locked worktree, and every worktree in the repository pass, must be 72 h idle. The idle measure now counts the new kinds' directory mtimes, so a running `npm i` or `cargo build` makes the worktree active.
 2. **Last check, then rename-then-remove.** `lastCheck` runs right before the move. The folder is renamed into a fresh, marked trash folder in one `rename(2)`. A build that starts after the rename recreates its folder and is not affected. A build that was writing during the rename writes into the trash and loses that output, which its next run rebuilds. This is the same exposure as today's `.build` prune.
 3. **A build running from outside the worktree** (absolute paths, cwd elsewhere) is not seen by the process scan. The session part prunes only after the session ended. The repository pass, and the session part for locked worktrees, also require 72 h idle. This is the known limit of #2131/#2402, unchanged.
+
+**Settings against a pass under D12.** A worktree's settings come from its owner session's workbench. If a session moves between workbenches (no code in `internal/db` updates a session's workbench after creation) or an owner row is added while a repository pass runs, the pass sees the new owner at its next batch (`loadOwners` runs per plan); a worktree already re-checked under the old answer finishes its step.
 
 **Who wins:** a build that is visible at the last re-check keeps the folder. A build that starts after the rename keeps its new folder.
 
@@ -304,6 +347,8 @@ Every new path is listed below with what happens when the host or app closes, wh
 | F14 | `--disk` over budget or a walk fails | — | `partial: true` with what was counted, exit 0; the screen shows "≥". Nothing is written | `TestWorktreeCleanupCmd_DiskOverBudgetIsPartial` (T5), `testDiskLineShowsPartial` (T7) |
 | F15 | Detection fails in one folder | git fails | `detect_errors` names the folder, the other folders' rows still show, and nothing is written | `TestWorktreeCleanupCmd_DetectionErrorIsNamed` (T5) |
 | F16 | Workbench deleted during an agent add | FK violation | the tool returns an error and nothing is stored | `TestSetCacheFolder_DeletedWorkbenchIsAnError` (T6) |
+| F17 | Owner re-adds a path while an agent removes it | race between the two statements | the agent's `DELETE … WHERE added_by='agent'` never matches the owner's row; the owner's row stands | `TestCacheFolders_AgentRemoveNeverTakesAnOwnersRow` (T1) |
+| F18 | Owner sessions unreadable in the repository pass | `loadOwners` fails | the plan fails as today (`errLiveUnreadable`); nothing is removed or pruned, the next pass retries | existing `TestProj18_SessionApplyPruneGoesOnAfterAnUnreadableRead` stays; new `TestProj18_OwnerReadFailureUsesNoSettings` (T4) |
 
 ## 7. Promises → tasks → tests
 
@@ -313,7 +358,10 @@ Every new path is listed below with what happens when the host or app closes, wh
 | P2 | `caches_only` keeps worktrees and branches the passes would remove (`cleanup_setting`) and prunes their caches | T4 | `TestProj18_CachesOnlyKeepsAMergedWorktreeAndDropsItsCaches`, `TestProj18_CachesOnlyKeepsAMergedBranch` |
 | P3 | `leave` makes the automatic passes touch nothing in the workbench | T4 | `TestProj18_LeaveEverythingSkipsTheSessionPass`, `TestProj18_LeaveEverythingSkipsTheRepositoryPass` |
 | P4 | Explicit delete, phone close and the Clean Up screen ignore the mode | T4 | `TestProj18_ExplicitDeleteIgnoresTheMode`, `TestProj18_ApplyCloseIgnoresTheMode`, `TestProj18_SweepIgnoresTheMode` |
-| P5 | A shared repository gets the strictest mode and the intersection of lists | T4 | `TestProj18_StrictestModeWinsForASharedRepository`, `TestProj18_SharedRepositoryUsesTheCommonList` |
+| P5 | A worktree with an owning session follows that session's workbench; one with no session gets the strictest mode and the intersection of the repository's workbenches | T4 | `TestProj18_OwnedWorktreeFollowsItsSessionsWorkbench`, `TestProj18_UnownedWorktreeTakesTheStrictestMode`, `TestProj18_UnownedWorktreeUsesTheCommonList`, `TestProj18_OwnersInTwoWorkbenchesTakeTheStrictest` |
+| P5a | Pushed-unmerged unlocked worktrees go and locked ones wait for merge, under `remove_merged`, as today | T4 | existing `TestProj18_MergedAndPushedWorkIsRemoved` and the W3 locked tests, unchanged |
+| P5b | An ignored file outside the cache set still keeps the worktree (#1878) | T3 | existing `TestProj18_IgnoredPlanLedgerKeepsTheWorktree` unchanged; new `TestProj18_UndeclaredJunkFolderKeepsTheWorktreeUntilDeclared` |
+| P5c | A worktree skipped by `leave` past the 14-day window is cleaned by the repository pass once the mode returns | T4 | `TestProj18_LeaveOverTheWindowIsCleanedByTheRepositoryPass` |
 | P6 | Pending branches are finished only under `remove_merged` | T4 | `TestProj18_PendingBranchesWaitOutsideRemoveMerged` |
 | P7 | `cleanup_setting` is retried hourly within the window | T4 | `TestLeftWork_CleanupSettingIsRetried`; `TestCloseOutcomeGroupsCoverEveryReasonCode` (updated fixture) |
 | P8 | A detected kind's ignored folder, beside its marker, is a cache: W10 lets the worktree go and the prune drops it | T3 | `TestProj18_DetectedKindBesideItsMarkerIsACache`, `TestProj18_PruneDropsEveryDetectedKind` |
@@ -325,7 +373,7 @@ Every new path is listed below with what happens when the host or app closes, wh
 | P14 | Detection reads tracked markers at any depth, in every folder of the workbench | T2, T5 | `TestDetectCacheKinds_FromTrackedMarkersAtAnyDepth`, `TestDetectCacheKinds_NonGitFolderDetectsNothing`, `TestWorktreeCleanupCmd_JSONShapeForTheDesktop` (golden) |
 | P15 | Detected rows cannot be removed, only switched off; an off row stays visible | T5, T7 | `TestWorktreeCleanupCmd_OffRowShownWhenNotDetected`, `testDetectedRowHasNoRemoveButton` |
 | P16 | Added rows show who and when; an agent row names its session | T1, T6, T7 | `TestCacheFolders_AddKeepsTheFirstWriter`, `TestSetCacheFolder_AddNamesTheSession`, `testAddedRowReadsWhoAndWhen` |
-| P17 | The agent can change only added rows: no mode, no detected switch | T6 | `TestSetCacheFolder_HasNoModeArgument`, `TestSetCacheFolder_CannotRemoveADetectedKind`, `TestSetCacheFolder_CannotOverrideAnOff`, `TestSetCacheFolder_RemovesAnOwnersRow` |
+| P17 | The agent can change only added rows: no mode, no detected switch | T6 | `TestSetCacheFolder_HasNoModeArgument`, `TestSetCacheFolder_CannotRemoveADetectedKind`, `TestSetCacheFolder_CannotOverrideAnOff`, `TestSetCacheFolder_CannotRemoveAnOwnersRow`, `TestSetCacheFolder_RemovesAnotherAgentsRow`, `TestWorktreeCleanupCmd_OwnerRemovesAnAgentsRow` |
 | P18 | The tool is on the project surface only | T6 | `pinProjectSurface` in `cmd/actions_registry_test.go` (lists extended) |
 | P19 | CLI writes are refused under an agent | T5 | `TestWorktreeCleanupCmd_WritesRefusedUnderAnAgent` |
 | P20 | Concurrent writers never lose a row | T1 | `TestCacheFolders_ConcurrentAddAndRemoveSerialise` |
@@ -337,6 +385,8 @@ Every new path is listed below with what happens when the host or app closes, wh
 | P26 | Section order: Workflow, Board, Worktrees, Watchman; Clean Up… opens the Clean Up screen | T7 | `testTheFourSectionsInOrder`, `testCleanUpButtonOpensTheCleanupScreen` |
 | P27 | Settings failures fail closed (F2–F7, F14–F16) | T1–T7 | the §6 tests |
 | P28 | No new git run carries a force flag, a fetch or a prune | T2, T3 | `TestProj18_NoForceNoFetchAnywhere` (unchanged, covers the new sources) |
+| P29 | `.next` and Maven `target` are caches beside their marker; `dist` is not a kind | T2, T3 | `TestDetectCacheKinds_NextAndMaven`, `TestProj18_PruneDropsEveryDetectedKind` (cases), `TestProj18_DistIsNotACacheUnlessDeclared` |
+| P30 | Process holding is unchanged: a process anywhere in the worktree keeps its caches | T3 | existing `TestProj18_BuildOfAWorktreeInUseStays`; `TestProj18_BuildInANewKindKeepsItsFolder` |
 
 ## 8. UI copy
 
@@ -354,13 +404,15 @@ Every new path is listed below with what happens when the host or app closes, wh
 | `no_repository` | None of this workbench's folders is a git repository, so nothing can be a cache. |
 | `check_failed` | git could not be asked whether `<path>` is ignored: `<error>`. Nothing was saved. |
 
-### 8.2 Mode captions (D9)
+### 8.2 Mode captions (D9, D11; differ from the approved mockup)
 
-The approved caption for the default mode says "Unmerged: only its caches go, once it has been idle 3 days". Today's engine, which this spec keeps, drops an unlocked kept worktree's caches when its session ends. Only a locked worktree, or one reached by the repository pass, waits 3 idle days. The captions are therefore corrected to match:
+**These captions differ from the text approved in ask #2534.** The approved caption for the default mode says "Unmerged: only its caches go, once it has been idle 3 days", and the one for Leave everything says "Nothing is removed on its own; use Clean Up…". Today's engine, which this spec keeps, drops an unlocked kept worktree's caches when its session ends; only a locked worktree, or one reached by the repository pass, waits 3 idle days. It also removes a pushed, unmerged worktree (D11). And a Desktop delete still removes the worktree under Leave everything (D6). The captions are corrected so none of them promises what the engine does not do:
 
-- **Remove merged, drop caches:** "Merged work: the worktree goes. Unmerged: its caches go when the session ends."
+- **Remove merged, drop caches:** "Merged or pushed work: the worktree goes. Otherwise its caches go when the session ends."
 - **Drop caches only:** "Worktrees stay; their caches go when the session ends."
-- **Leave everything:** "Nothing is removed on its own; use Clean Up…" *(as approved)*
+- **Leave everything:** "Nothing is removed automatically. Delete and Clean Up… still work."
+
+The section caption "Only folders git ignores are ever deleted." stays. The mockup in `docs/design/mockups/worktree-cleanup/` is not edited: it records what was approved. The Desktop task (T7) uses these captions, and the spec review shows the difference to the owner.
 
 ## 9. Guard tests
 
@@ -370,7 +422,10 @@ Every test below was found by grepping the touched files and functions. None is 
 |---|---|---|---|
 | `internal/sessioncleanup` `TestProj18_NoForceNoFetchAnywhere` + `assertNoForceInSources` | every non-test source of the package | No, if the new code uses only `check-ignore` and `ls-files`. The test covers `cachefolders.go` too. The word "prune" appears in identifiers today and the test checks git argv tokens. | none |
 | `TestProj18_*` in `builds_test.go` (18), `ignored_test.go` (12), `auto_test.go` (13), `repopass_test.go` (15), `idle_test.go`, `nested_test.go`, `apply_test.go`, `plan_test.go`, `close_test.go`, `followups_test.go`, `leftovers_test.go` and the rest (141 `TestProj18_` functions in `internal/sessioncleanup`, `internal/workbenchgit`, `cmd`) | `catches.go`, `ignored.go`, `builds.go`, `idle.go`, `auto.go`, `repopass.go` | Compile only: every fake `Store` must implement `WorktreeCleanup`. Behaviour must not change under the default settings (P1). The implementer greps each fixture for `node_modules`, `target`, `.venv`, `.pytest_cache`, `.gradle`, `build` beside a marker, and lists any flip in the amendment. | Fakes return the default settings. No assertion is edited. |
-| `TestProj18_CacheNamesCountOnlyAsRealFolders`, `TestProj18_IgnoredPlanLedgerKeepsTheWorktree` | `cacheAt` | No | New cases go in new tests (P9–P12), not into these |
+| `TestProj18_CacheNamesCountOnlyAsRealFolders`, `TestProj18_IgnoredPlanLedgerKeepsTheWorktree` | `cacheAt` | No. The #1878 guard is kept on purpose (D10): an ignored ledger outside the cache set still keeps the worktree | New cases go in new tests (P9–P12, P5b), not into these |
+| `TestProj18_MergedAndPushedWorkIsRemoved`, the W3 locked tests (`TestProj18_IdleLockedWorktreeLosesItsBuild`, `…LockedWorktreeBuildStaysAtSessionEndUntilIdle`) | W7 `catchUnpushed`, W3 `catchLocked` | No: merge/push rules unchanged (D11) | none |
+| `TestProj18_BuildOfAWorktreeInUseStays`, `TestProj18_AutoCleanupKeepsWhatIsInUse` | `catchAnyProcess`, `OrphansIn` | No: process holding unchanged (D13, D14) | none |
+| `repopass_test.go` (`TestProj18_RepositoryPass*`, `TestProj18_RecentOwner*`), `followups_test.go`, `pending_test.go` | `passRepos`, `passRepo`, `passCandidates`, `catchRecentOwner` | Compile only: `followups_test.go` and `pending_test.go` build `passRepo{…}` literals, and `passRepo.workbenchID` becomes a list. Behaviour under default settings is unchanged | Literal fields updated to the list; no assertion edited |
 | `TestFindBuildDirs_MarkedTrashOnly`, `TestFinishTrash_InterruptedDeleteIsFinishedLater`, `TestPrune_TrashOfADotNameIsNoLeftover`, `TestLeftovers_BuildTrashIsNotALeftoverTrash` | `isTrashLeftover`, `trashMarkerOf` | No: old marker bodies are still accepted | Add new-kind cases in new tests |
 | `TestCloseOutcomeGroupsCoverEveryReasonCode`, `TestReasonCodesFixture` | `reasons.go`, `testdata/reason_codes.json`, `outcome_groups.json` | Yes, until the new code is in both fixtures | Add `cleanup_setting` to `closeGroups`, regenerate `reason_codes.json` (`-update`), add it to `outcome_groups.json` |
 | Desktop `SessionCloseOutcomeGroupsTests`, `SessionAutoCleanupOutcomeTests` | the two JSON fixtures, `SessionAutoCleanupOutcome.swift` | Yes, until the Swift group table has the code | Add the code to `SessionAutoCleanupOutcome.group(reason:)` and its text to `SessionCleanupPresentation`; the Kit's `CleanupReasonText` gets words (`make kit-test FILTER=SessionCloseResultTests`) |
@@ -397,13 +452,13 @@ Every test below was found by grepping the touched files and functions. None is 
 This changes PROJ-18 behaviour. W10's cache list is no longer fixed, the prune deletes more kinds, and the automatic passes depend on a per-workbench mode. The following text is added to `docs/inventory/workbench.md` after the 2026-12-12 amendment. It needs the owner's approval in the spec review:
 
 > *2026-12-xx amendment (target #2987, **owner decisions in the 2026-12-13 conversation, design approved in ask #2534**, spec `docs/superpowers/specs/2026-12-13-worktree-cleanup-settings-design.md`):*
-> - **Mode.** `projects.worktree_cleanup` (NULL = `remove_merged`) governs only the daemon's automatic passes. `caches_only` keeps every worktree and branch they would remove, as `cleanup_setting`, and prunes the caches of those worktrees under the prune rules above. Pending branches are not finished. `leave` skips the workbench's sessions in the session part and its repositories in the repository pass. A repository shared by several workbenches takes the strictest mode and the intersection of their cache lists. The mode is re-read in every re-check; a change stops the apply at the next step (`check_failed`). A Desktop delete, the phone's close and the Clean Up screen ignore the mode.
+> - **Mode.** `projects.worktree_cleanup` (NULL = `remove_merged`) governs only the daemon's automatic passes. `caches_only` keeps every worktree and branch they would remove, as `cleanup_setting`, and prunes the caches of those worktrees under the prune rules above. Pending branches are finished only when every workbench of the repository is `remove_merged`. `leave` skips the workbench's sessions in the session part and its worktrees in the repository pass. A worktree a session recorded follows that session's workbench (mode and cache folders) on every path; a worktree no session recorded takes the strictest mode (`leave` > `caches_only` > `remove_merged`) and the intersection of the cache lists of the workbenches whose folders are in its repository. Merge/push rules (W3, W7), the #1878 ignored-files rule outside the cache set, and process holding are unchanged. The mode is re-read in every re-check; a change stops the apply at the next step (`check_failed`). A Desktop delete, the phone's close and the Clean Up screen ignore the mode.
 > - **Cache folders.** A git-ignored path is not work only inside a real directory that is one of:
 >   - a built-in W10 name (`Pods`, `.swiftpm`, root `build/`, unchanged);
->   - an enabled kind of `cacheKinds` (`.build` and DerivedData as before; `node_modules`, `target`, `.venv`, `.pytest_cache`, `.gradle`, `build` only beside their marker file in the same parent);
+>   - an enabled kind of `cacheKinds` (`.build` and DerivedData as before; `node_modules`, `target` (Rust or Maven), `.next`, `.venv`, `.pytest_cache`, `.gradle`, `build` only beside their marker file in the same parent);
 >   - a folder in `workbench_cache_folders` at its exact relative path, reached through real directories only.
 >
->   A kind the owner switched off is work. The build prune deletes the enabled kinds and the added folders under every rule above (fresh re-check, ignored-only `ls-files`, no foreign `.git`, no worktree inside, trash and marker). An added folder is also kept when it holds `.git`, `.superpowers`, `.watchtower` or `.env*` anywhere inside. An added path must be relative, inside the worktree, and free of protected elements. When it is added it must be ignored in one of the workbench's git folders and tracked in none. The owner adds through the CLI or Desktop, and an agent through `set_cache_folder`, which cannot change the mode or a detected kind.
+>   A kind the owner switched off is work. The build prune deletes the enabled kinds and the added folders under every rule above (fresh re-check, ignored-only `ls-files`, no foreign `.git`, no worktree inside, trash and marker). An added folder is also kept when it holds `.git`, `.superpowers`, `.watchtower` or `.env*` anywhere inside. An added path must be relative, inside the worktree, and free of protected elements. When it is added it must be ignored in one of the workbench's git folders and tracked in none. The owner adds through the CLI or Desktop, and an agent through `set_cache_folder`, which cannot change the mode or a detected kind and removes only rows an agent added.
 > - **Guards.** Every existing PROJ-18 guard is unchanged, apart from the fixtures listed here (none expected). New: the §7 tests named `TestProj18_*` in this spec.
 
 ## 12. Known limits (v1)
@@ -411,23 +466,29 @@ This changes PROJ-18 behaviour. W10's cache list is no longer fixed, the prune d
 - `holdsForeignGit` walks a large `node_modules` within the 20 s budget. Over budget, the folder is kept, so a very large `node_modules` may never be pruned. This fails closed.
 - A build that writes into a worktree from outside it, with absolute paths, is not seen by the process scan (as today).
 - Detection lists only kinds in `cacheKinds`. Any other ecosystem's cache is added by hand or by an agent.
-- The disk line is computed per view and is not cached.
+- The disk line is computed per view and is not cached. It counts allocated bytes; APFS clones (a `.build` seeded with `cp -cR`) are counted in full, so a prune may free less than the line suggests (§3.6 C7).
+- **Process holding (D13).** Any process whose cwd or executable is inside a worktree keeps the worktree and all its caches; a current-user process whose cwd lsof cannot read keeps every worktree for that pass (`OrphansIn`). A forgotten shell or dev server therefore blocks the prune. Changing that (signalling, ignoring idle shells, narrowing to the cache folder) is a separate target (to be filed); D14 explains why this spec does not narrow it.
+- **Worktrees outside `.claude/worktrees`** with no session are never reached by the automatic passes (§3.6 C1): such a checkout may be one the owner made by hand. The Clean Up screen lists them.
+- **72 h idle** in the repository pass (§3.6 C4) keeps a lane touched every couple of days; that is the guard for a build in use.
+- **`dist`, `out` and other ambiguous output folders** are not detected kinds (D15): they are often committed or hand-made release output and no marker tells a cache apart. A project adds them by hand.
 
 ## 13. Open questions
 
-- **Q1 (D9).** The approved caption promised that an unmerged worktree's caches go "once it has been idle 3 days". The engine drops them when the session ends, unless the worktree is locked or reached by the repository pass. This spec keeps the engine as it is and corrects the captions. The alternative is a 3-day idle wait for every prune, which changes #2131. The owner decides at spec review.
+- **Captions differ from the approved mockup (D9, §8.2).** Decided in review round 1: keep the engine's timing and correct the captions. Listed here only so the owner sees the difference at spec review.
+
+No other open question.
 
 ## 14. Proposed task breakdown
 
 | Task | Scope | Depends on | Checks it runs |
 |---|---|---|---|
-| T1 | Migration 00233, `schema.sql`, goldens, Desktop test schema, `internal/db/worktree_cleanup.go` with tests (F1, F2, P1, P16, P20) | none | `go test ./internal/db` |
-| T2 | `internal/sessioncleanup/cachefolders.go`: `cacheKinds`, path checks, add check (git), detection, refusal texts (P13, P14, F5) | none | `go test ./internal/sessioncleanup -run 'CacheFolder\|DetectCacheKinds\|NoForce'` |
-| T3 | Engine: `Store.WorktreeCleanup`, `CacheSet` in W10, `findBuilds`, prune, idle, trash; fakes updated (P8–P12, P21–P24, F7–F12) | T1, T2 | `go test ./internal/sessioncleanup`, `go test ./cmd -run 'Cleanup'` |
-| T4 | Engine: mode in `AutoRun`, repository pass, `KeepWorktrees`, `cleanup_setting` (Go + JSON fixtures + Desktop / Kit tables), `leftWork` (P2–P7, F6, F10, F13) | T3 | `go test ./internal/sessioncleanup ./internal/daemon`, `go test ./cmd -run 'Cleanup'`, `make test-swift FILTER='SessionCloseOutcomeGroupsTests\|SessionAutoCleanupOutcomeTests'`, `make kit-test FILTER=SessionCloseResultTests` |
-| T5 | CLI `workbench worktree-cleanup` (read, writes, `--disk`, JSON golden) (P13–P15, P19, P25, F2, F14, F15) | T1, T2, T3 | `go test ./cmd -run 'WorktreeCleanupCmd'` |
-| T6 | MCP `set_cache_folder` + registry pins (P16–P18, F4, F16) | T1, T2 | `go test ./internal/tools ./internal/mcp`, `go test ./cmd -run 'Registry\|Actions'` |
-| T7 | Desktop: section, VM, `WorkbenchCLI`, models, design shot (P13, P15, P16, P25, P26, F2, F3, F14) | T5 | `make test-swift FILTER='ProjectSetupScreenTests\|WorktreeCleanupSettingsTests'`, `make lint-swift`, `make desktop-shots` |
+| T1 | Migration 00233, `schema.sql`, goldens, Desktop test schema, `internal/db/worktree_cleanup.go` with tests, including the agent-only delete (F1, F2, F17, P1, P16, P20) | none | `go test ./internal/db` |
+| T2 | `internal/sessioncleanup/cachefolders.go`: `cacheKinds` (with `.next` and Maven `target`), path checks, add check (git), detection, refusal texts (P13, P14, P29, F5) | none | `go test ./internal/sessioncleanup -run 'CacheFolder\|DetectCacheKinds\|NoForce'` |
+| T3 | Engine: `Store.WorktreeCleanup`, `CacheSet` in W10, `findBuilds`, prune, idle, trash; fakes updated (P5b, P8–P12, P21–P24, P29, P30, F7–F12) | T1, T2 | `go test ./internal/sessioncleanup`, `go test ./cmd -run 'Cleanup'` |
+| T4 | Engine: `settingsOf(w)` (session's workbench, else owners', else strictest across the repository), mode in `AutoRun` and the repository pass, `passRepo` workbench list, `KeepWorktrees`, `cleanup_setting` (Go + JSON fixtures + Desktop / Kit tables), `leftWork` (P2–P7, P5a, P5c, F6, F10, F13, F18) | T3 | `go test ./internal/sessioncleanup ./internal/daemon`, `go test ./cmd -run 'Cleanup'`, `make test-swift FILTER='SessionCloseOutcomeGroupsTests\|SessionAutoCleanupOutcomeTests'`, `make kit-test FILTER=SessionCloseResultTests` |
+| T5 | CLI `workbench worktree-cleanup` (read, writes, `--disk`, JSON golden; the owner removes any added row) (P13–P15, P17, P19, P25, F2, F14, F15) | T1, T2, T3 | `go test ./cmd -run 'WorktreeCleanupCmd'` |
+| T6 | MCP `set_cache_folder` (remove only agent rows) + registry pins (P16–P18, F4, F16, F17) | T1, T2 | `go test ./internal/tools ./internal/mcp`, `go test ./cmd -run 'Registry\|Actions'` |
+| T7 | Desktop: section, VM, `WorkbenchCLI`, models, the §8.2 captions, design shot (P13, P15, P16, P25, P26, F2, F3, F14) | T5 | `make test-swift FILTER='ProjectSetupScreenTests\|WorktreeCleanupSettingsTests'`, `make lint-swift`, `make desktop-shots` |
 | T8 | Docs: feature note, README summary, guide page, inventory README row, PROJ-18 amendment text (after owner approval) | T3–T7 | `go test ./docs/guide` |
 
 T1 and T2 can run in parallel lanes. T5 and T6 can run in parallel after T3 (T6 needs only T1 and T2). The full gate runs once at the end (`make test`, `make test-swift`, `make lint-all`, `scripts/leak-check.sh`).
