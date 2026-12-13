@@ -103,39 +103,48 @@ extension PastingTextView {
 
     func popoverContent(for hit: ComposerChipHit) -> ComposerChipPopoverContent {
         let number = hit.number
+        let draft = draftGeneration
         let inField = hit.inField
         let payload = hit.chip.payload
         var content = ComposerChipPopoverContent(
             kind: hit.isLink ? .link : .text,
             number: number,
             payload: payload,
-            expand: { [weak self] in self?.chipAction { $0.expandChip(number, inField: inField) } },
-            remove: { [weak self] in self?.chipAction { $0.removeChip(number, inField: inField) } }
+            expand: { [weak self] in self?.chipAction(in: draft) { $0.expandChip(number, inField: inField) } },
+            remove: { [weak self] in self?.chipAction(in: draft) { $0.removeChip(number, inField: inField) } }
         )
         content.canExpand = inField || !expandDoublesALabel(hit)
         if hit.isLink {
             content.open = { [weak self] in
-                self?.chipAction { view in
+                self?.chipAction(in: draft) { view in
                     if let url = URL(string: payload) { view.openURL?(url) }
                 }
             }
         } else {
             content.copy = { [weak self] in
-                self?.chipAction { view in
+                self?.chipAction(in: draft) { view in
                     view.pasteboard.clearContents()
                     view.pasteboard.setString(payload, forType: .string)
                 }
             }
         }
         if inField, !hit.isLink, let onAttachChip, shownFieldState?.overLimitChip(hostOverLimit: hostOverLimit) != nil {
-            content.attach = { [weak self] in self?.chipAction { _ in onAttachChip(number) } }
+            content.attach = { [weak self] in self?.chipAction(in: draft) { _ in onAttachChip(number) } }
         }
         return content
     }
 
-    private func chipAction(_ action: (PastingTextView) -> Void) {
+    /// Runs a popover's action, closing it first; an action of a draft the field no longer shows does nothing.
+    private func chipAction(in draft: Int, _ action: (PastingTextView) -> Void) {
         closeChipPopover()
+        guard draft == draftGeneration else { return }
         action(self)
+    }
+
+    /// Another draft took the field: an open chip popover closes, and the actions it handed out go dead.
+    func leaveDraft() {
+        draftGeneration += 1
+        closeChipPopover()
     }
 
     /// Remove: the label leaves the text as the user's own delete would (⌘Z brings the chip back; a field chip's

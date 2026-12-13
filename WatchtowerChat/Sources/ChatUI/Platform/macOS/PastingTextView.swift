@@ -66,6 +66,8 @@ public final class PastingTextView: NSTextView {
     var hoveredLink: Int?
     /// The popover up was opened by a click (or an action), not the pointer: hover neither replaces nor closes it.
     var popoverFromClick = false
+    /// Counts the drafts this field has shown: a popover's actions belong to the draft it opened over (#2833).
+    var draftGeneration = 0
     private var chipTracking: NSTrackingArea?
 
     override public func keyDown(with event: NSEvent) {

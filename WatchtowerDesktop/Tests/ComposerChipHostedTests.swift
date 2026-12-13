@@ -196,6 +196,43 @@ final class ComposerChipHostedTests: XCTestCase {
         XCTAssertFalse(undo.canUndo, "nor are chat 5's steps chat 4's")
     }
 
+    /// Re-review P2: a chip popover open over chat 4's chip closes when the main chat switches to chat 5, and its
+    /// Remove, pressed after the switch, leaves chat 5's same-numbered chip and draft as they are.
+    func testMainChatSwitchClosesThePopoverAndRefusesItsActions() throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let chatVM = ChatViewModel(client: RecordingChatClient(), dbPool: pool)
+        defer { chatVM.conversation.stop() }
+        addTeardownBlock {
+            for draft in ["4", "5"] { ComposerChipsCache.shared.remove("chat.workspace.\(draft)") }
+        }
+        chatVM.select(conversationID: 4)
+        let root = { AnyView(MainChatComposer(chatVM: chatVM, maxHeight: 120)) }
+        let (window, host) = host(root())
+        defer { window.close() }
+        let textView = try XCTUnwrap(textView(in: host))
+        pasteLong(into: textView)
+        var shown: [ComposerChipPopoverContent] = []
+        var dismissed = 0
+        textView.presentChipPopover = { content, _ in shown.append(content); return true }
+        textView.dismissChipPopover = { dismissed += 1 }
+        textView.showPopover(for: try XCTUnwrap(textView.chipHits().first))
+        let remove = try XCTUnwrap(shown.first?.remove)
+
+        chatVM.select(conversationID: 5)
+        refresh(host, root())
+        XCTAssertEqual(dismissed, 1, "the switch closes chat 4's popover")
+        textView.insertText("see ", replacementRange: textView.selectedRange())
+        spin()
+        pasteLong(into: textView)
+        XCTAssertEqual(textView.string, "see " + Self.longLabel, "chat 5 has a chip #1 of its own")
+
+        remove()
+        spin()
+        XCTAssertEqual(textView.string, "see " + Self.longLabel, "chat 4's Remove does nothing to chat 5")
+        XCTAssertEqual(chatVM.composer.draft, "see " + Self.longText)
+    }
+
     /// Fix round 1 item 2: a chip removed before the send comes back live through the send's ⌘Z and then its own.
     func testUndoAfterSendThenUndoRemovalRestoresALiveChip() throws {
         let box = Box()

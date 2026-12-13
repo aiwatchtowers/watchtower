@@ -234,7 +234,9 @@ public struct ExpandingTextInput: NSViewRepresentable {
         wireChips(textView, context: context)
         let outside = chips?.outsideEdit
         if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
-            // Another draft took the field: its text as it is, and nothing to undo back into the last one.
+            // Another draft took the field: its text as it is, nothing to undo back into the last one, and no popover
+            // of the last one's chips.
+            textView.leaveDraft()
             if textView.string != text { textView.string = text }
             textView.clearUndoStack()
             DispatchQueue.main.async {
