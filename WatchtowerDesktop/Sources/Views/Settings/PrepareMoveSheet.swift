@@ -15,6 +15,7 @@ struct PrepareMoveSheet: View {
         PrepareMoveSheetContent(
             state: center.state,
             showsCopied: showsCopied,
+            createDisabled: center.isForgetting,
             onCancel: { center.close() },
             onCreate: { center.create() },
             onCopy: {
@@ -45,6 +46,8 @@ struct PrepareMoveSheet: View {
 struct PrepareMoveSheetContent: View {
     let state: PrepareMoveModel.State
     var showsCopied = false
+    /// A forget runs: Create waits (the center refuses it anyway).
+    var createDisabled = false
     let onCancel: () -> Void
     let onCreate: () -> Void
     let onCopy: () -> Void
@@ -87,6 +90,7 @@ struct PrepareMoveSheetContent: View {
             Button(state.createButton ?? DatabaseKeyCopy.createPhraseButton, action: onCreate)
                 .buttonStyle(.kitPrimary)
                 .keyboardShortcut(.defaultAction)
+                .disabled(createDisabled)
         }
     }
 
