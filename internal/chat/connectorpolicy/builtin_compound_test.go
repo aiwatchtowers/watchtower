@@ -1413,3 +1413,70 @@ func TestBashRules_ReadRuledDiffRefusedUnderPosixlyCorrect(t *testing.T) {
 	t.Setenv("POSIXLY_CORRECT", "")
 	wantNoKeys(t, line, p.Decide(bash(line)))
 }
+
+// Review round 8, fix 1: a Read-placed diff takes only allowlisted
+// argument-free options, so no option can swallow the next word as its
+// value and hide a folder operand from the regular-file check.
+func TestBashRules_ReadRuledDiffOptionAllowlist(t *testing.T) {
+	c := newCdHome(t)
+	if err := os.WriteFile(filepath.Join(c.r, "b.txt"), []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(c.r, "-d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "diff"))
+	in := "cd " + c.r + " && "
+	for _, opts := range []string{
+		"--from-file -d", "--from-file -x", "--to-file -d", "--from-file=a.txt", "--to-file=b.txt",
+		"-x -d", "-X -d", "-S -d", "-I -d", "-F -d", "-L -d", "--label -d", "--label=x",
+		"--exclude=x", "--exclude-from=x", "-l", "-r", "--recursive", "-D x", "-W 80", "--width=80",
+		"--unified=x", "--context=-d", "--color=x", "-U", "-Ux", "-ux", "--uni", "--ignore-matching-lines=x",
+	} {
+		line := in + "diff " + opts + " a.txt b.txt"
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	for _, opts := range []string{
+		"", "-u", "-uqsabwBiEZNTtypcend", "-U5", "-C3", "--unified", "--unified=3", "--context", "--context=2",
+		"--brief", "--report-identical-files", "--text", "--ignore-case", "--ignore-all-space",
+		"--ignore-space-change", "--ignore-blank-lines", "--new-file", "--side-by-side", "--color",
+		"--color=never", "--color=always", "--color=auto", "--normal", "--minimal", "-u -w",
+	} {
+		line := in + "diff " + opts + " a.txt b.txt"
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// Review round 8, fix 2: file -p / --preserve-date restores the access time
+// it changed (a write); no file rule covers it anywhere.
+func TestBashRules_FilePreserveDateNeverRuled(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "file"))
+	for _, line := range []string{"file -p a.txt", "file -bp a.txt", "file --preserve-date a.txt", "file --pres a.txt",
+		"cd " + c.r + " && file -p a.txt"} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("file -b a.txt")); d.Verdict != Allow {
+		t.Errorf("file -b = %+v; want Allow", d)
+	}
+}
+
+// Review round 8, fix 3: --ignore-submodules (any value) changes how git
+// looks at submodules' work trees; a Read-placed git part gets no key.
+func TestBashRules_ReadRuledGitIgnoreSubmodulesRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "git diff"), rule("Bash", "git status"))
+	for _, line := range []string{
+		"cd " + c.r + " && git status --ignore-submodules",
+		"cd " + c.r + " && git status --ignore-submodules=none",
+		"cd " + c.r + " && git diff --ignore-sub=untracked",
+		"cd " + c.r + " && git diff --ign",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("cd " + c.r + " && git status")); d.Verdict != Allow {
+		t.Errorf("git status = %+v; want Allow", d)
+	}
+}

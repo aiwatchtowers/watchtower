@@ -224,7 +224,8 @@ func unruledOption(prog, w string) bool {
 	case "file":
 		return longOptionPrefix(w, "--files-from") || shortCluster(w, 'f') ||
 			longOptionPrefix(w, "--compile") || shortCluster(w, 'C') ||
-			longOptionPrefix(w, "--magic-file") || shortCluster(w, 'm') || shortCluster(w, 'M')
+			longOptionPrefix(w, "--magic-file") || shortCluster(w, 'm') || shortCluster(w, 'M') ||
+			longOptionPrefix(w, "--preserve-date") || shortCluster(w, 'p')
 	case "jq":
 		return longOptionPrefix(w, "--run-tests")
 	case "tail":
@@ -1233,8 +1234,9 @@ var gitRepoEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJ
 
 // gitPastRule reports a git part a Read rule placed (bashPathsInScope's
 // viaRead) that may read past that rule. --no-index diffs what it is given
-// as given, folders included, and --recurse-submodules and --submodule
-// read every submodule's repository, so they refuse, and so does a gitRepoEnv
+// as given, folders included, and --recurse-submodules, --submodule and
+// --ignore-submodules make git look into submodules' repositories and work
+// trees, so they refuse, and so does a gitRepoEnv
 // variable set in the environment the chat's CLI inherits. Run in a folder
 // only a Read rule reaches, git reads the whole repository gitRoot finds
 // from there (none refuses), so its root must be in the chat's folders or
@@ -1251,7 +1253,7 @@ func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 	}
 	if slices.ContainsFunc(p.words[1:], func(w string) bool {
 		return longOptionPrefix(w, "--no-index") || longOptionPrefix(w, "--recurse-submodules") ||
-			longOptionPrefix(w, "--submodule")
+			longOptionPrefix(w, "--submodule") || longOptionPrefix(w, "--ignore-submodules")
 	}) {
 		return true
 	}
@@ -1410,12 +1412,13 @@ func (b *BuiltinContext) exists(p string) bool {
 }
 
 // diffNotFiles reports a diff part one of whose operands is not a regular
-// file: given a folder, diff compares the folder's children (following a
-// symlinked one) even without -r, and "diff file R" compares with
-// R/<name>, so where a Read rule placed it (viaRead) diff reads past the
-// rule. Every word that is not a flag cluster (a long option's "=" value
-// too, --from-file=R) must stat as a regular file; an option's separate
-// value (-x pat) fails that and costs a card. "--" refuses: after it a
+// file, or that carries an option off diffOption's allowlist: given a
+// folder, diff compares the folder's children (following a symlinked one)
+// even without -r, and "diff file R" compares with R/<name>, so where a
+// Read rule placed it (viaRead) diff reads past the rule. Only options that
+// take no argument in BSD and GNU diff pass, so no option can take the next
+// word as its value and hide a folder operand ("--from-file -d a.txt").
+// Every other word must stat as a regular file. "--" refuses: after it a
 // word starting with "-" (a folder named "-d") is an operand too, and so
 // does a POSIXLY_CORRECT in the gate's environment (set to anything), under
 // which GNU diff takes every word after the first operand as an operand.
@@ -1427,18 +1430,14 @@ func (b *BuiltinContext) diffNotFiles(p bashPart) bool {
 		return true // GNU diff then reads every word after the first operand as one
 	}
 	for _, w := range p.words[1:] {
-		if w == "--" {
-			return true // later words are operands even when they start with "-"
-		}
 		if w == "-" {
 			continue
 		}
 		if strings.HasPrefix(w, "-") {
-			_, v, ok := strings.Cut(w, "=")
-			if !ok || !strings.HasPrefix(w, "--") {
-				continue // a flag cluster: bashPathsInScope placed its glued tails
+			if !diffOption(w) {
+				return true // "--" included: later words are operands even when they start with "-"
 			}
-			w = v
+			continue
 		}
 		s := b.locateIn(w, p.dir)
 		if s.err != nil {
@@ -1449,6 +1448,38 @@ func (b *BuiltinContext) diffNotFiles(p bashPart) bool {
 		}
 	}
 	return false
+}
+
+// diffShortFlags are diff's short options that take no argument in both
+// BSD and GNU diff and read nothing but the operands (-l runs pr, -r
+// recurses: left out).
+const diffShortFlags = "uqsabwBiEZNTtypcend"
+
+// diffLongFlags are diff's long options a Read-placed diff may carry, the
+// value they may take after "=" (nil: none).
+var diffLongFlags = map[string]func(string) bool{
+	"--unified": isDigits, "--context": isDigits,
+	"--color": func(v string) bool { return v == "never" || v == "always" || v == "auto" },
+	"--brief": nil, "--report-identical-files": nil, "--text": nil, "--ignore-case": nil,
+	"--ignore-all-space": nil, "--ignore-space-change": nil, "--ignore-blank-lines": nil,
+	"--new-file": nil, "--side-by-side": nil, "--normal": nil, "--minimal": nil,
+}
+
+// diffOption reports a diff option word on the allowlist: a cluster of
+// diffShortFlags, -U<digits> or -C<digits>, or a diffLongFlags name written
+// out in full (no abbreviation), with "=value" only where it takes one.
+func diffOption(w string) bool {
+	if name, v, hasValue := strings.Cut(w, "="); strings.HasPrefix(w, "--") {
+		valid, known := diffLongFlags[name]
+		if !known {
+			return false
+		}
+		return !hasValue || valid != nil && valid(v)
+	}
+	if len(w) > 2 && (w[1] == 'U' || w[1] == 'C') {
+		return isDigits(w[2:])
+	}
+	return len(w) > 1 && strings.Trim(w[1:], diffShortFlags) == ""
 }
 
 // Tilde marks of a raw word (checkedPartWords): none, a word "~/…", the
