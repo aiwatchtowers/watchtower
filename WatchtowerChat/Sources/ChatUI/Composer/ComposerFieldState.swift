@@ -66,7 +66,8 @@ public struct ComposerFieldState: Equatable {
     public enum PasteResult: Equatable {
         /// Insert the pasted text as it is.
         case plain
-        /// Insert this: the stored chip's label, with a link's surrounding whitespace kept around it.
+        /// Insert this: the stored chip's label, with a link's surrounding whitespace and a text's trailing line
+        /// breaks (the payload drops them) kept around it as text, so the expanded paste is the pasted text.
         case chip(String)
     }
 
@@ -74,7 +75,7 @@ public struct ComposerFieldState: Equatable {
     /// Workchat's long text (`inlinePastes`) is its own token, so plain here.
     public mutating func paste(text: String, inlinePastes: Bool) -> PasteResult {
         switch ComposerPasteRoute.route(isImage: false, text: text, inlinePastes: inlinePastes) {
-        case .fieldChip: .chip(chips.add(.text(text), avoiding: display))
+        case .fieldChip: .chip(chips.add(.text(text), avoiding: display) + String(text.reversed().prefix { $0.isNewline }.reversed()))
         case .linkChip: .chip(linkChip(text))
         case .plain, .token, .chip: .plain
         }

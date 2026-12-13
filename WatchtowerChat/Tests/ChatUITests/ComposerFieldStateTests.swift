@@ -125,13 +125,28 @@ final class ComposerFieldStateTests: XCTestCase {
 
     func testChipAtEndSurvivesRemainderTrim() {
         var state = ComposerFieldState(bound: "")
-        let label = pasted(log(20) + "\n\n", into: &state)
+        let insertion = pasted(log(20) + "\n\n", into: &state)
+        XCTAssertTrue(insertion.hasSuffix("]\n\n"), "the paste's line breaks follow the label as text")
+        let label = String(insertion.dropLast(2))
         let expanded = state.edited(display: "see " + label)
+        XCTAssertEqual(state.chipText(1), log(20), "the payload's trailing line breaks are not stored")
         XCTAssertFalse(expanded.hasSuffix("\n"), "the payload's trailing line breaks are not stored")
         XCTAssertEqual(state.expandedText(), "see " + log(20))
         let sent = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(sent, expanded, "the model's trim takes nothing off the chip")
         XCTAssertEqual(ChatComposerModel.remainder(of: expanded, after: sent), "")
+    }
+
+    /// A long paste ending in a line break, into the middle of a draft: the model gets exactly the pasted text, the
+    /// break included (the payload drops it, the field keeps it after the label).
+    func testLongPasteKeepsItsTrailingLineBreaks() {
+        var state = ComposerFieldState(bound: "tail")
+        let pastedText = log(20) + "\n"
+        let insertion = pasted(pastedText, into: &state)
+        XCTAssertEqual(state.edited(display: insertion + "tail"), pastedText + "tail")
+        var two = ComposerFieldState(bound: "head tail")
+        let breaks = pasted(log(20, tag: "b") + "\n\n", into: &two)
+        XCTAssertEqual(two.edited(display: "head " + breaks + "tail"), "head " + log(20, tag: "b") + "\n\ntail")
     }
 
     func testAppendKeepsUndo() {
