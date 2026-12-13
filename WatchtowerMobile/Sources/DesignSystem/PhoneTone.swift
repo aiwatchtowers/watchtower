@@ -51,6 +51,18 @@ enum PhoneTone: Equatable, Sendable {
         }
     }
 
+    /// A usage line's, tile's or limit's tone (iPhone usage spec): near or
+    /// projected to reach a limit is orange, a reached one red, numbers the
+    /// Mac has not refreshed gray.
+    static func usage(_ tone: UsageTone) -> Self {
+        switch tone {
+        case .normal: .secondary
+        case .warning: .orange
+        case .critical: .red
+        case .stale: .gray
+        }
+    }
+
     /// The status colours come from the Desktop's `Tone.status(_:)` table
     /// (one copy in WatchtowerDesign); orange stays named here only.
     var color: Color {

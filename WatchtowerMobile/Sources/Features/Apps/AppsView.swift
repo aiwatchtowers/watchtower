@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Apps tab (three tabs spec §3): its own stack, the header row (§4), a link per tile — Calendar, Recordings, Towers, Settings — and
+/// The Apps tab (three tabs spec §3): its own stack, the header row (§4), a link per tile — Calendar, Recordings, Towers, Settings, Usage — and
 /// every screen they push: the agenda's event and recap, Settings → Towers → a hub.
 struct AppsView: View {
     @Environment(AppEnvironment.self) private var env
@@ -20,7 +20,8 @@ struct AppsView: View {
                 content(AppsModel(
                     events: env.calendarReplica.snapshot.events, transcripts: env.calendarReplica.snapshot.transcripts,
                     seen: env.recordingsSeen.value, linkedCount: AppsModel.towersCount(links: linking.links, unreadable: linking.unreadableHubIDs),
-                    now: calendarNow ?? context.date, calendar: .current
+                    now: calendarNow ?? context.date, calendar: .current,
+                    usage: env.usageReplica.snapshot, usageContext: env.usageContext(now: context.date)
                 ), now: context.date)
             }
             .tabRoot()
@@ -32,6 +33,7 @@ struct AppsView: View {
                 case .recordings: RecordingsListView().accessibilityIdentifier(ScreenID.recordings)
                 case .macs: MacsView().accessibilityIdentifier(ScreenID.macs)
                 case .settings: SettingsView().accessibilityIdentifier(ScreenID.settings)
+                case .usage: UsageScreen().accessibilityIdentifier(ScreenID.usage)
                 }
             }
             .navigationDestination(for: MacDetailRoute.self) { MacDetailView(hubID: $0.hubID).accessibilityIdentifier(ScreenID.macDetail) }
@@ -85,7 +87,7 @@ struct AppsView: View {
                 .foregroundStyle(tile.tone.color)
             Spacer(minLength: 0)
             Text(tile.title).font(TypeScale.rowEmphasis)
-            Text(tile.subtitle).font(TypeScale.meta).foregroundStyle(.secondary).lineLimit(2)
+            Text(tile.subtitle).font(TypeScale.meta).foregroundStyle(tile.subtitleTone.color).lineLimit(2)
         }
         .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
         .card(padding: EdgeInsets(top: Spacing.large, leading: Spacing.large, bottom: Spacing.large, trailing: Spacing.large))

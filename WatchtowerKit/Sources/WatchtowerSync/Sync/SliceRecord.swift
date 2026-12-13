@@ -93,6 +93,8 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     /// A workbench's console chat, `orchestrator_chat-<workbench id>`: messages, action lines, Confirm cards, coach
     /// cards and the Now paragraph. Written only while a phone holds the `chat` grant, never under `workbench_only`.
     case orchestratorChat = "orchestrator_chat"
+    /// `usage-tower`: plan limits and AI spend; only under `allowed`.
+    case usage
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"

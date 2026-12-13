@@ -155,9 +155,10 @@ final class ScreenshotTourTests: XCTestCase {
         let phase4Rows = try await captureRelayPhase4(host: host)
         let phase5Rows = try await captureParkedFeed(into: dir, linking: root.linking)
         let threeTabRows = try await captureThreeTabs(host: host, demo: demo)
+        let usageRows = try await captureUsage(host: host, demo: demo)
         try ScreenshotHost.writeIndex(
             Self.indexRows(shots) + meetingRows + asleepRows + recorderRows + outboxRows + relayRows + onRelayRows + phase4Rows + phase5Rows
-                + chatRows + inboxRows + threeTabRows,
+                + chatRows + inboxRows + threeTabRows + usageRows,
             to: dir)
 
         let pngs = try FileManager.default
@@ -166,7 +167,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertEqual(
             pngs.count,
             2 * (shots.count + shots.filter(\.hasEnd).count + meetingRows.count + asleepRows.count + recorderRows.count + outboxRows.count
-                + inboxRows.count + threeTabRows.count)
+                + inboxRows.count + threeTabRows.count + usageRows.count)
                 + 3 * (relayRows.count + onRelayRows.count + phase4Rows.count + phase5Rows.count + chatRows.count)
         )
         for png in pngs {
