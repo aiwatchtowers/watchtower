@@ -49,9 +49,9 @@ only, and nothing else becomes writable. 'watchtower integrate claude-code
 --workbench N' registers this mode in the workbench folder; never register it
 by hand for an unrelated client.
 
-With --browser --workbench N the server is the agent browser: only the
-browser tools, for the terminal session it runs in; 'watchtower browser
-enable --workbench N' registers it.
+With --browser the server is the agent browser: only the browser tools,
+for the terminal session it runs in, whose workbench it takes; 'watchtower
+browser enable --workbench N' registers it.
 
 --connect <service> is the Watchtower app's connect assistant: it mounts only
 that service's connect tools and works only inside a connect run the app
@@ -173,7 +173,7 @@ func init() {
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
-	mcpCmd.Flags().BoolVar(&mcpFlagBrowser, "browser", false, "agent browser mode: only the browser tools, for the terminal session of workbench N (needs --workbench; registered by 'watchtower browser enable')")
+	mcpCmd.Flags().BoolVar(&mcpFlagBrowser, "browser", false, "agent browser mode: only the browser tools, for the terminal session it runs in (its workbench comes from that session; registered by 'watchtower browser enable')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
 }
 
