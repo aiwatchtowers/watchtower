@@ -463,6 +463,15 @@ final class UpdateService {
     var isWhatsNewSettled: Bool { !updatesSupported || whatsNewPassReturned }
     private var whatsNewPassReturned = false
 
+    /// While true the What's New window waits (the welcome tour covers the
+    /// main window): the pass returns without showing it and without
+    /// settling, and `heldWhatsNewVersion` asks the holder to run it again
+    /// once it lets go. Set by `AppState`.
+    var holdsWhatsNew = false
+    /// The version whose release notes a held pass found to show; nil when
+    /// the last pass was not held.
+    private(set) var heldWhatsNewVersion: String?
+
     private static let lastLaunchedVersionKey = "lastLaunchedAppVersion"
 
     /// Release notes of the running version from the channel; nil = could not
@@ -490,7 +499,9 @@ final class UpdateService {
     /// the next launch.
     func showWhatsNewIfUpdated(currentVersion: String = Constants.appVersion) async {
         guard updatesSupported else { return }
-        defer { whatsNewPassReturned = true }
+        // A held pass is not settled: its window is still to come.
+        var held = false
+        defer { if !held { whatsNewPassReturned = true } }
         let lastLaunched = defaults.string(forKey: Self.lastLaunchedVersionKey)
         let lastOffered = Self.newer(defaults.string(forKey: Self.lastPresentedVersionKey),
                                      defaults.string(forKey: Self.lastAnnouncedVersionKey))
@@ -515,6 +526,9 @@ final class UpdateService {
             return
         }
         guard let present = presentUpdateWindow, !isBusy() else { return }
+        held = holdsWhatsNew
+        heldWhatsNewVersion = held ? currentVersion : nil
+        if held { return }
         installedRelease = InstalledRelease(version: currentVersion, notes: notes)
         guard present() else {
             installedRelease = nil

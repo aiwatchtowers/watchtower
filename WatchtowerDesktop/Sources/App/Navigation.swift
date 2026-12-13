@@ -34,8 +34,36 @@ struct NavigationRoot: View {
                 appState.reinitializeAfterOnboarding()
             }
         case .main:
+            // The welcome tour sits over the main screen, never in its place:
+            // the screen keeps its state, and is off (keys included) under it.
+            let shown = appState.isWelcomeTourShown
             MainNavigationView()
+                .disabled(shown)
+                .allowsHitTesting(!shown)
+                .accessibilityHidden(shown)
+                .overlay {
+                    if shown { WelcomeTourSlot() }
+                }
+                .onAppear { appState.evaluateWelcomeTourAutoShow() }
+                .onChange(of: appState.welcomeTourAutoShowInputs) { _, _ in appState.evaluateWelcomeTourAutoShow() }
         }
+    }
+}
+
+/// Where the welcome tour shows over the main screen, sidebar included;
+/// a placeholder until the tour screen lands.
+private struct WelcomeTourSlot: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        VStack(spacing: Spacing.medium) {
+            Text("Welcome to Watchtower").font(.title)
+            Button("Start using Watchtower") { appState.closeWelcomeTour(dontShowAgain: false) }
+                .keyboardShortcut(.cancelAction)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .ignoresSafeArea()
     }
 }
 

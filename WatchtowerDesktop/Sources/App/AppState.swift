@@ -18,8 +18,8 @@ final class AppState {
     /// `AppState()` instances.
     static let shared = AppState()
     var selectedDestination: SidebarDestination = .home
-    /// The ⌘/ chat popup over the current tab (in-app help).
-    var isHelpChatShown = false
+    var isHelpChatShown = false // the ⌘/ chat popup over the current tab (in-app help)
+    var welcomeTour = WelcomeTourState() // the welcome tour over the main screen (`AppState+WelcomeTour.swift`)
 
     /// Which feature ids are currently disabled — drives sidebar visibility,
     /// navigation fallback, and the Dashboard banner. Populated by the
