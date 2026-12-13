@@ -230,6 +230,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("settings-database-") })
     }
 
+    /// Home's one-time recovery phrase card (Task 15b).
+    func testRecoveryPhraseHomeCardShotRenders() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name == "home-recovery-phrase-card" })
+    }
+
     func testReportProblemShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("report-problem-") })
     }

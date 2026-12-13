@@ -243,6 +243,30 @@ final class DatabaseRecoveryCenterTests: XCTestCase {
         XCTAssertEqual(cli.forgets, 2)
     }
 
+    /// Create and forget never overlap: each is refused while the other
+    /// runs, in the center itself.
+    func testCreateAndForgetNeverOverlap() async {
+        let center = makeCenter()
+        center.open(replacing: true)
+        center.create()
+        XCTAssertEqual(center.state, .working)
+        center.startForget()
+        XCTAssertFalse(center.isForgetting, "no forget while a create runs")
+        XCTAssertNil(center.forgetting)
+        await center.creating?.value
+        XCTAssertEqual(cli.forgets, 0)
+
+        center.acknowledge()
+        center.startForget()
+        XCTAssertTrue(center.isForgetting)
+        center.open(replacing: false)
+        center.create()
+        XCTAssertEqual(center.state, .intro(replacing: false), "no create while a forget runs")
+        await center.forgetting?.value
+        XCTAssertEqual(cli.creates, 1)
+        XCTAssertEqual(cli.forgets, 1)
+    }
+
     /// A refused create shows the CLI's sentence; Close returns to nothing.
     func testCreateErrorShowsTheSentence() async {
         cli.createAnswer = .failure(.answer(RecoveryErrorAnswer(error: .keychain, message: "Keychain sentence.")))

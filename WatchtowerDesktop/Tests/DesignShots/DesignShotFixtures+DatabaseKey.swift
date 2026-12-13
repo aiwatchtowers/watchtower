@@ -28,7 +28,13 @@ enum DatabaseKeyShotFixtures {
                 screen(.keyMissing, startFreshError: "Watchtower's background sync is running. "
                     + "Stop it (watchtower sync stop) and try again.")
             }
-        ] + recoveryShots
+        ] + recoveryShots + [
+            // Task 15b: Home with the one-time recovery phrase card (mockup 6),
+            // above the first zone on a new install.
+            DesignShot(name: "home-recovery-phrase-card", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(gettingReady: true, recoveryCard: RecoveryPhraseHomeCard())
+            }
+        ]
     }
 
     /// Task 14: the key-loss variants a recovery file picks, and the Enter

@@ -46,13 +46,19 @@ struct HomeView: View {
                 coachNote: appState.homeCenter.coachNote,
                 aiSpend: appState.homeCenter.aiSpend(appState.homeCenter.switches.numbers),
                 onAllowBackgroundAI: { appState.presentBackgroundAIConsent() },
-                backgroundAI: HomeBackgroundAICard.make(appState.backgroundAI)
+                backgroundAI: HomeBackgroundAICard.make(appState.backgroundAI),
+                recoveryCard: appState.databaseKeyRecovery.homeCard,
+                onCreateRecoveryPhrase: { appState.createRecoveryPhraseFromHome() },
+                onRecoveryNotNow: { appState.dismissRecoveryPhraseCard() }
             )
             // Waiting for you reads on arrival and each minute Home shows.
             .task(id: context.date) { await appState.homeInbox.refresh() }
         }
         // The shown period's AI spend only; the switch restarts the loop.
         .task(id: appState.homeCenter.switches.numbers) { await appState.homeCenter.refreshAISpend() }
+        // The recovery phrase card's inputs: on arrival (the publisher sends
+        // its current value) and whenever a create or a forget finishes.
+        .onReceive(appState.databaseRecoveryCenter.$revision) { _ in appState.refreshRecoveryPhraseCard() }
     }
 }
 
@@ -113,6 +119,11 @@ struct HomeContent: View {
     /// card above the Getting ready zone, never hidden with it.
     let backgroundAI: HomeBackgroundAICard?
     let onAllowBackgroundAI: () -> Void
+    /// The one-time recovery phrase card (spec §8.1, O7 (b)), above the
+    /// first zone.
+    let recoveryCard: RecoveryPhraseHomeCard?
+    let onCreateRecoveryPhrase: () -> Void
+    let onRecoveryNotNow: () -> Void
 
     init(
         snapshot: HomeSnapshot?,
@@ -145,8 +156,14 @@ struct HomeContent: View {
         aiSpend: HomeAISpend = .unavailable,
         onAllowBackgroundAI: @escaping () -> Void = {},
         backgroundAI: HomeBackgroundAICard? = nil,
+        recoveryCard: RecoveryPhraseHomeCard? = nil,
+        onCreateRecoveryPhrase: @escaping () -> Void = {},
+        onRecoveryNotNow: @escaping () -> Void = {},
         showsLearnAll: Bool = false
     ) {
+        self.recoveryCard = recoveryCard
+        self.onCreateRecoveryPhrase = onCreateRecoveryPhrase
+        self.onRecoveryNotNow = onRecoveryNotNow
         _showsLearnAll = State(initialValue: showsLearnAll)
         self.aiSpend = aiSpend
         self.backgroundAI = backgroundAI
@@ -189,6 +206,10 @@ struct HomeContent: View {
                 }
                 if let backgroundAI {
                     HomeBackgroundAICardView(card: backgroundAI, onAllow: onAllowBackgroundAI)
+                }
+                if let recoveryCard {
+                    HomeRecoveryPhraseCardView(
+                        card: recoveryCard, onCreate: onCreateRecoveryPhrase, onNotNow: onRecoveryNotNow)
                 }
                 if let snapshot {
                     GettingReadyZoneView(
@@ -344,6 +365,35 @@ struct HomeBackgroundAICardView: View {
                     .buttonStyle(.kitSecondary)
                     .controlSize(.small)
             }
+        }
+        .padding(Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+}
+
+/// Home's one-time recovery phrase card (spec §8.1 "Home card", mockup 6):
+/// the sentence, Create Recovery Phrase… and Not Now.
+struct HomeRecoveryPhraseCardView: View {
+    let card: RecoveryPhraseHomeCard
+    let onCreate: () -> Void
+    let onNotNow: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                Image(systemName: "key")
+                    .foregroundStyle(.secondary)
+                Text(card.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Spacing.regular) {
+                Button(card.createButton, action: onCreate)
+                    .buttonStyle(.kitPrimary)
+                Button(card.notNowButton, action: onNotNow)
+                    .buttonStyle(.kitSecondary)
+            }
+            .controlSize(.small)
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)

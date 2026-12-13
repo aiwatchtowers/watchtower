@@ -29,6 +29,11 @@ struct DatabaseSettingsSection: View {
                 .task(id: center.revision) {
                     model = await load()
                     loaded = true
+                    center.answerPrepareRequest(model)
+                }
+                // Home's Create Recovery Phrase… while Settings already shows.
+                .onChange(of: center.prepareRequested) {
+                    if loaded { center.answerPrepareRequest(model) }
                 }
                 .sheet(isPresented: Binding(get: { center.state.isPresented }, set: { if !$0 { center.close() } })) {
                     PrepareMoveSheet(center: center)

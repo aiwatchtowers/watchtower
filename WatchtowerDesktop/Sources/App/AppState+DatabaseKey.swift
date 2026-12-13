@@ -49,6 +49,16 @@ struct DatabaseKeyRecovery {
     var cli: @MainActor () -> (any RecoveryCLI)? = { RecoveryCLIRunner.makeDefault() }
     /// Prepare to move and Forget (Settings → System → Database).
     let settingsCenter = DatabaseRecoveryCenter(cli: InstalledRecoveryCLI(), pasteboard: GeneralConcealedPasteboard())
+    /// Home's recovery phrase card (AppState+RecoveryPhraseCard.swift): the
+    /// card as last read, its per-install memory, and the sidecar read.
+    var homeCard: RecoveryPhraseHomeCard?
+    /// Tests' store; nil reads Home's defaults (`AppState.recoveryCardStore`).
+    var cardStore: RecoveryPhraseCardStore?
+    /// Never the live workspace's under XCTest: a test that finishes
+    /// onboarding on a plain AppState reads nothing of this Mac's.
+    var readSidecar: @MainActor () -> DatabaseKeySidecar? = {
+        AppState.runsUnderXCTest ? nil : AppState.readLiveSidecar()
+    }
 }
 
 /// The key screen's actions (spec §8). Nothing here writes the Keychain or a

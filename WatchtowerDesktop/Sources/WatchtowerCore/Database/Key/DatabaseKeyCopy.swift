@@ -1,8 +1,7 @@
 /// The key screen's and the Start fresh confirm's text, copied from spec
 /// §8.1 (canonical: where another source differs, §8.1 wins), the Enter
 /// recovery phrase sheet's, Settings → System → Database's, its Forget
-/// confirm's and the Prepare to move sheet's. The Home card brings its own
-/// text with its screen.
+/// confirm's, the Prepare to move sheet's and the Home card's.
 package enum DatabaseKeyCopy {
     // MARK: - Key screen titles
 
@@ -127,4 +126,11 @@ package enum DatabaseKeyCopy {
     /// `watchtower` binary is found (not in §8.1: a launch failure, shown
     /// like the CLI's own sentences).
     package static let recoveryCLINotFound = "Watchtower couldn't run its watchtower command: it was not found."
+
+    // MARK: - Home card
+
+    package static let homeCardText = "Your Watchtower data is locked to this Mac. "
+        + "Create a recovery phrase so you can move it to a new Mac."
+    package static let homeCardCreateButton = "Create Recovery Phrase…"
+    package static let homeCardNotNowButton = "Not Now"
 }
