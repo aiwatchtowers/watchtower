@@ -42,12 +42,12 @@ Umbrella branch `feature/harness-modules` off `main`; each task on its own branc
 | A core | 1 | none |
 | B codex | 2 | 1 |
 | C claude | 3 | 1 |
-| D ollama + conformance | 4, 5 | 1 (5 also reads 2/3 as they land) |
-| E glue | 6, 7, 8, 9 (in order) | 2, 3, 4 |
+| D ollama, then conformance | 4, then 5 | 4: 1; 5: 2, 3, 4 merged (Task 5 is done when the claude, codex and ollama rows all pass) |
+| E glue | 6, 7, 8, 9 (in order) | 2, 3, 4 (runs alongside 5) |
 | F swift | 10 | 9 |
 | G guard | 11 | 5, 10 |
 
-B, C, D run in parallel. Tasks 2 and 3 touch disjoint packages except `cmd/transport_wiring.go` and `internal/providers`: Track C rebases on B's merge for those two files (merge order B then C).
+B, C and D's Task 4 run in parallel; D's Task 5 starts once B and C are merged. Tasks 2 and 3 touch disjoint packages except `cmd/transport_wiring.go` and `internal/providers`: Track C rebases on B's merge for those two files (merge order B then C).
 
 ---
 
@@ -58,6 +58,7 @@ B, C, D run in parallel. Tasks 2 and 3 touch disjoint packages except `cmd/trans
 - Create: `internal/harness/all/all.go` (empty import list for now; modules add their line)
 - Modify: `internal/agentkind/kind.go`, `internal/providers/registry.go` — keep public API, back them by `harness` views where a module is registered (in this task: no modules yet, so views fall back to their current tables; Tasks 2–4 switch them)
 - Modify: `internal/hub/bgai_boundary_test.go:33` — add `internal/harness/...` to the import ban list + self-test that the list covers every dir under `internal/harness/`
+- Move: `sessionagent.Event` → `harness.Event` (type alias left in `sessionagent` until Task 3 deletes it); `cmd/sessionagent_entry_test.go:16` pins package `harness` instead of `sessionagent` (same assertion)
 - Create: `docs/inventory/harness.md` (HARNESS-01/02 entries), line in `docs/inventory/README.md`
 
 **Interfaces:**
@@ -123,7 +124,7 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 
 ### Task 5: Conformance suite
 
-**Files:** Create `internal/harness/conformance/` (`suite.go`, `llm_cells.go`, `session_cells.go`, `feed_cells.go`, `planusage_cells.go`, `setup_cells.go`, `conformance_test.go`); move `TestTransportSuite`'s 24 scenarios and the 19 session scenarios in, keeping test names that inventory references (update inventory refs).
+**Files:** Create `internal/harness/conformance/` (`suite.go`, `llm_cells.go`, `session_cells.go`, `feed_cells.go`, `planusage_cells.go`, `setup_cells.go`, `conformance_test.go`, `failure_cells.go`). `TestTransportSuite` (LLMTRANSPORT-01) and the 19 session scenarios **stay where they are, unchanged**; the suite calls their scenario tables (export the table/runner from `internal/transporttest` if needed — no assertion or test-name change) and adds the new cells around them.
 
 **Interfaces:**
 - Produces: `conformance.Run(t *testing.T, h harness.Harness, fx Fixtures)`; `type Fixtures struct{ Dir string }` (goldens under `internal/harness/<id>/testdata/conformance/`); a module declares an unsupported cell via `Caps.Unsupported map[string]string` (cell id → reason).
@@ -131,6 +132,7 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 - [ ] Step 1: self-test `TestConformance_UndeclaredGapFails` (fake module missing a facet cell without declaring it → suite reports failure).
 - [ ] Step 2: per-module tests `TestConformance_<id>` call `Run` for every `harness.All()`; claude/codex/ollama rows must match today's goldens byte for byte.
 - [ ] Step 3: feed cells: truncated last line, unknown record, format-version mismatch → "unsupported format" entry.
+- [ ] Step 3a: typed-failure cells for every module with the `LLM` facet: recorded quota, rate-limit, overload and auth errors (fixtures from today's `providers/*_failure_test.go` cases, moved with the modules) → `ClassifyFailure` returns the same `providers.Failure` kind as today; a cell the module cannot produce (Ollama has no quota) is declared in `Caps.Unsupported`. Test names `TestConformance_<id>/failure/<kind>`.
 - [ ] Step 4: commit `test(harness): conformance suite (#2850)`.
 
 ### Task 6: Generic hooks
@@ -153,16 +155,17 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 - Produces: routing config key `ai.fallback: [claude, codex]` default; `ReservePeer(cur harness.ID, cfg) (harness.Harness, bool)` reads that list, skipping entries without `LLM` facet or `Caps.Quota`.
 - Creates the HARNESS-03 baseline file `internal/harness/guard_baseline.txt` (may only shrink) and the Go half of the guard test `TestHARNESS03_NamesStayInModules` running in baseline mode.
 
-- [ ] Step 1: `TestFallbackDefaultPairOnly` (register a fake third LLM harness with Quota; default config never picks it; adding it to `ai.fallback` does), `TestConfigAgentPathMigration` (`claude_path` → `agents.claude.path`; both present → new wins).
+- [ ] Step 1: `TestFallbackDefaultPairOnly` (register a fake third LLM harness with Quota; default config never picks it; adding it to `ai.fallback` does), `TestConfigAgentPathMigration` (`claude_path` → `agents.claude.path`; both present → new wins; the first-read migration writes through the existing config writer lock that Desktop settings and `config set` use; two concurrent writers on one file lose nothing).
 - [ ] Step 2: replace lists; baseline shrinks; `go test` of touched packages + routing/policy tests unchanged.
 - [ ] Step 3: commit `refactor: harness lists and routing from registry (#2850)`.
 
 ### Task 8: Migrations
 
-**Files:** `internal/db/migrations/0023N_*.sql` ×5 (terminal_sessions, slack_live_status, plan_usage unify, agentlogdb (its own migration dir), coach_proposals), `internal/db/schema.sql`, Go writers/readers of the renamed columns, `internal/coach/*`, `internal/tuning/tools_propose.go`, `tools_skills.go`, `internal/prompts/defaults.go` (harness lines move to module Coach fragments, text unchanged), Swift `GRDB` queries for `claude_session_id`, `kind IN (…)`, `kind = 'codex'`, plan-usage tables, `CoachPresentation`, `AgentReport`, `AgentActionQueries`; Swift test schema.
+**Files:** `internal/db/migrations/0023N_*.sql` ×4 (terminal_sessions, slack_live_status, plan_usage unify, coach_proposals) and `internal/agentlogdb/migrations/00004_agent_open.sql` (agentlogdb has its own goose dir and numbering — next is `00004`; no `schema.sql`/golden/Swift-schema mirror, its `db_test.go` covers it), `internal/db/schema.sql`, Go writers/readers of the renamed columns, `internal/coach/*`, `internal/tuning/tools_propose.go`, `tools_skills.go`, `internal/prompts/defaults.go` (harness lines move to module Coach fragments, text unchanged), Swift `GRDB` queries for `claude_session_id`, `kind IN (…)`, `kind = 'codex'`, plan-usage tables, `CoachPresentation`, `AgentReport`, `AgentActionQueries`; Swift test schema.
 
 **Interfaces:**
 - Produces: `terminal_sessions.agent_session_id`; `plan_usage_status`/`plan_usage_samples` with `provider` column; `coach_proposals(destination, harness)` with the neutral set from the spec (Database §5) and `coach.LegacyDestination(old string) (dest, harness string, ok bool)` + reverse `coach.LegacyName(dest, harness string) string` used at the `internal/tuning` boundary.
+- Kind validation once the CHECK is gone: `db.RegisterKindValidator(func(kind string) error)` in `internal/db/terminal_sessions.go`, called by `createTerminalSession` (nil validator → id-pattern check plus `shell`); `internal/harness/all` installs one backed by `harness.Lookup` (+ `shell`). Swift `TerminalCenter` validates through `AgentRegistry` in Task 10. Tests `TestCreateTerminalSessionRejectsUnknownKind` here, `TerminalCenterKindValidationTests` in Task 10.
 - Before writing migration 1: grep every reader of `claude_session_id` (Go, Swift, Kit, hub); if the hub or phone reads it, keep a compat view column (spec Failure modes) — record what was found in the task's commit message.
 
 - [ ] Step 1: tests: per migration a failure-injection test (fail after copy, before rename → old tables intact, re-run succeeds); `TestTerminalSessionsCompat`; `TestCoachDestinationLegacyValues` (every old value maps and back); `TestCoachPromptUnchanged` (assembled prompt byte-equal to a golden taken from today's text, Claude and Codex); `TestCoachToolSurfaceUnchanged` (golden schema+output of every tool `internal/tuning` registers, before/after migration; filter by each old value returns migrated rows; self-test fails on a registered tool missing from the set).
@@ -176,6 +179,8 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 
 **Interfaces:**
 - Produces: JSON schema `v:1` exactly as in the spec's "Data to Swift" block, plus `launch` (`{binary, args}` recipe with placeholders) per row; `launch-args --agent <id>` only for `LaunchViaCLI` modules (exit 3 = not found, unchanged).
+- Connector key shim: chat socket events and policy JSON that carry the `claude_ai_*` key today are emitted by Go with the neutral `assistant_connectors` key **and** the old key (P3); Swift (Task 10) reads only the neutral one. Tests `TestChatEventConnectorKeys`, `TestPolicyJSONConnectorKeys` (both keys, same value).
+- Connector tool calls: `internal/tools/claude_ai_connector_call.go` moves into the Claude module, which registers the tool in the `internal/tools` registry with a neutral class `tools.ToolClassConnectorCall`. The stored tool name `claude_ai_connector_call` (`agent_actions`, approvals, phone/hub feeds) is data and **stays unchanged** — no migration; phone and hub keep reading it. Every reader that compares the literal today (`internal/db/approvals.go`, `db/agent_actions.go`, `inboxfeed/approvaltext.go`, `chat/gate.go`, `cmd/ai_session_gate.go`, `cmd/actions.go`, policy) asks `tools.ClassOf(name) == tools.ToolClassConnectorCall` instead; action JSON gains `tool_class`, and Swift (`AgentActionQueries`, `MacAgentActionCard`, `ChatEvent`) keys on it. Tests `TestToolClassConnectorCall`; `inboxfeed` goldens unchanged.
 - Goldens: `cmd/testdata/agents_v1.json`, `integrate_status_compat.json`, `usage_plans.json`.
 
 - [ ] Step 1: tests `TestAgentsJSONGolden`, `TestIntegrateStatusCompat`, `TestUsagePlansJSON`, `TestGenAgentsUpToDate`, `TestLaunchArgs_<id>`.
@@ -191,7 +196,8 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 - Produces: `AgentRegistry.shared.rows: [AgentRow]`, `AgentRow.kind: AgentKind`.
 
 - [ ] Step 1: tests `AgentRegistryLoaderTests` (fail/timeout/bad-json/newer-v → bundled; merge cases), `AgentRegistryUnknownTests`, `TerminalLaunchTests.claudeStartsWithoutCLI`, `ClaudeLaunchArgvGoldenTests` (recipe argv byte-equal to today's Swift-built argv for new/resume/model/brief cases); rewrite the six owner-approved registry tests to "decoded registry == generated fixture".
-- [ ] Step 2: implement; `make test-swift FILTER='AgentRegistry|TerminalLaunch|ClaudeLaunchArgv|SessionAgent|AgentKindRegistry|AgentSessionCaps|AgentInputProfile|TerminalSessionPolicy|ProviderCatalogRegistry|Coach|PlanUsage|AssistantConnectors'`, `make lint-swift`.
+- [ ] Step 1a: visual parity — before any Swift edit, `make desktop-shots DESKTOP_SHOTS=<scratch>/before` on the umbrella head; after the task, the same into `<scratch>/after`. Every screen showing harness data (agent picker, workbench session header and terminal tab, settings agents/paths, plan usage card and menu-bar text, assistant connectors section, coach proposals, agent action cards) must match pixel for pixel except where the task intends a change. The one new UI string, "unknown agent <id>", sits in the existing agent label slot with the existing secondary style; add an unknown-row fixture to the shots and attach that shot to the owner's umbrella review ask. Add `TerminalCenterKindValidationTests` here.
+- [ ] Step 2: implement; `make test-swift FILTER='AgentRegistry|TerminalCenterKindValidation|TerminalLaunch|ClaudeLaunchArgv|SessionAgent|AgentKindRegistry|AgentSessionCaps|AgentInputProfile|TerminalSessionPolicy|ProviderCatalogRegistry|Coach|PlanUsage|AssistantConnectors'`, `make lint-swift`.
 - [ ] Step 3: commit per area.
 
 ### Task 11: Strict guard to zero
@@ -199,6 +205,6 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 **Files:** `internal/harness/guard_test.go` (`TestHARNESS03_NamesStayInModules`, `TestHARNESS03_CatchesEveryLLMTRANSPORTCase`, `TestHARNESS03_CatchesNewForms`), delete `internal/harness/guard_baseline.txt` and `harness_allow_swift.txt`; retire LLMTRANSPORT-01's name scanner (`NoTransportNamesOutsideAdapters`, `BaselineOnlyShrinks`, `CatchesANewNameCheck`, `llmtransport_allow*.txt`) — owner-approved; update `docs/inventory/llm-transport.md` and `harness.md`.
 
 - [ ] Step 1: `TestHARNESS03_CatchesEveryLLMTRANSPORTCase` replays LLMTRANSPORT-01's self-test fixtures through HARNESS-03 (all caught); `CatchesNewForms`: map key, import, struct field, `EqualFold`/`HasPrefix`, named constant, identifier word (`codexHome`).
-- [ ] Step 2: drive remaining baseline entries to zero (move code into modules or neutral names); delete baselines.
+- [ ] Step 2: drive remaining baseline entries to zero (move code into modules or neutral names); delete baselines. By then stored data values (the tool name `claude_ai_connector_call`, legacy coach values, wire reason strings) are read and written only by module code or through registry lookups (Tasks 8–9), so no literal is left outside modules; migration SQL and testdata are outside the scan.
 - [ ] Step 3: full gate (Global Constraints), then the umbrella PR into `main` (`debate-review` + codex-review on the umbrella diff).
 - [ ] Step 4: commit `test(harness): strict name guard, zero allowlist (#2850)`.
