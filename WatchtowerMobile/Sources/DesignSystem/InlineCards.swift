@@ -82,7 +82,7 @@ struct InlineAskCard: View {
     var options: [InlineAskOption] = []
     var isAnswering = false
     /// Why the last answer did not land (the Mac refused it, or it never got
-    /// there); a new pick sends again.
+    /// there); a new pick sends again, and **Open** shows under the options.
     var failure: String?
     let onPick: (InlineAskOption) -> Void
     let onOpen: () -> Void
@@ -104,12 +104,12 @@ struct InlineAskCard: View {
             if let failure {
                 Text(failure).font(TypeScale.meta).foregroundStyle(PhoneTone.red.color).textSelection(.enabled)
             }
-            if options.isEmpty {
+            ForEach(options) { option in
+                optionRow(option)
+            }
+            // A refusal a new pick cannot get past is changed on the form.
+            if options.isEmpty || failure != nil {
                 Button("Open", action: onOpen).buttonStyle(SecondaryActionStyle())
-            } else {
-                ForEach(options) { option in
-                    optionRow(option)
-                }
             }
         }
         .disabled(isAnswering)
