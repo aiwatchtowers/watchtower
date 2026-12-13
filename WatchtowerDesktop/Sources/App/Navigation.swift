@@ -42,28 +42,11 @@ struct NavigationRoot: View {
                 .allowsHitTesting(!shown)
                 .accessibilityHidden(shown)
                 .overlay {
-                    if shown { WelcomeTourSlot() }
+                    if shown { WelcomeTourScreen() }
                 }
                 .onAppear { appState.evaluateWelcomeTourAutoShow() }
                 .onChange(of: appState.welcomeTourAutoShowInputs) { _, _ in appState.evaluateWelcomeTourAutoShow() }
         }
-    }
-}
-
-/// Where the welcome tour shows over the main screen, sidebar included;
-/// a placeholder until the tour screen lands.
-private struct WelcomeTourSlot: View {
-    @Environment(AppState.self) private var appState
-
-    var body: some View {
-        VStack(spacing: Spacing.medium) {
-            Text("Welcome to Watchtower").font(.title)
-            Button("Start using Watchtower") { appState.closeWelcomeTour(dontShowAgain: false) }
-                .keyboardShortcut(.cancelAction)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .ignoresSafeArea()
     }
 }
 

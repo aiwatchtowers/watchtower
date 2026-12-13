@@ -96,4 +96,55 @@ package enum SidebarVisibility {
         let sourcesHold = requiredSources.map { $0.contains { connected.provides($0) } } ?? true
         return featuresHold && sourcesHold
     }
+
+    /// Why `isVisible` says no; nil when the tab shows. A failing feature
+    /// gate speaks first: `.policy` when every failing required feature is
+    /// among `policyDisabledFeatures` (turned off by the organization),
+    /// else `.settings`. Then a failing source gate: `.notConnected` with
+    /// the tab's required sources.
+    package static func hiddenReason(
+        requiredFeatures: [String]?,
+        requiredSources: [SidebarSource]?,
+        disabledFeatures: Set<String>,
+        policyDisabledFeatures: Set<String>,
+        connected: ConnectedSources
+    ) -> SidebarHiddenReason? {
+        if let requiredFeatures, !requiredFeatures.contains(where: { !disabledFeatures.contains($0) }) {
+            return requiredFeatures.allSatisfy(policyDisabledFeatures.contains) ? .policy : .settings
+        }
+        if let requiredSources, !requiredSources.contains(where: connected.provides) {
+            return .notConnected(requiredSources)
+        }
+        return nil
+    }
+}
+
+/// Why a sidebar tab is hidden; the welcome tour shows `text` on a dimmed
+/// module in place of its Open button.
+package enum SidebarHiddenReason: Equatable, Sendable {
+    case policy
+    case settings
+    case notConnected([SidebarSource])
+
+    package var text: String {
+        switch self {
+        case .policy: "Turned off by your organization."
+        case .settings: "Turned off in Settings → Features."
+        case let .notConnected(sources):
+            "Shows up once you connect \(sources.map(\.connectName).joined(separator: " or "))."
+        }
+    }
+}
+
+extension SidebarSource {
+    /// The source as the hidden reason names it.
+    fileprivate var connectName: String {
+        switch self {
+        case .messages: "Slack or mail"
+        case .calendar: "a calendar"
+        case .jira: "Jira"
+        case .linear: "Linear"
+        case .slackLive: "Slack Live"
+        }
+    }
 }
