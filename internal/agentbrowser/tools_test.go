@@ -1323,23 +1323,74 @@ func TestCheckGrantAfterRestart(t *testing.T) {
 // A tab that left the grant between calls is blanked and the call refused
 // before its action runs: click and eval never reach the off-grant page.
 func TestGrantCheckBeforeTheAction(t *testing.T) {
-	for _, tc := range []struct{ tool, child string }{
-		{"browser_click", "browser_click"},
-		{"browser_eval", "browser_evaluate"},
+	// Each tool's real public arguments: the same call reaches the child
+	// on a page of the grant, and is refused before its action off it.
+	for _, tc := range []struct {
+		tool, child string
+		args        map[string]any
+	}{
+		{"browser_click", "browser_click", map[string]any{"target": "e1"}},
+		{"browser_type", "browser_type", map[string]any{"target": "e1", "text": "x"}},
+		{"browser_eval", "browser_evaluate", map[string]any{"js": "1"}},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
-			f := &fakeChild{live: true, evalOut: "1", tabs: []fakeTab{
+			reached := func(f *fakeChild) bool {
+				for _, c := range f.callList() {
+					if c.Tool == tc.child {
+						return true
+					}
+				}
+				return false
+			}
+			ok := &fakeChild{live: true, evalOut: "1", html: "<p>x</p>", tabs: []fakeTab{
+				{title: "Docs", url: "https://example.com/docs", current: true},
+			}}
+			l, _ := newTestLayer(t, ok)
+			l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+			res := callTool(t, l, tc.tool, tc.args)
+			require.False(t, res.IsError, resultText(res))
+			assert.True(t, reached(ok), "the call did not reach the child on a granted page")
+
+			off := &fakeChild{live: true, evalOut: "1", html: "<p>x</p>", tabs: []fakeTab{
 				{title: "Late", url: "https://evil.example.net/x", current: true},
 			}}
-			l, _ := newTestLayer(t, f)
+			l, _ = newTestLayer(t, off)
 			l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
-			res := callTool(t, l, tc.tool, map[string]any{"selector": "#x", "function": "() => 1"})
+			res = callTool(t, l, tc.tool, tc.args)
 			require.True(t, res.IsError)
 			assert.Contains(t, resultText(res), "evil.example.net")
-			for _, c := range f.callList() {
-				assert.NotEqual(t, tc.child, c.Tool, "the action reached the off-grant page")
-			}
-			assert.Equal(t, blankPage, f.tabs[0].url)
+			assert.False(t, reached(off), "the action reached the off-grant page")
+			assert.Equal(t, blankPage, off.tabs[0].url)
+		})
+	}
+}
+
+// Round 2, item 6: a call refused because a dialog cut it short (or a
+// page refusal) leaves nothing its handler wrote: no file, no outline, no
+// browser_changes baseline.
+func TestRefusalLeavesNoFileNorBaseline(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"dialog": &childRefusal{tool: "browser_evaluate", text: "- [\"alert\" dialog with message \"x\"]: can be handled by browser_handle_dialog", dialog: true},
+		"page":   &childRefusal{tool: "browser_evaluate", text: "Error: refused"},
+		"fault":  &pageFault{"no element matches"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeChild{live: true, tabs: []fakeTab{{title: "Docs", url: "https://example.com/docs", current: true}}}
+			l, _ := newTestLayer(t, f)
+			tool := newTool("browser_test", "", props{}, nil, func(l *Layer, _ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				l.snapshot, l.haveSnap, l.outline = "- button \"x\"", true, &outline{}
+				if _, err := l.pageResult(strings.Repeat("word ", 1000), "md"); err != nil {
+					return nil, err
+				}
+				return nil, refusal
+			})
+			res, err := tool.Handle(context.Background(), l, nil)
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			assertNoOutputFiles(t, f.dir)
+			assert.False(t, l.haveSnap)
+			assert.Empty(t, l.snapshot)
+			assert.Nil(t, l.outline)
 		})
 	}
 }

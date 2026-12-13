@@ -87,6 +87,9 @@ func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolR
 		s.logf("filing the sign-in ask failed (%s)", errKind(err))
 		return toolError("the sign-in ask could not be filed: " + err.Error()), g.askID
 	}
+	if s.afterSigninAsk != nil {
+		s.afterSigninAsk()
+	}
 	w = &signinWindow{askID: id, grant: g.askID, domain: domain, b: b}
 	s.mu.Lock()
 	if s.closed || s.active != g {
@@ -103,8 +106,10 @@ func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolR
 }
 
 // openSigninPage opens https://domain/ in the sign-in window and checks
-// where its tabs landed: "" when every tab is inside g's grant, else why
-// not (hosts only).
+// where it landed: "" when the current tab shows a loaded http(s) page
+// inside g's grant and no tab is outside it, else why not (hosts only). A
+// window left on about:blank (a failed or download navigation) is no
+// sign-in page: the owner would get an ask for an empty window.
 func (s *Server) openSigninPage(ctx context.Context, b browser, domain string, g *activeGrant) string {
 	res, err := b.Call(ctx, NavigateTool, map[string]any{"url": "https://" + domain + "/"})
 	if err != nil {
@@ -119,17 +124,23 @@ func (s *Server) openSigninPage(ctx context.Context, b browser, domain string, g
 	if err != nil || res.IsError {
 		return "where the sign-in window landed could not be read"
 	}
-	_, urls := parseTabList(resultText(res))
-	if len(urls) == 0 {
-		return "where the sign-in window landed could not be read"
-	}
+	current, urls := parseTabList(resultText(res))
 	for _, u := range urls {
 		if !urlAllowed(u, g.domains) {
 			return "the sign-in page went to " + shownHost(u) + ", outside the domains the owner granted " +
 				"(a sign-in through another site needs that domain in the grant: browser_close, then browser_open with it)"
 		}
 	}
+	if current < 0 || !grantPage(urls[current], g.domains) {
+		return "the sign-in window shows no page of " + domain + " (nothing loaded)"
+	}
 	return ""
+}
+
+// grantPage reports whether u is an http(s) page inside the grant: not
+// about:blank, which urlAllowed lets through as an empty tab.
+func grantPage(u string, domains []string) bool {
+	return u != blankPage && urlAllowed(u, domains)
 }
 
 // withdrawSignin withdraws w's ask if it is still open.
@@ -199,7 +210,7 @@ func (s *Server) settleSignin(ctx context.Context, closing bool) (string, bool) 
 	if !answeredDone(ask.Answer) {
 		return done("sign-in cancelled: window closed, nothing saved", false)
 	}
-	if !s.windowOpen(ctx, w) {
+	if !s.windowShowsGrant(ctx, w) {
 		return done("window closed, nothing saved", true)
 	}
 	raw, err := w.b.ExportState(ctx)
@@ -215,6 +226,11 @@ func (s *Server) settleSignin(ctx context.Context, closing bool) (string, bool) 
 		return done("the window's login does not parse: window closed, nothing saved", true)
 	}
 	st = stateFor(st, []string{w.domain})
+	if len(st.Cookies) == 0 && len(st.Origins) == 0 {
+		// A closed window's context exports empty: saving it would
+		// overwrite the domain's saved login with nothing.
+		return done("the window holds no login for "+w.domain+": window closed, nothing saved", true)
+	}
 	done("", false) // the window goes before the headless browser restarts
 	var msg string
 	failed := false
@@ -232,18 +248,27 @@ func (s *Server) settleSignin(ctx context.Context, closing bool) (string, bool) 
 	return msg + "; " + reload, failed || !ok
 }
 
-// windowOpen reports whether the owner's sign-in window is still up: its
-// child answers the tab list with at least one tab. A child that exited,
-// a browser that closed (the owner closed the window or quit Chrome) or a
-// list that cannot be read is a closed window: an export now would be a
-// fresh context's empty state, which must not overwrite a saved login.
-func (s *Server) windowOpen(ctx context.Context, w *signinWindow) bool {
+// windowShowsGrant reports whether the owner's sign-in window still
+// shows a page: a tab on an http(s) page inside the live grant. A child
+// that exited, a list that cannot be read, or tabs on about:blank only
+// mean the window was closed: @playwright/mcp's tab list opens a fresh
+// about:blank tab when none is left, so a non-empty list proves nothing.
+func (s *Server) windowShowsGrant(ctx context.Context, w *signinWindow) bool {
+	g := s.current()
+	if g == nil {
+		return false
+	}
 	res, err := w.b.Call(ctx, "browser_tabs", map[string]any{"action": "list"})
 	if err != nil || res.IsError {
 		return false
 	}
 	_, urls := parseTabList(resultText(res))
-	return len(urls) > 0
+	for _, u := range urls {
+		if grantPage(u, g.domains) {
+			return true
+		}
+	}
+	return false
 }
 
 // answeredDone reports whether a sign-in answer is Done.

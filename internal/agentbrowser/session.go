@@ -78,6 +78,10 @@ type Server struct {
 	life     context.Context
 	stopLife context.CancelFunc
 	calls    sync.WaitGroup
+	// Test hooks, nil in use: admitted runs when a call is counted (before
+	// callMu), afterSigninAsk right after a sign-in ask is filed.
+	admitted       func()
+	afterSigninAsk func()
 
 	mu     sync.Mutex // the fields below; never held across a call or a write
 	closed bool
@@ -204,6 +208,9 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	s.calls.Add(1)
 	s.mu.Unlock()
 	defer s.calls.Done()
+	if s.admitted != nil {
+		s.admitted()
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.life, cancel)()
@@ -217,6 +224,14 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	var res *mcp.CallToolResult
 	var askID int64
 	switch {
+	case noteErr && name != toolLogin:
+		// A sign-in that failed (its login not saved, the browser not
+		// reloaded) fails this call, before its action: the agent learns
+		// of it once, here, and calls again.
+		res, note = textResult(note+"\nThis call was not run: call it again.", true), ""
+		if g := s.current(); g != nil {
+			askID = g.askID
+		}
 	case name == toolLogin && note != "":
 		// The call after the owner's answer: its outcome. A new window
 		// is not opened on the same call.
@@ -559,7 +574,9 @@ func (s *Server) loginRow(domain string, st StorageState, source string) (db.Bro
 // window and the browser stop, so a child call returns ErrClosed) and
 // waited for; then the sign-in ask is withdrawn, the result files go and
 // every grant this server filed ends, so nothing it leaves can start a
-// browser later. No call files an ask or writes a result after it.
+// browser later. No call files an ask or writes a result after it. A call
+// refused after Close still writes its audit row, so the host closes the
+// database only after the server has exited.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.closed {

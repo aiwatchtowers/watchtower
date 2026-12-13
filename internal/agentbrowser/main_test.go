@@ -186,7 +186,10 @@ func runStubChild() {
 
 	var mu sync.Mutex
 	page := "about:blank"
-	windowGone := false // close_window: the owner closed the window (the context lives on)
+	// close_window: the owner closed the window. As @playwright/mcp 0.0.87:
+	// the tab list's ensureTab opens a fresh about:blank tab in a fresh
+	// context, whose storage-state export is empty.
+	windowGone := false
 	server := mcp.NewServer(&mcp.Implementation{Name: "stub-playwright", Version: "1"}, nil)
 	tool := func(name string, handle func(input map[string]any) (string, bool)) {
 		server.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
@@ -232,7 +235,7 @@ func runStubChild() {
 		mu.Lock()
 		defer mu.Unlock()
 		if windowGone {
-			return "### Result\nNo open tabs.", false
+			return "### Result\n- 0: (current) [](about:blank)", false
 		}
 		return "### Result\n- 0: (current) [Example](" + page + ")", false
 	})
@@ -291,7 +294,13 @@ func runStubChild() {
 			if name == "" {
 				return "### Error\nno filename", true
 			}
-			if err := os.WriteFile(name, []byte(exportedState), 0o600); err != nil {
+			state := exportedState
+			mu.Lock()
+			if windowGone {
+				state = `{"cookies":[],"origins":[]}`
+			}
+			mu.Unlock()
+			if err := os.WriteFile(name, []byte(state), 0o600); err != nil {
 				return "### Error\n" + err.Error(), true
 			}
 			// Playwright prints the file relative to its cwd.
