@@ -251,7 +251,7 @@ func TestProj13_AskGuardFailurePrintsNothingAndExitsZero(t *testing.T) {
 		{"broken config", func(t *testing.T) (string, io.Reader) { brokenConfig(t); return "1", ask() }},
 		{"panic", func(t *testing.T) (string, io.Reader) {
 			orig := askGuardToolReason
-			askGuardToolReason = func(string, string) string { panic("boom") }
+			askGuardToolReason = func(string, string, io.Writer) string { panic("boom") }
 			t.Cleanup(func() { askGuardToolReason = orig })
 			return "1", ask()
 		}},

@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -45,9 +46,13 @@ type keyError struct {
 	code, msg string
 }
 
-// classifyKeyError names err's key failure. The order matters: a damaged
-// sidecar beside a database comes as ErrKeyMissing wrapping
-// ErrSidecarCorrupt and reads as key missing (as dbkey's Status does), and
+// classifyKeyError names err's key failure. The order matters: ForNew (a
+// creating open) reports a damaged sidecar beside a database as
+// ErrKeyMissing wrapping ErrSidecarCorrupt, which reads as key missing (as
+// dbkey's Status does); Existing (the open of an encrypted file) reports it
+// as ErrSidecarCorrupt alone, which reads as sidecar_corrupt and offers no
+// Start fresh: the owner moves dbkey.json aside, and the file then reads as
+// key missing, open to the recovery phrase (the troubleshooting guide).
 // ErrNoKeySource wraps nothing. Any other error is not a key failure (ok
 // false), and never reads as key missing: only ErrKeyMissing and ErrWrongKey
 // offer Start fresh.
@@ -84,6 +89,25 @@ func classifyKeyError(err error) (keyError, bool) {
 func explainKeyError(err error) (msg string, ok bool) {
 	ke, ok := classifyKeyError(err)
 	return ke.msg, ok
+}
+
+// hookErrorText is err as a hook's stderr line shows it: a key failure's
+// sentence (never the opener's text with the database path), else err.
+func hookErrorText(err error) string {
+	if msg, ok := explainKeyError(err); ok {
+		return msg
+	}
+	return err.Error()
+}
+
+// printHookKeyError prints err's key sentence as one stderr line when err is
+// a key failure, for a hook that is otherwise silent on a failed open; it
+// prints nothing for any other error. The hook's stdout and exit code do not
+// change.
+func printHookKeyError(stderr io.Writer, err error) {
+	if msg, ok := explainKeyError(err); ok {
+		_, _ = fmt.Fprintf(stderr, "watchtower: %s\n", msg)
+	}
 }
 
 // isKeyFileReadError: dbkey.json or dbkey.dev exists but could not be read

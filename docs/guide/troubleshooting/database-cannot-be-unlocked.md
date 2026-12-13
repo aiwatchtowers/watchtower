@@ -34,8 +34,9 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 3. No recovery file, a damaged one, or another database's: if the old Mac still works, open Watchtower there, choose **Settings → System → Database** → **Prepare to move to a new Mac…** and create a phrase. Then move again with Migration Assistant, or copy the old Mac's `dbkey.recovery` from its workspace folder (`~/.local/share/watchtower/<workspace>/`) into the same folder here. Choose **Check Again**, then step 1.
 4. **Not available yet** (in a terminal, **not available until you log in once after a restart**): log in to the Mac once after a restart, then **Try Again** or run the command again.
 5. **Couldn't read its database key**: **Try Again**. If it stays, use **Report a Problem…**; the report names the key error without any of your data.
-6. **Locked to the signed Watchtower app**: quit this build and open the installed Watchtower. **This Watchtower build can't open encrypted databases.**: run the installed app's `watchtower` (the one `install.sh` links, `/Applications/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`), not a build of your own.
-7. No old Mac and no phrase: choose **Start fresh**, then **Start Fresh** in **Start fresh?**. **Cancel** is the default, so one Return never does it.
+6. **Its key file (dbkey.json) is damaged** (in a terminal, or in the report): quit Watchtower, move `dbkey.json` out of the workspace folder (`~/.local/share/watchtower/<workspace>/`), and open Watchtower again. It then asks for your recovery phrase: step 1.
+7. **Locked to the signed Watchtower app**: quit this build and open the installed Watchtower. **This Watchtower build can't open encrypted databases.**: run the installed app's `watchtower` (the one `install.sh` links, `/Applications/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`), not a build of your own.
+8. No old Mac and no phrase: choose **Start fresh**, then **Start Fresh** in **Start fresh?**. **Cancel** is the default, so one Return never does it.
 
 ## What Start fresh keeps
 
