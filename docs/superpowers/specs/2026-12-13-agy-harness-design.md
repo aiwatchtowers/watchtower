@@ -3,7 +3,7 @@
 **Target:** #2853 (group #2850). **Date:** 2026-12-13.
 **Builds on:** [harness modules design](2026-12-13-harness-modules-design.md) (approved, ask #2497; "the parent spec" below) and its [phase-0 plan](../plans/2026-12-13-harness-modules-phase0.md); the [OpenCode harness spec](2026-12-13-opencode-harness-design.md) (#2852), which builds `internal/harness/acpkit` and the registry-driven onboarding grid this spec reuses; facts from [the harness research](../research/2026-12-13-new-harnesses.md) (agy 1.5.30).
 **Checklist followed:** [docs/features/adding-a-harness.md](../../features/adding-a-harness.md) — every item is mapped to a task in "adding-a-harness coverage".
-**Mockup:** [docs/design/mockups/harness-agy/](../../design/mockups/harness-agy/README.md) — five scenes drawn from today's views, real controls only.
+**Mockup:** [docs/design/mockups/harness-agy/](../../design/mockups/harness-agy/README.md) — five scenes drawn from today's views, real controls only. Mockup approval: ask #2547 (design before spec).
 
 **Scope.** Google Antigravity CLI (`agy`) as a module: a workbench session agent (live TUI + Go transcript reader) and an LLM transport for the whole app over ACP through `acpkit`, plus agy's plan limits and analytics. Four separate decisions — session agent, analytics, plan limits, LLM transport — each with its own scope and tasks, plus choosing the harness in Settings and in onboarding. Nothing here changes Claude, Codex, Ollama or OpenCode.
 
