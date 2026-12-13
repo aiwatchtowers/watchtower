@@ -1143,10 +1143,10 @@ func (h *holdFirstAccountRead) RoundTrip(r *http.Request) (*http.Response, error
 	return resp, err
 }
 
-// TestAccountStateOlderReadFinishingLateIsNotKept: read A is answered with the
-// old state but finishes after read B (issued later, newer state); the
-// known state stays B's, and A's caller still gets A's answer.
-func TestAccountStateOlderReadFinishingLateIsNotKept(t *testing.T) {
+// TestAccountStateReadsAreSerialized: read B waits for read A (held after the
+// relay fixed its answer), so B's newer answer is the last one stored; a
+// waiter whose ctx ends while A is held returns ctx.Err() at once.
+func TestAccountStateReadsAreSerialized(t *testing.T) {
 	srv := relaytest.Start(t)
 	hold := &holdFirstAccountRead{inner: http.DefaultTransport, reached: make(chan struct{}), release: make(chan struct{})}
 	h := newHarnessOn(t, srv, client.WithHTTPClient(&http.Client{Transport: hold}))
@@ -1158,23 +1158,45 @@ func TestAccountStateOlderReadFinishingLateIsNotKept(t *testing.T) {
 		st  *relayv1.AccountState
 		err error
 	}
-	a := make(chan result, 1)
-	go func() {
-		st, err := h.tr.AccountState(t.Context())
-		a <- result{st, err}
-	}()
-	<-hold.reached // A holds the "old" answer
-	srv.SetAccountState(failure("new"))
-	if _, err := h.tr.AccountState(t.Context()); err != nil { // B, issued after A
-		t.Fatal(err)
+	read := func() chan result {
+		c := make(chan result, 1)
+		go func() {
+			st, err := h.tr.AccountState(t.Context())
+			c <- result{st, err}
+		}()
+		return c
 	}
-	close(hold.release)
+	release := sync.OnceFunc(func() { close(hold.release) })
+	defer release() // a failing test never leaves A held
+	a := read()
+	select {
+	case <-hold.reached: // A holds the "old" answer
+	case r := <-a:
+		t.Fatalf("A finished before being held: %v, %v", r.st, r.err)
+	case <-t.Context().Done():
+		t.Fatal("A never reached the relay")
+	}
+	srv.SetAccountState(failure("new"))
+
+	// A waiter that gives up while A is held does not block and reaches no relay.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := h.tr.AccountState(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter returned %v, want context.Canceled", err)
+	}
+
+	b := read() // queued behind A
+	release()
 	ra := <-a
 	if ra.err != nil || ra.st.GetPhones()[0].GetPushFailure() != "old" {
 		t.Fatalf("A's caller got %v, %v; want its own answer", ra.st, ra.err)
 	}
+	rb := <-b
+	if rb.err != nil || rb.st.GetPhones()[0].GetPushFailure() != "new" {
+		t.Fatalf("B's caller got %v, %v; want the newer answer", rb.st, rb.err)
+	}
 	known, ok := h.tr.KnownAccountState()
 	if !ok || known.GetPhones()[0].GetPushFailure() != "new" {
-		t.Fatalf("known state = %v, %v; want the newer read's", known, ok)
+		t.Fatalf("known state = %v, %v; want the later read's", known, ok)
 	}
 }
