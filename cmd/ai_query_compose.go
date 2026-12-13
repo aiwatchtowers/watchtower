@@ -143,7 +143,7 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 // turn with no workbench (tools.ResolveChatWorkbench).
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, workbench, err := watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), logf)
+	system, prompt, workbench, err := watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), composeLive, logf)
 	if err != nil {
 		return system, prompt, err
 	}

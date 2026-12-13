@@ -162,7 +162,8 @@ func instructionWithin(in instructionSetInput, s chatScope) error {
 
 func agentLineTool(lines *LineDelivery) *tools.Tool {
 	t := chatTool(agentLineName, "Propose one line to type to the agent of one of this chat's sessions, as the owner's words. "+
-		"Nothing is typed until the owner approves the card.",
+		"Nothing is typed until the owner approves the card. Only a session in session_tree; the other watchman_* tools act at once, "+
+		"and close_session removes a worktree only when nothing unmerged is lost, keeping what it would lose.",
 		checkLine,
 		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
 		func(ctx context.Context, d *db.DB, in agentLineInput, call tools.Call) (any, error) {

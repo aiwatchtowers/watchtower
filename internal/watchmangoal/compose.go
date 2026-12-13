@@ -47,6 +47,9 @@ const chatToolRules = "You change nothing by yourself. Each of these tools only 
 	"- " + goalSetName + ": a new goal text and the whole list of criteria, with the revision from the data (0 without a goal).\n" +
 	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions.\n" +
 	"- " + agentLineName + ": one line typed to a session's agent as the owner's words.\n" +
+	"The other watchman_* tools (the session tools) are not proposals: they act at once, so call one only when the owner asked for exactly that.\n" +
+	"They act only on sessions in session_tree; never name a session that is not listed there.\n" +
+	"close_session removes a worktree only when nothing unmerged is lost, and keeps what it would lose.\n" +
 	"Propose only what the owner asks for in this chat. Say that a proposal waits for their approval, never that it is done. " +
 	"Do not propose again what is pending, approved or executing, nor what was rejected or applied, unless the owner asks for it again. " +
 	"You cannot hand work over, take it back or change project settings: the owner does that in the app."
@@ -64,6 +67,11 @@ type goalData struct {
 	ProjectInstruction string          `json:"project_instruction,omitempty"`
 	TargetInstruction  string          `json:"target_instruction,omitempty"`
 	Sessions           []sessionData   `json:"sessions"`
+	// SessionTree is the goal's session tree, one line per session, at most
+	// maxTreeLines of them and a "… N more" line; SessionTreeNote says when
+	// the states could not be checked against the session host.
+	SessionTree     []string `json:"session_tree"`
+	SessionTreeNote string   `json:"session_tree_note,omitempty"`
 	// Progress is nil when the read failed; Tasks and Today are then empty.
 	Progress      *progressData   `json:"progress,omitempty"`
 	Tasks         []taskData      `json:"tasks"` // an agent at work first, merged last
@@ -77,6 +85,8 @@ type goalData struct {
 	// workbench is the target's workbench in this snapshot (0 = none); not
 	// in the prompt.
 	workbench int64
+	// tree is the tree as the database holds it, before the host overlay.
+	tree []db.GoalTreeSession
 }
 
 type criterionData struct {
@@ -116,19 +126,21 @@ type itemData struct {
 // ErrNotAGoalChat for any other conversation. It writes nothing.
 // workbench is the target's workbench (0 = none) in the snapshot the prompt
 // was built from, so the turn's tools pin the workbench its prompt shows.
+// live is the session host's running sessions (nil = no host: the tree shows
+// the database's states with a "session states unknown" note).
 func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, withTools bool,
-	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, workbench int64, err error) {
-	return composeWorkbenchAt(ctx, d, conv, turnID, text, withTools, time.Now(), activity, logf)
+	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string, workbench int64, err error) {
+	return composeWorkbenchAt(ctx, d, conv, turnID, text, withTools, time.Now(), activity, live, logf)
 }
 
 func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, withTools bool, now time.Time,
 	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, _, err = composeWorkbenchAt(ctx, d, conv, turnID, text, withTools, now, activity, logf)
+	system, prompt, _, err = composeWorkbenchAt(ctx, d, conv, turnID, text, withTools, now, activity, nil, logf)
 	return system, prompt, err
 }
 
 func composeWorkbenchAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, withTools bool, now time.Time,
-	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, workbench int64, err error) {
+	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string, workbench int64, err error) {
 	data, rows, err := loadChat(ctx, d, conv, turnID, now)
 	if err != nil {
 		return "", "", 0, err
@@ -141,6 +153,15 @@ func composeWorkbenchAt(ctx context.Context, d *db.DB, conv int64, turnID, text 
 	if err := data.addNow(ctx, activity, func(session, target int64) bool { return isOnTarget(ctx, d, session, target) }); err != nil {
 		return "", "", 0, fmt.Errorf("reading what the agents do: %w", err)
 	}
+	var running map[int64]bool
+	liveErr := errors.New("no session host")
+	if live != nil {
+		running, liveErr = live(ctx)
+	}
+	if ctx.Err() != nil {
+		return "", "", 0, ctx.Err()
+	}
+	data.SessionTree, data.SessionTreeNote = renderTree(data.tree, running, liveErr, now)
 	body, err := json.Marshal(data)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("composing the Watchman chat: %w", err)
@@ -241,6 +262,9 @@ func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goa
 		return goalData{}, fmt.Errorf("reading target %d: %w", target, err)
 	}
 	data.workbench = workbench
+	if data.tree, err = db.GoalSessionTreeTx(tx, target); err != nil {
+		return goalData{}, err
+	}
 	g, err := GetTx(ctx, tx, target)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return goalData{}, err
