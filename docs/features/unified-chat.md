@@ -114,8 +114,8 @@ One routing pill for the Mac and the phone (#1822 T17, asks #1411 and #1418), th
 
 ## Thinking line and the provisional owner bubble (2026-12-13, #2935-#2939)
 
-- **Thinking….** The agent's bubble shows **Thinking…** (`ChatMessageRow`) while it has no text yet, on the Mac and the phone.
-- **Provisional bubble.** A send draws an owner bubble at once (`ChatProvisionalTurn`, memory only; the engine writes the real row) with **Sending…** under it, then **Tower picked it up** once the echo is applied. A client whose host is away supplies its own wording through `ChatClient.waitingForHostLine` (the phone: **Waiting for your Mac…**). On the Mac the bubble appears only if the send takes more than 300 ms (`provisionalDrawDelay`).
+- **Thinking….** On the newest assistant reply of a running turn, while it has no part yet (`ChatMessageRow.showsThinking`, `ChatFeedView.thinkingMessageID`): a `pending` reply, or a `partial` one while the turn runs. The first part (text, a tool step, an approval card) removes it; it is off while the turn waits for a free slot and for a stopped empty reply. Mac and phone.
+- **Provisional bubble.** A send draws an owner bubble at once (`ChatProvisionalTurn`, memory only; the engine writes the real row) with **Sending…** under it, then **Tower picked it up** once the send is applied or the hub's `received` echo is on its queued turn (`ChatsCenter.stage`). A send stalled past the patience, or kept from a previous run, reads the shell's `ChatClient.waitingForHostLine`: the phone's **Waiting for your Mac…**, or **Waiting for your tower…** when the host is not a Mac (`waitingForHub`). The phone's clients draw the bubble at once (`provisionalDrawDelay` is `.zero` in `RelayChatClient` and `TuneChatClient`); the Mac waits 300 ms (the `ChatClient` default), so it never flickers on a fast send.
 - **Replaced by the real message.** `ChatProvisionalTurn.isMatched`: by `userMessageID` once the echo is applied, before that by the same content (or the same words, skill and mentions) in an owner message newer than `ownerMessageFloor`. Not by `client_key`, which the feed's messages do not carry.
 
 ## v1 limits
