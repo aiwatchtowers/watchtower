@@ -81,7 +81,7 @@ final class DatabaseSettingsSectionViewTests: XCTestCase {
             return nil
         })
         defer { pending.window.close() }
-        XCTAssertTrue(pending.spin { pendingLoads.count > 0 }, "the read starts by itself")
+        XCTAssertTrue(pending.spin { pendingLoads.count >= 1 }, "the read starts by itself")
         let spinnerHeight = pending.contentHeight
 
         // A read that answers: the status, recovery and button rows appear.
@@ -91,7 +91,7 @@ final class DatabaseSettingsSectionViewTests: XCTestCase {
             return Self.model
         })
         defer { loaded.window.close() }
-        let grew = loaded.spin { loads.count > 0 && loaded.contentHeight > spinnerHeight + 40 }
+        let grew = loaded.spin { loads.count >= 1 && loaded.contentHeight > spinnerHeight + 40 }
         XCTAssertEqual(loads.count, 1, "the section's read started by itself, once")
         XCTAssertTrue(grew, "the lines appeared: \(loaded.contentHeight) vs the spinner's \(spinnerHeight)")
     }

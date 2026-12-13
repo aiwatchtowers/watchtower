@@ -18,7 +18,7 @@ struct DatabaseSettingsSection: View {
     typealias Load = @MainActor () async -> DatabaseSettingsModel?
 
     @ObservedObject var center: DatabaseRecoveryCenter
-    var load: Load = { await DatabaseSettingsSection.liveModel() }
+    var load: Load = { await Self.liveModel() }
     @State private var model: DatabaseSettingsModel?
     @State private var loaded = false
     @State private var confirmsForget = false
