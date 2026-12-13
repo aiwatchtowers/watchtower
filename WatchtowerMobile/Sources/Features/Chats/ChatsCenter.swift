@@ -103,7 +103,7 @@ struct ChatsSnapshot: Equatable {
             .filter { ChatsCenter.chatKinds.contains($0.action.kind) }.map(\.createdAt).max()
         snapshot.failures = Self.failures(in: pending)
         for row in pending where row.state == .pending && ChatsCenter.chatKinds.contains(row.action.kind) {
-            snapshot.queued[row.id] = QueuedChatAction(kind: row.action.kind, params: row.action.params)
+            snapshot.queued[row.id] = QueuedChatAction(kind: row.action.kind, params: row.action.params, echoStatus: row.echoStatus)
         }
         return snapshot
     }
@@ -504,6 +504,25 @@ final class ChatsCenter {
         guard let id = conversation, let turn = sending.pending[id], !turn.isApplied else { return nil }
         guard turn.isStalled || turn.isRecovered || !composerSending else { return nil }
         return ChatText.waitingForHub(host)
+    }
+
+    /// Where the composer's send of `clientKey` stands (the provisional bubble's line): waiting for the host while
+    /// its turn is stalled or kept from a previous run, received once the hub's `received` echo is on its queued
+    /// turn, else sending.
+    func stage(clientKey: String) -> ChatSendStage {
+        if let turn = sending.pending.values.first(where: { $0.clientKey == clientKey }), !turn.isApplied,
+           turn.isStalled || turn.isRecovered {
+            return .waitingForHost
+        }
+        let received = snapshot.queued.values.contains { action in
+            guard action.echoStatus == .received else { return false }
+            switch action.kind {
+            case .chatTurn: return (try? ChatTurnParams(wireParams: action.params))?.clientKey == clientKey
+            case .tuneTurn: return (try? TuneTurnParams(wireParams: action.params))?.clientKey == clientKey
+            default: return false
+            }
+        }
+        return received ? .received : .sending
     }
 
     /// The Chats tab's gate as the screen on top computes it: whether the hub answers, and the copy the chat shows

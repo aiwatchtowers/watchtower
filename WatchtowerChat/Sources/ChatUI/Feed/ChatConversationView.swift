@@ -99,6 +99,12 @@ extension ChatConversationModel {
         )
         context.conversationID = conversation.conversationID
         context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
+        if let turn = composer.provisional, !ChatProvisionalTurn.isMatched(turn, in: conversation.messages) {
+            // A send that waits for its host is the shell's hold, which names the host in the shell's words.
+            let stage = conversation.client.sendStage(clientKey: turn.clientKey)
+            context.provisional = ChatFeedProvisional(turn: turn,
+                                                      caption: ChatProvisionalTurn.caption(stage, waitingLine: composer.hold))
+        }
         return context
     }
 }

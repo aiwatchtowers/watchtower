@@ -19,10 +19,24 @@ public protocol ChatClient: Sendable {
     /// send is kept with the chat's creation (the phone's relay keeps it across a kill). False: the composer sends
     /// `chat_new` first (chat.sock).
     var createsConversationOnTurn: Bool { get }
+    /// Where the composer's own send (by its client key) stands while its echo is awaited: the provisional owner
+    /// bubble's caption. A client whose echo comes at once (chat.sock) keeps the default, `.sending`.
+    @MainActor func sendStage(clientKey: String) -> ChatSendStage
 }
 
 extension ChatClient {
     public var createsConversationOnTurn: Bool { false }
+    @MainActor public func sendStage(clientKey: String) -> ChatSendStage { .sending }
+}
+
+/// Where a send stands before its echo is applied (spec 2026-12-13-phone-live-feedback §5).
+public enum ChatSendStage: Sendable, Equatable {
+    /// On its way.
+    case sending
+    /// The host took it (the relay's `received` echo) and has not applied it yet.
+    case received
+    /// No echo within the patience, and the send could not be taken back: it waits for the host.
+    case waitingForHost
 }
 
 /// What `ChatClient.send` throws when the connection dropped before the engine's answer arrived: the operation may

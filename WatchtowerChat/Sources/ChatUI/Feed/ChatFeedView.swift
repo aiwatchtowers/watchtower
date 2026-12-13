@@ -63,6 +63,9 @@ public struct ChatFeedContext {
     public var messageHeader: ((ChatFeed.Message) -> AnyView?)?
     /// What the app draws after the last message (the Mac's cards of an interrupted turn).
     public var footer: AnyView?
+    /// The composer's own send whose message is not in the feed yet, drawn after the messages as a dimmed owner
+    /// bubble with its stage; nil draws none. It is not a message: it never takes the newest message's place.
+    public var provisional: ChatFeedProvisional?
     /// What the app draws before the first message (the tuning chat's figures line); nil draws nothing.
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
@@ -125,6 +128,18 @@ public struct ChatFeedContext {
         self.footer = footer
         self.focusMessageID = focusMessageID
         self.runningTurnID = runningTurnID
+    }
+}
+
+/// A provisional owner bubble as the feed draws it (`ChatFeedContext.provisional`).
+public struct ChatFeedProvisional: Equatable {
+    public let turn: ChatProvisionalTurn
+    /// The send's stage: "Sending…", "Tower picked it up", or the shell's waiting line.
+    public let caption: String
+
+    public init(turn: ChatProvisionalTurn, caption: String) {
+        self.turn = turn
+        self.caption = caption
     }
 }
 
@@ -273,6 +288,11 @@ public struct ChatFeedRows: View {
                 accessory.chatFeedItemFrame()
             }
         }
+        if let provisional = context.provisional {
+            ChatProvisionalBubble(provisional: provisional,
+                                  context: partContext(Self.provisionalMessage(provisional.turn)))
+                .id(ChatProvisionalBubble.rowID).chatFeedItemFrame()
+        }
         if let footer = context.footer {
             footer.chatFeedItemFrame()
         }
@@ -355,4 +375,9 @@ public struct ChatFeedRows: View {
     }
 
     private static let placeholder = ChatFeed.Message(id: 0, role: "assistant", text: "", createdAt: .distantPast)
+
+    /// The provisional send as a message, for its text part's context only (never put in `messages`).
+    private static func provisionalMessage(_ turn: ChatProvisionalTurn) -> ChatFeed.Message {
+        ChatFeed.Message(id: 0, role: "user", text: turn.text, createdAt: turn.startedAt)
+    }
 }

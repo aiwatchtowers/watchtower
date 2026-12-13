@@ -133,6 +133,10 @@ public final class ChatComposerModel {
     /// The client key of this composer's own send (a Send or a queued message's) while its echo is awaited (a fixed
     /// answer has none): the shell knows the composer that sent a turn is still on screen to settle its own field.
     @ObservationIgnored public private(set) var inFlightKey: String?
+    /// This composer's own Send while its message is not in the feed: the feed draws it as a provisional owner bubble
+    /// (`ChatConversationModel.feedContext`). Set as the send goes, given the echo's message id once applied, and
+    /// cleared once the feed has that message or the send fails (the text is still in the field, CHAT-01).
+    public private(set) var provisional: ChatProvisionalTurn?
     /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
     /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
     /// other than the one adopted.
@@ -289,6 +293,11 @@ public final class ChatComposerModel {
                                        projectID: createsOnTurn ? projectID : nil)
         unanswered = (clientKey, content)
         inFlightKey = clientKey
+        // An edit's message is in the feed already, and a send of files alone has no words to show.
+        provisional = editing == nil && !text.isEmpty ? ChatProvisionalTurn(
+            clientKey: clientKey, text: text, startedAt: Date(),
+            ownerMessageFloor: conversation.messages.last { $0.role == "user" }?.id
+        ) : nil
         // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
         let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
         if let created {
@@ -308,6 +317,7 @@ public final class ChatComposerModel {
             created.continuation.finish()
             creating = nil
         }
+        settleProvisional(echo, clientKey: clientKey)
         switch echo {
         case .applied?:
             if hasLeft {
@@ -331,6 +341,23 @@ public final class ChatComposerModel {
         case nil:
             return false
         }
+    }
+
+    /// The send's echo decides the bubble: applied, it waits for the message the echo names (gone if that is in the
+    /// feed already, or if the echo named none); refused or stopped, it goes.
+    private func settleProvisional(_ echo: ChatEcho?, clientKey: String) {
+        guard provisional?.clientKey == clientKey else { return }
+        if case .applied(.turn(let started))? = echo {
+            provisional?.userMessageID = started.userMessageID
+            dropMatchedProvisional()
+        } else {
+            provisional = nil
+        }
+    }
+
+    /// The feed has the provisional send's message: the bubble goes.
+    private func dropMatchedProvisional() {
+        if let turn = provisional, ChatProvisionalTurn.isMatched(turn, in: conversation.messages) { provisional = nil }
     }
 
     // MARK: - The queue (send while the assistant answers)
@@ -422,6 +449,7 @@ public final class ChatComposerModel {
     private func queueSignal(_ signal: ChatConversationModel.QueueSignal) {
         switch signal {
         case .feedChanged:
+            dropMatchedProvisional()
             checkQueue()
         case .ownerStopped:
             stops += 1

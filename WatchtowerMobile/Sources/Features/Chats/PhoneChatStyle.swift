@@ -5,6 +5,9 @@ import SwiftUI
 /// chips through this, from the phone's DesignSystem (`Card`, `ChatCardButtonStyle`, the chip on `Fill.card`).
 /// Injected once on the conversation screen and its sheets (`ChatConversationView.style`).
 struct PhoneChatStyle: ChatUIStyle {
+    /// The phone's echo takes the relay's round trip: its provisional bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
+
     func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
         AnyView(Button(title, action: action).buttonStyle(ChatCardButtonStyle(fill: PhoneTone.accent.color, label: .white)))
     }

@@ -149,6 +149,8 @@ typealias ChatWithdraw = @MainActor (String) async -> OutboxWithdrawal
 struct QueuedChatAction: Equatable, Sendable {
     let kind: ActionKind
     let params: [String: JSONValue]
+    /// The tower's word on the queued row (`received`: the hub has it, `ChatsCenter.stage(clientKey:)`).
+    var echoStatus: ActionStatus?
 }
 
 /// How one attachment reaches the hub: sealed once and sent, the same record again on a retry of a lost send. The
@@ -250,6 +252,8 @@ final class ChatSendCoordinator {
         /// The owner's text as sent (empty for a regenerate).
         let text: String
         let attachments: [String]
+        /// The composer's client key of the send (the provisional bubble's, `ChatsCenter.stage(clientKey:)`).
+        var clientKey: String?
         /// Set once the `chat_turn` echo is applied: the bubble stops dimming until the feed has the message.
         var userMessageID: Int64?
         /// The patience ran out but the action could not be taken back (the hub may have it): the bubble says it
@@ -390,7 +394,9 @@ final class ChatSendCoordinator {
         keep(record)
         var conversation = request.conversationID
         let names = request.attachments.map(\.name)
-        pending[conversation] = PendingTurn(conversationID: conversation, mode: request.mode, text: request.text, attachments: names)
+        pending[conversation] = PendingTurn(
+            conversationID: conversation, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
+        )
         if conversation == 0 {
             let created: Int64
             switch await create(request, record: &record) {
@@ -398,7 +404,9 @@ final class ChatSendCoordinator {
             case let .failure(refusal): return refusal.lost ? .lost : .refused(refusal.reason, refusal.message)
             }
             pending[0] = nil
-            pending[created] = PendingTurn(conversationID: created, mode: request.mode, text: request.text, attachments: names)
+            pending[created] = PendingTurn(
+                conversationID: created, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
+            )
             drafts.move(from: 0, to: created)
             self.created[clientKey] = created
             conversation = created
@@ -539,7 +547,7 @@ final class ChatSendCoordinator {
                 guard pending[record.conversationID] == nil else { continue }
                 pending[record.conversationID] = PendingTurn(
                     conversationID: record.conversationID, mode: ChatTurnMode(rawValue: record.mode) ?? .send, text: record.text,
-                    attachments: record.files.map(\.name), isRecovered: true
+                    attachments: record.files.map(\.name), clientKey: record.clientKey, isRecovered: true
                 )
                 waitRecovered(turn, conversation: record.conversationID)
                 continue
