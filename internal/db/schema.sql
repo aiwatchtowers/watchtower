@@ -2896,7 +2896,8 @@ CREATE TABLE IF NOT EXISTS session_messages (
     state             TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivering','delivered','failed')),
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT, -- when it was delivered (RFC 3339 UTC); NULL otherwise
-    prompt_cleared_at TEXT
+    prompt_cleared_at TEXT,
+    notice            INTEGER NOT NULL DEFAULT 0 -- 1 = the deliverer's notice to a sender: never wakes (00232)
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
@@ -4447,3 +4448,49 @@ CREATE TABLE IF NOT EXISTS browser_audit (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
+
+-- Agent bus (#2965): channels, claims and wakes between the sessions of one
+-- workbench. All rows are keyed by the workbench or by a session.
+CREATE TABLE IF NOT EXISTS channel_posts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    channel         TEXT NOT NULL,
+    from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    text            TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
+
+CREATE TABLE IF NOT EXISTS channel_cursors (
+    session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    channel    TEXT NOT NULL,
+    last_id    INTEGER NOT NULL,
+    PRIMARY KEY (session_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS session_claims (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    note         TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (workbench_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS session_wakes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    state        TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
+    reason       TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    finished_at  TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
+CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);
+
+CREATE TABLE IF NOT EXISTS workbench_bus_settings (
+    workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    agent_wakes  TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),
+    updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);

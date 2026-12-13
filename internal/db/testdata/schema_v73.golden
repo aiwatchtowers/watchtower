@@ -84,6 +84,9 @@ CREATE INDEX idx_calendar_events_start ON calendar_events(start_time)
 index	idx_catchup_recaps_ack
 CREATE INDEX idx_catchup_recaps_ack ON catchup_recaps(acknowledged_at, period_to DESC)
 
+index	idx_channel_posts_channel
+CREATE INDEX idx_channel_posts_channel ON channel_posts(workbench_id, channel, id)
+
 index	idx_channels_is_archived
 CREATE INDEX idx_channels_is_archived ON channels(is_archived)
 
@@ -515,6 +518,12 @@ CREATE INDEX idx_session_messages_state ON session_messages(state)
 
 index	idx_session_messages_to
 CREATE INDEX idx_session_messages_to ON session_messages(to_session_id, state)
+
+index	idx_session_wakes_day
+CREATE INDEX idx_session_wakes_day ON session_wakes(workbench_id, created_at)
+
+index	idx_session_wakes_one_waking
+CREATE UNIQUE INDEX idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking'
 
 index	idx_situation_signals_item
 CREATE INDEX idx_situation_signals_item ON situation_signals(inbox_item_id)
@@ -1125,6 +1134,24 @@ output_tokens INTEGER NOT NULL DEFAULT 0,
 cost_usd REAL NOT NULL DEFAULT 0,
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+)
+
+table	channel_cursors
+CREATE TABLE channel_cursors (
+session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+channel TEXT NOT NULL,
+last_id INTEGER NOT NULL,
+PRIMARY KEY (session_id, channel)
+)
+
+table	channel_posts
+CREATE TABLE channel_posts (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+channel TEXT NOT NULL,
+from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+text TEXT NOT NULL,
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 )
 
 table	channel_settings
@@ -3219,6 +3246,16 @@ content_sha TEXT NOT NULL,
 PRIMARY KEY (round_id, path)
 )
 
+table	session_claims
+CREATE TABLE session_claims (
+workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+key TEXT NOT NULL,
+session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+note TEXT,
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+PRIMARY KEY (workbench_id, key)
+)
+
 table	session_decisions
 CREATE TABLE session_decisions (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3248,7 +3285,7 @@ state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivering','del
 reason TEXT NOT NULL DEFAULT '',
 delivered_at TEXT,
 prompt_cleared_at TEXT
-)
+, notice INTEGER NOT NULL DEFAULT 0)
 
 table	session_outside_touches
 CREATE TABLE session_outside_touches (
@@ -3258,6 +3295,17 @@ touches INTEGER NOT NULL DEFAULT 0,
 nudged_at TEXT,
 quiet INTEGER NOT NULL DEFAULT 0 CHECK (quiet IN (0,1)),
 PRIMARY KEY (session_id, repo_root)
+)
+
+table	session_wakes
+CREATE TABLE session_wakes (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+state TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
+reason TEXT,
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+finished_at TEXT
 )
 
 table	situation_signals
@@ -4127,6 +4175,13 @@ title TEXT NOT NULL,
 description TEXT NOT NULL DEFAULT '',
 position INTEGER NOT NULL,
 created_at TEXT NOT NULL
+)
+
+table	workbench_bus_settings
+CREATE TABLE workbench_bus_settings (
+workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+agent_wakes TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),
+updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 )
 
 table	workbench_folder_declines
@@ -5223,6 +5278,19 @@ GROUP BY up.ancestor
 13	cost_usd	REAL	notnull=1	dflt=0	pk=0
 14	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
 15	updated_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
+
+## channel_cursors
+0	session_id	INTEGER	notnull=1	dflt=NULL	pk=1
+1	channel	TEXT	notnull=1	dflt=NULL	pk=2
+2	last_id	INTEGER	notnull=1	dflt=NULL	pk=0
+
+## channel_posts
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	channel	TEXT	notnull=1	dflt=NULL	pk=0
+3	from_session_id	INTEGER	notnull=0	dflt=NULL	pk=0
+4	text	TEXT	notnull=1	dflt=NULL	pk=0
+5	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
 
 ## channel_settings
 0	channel_id	TEXT	notnull=0	dflt=NULL	pk=1
@@ -7045,6 +7113,13 @@ GROUP BY up.ancestor
 1	path	TEXT	notnull=1	dflt=NULL	pk=2
 2	content_sha	TEXT	notnull=1	dflt=NULL	pk=0
 
+## session_claims
+0	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=1
+1	key	TEXT	notnull=1	dflt=NULL	pk=2
+2	session_id	INTEGER	notnull=1	dflt=NULL	pk=0
+3	note	TEXT	notnull=0	dflt=NULL	pk=0
+4	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
+
 ## session_decisions
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=0
@@ -7070,6 +7145,7 @@ GROUP BY up.ancestor
 8	reason	TEXT	notnull=1	dflt=''	pk=0
 9	delivered_at	TEXT	notnull=0	dflt=NULL	pk=0
 10	prompt_cleared_at	TEXT	notnull=0	dflt=NULL	pk=0
+11	notice	INTEGER	notnull=1	dflt=0	pk=0
 
 ## session_outside_touches
 0	session_id	INTEGER	notnull=1	dflt=NULL	pk=1
@@ -7077,6 +7153,15 @@ GROUP BY up.ancestor
 2	touches	INTEGER	notnull=1	dflt=0	pk=0
 3	nudged_at	TEXT	notnull=0	dflt=NULL	pk=0
 4	quiet	INTEGER	notnull=1	dflt=0	pk=0
+
+## session_wakes
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	session_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=0
+3	state	TEXT	notnull=1	dflt=NULL	pk=0
+4	reason	TEXT	notnull=0	dflt=NULL	pk=0
+5	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
+6	finished_at	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## situation_signals
 0	situation_id	INTEGER	notnull=1	dflt=NULL	pk=0
@@ -7859,6 +7944,11 @@ GROUP BY up.ancestor
 4	description	TEXT	notnull=1	dflt=''	pk=0
 5	position	INTEGER	notnull=1	dflt=NULL	pk=0
 6	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## workbench_bus_settings
+0	workbench_id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	agent_wakes	TEXT	notnull=1	dflt=NULL	pk=0
+2	updated_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
 
 ## workbench_folder_declines
 0	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=1

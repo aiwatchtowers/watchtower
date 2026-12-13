@@ -1069,3 +1069,109 @@ func TestMerge_OrchestratorChat(t *testing.T) {
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, into))
 	})
 }
+
+// The agent bus (00232): a claim both benches hold stays with the surviving
+// bench's holder; the merged bench's other claims move.
+func TestMerge_ClaimsKeepIntosHolder(t *testing.T) {
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	sa, sb := seedSession(t, d, homeOf(t, d, a)), seedSession(t, d, homeOf(t, d, b))
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-01T00:00:00.000Z' WHERE id IN (?, ?)`, sa, sb)
+	require.NoError(t, err)
+	for _, r := range []struct {
+		wb, sess int64
+		key      string
+	}{{a, sa, "migration:00232"}, {b, sb, "migration:00232"}, {b, sb, "port:8080"}} {
+		_, err := d.Exec(`INSERT INTO session_claims (workbench_id, key, session_id) VALUES (?, ?, ?)`, r.wb, r.key, r.sess)
+		require.NoError(t, err)
+	}
+
+	_, err = Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+
+	var holder int64
+	require.NoError(t, d.QueryRow(`SELECT session_id FROM session_claims WHERE workbench_id = ? AND key = 'migration:00232'`, a).Scan(&holder))
+	assert.Equal(t, sa, holder)
+	assert.Equal(t, 2, countRows(t, d, `SELECT COUNT(*) FROM session_claims WHERE workbench_id = ?`, a))
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM session_claims WHERE workbench_id = ?`, b))
+}
+
+// The stricter wake switch wins; no row counts as on.
+func TestMerge_WakeSwitchKeepsOff(t *testing.T) {
+	for _, tc := range []struct{ from, into, want string }{
+		{"off", "on", "off"},
+		{"on", "off", "off"},
+		{"on", "on", "on"},
+		{"off", "-", "off"},
+		{"on", "-", "on"},
+		{"-", "off", "off"},
+	} {
+		d := testDB(t)
+		a := bench(t, d, "acme-web", dir(t, "acme-web"))
+		b := bench(t, d, "tools", dir(t, "tools"))
+		for _, r := range []struct {
+			wb int64
+			v  string
+		}{{b, tc.from}, {a, tc.into}} {
+			if r.v == "-" {
+				continue
+			}
+			_, err := d.Exec(`INSERT INTO workbench_bus_settings (workbench_id, agent_wakes) VALUES (?, ?)`, r.wb, r.v)
+			require.NoError(t, err)
+		}
+		_, err := Merge(context.Background(), d, b, a, nil)
+		require.NoError(t, err)
+		var got string
+		require.NoError(t, d.QueryRow(`SELECT agent_wakes FROM workbench_bus_settings WHERE workbench_id = ?`, a).Scan(&got))
+		assert.Equal(t, tc.want, got, "from %s into %s", tc.from, tc.into)
+	}
+}
+
+// The agent bus (00232): once both benches' posts share a channel, a cursor
+// past a session's own newest post must not hide the other bench's older
+// posts; a channel only one side had keeps its cursor.
+func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	sa, sb := seedSession(t, d, homeOf(t, d, a)), seedSession(t, d, homeOf(t, d, b))
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-01T00:00:00.000Z' WHERE id IN (?, ?)`, sa, sb)
+	require.NoError(t, err)
+	post := func(wb int64, channel string) int64 {
+		res, err := d.Exec(`INSERT INTO channel_posts (workbench_id, channel, text) VALUES (?, ?, 'x')`, wb, channel)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	bOld := post(b, "bench")
+	aNew := post(a, "bench")
+	bLater := post(b, "bench")
+	aOnly := post(a, "group:ui")
+	for _, c := range []struct {
+		sess    int64
+		channel string
+		last    int64
+	}{{sa, "bench", aNew}, {sb, "bench", bLater}, {sa, "group:ui", aOnly}} {
+		_, err := d.Exec(`INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)`, c.sess, c.channel, c.last)
+		require.NoError(t, err)
+	}
+
+	_, err = Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+
+	cursor := func(sess int64, channel string) int64 {
+		var last int64
+		require.NoError(t, d.QueryRow(`SELECT last_id FROM channel_cursors WHERE session_id = ? AND channel = ?`, sess, channel).Scan(&last))
+		return last
+	}
+	// A's session read up to its own post: B's older post is unread again.
+	assert.Equal(t, bOld-1, cursor(sa, "bench"))
+	// B's session read up to B's later post: A's oldest post is aNew, so its
+	// cursor drops to just before it.
+	assert.Equal(t, aNew-1, cursor(sb, "bench"))
+	// A channel only A had posts in is unchanged.
+	assert.Equal(t, aOnly, cursor(sa, "group:ui"))
+	assert.Equal(t, 4, countRows(t, d, `SELECT COUNT(*) FROM channel_posts WHERE workbench_id = ?`, a))
+}
