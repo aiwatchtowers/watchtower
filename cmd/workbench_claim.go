@@ -122,7 +122,7 @@ func printClaimResult(cmd *cobra.Command, key, state string) error {
 	if claimFlagJSON {
 		return writeJSON(cmd.OutOrStdout(), claimResult{Key: key, State: state})
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", key, state)
+	fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", plainText(key), state)
 	return nil
 }
 
@@ -173,9 +173,11 @@ func claimRefused(cmd *cobra.Command, err error) error {
 }
 
 // plainText is s for a terminal: every control, format (Cf) and line-separator
-// rune becomes a visible \uXXXX escape, every invalid UTF-8 byte \xNN and a
-// backslash `\\`, so no stored text disappears or prints like another and a
-// printed key says exactly what to release. JSON output stays raw.
+// rune becomes a visible \uXXXX escape and every invalid UTF-8 byte \xNN, so no
+// stored text disappears. Printable runes, backslashes included, print as
+// stored, so a listed key can be pasted into release. A key that literally
+// contains an escape text stays ambiguous (accepted: release needs the holder
+// to match). JSON output stays raw.
 func plainText(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
@@ -183,8 +185,6 @@ func plainText(s string) string {
 		switch {
 		case r == utf8.RuneError && size <= 1:
 			fmt.Fprintf(&b, `\x%02x`, s[i])
-		case r == '\\':
-			b.WriteString(`\\`)
 		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029':
 			if r > 0xFFFF {
 				fmt.Fprintf(&b, `\U%08x`, r)

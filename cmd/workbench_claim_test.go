@@ -98,7 +98,7 @@ func TestClaimCLI_ListIsScopedToTheCallersWorkbench(t *testing.T) {
 func TestClaimCLI_HumanOutputEscapesInsteadOfDeleting(t *testing.T) {
 	assert.Equal(t, `a\u001b[31m\u202eb\u009b\u0000c`, plainText("a\x1b[31m\u202eb\u009b\x00c"))
 	assert.Equal(t, `o\xffk`, plainText("o\xffk"))
-	assert.Equal(t, `a\\u200db`, plainText(`a\u200db`), "a literal backslash is escaped too")
+	assert.Equal(t, `a\u200db`, plainText(`a\u200db`), "a literal backslash prints as stored")
 
 	database := writeActionsConfig(t)
 	wb, err := database.CreateWorkbench("acme", t.TempDir())
@@ -133,4 +133,24 @@ func TestClaimCLI_InvalidUTF8KeyIsRefusedOnTakeAndRelease(t *testing.T) {
 	var n int
 	require.NoError(t, database.QueryRow(`SELECT count(*) FROM session_claims`).Scan(&n))
 	assert.Zero(t, n, "nothing stored")
+}
+
+func TestClaimCLI_ListedBackslashKeyReleases(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	s := insertCodexSession(t, database, wb)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(s, 10))
+	wbArg := strconv.FormatInt(wb, 10)
+	_, err = runClaim(t, "take", "--workbench", wbArg, "--key", `a\b`)
+	require.NoError(t, err)
+	out, err := runClaim(t, "list", "--workbench", wbArg)
+	require.NoError(t, err)
+	listed := strings.SplitN(strings.TrimSpace(out), "\t", 2)[0]
+	assert.Equal(t, `a\b`, listed)
+	_, err = runClaim(t, "release", "--workbench", wbArg, "--key", listed)
+	require.NoError(t, err)
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT count(*) FROM session_claims`).Scan(&n))
+	assert.Zero(t, n, "the listed key released the claim")
 }
