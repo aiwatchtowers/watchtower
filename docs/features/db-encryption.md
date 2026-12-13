@@ -298,4 +298,11 @@ Task 18 runs G7 (notarization and `spctl` with the symlinked `Contents/MacOS/wat
 
 G9 also answers whether the phone keeps working after Migration Assistant (the hub identity moves with the data) and what happens when both Macs run the hub.
 
-<!-- TASK18-RESULTS -->
+Results of the agent-side half (scratch workspaces, a dev-signed build):
+
+- Signing and G7: `codesign` verifies, and the symlinked `Contents/MacOS/watchtower` resolves to the signed binary. `spctl` and stapling need a notarized build, so they are checked on the release build.
+- G6, CLI side: `workspace init` creates a `mac` sidecar with no system dialog. A repo-built `go build` binary reports that the key is locked to the signed app, and its hooks fail open with no output.
+- An agent run is refused (`refused_under_agent`). Create → reopen → list works with two keys in the access group. Nothing was rejected by AMFI.
+- Hook cost: on a keyed database every process that opens it pays about 12–13 ms more at start. That is the Secure Enclave unwrap (~7 ms) plus two Keychain reads (~2 ms each). The spike above estimated 6–10 ms; the extra comes from the second Keychain read and the Secure Enclave round trip, and it was accepted as the cost of the Keychain design.
+
+The owner's half (G2 with the screen locked, a second macOS account, the new screens by eye, key loss and the phrase, Start fresh, G8, G9) runs on the release build. Two checks join it from the final review: the status the Secure Enclave returns for a key wrapped on another Mac (expected `errSecParam`, -50, in the OSStatus domain), and that a copied recovery phrase does not reach Universal Clipboard (`.currentHostOnly`).
