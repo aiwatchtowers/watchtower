@@ -24,22 +24,22 @@
     {
       "id": "u3",
       "kind": "ask_answer",
-      "at": "2026-10-12T12:00:05Z",
+      "at": "2026-10-12T12:00:06Z",
       "text": "Ask #12 answered from the owner: yes",
       "ask_id": 12,
       "conversation": "conformance"
     },
     {
-      "id": "L1143",
+      "id": "L1244",
       "kind": "owner",
-      "at": "2026-10-12T12:00:06Z",
+      "at": "2026-10-12T12:00:07Z",
       "text": "legacy owner line",
       "conversation": "conformance"
     },
     {
-      "id": "L1275",
+      "id": "L1376",
       "kind": "agent",
-      "at": "2026-10-12T12:00:07Z",
+      "at": "2026-10-12T12:00:08Z",
       "text": "legacy agent line",
       "conversation": "conformance"
     }

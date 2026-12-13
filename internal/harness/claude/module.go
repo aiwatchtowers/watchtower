@@ -3,6 +3,7 @@ package claude
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -52,7 +53,7 @@ func (module) Caps() harness.Caps {
 		LLM:                 llm,
 		AssistantConnectors: true,
 		Quota:               llm.Quota,
-		Unsupported:         unsupported,
+		Unsupported:         maps.Clone(unsupported),
 	}
 }
 

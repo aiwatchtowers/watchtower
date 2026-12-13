@@ -157,3 +157,29 @@ func TestConformance_DeclaredGapPasses(t *testing.T) {
 		})
 	}
 }
+
+// TestConformance_RowsBelongToOneModule: a transport suite row is claimed by
+// one module at most, so a module cannot pass the LLM and session cells on
+// another module's adapter, and every claimed row is in the matrix.
+func TestConformance_RowsBelongToOneModule(t *testing.T) {
+	m, err := readMatrix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := map[string]harness.ID{}
+	for _, h := range harness.All() {
+		rows, err := transportRows(h.ID(), Fixtures{Dir: filepath.Join("..", string(h.ID()), "testdata", "conformance")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if prev, dup := owner[r]; dup {
+				t.Errorf("row %q is claimed by %s and %s", r, prev, h.ID())
+			}
+			owner[r] = h.ID()
+			if _, isLLM := harness.As[harness.LLM](h); isLLM && len(m.rowsOf([]string{r})) == 0 {
+				t.Errorf("%s claims row %q, which the transport suite matrix does not have", h.ID(), r)
+			}
+		}
+	}
+}

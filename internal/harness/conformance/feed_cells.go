@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
@@ -107,6 +108,8 @@ func truncatedCell(read feedReader, raw []byte, want *sessionfeed.Feed) cell {
 		c.status = "the feed fails reading on from the cut: " + err.Error()
 	case rest.Cursor.Offset != int64(len(raw)):
 		c.status = fmt.Sprintf("reading on from the cut stops at byte %d of %d", rest.Cursor.Offset, len(raw))
+	case len(rest.Entries) == 0:
+		c.status = "the cut record reads into no entry: end the recorded transcript with a record that does (a turn in progress)"
 	case !bytes.Equal(entriesJSON(&sessionfeed.Feed{Entries: append(f.Entries, rest.Entries...)}), entriesJSON(&sessionfeed.Feed{Entries: want.Entries})):
 		c.status = "the entries read before the cut and on from it are not the whole transcript's"
 	default:
@@ -123,12 +126,15 @@ func unknownRecordCell(read feedReader, raw []byte, want *sessionfeed.Feed) cell
 		c.status = "feed/transcript does not pass"
 		return c
 	}
-	body := append(append([]byte{}, raw...), unknownRecord+"\n"...)
+	// The unknown record goes before the last line, so a reader that stops
+	// at it loses the entry after it.
+	start := len(bytes.TrimRight(raw, "\n")) - len(lastLine(raw))
+	body := append(append(append([]byte{}, raw[:start]...), unknownRecord+"\n"...), raw[start:]...)
 	f, err := read("unknown.jsonl", body, nil)
 	switch {
 	case err != nil:
 		c.status = "the feed fails on an unknown record: " + err.Error()
-	case !bytes.Equal(entriesJSON(f), entriesJSON(want)):
+	case !bytes.Equal(entriesJSON(withoutIDs(f)), entriesJSON(withoutIDs(want))):
 		c.status = "an unknown record changes the entries"
 	case f.Cursor.Offset != int64(len(body)):
 		c.status = fmt.Sprintf("an unknown record stops the cursor at byte %d of %d", f.Cursor.Offset, len(body))
@@ -155,6 +161,20 @@ func entriesJSON(f *sessionfeed.Feed) []byte {
 		return []byte(err.Error())
 	}
 	return append(out, '\n')
+}
+
+// withoutIDs is f with every entry id blanked: a reader may derive an id from
+// the record's byte offset (Codex's legacy lines), which the inserted record
+// moves.
+func withoutIDs(f *sessionfeed.Feed) *sessionfeed.Feed {
+	blank := func(es []sessionfeed.Entry) []sessionfeed.Entry {
+		out := slices.Clone(es)
+		for i := range out {
+			out[i].ID = ""
+		}
+		return out
+	}
+	return &sessionfeed.Feed{Entries: blank(f.Entries), Subagents: blank(f.Subagents)}
 }
 
 // lastLine is raw's last non-empty line, without its newline.

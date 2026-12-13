@@ -3,6 +3,7 @@ package ollama
 import (
 	"context"
 	"errors"
+	"maps"
 
 	"watchtower/internal/harness"
 	"watchtower/internal/providers"
@@ -46,7 +47,7 @@ func (Module) Caps() harness.Caps {
 	if !ok {
 		panic("ollama: no capability row in internal/providers/caps")
 	}
-	return harness.Caps{LLM: c, Unsupported: unsupported}
+	return harness.Caps{LLM: c, Unsupported: maps.Clone(unsupported)}
 }
 
 // Setup implements harness.Harness.

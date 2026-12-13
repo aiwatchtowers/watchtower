@@ -49,8 +49,11 @@ func readMatrix() (*matrix, error) {
 			continue
 		}
 		f := strings.Fields(line)
+		if len(f) != 3 {
+			return nil, fmt.Errorf("%s: malformed line %q", path, line)
+		}
 		rowLevel := strings.Split(f[0], "/")
-		if len(f) != 3 || len(rowLevel) != 2 {
+		if len(rowLevel) != 2 {
 			return nil, fmt.Errorf("%s: malformed line %q", path, line)
 		}
 		m.lines = append(m.lines, matrixLine{raw: line, row: rowLevel[0], level: rowLevel[1], scenario: f[1], status: f[2]})

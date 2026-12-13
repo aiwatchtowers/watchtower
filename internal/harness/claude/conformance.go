@@ -14,7 +14,8 @@ import (
 // ReplayFailure is the error a failed batch call returns for the CLI's
 // recorded output (a JSON array ending in a failed result), built the way
 // the batch reader builds it (digest's parseCLIOutput): the last result
-// event, with the rate-limit event correlated to it.
+// event, with the rate-limit event correlated to it; like the batch
+// reader, only a result marked is_error is a failure.
 func (module) ReplayFailure(recorded []byte) error {
 	var events []struct {
 		Type    string          `json:"type"`
@@ -28,6 +29,9 @@ func (module) ReplayFailure(recorded []byte) error {
 	}
 	for i := len(events) - 1; i >= 0; i-- {
 		if e := events[i]; e.Type == "result" {
+			if !e.IsError {
+				return errors.New("claude: the recorded result is not a failure")
+			}
 			return ResultFailure(e.Type, e.Subtype, e.IsError, e.Error, e.Result, ResultLimit(recorded),
 				fmt.Errorf("claude returned error (subtype=%s)", e.Subtype))
 		}
