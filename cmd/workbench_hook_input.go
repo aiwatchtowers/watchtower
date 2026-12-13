@@ -7,12 +7,14 @@ import (
 	"io"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
 // hookEvent is a workbench hook's input, Claude Code's or Codex's, in one
-// shape: the session adapter's Event (spec 2026-11-05 §3.5).
-type hookEvent = sessionagent.Event
+// shape: the harness Event (spec 2026-11-05 §3.5; harness modules spec
+// 2026-12-13).
+type hookEvent = harness.Event
 
 // stopHookInput is the Stop hook's input: the shared hook event.
 type stopHookInput = hookEvent

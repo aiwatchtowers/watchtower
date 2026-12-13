@@ -21,6 +21,18 @@ var bgaiModelLeaves = map[string]bool{
 	"watchtower/internal/codex":               true,
 }
 
+// bgaiHarnessModules is the prefix of every harness module and its helpers
+// (internal/harness/<id>, all, acpkit, conformance): a module runs its
+// agent's CLI or calls a model, so the hub and the chat engine import none
+// of them. The core internal/harness is the interface only and stays
+// allowed.
+const bgaiHarnessModules = "watchtower/internal/harness/"
+
+// bgaiBanned reports whether import path p makes a model call in-process.
+func bgaiBanned(p string) bool {
+	return bgaiModelLeaves[p] || strings.HasPrefix(p, bgaiHarnessModules)
+}
+
 // BGAI-02, Decision 3 of #1886: the daemon hosts the hub and the chat engine
 // in a background process, and no root context is marked owner. That is
 // safe only while neither makes a model call in-process: every owner turn
@@ -52,7 +64,7 @@ func TestBGAI02_HubAndChatEngineMakeNoInProcessModelCall(t *testing.T) {
 			}
 			for _, imp := range f.Imports {
 				p, _ := strconv.Unquote(imp.Path.Value)
-				if bgaiModelLeaves[p] {
+				if bgaiBanned(p) {
 					offenders = append(offenders, path+" imports "+p)
 				}
 			}
@@ -66,5 +78,40 @@ func TestBGAI02_HubAndChatEngineMakeNoInProcessModelCall(t *testing.T) {
 		t.Fatalf("the hub or the chat engine now calls a model in-process:\n  %s\n"+
 			"mark the serving request aiconsent.WithOwnerStarted at its handler and update this test",
 			strings.Join(offenders, "\n  "))
+	}
+}
+
+// Every package under internal/harness but the core is banned, the ones
+// added after this test included; the core itself is not.
+func TestBGAI02_HarnessModulesAreBanned(t *testing.T) {
+	if bgaiBanned("watchtower/internal/harness") {
+		t.Fatal("the harness core (interface only) is banned")
+	}
+	root := filepath.Join("..", "harness")
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || path == root || !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		if dir == root {
+			return nil
+		}
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			return err
+		}
+		if p := "watchtower/internal/harness/" + filepath.ToSlash(rel); !bgaiBanned(p) {
+			t.Errorf("%s is not banned from the hub and the chat engine", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking %s: %v", root, err)
+	}
+	if !bgaiBanned("watchtower/internal/harness/all") {
+		t.Fatal("internal/harness/all is not banned")
 	}
 }

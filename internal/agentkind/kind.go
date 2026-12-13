@@ -12,6 +12,7 @@ package agentkind
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 )
 
 // Kind is an agent kind as terminal_sessions.kind stores it.
@@ -39,13 +40,48 @@ var registry = []Descriptor{
 	{Kind: Codex, Label: "codex-cli", DisplayName: "Codex"},
 }
 
+// view is the harness registry's session agents, installed by
+// internal/harness at init (this package sits below harness, so the
+// registry hands its view down instead of being imported). Nil, or an empty
+// answer, leaves the table above.
+var view atomic.Pointer[func() []Descriptor]
+
+// SetView installs the harness registry's view of the session agents. A
+// descriptor of a kind in the table replaces that row; a new kind is added
+// after the table's rows, in the view's order. internal/harness calls it
+// once, from its init.
+func SetView(f func() []Descriptor) { view.Store(&f) }
+
+// descriptors is every agent kind's descriptor: the table, with the
+// registered modules' rows over it.
+func descriptors() []Descriptor {
+	out := append([]Descriptor(nil), registry...)
+	f := view.Load()
+	if f == nil || *f == nil {
+		return out
+	}
+	for _, d := range (*f)() {
+		i := 0
+		for i < len(out) && out[i].Kind != d.Kind {
+			i++
+		}
+		if i < len(out) {
+			out[i] = d
+		} else {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // Registry is every registered agent kind's descriptor, in display order.
-func Registry() []Descriptor { return append([]Descriptor(nil), registry...) }
+func Registry() []Descriptor { return descriptors() }
 
 // All is every agent kind, in display order.
 func All() []Kind {
-	out := make([]Kind, len(registry))
-	for i, d := range registry {
+	reg := descriptors()
+	out := make([]Kind, len(reg))
+	for i, d := range reg {
 		out[i] = d.Kind
 	}
 	return out
@@ -53,8 +89,9 @@ func All() []Kind {
 
 // Names is every agent kind as stored, in display order.
 func Names() []string {
-	out := make([]string, len(registry))
-	for i, d := range registry {
+	reg := descriptors()
+	out := make([]string, len(reg))
+	for i, d := range reg {
 		out[i] = string(d.Kind)
 	}
 	return out
@@ -72,7 +109,7 @@ func choices(names []string, conj string) string {
 }
 
 func lookup(s string) (Descriptor, bool) {
-	for _, d := range registry {
+	for _, d := range descriptors() {
 		if string(d.Kind) == s {
 			return d, true
 		}
@@ -125,8 +162,9 @@ func (k Kind) DisplayName() string {
 // SQLKinds is the agent kinds as an SQL list literal, for
 // `kind IN `+SQLKinds(), so no query spells the list by hand.
 func SQLKinds() string {
-	quoted := make([]string, len(registry))
-	for i, d := range registry {
+	reg := descriptors()
+	quoted := make([]string, len(reg))
+	for i, d := range reg {
 		quoted[i] = "'" + string(d.Kind) + "'"
 	}
 	return "(" + strings.Join(quoted, ",") + ")"

@@ -173,3 +173,30 @@ func TestRegistry_SubscriptionRowsComplete(t *testing.T) {
 		}
 	}
 }
+
+// The harness registry's caps view replaces a provider's row when it
+// answers for that id, everywhere a row is read; an unset view or a false
+// answer leaves the caps table.
+func TestSetCapsView_OverlaysRows(t *testing.T) {
+	t.Cleanup(func() { SetCapsView(nil) })
+	first := IDs()[0]
+	table, _ := CapsFor(first)
+	module := table
+	module.Images = !table.Images
+	SetCapsView(func(id string) (Capabilities, bool) { return module, id == first })
+	if c, _ := CapsFor(first); c != module {
+		t.Fatalf("CapsFor(%s) = %+v, want the module's row", first, c)
+	}
+	if CapsOf("") != module || ByID(first).Caps != module || All()[0].Caps != module {
+		t.Fatal("CapsOf, ByID or All read past the view")
+	}
+	for _, p := range All()[1:] {
+		if c, _ := CapsFor(p.ID); c != p.Caps {
+			t.Fatalf("CapsFor(%s) disagrees with All()", p.ID)
+		}
+	}
+	SetCapsView(nil)
+	if c, _ := CapsFor(first); c != table {
+		t.Fatal("an unset view did not restore the table's row")
+	}
+}
