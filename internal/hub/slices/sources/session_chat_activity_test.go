@@ -3,8 +3,11 @@ package sources
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -328,4 +331,138 @@ func TestSessionChatActivityInProcessReader(t *testing.T) {
 	if _, ok := a["turn_active"].(bool); !ok {
 		t.Fatalf("activity %v", a)
 	}
+}
+
+// A cold open's tail is stored before the activity read: a Live read that
+// has not returned yet does not hold it back.
+func TestSessionChatActivityDoesNotHoldBackTail(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	r.live[7] = time.Unix(1_800_000_000, 0)
+	s := (*SessionChatSource)(nil)
+	seen := make(chan map[string]any, 1)
+	release := make(chan struct{})
+	r.liveRead = func(context.Context, int64) (*sessionfeed.Live, error) {
+		seen <- stored(t, s, "7")
+		<-release
+		return liveSnapshot(true), nil
+	}
+	s = r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) { return longFeed(100), nil }, ChatTiming{})
+	r.watch(7, "", "")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.RunDue(ctx)
+	}()
+	tail := <-seen
+	close(release)
+	<-done
+	if tail == nil || tail["partial"] != true {
+		t.Fatalf("the tail was not stored before the activity read: %v", tail)
+	}
+	if r.nudgeCount() < 1 {
+		t.Fatal("the tail did not nudge the publisher")
+	}
+	r.clock.advance(StandardChatTiming.Wake)
+	s.RunDue(ctx)
+	activityOfPayload(t, stored(t, s, "7"))
+}
+
+// A failed entry read keeps the entries (FEED-05) but drops the activity it
+// can no longer vouch for, publishing once for a run of failures.
+func TestSessionChatActivityDroppedWhenEntryReadFails(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	r.live[7] = time.Unix(1_800_000_000, 0)
+	r.liveRead = func(context.Context, int64) (*sessionfeed.Live, error) { return liveSnapshot(true), nil }
+	var mu sync.Mutex
+	fail := false
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if fail {
+			return nil, errors.New("transcript gone")
+		}
+		return []sessionfeed.Entry{feedEntry(1, "Hello")}, nil
+	}, ChatTiming{})
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	before := stored(t, s, "7")
+	activityOfPayload(t, before)
+	nudges := r.nudgeCount()
+
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	for range 3 {
+		r.clock.advance(StandardChatTiming.Every)
+		s.RunDue(ctx)
+	}
+	after := stored(t, s, "7")
+	if _, ok := after["activity"]; ok {
+		t.Fatalf("a failed read kept the activity: %v", after["activity"])
+	}
+	if !equalJSON(t, before["entries"], after["entries"]) {
+		t.Fatalf("the entries changed: %v -> %v", before["entries"], after["entries"])
+	}
+	if got := r.nudgeCount() - nudges; got != 1 {
+		t.Fatalf("three failed reads nudged %d times, want once", got)
+	}
+}
+
+// A real transcript whose turn ended still carries its last completed
+// action as latest (LiveOf's Latest is nil then).
+func TestSessionChatActivityEndedTurnKeepsLatest(t *testing.T) {
+	fx := newFeedFixture(t)
+	paths, err := filepath.Glob(filepath.Join(fx.dirs.ClaudeProjects, "*", "*.jsonl"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("transcripts %v: %v", paths, err)
+	}
+	more := `{"type":"assistant","uuid":"a2","timestamp":"2026-10-01T10:00:06Z","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"go test"}}]}}
+{"type":"user","uuid":"u2","timestamp":"2026-10-01T10:00:08Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}
+{"type":"assistant","uuid":"a3","timestamp":"2026-10-01T10:00:09Z","message":{"id":"m3","role":"assistant","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}}
+`
+	f, err := os.OpenFile(paths[0], os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(more); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := newChatRig(t)
+	r.live[fx.session] = time.Unix(1_800_000_000, 0)
+	s := SessionChat(r.watches, fx.d, SessionChatOptions{
+		Dirs: fx.dirs, Now: r.clock.Now,
+		Liveness: func() Liveness { return Liveness{Runs: r.live} },
+	})
+	r.watch(fx.session, "", "")
+	s.RunDue(context.Background())
+	a := activityOfPayload(t, stored(t, s, itoa(int(fx.session))))
+	if a["turn_active"] != false {
+		t.Fatalf("turn_active %v", a["turn_active"])
+	}
+	if _, ok := a["current"]; ok {
+		t.Fatalf("an ended turn has a current action: %v", a["current"])
+	}
+	latest, ok := a["latest"].(map[string]any)
+	if !ok || latest["tool"] != "Bash" || latest["summary"] != "go test" ||
+		float(latest["completed_at"]) != float64(time.Date(2026, 10, 1, 10, 0, 8, 0, time.UTC).Unix()) {
+		t.Fatalf("latest %v", a["latest"])
+	}
+}
+
+func equalJSON(t *testing.T, a, b any) bool {
+	t.Helper()
+	x, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Equal(x, y)
 }

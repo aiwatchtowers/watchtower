@@ -3,6 +3,7 @@ package sessionagent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"watchtower/internal/db"
@@ -58,14 +59,23 @@ func ReadSessionLive(ctx context.Context, d *db.DB, sessionID int64, dirs sessio
 	if !ok {
 		return nil, nil
 	}
-	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, dirs)
+	// All, not only those with a transcript: until the current conversation
+	// has one, an older one's activity is not what the agent does.
+	convs, err := a.AllConversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, dirs)
 	if err != nil {
 		return nil, fmt.Errorf("session %d conversations: %w", sessionID, err)
 	}
-	if len(convs) == 0 {
+	// The ledger is in order of first use, so after a resume of an older
+	// conversation its last one is not the current one: the row's id names it
+	// (cmd/watchman_progress.go picks it the same way).
+	i := len(convs) - 1
+	if sess.ClaudeSessionID.Valid {
+		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.ClaudeSessionID.String })
+	}
+	if i < 0 || convs[i].Path == "" {
 		return nil, nil
 	}
-	live, err := sessionfeed.LiveOf(convs[len(convs)-1], false, now)
+	live, err := sessionfeed.LiveOf(convs[i], false, now)
 	if err != nil {
 		return nil, fmt.Errorf("session %d live activity: %w", sessionID, err)
 	}

@@ -153,6 +153,11 @@ type chatRun struct {
 	// activityFailed: a Live read of this watch failed and was logged (once
 	// per watch).
 	activityFailed bool
+	// feed is the read whose stored or held payload carries activity (nil
+	// when neither does), feedLive its liveness: a failed read re-stores it
+	// without the activity, which by then may be stale (dropActivity).
+	feed     []sessionfeed.Entry
+	feedLive bool
 }
 
 // chatOpen is the numbers of one watch's open, logged once (chatOpenLine).
@@ -501,7 +506,9 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 // source was dropped or ctx ended meanwhile. A run handed a full payload
 // stores it without a read. The main chat of a live session also reads its
 // activity after the entries, within the same Timeout; the full payload
-// carries it, the tail never.
+// carries it, the tail never, and a cold open's tail is stored before the
+// activity read so it never waits on it. A failed read keeps the entries
+// but drops the activity (dropActivity).
 func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 	if d.full != nil {
 		s.store(d, gen, chatStore{payload: d.full, held: true})
@@ -521,27 +528,28 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 	case errors.Is(err, errRunTimedOut):
 		log.Printf("hub slices: session chat of session %d timed out; keeping the last payload", k.session)
 		s.openFailed(d, gen, "timeout")
+		s.dropActivity(d, gen)
 		return
 	case err != nil:
 		log.Printf("hub slices: session chat of session %d failed (%s); keeping the last payload", k.session, errClass(err))
 		s.openFailed(d, gen, errClass(err))
+		s.dropActivity(d, gen)
 		return
 	}
-	readMS := max(s.o.Now().Sub(readAt).Milliseconds(), 0)
 	_, live := s.o.Liveness().Runs[k.session]
-	var act *chatActivity
-	if live && k.agent == "" {
-		act = s.readActivity(ctx, rctx, d)
-		if ctx.Err() != nil {
-			return
-		}
-	}
-	st := chatStore{live: live, readMS: readMS, entries: len(entries)}
+	withActivity := live && k.agent == ""
+	// read_ms is the time until the stored payload's reads are done: the
+	// entries for a tail, the entries and the activity otherwise.
+	st := chatStore{live: live, readMS: max(s.o.Now().Sub(readAt).Milliseconds(), 0), entries: len(entries)}
 	if s.isCold(d) && phoneEntryCount(entries) > ChatTailEntries {
 		tail, err := s.encode(entries, k.session, k.agent, live, nil, ChatTailEntries)
 		if err == nil {
 			st.payload, st.tail = tail, true
 			if s.store(d, gen, st) {
+				var act *chatActivity
+				if withActivity {
+					act = s.readActivity(ctx, rctx, d)
+				}
 				s.holdFull(d, gen, entries, live, act)
 				return
 			}
@@ -551,13 +559,47 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 			log.Printf("hub slices: encoding the session chat tail of session %d failed; storing the full payload", k.session)
 		}
 	}
+	var act *chatActivity
+	if withActivity {
+		act = s.readActivity(ctx, rctx, d)
+		if ctx.Err() != nil {
+			return
+		}
+		st.readMS = max(s.o.Now().Sub(readAt).Milliseconds(), 0)
+	}
 	payload, err := s.encode(entries, k.session, k.agent, live, act, MaxChatEntries)
 	if err != nil {
 		log.Printf("hub slices: encoding the session chat of session %d failed", k.session)
 		return
 	}
 	st.payload, st.tail = payload, false
+	if act != nil {
+		st.feed = entries
+	}
 	s.store(d, gen, st)
+}
+
+// dropActivity re-stores, after a failed read, d's last payload without its
+// activity: the entries stay (FEED-05), an activity the hub can no longer
+// read goes. Only a payload that carries activity is re-stored, so a run of
+// failures publishes once.
+func (s *SessionChatSource) dropActivity(d dueRun, gen int) {
+	s.mu.Lock()
+	var feed []sessionfeed.Entry
+	live := false
+	if r, ok := s.runs[d.key]; ok && s.generation == gen && r.watchAt.Equal(d.watchAt) {
+		feed, live = r.feed, r.feedLive
+	}
+	s.mu.Unlock()
+	if feed == nil {
+		return
+	}
+	payload, err := s.encode(feed, d.key.session, d.key.agent, live, nil, MaxChatEntries)
+	if err != nil {
+		log.Printf("hub slices: encoding the session chat of session %d failed", d.key.session)
+		return
+	}
+	s.store(d, gen, chatStore{payload: payload, live: live, entries: len(feed)})
 }
 
 // readActivity is d's main chat activity read under rctx (the entry read's
@@ -615,6 +657,9 @@ func (s *SessionChatSource) holdFull(d dueRun, gen int, entries []sessionfeed.En
 		if err == nil && r.tail {
 			r.full = full
 			attached = r.tailSaved
+			if act != nil {
+				r.feed, r.feedLive = entries, live
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -638,6 +683,8 @@ type chatStore struct {
 	live    bool
 	readMS  int64
 	entries int
+	// feed: the read's entries when payload carries activity (dropActivity).
+	feed []sessionfeed.Entry
 }
 
 // isCold: d's run has no payload yet (the first read of a new watch).
@@ -672,6 +719,7 @@ func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 		}
 		if !st.held {
 			r.storedLive = st.live
+			r.feed, r.feedLive = st.feed, st.live
 		}
 		if o := r.open; o != nil && o.storedAt.IsZero() {
 			o.readMS, o.entries, o.payloadBytes, o.storedAt = st.readMS, st.entries, len(st.payload), now
@@ -807,12 +855,17 @@ type chatActivity struct {
 }
 
 // activityOf is l on the wire, summaries clipped at 200 like labels; nil for
-// no l.
+// no l. latest is the turn's last completed action even once the turn ended
+// (LiveOf's Latest is nil then; LastCompleted keeps it).
 func activityOf(l *sessionfeed.Live) *chatActivity {
 	if l == nil {
 		return nil
 	}
-	return &chatActivity{TurnActive: l.TurnActive, TurnAt: wireTimeOf(l.TurnAt), Current: actionOf(l.Current), Latest: actionOf(l.Latest)}
+	latest := l.Latest
+	if latest == nil {
+		latest = l.LastCompleted()
+	}
+	return &chatActivity{TurnActive: l.TurnActive, TurnAt: wireTimeOf(l.TurnAt), Current: actionOf(l.Current), Latest: actionOf(latest)}
 }
 
 func actionOf(a *sessionfeed.LiveAction) *chatAction {
