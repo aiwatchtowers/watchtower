@@ -47,10 +47,14 @@ public struct ChatConversationView: View {
         self.routing = routing
     }
 
+    /// Where the phone's chat field keeps its chips across a rebuild (#2833 D8).
+    static let chipsKey = "phone.chats"
+
     public var body: some View {
         VStack(spacing: 0) {
             ChatFeedView(messages: conversation.messages, context: feedContext)
-            ChatComposerView(model: composer, field: ChatComposerFieldConfig(placeholder: composer.placeholder),
+            ChatComposerView(model: composer,
+                             field: ChatComposerFieldConfig(placeholder: composer.placeholder, chipsKey: Self.chipsKey),
                              attachButton: attachButton, routing: routing, onPasteData: onPasteData,
                              shellFiles: composerFiles)
         }

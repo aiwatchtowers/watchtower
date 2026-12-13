@@ -20,7 +20,9 @@ struct MainChatComposer: View {
                 dictationTargetID: "chat.workspace",
                 attachUnavailableReason: chatVM.attachUnavailableReason,
                 pdfUnavailableReason: chatVM.pdfUnavailableReason,
-                focusRequest: chatVM.composerFocusRequest
+                focusRequest: chatVM.composerFocusRequest,
+                // One composer over every chat: each draft keeps its own chips and undo stack (#2833 I1).
+                chipsKey: "chat.workspace.\(chatVM.composerDraftKey)"
             ),
             routing: chatVM.routing,
             onAttachFiles: { chatVM.attachFiles($0) },

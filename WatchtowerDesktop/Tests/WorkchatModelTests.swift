@@ -1556,6 +1556,30 @@ final class WorkchatModelTests: XCTestCase {
         XCTAssertEqual(next, "[Pasted text #1 +1 lines]", "numbering starts again with a new draft")
     }
 
+    /// #2833 §4.6: ⌘Z of a popover's Remove gives the token's text back; a token not in the draft stays dropped, and
+    /// the number is never given out again.
+    func testRestorePasteKeepsOnlyATokenTheDraftHolds() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let long = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        let pasted = await model.paste(.text(long))
+        let label = try XCTUnwrap(pasted)
+        model.draft = label
+        model.draft = ""
+        XCTAssertNil(model.pastes[1], "Remove took the label: the payload is pruned")
+
+        model.restorePaste(long, as: 1)
+        XCTAssertNil(model.pastes[1], "the draft does not hold the token: nothing comes back")
+        model.draft = label
+        model.restorePaste(long, as: 1)
+        XCTAssertEqual(model.pastes[1], .text(long), "the ⌘Z put the label back first: the payload is live again")
+        model.restorePaste("other", as: 1)
+        XCTAssertEqual(model.pastes[1], .text(long), "a live payload is never replaced")
+        let next = await model.paste(.text("x"))
+        XCTAssertEqual(next, "[Pasted text #2 +1 lines]")
+    }
+
     func testPasteNumberSkipsHandTypedNumbers() async throws {
         let session = try await liveSession()
         setState(session, .stopped)
