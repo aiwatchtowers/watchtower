@@ -168,6 +168,29 @@ final class ChatSendTests: XCTestCase {
 
     private func copy(_ center: ChatsCenter) -> ChatOfflineCopy { center.copy }
 
+    /// A draft whose field showed a chip sends and keeps the expanded text, never the label (#2833 §4.2): the field
+    /// writes the payload into the composer's draft, and the turn and the outgoing copy carry that.
+    func testOutgoingDraftHoldsExpandedText() async throws {
+        let log = (1...20).map { "acme worker: step \($0) done" }.joined(separator: "\n")
+        var field = ComposerFieldState(bound: "")
+        _ = field.edited(display: "see ")
+        guard case .chip(let label) = field.paste(text: log, inlinePastes: false) else {
+            return XCTFail("a long paste is a chip")
+        }
+        let expanded = field.edited(display: "see " + label)
+        XCTAssertEqual(expanded, "see " + log)
+
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let (_, composer) = screen(center, ChatRoute(id: 7))
+        composer.draft = expanded
+        _ = Task { await composer.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        XCTAssertEqual(center.sending.pending[7]?.text, "see " + log)
+        let kept = try XCTUnwrap(try copy(center).outgoing().sends.first)
+        XCTAssertEqual(kept.text, "see " + log)
+        XCTAssertFalse(kept.draftText.contains("[Pasted text #"), "the label never reaches the kept draft")
+    }
+
     /// A saved chat sends its staged files with no text (uploads, then the turn); a new chat with files only cannot send.
     func testFilesOnlySendOnASavedChatButNotANewOne() async throws {
         var uploaded: [ChatAttachmentUploadPayload] = []

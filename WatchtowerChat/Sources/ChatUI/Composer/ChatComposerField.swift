@@ -90,6 +90,22 @@ public struct ChatComposerFieldConfig {
     }
 }
 
+/// What the phone's text view needs of the field's chips (#2833 §4.2; the Mac's takes `ComposerChipWiring`): the
+/// state, the surface's binding, the last outside write the field took in (an `.append` keeps the undo stack, D12),
+/// whether pastes go to the model (`inlinePastes`) and the surface takes files (the over-limit attach, D13), and the
+/// over-limit attach's in-flight guard, shared with the link above the field so one payload is never staged twice.
+struct ComposerFieldWiring {
+    let state: Binding<ComposerFieldState>
+    let bound: Binding<String>
+    let outside: ComposerFieldState.ExternalResult
+    let inlinePastes: Bool
+    let canAttach: Bool
+    var attaching: Binding<Bool> = .constant(false)
+    /// Counts the binding changes `outside` came from: a text view applies one write once (a later change of the
+    /// display under the same count is the field's own write, not that outside write again).
+    var outsideSerial = 0
+}
+
 /// The one input row every chat uses, on the Mac and the phone: the attachment notices and chips, the paperclip,
 /// the field (the platform's text view), dictation (`ChatComposerServices`) and the round Send/Stop. It holds no
 /// model: it edits its binding and calls its closures.
@@ -128,6 +144,10 @@ public struct ChatComposerField: View {
     /// The field's chips over `text` (#2833 §4.2): the text view shows its `display`, the binding gets the
     /// expanded text.
     @State private var fieldState: ComposerFieldState
+    /// The last outside write the field took in (`external`): the phone's text view appends an `.append` undoably
+    /// and clears its undo stack on any other outside write (D12).
+    @State private var outsideWrite: ComposerFieldState.ExternalResult = .none
+    @State private var outsideSerial = 0
     /// The over-limit attach is on its way: its link hides, so a second click sends no second file.
     @State private var attachingOverLimit = false
     /// The U1 reason after a refused drop or paste; cleared on the next accepted one.
@@ -227,10 +247,18 @@ public struct ChatComposerField: View {
             row
         }
         .onChange(of: text) { _, bound in
-            // Another draft (its key changed with the text): its own chips, and no ⌘Z back into the last one.
+            // Another draft (its key changed with the text): its own chips, and no ⌘Z back into the last one. This is
+            // the one key-change path; `.onChange(of: effectiveChipsKey)` below runs the same `switchDraft`, and
+            // whichever fires second finds the key already followed and does nothing.
             guard config.effectiveChipsKey == fieldState.key else { return switchDraft(to: config.effectiveChipsKey) }
             let before = fieldState
-            switch fieldState.external(bound: bound) {
+            let result = fieldState.external(bound: bound)
+            // The phone's view reads `outsideWrite` to apply it: only this change (an owner edit or the field's own
+            // write resets it to `.none`), once per `outsideSerial`.
+            outsideWrite = result
+            outsideSerial &+= 1
+            // The Mac's view takes `outsideEdit` as one undoable step.
+            switch result {
             case .append:
                 outsideEdit = ComposerOutsideEdit(wake: [])
             case .replace("") where !before.display.isEmpty:
@@ -279,7 +307,7 @@ public struct ChatComposerField: View {
     }
 
     private var input: some View {
-        ChatComposerTextInput(
+        var input = ChatComposerTextInput(
             text: displayText,
             height: $inputHeight,
             placeholder: config.placeholder,
@@ -300,7 +328,7 @@ public struct ChatComposerField: View {
             onSubmit: submit
         )
         #if os(macOS)
-        .chips(ComposerChipWiring(
+        input.chips = ComposerChipWiring(
             state: $fieldState,
             livePasteTexts: config.livePasteTexts,
             onAttachChip: attachingOverLimit ? nil : pastableData.map { attach in
@@ -308,8 +336,13 @@ public struct ChatComposerField: View {
             },
             onRestorePaste: config.restorePaste,
             outsideEdit: outsideEdit
-        ))
+        )
+        #else
+        input.wiring = ComposerFieldWiring(state: $fieldState, bound: $text, outside: outsideWrite,
+                                           inlinePastes: config.inlinePastes, canAttach: pastableData != nil,
+                                           attaching: $attachingOverLimit, outsideSerial: outsideSerial)
         #endif
+        return input
     }
 
     /// The field shows draft `key` now: its cached chips, the bound text as it is, and an undo stack of its own (a

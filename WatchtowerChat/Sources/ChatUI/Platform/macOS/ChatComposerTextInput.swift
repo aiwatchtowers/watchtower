@@ -66,16 +66,9 @@ struct ChatComposerTextInput: View {
         }
         .accessibilityIdentifier("chat.composer.field")
     }
-
-    /// The same input over the field's chips.
-    func chips(_ wiring: ComposerChipWiring) -> Self {
-        var copy = self
-        copy.chips = wiring
-        return copy
-    }
 }
 
-/// What the field hands the Mac text view for its chips (#2833 §4.5).
+/// What the field hands the Mac text view for its chips (#2833 §4.5); the phone's view takes `ComposerFieldWiring`.
 struct ComposerChipWiring {
     var state: Binding<ComposerFieldState>
     /// The Workchat's text tokens' texts, for their popover.
