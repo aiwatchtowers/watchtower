@@ -87,6 +87,16 @@ replaces: [iphone-inbox-waiting]
 changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 -->
 
+<!-- learn
+id: iphone-usage
+title: Plan limits and AI spend on your phone
+text: Open **Usage** in **Apps** to see your Claude and Codex plan limits and AI spend, read-only.
+area: iphone
+level: next
+kind: feature
+since: 0.32.0
+-->
+
 - **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, a week-old row folds under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to tune the Inbox. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
 - **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Inbox) or **Board**. A group's done sub-targets hide behind **Show done (N)** (remembered).
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
