@@ -23,6 +23,7 @@ In a chat with tools, almost every Bash command the model writes gets a card wit
 - D6. `git log/show/diff/status/blame/grep` are on the read-only list of D4. A Read rule on a folder means the owner also trusts that repository's `.git/config`, which git may run (`core.fsmonitor`, diff and textconv drivers). The screenshot's `cd ~/IdeaProjects/nightwatch && git log …` then runs under the rules (ask #2423).
 - D7. A migration deletes the stored whole-program Bash rules the narrowing makes dead (`rm mv cp chmod ln rmdir tar zip unzip curl wget`) (ask #2425).
 - D8. A part that can change files plus a path in another part → card, no Allow always (ask #2442).
+- D9. In a partial clone a Read-ruled `git show`/`git diff`/`git log -p` may lazily fetch a missing object from the promisor remote (network, a write to `.git/objects`): left as a listed limit, not blocked (ask #2479).
 
 ## Design
 
@@ -275,5 +276,6 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 - Claude Code's shell snapshot re-exports the interactive shell's PATH and variables (from `.zshrc`) before each Bash call. The gate's check of the raw rich PATH (before `AbsolutePATH` filters it) is deliberate: it approximates the PATH that snapshot brings back, so it refuses a `cd` even though the child's own PATH is filtered. A relative PATH entry, a `GREP_OPTIONS`, a `MAGIC`, a `POSIXLY_CORRECT` or a `GIT_OPTIONAL_LOCKS` set there is invisible to the gate: the owner's own shell config, a residual risk for lines with or without a `cd`.
 - A repository's own config may set `submodule.recurse`, `submodule.*`, `status.submoduleSummary` or `diff.submodule` (git then reads submodules' repositories with no option on the line), as it may set `core.worktree`: trusted with the Read rule (D6).
 - `git status` (and other git read subcommands) no longer refresh `.git/index` in a Read-ruled repository from the gated child (`GIT_OPTIONAL_LOCKS=0`); an alias or wrapper the shell snapshot brings back may still set it otherwise.
+- A partial clone (`--filter=blob:none` and the like) lets a Read-ruled git read subcommand fetch a missing object from the promisor remote: a network call and a write to `.git/objects` with no card. `GIT_OPTIONAL_LOCKS=0` does not stop it; `GIT_NO_LAZY_FETCH=1` would, and was not set (D9, ask #2479).
 - git in a Read-ruled repository honours that repository's own config: `core.worktree` can point the work tree elsewhere and `objects/info/alternates` can add another object store. The gate does not read the config; a Read rule trusts the repository's config with D6.
 - The `unplainChars` belt stays on every part, quotes or not. A curl/wget URL with `?`, `&` or `#`, or any part with a quoted `|`, `;` or `$` (`grep "a|b"`), still gets a card every time. The guide says so.
