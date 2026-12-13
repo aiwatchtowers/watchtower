@@ -59,6 +59,15 @@ func Resolve(id ID, cfg *config.Config) (Harness, error) { return global.resolve
 // All is every registered module, in registration order.
 func All() []Harness { return global.all() }
 
+// Order moves the named modules to the front of the registry, in the order
+// given; the rest keep their registration order after them. Go runs the
+// modules' init functions in dependency order, then by import path, so
+// registration order alone cannot hold the display order: internal/harness/all
+// calls Order from its init, which runs after every module it imports has
+// registered. A named id no module registers is skipped (a build may ship
+// without it); a duplicate or malformed id panics, as Register does.
+func Order(ids ...ID) { global.order(ids) }
+
 // As is h's facet T, false when h does not implement it.
 func As[T any](h Harness) (T, bool) {
 	t, ok := h.(T)
@@ -99,6 +108,35 @@ func (r *registry) register(h Harness) {
 		}
 	}
 	r.list = append(r.list, e)
+}
+
+func (r *registry) order(ids []ID) {
+	seen := make(map[ID]bool, len(ids))
+	for _, id := range ids {
+		if !idPattern.MatchString(string(id)) {
+			panic(fmt.Sprintf("harness: bad id %q in order (want %s)", string(id), idPattern))
+		}
+		if seen[id] {
+			panic(fmt.Sprintf("harness: duplicate id %q in order", string(id)))
+		}
+		seen[id] = true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]entry, 0, len(r.list))
+	for _, id := range ids {
+		for _, e := range r.list {
+			if e.h.ID() == id {
+				out = append(out, e)
+			}
+		}
+	}
+	for _, e := range r.list {
+		if !seen[e.h.ID()] {
+			out = append(out, e)
+		}
+	}
+	r.list = out
 }
 
 // entries is a copy of the registered entries, in registration order.

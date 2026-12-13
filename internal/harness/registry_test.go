@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"slices"
 	"errors"
 	"strings"
 	"testing"
@@ -199,4 +200,47 @@ func TestHARNESS02_EmptyIDWithoutConfiguredDefault(t *testing.T) {
 			t.Fatalf("err %q does not name the built-in default", err)
 		}
 	}
+}
+
+func ids(hs []Harness) []ID {
+	out := make([]ID, len(hs))
+	for i, h := range hs {
+		out[i] = h.ID()
+	}
+	return out
+}
+
+// Go runs the modules' init functions in dependency order, so the
+// registration order is not the display order; Order fixes it after every
+// module registered.
+func TestHARNESS01_OrderPutsNamedModulesFirst(t *testing.T) {
+	r := newRegistry()
+	for _, id := range []ID{"delta", "ollama", "codex", "beta"} {
+		r.register(fake{id: id})
+	}
+	// "claude" is not registered in this build: a named id with no module
+	// is skipped, not an error.
+	r.order([]ID{"claude", "codex", "ollama"})
+	want := []ID{"codex", "ollama", "delta", "beta"}
+	if got := ids(r.all()); !slices.Equal(got, want) {
+		t.Fatalf("all() after order = %v, want %v", got, want)
+	}
+	// The views and Lookup read the same list.
+	var kinds []ID
+	for _, e := range r.entries() {
+		kinds = append(kinds, e.h.ID())
+	}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("entries() after order = %v, want %v", kinds, want)
+	}
+	if _, err := r.lookup("beta"); err != nil {
+		t.Fatalf("lookup after order: %v", err)
+	}
+}
+
+func TestHARNESS01_OrderRejectsDuplicate(t *testing.T) {
+	r := newRegistry()
+	r.register(fake{id: "codex"})
+	mustPanic(t, "duplicate", func() { r.order([]ID{"codex", "codex"}) })
+	mustPanic(t, "bad id", func() { r.order([]ID{"Codex"}) })
 }
