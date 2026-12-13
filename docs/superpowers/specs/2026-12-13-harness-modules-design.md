@@ -248,7 +248,7 @@ Tests: a fake ACP agent binary (Go test helper) scripted per scenario; it runs u
 | Kit `AgentSessionCapabilitiesTests`, `WorkbenchMirrorFixtureTests` (`phone_caps.json`) | no | — |
 | Kit `PermissionAllowRuleTests`, `ActionOutboxTests`, `GoHubInteropTests` (`claude_not_found`) | yes if dirs/reasons become data | keep wire values (`claude_not_found`, `codex_not_found`) as accepted inputs; add generic `agent_not_found{kind}`; tests extended, not relaxed |
 
-**Owner approval requested in this spec's review:** (1) LLMTRANSPORT-01 `adapterDirs` → `internal/harness/*` and the inventory path list; (2) the six Swift registry tests rewritten to decode-the-registry form; (3) LLMTRANSPORT-01's name scanner retired at the end of phase 0 in favour of HARNESS-03.
+**Owner approval requested in this spec's review:** (1) LLMTRANSPORT-01 `adapterDirs` → `internal/harness/*` and the inventory path list; (2) the six Swift registry tests rewritten to decode-the-registry form; (3) LLMTRANSPORT-01's name scanner retired at the end of phase 0 in favour of HARNESS-03. Also P1–P3 from the Decisions section.
 
 ## Promises → tasks → tests
 
