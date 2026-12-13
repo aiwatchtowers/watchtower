@@ -321,7 +321,7 @@ public struct ChatFeedRows: View {
         )
         partContext.settledActions = settled
         partContext.isTurnRunning = context.isTurnRunning && message.role == "assistant"
-            && message.id == messages.last(where: { $0.role == "assistant" })?.id
+            && message.id == messages.last { $0.role == "assistant" }?.id
         return partContext
     }
 
