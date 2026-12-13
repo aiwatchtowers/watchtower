@@ -609,7 +609,7 @@ func TestSessionChatNextPassReadsTheClockOnce(t *testing.T) {
 	r, s := kickRig(t, nil) // feed 7 read at t0
 	r.clock.advance(700 * time.Millisecond)
 	s.Kick(7) // the floor has 50 ms left
-	r.clock.stepping(30 * time.Millisecond)
+	r.clock.stepping(60 * time.Millisecond) // past the floor's 50 ms by the next read
 
 	again, wait, timed := s.nextPass()
 	if !again && (!timed || wait > 50*time.Millisecond) {
