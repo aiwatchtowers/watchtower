@@ -3,7 +3,7 @@ import XCTest
 @testable import WatchtowerCore
 
 /// The key screen's titles match the CLI's sentences
-/// (`cmd/testdata/key_error_sentences.json`, pinned by the Go side), so the
+/// (`cmd/testdata/dbkey/key_error_sentences.json`, pinned by the Go side), so the
 /// app and `watchtower` say the same thing. `.locked`'s §8.1 title is
 /// deliberately shorter than the CLI's sentence and is not compared.
 final class DatabaseKeyCopySentenceTests: XCTestCase {
@@ -13,7 +13,7 @@ final class DatabaseKeyCopySentenceTests: XCTestCase {
             .deletingLastPathComponent()             // Tests
             .deletingLastPathComponent()             // WatchtowerDesktop
             .deletingLastPathComponent()             // repo root
-            .appendingPathComponent("cmd/testdata/key_error_sentences.json")
+            .appendingPathComponent("cmd/testdata/dbkey/key_error_sentences.json")
         return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
     }
 

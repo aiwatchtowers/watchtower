@@ -20,11 +20,11 @@ import (
 	"watchtower/internal/dbkey/dbkeytest"
 )
 
-// loadKeyErrorSentences reads cmd/testdata/key_error_sentences.json, the
+// loadKeyErrorSentences reads cmd/testdata/dbkey/key_error_sentences.json, the
 // file the Desktop's test reads too.
 func loadKeyErrorSentences(t *testing.T) map[string]string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "key_error_sentences.json"))
+	data, err := os.ReadFile(filepath.Join("testdata", "dbkey", "key_error_sentences.json"))
 	require.NoError(t, err)
 	var m map[string]string
 	require.NoError(t, json.Unmarshal(data, &m))
@@ -33,7 +33,7 @@ func loadKeyErrorSentences(t *testing.T) map[string]string {
 
 // TestExplainKeyError_EachSentinel: every named key failure, wrapped as an
 // opener wraps it, gives its one sentence, equal to its entry in
-// cmd/testdata/key_error_sentences.json; ErrNoKeySource has its own, never
+// cmd/testdata/dbkey/key_error_sentences.json; ErrNoKeySource has its own, never
 // the key-missing one; an unknown error, a missing file included, is no key
 // failure at all.
 func TestExplainKeyError_EachSentinel(t *testing.T) {

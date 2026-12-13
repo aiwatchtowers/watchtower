@@ -12,7 +12,7 @@ import (
 )
 
 // The sentence each named key failure shows (spec §5.4, §8, §8.1), the same
-// for every command that opens the database. cmd/testdata/key_error_sentences.json
+// for every command that opens the database. cmd/testdata/dbkey/key_error_sentences.json
 // holds them keyed by the sentinel's name (<n> standing for the status), and
 // the Desktop's test reads that file.
 const (
@@ -26,7 +26,7 @@ const (
 )
 
 // keyErrorSentences maps each sentinel's name to its sentence; a test pins it
-// against cmd/testdata/key_error_sentences.json.
+// against cmd/testdata/dbkey/key_error_sentences.json.
 var keyErrorSentences = map[string]string{
 	"ErrLocked":         keySentenceLocked,
 	"ErrKeyMissing":     keySentenceKeyMissing,
