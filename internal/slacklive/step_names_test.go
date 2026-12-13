@@ -1,4 +1,4 @@
-package slacklive
+package slacklive_test
 
 import (
 	"encoding/json"
@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/slackconnector"
+	"watchtower/internal/slacklive"
 )
 
 var updateStepNames = flag.Bool("update", false, "rewrite testdata/slack_step_names.json")
@@ -101,10 +102,10 @@ func TestLIVE01_StepNamesFixture(t *testing.T) {
 	got.Codex = codexStepNames(t, slackconnector.ReadTools)
 	require.Len(t, got.Codex, len(slackconnector.ReadTools))
 	for _, n := range got.Claude {
-		assert.True(t, strings.HasPrefix(n, ClaudeStepPrefix), n)
+		assert.True(t, strings.HasPrefix(n, slacklive.ClaudeStepPrefix), n)
 	}
 	for _, n := range got.Codex {
-		assert.True(t, strings.HasPrefix(n, CodexStepPrefix), n)
+		assert.True(t, strings.HasPrefix(n, slacklive.CodexStepPrefix), n)
 	}
 
 	data, err := json.MarshalIndent(got, "", "  ")

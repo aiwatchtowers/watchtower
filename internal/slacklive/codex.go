@@ -3,12 +3,13 @@ package slacklive
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"errors"
 	"regexp"
 	"strings"
 
-	"watchtower/internal/harness/codex"
+	"watchtower/internal/agentkind"
+	"watchtower/internal/harness"
+	"watchtower/internal/llmusage"
 )
 
 const codexListTool = "slack_list_workspaces"
@@ -18,67 +19,6 @@ const codexProbePrompt = `Call the slack_list_workspaces tool exactly once, then
 var teamIDPattern = regexp.MustCompile(`\bT[A-Z0-9]{7,}\b`)
 
 func hasDigit(s string) bool { return strings.ContainsAny(s, "0123456789") }
-
-// codexHome is the CODEX_HOME the child will see: from env, else the
-// process's, else ~/.codex.
-func codexHome(env []string) string {
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "CODEX_HOME="); ok && v != "" {
-			return v
-		}
-	}
-	if v := os.Getenv("CODEX_HOME"); v != "" && env == nil {
-		return v
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".codex")
-}
-
-// codexAPIKeyLogin reports a present auth.json whose auth_mode is set and not a ChatGPT
-// account (an API key never has the account's apps). A missing or unreadable
-// file, or one with no auth_mode, is not a verdict: the call itself decides.
-func codexAPIKeyLogin(home string) bool {
-	b, err := os.ReadFile(filepath.Join(home, "auth.json"))
-	if err != nil {
-		return false
-	}
-	var a struct {
-		AuthMode string `json:"auth_mode"`
-	}
-	if json.Unmarshal(b, &a) != nil {
-		return false
-	}
-	return a.AuthMode != "" && a.AuthMode != "chatgpt"
-}
-
-// slackConnectorID reads the Slack app's connector id from Codex's own apps
-// cache (<home>/cache/codex_apps_tools/*.json). Codex-internal and may change:
-// "" means unknown, and Live then stays off.
-func slackConnectorID(home string) string {
-	files, _ := filepath.Glob(filepath.Join(home, "cache", "codex_apps_tools", "*.json"))
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		var cache struct {
-			Tools []struct {
-				ConnectorID   string `json:"connector_id"`
-				ConnectorName string `json:"connector_name"`
-				ToolName      string `json:"tool_name"`
-			} `json:"tools"`
-		}
-		if json.Unmarshal(b, &cache) != nil {
-			continue
-		}
-		for _, t := range cache.Tools {
-			if t.ConnectorName == "Slack" && t.ToolName == codexListTool && t.ConnectorID != "" {
-				return t.ConnectorID
-			}
-		}
-	}
-	return ""
-}
 
 // workspaceTeamIDs reads the team ids of a slack_list_workspaces result:
 // structured_content.teams[].id; only when structured_content is absent does
@@ -109,35 +49,75 @@ func workspaceTeamIDs(result json.RawMessage) []string {
 	return ids
 }
 
-type codexEvent struct {
-	Type    string          `json:"type"`
-	Message string          `json:"message"`
-	Error   json.RawMessage `json:"error"`
+// CodexExecEvent is one `codex exec --json` line as the probe reads it:
+// the Codex harness module decodes the line (CodexProbeDialect.SlackLiveEvent).
+type CodexExecEvent struct {
+	Type    string          // item.completed, turn.completed, turn.failed, error, ...
+	Message string          // a top-level error event's text
+	Error   json.RawMessage // turn.failed's error, raw
 	Item    struct {
-		Type   string          `json:"type"`
-		Tool   string          `json:"tool"`
-		Status string          `json:"status"`
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
-	} `json:"item"`
+		Type   string          // mcp_tool_call, agent_message, ...
+		Tool   string          // an mcp_tool_call's tool
+		Status string          // a tool item's state
+		Result json.RawMessage // a tool call's result, raw
+		Error  json.RawMessage // a tool call's error, raw
+		Text   string          // an agent message's text (Text and the older Content, concatenated)
+	}
+	// Tokens is a turn.completed line's usage as the ledger counts it; nil
+	// when the line reports none.
+	Tokens *llmusage.Tokens
+}
+
+// CodexProbeDialect is what the Codex probe needs from the Codex harness
+// module (internal/harness/codex): where Codex keeps its state, the exec
+// arguments and the stream's line format. The probe's flow, its timeouts
+// and its verdicts stay here.
+type CodexProbeDialect interface {
+	// SlackLiveHome is the CODEX_HOME the child will see: from env, else
+	// the process's (only when env is nil), else ~/.codex.
+	SlackLiveHome(env []string) string
+	// SlackLiveAPIKeyLogin reports a home signed in with an API key, which
+	// never has the account's apps.
+	SlackLiveAPIKeyLogin(home string) bool
+	// SlackLiveConnectorID is the Slack app's connector id from Codex's own
+	// apps cache, found by its listTool; "" = unknown.
+	SlackLiveConnectorID(home, listTool string) string
+	// SlackLiveExecArgs is one probe run's exec arguments, read from stdin,
+	// with the owner's MCP servers off: connectorID "" is the warm-up run
+	// (no tool callable), otherwise only tools of that app are callable. An
+	// error means the owner's Codex config could not be read.
+	SlackLiveExecArgs(home, connectorID string, tools []string) ([]string, error)
+	// SlackLiveEvent decodes one stream line; false = not an event.
+	SlackLiveEvent(line string) (CodexExecEvent, bool)
+}
+
+// ErrNoCodexModule is a Codex probe in a binary without the Codex harness
+// module registered.
+var ErrNoCodexModule = errors.New("slacklive: the codex harness module is not registered")
+
+// codexDialect looks the Codex harness module up in the registry;
+// ErrNoCodexModule without one.
+func codexDialect() (CodexProbeDialect, error) {
+	h, err := harness.Lookup(harness.ID(agentkind.Codex))
+	if err != nil {
+		return nil, ErrNoCodexModule
+	}
+	d, ok := harness.As[CodexProbeDialect](h)
+	if !ok {
+		return nil, ErrNoCodexModule
+	}
+	return d, nil
 }
 
 const codexWarmupPrompt = `Reply with the single word ok. Do not call any tool.`
 
-// codexExecArgs is the exec shape every probe run uses; apps is the app
-// section (the read-only allow-list, or the warm-up's "no tool callable") and
-// mcp the override that switches the owner's MCP servers off.
-func codexExecArgs(apps, mcp []string) []string {
-	args := []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check",
-		"-c", "approval_policy=never", "-c", "sandbox_mode=read-only"}
-	return append(append(append(args, mcp...), apps...), "-")
-}
-
 // runCodex runs one exec with prompt on stdin until handle says stop, the
 // turn completes or the child closes its output. It returns the child's
 // stderr.
-func runCodex(ctx context.Context, bin string, args, env []string, prompt string, handle func(codexEvent)) (stderr string, err error) {
-	c, err := startChild(ctx, bin, args, env, nil, newMeter("codex", codexUsageLine))
+func runCodex(ctx context.Context, d CodexProbeDialect, bin string, args, env []string, prompt string, handle func(CodexExecEvent)) (stderr string, err error) {
+	c, err := startChild(ctx, bin, args, env, nil, newMeter("codex", func(line string, call *probeCall) {
+		codexUsageLine(d, line, call)
+	}))
 	if err != nil {
 		return "", err
 	}
@@ -152,8 +132,8 @@ func runCodex(ctx context.Context, bin string, args, env []string, prompt string
 			if !ok {
 				return c.stderr.String(), nil
 			}
-			var ev codexEvent
-			if json.Unmarshal([]byte(line), &ev) != nil {
+			ev, ok := d.SlackLiveEvent(line)
+			if !ok {
 				continue
 			}
 			handle(ev)
@@ -168,11 +148,17 @@ func runCodex(ctx context.Context, bin string, args, env []string, prompt string
 // slack_list_workspaces callable. The app's connector id comes from Codex's
 // own cache; when it is not cached yet one warm-up run (no tool callable)
 // fills it, and a still-missing id fails closed. A cancelled ctx returns a
-// zero-status Result.
+// zero-status Result; a binary without the Codex harness module is
+// unavailable with "module_missing".
 func ProbeCodex(ctx context.Context, codexBin string, env []string) Result {
 	res := Result{Provider: "codex"}
-	home := codexHome(env)
-	if codexAPIKeyLogin(home) {
+	d, err := codexDialect()
+	if err != nil {
+		res.Status, res.ErrorClass = StatusUnavailable, "module_missing"
+		return res
+	}
+	home := d.SlackLiveHome(env)
+	if d.SlackLiveAPIKeyLogin(home) {
 		res.Status, res.ErrorClass = Classify(SentinelAPIKeyLogin, false, false)
 		return res
 	}
@@ -187,21 +173,15 @@ func ProbeCodex(ctx context.Context, codexBin string, env []string) Result {
 		return res
 	}
 
-	mcp, err := codex.NoMCPServerArgs(home, os.TempDir())
-	if err != nil {
-		res.Status, res.ErrorClass = StatusUnavailable, "config_unreadable"
-		return res
-	}
-	id := slackConnectorID(home)
+	id := d.SlackLiveConnectorID(home, codexListTool)
 	if id == "" {
-		warmApps, err := codex.WarmUpAppOverrides(home)
+		warm, err := d.SlackLiveExecArgs(home, "", nil)
 		if err != nil {
 			res.Status, res.ErrorClass = StatusUnavailable, "config_unreadable"
 			return res
 		}
-		warm := codexExecArgs(warmApps, mcp)
 		var tool strings.Builder
-		stderr, err := runCodex(pctx, codexBin, warm, env, codexWarmupPrompt, func(ev codexEvent) {
+		stderr, err := runCodex(pctx, d, codexBin, warm, env, codexWarmupPrompt, func(ev CodexExecEvent) {
 			if ev.Type == "error" {
 				tool.WriteString(" " + ev.Message)
 			}
@@ -213,7 +193,7 @@ func ProbeCodex(ctx context.Context, codexBin string, env []string) Result {
 			res.Status, res.ErrorClass = StatusNotConnected, "cli_missing"
 			return res
 		}
-		if id = slackConnectorID(home); id == "" {
+		if id = d.SlackLiveConnectorID(home, codexListTool); id == "" {
 			if pctx.Err() != nil {
 				return failed(stderr, tool.String(), false, false)
 			}
@@ -221,7 +201,7 @@ func ProbeCodex(ctx context.Context, codexBin string, env []string) Result {
 			return res
 		}
 	}
-	apps, err := codex.ReadOnlyAppOverrides(home, id, []string{codexListTool})
+	args, err := d.SlackLiveExecArgs(home, id, []string{codexListTool})
 	if err != nil {
 		res.Status, res.ErrorClass = StatusUnavailable, "config_unreadable"
 		return res
@@ -230,7 +210,7 @@ func ProbeCodex(ctx context.Context, codexBin string, env []string) Result {
 	connected, readOK := false, false
 	var tool strings.Builder
 	seen := map[string]bool{}
-	stderr, err := runCodex(pctx, codexBin, codexExecArgs(apps, mcp), env, codexProbePrompt, func(ev codexEvent) {
+	stderr, err := runCodex(pctx, d, codexBin, args, env, codexProbePrompt, func(ev CodexExecEvent) {
 		switch {
 		case ev.Type == "item.completed" && ev.Item.Type == "mcp_tool_call" &&
 			strings.HasSuffix(ev.Item.Tool, codexListTool):
