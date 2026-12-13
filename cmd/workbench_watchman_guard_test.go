@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -197,7 +198,11 @@ func guardInput(t *testing.T, tool string, input any, cwd string) string {
 
 func runGuardHook(deps watchmanGuardDeps, input string) (stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	runWatchmanGuard(strings.NewReader(input), &out, &errOut, agentkind.Claude, deps)
+	h, err := harness.Lookup(harness.ID(agentkind.Claude))
+	if err != nil {
+		panic(err) // the claude module registers at init
+	}
+	runWatchmanGuard(strings.NewReader(input), &out, &errOut, h, deps)
 	return out.String(), errOut.String()
 }
 

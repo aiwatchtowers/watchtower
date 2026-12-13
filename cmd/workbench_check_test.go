@@ -86,7 +86,7 @@ func stopHook(t *testing.T, id int64, input string) string {
 func stopHookIO(t *testing.T, rawID, input string) (stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	runStopHook(context.Background(), strings.NewReader(input), &out, &errOut, rawID)
+	runStopHook(context.Background(), hookModule(t, "claude"), strings.NewReader(input), &out, &errOut, rawID)
 	return out.String(), errOut.String()
 }
 

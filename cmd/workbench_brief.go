@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/instructions"
 	"watchtower/internal/kb"
 	"watchtower/internal/reviewdiff"
@@ -100,24 +101,25 @@ func init() {
 }
 
 func runWorkbenchBrief(cmd *cobra.Command, _ []string) error {
-	agent, err := hookAgentFor(cmd, workbenchBriefFlagAgent)
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: workbench brief: %v\n", err)
-		return nil // a hook never fails: the reason is one stderr line
-	}
-	if launchHooks(agent) {
-		runCodexBrief(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
-		return nil
-	}
-	if id, err := parseWorkbenchBriefFlag(workbenchBriefFlagWorkbench); err == nil && id > 0 {
-		if err := recordTerminalSessionID(cmd.InOrStdin(), id); err != nil {
+	// A hook never fails: a refused flag is one stderr line.
+	runLegacyHook(cmd, "brief", workbenchBriefFlagAgent, workbenchBriefFlagWorkbench, harness.HookBrief, "workbench brief")
+	return nil
+}
+
+// runFolderBrief is the brief of an agent whose hooks are installed into
+// the folder (Claude Code's SessionStart, `--workbench N`): it records the
+// conversation on the Desktop terminal row it runs in, then prints the
+// brief.
+func runFolderBrief(c hookCall) {
+	stderr := c.cmd.ErrOrStderr()
+	if id, err := parseWorkbenchBriefFlag(c.workbench); err == nil && id > 0 {
+		if err := recordTerminalSessionID(c.h, c.cmd.InOrStdin(), id); err != nil {
 			// Best effort: the hook log shows it (never the model), and the
 			// brief is printed as always.
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: workbench %d brief: terminal session not recorded: %v\n", id, err)
+			fmt.Fprintf(stderr, "watchtower: workbench %d brief: terminal session not recorded: %v\n", id, err)
 		}
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), loadWorkbenchBriefFlag(workbenchBriefFlagWorkbench, cmd.ErrOrStderr(), "claude"))
-	return nil
+	fmt.Fprintln(c.cmd.OutOrStdout(), loadWorkbenchBriefFlag(c.workbench, stderr, string(c.h.ID())))
 }
 
 // runCodexBrief is `workbench brief --agent codex`, the Codex SessionStart
@@ -126,17 +128,17 @@ func runWorkbenchBrief(cmd *cobra.Command, _ []string) error {
 // Without such a row (no env var, a deleted row, a row of another kind) it
 // prints nothing: a Codex hook outside a Desktop codex row has no workbench
 // to brief.
-func runCodexBrief(stdin io.Reader, stdout, stderr io.Writer) {
-	database, row, ok := codexHookRow(stderr, "workbench brief", openHookDB)
+func runCodexBrief(h harness.Harness, stdin io.Reader, stdout, stderr io.Writer) {
+	database, row, ok := codexHookRow(h, stderr, "workbench brief", openHookDB)
 	if !ok {
 		return
 	}
-	if err := recordCodexSessionStart(stdin, stderr, database, row); err != nil {
+	if err := recordCodexSessionStart(h, stdin, stderr, database, row); err != nil {
 		// Best effort, as the Claude Code hook: the brief is printed.
 		fmt.Fprintf(stderr, "watchtower: workbench %d brief: terminal session not recorded: %v\n", row.WorkbenchID.Int64, err)
 	}
 	_ = database.Close()
-	fmt.Fprintln(stdout, loadWorkbenchBrief(row.WorkbenchID.Int64, stderr, "codex"))
+	fmt.Fprintln(stdout, loadWorkbenchBrief(row.WorkbenchID.Int64, stderr, string(h.ID())))
 }
 
 // parseWorkbenchBriefFlag parses the raw id flag value: 0 for empty

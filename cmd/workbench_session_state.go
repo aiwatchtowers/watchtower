@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/terminal"
 )
@@ -59,16 +60,8 @@ var workbenchSessionStateCmd = &cobra.Command{
 	Args:               cobra.ArbitraryArgs,
 	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		agent, err := hookAgentFor(cmd, workbenchSessionStateFlagAgent)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: session state not recorded: %v\n", err)
-			return nil
-		}
-		if launchHooks(agent) {
-			runCodexSessionStateHook(cmd.InOrStdin(), cmd.ErrOrStderr())
-			return nil
-		}
-		runSessionStateHook(cmd.InOrStdin(), cmd.ErrOrStderr(), workbenchSessionStateFlagWorkbench)
+		runLegacyHook(cmd, "session-state", workbenchSessionStateFlagAgent, workbenchSessionStateFlagWorkbench,
+			harness.HookSessionState, "session state not recorded")
 		return nil
 	},
 }
@@ -168,7 +161,7 @@ func agentStateFor(event, notificationType string) (state string, ok bool) {
 // exits 0), a panic is recovered, and a real failure is one stderr line.
 // Without the terminal env var the session is not a Desktop row: stdin is
 // not even read.
-func runSessionStateHook(stdin io.Reader, stderr io.Writer, rawWorkbenchID string) {
+func runSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writer, rawWorkbenchID string) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: session state not recorded: panic: %v\n", r)
@@ -179,7 +172,7 @@ func runSessionStateHook(stdin io.Reader, stderr io.Writer, rawWorkbenchID strin
 		return
 	}
 	if err == nil {
-		err = recordHookAgentState(stdin, stderr, rowID, rawWorkbenchID)
+		err = recordHookAgentState(h, stdin, stderr, rowID, rawWorkbenchID)
 	}
 	reportStateHookError(stderr, err)
 }
@@ -241,7 +234,7 @@ func joinedErrors(err error) []error {
 // recordHookAgentState records the event's state, then — whatever the state
 // write did — the session's worktree ledger (recordSessionLedger), which
 // reports its own failure on stderr and never changes the returned error.
-func recordHookAgentState(stdin io.Reader, stderr io.Writer, rowID int64, rawWorkbenchID string) error {
+func recordHookAgentState(h harness.Harness, stdin io.Reader, stderr io.Writer, rowID int64, rawWorkbenchID string) error {
 	workbenchID, err := strconv.ParseInt(strings.TrimSpace(rawWorkbenchID), 10, 64)
 	if err != nil || workbenchID <= 0 {
 		return fmt.Errorf("invalid --workbench %q", briefClip(rawWorkbenchID, 40))
@@ -251,7 +244,7 @@ func recordHookAgentState(stdin io.Reader, stderr io.Writer, rowID int64, rawWor
 	// budget starts there too, so the input wait counts against it.
 	at, deadline := hookNow(), lockNow().Add(stateHookBudget)
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStateInputWait)
-	in, err := readHookEvent(ctx, stdin, sessionStateStdinLimit, agentkind.Claude)
+	in, err := readHookEvent(ctx, stdin, sessionStateStdinLimit, h)
 	cancel()
 	if errors.Is(err, io.EOF) {
 		return nil // a manual run with stdin closed
@@ -281,7 +274,7 @@ func recordHookAgentState(stdin io.Reader, stderr io.Writer, rowID int64, rawWor
 	defer database.Close()
 	switch {
 	case in.AgentTurnEvent():
-		err = recordAgentTurn(database, rowID, workbenchID, in, at, agentkind.Claude, turn.lock)
+		err = recordAgentTurn(database, rowID, workbenchID, in, at, agentkind.Kind(h.ID()), turn.lock)
 	case subagentToolRun:
 		err = recordSubagentToolRun(database, rowID, workbenchID, in, state, at, turn.lock)
 	default:
@@ -316,25 +309,36 @@ var codexStateEvents = map[string]bool{
 	"SubagentStart": true, "SubagentStop": true, "Interrupt": true,
 }
 
-// runCodexSessionStateHook is `workbench session-state --agent codex`: the
-// Claude Code hook's contract (nothing on stdout, exit 0, a real failure is
-// one stderr line) on the Codex row the hook runs in.
-func runCodexSessionStateHook(stdin io.Reader, stderr io.Writer) {
+// launchStateEvent says the session-state hook of launch-hook module h
+// records event: one of codexStateEvents, a PermissionRequest only when h
+// reports the prompt that way (SessionCaps.ReportsPermissionPrompt).
+func launchStateEvent(h harness.Harness, event string) bool {
+	if event == "PermissionRequest" && !h.Caps().Session.ReportsPermissionPrompt {
+		return false
+	}
+	return codexStateEvents[event]
+}
+
+// runCodexSessionStateHook is the session-state hook of a launch-hook
+// module h (`workbench session-state --agent codex`): the Claude Code
+// hook's contract (nothing on stdout, exit 0, a real failure is one stderr
+// line) on h's row the hook runs in.
+func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writer) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: session state not recorded: panic: %v\n", r)
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(stdin, stderr, "session state not recorded", sessionStateInputWait,
+	row, in, ok := readCodexHook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
 		sessionStateStdinLimit, openHookDB)
 	if !ok {
 		return
 	}
-	if codexStateEvents[in.Event] {
+	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
-	reportStateHookError(stderr, recordCodexHookState(stderr, row, in, at))
+	reportStateHookError(stderr, recordCodexHookState(h, stderr, row, in, at))
 }
 
 // recordCodexHookState records a Codex state event of row's session (spec
@@ -346,8 +350,8 @@ func runCodexSessionStateHook(stdin io.Reader, stderr io.Writer) {
 // foreign id, or a row with no id yet: spec I6) writes nothing. After the
 // state write comes the session's worktree ledger, as for Claude Code. Every
 // event clears the row's watch issue (spec 2026-11-05 §3.5).
-func recordCodexHookState(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
-	if !codexStateEvents[in.Event] || in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String ||
+func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
+	if !launchStateEvent(h, in.Event) || in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String ||
 		(in.AgentTurnEvent() && in.AgentID == "") {
 		return nil
 	}
@@ -371,7 +375,7 @@ func recordCodexHookState(stderr io.Writer, row db.TerminalSession, in hookEvent
 	case in.Event == "Interrupt":
 		err = recordCodexStopState(database, row, in, at)
 	case in.AgentTurnEvent():
-		err = recordAgentTurn(database, rowID, workbenchID, in, at, agentkind.Codex, turn.lock)
+		err = recordAgentTurn(database, rowID, workbenchID, in, at, agentkind.Kind(h.ID()), turn.lock)
 	case subagentToolRun:
 		err = recordSubagentToolRun(database, rowID, workbenchID, in, state, at, turn.lock)
 	case in.Event == "UserPromptSubmit":

@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/asks"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -251,7 +252,7 @@ func TestProj13_AskGuardFailurePrintsNothingAndExitsZero(t *testing.T) {
 		{"broken config", func(t *testing.T) (string, io.Reader) { brokenConfig(t); return "1", ask() }},
 		{"panic", func(t *testing.T) (string, io.Reader) {
 			orig := askGuardToolReason
-			askGuardToolReason = func(string, string) string { panic("boom") }
+			askGuardToolReason = func(string, string, agentkind.Kind) string { panic("boom") }
 			t.Cleanup(func() { askGuardToolReason = orig })
 			return "1", ask()
 		}},
@@ -452,7 +453,7 @@ func TestProj13_AskGuardFinishesFastOnALockedDatabase(t *testing.T) {
 			release, done := make(chan struct{}), make(chan struct{})
 			t.Cleanup(func() { close(release); <-done })
 			orig := askGuardOwnerPresence
-			askGuardOwnerPresence = func(*db.DB, int64, string) bool {
+			askGuardOwnerPresence = func(*db.DB, int64, string, agentkind.Kind) bool {
 				defer close(done)
 				<-release
 				return true
@@ -1400,7 +1401,7 @@ func TestStopGuardCancelledDuringTheDatabasePhaseWritesNothing(t *testing.T) {
 	t.Cleanup(func() { hookNow = orig })
 	var out, errOut bytes.Buffer
 
-	runAskGuardStop(ctx, strings.NewReader(guardPayload(e1Message, false)), &out, &errOut, strconv.FormatInt(pid, 10))
+	runAskGuardStop(ctx, hookModule(t, "claude"), strings.NewReader(guardPayload(e1Message, false)), &out, &errOut, strconv.FormatInt(pid, 10))
 
 	assert.Empty(t, out.String())
 	assert.Contains(t, errOut.String(), "watchtower: ask guard skipped: cancelled")

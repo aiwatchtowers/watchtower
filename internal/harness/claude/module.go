@@ -70,6 +70,10 @@ func (module) NotFoundReason() string                      { return adapter{}.No
 func (module) NotFoundMessage() string                     { return adapter{}.NotFoundMessage() }
 func (module) StoresTranscriptPath() bool                  { return adapter{}.StoresTranscriptPath() }
 
+// LegacyHookCommands is the per-verb hook lines older installs run
+// (adapter.LegacyHookCommands, beside the hook table).
+func (module) LegacyHookCommands() []harness.LegacyHook { return adapter{}.LegacyHookCommands() }
+
 // LaunchRecipe is a new session's argv with the session id as a
 // placeholder: the same command LaunchCommand builds today. A resume and a
 // first prompt stay LaunchCommand's until the Desktop builds its argv from

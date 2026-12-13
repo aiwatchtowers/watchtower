@@ -69,6 +69,10 @@ func (module) NotFoundReason() string                      { return adapter{}.No
 func (module) NotFoundMessage() string                     { return adapter{}.NotFoundMessage() }
 func (module) StoresTranscriptPath() bool                  { return adapter{}.StoresTranscriptPath() }
 
+// LegacyHookCommands is the per-verb hook lines older installs run
+// (adapter.LegacyHookCommands, beside the hook table).
+func (module) LegacyHookCommands() []harness.LegacyHook { return adapter{}.LegacyHookCommands() }
+
 // LLM facet.
 
 // ClassifyFailure is the typed failure err carries (the transport wraps

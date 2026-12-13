@@ -114,3 +114,20 @@ func TestModule_TranscriptDir(t *testing.T) {
 	assert.Equal(t, agentlog.DefaultClaudeDir(), module{}.TranscriptDir(harness.Env{}))
 	assert.Equal(t, ".claude", module{}.TranscriptDir(harness.Env{}))
 }
+
+// TestModule_LegacyHookCommandsCoverTheInstall: every hook line the folder
+// install writes (claudeHookSpecs) is one of LegacyHookCommands, so an
+// installed line always finds its module and event.
+func TestModule_LegacyHookCommandsCoverTheInstall(t *testing.T) {
+	sa, ok := harness.As[harness.SessionAgent](module{})
+	require.True(t, ok)
+	declared := map[string]string{}
+	for _, l := range sa.LegacyHookCommands() {
+		assert.Contains(t, harness.HookEvents(), l.Event, l.Command)
+		declared[l.Command] = l.Event
+	}
+	for _, s := range HookSpecs() {
+		line := s.Subcommand + " " + harness.PlaceholderWorkbenchID + s.Flags
+		assert.Contains(t, declared, line, "installed hook line %q", line)
+	}
+}

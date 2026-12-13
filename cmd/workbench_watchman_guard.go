@@ -14,8 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -53,12 +53,8 @@ var workbenchWatchmanGuardCmd = &cobra.Command{
 	Args:               cobra.ArbitraryArgs,
 	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		agent, err := hookAgentFor(cmd, workbenchWatchmanGuardFlagAgent)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: watchman guard skipped: %v\n", err)
-			return nil
-		}
-		runWatchmanGuard(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), agent, defaultWatchmanGuardDeps())
+		runLegacyHook(cmd, "watchman-guard", workbenchWatchmanGuardFlagAgent, workbenchWatchmanGuardFlagWorkbench,
+			harness.HookWatchmanGuard, "watchman guard skipped")
 		return nil
 	},
 }
@@ -191,7 +187,7 @@ func (g *watchmanGuardRun) deny(limit watchman.HardLimit) {
 // but cannot be read, a panic. The database not read within
 // watchmanGuardReadBudget → the arm sidecar decides (with the owner's
 // limits it carries), and nothing is journalled.
-func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind.Kind, deps watchmanGuardDeps) {
+func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harness, deps watchmanGuardDeps) {
 	rowID, ok, err := terminalSessionRowID()
 	if !ok || err != nil {
 		return
@@ -203,7 +199,7 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), askGuardInputWait)
-	in, inErr := readHookEvent(ctx, stdin, hookStdinLimit, agent)
+	in, inErr := readHookEvent(ctx, stdin, hookStdinLimit, h)
 	cancel()
 	inputOK := inErr == nil && in.ToolName != ""
 

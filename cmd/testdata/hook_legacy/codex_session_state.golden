@@ -1,0 +1,24 @@
+step user_prompt_submit
+stdout: ""
+stderr: ""
+state: "working"
+question: "-"
+
+step permission_request
+stdout: ""
+stderr: ""
+state: "approval"
+question: "-"
+
+step post_tool_use
+stdout: ""
+stderr: ""
+state: "working"
+question: "-"
+
+step interrupt
+stdout: ""
+stderr: ""
+state: "waiting"
+question: "-"
+

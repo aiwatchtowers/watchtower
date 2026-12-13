@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -49,7 +50,7 @@ var workbenchOutsideTouchCmd = &cobra.Command{
 	Args:               cobra.ArbitraryArgs,
 	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		runOutsideTouchHook(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), outsideTouchFlagWorkbench)
+		runLegacyHook(cmd, "outside-touch", "", outsideTouchFlagWorkbench, harness.HookOutsideTouch, "outside touch not counted")
 		return nil
 	},
 }

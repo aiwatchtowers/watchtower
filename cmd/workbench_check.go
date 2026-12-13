@@ -16,10 +16,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentfiles"
-	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchcheck"
 )
@@ -86,25 +86,18 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	agent, flagErr := hookAgentFor(cmd, workbenchCheckFlagAgent)
 	if workbenchCheckFlagStopHook {
-		if flagErr == nil && launchHooks(agent) {
-			runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), false)
-			return nil
-		}
-		if flagErr != nil {
-			// The hook still exits 0; the reason goes to its log only.
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: board drift check skipped: %v\n", flagErr)
-			return nil
-		}
-		runStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), workbenchCheckFlagWorkbench)
+		// The hook exits 0 whatever its flags; a refused one goes to its log only.
+		runLegacyHook(cmd, "check", workbenchCheckFlagAgent, workbenchCheckFlagWorkbench,
+			harness.HookCheck, "board drift check skipped")
 		return nil
 	}
+	h, flagErr := legacyHookModule(cmd, "check", workbenchCheckFlagAgent)
 	if flagErr != nil {
 		return flagErr
 	}
-	if launchHooks(agent) {
-		return fmt.Errorf("--agent %s runs only with --stop-hook", agent)
+	if h.Caps().Session.LaunchHooks {
+		return fmt.Errorf("--agent %s runs only with --stop-hook", h.ID())
 	}
 	id, err := parseWorkbenchID(strings.TrimSpace(workbenchCheckFlagWorkbench))
 	if err != nil {
@@ -439,7 +432,7 @@ type stopHookOutput struct {
 // parallel, so only the process that decides the block knows whether the
 // turn really ended. That write comes after the
 // drift output, never changes stdout, and a failure is one stderr line.
-func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
+func runStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
 	defer func() {
 		// A panic would exit 2, which for a Stop hook means "block and feed
 		// stderr to the model" — the opposite of this hook's contract.
@@ -451,7 +444,7 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 	inCtx, cancelIn := context.WithTimeout(ctx, stopHookStdinWait)
 	// The session state's cap: Stop carries last_assistant_message, and a
 	// cut-off input would lose the "waiting" write.
-	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, agentkind.Claude)
+	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, h)
 	cancelIn()
 	if err != nil {
 		if _, inTerminal := os.LookupEnv(terminalSessionEnv); inTerminal && !errors.Is(err, io.EOF) {
@@ -497,14 +490,14 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 // runCodexStopHook serves the current combined Stop and the drift check
 // still registered on older launches. Only the combined decision owns the
 // session's transition to waiting.
-func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) {
+func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: board drift check failed: %v\n", r)
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(stdin, stderr, "board drift check skipped", stopHookStdinWait,
+	row, in, ok := readCodexHook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
 		sessionStateStdinLimit, openHookDB)
 	if !ok {
 		return

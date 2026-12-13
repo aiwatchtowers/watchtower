@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchmanact"
@@ -491,7 +492,7 @@ func classifyAskGuard(parent context.Context, gen digest.Generator, message stri
 // terminal gone) cancel the model call, whose process group is killed and
 // reaped before the hook returns; a signal at any point before the output
 // writes nothing more and prints nothing on stdout.
-func runAskGuardStop(parent context.Context, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
+func runAskGuardStop(parent context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: ask guard skipped: %v\n", r)
@@ -500,7 +501,7 @@ func runAskGuardStop(parent context.Context, stdin io.Reader, stdout, stderr io.
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	at := hookNow().Truncate(time.Millisecond)
-	in, workbenchID, cfg, ok := askGuardStopSetup(ctx, stdin, stderr, rawID)
+	in, workbenchID, cfg, ok := askGuardStopSetup(ctx, h, stdin, stderr, rawID)
 	if !ok {
 		return
 	}
@@ -509,7 +510,7 @@ func runAskGuardStop(parent context.Context, stdin io.Reader, stdout, stderr io.
 	}
 	rowID, inSession := askGuardSessionRow(stderr, in.SessionID)
 	decideAskGuardStop(ctx, stdout, stderr, cfg, in, at,
-		askGuardTarget{workbenchID: workbenchID, rowID: rowID, inSession: inSession, kind: agentkind.Claude})
+		askGuardTarget{workbenchID: workbenchID, rowID: rowID, inSession: inSession, kind: agentkind.Kind(h.ID())})
 }
 
 // askGuardTarget is the session a Stop guard decides for: workbench
@@ -599,9 +600,9 @@ func askGuardCancelled(ctx context.Context, stderr io.Writer) bool {
 // askGuardStopSetup reads the hook input (at most askGuardInputWait), the
 // workbench id and the config; false when any of them fails, which ends the
 // turn (a config failure is one stderr line; a bad input or id is silent).
-func askGuardStopSetup(ctx context.Context, stdin io.Reader, stderr io.Writer, rawID string) (hookEvent, int64, *config.Config, bool) {
+func askGuardStopSetup(ctx context.Context, h harness.Harness, stdin io.Reader, stderr io.Writer, rawID string) (hookEvent, int64, *config.Config, bool) {
 	inCtx, cancel := context.WithTimeout(ctx, askGuardInputWait)
-	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, agentkind.Claude)
+	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, h)
 	cancel()
 	if err != nil {
 		return in, 0, nil, false

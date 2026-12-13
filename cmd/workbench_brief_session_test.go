@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 )
@@ -196,7 +197,7 @@ func TestApplySessionStart_HooksReadErrorStillMovesTheID(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = database.Exec(`ALTER TABLE projects_gone RENAME TO projects`) })
 
-	err = applySessionStart(database, row, pid, briefClearedID, "", true, true)
+	err = applySessionStart(database, row, pid, agentkind.Claude, briefClearedID, "", true, true)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "state hooks")
