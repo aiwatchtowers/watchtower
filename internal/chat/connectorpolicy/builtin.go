@@ -95,40 +95,22 @@ var plainPrograms = map[string]bool{
 // #2874 T3): "curl example.com", as WebFetch is.
 var hostPrograms = map[string]bool{"curl": true, "wget": true}
 
-// optionSet is a program's options in each spelling: short letters, long
-// names without the dashes, and whether its parser takes an unambiguous
-// prefix of a long name (GNU getopt_long, git's parse-options, older curl).
+// optionSet is a program's refused options in each spelling: short
+// letters, long names without the dashes, and whether its parser takes an
+// unambiguous prefix of a long name (GNU getopt_long, git's parse-options).
 type optionSet struct {
 	short  string
 	long   []string
 	abbrev bool
-	// families are refused long-name prefixes: every option named so
-	// (curl --proxy-header, --socks5-gssapi, --dns-interface …).
-	families []string
 }
 
 // refusedOptions keep a part off a rule (D5, #2874 T3), keyed by program
 // or by subcommand pattern ("git grep"): options that run a program
 // (rg --pre / --pre-glob / --hostname-bin, fd -x / -X, sort
 // --compress-program, git grep -O, ugrep's --filter / --pager / --view /
-// -Q / --query), write a file through git (--output on any subcommand),
-// send curl / wget past the one host their rule names (a redirect, a
-// proxy, a config, a URL list, recursion, page requisites, another
-// resolver or socket), or let curl / wget pick the name or folder they
-// write (curl -O / -J / --output-dir, wget -x / -P / --content-disposition
-// …), so every file they write is a word the gate places (T3 review
-// round 1). curl's proxy, socks, haproxy, preproxy, dns-, doh- and
-// expand- families, --interface and --request-target are refused whole
-// (T3 review round 2).
+// -Q / --query) or write a file through git (--output on any subcommand).
+// curl and wget take an allowlist instead (hostOptions, T3 review round 3).
 var refusedOptions = map[string]optionSet{
-	"curl": {short: "KLx:OJ", long: []string{"config", "location", "location-trusted", "follow", "proxy", "preproxy",
-		"proxy1.0", "socks4", "socks4a", "socks5", "socks5-hostname", "resolve", "connect-to", "doh-url",
-		"dns-servers", "unix-socket", "abstract-unix-socket", "alt-svc", "url", "next", "remote-name",
-		"remote-name-all", "remote-header-name", "output-dir", "interface", "request-target"}, abbrev: true,
-		families: []string{"proxy", "socks", "haproxy", "preproxy", "dns-", "doh-", "expand-"}},
-	"wget": {short: "ieBrmHpxPb", long: []string{"background", "input-file", "execute", "config", "base", "recursive", "mirror",
-		"span-hosts", "use-askpass", "page-requisites", "input-metalink", "metalink-over-http", "force-directories",
-		"protocol-directories", "directory-prefix", "content-disposition", "trust-server-names"}, abbrev: true},
 	"fd":       {short: "xX", long: []string{"exec", "exec-batch"}},
 	"rg":       {long: []string{"pre", "pre-glob", "hostname-bin"}},
 	"sort":     {long: []string{"compress-program"}, abbrev: true},
@@ -139,28 +121,22 @@ var refusedOptions = map[string]optionSet{
 
 // refusesOption reports a word of words (after the program) that is one of
 // key's refusedOptions: a single-dash word holding a refused short letter
-// anywhere (a cluster or a glued value may hide it: -sL, -nO<cmd>,
-// -euse_askpass=sh), or a --name[=value] word whose name is a refused long
-// option or, where the program takes abbreviations, a prefix of one that
-// is not itself a known option of the program (curl --output is no
-// abbreviation of --output-dir), or that starts with one of its families
-// (or, with abbreviations, spells a prefix of one). Every word is scanned, "--" included: it
-// may be an option's value, and getopt and git go on parsing options after
-// it. A false hit costs a card.
+// anywhere (a cluster or a glued value may hide it: -nO<cmd>), or a
+// --name[=value] word whose name is a refused long option or, where the
+// program takes abbreviations, a prefix of one. Every word is scanned,
+// "--" included: it may be an option's value, and getopt and git go on
+// parsing options after it. A false hit costs a card.
 func refusesOption(key string, words []string) bool {
 	set, ok := refusedOptions[key]
 	if !ok {
 		return false
 	}
-	known := valueOptions[key].long
 	for _, w := range words[1:] {
 		if name, long := strings.CutPrefix(w, "--"); long {
 			name, _, _ = strings.Cut(name, "=")
-			abbrev := func(opt string) bool {
-				return set.abbrev && strings.HasPrefix(opt, name) && !slices.Contains(known, name)
-			}
-			if name != "" && (slices.ContainsFunc(set.long, func(opt string) bool { return name == opt || abbrev(opt) }) ||
-				slices.ContainsFunc(set.families, func(f string) bool { return strings.HasPrefix(name, f) || abbrev(f) })) {
+			if name != "" && slices.ContainsFunc(set.long, func(opt string) bool {
+				return name == opt || set.abbrev && strings.HasPrefix(opt, name)
+			}) {
 				return true
 			}
 			continue
@@ -172,21 +148,40 @@ func refusesOption(key string, words []string) bool {
 	return false
 }
 
-// valueOptions are the curl and wget options known to take a value, so
-// hostRule reads the word after one (or the rest of its cluster) as that
-// value, not as a URL. Only options certain to take one are listed: a
-// missing one makes its value look like a second URL, which costs a card;
-// a wrongly listed one would hide a URL. Their refused value options
-// (curl -K / -x, wget -i / -e …) never reach hostRule.
-var valueOptions = map[string]optionSet{
-	"curl": {short: "oHdXAeuwmTbcFDrCzEYyUPtQ", long: []string{"output", "header", "data", "data-raw",
-		"data-binary", "data-urlencode", "data-ascii", "request", "user-agent", "referer", "user", "write-out",
-		"max-time", "connect-timeout", "upload-file", "cookie", "cookie-jar", "form", "form-string",
-		"dump-header", "retry", "range", "continue-at", "time-cond", "json", "cert", "key", "cacert"}},
-	"wget": {short: "OoaUtTwQlARDIX", long: []string{"output-document", "output-file", "append-output",
-		"user-agent", "tries", "timeout", "wait", "quota", "level", "accept", "reject",
-		"domains", "header", "user", "password", "post-data", "post-file", "body-data", "body-file", "method",
-		"referer", "load-cookies", "save-cookies"}},
+// hostOptionSet is the complete allowlist of a host program's options
+// (T3 review round 3): short letters that take no value (flags) and that
+// take one (values), and long names, each true when it takes a value.
+type hostOptionSet struct {
+	flags, values string
+	long          map[string]bool
+}
+
+// hostOptions are the only options a curl or wget part may carry and keep
+// its host rule (T3 review round 3), chosen for fetching a page or an API
+// and checked against curl 8.7 --help all and GNU Wget 1.25 --help. Any
+// other option word, an abbreviation, a --no- form, an unknown cluster
+// letter, gets no rule: an option the gate does not know may take a value
+// and shift every later word (curl --ciphers -o evil.example.org …), or
+// send, read or write past what the line shows. Besides these, curl takes
+// -q / --disable as its first word only and wget its leading wgetLead
+// words and -nv as a whole word. curl -w / --write-out is left out: its
+// useful formats need braces, which no plain word carries, and
+// %output{file} (curl 8.3) writes a file no word places. Spelling, per the tool: curl long names
+// stand alone with the value in the next word (curl has no --name=value);
+// wget's take --name=value or the next word; a cluster of flags may end in
+// one value letter whose value is the rest of the word or the next word.
+var hostOptions = map[string]hostOptionSet{
+	"curl": {flags: "sSfiIvG", values: "oXHdAem", long: map[string]bool{
+		"silent": false, "show-error": false, "fail": false, "fail-with-body": false, "include": false,
+		"head": false, "verbose": false, "get": false, "compressed": false,
+		"output": true, "request": true, "header": true, "data": true, "data-raw": true, "data-urlencode": true,
+		"json": true, "user-agent": true, "referer": true, "max-time": true, "connect-timeout": true,
+		"retry": true,
+	}},
+	"wget": {flags: "qS", values: "OTUt", long: map[string]bool{
+		"quiet": false, "no-verbose": false, "server-response": false, "spider": false,
+		"output-document": true, "timeout": true, "header": true, "user-agent": true, "tries": true,
+	}},
 }
 
 // proxyEnv are the variables in the gate's own environment that send curl
@@ -211,60 +206,75 @@ var wgetLead = []string{"--max-redirect=0", "--no-config"}
 var hostHeader = regexp.MustCompile(`(?i)(host|authority)\s*:`)
 
 // hostRule is the host a curl or wget command's rule names and the index
-// of its URL word (D5, D5a). Both read every word that is neither an
-// option nor an option's value (valueOptions) as a URL, a bare
-// "example.org" included, so exactly one such word is allowed, and it must
-// be an http(s) URL on its scheme's default port to a host that is no
+// of its URL word (D5, D5a). Every option word must be in hostOptions,
+// spelled as the tool reads it (T3 review round 3), and the word after a
+// value option, whatever it looks like, is its value. Every other word is
+// a URL, a bare "example.org" included, so exactly one is allowed, and it
+// must be an http(s) URL on its scheme's default port to a host that is no
 // local name or IP literal (ruledHost, as WebFetch), with no path segment
-// an edit would card (sensitiveNames: wget saves under the last one, curl
-// -O is refused anyway). ok is false otherwise, and for (T3 review round
-// 1):
-//   - a "--" word anywhere: both read every later word as a URL;
-//   - wget without --max-redirect=0 among its leading words (wgetLead),
-//     or with any other word spelling --max-redirect (the last one wins);
-//   - curl --expand-<option> (curl 8.3: every option under another name);
-//   - a curl word besides the URL holding "@": name@file, --variable,
-//     --url-query, -F f=@file read a file into the request; the URL word
-//     is skipped by its index, never by its text (T3 review round 2);
+// an edit would card (sensitiveNames: wget saves under the last one). ok
+// is false otherwise, and for:
+//   - a "--" word anywhere: both read every later word as a URL (T3 review
+//     round 1);
+//   - wget without --max-redirect=0 among its leading words (wgetLead);
+//   - a curl word besides the URL holding "@" (a value read from a file:
+//     -d @f, -H @f, --data-urlencode n@f); the URL word is skipped by its
+//     index, never by its text (T3 review rounds 1-2);
 //   - a word besides the URL naming a Host or :authority header
 //     (hostHeader), which sends the request to another site's name.
 //
-// named reports a wget part naming its output file: -O (alone or ending a
-// cluster's options) or --output-document, read where the loop reads an
-// option, never in another option's value. An abbreviation of it is
-// missed, which costs a card (hostPartSafe then checks the default name).
+// named reports a wget part whose -O / --output-document was read as an
+// option, never as another option's value.
 func hostRule(prog string, words []string) (host string, at int, named, ok bool) {
 	if slices.Contains(words[1:], "--") {
 		return "", 0, false, false
 	}
 	lead := 1
-	for prog == "wget" && lead < len(words) && slices.Contains(wgetLead, words[lead]) {
-		lead++
+	switch prog {
+	case "curl":
+		if len(words) > 1 && (words[1] == "-q" || words[1] == "--disable") {
+			lead = 2
+		}
+	case "wget":
+		for lead < len(words) && slices.Contains(wgetLead, words[lead]) {
+			lead++
+		}
+		if !slices.Contains(words[1:lead], "--max-redirect=0") {
+			return "", 0, false, false
+		}
 	}
-	if prog == "wget" && !slices.Contains(words[1:lead], "--max-redirect=0") {
-		return "", 0, false, false
-	}
-	vals := valueOptions[prog]
+	opts := hostOptions[prog]
 	for i := lead; i < len(words); i++ {
 		w := words[i]
 		switch {
-		case strings.HasPrefix(w, "--") && len(w) > 2:
+		case prog == "wget" && w == "-nv":
+		case strings.HasPrefix(w, "--"):
 			name, _, glued := strings.Cut(w[2:], "=")
-			if prog == "curl" && strings.HasPrefix(name, "expand-") ||
-				prog == "wget" && name != "" && strings.HasPrefix("max-redirect", name) {
+			takes, known := opts.long[name]
+			if !known || glued && (prog == "curl" || !takes) {
 				return "", 0, false, false
 			}
-			named = named || prog == "wget" && name == "output-document"
-			if !glued && slices.Contains(vals.long, name) {
-				i++
+			named = named || name == "output-document"
+			if takes && !glued {
+				if i++; i == len(words) {
+					return "", 0, false, false
+				}
 			}
 		case len(w) > 1 && w[0] == '-':
-			// The first value letter of a cluster takes the rest of the
-			// word, or the next word when it is the last letter.
-			j := strings.IndexAny(w[1:], vals.short)
-			named = named || prog == "wget" && j >= 0 && w[1+j] == 'O'
-			if j >= 0 && j == len(w)-2 {
-				i++
+			for k := 1; k < len(w); k++ {
+				if strings.IndexByte(opts.flags, w[k]) >= 0 {
+					continue
+				}
+				if strings.IndexByte(opts.values, w[k]) < 0 {
+					return "", 0, false, false
+				}
+				named = named || prog == "wget" && w[k] == 'O'
+				if k == len(w)-1 {
+					if i++; i == len(words) {
+						return "", 0, false, false
+					}
+				}
+				break
 			}
 		default:
 			if at != 0 {
@@ -343,11 +353,14 @@ func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
 			return true
 		}
 		var files []string
-		if d := os.Getenv("CURL_HOME"); d != "" {
-			files = append(files, filepath.Join(d, ".curlrc"), filepath.Join(d, "curlrc"))
-		}
-		if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
-			files = append(files, filepath.Join(d, "curlrc"), filepath.Join(d, ".curlrc"))
+		for _, v := range []string{"CURL_HOME", "XDG_CONFIG_HOME"} {
+			d := os.Getenv(v)
+			if hasDotDot(d) {
+				return false // curl follows a link before "..", a lexical join folds it away
+			}
+			if d != "" {
+				files = append(files, filepath.Join(d, ".curlrc"), filepath.Join(d, "curlrc"))
+			}
 		}
 		if home != "" {
 			files = append(files, filepath.Join(home, ".config", "curlrc"), filepath.Join(home, ".curlrc"))

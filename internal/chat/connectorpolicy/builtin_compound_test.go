@@ -2006,3 +2006,94 @@ func TestBashRules_HostConfigWalkProtected(t *testing.T) {
 		t.Errorf("curl under an empty CURL_HOME = %+v; want its key", d)
 	}
 }
+
+// T3 review round 3: a curl / wget part gets a key only when every option
+// word is in the small allowlist (hostOptions), exactly as spelled: an
+// unknown option (that may take a value and shift every later word), an
+// abbreviation, a --no- form, an unknown cluster letter, or an option that
+// writes a name no word shows gets no key.
+func TestBashRules_HostOptionAllowlist(t *testing.T) {
+	h := newBuiltinHome(t)
+	if err := os.WriteFile(filepath.Join(h.repo, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := hostRulesPolicy(h)
+	hostRuleRefused(t, p,
+		// H1: an unlisted value option lets a listed one eat the second URL.
+		"curl --ciphers -o evil.example.org https://example.com/",
+		"curl --cert-type -o evil.example.org https://example.com/",
+		"wget --max-redirect=0 --default-page -O evil.example.org https://example.com/x",
+		// H2: an -O read as another option's value names nothing.
+		"wget --max-redirect=0 --header -O https://example.com/a",
+		"wget --max-redirect=0 -T -O https://example.com/a",
+		// Options outside the allowlist.
+		"curl --compressed-ssh https://example.com/a",
+		"curl --insecure https://example.com/a",
+		"curl -k https://example.com/a",
+		"curl --sil https://example.com/a",
+		"curl --output=x https://example.com/a",
+		"curl --no-silent https://example.com/a",
+		"curl -sz x https://example.com/a",
+		"curl -s -q https://example.com/a",
+		"curl -sq https://example.com/a",
+		"curl -s --disable https://example.com/a",
+		"curl -w %output{x}%{http_code} https://example.com/a",
+		"curl -w x https://example.com/a",
+		"curl --write-out x https://example.com/a",
+		"wget --max-redirect=0 -E https://example.com/fresh",
+		"wget --max-redirect=0 --adjust-extension https://example.com/fresh",
+		"wget --max-redirect=0 --default-page=x.html https://example.com/",
+		"wget --max-redirect=0 --warc-file=w https://example.com/fresh",
+		"wget --max-redirect=0 --qui https://example.com/fresh",
+		"wget --max-redirect=0 --no-quiet https://example.com/fresh",
+		"wget --max-redirect=0 -nc https://example.com/fresh",
+		"wget --max-redirect=0 -qnv https://example.com/fresh",
+		"wget --max-redirect=0 -c https://example.com/fresh",
+		"wget --max-redirect=0 -q -",
+	)
+	for _, line := range []string{
+		"curl -sSf -o out.json -H 'Accept: application/json' -X POST --json 1 -A ua -e https://example.com/ " +
+			"-m 5 --connect-timeout 3 --retry 2 --compressed --fail-with-body -i -v https://example.com/api",
+		"curl -q -s https://example.com/a",
+		"curl --disable --silent --show-error --fail --include https://example.com/a",
+		"curl -G -d q=1 --data-raw r=2 --data-urlencode u=3 https://example.com/a",
+		"curl -I --head --get --verbose https://example.com/a",
+		"curl -XPOST -dx=1 -Hx-a:b -oout2.txt https://example.com/a",
+		"curl -so out3.txt https://example.com/a",
+		"curl --output out4.txt --request GET --header 'X-A: b' --data x --user-agent ua --referer r " +
+			"--max-time 5 https://example.com/a",
+		"wget --max-redirect=0 -q -O out.html https://example.com/a",
+		"wget --max-redirect=0 -nv -S -T 5 --tries=2 --header 'Accept: x' -U ua https://example.com/fresh",
+		"wget --max-redirect=0 --spider --quiet --no-verbose --server-response https://example.com/fresh",
+		"wget --max-redirect=0 -qO out2.html https://example.com/a",
+		"wget --max-redirect=0 --output-document=out3.html --timeout=5 --user-agent=x --tries 3 https://example.com/a",
+		"wget --max-redirect=0 --output-document out5.html --header=Accept:x -t2 -T5 https://example.com/a",
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow under its rule", line, d)
+		}
+	}
+}
+
+// T3 review round 3: curl follows a link before a ".." in CURL_HOME /
+// XDG_CONFIG_HOME, which a lexical join would fold away, so such a
+// variable gets the card.
+func TestBashRules_HostConfigDotDotRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	d1, d2 := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(d2, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d2, ".curlrc"), []byte("location\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(d2, "x"), filepath.Join(d1, "sym")); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"CURL_HOME", "XDG_CONFIG_HOME"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv(v, filepath.Join(d1, "sym")+"/..")
+			hostRuleRefused(t, hostRulesPolicy(h), "curl https://example.com/a")
+		})
+	}
+}
