@@ -390,10 +390,12 @@ struct HomeRecoveryPhraseCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: Spacing.regular) {
+                // Secondary, not primary: Watchman's Turn On is Home's one
+                // prominent action (WatchmanHomeRow, C7).
                 Button(card.createButton, action: onCreate)
-                    .buttonStyle(.kitPrimary)
-                Button(card.notNowButton, action: onNotNow)
                     .buttonStyle(.kitSecondary)
+                Button(card.notNowButton, action: onNotNow)
+                    .buttonStyle(.kitQuiet)
             }
             .controlSize(.small)
         }
