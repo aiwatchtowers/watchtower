@@ -138,17 +138,21 @@ One command, `watchtower agents --json` (schema versioned with `"v": 1`):
 - **Integrate status:** `integrate status --json` gets `agents[]` — one uniform part per harness `{id, found, skill, mcp, group_prompt, state, trust_error, summary, notice, repair_argv}`. The old Claude top-level fields and `codex{}` keep being emitted, built by the two modules themselves (P3).
 - **Plan usage:** `usage plans --json` returns provider-keyed buckets plus Go-computed menu-bar text; Swift stops naming plan tables.
 - **Bundled fallback:** `agent_capabilities.json` is generated from the registry (`make gen-agents`, check in CI via `make gen-interface-check`-style diff) and bundled in the Kit; Swift uses it when the CLI cannot be run (first launch, missing binary). Mobile keeps reading it (and `phone_caps.json`) at run time.
-- **Swift types become open:** `AgentKind`, `AIProvider`, `PlanUsageProvider` become string-backed structs (like the Kit's `OpenWireValue`) filled from the registry; static `.claude`/`.codex` constants stay **only in tests and in the generated fixture file** so ~99 test files compile unchanged. One `DataSessionAgent` replaces `ClaudeSessionAgent`/`CodexSessionAgent`. Capability-specific Swift code (transcript readers, task-output files, claude.ai connectors) stays as code keyed by a cap or a `transcript_lookup` enum value, never by id.
+- **Swift types become open:** `AgentKind`, `AIProvider`, `PlanUsageProvider` become string-backed structs (like the Kit's `OpenWireValue`) filled from the registry; static `.claude`/`.codex` constants stay **only in tests and in the generated fixture file** so ~99 test files compile unchanged. One `DataSessionAgent` replaces `ClaudeSessionAgent`/`CodexSessionAgent`. Capability-specific Swift code stays as code keyed by a cap or a data value, never by id, and carries neutral names — Swift has no module folders (D10), so nothing harness-named is left in Swift for the guard to excuse:
+  - transcript readers and task-output files: keyed by the row's `transcript_lookup` value;
+  - the claude.ai connector settings (`ClaudeAIConnectors*`, `ClaudeAIConnectorsSection`, `ChatEvent`/`ProviderCapabilities`/`ManagedPolicy` fields, 14 files today) become the generic "assistant connectors" feature behind `Caps.AssistantConnectors`: Go's Claude module reads and writes the connector file and serves the list as JSON (`chat connectors --json` / the chat socket event it already sends); Swift renders it with copy from the registry row. The old wire key in `ChatEvent`/policy JSON is decoded by a Go-side compat shim, so Swift sees only the neutral key;
+  - coach destinations: see Database, migration 5.
 - **Config:** `claude_path`/`codex_path` → `agents.<id>.path` (read-compat: the old keys are migrated on first read and stay readable, P3).
 
 ### Database
 
-New migrations (latest on main is 00229):
+New migrations (latest on main is 00229), five in all:
 
 1. **`terminal_sessions`** rebuild (one-transaction dance, `00150` pattern): drop the `kind IN ('claude','codex','shell')` CHECK and the `kind <> 'claude' OR claude_session_id IS NOT NULL` rule; rename `claude_session_id` → `agent_session_id`. Validation of `kind` moves to the writers (Go `db` layer and Swift query layer both validate against the registry; `shell` stays a built-in non-harness kind).
 2. **`slack_live_status`** rebuild: drop `provider IN ('claude','codex')`.
 3. **Plan usage:** new `plan_usage_status`/`plan_usage_samples` keyed by `provider`; copy `codex_plan_usage_*` rows in with `provider='codex'` and existing rows with `provider='claude'`; drop the Codex pair. (If the copy is large, the plan may split this into its own task; data volume is small — samples are capped.)
 4. **agentlogdb** rebuild: drop `agent IN ('claude','codex')`.
+5. **`coach_proposals`** rebuild: today's `destination` CHECK lists harness-named values (`claude_settings_allow`, `claude_md_user`, `claude_skill_user`, `codex_skill_user`, `codex_agents_md_user`, `codex_rules_allow`, `repo_claude_md`, `repo_agents_md`, `repo_claude_skill`, `repo_codex_skill`). They become neutral `(destination, harness)` pairs: `destination` ∈ {`session`, `procedure`, `chat`, `prompt_addition`, `pack_overlay`, `repo_workflow`, `instructions_user`, `instructions_repo`, `skill_user`, `skill_repo`, `settings_allow`, `rules_allow`} and a new nullable `harness` column (NULL for the non-harness destinations). The migration maps every old row (e.g. `claude_md_user` → `instructions_user`+`claude`, `repo_agents_md` → `instructions_repo`+`codex`). The Coach facet of each module says which destinations it supports and the file each one writes (`CLAUDE.md`, `AGENTS.md`, …). Same task changes every reader and writer: `internal/coach/signals.go`, `internal/tuning/tools_propose.go` (tool schema enum), the coach prompts in `internal/prompts/defaults.go` (prompt version bump; the prompt lists destinations from the registry), the agentreport JSON, and Swift `CoachPresentation`/`AgentReport`/`AgentActionQueries` (label = registry copy + destination kind). A proposal JSON from an old prompt run that still carries an old value is mapped by the same table in Go before insert.
 
 Mirror each into `internal/db/schema.sql`, `TestAllTablesExist`, the schema golden and the Swift test schema. Swift `GRDB` queries using `claude_session_id`, literal `kind IN (...)` and `kind = 'codex'` change in the same task.
 
@@ -167,7 +171,8 @@ Mirror each into `internal/db/schema.sql`, `TestAllTablesExist`, the schema gold
 | Migration rebuild (terminal_sessions, slack_live_status, plan usage, agentlogdb) | crash part-way, host closed | one `BEGIN IMMEDIATE … COMMIT` block; restart sees the old tables and re-runs | migration tests with an injected failure; `TestSchemaGolden` |
 | Old Desktop/CLI reading the new DB | phone or older app talks to the hub; older Desktop on same DB | `claude_session_id` rename: Desktop and CLI ship in one bundle; the hub/phone never read that column (verified in plan task) — if any reader is found, keep a view column for one release | plan task "readers of claude_session_id" + `TestTerminalSessionsCompat` |
 | Config key move `claude_path` → `agents.claude.path` | both keys present, conflicting | new key wins; old key is read only when new is absent | `TestConfigAgentPathMigration` |
-| Integrate status shape | phone/old app expects Claude top-level + `codex{}` | both shapes emitted for one release | `TestIntegrateStatusCompat` + golden |
+| Integrate status shape | phone/old app expects Claude top-level + `codex{}` | both shapes keep being emitted, built by the modules (P3, no removal date) | `TestIntegrateStatusCompat` + golden |
+| Coach destination rename (migration 5) | crash mid-rebuild; old prompt output with an old destination value; old row read by Swift | one-transaction rebuild; Go maps old values before insert; Swift reads only migrated rows (Desktop and CLI ship in one bundle) | migration failure-injection test, `TestCoachDestinationLegacyValues`, `CoachPresentationTests` over every (destination, harness) pair |
 
 ## Writers of the same data and who wins
 
@@ -189,8 +194,9 @@ Mirror each into `internal/db/schema.sql`, `TestAllTablesExist`, the schema gold
 - **Allowed without listing:** `internal/harness/<id>/**`, `internal/harness/all`, the generated Swift fixture, migration SQL files (history), `docs/`, test files.
 - **No exception file.** The names that look unavoidable move into the modules instead:
   - the claude.ai connector feature: its code moves into the Claude module; the generic side sees only a neutral cap `assistant_connectors` and tool ids the module hands out;
-  - old wire keys and shapes kept for compat (`claude_ai_*` cap key, `claude_md_*` analytics keys, integrate `codex{}`, `claude_not_found`): written and decoded only by module code, via the module's compat hooks;
-  - stored analytics keys `claude_md_*`: renamed to neutral keys by a data migration in W7 (migration SQL is history and outside the scan);
+  - old wire keys and shapes kept for compat (`claude_ai_*` cap key, integrate `codex{}`, `claude_not_found`): written and decoded only by module code, via the module's compat hooks;
+  - stored coach destination values (`claude_md_user`, `repo_codex_skill`, …): renamed to neutral `(destination, harness)` pairs by migration 5 in W7 (migration SQL is history and outside the scan);
+  - Swift harness-specific features (connectors, coach labels): neutral names and data from Go, see "Data to Swift";
   - user-visible copy: comes from registry data, never a literal.
 - **Phase-0 ramp:** during phase 0 the guard runs with a baseline file that may only shrink (like LLMTRANSPORT-01 today); the last phase-0 task deletes the baseline file, and from then on the guard has zero allowlist and no exception file. A new harness is checked from its first commit.
 
@@ -261,9 +267,9 @@ Tests: a fake ACP agent binary (Go test helper) scripted per scenario; it runs u
 | Ollama module | W4 | conformance (ollama/runtime-b rows) |
 | Hooks generic (`--agent <id>`, legacy commands as aliases) | W5 | `TestHookLegacyCommandAliases`, `TestHookUnknownAgent`, session suite |
 | Lists, defaults, routing (fallback list = Claude ↔ Codex by default), policy from registry | W6 | HARNESS-03 baseline shrink; routing/policy tests unchanged; `TestFallbackDefaultPairOnly` (a registered third LLM harness is never picked without a config edit) |
-| DB migrations (4) + `claude_md_*` key rename | W7 | migration failure-injection tests, schema golden, Swift test schema |
+| DB migrations (5, incl. coach destinations with every reader/writer) | W7 | migration failure-injection tests, `TestCoachDestinationLegacyValues`, `CoachPresentationTests`, schema golden, Swift test schema |
 | `agents --json` with launch recipes, `launch-args` for `LaunchViaCLI` modules, integrate `agents[]`, plan-usage generic JSON, generated `agent_capabilities.json` | W8 | goldens + compat tests listed in Failure modes |
-| Swift data-driven (open types, `DataSessionAgent`, registry loader, launch from recipe, settings keys) | W9 (Swift lane, depends on W8) | `AgentRegistryLoaderTests`, `ClaudeLaunchArgvGoldenTests`, `TerminalLaunchTests.claudeStartsWithoutCLI`, rewritten registry tests, `make test-swift` |
+| Swift data-driven (open types, `DataSessionAgent`, registry loader, launch from recipe, settings keys, assistant connectors from Go JSON) | W9 (Swift lane, depends on W8) | `AgentRegistryLoaderTests`, `ClaudeLaunchArgvGoldenTests`, `TerminalLaunchTests.claudeStartsWithoutCLI`, rewritten registry tests, `make test-swift` |
 | Strict guard, baseline to zero | W10 (last) | `TestHARNESS03_*`, `HarnessNameGuardTests` with empty baseline |
 | Conformance suite over all modules | W11 (alongside W2–W4) | the suite itself + "undeclared gap fails" self-test |
 | ACP kit | W12 (first track after phase 0, own spec/plan section with OpenCode) | fake-ACP-agent scenarios |
