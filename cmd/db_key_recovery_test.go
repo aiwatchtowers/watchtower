@@ -421,6 +421,14 @@ func TestDBKeyRecovery_JSONGoldens(t *testing.T) {
 			stubVerifyRecoveredKey(t, errors.New("database is locked"))
 			return movedWith(t, nil)
 		}, 1)},
+		{name: "wrong_key", line: cliLine(func(t *testing.T) (io.Reader, []string) {
+			// The key loads, but watchtower.db is another key's database.
+			r := newRecoveryWS(t)
+			r.create(t)
+			replaceWithOtherKeyDB(t, r.dbPath)
+			return strings.NewReader("x\n"), []string{"unlock", "--phrase-stdin", "--json"}
+		}, 1)},
+		{name: "sidecar_corrupt", line: direct(dbkey.ErrSidecarCorrupt)},
 		{name: "busy", line: direct(dbkey.ErrCreateBusy)},
 		{name: "no_key_source", line: direct(db.ErrNoKeySource)},
 	}
@@ -447,6 +455,41 @@ func TestDBKeyRecovery_JSONGoldens(t *testing.T) {
 	}
 }
 
+// replaceWithOtherKeyDB replaces dbPath by a database under another key.
+func replaceWithOtherKeyDB(t *testing.T, dbPath string) {
+	t.Helper()
+	other := t.TempDir()
+	writeEncryptedIn(t, other, dbkey.NewStore(newFakeKeychain()), "watchtower.db")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(dbPath + suffix)
+		data, err := os.ReadFile(filepath.Join(other, "watchtower.db"+suffix))
+		if err == nil {
+			require.NoError(t, os.WriteFile(dbPath+suffix, data, 0o600))
+		}
+	}
+}
+
+// TestDBKeyRecovery_PrecheckWrongKey: a key that loads but does not open
+// watchtower.db answers wrong_key before any phrase is read, never "already
+// unlocked", and writes nothing.
+func TestDBKeyRecovery_PrecheckWrongKey(t *testing.T) {
+	r := newRecoveryWS(t)
+	r.create(t)
+	replaceWithOtherKeyDB(t, r.dbPath)
+	before, calls := dirContents(t, r.dir), len(r.kc.Calls())
+	code, stdout, stderr := runRecovery(t, strings.NewReader(""), "unlock", "--json")
+	assert.Equal(t, 1, code)
+	line := lastStartFreshLine(t, stdout)
+	assert.Equal(t, "wrong_key", line["error"], "stderr %q", stderr)
+	assert.NotContains(t, line["message"], "recovery unlock")
+	assert.Equal(t, before, dirContents(t, r.dir), "nothing written")
+	for _, call := range r.kc.Calls()[calls:] {
+		for _, write := range []string{"CreateSEKey", "AddWrapped", "DeleteSEKey", "DeleteWrapped"} {
+			assert.False(t, strings.HasPrefix(call, write), "Keychain write %s", call)
+		}
+	}
+}
+
 // stubVerifyRecoveredKey makes the unlock's key check fail with err until
 // the test ends.
 func stubVerifyRecoveredKey(t *testing.T, err error) {
@@ -465,16 +508,7 @@ func TestDBKeyRecovery_VerifyFailures(t *testing.T) {
 		code  string
 	}{
 		"wrong key": {func(t *testing.T, r recoveryWS) {
-			// watchtower.db replaced by a database under another key.
-			other := t.TempDir()
-			writeEncryptedIn(t, other, dbkey.NewStore(newFakeKeychain()), "watchtower.db")
-			for _, suffix := range []string{"", "-wal", "-shm"} {
-				_ = os.Remove(r.dbPath + suffix)
-				data, err := os.ReadFile(filepath.Join(other, "watchtower.db"+suffix))
-				if err == nil {
-					require.NoError(t, os.WriteFile(r.dbPath+suffix, data, 0o600))
-				}
-			}
+			replaceWithOtherKeyDB(t, r.dbPath)
 		}, "other_key"},
 		"busy": {func(t *testing.T, _ recoveryWS) {
 			stubVerifyRecoveredKey(t, errors.New("database is locked"))

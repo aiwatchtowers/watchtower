@@ -1,0 +1,1 @@
+{"ok":false,"error":"wrong_key","message":"Watchtower's database key on this Mac doesn't open its database, and a recovery phrase can't help. Start fresh in Watchtower, or send a report with Report a Problem (watchtower db start-fresh)."}

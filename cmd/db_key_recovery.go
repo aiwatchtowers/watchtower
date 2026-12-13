@@ -165,6 +165,8 @@ func classifyRecoveryError(err error, dir string) *recoveryError {
 		return e("recovery_missing", recoverySentenceMissing)
 	case errors.Is(err, dbkey.ErrRecoveryCorrupt):
 		return e("recovery_corrupt", recoverySentenceCorrupt)
+	case errors.Is(err, dbkey.ErrLoadedKeyWrong):
+		return e("wrong_key", keySentenceWrongKey)
 	case errors.Is(err, dbkey.ErrRecoveryOtherKey):
 		return e("other_key", recoverySentenceOtherKey)
 	case errors.Is(err, dbkey.ErrRecoveryNotNeeded):
@@ -279,11 +281,13 @@ func runDBKeyRecoveryUnlock(cmd *cobra.Command, _ []string) error {
 }
 
 // recoveryUnlock checks the recovery file before it reads the phrase (a
-// missing, damaged or foreign file, "not needed" and "already unlocked" are
-// answered with nothing read), then unlocks with a key check on
-// watchtower.db.
+// missing, damaged or foreign file, "not needed", "already unlocked" and a
+// loaded key that does not open watchtower.db are answered with nothing
+// read), then unlocks. Both steps check a key on watchtower.db.
 func recoveryUnlock(cmd *cobra.Command, dir string, store *dbkey.Store) (dbkey.UnlockResult, error) {
-	res, err := store.UnlockPrecheck(dir)
+	dbPath := filepath.Join(dir, "watchtower.db")
+	verify := func(key []byte) error { return verifyRecoveredKey(dbPath, key) }
+	res, err := store.UnlockPrecheck(dir, verify)
 	if err != nil || res.AlreadyUnlocked {
 		return res, err
 	}
@@ -291,8 +295,7 @@ func recoveryUnlock(cmd *cobra.Command, dir string, store *dbkey.Store) (dbkey.U
 	if err != nil {
 		return dbkey.UnlockResult{}, err
 	}
-	dbPath := filepath.Join(dir, "watchtower.db")
-	return store.Unlock(dir, phrase, func(key []byte) error { return verifyRecoveredKey(dbPath, key) })
+	return store.Unlock(dir, phrase, verify)
 }
 
 // verifyRecoveredKey is db.VerifyKey for an unlock: only a key that does not
