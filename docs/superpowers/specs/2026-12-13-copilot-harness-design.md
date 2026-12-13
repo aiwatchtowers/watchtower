@@ -1,18 +1,18 @@
 # GitHub Copilot CLI as a harness module (`copilot`)
 
 **Target:** #2855 (group #2850 "new harnesses"). **Date:** 2026-12-13.
-**Builds on:** [harness modules design](2026-12-13-harness-modules-design.md) (core, facets, parity contract, ACP kit contract) and the [new-harnesses research](../research/2026-12-13-new-harnesses.md) (what `copilot` 1.0.125 offers). Nothing here overrides either; where this spec needs a shared piece it names the phase-0 workstream (W#) that delivers it.
-**Checklist followed:** [adding a harness](../../features/adding-a-harness.md) — every item is mapped in "adding-a-harness.md coverage" below.
-**Mockup:** [docs/design/mockups/harness-copilot/index.html](../../design/mockups/harness-copilot/index.html).
+**Builds on:** [harness modules design](2026-12-13-harness-modules-design.md) (approved, ask #2497; "the parent spec") and its [phase-0 plan](../plans/2026-12-13-harness-modules-phase0.md) ("phase-0 Task N"); the [OpenCode harness spec](2026-12-13-opencode-harness-design.md) (#2852), which builds `internal/harness/acpkit` (its Tasks K1–K4) and the registry-driven onboarding grid and Settings path rule (its Task U1); facts from the [new-harnesses research](../research/2026-12-13-new-harnesses.md) (`copilot` 1.0.125). Nothing here overrides them.
+**Checklist followed:** [adding a harness](../../features/adding-a-harness.md) — every item is mapped in "adding-a-harness.md coverage".
+**Mockup:** [docs/design/mockups/harness-copilot/index.html](../../design/mockups/harness-copilot/index.html) (design review: ask #2541).
 
 ## Decisions
 
 | # | Decision | Source |
 |---|---|---|
-| D1 | New harnesses are OpenCode, agy, Copilot CLI and Pi; Qwen Code is out. | ask #2487 |
-| D2 | Copilot's app-wide LLM roles go over ACP through the shared `internal/harness/acpkit`. Workbench sessions stay native: the live `copilot` TUI in the terminal plus a Go reader of its transcript. | ask #2489; harness-modules D5, D9 |
+| D1 | New harnesses are OpenCode, agy, Copilot CLI and Pi. Qwen Code is **deferred, not cancelled**: no spec now; revisit on a new owner ask. | ask #2487; owner: "Qwen Code пока не делаем… отметь как отложенный" |
+| D2 | Copilot's app-wide LLM roles go over ACP through the shared `internal/harness/acpkit`. Workbench sessions stay native: the live `copilot` TUI in the terminal plus a Go reader of its transcript. | ask #2489; parent spec D5, D9 |
 | D3 | The Claude/Codex user experience must not get worse. | ask #2489 |
-| D4 | Copilot code lives only in `internal/harness/copilot`; nothing outside the module and the registry names it. | conversation (decisions #125, #126) |
+| D4 | Copilot code lives only in `internal/harness/copilot`; nothing outside the module and the registry names it. | decisions #125, #126 |
 | D5 | Harnesses must work beyond the workbench: Watchtower as a whole must be able to run on Copilot. | owner comment #1455 on #2850 |
 | D6 | This spec treats the session agent, analytics, plan limits and the LLM transport as four separate decisions, follows adding-a-harness.md, and adds choosing the harness in Settings and in onboarding. | conversation (owner, 2026-12-13) |
 
@@ -20,71 +20,122 @@
 
 | # | Proposal |
 |---|---|
-| P1 | The four decisions ship in this order, each its own task group and each usable alone: session agent (A) → LLM transport (D) → analytics (B) → plan limits (C). A Copilot without D is a workbench-only agent; it is not offered in onboarding (see P5). |
+| P1 | Four decisions, four task groups, worked in one order: **A (session agent) → D (LLM transport) → B (analytics) → C (plan limits)**. A and D merge into the umbrella **together** (see "adding-a-harness.md coverage", item Session 7: the registry test demands a provider of the same id, and a provider row demands a constructor). B and C each merge alone afterwards; B may be built in a parallel lane once C3 is done, C once C0 and C1 are done. |
 | P2 | Copilot hooks are installed as one Watchtower-owned file `~/.copilot/hooks/watchtower.json` (user level), not in the folder: repo `.github/hooks` runs only in a trusted folder, and Watchtower does not edit the owner's trust list. Every hook command is a no-op (exit 0, no output) unless the process was launched by Watchtower (terminal-session env var present), so the owner's own `copilot` runs outside Watchtower are untouched. |
-| P3 | Every Copilot hook command always exits 0; a deny is sent only as `{"permissionDecision":"deny"}` on stdout. Reason: Copilot denies the tool when a `preToolUse` hook *fails*, so a missing or broken `watchtower` binary must not block every tool call in the owner's Copilot. |
-| P4 | Watchtower's Claude hooks that Copilot also runs (Copilot executes the `hooks` key of the folder's `.claude/settings.json`) become no-ops on a non-Claude session row: the legacy Claude hook resolves its row first and exits 0 when the row's kind is not `claude`. |
+| P3 | Every Copilot hook command always exits 0; a deny or a block is sent only as JSON on stdout. Reason: Copilot denies the tool when a `preToolUse` hook *fails*, so a missing or broken `watchtower` binary must not block every tool call in the owner's Copilot. |
+| P4 | Watchtower's Claude hooks that Copilot also runs (Copilot executes the `hooks` key of the folder's `.claude/settings.json`) become no-ops **only on a row whose kind is known and is not `claude`**. No row (the owner's own Claude run), a `claude` row, a busy DB or a failed lookup → the hook runs exactly as today. See "Claude hooks in a Copilot session". |
 | P5 | Onboarding shows a harness tile only when that harness has both roles (session agent and LLM transport), because one tile writes both `workbench.default_agent` and `ai.provider` ("Chat, briefings and Workbench run on it"). Settings → Default Agent lists every harness with a session agent; Settings → Preferred provider lists every harness with an LLM role. No new control and no new config key. |
 | P6 | Plan limits are read only through the CLI the owner installed (the same rule as PLANUSAGE-01/02): never a token, never Copilot's internal HTTP endpoint. If step 0 finds no CLI read-out of account-wide limits, the `PlanUsage` facet is not implemented, `Caps.Quota` stays false, and limits show only as typed rate-limit failures with their reset text. |
-| P7 | Copilot is not a quota-fallback peer by default (harness-modules P2 applies unchanged). |
+| P7 | Copilot is not a quota-fallback peer by default (parent spec P2 unchanged). |
 | P8 | Watchtower never reads `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` values and never strips them from a child's environment. When a Copilot call fails as signed out and one of those variables is present (presence only), the message names the variable, because Copilot prefers it to the stored login and rejects classic tokens. |
+| P9 | Isolated batch: background roles run `copilot --acp` with `COPILOT_HOME` set to a private Watchtower folder (`<workspace>/harness/copilot-home/`), so the owner's `~/.copilot` MCP servers, hooks and instructions do not load — **only if capture 0.6 proves the sign-in survives it** (Copilot keeps the token in the macOS keychain, keyed independently of `COPILOT_HOME`). If it does not, Copilot is offered for interactive roles only (chat, streaming): background roles refuse it with a typed `isolation_unavailable` failure, and Settings → AI → Background AI names Copilot "not available for background tasks". The "refuse" branch narrows D5, so the owner decides it in a new round of this spec before C7 merges. |
 
-## Context and prerequisites
+## Phase-0 numbering
 
-Copilot is a new module on top of phase 0. Phase 0 today (umbrella `feature/harness-modules`): W1 core, W2 Codex module and W4 Ollama module are done; W3 (Claude module), W5 (generic hooks `--agent <id>`), W6 (lists/routing/policy from the registry), W7 (open CHECKs, `agentlogdb` 00004, unified plan-usage tables), W8 (`agents --json`, generated `agent_capabilities.json`), W9 (Swift data-driven), W10 (strict guard) and W11 (conformance) are not; W12 (ACP kit) does not exist yet and is built with OpenCode first (harness-modules: "OpenCode with W12 first, then agy, Copilot, Pi").
+The parent spec names its workstreams W1–W12; the phase-0 plan numbers its tasks 1–11. This spec uses the plan's numbers. Mapping, once:
 
-This spec assumes **W5–W9 and W11 are merged before A starts, and W12 before D starts**. It does not repeat their hand-written fallbacks (a `terminal_sessions` rebuild migration, Swift enum cases): building Copilot before them would add exactly the name branches W10 removes. What phase 0 does **not** make generic and Copilot still adds by hand is listed per task (providers row, caps row, transport constructor and wiring, diagnostics report name, tuning skill folders, transporttest rows).
+| Parent spec | Phase-0 plan / owner | State on the umbrella (862d661f1) |
+|---|---|---|
+| W1 core | Task 1 | merged |
+| W2 Codex module | Task 2 | merged |
+| W3 Claude module | Task 3 | merged |
+| W4 Ollama module | Task 4 | merged |
+| W11 conformance | Task 5 | not yet |
+| W5 generic hooks (`workbench hook --agent <id> <event>`) | Task 6 | not yet |
+| W6 lists, routing, policy | Task 7 | not yet |
+| W7 migrations (open CHECKs, `agentlogdb` 00004, plan-usage tables) | Task 8 | not yet |
+| W8 `agents --json`, generated caps | Task 9 | not yet |
+| W9 Swift data-driven | Task 10 | not yet |
+| W10 strict guard | Task 11 | not yet |
+| W12 ACP kit | OpenCode spec K1–K4 | not yet |
+| onboarding grid, Settings path rule | OpenCode spec U1 | not yet |
+
+**Starting point.** This spec's implementation starts after phase-0 Tasks 5–11 and OpenCode's K1–K4 and U1 are merged into the umbrella; its plan's first step re-checks that. A missing piece blocks the plan and is never worked around inside the Copilot module (that would add exactly the name branches Task 11 removes). What phase 0 does **not** make generic and Copilot still adds by hand is listed per task (providers row, caps row, transport constructor and wiring, diagnostics report name, tuning skill folders, transporttest rows). Capture C0 can start at once: it touches no app code.
 
 ## Step 0 — live capture (task C0, needs `copilot login`)
 
-Everything the research marks unverified is captured on a signed-in `copilot` before the code that depends on it is written. **The owner signs in once with `copilot login`** (browser or device code; a Copilot seat and the org "Copilot CLI" policy are needed); C0 then runs with `COPILOT_HOME` pointed at a throw-away copy only where a capture must not touch the owner's sessions. Captures are reduced to schemas and synthetic samples before they enter the repo: no prompt text, ids, repository names, account names or usage numbers from the live account (public repo hygiene).
+Everything the research marks unverified is captured on a signed-in `copilot` before the code that depends on it is written. **The owner signs in once with `copilot login`** (browser or device code; a Copilot seat and the org "Copilot CLI" policy are needed); C0 files that as an ask with the full instruction inline and meanwhile does the items that need no sign-in (0.4 signed-out screen, 0.5 signed-out/offline). C0 runs with `COPILOT_HOME` pointed at a throw-away copy only where a capture must not touch the owner's sessions. Captures are reduced to schemas and synthetic samples before they enter the repo: no prompt text, ids, repository names, account names or usage numbers from the live account (public repo hygiene).
 
 | # | Capture | Decides | Feeds |
 |---|---|---|---|
-| 0.1 | `session-state/<id>/events.jsonl` event types and fields for: user turn, assistant text, tool call/result, permission ask, subagent start/stop, compaction, error, turn end; plus partial-line behaviour while a turn is running | Feed reader shape, live status | A3 |
-| 0.2 | Hook stdin for `sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `agentStop`, `subagentStop`, `PermissionRequest`, `Notification`, `ErrorOccurred`; whether `agentStop` can block the stop (ask guard) | Hook mapping, ask-guard support | A2 |
-| 0.3 | Whether hooks from the folder's `.claude/settings.json` (and `settings.local.json`) fire in Copilot, in a trusted and an untrusted folder, and which env vars they get | Size of the P4 risk | A2 |
-| 0.4 | TUI keystrokes: newline in the composer, exact backspace, prompt-ready marker, what the screen shows when signed out | `ComposerNewline`, `ComposerExactBackspace`, prompt detection | A1 |
-| 0.5 | Sign-in probe: `copilot sessions list --remote --json` exit code and stderr when signed out, signed in, offline | `AuthStatus` | A1 |
-| 0.6 | ACP after `session/new`: `configOptions` (models, modes, `contextTier`), `usage_update` or `_meta` usage per turn, `session/request_permission` shape, quota error shape, `interactive` vs automation classification effect | Transport mapping, usage ledger, typed failures | D1 |
-| 0.7 | `statusLine` command stdin JSON; `/usage` source; `--usage-output-file` shape | Whether `PlanUsage` can exist (P6) | C1 |
-| 0.8 | Rate-limit messages in the TUI, in ACP errors and in `-p` | Failure classifier | D1 |
+| 0.1 | `session-state/<id>/events.jsonl` event types and fields for: user turn, assistant text, tool call/result, permission ask, subagent start/stop, compaction, error, turn end, tokens/credits per turn; partial-line behaviour while a turn is running | Feed reader shape, live status, what analytics can count | C3, C5 |
+| 0.2 | Hook stdin for `sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `agentStop`, `subagentStop`, `PermissionRequest`, `Notification`, `ErrorOccurred`; the stdout JSON that makes `agentStop` continue the turn (if any) and that makes `preToolUse` deny | Hook mapping, ask-guard and Watchman-guard support | C2 |
+| 0.3 | Whether hooks from the folder's `.claude/settings.json` (and `settings.local.json`) fire in Copilot, in a trusted and an untrusted folder, and which env vars they get | How often P4 fires | C2 |
+| 0.4 | TUI keystrokes: newline in the composer, exact backspace, prompt-ready marker, input while a turn runs, keys that answer the permission dialog, what the screen shows when signed out | `ComposerNewline`, `ComposerExactBackspace`, prompt detection, phone caps | C2 |
+| 0.5 | Sign-in probe: `copilot sessions list --remote --json` exit code and stderr when signed out, signed in, offline, and its time to answer offline | `AuthStatus` | C1 |
+| 0.6 | ACP after `session/new`: `configOptions` (models, modes, `contextTier`), `usage_update` or `_meta` usage per turn, `session/request_permission` shape, quota error shape, signed-out error shape, `interactive` vs automation effect; **and whether a private `COPILOT_HOME` keeps the sign-in** | Transport mapping, usage ledger, typed failures, P9 | C7 |
+| 0.7 | `statusLine` command stdin JSON; `/usage` source; `--usage-output-file` shape | Whether `PlanUsage` can exist (P6) | C6 |
+| 0.8 | Rate-limit messages in the TUI, in ACP errors and in `-p` | Failure classifier | C7 |
 
-Output: synthetic fixtures under `internal/harness/copilot/testdata/capture-<version>/` plus a short `CAPTURE.md` (version, date, what was found, which proposals it changes). If a capture contradicts this spec, the affected task stops and the spec is amended through an ask before code.
+Output: synthetic fixtures under `internal/harness/copilot/testdata/capture-<version>/` plus a short `CAPTURE.md` (version, date, what was found, which proposals it changes), with `TestCopilotGoldensRedacted` (no ids, emails, paths, tokens). A capture that kills a promise (0.2 shows no `agentStop` block or no `preToolUse` deny, 0.6 shows no isolation) turns that row into a declared gap; one that changes a decision goes back to the owner as a new round of this spec before the affected task starts.
 
 ## Facet by facet
 
+Phase-0's facets are thin today (`Feed` = `TranscriptDir`, `Analytics` = `AnalyticsRoots`, `Coach` = `InstructionFiles`, `WorkbenchSetup` = `HookConfigPaths`). The phase-0 plan allows a later task to extend a facet: **each Copilot task that needs a new method first adds it to the facet in `internal/harness/facets.go` additively (Claude/Codex implement it with today's behaviour, no assertion change) and adds the matching conformance cell in the same task**, so no facet grows without a cell. Methods expected: `Feed.ReadEntries(path, cursor)` (C3), `Analytics.Import(ctx, session, offset)` (C5), `Coach.SkillFolders()` (C4), `WorkbenchSetup.InstallUser(e Env)`/`RemoveUser(e Env)` (C2); exact signatures are the plan's.
+
 | Facet | What Copilot gives | Module implementation | Decision |
 |---|---|---|---|
-| `Harness` / `Setup` | `copilot` binary (Homebrew `copilot-cli`, npm `@github/copilot`), `copilot login`, no status command | `Binary` from `agents.copilot.path` or `PATH`; `InstallRecipe` brew + npm lines; `LoginArgv ["login"]`; `AuthStatus` by the 0.5 probe (10 s timeout; exit 0 → SignedIn, auth exit → SignedOut, else AuthUnknown; stderr is classified, never stored) | A |
-| `SessionAgent` | Live TUI, `--session-id <uuid>` (new or resume), `--resume`, `--model`, `--additional-mcp-config @file`, hooks with a Claude-shaped payload, `PermissionRequest`/`Notification` hooks | Launch argv, hook specs, `Normalize` (Copilot camelCase and Claude-named payloads both decode into `harness.Event`), not-found reason `copilot_not_found`, wire agent `copilot` | A |
+| `Harness` / `Setup` | `copilot` binary (Homebrew `copilot-cli`, npm `@github/copilot`), `copilot login`, no status command | `Binary` from `agents.copilot.path` or `PATH`; `InstallRecipe` brew + npm lines; `LoginArgv ["login"]`; `AuthStatus` by the 0.5 probe (10 s timeout, process group killed; exit 0 → SignedIn, auth exit → SignedOut, timeout/offline/other → AuthUnknown; stderr is classified, never stored) | A |
+| `SessionAgent` | Live TUI, `--session-id <uuid>` (new or resume), `--resume`, `--model`, `--additional-mcp-config @file`, hooks with a Claude-shaped payload, `PermissionRequest`/`Notification` hooks | Launch recipe, hook specs, `Normalize` (Copilot camelCase and Claude-named payloads both decode into `harness.Event`), not-found reason `copilot_not_found`, wire agent `copilot` | A |
 | `Feed` | `~/.copilot/session-state/<id>/events.jsonl` (no published schema) | `TranscriptDir` = `$COPILOT_HOME/session-state` (default `~/.copilot`); reader tolerant of unknown events, golden per captured version | A |
 | `WorkbenchSetup` | User hook dir `~/.copilot/hooks/`; per-run MCP flag | Writes/removes `~/.copilot/hooks/watchtower.json` (P2); per launch writes the MCP config file passed with `--additional-mcp-config` | A |
-| `Coach` | Reads `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.claude/rules`; skills in `.claude/skills`, `~/.copilot/skills` | `InstructionFiles` returns `.github/copilot-instructions.md` and `AGENTS.md` (owner-editable targets for coach proposals); tuning skill folders `.github/skills`, `~/.copilot/skills` | A |
+| `Coach` | Reads `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.claude/rules`; skills in `.claude/skills`, `~/.copilot/skills` | `InstructionFiles` returns `.github/copilot-instructions.md` and `AGENTS.md` (owner-editable targets for coach proposals); skill folders `.github/skills`, `~/.copilot/skills` | A |
 | `Analytics` | Same transcript | Importer from `events.jsonl` into `agentlogdb` (agent `copilot`) | B |
 | `PlanUsage` | `/usage` in the TUI; statusLine JSON (unverified); per-run credits file | Only if 0.7 finds a CLI read-out (P6); else not implemented | C |
-| `LLM` | `copilot --acp` (stdio), `initialize` verified, `session/new` refused when signed out | acpkit client; `ClassifyFailure` from the 0.8 messages; usage from 0.6 | D |
+| `LLM` | `copilot --acp` (stdio), `initialize` verified, `session/new` refused when signed out | acpkit client; `ClassifyFailure` from the 0.6/0.8 messages; usage from 0.6; P9 isolation | D |
 | `SlackLive` | No claude.ai/ChatGPT connectors | Not implemented; `Caps.AssistantConnectors=false` | — |
 
 ## Decision A — session agent
 
-**Scope:** a workbench session can run on Copilot with the same board, asks, MCP tools, live status, workchat feed and phone chat as Claude/Codex; the only visible difference is the TUI inside the terminal (harness-modules D7).
+**Scope:** a workbench session can run on Copilot with the same board, asks, MCP tools, live status, workchat feed and phone chat as Claude/Codex; the only visible difference is the TUI inside the terminal (parent spec D7).
 
-**Launch.** `copilot --session-id <uuid> --additional-mcp-config @<runtime>/copilot-mcp-<session>.json [--model <id>]` in the session folder, with the terminal-session env var Watchtower sets for every kind. The app picks the uuid, so the transcript path is known up front (`StoresTranscriptPath=true`); restart and resume use `--resume <uuid>`. The brief goes in as the first prompt through the same send path as Claude (prompt detection from 0.4). Approval mode follows the session's setting through `--allow-tool`/`--deny-tool` rules; `--allow-all` is used only where Claude gets `--dangerously-skip-permissions` today.
+**Launch.** `copilot --session-id <uuid> --additional-mcp-config @<runtime>/copilot-mcp-<session>.json [--model <id>]` in the session folder, with the terminal-session env var Watchtower sets for every kind. The app picks the uuid, so the transcript path is known up front (`app_session_id: true`, `StoresTranscriptPath=true`); restart and resume use `--resume <uuid>`. The brief goes in as the first prompt through the same send path as Claude (prompt detection from 0.4). Approval mode follows the session's setting through `--allow-tool`/`--deny-tool` rules; `--allow-all` is used only where Claude gets `--dangerously-skip-permissions` today.
 
-**Hooks (P2, P3).** `~/.copilot/hooks/watchtower.json` lists, for each event 0.2 confirms, `"<watchtower> workbench hook --agent copilot --event <name> || true"` with `timeoutSec: 10`. The generic hook command (W5) resolves the row from the terminal-session env var; no env var → exit 0 with no output. Mapping: `sessionStart` → state starting; `userPromptSubmitted` → working; `preToolUse` → watchman guard (deny via JSON) and ask guard on owner-question tools; `PermissionRequest` → permission wait; `postToolUse`/`postToolUseFailure` → working; `agentStop` → idle (and the ask-guard stop check if 0.2 shows `agentStop` can block; otherwise the session caps declare `askGuardStop=false` and the parity row says so); `Notification` → attention; `sessionEnd` → ended; `ErrorOccurred` → error.
+**Hooks (P2, P3).** `~/.copilot/hooks/watchtower.json` lists, for each event 0.2 confirms, `"<watchtower> workbench hook --agent copilot <event> || true"` (phase-0 Task 6's positional form) with `timeoutSec: 10`. The generic hook command resolves the row from the terminal-session env var; no env var → exit 0 with no output. Mapping: `sessionStart` → state starting; `userPromptSubmitted` → working; `preToolUse` → Watchman guard (deny as `{"permissionDecision":"deny","permissionDecisionReason":…}` on stdout) and ask guard on owner-question tools; `PermissionRequest` → permission wait; `postToolUse`/`postToolUseFailure` → working; `agentStop` → idle, plus the ask-guard stop check; `subagentStart`/`subagentStop` → subagent markers; `Notification` → attention; `sessionEnd` → ended; `ErrorOccurred` → error.
 
-**Claude hooks in a Copilot session (P4).** Copilot runs the `hooks` key of the folder's `.claude/settings.json`, where Watchtower installs its Claude hooks. Without a fix, a Copilot session would fire Claude's session-state, ask-guard and watchman hooks with Claude field names and write Claude state into the Copilot row. Fix: the legacy Claude hook commands resolve their row before acting and exit 0 when the row's kind is not `claude` (one shared check in the hook entry, not per command). 0.3 measures how often this fires; the fix lands regardless.
+**Ask-guard stop signal.** The stop check sends the turn back with the stdout JSON 0.2 finds for `agentStop` (expected shape `{"decision":"block","reason":"…"}`, Copilot's documented hook output); exit code is never the signal (P3). If 0.2 finds no such output, the module declares the conformance cell `askguard_stop` unsupported in `Caps.Unsupported` with the reason, the stop check only records (like the `soft` mode), and this spec's parity row reads "gap" — that reaches the owner as a new round before C2 merges.
 
-**Workchat and phone.** The Feed reader turns `events.jsonl` into the same feed items Codex's rollout reader produces; the phone chat and `send_to_session` need nothing harness-specific beyond the adapter (W9 data-driven).
+**Claude hooks in a Copilot session (P4).** Copilot runs the `hooks` key of the folder's `.claude/settings.json`, where Watchtower installs its Claude hooks. Without a fix, a Copilot session would fire Claude's session-state, ask-guard and watchman hooks with Claude field names and write Claude state into the Copilot row. Fix, in the one shared entry of the legacy Claude hook commands (phase-0 Task 6's `LegacyHookCommands` path), before any command acts:
 
-**Tasks.** C1 module skeleton and Setup; C2 session adapter, launch, MCP file, hook file, P4 check; C3 Feed reader; C4 registry rows, Coach, tuning folders, guard edits.
+| Lookup result | Behaviour |
+|---|---|
+| no terminal-session env var, or no row for it (the owner's own Claude run, a non-workbench folder) | runs exactly as today |
+| row with kind `claude` | runs exactly as today |
+| row with a known kind other than `claude` (e.g. `copilot`) | exit 0, no output, no write |
+| DB busy past the hook budget, or the lookup fails | runs exactly as today (fail toward today's behaviour, never toward silence on a Claude session) |
+
+The check reads the row by the env var only; it adds no write and no wait beyond the lookup the hook already does. 0.3 measures how often the skip fires; the fix lands regardless. Tests: `TestClaudeHookNoRowRunsAsToday`, `TestClaudeHookClaudeRowRunsAsToday`, `TestClaudeHookLookupFailsRunsAsToday`, `TestClaudeHookNoopOnForeignRow` (C2). Guards that must stay green unchanged for a `claude` row and for no row: `TestHookLegacyCommandAliases` (phase-0 Task 6), PROJ-07 `TestProj07_*` (`cmd/workbench_check_test.go`), PROJ-13 `TestProj13_*` (`cmd/workbench_askguard_modes_test.go`, `workbench_escalate_test.go`), PROJ-11 `TestHookCwdTable` (`cmd/workbench_session_state_test.go`), and the Claude hook goldens.
+
+**Workchat and phone.** The Feed reader turns `events.jsonl` into the same feed items Codex's rollout reader produces; the phone chat and `send_to_session` need nothing harness-specific beyond the adapter (phase-0 Task 10 data-driven).
+
+**Phone caps for a Copilot session row** (`phone_caps.json` row, derived by `SessionCaps.Phone()` from the session caps):
+
+| Phone flag | Session cap it comes from | Copilot value | Source |
+|---|---|---|---|
+| `input` | `phone_input` | true | typing into the TUI works like Claude's (0.4) |
+| `input_while_working` | `phone_input && midturn_input && elicitation` | false | `elicitation` is false (Copilot reports no MCP elicitation form); `midturn_input` set from 0.4 but cannot make this true alone |
+| `permission_answer` | `permission_wait` | true only if 0.2 shows `PermissionRequest` fires per prompt **and** 0.4 captures the dialog's answer keys; else false (as Codex) | 0.2 + 0.4 |
+| `interrupt` | `permission_wait && elicitation` | false | `elicitation` false |
+
+`PermissionWait` (status "waiting for approval") and `MidturnInput` (Desktop typing while working) are set from the same captures; neither is guessed.
+
+**v1 limits (A).**
+- Phone permission answers are off unless 0.2 + 0.4 both hold (table above); then they behave as Claude's.
+- Ask guard stop: works only if 0.2 finds a block output for `agentStop`; otherwise declared unsupported, the guard records only, and the owner decides in a new round.
+- Copilot sessions started outside Watchtower are not shown, not fed and not imported (P2 makes the hooks no-ops there).
+- The phone's Interrupt and input while working stay off (`elicitation` false).
+
+**Tasks.** C1 module skeleton and Setup; C2 session adapter, launch, MCP file, hook file, ask-guard signal, P4 check; C3 Feed reader; C4 registry rows, Coach, tuning folders, guard edits.
 
 ## Decision B — analytics
 
-**Scope:** Copilot sessions appear in agent analytics, the coach and the session report like Codex sessions.
+**Scope:** Copilot sessions Watchtower started (rows in `terminal_sessions` with kind `copilot`) appear in agent analytics, the coach and the session report like Codex sessions.
 
-**Design.** An importer in the module reads `events.jsonl` (the C3 parser, not a second one) into `agentlogdb` under agent `copilot` (W7's `00004_agent_open` removes the closed CHECK). Rows are keyed by (session id, line offset); the read offset is committed in the same transaction as the rows. The caps row flips `analytics:true` in the same task, which makes `TestLLMTRANSPORT01_SessionHarnessComplete` require the session-analytics scenario.
+**Design.** An importer in the module takes session ids from `terminal_sessions` and reads each one's own `session-state/<id>/events.jsonl` (the C3 parser, not a second one) into `agentlogdb` under agent `copilot` (phase-0 Task 8's `00004_agent_open` removes the closed CHECK). It does not walk the whole `session-state` folder. Rows are keyed by (session id, line offset); the read offset is committed in the same transaction as the rows. The caps row flips `analytics:true` in the same task, which makes `TestLLMTRANSPORT01_SessionHarnessComplete` require the session-analytics scenario.
+
+**v1 limits (B).**
+- Only Watchtower-started sessions; the owner's own Copilot sessions in `~/.copilot/session-state` and the ACP conversations Watchtower's LLM roles create are not imported (the usage ledger already counts the latter; importing both would double every number).
+- Tokens and credits: imported only if 0.1 shows them in `events.jsonl`; if absent, the rows carry none and the report says "tokens not reported by Copilot".
 
 **Task.** C5.
 
@@ -93,7 +144,7 @@ Output: synthetic fixtures under `internal/harness/copilot/testdata/capture-<ver
 **Scope:** the plan-limit strip and the quota-aware routing see Copilot's limits, if the CLI exposes them.
 
 **Design (P6).** Copilot bills in AI credits (legacy: premium requests × model multiplier); `/usage` shows Plan, Session and Weekly bars with resets, account-wide. Sources, in order of preference, decided by 0.7:
-1. a documented or captured CLI read-out (statusLine JSON carrying quota, or an ACP `configOptions`/`_meta` quota field) — the poller runs it with a pinned argv in a neutral folder, keeps only parsed numbers and a reason code (child output never reaches the DB, logs or errors), and writes buckets `plan`, `session`, `weekly` (`UsageBucket{ID, Label, Used, Limit, ResetsAt}`) into W7's unified plan-usage tables under provider `copilot`, with the same schedule as Claude/Codex (first poll after 10 s, every 5 min, backoff 5→10→20→30 min) and lockfile `.plan-usage-copilot.lock`;
+1. a documented or captured CLI read-out (statusLine JSON carrying quota, or an ACP `configOptions`/`_meta` quota field) — the poller runs it with a pinned argv in a neutral folder, keeps only parsed numbers and a reason code (child output never reaches the DB, logs or errors), and writes buckets `copilot:plan`, `copilot:session`, `copilot:weekly` (`UsageBucket{ID, Label, Used, Limit, ResetsAt}`) into phase-0 Task 8's unified plan-usage tables under provider `copilot`, with the same schedule as Claude/Codex (first poll after 10 s, every 5 min, backoff 5→10→20→30 min) and lockfile `.plan-usage-copilot.lock`;
 2. otherwise none: `PlanUsage` is not implemented, `Caps.Quota=false`, and D's classifier still types rate limits with their reset text, so routing and the chat show "rate limited until …".
 
 Per-run credits (`totalNanoAiu`, premium-request cost) go to the LLM usage ledger from D whichever source wins — that is spend, not remaining quota.
@@ -104,7 +155,12 @@ Per-run credits (`totalNanoAiu`, premium-request cost) go to the LLM usage ledge
 
 **Scope:** chat, briefings, digests and every other app-wide AI role can run on Copilot (D5).
 
-**Design.** The module hands acpkit its command (`copilot --acp`), its auth choice (none: a signed-out `session/new` refusal is classified as `signed_out`), its usage hook (0.6) and its failure classifier (0.8). Per-call MCP servers go in `session/new` (stdio). The client declares `interactive:false` unless 0.6 shows automation clients are billed or limited differently, in which case the owner is asked before shipping. Model list and effort come from `configOptions` (0.6); the model picker in Settings uses the existing `ai.providers.copilot.models.light|strong` keys. Hand-written, because phase 0 does not make them generic: providers registry row (Kind `cli`, Subscription, ReportName/ReportOption), caps row (17 keys), transport constructor, `cmd/transport_wiring.go` wiring, diagnostics report name, transporttest rows and goldens. Policy allow-list and the Swift catalog come from W6/W9. Not a fallback peer (P7).
+**Design.** The module hands acpkit its command (`copilot --acp`), its auth choice (none: a signed-out `session/new` refusal is classified as `signed_out`), its usage hook (0.6), its failure classifier (0.6/0.8) and, for background roles, the private `COPILOT_HOME` of P9. Per-call MCP servers go in `session/new` (stdio); `--disable-builtin-mcps` on every call. The client declares `interactive:false` unless 0.6 shows automation clients are billed or limited differently, in which case the owner is asked before shipping. Model list and effort come from `configOptions` (0.6); the model picker in Settings uses the existing `ai.providers.copilot.models.light|strong` keys. Hand-written, because phase 0 does not make them generic: providers registry row (Kind `cli`, Subscription, ReportName/ReportOption), caps row (17 keys), transport constructor, `cmd/transport_wiring.go` wiring, diagnostics report name, transporttest rows and goldens, `config.KnownAIProvider` if still literal. Policy allow-list and the Swift catalog come from phase-0 Tasks 7 and 10. Not a fallback peer (P7).
+
+**v1 limits (D).**
+- Isolated batch: only under P9's private `COPILOT_HOME`; if 0.6 shows it loses the sign-in, background roles refuse Copilot (`isolation_unavailable`) and the owner decides in a new round before C7 merges. Never silently run with the global `~/.copilot` config.
+- Mid-turn input: `_session/steering` only if 0.6 shows it on `copilot --acp`; otherwise `Caps.LLM` declares mid-turn input unsupported and a chat line typed during a turn waits for the turn's end (today's behaviour for a provider without it).
+- PDFs only as embedded context; no Slack Live.
 
 **Task.** C7.
 
@@ -112,28 +168,32 @@ Per-run credits (`totalNanoAiu`, premium-request cost) go to the LLM usage ledge
 
 Drawn from the real views (`OnboardingAgentSection.swift`, `SystemSettings+Workbench.swift`, `ProviderSettings.swift`) and their committed shots; see the mockup. No new control is added.
 
-- **Onboarding, Goals step, "AI agent" section.** The tiles come from the registry rows with both roles (P5), in registry order, laid out in today's two-column grid style of the goal cards so a third tile fits. Status lines, the setup panel (install steps, "Check again", sign-in terminal, "Choose the executable…") and their copy come from the row's `setup`/`copy` data (W8/W9), so Copilot needs no Swift branch. The section's subtitle "Chat, briefings and Workbench run on it" and the save order (`workbench.default_agent`, then `ai.provider` last) stay. "Choose the executable…" writes `agents.copilot.path` (W9's key).
-- **Settings → System → Workbench → Default Agent.** The menu lists every harness with a session agent (W9 replaces `AgentKind.allCases`); Copilot appears after C4.
-- **Settings → System → AI → Preferred provider.** Already data-driven from `ai models --json`; Copilot appears after C7. No reserve section for Copilot by default (P7).
-- **New session / Work on It menus.** `AgentChoicePresentation` lists harnesses from the registry with the row's not-installed hint (W9).
+- **Onboarding, Goals step, "AI agent" section.** The tiles come from the registry rows with both roles (P5), in registry order, in the two-column grid **built by OpenCode's U1** (this spec adds no layout). Status lines, the setup panel (install steps, "Check again", sign-in terminal, "Choose the executable…") and their copy come from the row's `setup`/`copy` data (phase-0 Tasks 9/10), so Copilot needs no Swift branch. The section's subtitle "Chat, briefings and Workbench run on it" and the save order (`workbench.default_agent`, then `ai.provider` last) stay. "Choose the executable…" writes `agents.copilot.path`. Preselection is unchanged: the configured agent, else the first ready in registry order, so an owner with Claude ready lands on Claude (D3).
+- **Settings → System → AI → Preferred provider.** Already data-driven from `ai models --json`; Copilot appears after C7. The CLI path field ("Copilot CLI path") writes `agents.copilot.path` (phase-0 Task 10 made it per id). No Reserve section for Copilot by default (P7).
+- **Settings → System → Workbench → Default Agent.** The menu lists every harness with a session agent (phase-0 Task 10 replaced `AgentKind.allCases`); Copilot appears once C4's rows exist. The path field below it follows the rule of OpenCode's/agy's U1: it shows only when Settings → AI shows no path field for the default agent, i.e. for a default agent other than the preferred provider; for Claude and Codex the result is today's.
+- **New session / Work on It menus.** `AgentChoicePresentation` lists harnesses from the registry with the row's not-installed hint (phase-0 Task 10).
 
-Copilot-specific work here is only C8: the two-column tile layout once there are more than two tiles, the "both roles" filter, the copy that today literally names "Claude Code or Codex CLI", and shot fixtures for the four mockup scenes (`DesignShotCatalog`, light and dark).
+Copilot-specific work here is only C8: Copilot statuses in `OnboardingAgentShotFixtures`, shot scenes for the four mockup scenes (`DesignShotCatalog`, light and dark), and Copilot cases in the Swift tests below. Because A and D merge together (P1), Copilot always has both roles when it is registered; the "both roles" filter itself is OpenCode U1's and is tested there with a fake LLM-less row.
 
 ## Failure modes (every new path)
 
 | Path | Failure | Behaviour | Test |
 |---|---|---|---|
-| Launch | `copilot` not found | Not-found card with reason `copilot_not_found` and the install recipe | `TestCopilotLaunchNotFound` (C2) |
-| Launch | Signed out | TUI shows its login line; status probe reports SignedOut; onboarding/settings show "Installed · not signed in" | `TestCopilotAuthStatusProbe` with a fake binary per exit code (C1) |
+| Setup | `AuthStatus` probe times out or machine offline | 10 s timeout, process group killed → AuthUnknown; onboarding/settings show "Check failed" + Check again, never "signed in" by guess | `TestCopilotAuthStatusProbe` (fake binary: exit 0, auth exit, other exit, hang) (C1); `OnboardingAgentChoiceTests.copilotCheckFailed` (C8) |
+| Launch | `copilot` not found | Not-found card with reason `copilot_not_found` and the install recipe; no row created | `TestCopilotLaunchNotFound` (C2) |
+| Launch | Signed out | TUI shows its login line; status probe reports SignedOut; onboarding/settings show "Installed · not signed in" | `TestCopilotAuthStatusProbe` (C1) |
 | Launch | Classic `GITHUB_TOKEN` in env overrides login | Auth failure message names the variable (P8) | `TestCopilotSignedOutNamesTokenVar` (C7) |
+| Launch | Per-launch MCP config write fails part-way | Temp file + rename; on failure the launch is refused with the error, no session started (never a session without its MCP); the temp file is removed | `TestCopilotMCPConfigAtomicWrite` with injected rename failure (C2) |
+| Session | Deleted, or ended | Its `copilot-mcp-<session>.json` is removed with the row; leftovers older than any live row are removed by `workbench cleanup` | `TestCopilotMCPConfigRemovedOnDelete`, `TestCopilotMCPConfigOrphanCleanup` (C2) |
 | Session | Host closes (app quits) mid-turn | TUI keeps running in its terminal like Claude; hooks keep writing the row through the CLI; on relaunch the row is re-attached by session id | `TestCopilotSessionReattachBySessionID` (C2) |
 | Session | Restart / resume | `--resume <uuid>`; the feed reader continues from its stored offset | `TestCopilotResumeArgv`, `TestCopilotFeedResumeOffset` (C2, C3) |
 | Hook | `watchtower` binary missing or crashes | `|| true` + exit 0: Copilot allows the tool (P3); no row update | `TestCopilotHookCommandAlwaysExitsZero` (renders the hook file and runs it with a missing binary) (C2) |
 | Hook | Not launched by Watchtower (no env var) | No-op, exit 0, no output | `TestCopilotHookNoopOutsideWatchtower` (C2) |
 | Hook | DB write lock busy past the hook budget | Exit 0 allow; counted by lockmetrics; state catches up on the next event | `TestCopilotHookBusyAllows` (C2) |
-| Hook | Claude hook from `.claude/settings.json` fires on a Copilot row | No-op (P4) | `TestClaudeHookNoopOnForeignRow` (C2) |
+| Hook | `agentStop` cannot block (0.2) | Ask guard records only; cell declared unsupported | `TestCopilotAskGuardStopSignal` (golden of the stdout JSON) or conformance `askguard_stop` declared (C2) |
+| Hook | Claude hook from `.claude/settings.json` fires | Copilot row → no-op; no row / `claude` row / lookup fails → today's behaviour (P4) | `TestClaudeHookNoopOnForeignRow`, `TestClaudeHookNoRowRunsAsToday`, `TestClaudeHookClaudeRowRunsAsToday`, `TestClaudeHookLookupFailsRunsAsToday` (C2) |
 | Hook file | Write fails part-way | Temp file + rename; old file stays intact | `TestCopilotHookFileAtomicWrite` with injected rename failure (C2) |
-| Hook file | Watchtower uninstalled | File stays but every command is `|| true`, so Copilot is unaffected; `workbench cleanup`/uninstall removes it | covered by `TestCopilotHookCommandAlwaysExitsZero` + `TestCopilotRemoveHookFile` (C2) |
+| Hook file | Watchtower uninstalled | File stays but every command is `|| true`, so Copilot is unaffected; `workbench cleanup`/uninstall removes it | `TestCopilotHookCommandAlwaysExitsZero` + `TestCopilotRemoveHookFile` (C2) |
 | Feed | Last line partial while a turn runs | Reader stops at the last newline, re-reads from there | `TestCopilotFeedPartialLine` (C3) |
 | Feed | Unknown event type (Copilot auto-updated) | Skipped, counted, version recorded; golden fails only on known types changing | `TestCopilotFeedUnknownEventSkipped` (C3) |
 | Feed | Transcript missing | Empty feed with a reason, no crash | `TestCopilotFeedMissingFile` (C3) |
@@ -141,8 +201,12 @@ Copilot-specific work here is only C8: the two-column tile layout once there are
 | Plan usage | Read-out fails or unparseable | Backoff, reason code stored, child output discarded | `TestCopilotPlanUsageBackoff`, `TestCopilotPlanUsageNoChildOutputStored` (C6) |
 | LLM | Child dies mid-turn | acpkit `transport_crashed`; next call starts a new `session/new` | acpkit fake-agent scenario `crash` with the Copilot row (C7) |
 | LLM | Host closes | Context cancel kills the process group | acpkit reaping test with the Copilot row (C7) |
+| LLM | Signed out mid-run (token revoked, seat removed) | Typed `auth` failure, no browser opened from a background role; the chat shows "Sign in to Copilot CLI" (+ P8 variable name) | `TestCopilotClassifyFailure` auth golden (C7) |
 | LLM | Rate limited | Typed quota failure with reset text | `TestCopilotClassifyRateLimit` over all 0.8 messages (C7) |
+| LLM | Private `COPILOT_HOME` loses the sign-in or is rejected by a new version (P9) | Background call fails typed `isolation_unavailable`; never retried with the global config | `TestCopilotIsolatedHomeRequired` (C7) |
 | Picker | Save fails after `workbench.default_agent` | Today's save-error banner; `ai.provider` not written (it is last) | existing `onboarding-agent-save-error` shot + `OnboardingGoalsModelTests` row for a copilot pick (C8) |
+| Picker | Settings save of Default Agent = Copilot while Copilot is signed out or its binary is gone | Saved as today (Settings does not gate on status, same as Claude/Codex); the next session launch shows the not-found card or the TUI's login line; the picker row shows the not-installed hint | `SystemSettingsWorkbenchTests.testDefaultAgentCopilotSavedWhenNotInstalled` (C8) |
+| Older app meets a `copilot` row | Desktop or phone without the module | parent spec P1: "unknown agent copilot", never run on Claude | `TestHARNESS02_UnknownIDNeverFallsBack`, `AgentRegistryUnknownTests` (fixtures gain `copilot`) (C4) |
 
 ## Writers of the same data and who wins
 
@@ -150,8 +214,9 @@ Copilot-specific work here is only C8: the two-column tile layout once there are
 |---|---|---|
 | `terminal_sessions` row of a Copilot session | launcher (create), Copilot hook handler (state), Claude legacy hooks (must not) | Hook handler is the only state writer after create; Claude hooks no-op on the row (P4); hook events apply in arrival order like Claude's |
 | `~/.copilot/hooks/watchtower.json` | WorkbenchSetup in the Desktop and in the CLI | Content is deterministic from the binary path; atomic rename, last writer wins with the same content. Other files in `~/.copilot/hooks/` are never touched |
-| Per-launch MCP config file | launcher of that session only | One writer, file named by session id |
-| `workbench.default_agent`, `ai.provider`, `agents.copilot.path` | onboarding save, Settings save bar, `watchtower config set` | Last write wins (today's ConfigService behaviour); onboarding writes `ai.provider` last |
+| Per-launch MCP config file | launcher of that session (create), session delete and `workbench cleanup` (remove) | One creator, file named by session id; remove only when the row is gone |
+| Private `COPILOT_HOME` (P9) | the Copilot ACP path for background roles only | One folder, created on first use; Copilot itself writes its state there; Watchtower never copies the owner's `~/.copilot` into it |
+| `workbench.default_agent`, `ai.provider`, `agents.copilot.path` | onboarding save, Settings save bar, `watchtower config set` | Last write wins under the config writer lock (today's ConfigService behaviour); onboarding writes `ai.provider` last |
 | Copilot plan-usage rows | plan-usage poller under `.plan-usage-copilot.lock` | One writer at a time; a second process skips the round |
 | `llm_calls` rows for Copilot | each transport call | Append-only, no race |
 | `agentlogdb` Copilot rows | importer under the existing importer lock | Idempotent by (session id, offset) |
@@ -159,78 +224,110 @@ Copilot-specific work here is only C8: the two-column tile layout once there are
 
 ## Guard tests touched
 
-Grepped `docs/inventory/` and `Test<Module>NN_` for the files Copilot touches. Assumes phase 0 (W5–W11) is merged; rows marked "phase 0" are fixed there, not here.
+Grepped `docs/inventory/` and the tests that read the files Copilot touches, on the umbrella at 862d661f1. Phase-0 Tasks 5–11 make many lists data-driven; each row says what this spec's task does **if the list is still literal when the task starts**. No assertion is relaxed: every fix adds the `copilot` row or regenerates a golden; a guard that must change its meaning goes to the owner first.
 
-| Guard | Breaks? | Fix |
+**Required imports.** `_ "watchtower/internal/harness/copilot"` into `internal/harness/all/all.go` (after OpenCode and agy, in the parent spec's order), into every `register_test.go` that imports the codex module, and into `internal/transporttest/adapters_test.go` and `matrix_test.go` (C1).
+
+| Guard (file) | Breaks with `copilot`? | Fix — task |
 |---|---|---|
-| `transporttest/registry_test.go` `TestLLMTRANSPORT01_SessionHarnessComplete` | yes until C4 adds the copilot rows (provider, caps JSON + Kit copy + phone caps, adapter, suite row, goldens, devpack install of every HookSpec) | add the rows; no assertion change |
-| `TestLLMTRANSPORT01_LLMHarnessComplete`, `providers/completeness_test.go` `CapsTableMatchesRegistry`, `providers/registry_test.go` `SubscriptionRowsComplete`, `transport/transport_test.go` `ConstructorsCoverRegistry`, `cmd/transport_wiring_test.go` `WiringCoversRegistry` | yes until C7 adds the LLM rows | add the rows (C7) |
-| `transporttest/guard_test.go` LLMTRANSPORT-01 name scanner (`adapterDirs`, `transportNames`) | yes: `internal/harness/copilot` is scanned as a consumer | phase 0 sets `adapterDirs` to `internal/harness/*` (owner-approved in the harness-modules review); if not yet, C1 adds `internal/harness/copilot` — **owner approval**, per `docs/inventory/llm-transport.md` |
-| `cmd/ai_models_test.go` `TestAIModels_JSONCarriesCapabilities` (`require.Len(parsed.Providers, 3)`, golden `ai_models_capabilities.json`) | yes in C7 | count from the registry instead of a literal (same assertion: every provider present) and `-update` the golden — **listed for owner review** |
-| `diagnostics/lines_config_test.go:400` `TestDiagnostics_ProviderNamesPinned` | yes in C7 | add the pinned `copilot` report name and constant |
-| `devpack/workbench_watchman_guard_test.go` `TestWATCHMAN05` (allowlist of files spelling `workbench watchman-guard`) | yes if the copilot hook file names the guard command | phase 0 generalises it to "any module's session file"; otherwise C2 adds `internal/harness/copilot/session.go` — same assertion |
-| `tuning/tools_skills_test.go:558` `TestSkillKinds_EveryAgent` | yes in C4 | add copilot skill folders |
-| `llmusage/leaves_test.go` `TestLLMUSAGE01_LeavesRecord` | yes for any unrecorded exec leaf (C1 auth probe, C6 read-out) | the probes are non-LLM exec leaves: add them to `knownNonLLMExec` with a reason; the ACP call records through acpkit |
-| `daemon/bgai_spawn_test.go` `modelLeafImports` | silent gap | C7 adds `internal/harness/copilot` (does not fail without it, so it is an explicit step) |
+| `TestAll_RegistersInDisplayOrder` (`internal/harness/all/all_test.go`) | no | add `copilot` to `displayOrder` — C1 |
+| `TestSessionAgent_CapsFixtureMatchesAdapters`, `_AdaptersMatchAgentKindRegistry`, `_PhoneCapsMatchKitFixture` (`sessionagent/adapter_test.go`) | yes until the rows exist | `copilot` row via `make gen-agents`, Kit copy, `phone_caps.json` row per the phone caps table — C4 |
+| `TestSessionPublishesItsPhoneCaps` (`internal/hub/slices/sources/terminal_session_test.go`) | yes once `phone_caps.json` has the row | add a `copilot` session to its ids — C4 |
+| `TestLLMTRANSPORT01_SessionHarnessComplete` (`transporttest/registry_test.go`) | yes: needs provider of the same id, caps, phone row, launch/not-found/wire, suite row + golden, hook install | C4 adds the session rows; the provider row comes in C7, so the test is red on the track branch until C7 and the track merges A+D together (P1) — C4, C7 |
+| `TestLLMTRANSPORT01_LLMHarnessComplete`, `TestLLMTRANSPORT01_CapsTableMatchesRegistry`, `TestRegistry_SubscriptionRowsComplete`, `TestLLMTRANSPORT01_ConstructorsCoverRegistry`, `TestLLMTRANSPORT01_WiringCoversRegistry`, `TestTransportWiring_EveryRegistryIDHasConstructors` | yes | provider row, caps, all four `Subscription` fields, constructors, cmd wiring — C7 |
+| `TestCapabilities_TableMatchesSpec`, `_OneProviderSet`, `_JSONKeysPinned`, `TestCaps_ChatGateOnlyClaude`, `TestCaps_ConnectColumn` (`providers/capabilities_test.go`) + `config.KnownAIProvider` (`cmd/config.go`, `providers/policy.go`) | yes (want-maps per id) | `copilot` want-map rows (chat gate false, connect column per caps); `KnownAIProvider` from the registry or a `copilot` entry — C7 |
+| `TestLLMTRANSPORT01_NoTransportNamesOutsideAdapters`, `_BaselineOnlyShrinks` (`transporttest/guard_test.go`) | only if module code compares names | `adapterDirs` is `internal/harness/*` since phase-0 Task 2 (owner-approved); retired in Task 11 — none |
+| `TestTransportSuite_*` (`caps_test.go`, `sessions_test.go`, `matrix_test.go`) | yes after new rows | rows + `-update`; golden diff limited to `copilot` lines — C4, C7 |
+| `TestAIModels_JSONShape`, `_JSONCarriesCapabilities` (`cmd/ai_models_test.go`, `require.Len(parsed.Providers, 3)`) | yes | count from the registry instead of a literal (same assertion: every provider present) and `-update` regenerates `ai_models_capabilities.json` — **listed for owner review** — C7 |
+| `TestDiagnostics_ProviderNamesPinned` (`diagnostics/lines_config_test.go`), `TestDiagnostics_FormOptions` (`cmd/diagnostics_test.go`) + `.github/ISSUE_TEMPLATE/bug_report.yml` | yes | pinned `copilot` report name + constant, report option in the form and the template — C7 |
+| `TestConfigSet_DefaultAgentIsValidated` (`cmd/config_test.go`), `TestMCPWorkbenchMode_AgentFlagLabelsComments` (`cmd/mcp_test.go`) | yes if the agent list text is literal | text from the registry (OpenCode's S1 makes it data; then none) — C4 |
+| `TestPolicy02_SharedFixture` (`internal/policy/policy_test.go`) + Swift `ManagedPolicyTests` | when the fixture changes | `copilot` cases in `internal/policy/testdata/policy_cases.json` (allowed, forbidden by policy) — C7 |
+| `TestPolicyKeys_JSONEqualsDocsFile` (`cmd/policy_keys_test.go`) | yes once the effect text names Copilot | `-update` regenerates `docs/mdm/keys.json` — C7 |
+| `TestAIBackground_ConsentTextSharedGolden` (`cmd/ai_background_test.go`) + Swift `BackgroundAIConsentCopyTests`, `BackgroundAIConsentTests` | no | add a `copilot` case; with P9's refuse branch, its "not available for background tasks" line too — C7 |
+| `TestBGAI02_HarnessModulesAreBanned`, `TestBGAI01_EveryDaemonSpawnSetsOrigin` (`daemon/bgai_spawn_test.go`), `modelLeafImports` | the poller's read-out is a daemon spawn | sets the origin like Codex's plan-usage read — C6; `internal/harness/copilot` in `modelLeafImports` if the list is literal — C7 |
+| `TestLLMUSAGE01_LeavesRecord` (`llmusage/leaves_test.go`) | yes for non-LLM execs (`--version`, auth probe, plan read-out) | each in `knownNonLLMExec` with its reason — C1, C6; the ACP call records through acpkit |
 | `hub/bgai_boundary_test.go` | no (bans `internal/harness/` generically) | — |
-| `sessionagent/adapter_test.go` (:95, :153, :170, :186, :234) | yes until C4 rows exist | rows; no assertion change |
-| Kit `AgentSessionCapabilitiesTests` (:29 `["claude","codex"]`, :70 knownValues) | phase 0 (W9) rewrites to decode the registry; if not, C4 | no relaxing: the set is compared to the generated table |
-| Desktop `AgentKindRegistryTests`, `AgentSessionCapsTests`, `ProviderCatalogRegistryTests`, `AIProviderTests`, `LLMTransportGuardTests` | phase 0 (W9) | — |
-| Kit `PermissionAllowRuleTests`, `ActionOutboxTests`, `GoHubInteropTests` (`*_not_found`) | no: phase 0 adds generic `agent_not_found{kind}`; `copilot_not_found` is a new accepted value | add a copilot case (extend, not relax) in C2 |
-| `inventory/guard_test.go` | no for new tests; yes if a new inventory entry names a missing test | C9 adds Copilot twins of FEED-01, AGENTLOG-*, WATCHMAN05 references only once their tests exist |
-| `TestHARNESS03_*` / `HarnessNameGuardTests` (W10) | no if the name stays inside the module | — |
+| PLANUSAGE-01 `TestPlanUsage01_*` (`claude/usage_test.go`, `planusage/browserkeychain_test.go`) | no (Claude names only) | Copilot analogue `TestCopilotPlanUsage_NoTokenRead` (static scan: no keychain read, no `*_TOKEN` value read, no HTTP to Copilot's API) — C6 |
+| PLANUSAGE-02 `TestPlanUsage02_ChildOutputNeverPersisted` (`planusage/poller_test.go`) | no (Claude reader) | analogue `TestCopilotPlanUsageNoChildOutputStored` — C6 |
+| PLANUSAGE-03 `PlanUsageNoticePolicyTests.testPlanUsage03_OneNoticePerWindow` | no (keys `<kind>\|<limit_key>\|<resets_at>`) | a case with a `copilot:weekly` bucket — C6 (only on the read-out branch) |
+| PROJ-04 `TestProj04_*` (`devpack/workbench_state_hooks_test.go`, `skill_symlink_test.go`) | no (per-harness files; Copilot installs nothing in the folder) | analogue `TestProj04_CopilotHookFileKeepsOtherHookFiles` (other files in `~/.copilot/hooks/` untouched) — C2 |
+| WATCHMAN-01 `TestWATCHMAN01_HardLimitsDeniedWhileArmed` (`cmd/workbench_watchman_guard_test.go`) | no | a Copilot case through `preToolUse` deny JSON if 0.2 proves it; else `TestWatchmanRefusesToArmCopilotWithoutDeny` — C2 |
+| WATCHMAN-05 `TestWATCHMAN05` (`devpack/workbench_watchman_guard_test.go`) | yes if its installer allow-list is literal | add `internal/harness/copilot/hooks_file.go` (phase-0 makes it "any module's installer": then none) — C2 |
+| PROJ-07 `TestProj07_*`, PROJ-13 `TestProj13_*`, PROJ-11 `TestHookCwdTable`, `TestHookLegacyCommandAliases`, Claude hook goldens | must stay unchanged for a `claude` row and for no row (P4) | no edit; Copilot payload cases added beside them through the generic handler; a `copilot` row in `TestHookCwdTable` if the table is per agent — C2 |
+| FEED-01 `TestFeed01_ReaderLeavesTranscriptUntouched` family (`sessionfeed/feed_test.go`, `harness/codex/feed_rollout_test.go`) | no | analogue `TestFeed01_CopilotReaderLeavesTranscriptUntouched` — C3 |
+| `TestCOACH01_*` (`coach/coach01_test.go`, `workbenchgit/publish_test.go`) | no with phase-0's neutral destinations | Copilot proposals use them; a Copilot case in `TestCOACH01_NothingAppliedWithoutAccept` — C4 |
+| `TestSkillKinds_EveryAgent` (`tuning/tools_skills_test.go`) | yes | Copilot skill folders — C4 |
+| `sessionagent/adapter_test.go` other cases | yes until C4 rows exist | rows; no assertion change — C4 |
+| Kit `AgentSessionCapabilitiesTests`, Desktop `AgentKindRegistryTests`, `AgentSessionCapsTests`, `ProviderCatalogRegistryTests`, `AIProviderTests`, `LLMTransportGuardTests` | phase-0 Task 10 rewrites them to decode the registry; if a literal is left, C4/C7 | additions only — C4, C7 |
+| Kit `WorkbenchMirrorFixtureTests.testOpenWireValuesAreFrozen` | yes (frozen wire list) | add wire `copilot` and `copilot_not_found` (additions only) — C4 |
+| Kit `PermissionAllowRuleTests`, `ActionOutboxTests`, `GoHubInteropTests` (`*_not_found`) | no: phase-0 Task 9 adds generic `agent_not_found{kind}` | add a copilot case (extend, not relax) — C2 |
+| `OnboardingAgentChoiceTests` (+ `OnboardingAgentProbesTests`, `OnboardingAgentPathConfigTests`, `OnboardingAgentCheckTests`) | after OpenCode U1 they take statuses from the registry | the helper gains a `copilot` status with default "not installed", so today's cases keep their meaning; Copilot cases: ready, signed out, not installed, check failed, Claude still preselected — C8 |
+| `SystemSettingsWorkbenchPathTests` (new in OpenCode U1) | no, if U1's rule is the one above | Copilot case: default Copilot, preferred Claude → shown; default = preferred Copilot → hidden — C8 |
+| `SystemSettingsWorkbenchTests` (new) | — | Default Agent lists Copilot (session agent); Preferred provider lists it only with the LLM row (a fake A-only row is listed in Default Agent and not in Preferred provider); `testDefaultAgentCopilotSavedWhenNotInstalled` — C8 |
+| `testOnboardingAgentShotsRender` (`Tests/DesignShots/`) | no (blank check), but Copilot would show "Checking…" | fixtures get `copilot` statuses; the mockup's scenes — C8 |
+| `inventory/guard_test.go` `TestInventoryGuardsResolveGo/Swift` | no for new tests; yes if a new inventory entry names a missing test | C9 adds Copilot references only once their tests exist |
+| `TestHARNESS03_*` / `HarnessNameGuardTests` (phase-0 Task 11) | no if the name stays inside the module | — |
 
-## Parity contract (harness-modules D7)
+Inventory files whose entries point at the guards above, names unchanged: `harness.md`, `llm-transport.md`, `policy.md`, `background-ai.md`, `plan-usage.md`, `coach.md`, `watchman.md`, `session-feed.md`, `workbench.md`.
 
-Workbench: install/update/not-found — same (C1, C2) · sign-in status — probe instead of a status command (C1) · launch with brief — same · app-chosen id + resume — same (`--session-id`) · live status — same from hooks (C2) · workbench MCP per session — same (`--additional-mcp-config`) · ask guard stop hook — **same if 0.2 shows `agentStop` can block; otherwise not supported, recorded here after C0** · typing into the terminal — same after 0.4 · workchat feed + phone chat — same (C3) · subagent markers — same (`subagentStart/Stop`) · session model + picker — same (`--model`) · permission card / approval mode — same (`PermissionRequest`, allow/deny rules) · analytics, coach, session report — same after B (C5) · skills/instructions pack — same (C4) · multi-folder sessions and sub-sessions — same (`--add-dir` for extra folders).
-LLM: model list + effort — from `configOptions` (C7) · streaming + tool events + MCP tools — acpkit · images — yes (`image:true`), PDFs — embedded context only · chat gate per tool call — acpkit permission gate · sandboxed read-folder — allow/deny path rules · isolated batch — `--disable-builtin-mcps`, no hooks file applies outside Watchtower launches, but `~/.copilot` MCP config still loads: **gap, recorded** · warm session, interrupt, mid-turn input — acpkit + `_session/steering` · usage ledger — credits per run (C7) · typed failures — C7 · plan limits with reset times — C (P6) · consent text and policy allow-list — W6 data + C7 row.
+## Parity contract (parent spec D7)
+
+Workbench: install/update/not-found — same (C1, C2) · sign-in status — probe instead of a status command (C1) · launch with brief — same · app-chosen id + resume — same (`--session-id`) · live status — same from hooks (C2) · workbench MCP per session — same (`--additional-mcp-config`) · ask guard stop hook — **same if 0.2 finds a block output for `agentStop`; otherwise declared gap, owner decides in a new round** · Watchman guard — same if 0.2 proves `preToolUse` deny, else Watchman refuses to arm a Copilot session · typing into the terminal — same after 0.4 · workchat feed + phone chat — same (C3) · phone permission answer — per the phone caps table · phone Interrupt / input while working — off (gap, like Codex) · subagent markers — same (`subagentStart/Stop`) · session model + picker — same (`--model`) · permission card / approval mode — same (`PermissionRequest`, allow/deny rules) · analytics, coach, session report — same after B (C5), Watchtower sessions only · skills/instructions pack — same (C4) · multi-folder sessions and sub-sessions — same (`--add-dir` for extra folders).
+LLM: model list + effort — from `configOptions` (C7) · streaming + tool events + MCP tools — acpkit · images — yes, PDFs — embedded context only · chat gate per tool call — acpkit permission gate · sandboxed read-folder — allow/deny path rules · isolated batch — P9 · warm session, interrupt — acpkit; mid-turn input — `_session/steering` if 0.6 shows it, else declared · usage ledger — credits per run (C7) · typed failures — C7 · plan limits with reset times — C (P6) · consent text and policy allow-list — phase-0 Task 7 data + C7 row.
 
 ## adding-a-harness.md coverage
 
 | Checklist item | Task |
 |---|---|
-| Session 1 agentkind registry | module view (W6), C4 |
+| Session 1 agentkind registry | module view (phase-0 Task 7), C4 |
 | Session 2 module package, `harness.Register`, import in `all` | C1 |
-| Session 3 caps row in `agent_capabilities.json`, Kit byte copy, `phone_caps.json`, `analytics:false` until B | C4 (generated by W8), flipped in C5 |
+| Session 3 caps row in `agent_capabilities.json`, Kit byte copy, `phone_caps.json`, `analytics:false` until B | C4 (generated by phase-0 Task 9's `make gen-agents`), flipped in C5 |
 | Session 4 HookSpecs | C2 |
 | Session 5 launch command, not-found reason/message, wire value | C2 |
-| Session 6 `terminal_sessions.kind` CHECK | none: W7 opens it |
-| Session 7 LLM provider of the same id | C7 (A alone registers the provider row without the LLM facet only if `TestLLMTRANSPORT01_SessionHarnessComplete` requires it; then the row carries `Caps.LLM` empty — decided in C4 against the test) |
+| Session 6 `terminal_sessions.kind` CHECK | none: phase-0 Task 8 drops it; C1 checks the kind validator accepts `copilot` |
+| Session 7 LLM provider of the same id | **C7, and A and D merge together.** `TestLLMTRANSPORT01_SessionHarnessComplete` requires `providers.IDs()` to contain every agent kind, and a provider row without a constructor fails `TestLLMTRANSPORT01_ConstructorsCoverRegistry`/`WiringCoversRegistry`; a provider row with empty `Caps.LLM` would be a stub the registry rejects (`TestHARNESS01_RegisterRejectsCapsFacetMismatch`). So C1–C4 live on the track branch with `SessionHarnessComplete` red until C7, and the track merges into the umbrella only when C1–C4 and C7 are all green |
 | Session 8 transporttest session row + `-update` | C4 |
-| Session 9 Swift AgentKind/adapter/knownValues/AgentSetup + tests | W9 makes them data; C8 only shot fixtures and copy |
+| Session 9 Swift AgentKind/adapter/knownValues/AgentSetup + tests | phase-0 Task 10 makes them data; C8 only fixtures, shots and test cases |
 | LLM 1 providers registry + Subscription | C7 |
 | LLM 2 caps row | C7 |
 | LLM 3 transport constructor + `cmd/transport_wiring.go` | C7 |
 | LLM 4 failure classifier | C7 |
-| LLM 5 policy + Swift twin `policy_cases.json` | W6 data + C7 fixture row |
+| LLM 5 policy + Swift twin `policy_cases.json` | phase-0 Task 7 data + C7 fixture row |
 | LLM 6 transporttest rows + golden | C7 |
-| LLM 7 `ai models --json`, catalog, `-update` | C7 (Swift side data-driven by W9) |
+| LLM 7 `ai models --json`, catalog, `-update` | C7 (Swift side data-driven by phase-0 Task 10) |
 | Completeness commands | each task's verify list |
 
 ## Promises → tasks → tests
 
 | Promise | Task | Test |
 |---|---|---|
-| Unverified facts captured before code; spec amended on contradiction | C0 | `CAPTURE.md` + fixtures reviewed in C0's ask |
-| Copilot installs, is found, and reports sign-in without a status command | C1 | `TestCopilotAuthStatusProbe`, `TestCopilotBinaryOverride` |
-| Workbench session launches with the app's id, MCP and brief; resumes | C2 | `TestCopilotLaunchArgvGolden`, `TestCopilotResumeArgv`, transporttest session row |
-| Hooks never block the owner's Copilot (P2, P3) | C2 | `TestCopilotHookCommandAlwaysExitsZero`, `TestCopilotHookNoopOutsideWatchtower` |
-| Claude hooks do not corrupt Copilot rows (P4) | C2 | `TestClaudeHookNoopOnForeignRow` |
-| Live status, permission wait, watchman guard | C2 | session suite scenarios on the copilot row |
-| Workchat feed and phone chat | C3 | `TestCopilotFeedGolden`, partial-line/unknown-event/missing tests |
-| Coach, skills, registry rows complete | C4 | `TestLLMTRANSPORT01_SessionHarnessComplete`, `TestSkillKinds_EveryAgent` |
-| Analytics | C5 | `TestCopilotImportGolden`, `TestCopilotImportIdempotent`, session-analytics scenario |
-| Plan limits through the CLI only, or explicitly none (P6) | C6 | `TestCopilotPlanUsageParse`, `TestCopilotPlanUsageNoChildOutputStored`, `TestCopilotPlanUsageBackoff` (or `TestCopilotQuotaCapsOff` if none) |
-| Whole app runs on Copilot (D5) | C7 | `TestLLMTRANSPORT01_LLMHarnessComplete`, acpkit scenarios with the copilot row, `TestCopilotClassifyRateLimit` |
+| Unverified facts captured before code; spec amended on contradiction; captures redacted | C0 | `CAPTURE.md` + fixtures reviewed in C0's ask, `TestCopilotGoldensRedacted` |
+| Copilot installs, is found, and reports sign-in without a status command | C1 | `TestCopilotAuthStatusProbe`, `TestCopilotBinaryOverride`, `TestAll_RegistersInDisplayOrder` |
+| Workbench session launches with the app's id, MCP and brief; resumes; MCP file atomic and cleaned up | C2 | `TestCopilotLaunchArgvGolden`, `TestCopilotResumeArgv`, `TestCopilotMCPConfigAtomicWrite`, `TestCopilotMCPConfigRemovedOnDelete`, `TestCopilotMCPConfigOrphanCleanup`, transporttest session row |
+| Hooks never block the owner's Copilot (P2, P3) | C2 | `TestCopilotHookCommandAlwaysExitsZero`, `TestCopilotHookNoopOutsideWatchtower`, `TestCopilotHookBusyAllows` |
+| Ask-guard stop signal, or a declared gap | C2 | `TestCopilotAskGuardStopSignal` or conformance `askguard_stop` declared |
+| Claude hooks do not corrupt Copilot rows, and behave as today otherwise (P4, D3) | C2 | `TestClaudeHookNoopOnForeignRow`, `TestClaudeHookNoRowRunsAsToday`, `TestClaudeHookClaudeRowRunsAsToday`, `TestClaudeHookLookupFailsRunsAsToday`; `TestHookLegacyCommandAliases`, PROJ-07/11/13 guards and Claude hook goldens unchanged |
+| Live status, permission wait, Watchman guard | C2 | session suite scenarios on the copilot row, WATCHMAN-01 Copilot case or `TestWatchmanRefusesToArmCopilotWithoutDeny` |
+| Workchat feed and phone chat | C3 | `TestCopilotFeedGolden`, partial-line/unknown-event/missing tests, `TestFeed01_CopilotReaderLeavesTranscriptUntouched` |
+| Facets extended additively, each with its conformance cell | C2–C5 | conformance self-test `TestConformance_UndeclaredGapFails` + `TestConformance_copilot`; claude/codex rows unchanged |
+| Coach, skills, registry rows, phone caps complete | C4 | `TestSkillKinds_EveryAgent`, `TestSessionAgent_PhoneCapsMatchKitFixture`, `TestSessionPublishesItsPhoneCaps`, `testOpenWireValuesAreFrozen` |
+| Analytics of Watchtower sessions only | C5 | `TestCopilotImportGolden`, `TestCopilotImportIdempotent`, `TestCopilotImportSkipsForeignSessions`, session-analytics scenario |
+| Plan limits through the CLI only, or explicitly none (P6) | C6 | `TestCopilotPlanUsageParse`, `TestCopilotPlanUsageNoChildOutputStored`, `TestCopilotPlanUsageBackoff`, `TestCopilotPlanUsage_NoTokenRead` (or `TestCopilotQuotaCapsOff` if none) |
+| Whole app runs on Copilot (D5); session harness complete with the provider row | C7 | `TestLLMTRANSPORT01_LLMHarnessComplete`, `TestLLMTRANSPORT01_SessionHarnessComplete`, acpkit scenarios with the copilot row, `TestCopilotClassifyRateLimit`, `TestCopilotClassifyFailure` |
+| Isolated batch or a typed refusal (P9) | C7 | `TestCopilotIsolatedHomeRequired`, `TestCopilotBackgroundUsesPrivateHome` |
 | Token env names a variable, never reads it (P8) | C7 | `TestCopilotSignedOutNamesTokenVar` |
 | Claude/Codex unchanged (D3) | every task | existing claude/codex conformance rows and goldens unchanged; `TestFallbackDefaultPairOnly` (P7) |
-| Picker in onboarding and Settings | C8 | `OnboardingAgentSection` shot fixtures (4 scenes × light/dark), `OnboardingGoalsModelTests` "LLM-less harness not offered", `make desktop-shots` |
-| Docs | C9 | feature note `docs/features/copilot-harness.md` + README summary, `docs/guide` page update (`go test ./docs/guide`) |
+| Picker in onboarding and Settings | C8 | `OnboardingAgentChoiceTests` Copilot cases, `SystemSettingsWorkbenchPathTests` Copilot case, `SystemSettingsWorkbenchTests`, `OnboardingGoalsModelTests` copilot pick, `DesignShotsTests` scenes (4 × light/dark), `make desktop-shots` |
+| Docs | C9 | feature note `docs/features/copilot-harness.md` + README summary, `docs/guide` page update (`go test ./docs/guide`), adding-a-harness lessons (user-level hook file, Claude hooks in a foreign harness) |
 
-Task dependencies: C0 first (needs the owner's `copilot login`); C1 → C2 → C3 → C4 (A); C5 after C3 (B); C6 after C0 (C); C7 after C1 and W12 (D); C8 after C4 (and shows Copilot in onboarding only after C7); C9 last. C5, C6 and C7 may run in parallel lanes.
+**Order and dependencies (one list).** C0 first (sign-in-free items at once). Then A: C1 → C2 → C3 → C4. Then D: C7 (needs C1, OpenCode K1–K4 and capture 0.6/0.8). **A + D merge into the umbrella together.** Then B: C5 (needs C3; may be built in a parallel lane after C3, merges after A+D). Then C: C6 (needs C0's 0.7 and C1; may run in a parallel lane, merges after A+D). C8 after C4, C7 and OpenCode U1. C9 last.
+
+## Non-goals
+
+- No Qwen Code (D1: deferred, revisit on a new owner ask); no ACP in workbench sessions (D2); no Slack Live; no import of Copilot sessions Watchtower did not start; no read of Copilot's token or HTTP usage endpoint (P6, P8); no Copilot as a default fallback peer (P7); no change to Claude, Codex, Ollama, OpenCode or agy rows, prompts, routing or UI (D3) beyond P4's no-op on a foreign row.
 
 ## Left to the builder
 
 - Exact hook event list (from 0.2) and the feed item mapping (from 0.1).
 - Whether `contextTier` and reasoning effort map to Watchtower's light/strong models or stay Copilot-internal.
-- File split inside `internal/harness/copilot` (mirror the Codex module's files).
+- File split inside `internal/harness/copilot` (mirror the Codex module's files) and the exact signatures of the added facet methods.
