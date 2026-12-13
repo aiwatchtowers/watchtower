@@ -267,7 +267,13 @@ final class AskViewModel {
     /// on its way.
     func adoptRefusedRounds(snapshot: WorkbenchReplicaSnapshot) {
         // An answer to this round already on its way was built without the text: keep the old draft and its row.
-        guard !answerQueued, !answerer.isSending(askID), snapshot.answerRow(askID)?.state != .pending else { return }
+        guard !answerQueued, !answerer.isSending(askID) else { return }
+        // A live overlay with no row: the echo removed the row, the answer is landing.
+        switch snapshot.answerRow(askID)?.state {
+        case .pending: return
+        case nil where snapshot.answerOverlay(askID) != nil: return
+        default: break
+        }
         var seen: Set<Int64> = [askID]
         var previous = snapshot.asks.first { $0.id == askID }?.previousAskID
         while let id = previous, seen.insert(id).inserted, let old = snapshot.asks.first(where: { $0.id == id }) {

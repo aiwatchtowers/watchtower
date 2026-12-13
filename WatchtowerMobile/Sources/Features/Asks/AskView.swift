@@ -71,7 +71,9 @@ struct AskView: View {
     /// the old text waits while that answer is on its way.
     private var adoptionKey: [String] {
         let refused = replica.snapshot.pending.filter { $0.state == .failed && $0.reason == .askNotOpen }.map(\.id)
-        return refused + [replica.snapshot.answerRow(model.askID)?.state.rawValue ?? "none"]
+        let own = replica.snapshot.answerRow(model.askID)?.state.rawValue
+            ?? (replica.snapshot.answerOverlay(model.askID) == nil ? "none" : "landing")
+        return refused + [own]
     }
 
     /// The session whose chat may carry the agent's message before the ask.
