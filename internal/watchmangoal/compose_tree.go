@@ -30,14 +30,16 @@ func renderTree(tree []db.GoalTreeSession, running map[int64]bool, liveErr error
 	}
 	lines = []string{}
 	if liveErr == nil { // sessions the host runs first, so the cut never hides one
+		// A finished or failed session can keep its terminal open: not live.
+		isLive := func(s db.GoalTreeSession) bool { return running[s.ID] && s.State != "finished" && s.State != "failed" }
 		ordered := make([]db.GoalTreeSession, 0, len(tree))
 		for _, s := range tree {
-			if running[s.ID] {
+			if isLive(s) {
 				ordered = append(ordered, s)
 			}
 		}
 		for _, s := range tree {
-			if !running[s.ID] {
+			if !isLive(s) {
 				ordered = append(ordered, s)
 			}
 		}

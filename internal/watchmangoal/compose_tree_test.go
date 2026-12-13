@@ -134,3 +134,24 @@ func TestCompose_SessionTreeStartingHasNoLastTurn(t *testing.T) {
 	assert.Contains(t, lines[0], "[starting]")
 	assert.NotContains(t, lines[0], "last turn")
 }
+
+// A finished session whose terminal is open is not live: it keeps its place.
+func TestCompose_SessionTreeFinishedOpenTerminalNotPromoted(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	fin := newSession(t, d, wb, "claude", target)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'working', finished_at = '2020-01-01 00:00:00' WHERE id = ?`, fin)
+	liveRow := newSession(t, d, wb, "claude", target)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'working', last_active_at = '2020-01-02 00:00:00' WHERE id = ?`, liveRow)
+	for range 30 {
+		newSession(t, d, wb, "claude", target)
+	}
+	live := func(context.Context) (map[int64]bool, error) { return map[int64]bool{fin: true, liveRow: true}, nil }
+	_, prompt, _, err := composeWorkbenchAt(context.Background(), d, goalChat(t, d, target), "t", "Hi", true, testNow, nil, live, t.Logf)
+	require.NoError(t, err)
+	got := dataOf(t, prompt).SessionTree
+	require.Len(t, got, maxTreeLines+1)
+	assert.Contains(t, got[0], fmt.Sprintf("#%d [running]", liveRow))
+	assert.NotContains(t, strings.Join(got, "\n"), fmt.Sprintf("#%d [", fin))
+	assert.Equal(t, "… 2 more", got[maxTreeLines])
+}
