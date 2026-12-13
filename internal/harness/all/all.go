@@ -11,3 +11,7 @@
 // claude (or that the display order must place elsewhere) needs the order
 // pinned by a test when it lands.
 package all
+
+import (
+	_ "watchtower/internal/harness/ollama"
+)

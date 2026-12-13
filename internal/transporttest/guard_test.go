@@ -30,7 +30,7 @@ var adapterDirs = []string{
 	"internal/ai",
 	"internal/codex",
 	"internal/digest",
-	"internal/ollama",
+	"internal/harness",
 	"internal/providers",
 	"internal/sessionagent",
 	"internal/transporttest",

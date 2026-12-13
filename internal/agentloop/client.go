@@ -28,7 +28,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )

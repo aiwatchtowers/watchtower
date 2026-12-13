@@ -15,7 +15,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/tools"
 )
 
