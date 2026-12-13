@@ -113,6 +113,14 @@ var mergeTables = []mergeTable{
 	{table: "permission_requests", column: "workbench_id", op: opMove},
 	{table: "session_messages", column: "workbench_id", op: opMove},
 	{table: "agent_log_sessions", column: "project_id", op: opMove},
+	// The agent bus (00232): posts and wakes re-key; a claim whose key the
+	// surviving bench already holds is dropped (its holder wins); the wake
+	// switch keeps the stricter. channel_cursors is session-keyed and moves
+	// with the sessions.
+	{table: "channel_posts", column: "workbench_id", op: opMove},
+	{table: "session_wakes", column: "workbench_id", op: opMove},
+	{table: "session_claims", column: "workbench_id", op: opDedupe},
+	{table: "workbench_bus_settings", column: "workbench_id", op: opCustom, apply: stricterBusSettings},
 	// Watchman (00198..00207): the twin's items and backtests move with the
 	// sessions they are of; learned state keyed by a unique key keeps the
 	// surviving bench's row on a clash; B's per-source cursors go (they
@@ -337,6 +345,18 @@ func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64)
 		}
 	}
 	return nil
+}
+
+// stricterBusSettings keeps the stricter wake switch: from's "off" lands on
+// into's row, then the dedupe moves a lone from row and drops the rest. No
+// row counts as "on", so a lone from "on" moves and changes nothing.
+func stricterBusSettings(ctx context.Context, tx *sql.Tx, m *merger) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE workbench_bus_settings SET agent_wakes = 'off'
+		WHERE workbench_id = ? AND EXISTS (SELECT 1 FROM workbench_bus_settings f
+			WHERE f.workbench_id = ? AND f.agent_wakes = 'off')`, m.into, m.from); err != nil {
+		return err //nolint:wrapcheck // Merge names the table
+	}
+	return mergeTable{table: "workbench_bus_settings", column: "workbench_id", op: opDedupe}.run(ctx, tx, m)
 }
 
 // run applies t to the merged bench's rows.

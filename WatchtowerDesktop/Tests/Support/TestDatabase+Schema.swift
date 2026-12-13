@@ -2614,7 +2614,7 @@ CREATE TABLE IF NOT EXISTS session_messages (
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT,
     prompt_cleared_at TEXT
-);
+, notice INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS session_outside_touches (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     repo_root  TEXT NOT NULL,
@@ -2882,6 +2882,42 @@ CREATE TABLE IF NOT EXISTS browser_audit (
 CREATE TABLE IF NOT EXISTS browser_sign_ins (
     ask_id     INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS channel_posts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    channel         TEXT NOT NULL,
+    from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    text            TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS channel_cursors (
+    session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    channel    TEXT NOT NULL,
+    last_id    INTEGER NOT NULL,
+    PRIMARY KEY (session_id, channel)
+);
+CREATE TABLE IF NOT EXISTS session_claims (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    note         TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (workbench_id, key)
+);
+CREATE TABLE IF NOT EXISTS session_wakes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    state        TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
+    reason       TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    finished_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS workbench_bus_settings (
+    workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    agent_wakes  TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),
+    updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
@@ -3269,6 +3305,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
+CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
+CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;

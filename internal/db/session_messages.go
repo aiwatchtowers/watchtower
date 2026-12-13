@@ -25,6 +25,9 @@ type SessionMessage struct {
 	// PromptClearedAt is, on a typed_not_submitted row, when the text left
 	// the receiver's prompt; NULL while it may still sit there.
 	PromptClearedAt sql.NullString
+	// Notice marks the deliverer's notice to a sender (00232): it never
+	// wakes a session.
+	Notice bool
 }
 
 // ErrSessionMessageNotPending is a settle or requeue of a message that is
@@ -43,7 +46,7 @@ const (
 )
 
 const sessionMessageCols = `id, workbench_id, from_session_id, to_session_id, kind, text, created_at, state, reason,
-	delivered_at, prompt_cleared_at`
+	delivered_at, prompt_cleared_at, notice`
 
 // InsertSessionMessage queues m (its State, Reason and stamps are ignored;
 // an empty CreatedAt takes the default) and returns its id.
@@ -53,8 +56,8 @@ func (db *DB) InsertSessionMessage(ctx context.Context, m SessionMessage) (int64
 		createdAt = m.CreatedAt
 	}
 	res, err := db.ExecContext(ctx, `INSERT INTO session_messages (workbench_id, from_session_id, to_session_id, kind, text,
-		created_at) VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))`,
-		m.WorkbenchID, m.FromSessionID, m.ToSessionID, m.Kind, m.Text, createdAt)
+		created_at, notice) VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')), ?)`,
+		m.WorkbenchID, m.FromSessionID, m.ToSessionID, m.Kind, m.Text, createdAt, m.Notice)
 	if err != nil {
 		return 0, fmt.Errorf("queueing a session message: %w", err)
 	}
@@ -157,7 +160,7 @@ func (db *DB) scanSessionMessages(ctx context.Context, what, query string, args 
 	for rows.Next() {
 		var m SessionMessage
 		if err := rows.Scan(&m.ID, &m.WorkbenchID, &m.FromSessionID, &m.ToSessionID, &m.Kind, &m.Text, &m.CreatedAt,
-			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt); err != nil {
+			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt, &m.Notice); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		out = append(out, m)
