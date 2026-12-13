@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -334,79 +335,122 @@ func TestSessionChatActivityInProcessReader(t *testing.T) {
 }
 
 // A cold open's tail is stored before the activity read: a Live read that
-// has not returned yet does not hold it back.
+// has not returned yet does not hold it back. The fake records what it saw
+// without blocking on the test, so a skipped Live read fails, never hangs.
 func TestSessionChatActivityDoesNotHoldBackTail(t *testing.T) {
 	ctx := context.Background()
 	r := newChatRig(t)
 	r.live[7] = time.Unix(1_800_000_000, 0)
 	s := (*SessionChatSource)(nil)
 	seen := make(chan map[string]any, 1)
-	release := make(chan struct{})
+	nudged := make(chan int, 1)
 	r.liveRead = func(context.Context, int64) (*sessionfeed.Live, error) {
 		seen <- stored(t, s, "7")
-		<-release
+		nudged <- r.nudgeCount()
 		return liveSnapshot(true), nil
 	}
 	s = r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) { return longFeed(100), nil }, ChatTiming{})
 	r.watch(7, "", "")
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.RunDue(ctx)
-	}()
-	tail := <-seen
-	close(release)
-	<-done
-	if tail == nil || tail["partial"] != true {
-		t.Fatalf("the tail was not stored before the activity read: %v", tail)
-	}
-	if r.nudgeCount() < 1 {
-		t.Fatal("the tail did not nudge the publisher")
+	s.RunDue(ctx)
+	select {
+	case tail := <-seen:
+		if tail == nil || tail["partial"] != true {
+			t.Fatalf("the tail was not stored before the activity read: %v", tail)
+		}
+		if n := <-nudged; n < 1 {
+			t.Fatal("the tail did not nudge the publisher before the activity read")
+		}
+	default:
+		t.Fatal("the activity was never read")
 	}
 	r.clock.advance(StandardChatTiming.Wake)
 	s.RunDue(ctx)
 	activityOfPayload(t, stored(t, s, "7"))
 }
 
-// A failed entry read keeps the entries (FEED-05) but drops the activity it
-// can no longer vouch for, publishing once for a run of failures.
-func TestSessionChatActivityDroppedWhenEntryReadFails(t *testing.T) {
-	ctx := context.Background()
+// failingRig is a live session 7 with activity whose entry read returns
+// feed until fail is called.
+func failingRig(t *testing.T, feed []sessionfeed.Entry) (*chatRig, *SessionChatSource, func()) {
+	t.Helper()
 	r := newChatRig(t)
 	r.live[7] = time.Unix(1_800_000_000, 0)
 	r.liveRead = func(context.Context, int64) (*sessionfeed.Live, error) { return liveSnapshot(true), nil }
 	var mu sync.Mutex
-	fail := false
+	failing := false
 	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if fail {
+		if failing {
 			return nil, errors.New("transcript gone")
 		}
-		return []sessionfeed.Entry{feedEntry(1, "Hello")}, nil
+		return feed, nil
 	}, ChatTiming{})
+	return r, s, func() {
+		mu.Lock()
+		failing = true
+		mu.Unlock()
+	}
+}
+
+// A failed entry read keeps the dialog byte for byte (FEED-05: entries and
+// entries_more of a cut chat) but drops the activity it can no longer vouch
+// for, publishing once for a run of failures.
+func TestSessionChatActivityDroppedWhenEntryReadFails(t *testing.T) {
+	ctx := context.Background()
+	r, s, fail := failingRig(t, longFeed(MaxChatEntries+20))
 	r.watch(7, "", "")
-	s.RunDue(ctx)
-	before := stored(t, s, "7")
-	activityOfPayload(t, before)
+	s.RunDue(ctx) // the tail
+	r.clock.advance(StandardChatTiming.Wake)
+	s.RunDue(ctx) // the held full, with activity
+	before := rawFields(t, mustPayload(t, s, "7"))
+	if before["activity"] == nil || before["entries_more"] == nil || before["partial"] != nil {
+		t.Fatalf("want a cut full payload with activity, got keys %v", rawKeys(before))
+	}
 	nudges := r.nudgeCount()
 
-	mu.Lock()
-	fail = true
-	mu.Unlock()
+	fail()
 	for range 3 {
 		r.clock.advance(StandardChatTiming.Every)
 		s.RunDue(ctx)
 	}
-	after := stored(t, s, "7")
-	if _, ok := after["activity"]; ok {
-		t.Fatalf("a failed read kept the activity: %v", after["activity"])
+	after := rawFields(t, mustPayload(t, s, "7"))
+	if after["activity"] != nil {
+		t.Fatalf("a failed read kept the activity: %s", after["activity"])
 	}
-	if !equalJSON(t, before["entries"], after["entries"]) {
-		t.Fatalf("the entries changed: %v -> %v", before["entries"], after["entries"])
+	delete(before, "activity")
+	for k, v := range before {
+		if !bytes.Equal(v, after[k]) {
+			t.Errorf("%s changed: %.80s -> %.80s", k, v, after[k])
+		}
+	}
+	if len(after) != len(before) {
+		t.Errorf("keys %v, want %v", rawKeys(after), rawKeys(before))
 	}
 	if got := r.nudgeCount() - nudges; got != 1 {
 		t.Fatalf("three failed reads nudged %d times, want once", got)
+	}
+}
+
+// A chat with activity and no dialog entries yet still drops its activity
+// on a failed read: the stored payload decides, not the entries.
+func TestSessionChatActivityDroppedWithNoEntries(t *testing.T) {
+	ctx := context.Background()
+	r, s, fail := failingRig(t, nil)
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	before := rawFields(t, mustPayload(t, s, "7"))
+	if before["activity"] == nil {
+		t.Fatalf("no activity stored: keys %v", rawKeys(before))
+	}
+	fail()
+	r.clock.advance(StandardChatTiming.Every)
+	s.RunDue(ctx)
+	after := rawFields(t, mustPayload(t, s, "7"))
+	if after["activity"] != nil {
+		t.Fatalf("a failed read kept the activity: %s", after["activity"])
+	}
+	if !bytes.Equal(before["entries"], after["entries"]) {
+		t.Fatalf("entries %s -> %s", before["entries"], after["entries"])
 	}
 }
 
@@ -454,15 +498,21 @@ func TestSessionChatActivityEndedTurnKeepsLatest(t *testing.T) {
 	}
 }
 
-func equalJSON(t *testing.T, a, b any) bool {
+// rawFields is a payload's top-level values as their exact bytes.
+func rawFields(t *testing.T, payload []byte) map[string]json.RawMessage {
 	t.Helper()
-	x, err := json.Marshal(a)
-	if err != nil {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &m); err != nil {
 		t.Fatal(err)
 	}
-	y, err := json.Marshal(b)
-	if err != nil {
-		t.Fatal(err)
+	return m
+}
+
+func rawKeys(m map[string]json.RawMessage) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
 	}
-	return bytes.Equal(x, y)
+	slices.Sort(out)
+	return out
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -153,11 +154,6 @@ type chatRun struct {
 	// activityFailed: a Live read of this watch failed and was logged (once
 	// per watch).
 	activityFailed bool
-	// feed is the read whose stored or held payload carries activity (nil
-	// when neither does), feedLive its liveness: a failed read re-stores it
-	// without the activity, which by then may be stale (dropActivity).
-	feed     []sessionfeed.Entry
-	feedLive bool
 }
 
 // chatOpen is the numbers of one watch's open, logged once (chatOpenLine).
@@ -573,33 +569,56 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 		return
 	}
 	st.payload, st.tail = payload, false
-	if act != nil {
-		st.feed = entries
-	}
 	s.store(d, gen, st)
 }
 
-// dropActivity re-stores, after a failed read, d's last payload without its
-// activity: the entries stay (FEED-05), an activity the hub can no longer
-// read goes. Only a payload that carries activity is re-stored, so a run of
-// failures publishes once.
+// dropActivity, after a failed read, takes the activity out of d's stored
+// payload and its held full one: the entries stay byte for byte (FEED-05),
+// an activity the hub can no longer read goes. Only the activity key is
+// removed from the encoded bytes (the run keeps no parsed entries); a
+// payload without one is left, so a run of failures publishes once.
 func (s *SessionChatSource) dropActivity(d dueRun, gen int) {
 	s.mu.Lock()
-	var feed []sessionfeed.Entry
+	var payload, full []byte
 	live := false
 	if r, ok := s.runs[d.key]; ok && s.generation == gen && r.watchAt.Equal(d.watchAt) {
-		feed, live = r.feed, r.feedLive
+		payload, full, live = r.payload, r.full, r.storedLive
 	}
 	s.mu.Unlock()
-	if feed == nil {
-		return
+	if stripped, ok := withoutActivity(full); ok {
+		s.mu.Lock()
+		if r, ok := s.runs[d.key]; ok && s.generation == gen && r.watchAt.Equal(d.watchAt) && bytes.Equal(r.full, full) {
+			r.full = stripped
+		}
+		s.mu.Unlock()
 	}
-	payload, err := s.encode(feed, d.key.session, d.key.agent, live, nil, MaxChatEntries)
+	if stripped, ok := withoutActivity(payload); ok {
+		s.store(d, gen, chatStore{payload: stripped, live: live, replaces: payload})
+	}
+}
+
+// withoutActivity is payload without its activity key, re-encoded as
+// wire.Marshal did (sorted keys, numbers verbatim, so every other byte
+// stays); false when payload has none or does not decode.
+func withoutActivity(payload []byte) ([]byte, bool) {
+	if payload == nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.UseNumber()
+	var m map[string]any
+	if dec.Decode(&m) != nil {
+		return nil, false
+	}
+	if _, ok := m["activity"]; !ok {
+		return nil, false
+	}
+	delete(m, "activity")
+	out, err := wire.Marshal(m)
 	if err != nil {
-		log.Printf("hub slices: encoding the session chat of session %d failed", d.key.session)
-		return
+		return nil, false
 	}
-	s.store(d, gen, chatStore{payload: payload, live: live, entries: len(feed)})
+	return out, true
 }
 
 // readActivity is d's main chat activity read under rctx (the entry read's
@@ -657,9 +676,6 @@ func (s *SessionChatSource) holdFull(d dueRun, gen int, entries []sessionfeed.En
 		if err == nil && r.tail {
 			r.full = full
 			attached = r.tailSaved
-			if act != nil {
-				r.feed, r.feedLive = entries, live
-			}
 		}
 	}
 	s.mu.Unlock()
@@ -683,8 +699,9 @@ type chatStore struct {
 	live    bool
 	readMS  int64
 	entries int
-	// feed: the read's entries when payload carries activity (dropActivity).
-	feed []sessionfeed.Entry
+	// replaces: store only over these bytes (dropActivity's stripped copy
+	// must not replace a newer payload).
+	replaces []byte
 }
 
 // isCold: d's run has no payload yet (the first read of a new watch).
@@ -708,7 +725,8 @@ func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 	r, ok := s.runs[k]
 	w, watched := s.activeKeys()[k]
 	stored := ok && watched && w.ReceivedAt.Equal(d.watchAt) && s.generation == gen && r.watchAt.Equal(d.watchAt) &&
-		(!st.tail || r.payload == nil) && (!st.held || r.tail && r.full != nil)
+		(!st.tail || r.payload == nil) && (!st.held || r.tail && r.full != nil) &&
+		(st.replaces == nil || bytes.Equal(r.payload, st.replaces))
 	changed := stored && !bytes.Equal(r.payload, st.payload)
 	if stored {
 		now := s.o.Now()
@@ -719,7 +737,6 @@ func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 		}
 		if !st.held {
 			r.storedLive = st.live
-			r.feed, r.feedLive = st.feed, st.live
 		}
 		if o := r.open; o != nil && o.storedAt.IsZero() {
 			o.readMS, o.entries, o.payloadBytes, o.storedAt = st.readMS, st.entries, len(st.payload), now
