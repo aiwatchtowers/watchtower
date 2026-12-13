@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +24,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/db/lockmetrics"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/providers"
@@ -728,14 +731,14 @@ func TestDiagnostics_InputFailures(t *testing.T) {
 		}},
 		{"db_encrypted_no_key", func(t *testing.T, in diagInstall) []string {
 			// Random bytes read as an encrypted file; no key source is
-			// installed in cmd tests, so the open fails ErrNoKeySource: a key
-			// failure is one more open failure, classed as before.
+			// installed in cmd tests, so the open fails ErrNoKeySource: the
+			// report names the key error by its code only.
 			junk := make([]byte, 8192)
 			_, _ = rand.Read(junk)
 			diagWrite(t, in.dbPath, string(junk))
 			return diagArgs(in.cfgPath, "")
 		}, func(t *testing.T, out string) {
-			other := diagnostics.DatabaseUnreadableOther
+			other := diagnostics.DatabaseKeyNoKeySource
 			if l := lineWith(t, out, diagnostics.LabelSources); l != "Sources: "+other {
 				t.Errorf("sources %q", l)
 			}
@@ -1208,5 +1211,57 @@ func TestDiagnostics_HardStopCoversSysctl(t *testing.T) {
 	}
 	if lines := strings.Split(fmt.Sprint(obj["text"]), "\n"); lines[0] != diagnostics.UnknownTimedOut || lines[1] != diagnostics.UnknownTimedOut {
 		t.Errorf("text:\n%s", obj["text"])
+	}
+}
+
+// TestDiagnostics_KeyErrorClass: every key failure the open can return is
+// printed as its key error code's part (the code classifyKeyError gives the
+// other commands), never as other and never with the error's text; a
+// failure that is not a key error keeps its old class.
+func TestDiagnostics_KeyErrorClass(t *testing.T) {
+	canary := "/Users/someone/watchtower.db key id 0xdeadbeef"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no_key_source", db.ErrNoKeySource, diagnostics.DatabaseKeyNoKeySource},
+		{"locked", dbkey.ErrLocked, diagnostics.DatabaseKeyLocked},
+		{"no_entitlement", dbkey.ErrNoEntitlement, diagnostics.DatabaseKeyNoEntitlement},
+		{"key_missing", dbkey.ErrKeyMissing, diagnostics.DatabaseKeyMissing},
+		{"key_missing_over_sidecar", fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrSidecarCorrupt), diagnostics.DatabaseKeyMissing},
+		{"wrong_key", db.ErrWrongKey, diagnostics.DatabaseKeyWrong},
+		{"create_busy", dbkey.ErrCreateBusy, diagnostics.DatabaseKeyCreateBusy},
+		{"sidecar_corrupt", dbkey.ErrSidecarCorrupt, diagnostics.DatabaseKeySidecar},
+		{"sidecar_unreadable", &fs.PathError{Op: "open", Path: "/x/" + dbkey.SidecarFile, Err: fs.ErrPermission}, diagnostics.DatabaseKeySidecar},
+		{"keychain_status", &dbkey.OSStatusError{Op: "read", Status: -25300}, diagnostics.DatabaseKeyKeychain},
+		{"keychain", dbkey.ErrKeychain, diagnostics.DatabaseKeyKeychain},
+		{"not_a_database", sqlcipher.Error{Code: sqlcipher.ErrNotADB}, diagnostics.DatabaseUnreadableNotADB},
+		{"other", errors.New(canary), diagnostics.DatabaseUnreadableOther},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			open := keyClassedOpener(func(context.Context, string) (diagnostics.DBReader, error) {
+				return nil, fmt.Errorf("opening %s: %w", canary, c.err)
+			})
+			_, err := open(context.Background(), "watchtower.db")
+			got := diagnostics.OpenErrorText(err)
+			if got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+			if strings.Contains(got, "/Users/") || strings.Contains(got, "deadbeef") {
+				t.Errorf("printed the error's text: %q", got)
+			}
+		})
+	}
+	// Every code classifyKeyError can give has its own part.
+	for _, c := range cases[:11] {
+		ke, ok := classifyKeyError(c.err)
+		if !ok {
+			t.Fatalf("%s: not a key error", c.name)
+		}
+		if _, known := diagnostics.KeyErrorText(ke.code); !known {
+			t.Errorf("code %q has no diagnostics part", ke.code)
+		}
 	}
 }
