@@ -57,10 +57,11 @@ var NonIdempotentKinds = []string{
 	"session_finish_request", "permission_answer", "session_interrupt", "automation_run",
 	"chat_new", "chat_turn", "chat_action_answer", "chat_manage",
 	"watchman_hand_over", "watchman_undo_take_back", "watchman_goal_set", "watchman_goal_edit", "watchman_instruction_edit",
+	"session_close",
 }
 
 // ReceivedEchoKinds get a non-final received echo before their handler runs.
-var ReceivedEchoKinds = []string{"session_start", "session_input", "board_target_create", "chat_turn"}
+var ReceivedEchoKinds = []string{"session_start", "session_input", "board_target_create", "chat_turn", "session_close"}
 
 // RefusedKinds are the pre-POC Today/task kinds: failed unsupported_in_poc,
 // never dispatched, even with a handler registered.
@@ -71,7 +72,7 @@ var RefusedKinds = []string{"target_done", "target_snooze", "task_create"}
 var sessionRequestKinds = []string{
 	"session_input", "session_finish_request", "session_start", "session_chat_request", "automation_run",
 	"watchman_hand_over", "watchman_undo_take_back", "watchman_goal_draft", "watchman_goal_edit",
-	"watchman_instruction_edit",
+	"watchman_instruction_edit", "session_close",
 }
 
 // Request is one action handed to a handler: the authenticated sender, this

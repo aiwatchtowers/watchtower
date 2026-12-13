@@ -51,12 +51,12 @@ func tuningDeps(cfg *config.Config) tuning.Deps {
 			}
 			return det, nil
 		},
-		LLMUsage: func(_ context.Context, period string) (any, error) {
+		LLMUsage: func(ctx context.Context, period string) (any, error) {
 			since, err := usageLLMSince(period, now())
 			if err != nil {
 				return nil, err
 			}
-			return buildUsageLLMReport(cfg, period, since)
+			return buildUsageLLMReport(ctx, cfg, period, since)
 		},
 		Now: now,
 		CoachEnv: func() coach.Env {

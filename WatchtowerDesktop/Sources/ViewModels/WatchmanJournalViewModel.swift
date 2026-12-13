@@ -1016,6 +1016,8 @@ final class WatchmanJournalViewModel {
         case let .agentNotFound(agent): "\(agent.displayName) was not found on this Mac"
         case let .unsupportedAgent(kind): "this version cannot start a \(kind) session"
         case .cleaningUp: "the session is being deleted"
+        case .closingElsewhere: "the session is being closed from the iPhone"
+        case .closedElsewhere: "the session was closed from the iPhone"
         }
     }
 

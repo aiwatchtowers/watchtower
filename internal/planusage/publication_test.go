@@ -113,3 +113,17 @@ func TestPublication_UTF8FramingVector(t *testing.T) {
 	require.Equal(t, "839dd00ccf8e3fc19427bca23689d4c05a51a6fcd1f9511f7372e38cb54b003d",
 		publicationDigest(`["квота:é"]`, `{"😀":null}`))
 }
+
+// The phone shows these names verbatim; it never derives them from the source id.
+func TestSourceTitleAndTool(t *testing.T) {
+	require.Equal(t, "Claude", SourceTitle("claude"))
+	require.Equal(t, "Claude Code", SourceTool("claude"))
+	require.Equal(t, "Codex", SourceTitle("codex"))
+	require.Equal(t, "Codex", SourceTool("codex"))
+	require.Equal(t, "acme", SourceTitle("acme"))
+	require.Equal(t, "acme", SourceTool("acme"))
+	for _, source := range Sources() {
+		require.NotEmpty(t, subscriptionSources[source].title, source)
+		require.NotEmpty(t, subscriptionSources[source].tool, source)
+	}
+}

@@ -331,6 +331,9 @@ package enum HubEvent: Equatable, Sendable {
     case bringForward(workbenchID: Int64, sessionID: Int64)
     /// The linked phones or their grants changed (a link, an unlink).
     case devicesChanged
+    /// A phone closed the workbench session: the hub cleaned it up and
+    /// deleted its row. The Desktop drops it from memory, no cleanup.
+    case sessionClosed(workbenchID: Int64, sessionID: Int64)
     /// An event this Desktop does not know (a newer hub): skipped.
     case unknown
 
@@ -352,6 +355,9 @@ package enum HubEvent: Equatable, Sendable {
         case "bring_forward":
             guard let workbench = answer.workbenchID, let session = answer.sessionID else { self = .unknown; return }
             self = .bringForward(workbenchID: workbench, sessionID: session)
+        case "session_closed":
+            guard let workbench = answer.workbenchID, let session = answer.sessionID else { self = .unknown; return }
+            self = .sessionClosed(workbenchID: workbench, sessionID: session)
         default: self = .unknown
         }
     }

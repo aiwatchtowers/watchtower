@@ -60,6 +60,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
+	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionmsg/delivery"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/skills"
@@ -1628,6 +1629,9 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	// A session the phone starts without a target is named after its brief
 	// here: the Mac names only the runs its window holds (#2720).
 	o.SessionTitle = daemonSessionTitle(cfg, database)
+	// A session the phone closes is cleaned up here, as the Desktop's
+	// auto cleanup does, before the hub deletes its row.
+	o.SessionClose = daemonSessionClose(database, logger, closeCleanupLock(cfg.DBPath(), cleanupLockWait))
 	// The Inbox Tune chat from the phone: each turn is this daemon's own
 	// binary as a composed `ai query` child, in the daemon's workspace, on
 	// its --config and the database the hub reads.
@@ -1638,6 +1642,11 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	}
 	o.Watchman = phoneWatchmanDeps(cfg, database, logger)
 	o.Activity = sessionActivity(database, logger.Writer())
+	o.PlanUsageEnabled = planUsageEnabled
+	// The spend runs inside the publisher's cycle: three report reads over
+	// the ledger (~0.1 s for 30k calls, measured), at most once per the
+	// usage source's gap (30 s), with the context checked between periods.
+	o.UsageSpend = hubUsageSpend(cfg)
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
 	if interval < time.Minute {
@@ -2589,10 +2598,10 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 }
 
 // orchestratorLive reads which sessions run off the session host's list,
-// the way the cleanup pass does (liveRows): a host certainly not running
+// the way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not running
 // means none runs; any other failure leaves the states unknown in the brief.
 func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 	return func(ctx context.Context) (map[int64]bool, error) {
-		return liveRows(port.Runs(ctx))
+		return sessioncleanup.LiveRows(port.Runs(ctx))
 	}
 }

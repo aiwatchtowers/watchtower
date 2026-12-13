@@ -60,6 +60,20 @@ final class InboxApprovalModelTests: XCTestCase {
         XCTAssertFalse(InboxApprovalModel(card: failed, platform: .phone, grants: .all).canRetry)
     }
 
+    /// Board #1237: Reject closes a failed row that waits on a Retry too (Go `Registry.Reject`), with no grant, on
+    /// either device; a no-retry tool's or a session call's failure is not Reject's.
+    func testRejectClosesAFailedRow() throws {
+        let failed = try Fix.approval { $0.status = "failed" }
+        XCTAssertTrue(InboxApprovalModel(card: failed, platform: .phone, grants: noGrants).canReject)
+        XCTAssertTrue(InboxApprovalModel(card: failed, platform: .mac, grants: .all).canReject)
+        for tool in ["propose_inbox_route", "builtin_tool_call", "claude_ai_connector_call"] {
+            let card = try Fix.approval { $0.status = "failed"; $0.tool = tool }
+            XCTAssertFalse(InboxApprovalModel(card: card, platform: .phone, grants: .all).canReject, tool)
+        }
+        let applied = try Fix.approval { $0.status = "applied" }
+        XCTAssertFalse(InboxApprovalModel(card: applied, platform: .phone, grants: .all).canReject)
+    }
+
     func testEditIsMacOnly() throws {
         let card = try Fix.approval()
         let mac = InboxApprovalModel(card: card, platform: .mac, grants: .all)
@@ -110,6 +124,17 @@ final class InboxApprovalModelTests: XCTestCase {
         let names = try JSONDecoder().decode(
             [String].self, from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/no_retry_tools.json")))
         XCTAssertEqual(InboxApprovalModel.noRetryTools, Set(names))
+    }
+
+    /// `sessionAppliedTools` equals Go's `internal/tools/testdata/session_applied_tools.json` (the registry's
+    /// AppliedBySession tools, pinned in cmd), so the sets never drift.
+    func testSessionAppliedToolsMatchGoFixture() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        let names = try JSONDecoder().decode(
+            [String].self,
+            from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/session_applied_tools.json")))
+        XCTAssertEqual(InboxApprovalModel.sessionAppliedTools, Set(names))
     }
 
     func testTargetRowFollowsTheMacMapping() throws {

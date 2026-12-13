@@ -186,6 +186,16 @@ final class NowWiringTests: XCTestCase {
                        .notDelivered(rowID: "d"), "a truly undelivered answer keeps Not delivered and Retry")
     }
 
+    /// The Workchat's inline ask card says why the last answer did not land: the form closes on Send (#2952).
+    func testTheFailureTextIsTheRefusalOrNotDelivered() throws {
+        let invalid = try answer([answerRow("r1", ask: 109, state: .failed, delivery: .settled, refusal: .invalidAnswer, message: "X")])
+        XCTAssertEqual(invalid.failureText, "X")
+        let undelivered = try answer([answerRow("d", ask: 109, state: .failed, delivery: .undelivered, reason: .noAnswer)])
+        XCTAssertEqual(undelivered.failureText, NowAnswer.notDeliveredText)
+        XCTAssertNil(try answer([answerRow("p", ask: 109, state: .pending, delivery: .queued)]).failureText, "on its way")
+        XCTAssertNil(try answer([]).failureText, "nothing sent")
+    }
+
     func testANewerPendingAnswerHidesAnOlderRefusal() throws {
         XCTAssertEqual(try answer([
             answerRow("old", ask: 109, state: .failed, delivery: .settled, refusal: .invalidAnswer, message: "X"),
@@ -618,7 +628,7 @@ final class NowWiringTests: XCTestCase {
     // MARK: - The Relay banner (relay client Phase 4 Task 10)
 
     func testTheBannerSitsAboveWaitingToSend() {
-        XCTAssertEqual(NowTopBlocks.blocks, [.relayBanner, .outbox, .backgroundAI])
+        XCTAssertEqual(NowTopBlocks.blocks, [.relayBanner, .outbox, .backgroundAI, .usage])
     }
 
     @MainActor

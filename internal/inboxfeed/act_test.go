@@ -257,6 +257,36 @@ func TestInboxAct_RejectAndRetryAndDismiss(t *testing.T) {
 	}
 }
 
+// TestInboxAct_RejectClosesAFailedRow (board #1237): Reject on a failed
+// approval card closes it — rejected, the error kept — and a second press
+// answers already; a settled (dismissed) failure is refused changed.
+func TestInboxAct_RejectClosesAFailedRow(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', error = 'boom' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	reject := func() api.Response {
+		return callAct(t, tw, actParams(t, "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalReject}), socket)
+	}
+	if res := actResult(t, reject()); res.Already {
+		t.Errorf("reject of a failed row %+v, want a write", res)
+	}
+	row, _ := d.GetAgentAction(1)
+	if row.Status != "rejected" || row.Error != "boom" {
+		t.Errorf("row %s %q, want rejected with its error", row.Status, row.Error)
+	}
+	if res := actResult(t, reject()); !res.Already {
+		t.Errorf("second reject %+v, want already", res)
+	}
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', dismissed_at = '2026-12-04T09:00:00Z' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if resp := reject(); resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeChanged {
+		t.Errorf("reject of a settled failure: %s %+v, want changed", resp.Status, resp.Refusal)
+	}
+}
+
 // inbox.act's retry of a settled row (a chat proposal a workbench merge
 // closed) is refused changed, never answered "applying"; the row keeps its
 // reason.

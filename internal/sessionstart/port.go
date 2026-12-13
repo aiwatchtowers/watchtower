@@ -41,6 +41,7 @@ type Port struct {
 func NewPort(d Deps, client *sessionhost.Client) *Port { return newPort(d, client) }
 
 var _ handlers.SessionPort = (*Port)(nil)
+var _ handlers.LaunchForgetter = (*Port)(nil)
 
 // OpenPort makes sure a host answers (starting one when none does) and
 // returns the port on a fresh delivery connection; Close it with the hub.
@@ -313,6 +314,19 @@ func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) e
 	} else {
 		p.control.done(c, err)
 	}
+	return err
+}
+
+// ForgetLaunch drops the session's exited launch from the host
+// (handlers.LaunchForgetter): a launch gone, or still running, is left as it
+// is, and a run the host already forgot is not an error.
+func (p *Port) ForgetLaunch(ctx context.Context, sessionID int64, launch uint64) error {
+	c, err := p.control.get(ctx)
+	if err != nil {
+		return err
+	}
+	err = forgetLaunchOn(ctx, c, p.d.scope(), sessionID, launch)
+	p.control.done(c, err)
 	return err
 }
 

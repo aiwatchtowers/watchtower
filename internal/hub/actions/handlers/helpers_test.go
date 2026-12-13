@@ -121,6 +121,7 @@ func newEnv(t *testing.T) *env {
 		DesktopHost:     func() bool { return e.desktop },
 		Clipboard:       func(s string) error { e.clip = append(e.clip, s); return nil },
 		WakeAutomations: func() { e.woken++ },
+		SessionClose:    func(context.Context, CloseRequest) (CloseResult, error) { return CloseResult{}, nil },
 	})
 	return e
 }

@@ -99,7 +99,7 @@ Type into **Message the session…** and send; **+** [adds images](iphone-images
 
 ### Stop, finish or see the report
 
-The **⋯** menu has **Stop**, **Finish** (the agent wraps up), **Interrupt**, **Report and timeline** and **Open board target**. **Stop** and **Interrupt** need **Type into sessions** and the Mac's **Allow…**. Codex takes no **Interrupt** from the phone. Tasks merged into their parent's branch count apart: "1 / 3 targets · 1 merged".
+**⋯** has **Stop**, **Finish** (wrap up), **Interrupt**, **Report and timeline**, **Open board target** and [**Close Session…**](iphone-close-session.md). **Stop**, **Interrupt**, **Close Session…** need **Type into sessions** and the Mac's **Allow…**. Codex takes no phone **Interrupt**. Tasks merged into a parent's branch count apart: "1 / 3 targets · 1 merged".
 
 ### Find a target on the board
 <!-- learn

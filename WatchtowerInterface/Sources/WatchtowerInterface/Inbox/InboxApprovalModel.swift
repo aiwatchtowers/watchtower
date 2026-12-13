@@ -53,7 +53,11 @@ public struct InboxApprovalModel: Equatable, Sendable {
         } else {
             approveNote = grants.permissions ? nil : TowerText.approveOnTheMac
         }
-        canReject = pending && decidable
+        // A failed row that waits on a Retry closes with Reject too (board #1237, Go `Registry.Reject`); Reject
+        // needs no grant.
+        let tool = card.approval?.tool ?? ""
+        let failureRejectable = failed && !Self.noRetryTools.contains(tool) && !Self.sessionAppliedTools.contains(tool)
+        canReject = (pending || failureRejectable) && decidable
         canRetry = failed && mayDecide && card.approval?.superseded != true && decidable
             && !Self.noRetryTools.contains(card.approval?.tool ?? "")
         let editable = card.approval?.editOnMac == true && pending
@@ -74,6 +78,10 @@ public struct InboxApprovalModel: Equatable, Sendable {
         "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
         "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
     ]
+
+    /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's
+    /// `ChatAgentAction.sessionAppliedTools`): a failed call is its session's or Dismiss's, never Reject's.
+    public static let sessionAppliedTools: Set<String> = ["claude_ai_connector_call", "builtin_tool_call"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
     public static func target(of card: Card) -> String? {

@@ -2355,6 +2355,13 @@
       ]
     },
     {
+      "action_kind": "session_close",
+      "slice_kinds": [
+        "terminal_session",
+        "session_timeline"
+      ]
+    },
+    {
       "action_kind": "chat_new",
       "slice_kinds": [
         "chat_list"
