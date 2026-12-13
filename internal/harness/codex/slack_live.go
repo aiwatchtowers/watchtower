@@ -105,7 +105,10 @@ type slackLiveProbeEvent = struct {
 }
 
 // slackLiveEvent is a `codex exec --json` line as the probe decodes it: the
-// tool call's result and errors stay raw.
+// tool call's result and errors stay raw, and so do text, content and
+// usage, decoded apart so a field of an unexpected type drops only itself,
+// never the line (as the probe's lenient decode and the separate usage
+// decode did before the move).
 type slackLiveEvent struct {
 	Type    string          `json:"type"`
 	Message string          `json:"message"`
@@ -116,10 +119,10 @@ type slackLiveEvent struct {
 		Status  string          `json:"status"`
 		Result  json.RawMessage `json:"result"`
 		Error   json.RawMessage `json:"error"`
-		Text    string          `json:"text"`
-		Content string          `json:"content"`
+		Text    json.RawMessage `json:"text"`
+		Content json.RawMessage `json:"content"`
 	} `json:"item"`
-	Usage *CodexUsage `json:"usage"`
+	Usage json.RawMessage `json:"usage"`
 }
 
 // SlackLiveHome implements slacklive.CodexProbeDialect.
@@ -163,11 +166,19 @@ func (module) SlackLiveEvent(line string) (slackLiveProbeEvent, bool) {
 	if it := raw.Item; it != nil {
 		ev.Item.Type, ev.Item.Tool, ev.Item.Status = it.Type, it.Tool, it.Status
 		ev.Item.Result, ev.Item.Error = it.Result, it.Error
-		ev.Item.Text = it.Text + it.Content
+		ev.Item.Text = rawString(it.Text) + rawString(it.Content)
 	}
-	if raw.Usage != nil {
-		t := raw.Usage.Tokens()
+	var u *CodexUsage
+	if json.Unmarshal(raw.Usage, &u) == nil && u != nil {
+		t := u.Tokens()
 		ev.Tokens = &t
 	}
 	return ev, true
+}
+
+// rawString is a raw JSON string's value; "" for anything else.
+func rawString(b json.RawMessage) string {
+	var v string
+	_ = json.Unmarshal(b, &v)
+	return v
 }

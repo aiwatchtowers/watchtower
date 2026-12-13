@@ -60,3 +60,20 @@ func TestLiveProbe_CodexAllowListReal(t *testing.T) {
 	assert.Contains(t, string(out), "slack_list_workspaces")
 	assert.NotContains(t, string(out), "slack_search_channels\"", "the disabled tool is never called")
 }
+
+// A field of an unexpected type drops only itself: the tool call still
+// reaches the probe.
+func TestSlackLiveEvent_OddFieldKeepsTheLine(t *testing.T) {
+	line := `{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"slack_read","status":"completed","content":[{"x":1}],"text":7},"usage":"n/a"}`
+	ev, ok := module{}.SlackLiveEvent(line)
+	if !ok {
+		t.Fatal("the line was dropped")
+	}
+	if ev.Item.Tool != "slack_read" || ev.Item.Status != "completed" || ev.Item.Text != "" || ev.Tokens != nil {
+		t.Fatalf("event = %+v", ev)
+	}
+	ev, ok = module{}.SlackLiveEvent(`{"type":"item.completed","item":{"type":"agent_message","text":"hi"},"usage":{"input_tokens":3}}`)
+	if !ok || ev.Item.Text != "hi" || ev.Tokens == nil {
+		t.Fatalf("event = %+v, %v", ev, ok)
+	}
+}
