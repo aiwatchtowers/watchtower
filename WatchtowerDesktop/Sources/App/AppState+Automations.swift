@@ -250,3 +250,51 @@ extension AppState {
         }
     }
 }
+
+/// The automation editor panel's chat (moved from AppState.swift, which
+/// sits at its length limit).
+extension AppState {
+    /// The editor panel's chat for one automation: its engine comes from
+    /// `embeddedChatCenter`, so a turn outlives the panel. Nil while the
+    /// database is not open or the automation is gone.
+    func automationEditorChat(automationID: Int64) async throws -> AutomationEditorChat? {
+        guard let pool = databaseManager?.dbPool,
+              let automation = try await pool.read({ db in try AutomationQueries.fetchAutomation(db, id: automationID) })
+        else { return nil }
+        let provider = Constants.aiProviderID()
+        let conversationID = try await AutomationEditorChatSurface.conversationID(for: automation, dbPool: pool, writes: chatWrites)
+        let box = PanelDraftBox()
+        let prompts = await builtinDefaultPrompts(automation)
+        return makeAutomationEditorChat(
+            conversationID: conversationID, pool: pool, provider: provider, panelDraftBox: box,
+            onSaved: { [weak self] _ in self?.automationsViewModel?.refresh() },
+            makeSpec: { outcomes in
+                AutomationEditorChatSurface.spec(automation: automation, defaultPrompts: prompts, provider: provider,
+                                                 conversationID: conversationID, dbPool: pool, outcomes: outcomes,
+                                                 panelDraft: box.read)
+            }
+        )
+    }
+
+    /// Starts a new draft and returns its conversation key for `scope`.
+    func draftContextID(for scope: AutomationScopeChoice) -> String {
+        AutomationEditorChatSurface.draftContextID(draftID: UUID().uuidString, workbenchID: scope.workbenchID)
+    }
+
+    /// Shared by `automationEditorChat` and `newAutomationEditorChat`.
+    func makeAutomationEditorChat(
+        conversationID: Int64,
+        pool: DatabasePool,
+        provider: String,
+        panelDraftBox: PanelDraftBox,
+        onSaved: @escaping (Int64?) -> Void,
+        makeSpec: @escaping (@escaping @MainActor (Date?) -> String?) -> ChatSurfaceSpec
+    ) -> AutomationEditorChat {
+        AutomationEditorChat(
+            conversationID: conversationID, dbPool: pool,
+            toolsAvailable: AutomationEditorChatSurface.toolsAvailable(provider: provider),
+            decideTools: { AutomationEditorChatSurface.toolsAvailable(provider: provider) },
+            center: embeddedChatCenter, panelDraftBox: panelDraftBox, onSaved: onSaved, makeSpec: makeSpec
+        )
+    }
+}

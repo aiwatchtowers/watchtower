@@ -31,7 +31,10 @@ enum OnboardingDatabaseOpenFailure: Equatable {
 
 /// The key screen's recovery file and the Enter recovery phrase sheet (spec
 /// §5.8, §8). The sheet's model lives here, in AppState, so an unlock that
-/// is running survives the view.
+/// is running survives the view. It also holds Settings → System →
+/// Database's center (`AppState.databaseRecoveryCenter`), one for the app's
+/// life.
+@MainActor
 struct DatabaseKeyRecovery {
     /// The workspace's `dbkey.recovery`, read each time the key screen shows
     /// (a key failure, Check Again) and when the sheet closes for a re-read;
@@ -44,11 +47,17 @@ struct DatabaseKeyRecovery {
     /// Seams: the file read and the CLI.
     var readFile: @MainActor () -> RecoveryFileState = { AppState.readRecoveryFileState() }
     var cli: @MainActor () -> (any RecoveryCLI)? = { RecoveryCLIRunner.makeDefault() }
+    /// Prepare to move and Forget (Settings → System → Database).
+    let settingsCenter = DatabaseRecoveryCenter(cli: InstalledRecoveryCLI(), pasteboard: GeneralConcealedPasteboard())
 }
 
 /// The key screen's actions (spec §8). Nothing here writes the Keychain or a
 /// key file: Start fresh and the recovery unlock run the CLI.
 extension AppState {
+    /// Settings → System → Database's center: owned here, so a phrase on
+    /// screen survives closing Settings.
+    var databaseRecoveryCenter: DatabaseRecoveryCenter { databaseKeyRecovery.settingsCenter }
+
     /// Shows the key screen for `failure`, met by the `source` open, and
     /// reads the recovery file that picks its variant.
     func showDatabaseKeyScreen(_ failure: DatabaseKeyFailure, source: DatabaseKeyFailureSource) {
