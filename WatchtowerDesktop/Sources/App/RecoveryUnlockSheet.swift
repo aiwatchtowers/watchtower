@@ -27,8 +27,9 @@ struct RecoveryUnlockSheet: View {
 /// the field, and Done with Continue.
 ///
 /// The field shows the phrase grouped as it is typed (§8.1), so it is a
-/// monospace text field rather than a dotted secure one. Nothing here puts
-/// the phrase anywhere but the model: no pasteboard, no log, no defaults.
+/// monospace text field rather than a dotted secure one, with every system
+/// text service off (`RecoveryPhraseField`). Nothing here puts the phrase
+/// anywhere but the model: no pasteboard, no log, no defaults.
 struct RecoveryUnlockSheetContent: View {
     let phase: RecoveryUnlockModel.Phase
     let text: Binding<String>
@@ -55,13 +56,7 @@ struct RecoveryUnlockSheetContent: View {
     private var entry: some View {
         Text(DatabaseKeyCopy.recoverySheetTitle)
             .font(.headline)
-        TextField("", text: text)
-            .textFieldStyle(.kit)
-            .font(.body.monospaced())
-            .autocorrectionDisabled()
-            .disabled(isWorking)
-            .accessibilityLabel(DatabaseKeyCopy.recoverySheetTitle)
-            .onSubmit { if canUnlock { onUnlock() } }
+        RecoveryPhraseField(text: text, isEnabled: !isWorking) { if canUnlock { onUnlock() } }
         if let errorLine {
             Text(errorLine)
                 .font(.callout)
