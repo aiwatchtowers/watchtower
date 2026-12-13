@@ -224,7 +224,7 @@ folder set up before the Workbench rename and never resynced loses its legacy
 stays, PROJ-04), its `watchtower-project` registration and their exclude
 lines, exactly as a current folder does. Since 2026-10-12 (board #399) the
 removal also takes out the Codex part when the folder exists
-(`devpack.RemoveCodex`): our un-edited `.agents/skills/watchtower-workbench/`
+(`codex.RemoveCodex`): our un-edited `.agents/skills/watchtower-workbench/`
 copy (`.agents/skills` and `.agents` once empty), its exclude line, and our
 entries in a `.codex` hook file codex's import copied (PROJ-04). It never
 touches the hook trust entries in `~/.codex/config.toml`: one trust key per
@@ -494,7 +494,7 @@ commands. In `~/.codex/config.toml` it writes only `hooks.state` entries
 command strings), through codex's own app-server `config/batchWrite` (upsert):
 never `projects.*`, never any other key, never with
 `--dangerously-bypass-hook-trust`. The hashed and the launched hook strings
-come from one function (`devpack.CodexHookSet`). `--remove` never touches
+come from one function (`codex.CodexHookSet`). `--remove` never touches
 `hooks.state` (one trust key covers every folder). `integrate claude-code` and
 `integrate remove` are unchanged.
 
