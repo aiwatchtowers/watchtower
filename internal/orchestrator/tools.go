@@ -294,6 +294,19 @@ func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T
 			// Apply holds the apply lock (ApplyLock) around this run. The
 			// scope again under it: what was true at the proposal may have
 			// moved while it waited (a session left the goal's tree).
+			//
+			// The window left: the lock is this conversation's alone, so
+			// between this check and the run's own write the owner can still
+			// move the session's target (move_target from the console, the
+			// Desktop's board) or delete the session. Nothing orders those
+			// writers against this one: the last write wins, and the run acts
+			// on the session it was checked for. A deleted session then
+			// fails the run's own reads (its row is gone); stop_session
+			// refuses one that is no longer running ("is not running") and
+			// leaves a launch that changed meanwhile running
+			// (watchmanact.ErrRunChanged). answer_ask closes the window: it
+			// checks the tree again inside the answer's transaction
+			// (runAnswer).
 			if err := bound(ctx, d, in, call.Binding); err != nil {
 				return nil, err
 			}

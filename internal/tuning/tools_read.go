@@ -69,14 +69,17 @@ func ReadTools(deps Deps) []*tools.Tool {
 			"Read one agent session's report: session, time split, subagents, hints, lanes (each agent's timeline as "+
 				"totals per category and tool class) and commands. sections and limit work as in get_agent_report.",
 			func(ctx context.Context, d *db.DB, b tools.Binding, a sessionArgs) (any, error) {
-				wb, err := workbenchOf(d, b, a.WorkbenchID)
-				if err != nil {
-					return nil, err
-				}
 				if a.Session == "" {
 					return nil, &tools.ValidationError{Msg: "session is required"}
 				}
-				if err := goalSessionScope(ctx, d, b, a.Session); err != nil {
+				if err := goalSessionScope(ctx, d, b, a.WorkbenchID, a.Session); err != nil {
+					return nil, err
+				}
+				if b.Surface == tools.SurfaceWatchman {
+					a.WorkbenchID = 0 // the chat's own, checked above
+				}
+				wb, err := workbenchOf(d, b, a.WorkbenchID)
+				if err != nil {
 					return nil, err
 				}
 				uuid, err := agentSessionUUID(ctx, d, wb, a.Session)
@@ -185,12 +188,21 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 }
 
 // goalSessionScope is get_agent_session's scope on a Watchman goal chat
-// (GoalTargetID != 0, spec 2026-12-13-watchman-chat-session-control §3.3):
-// the session, by its id or its uuid, must be in the goal's session tree.
-// Every other binding passes.
-func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, session string) error {
-	if b.GoalTargetID == 0 {
+// (spec 2026-12-13-watchman-chat-session-control §3.3): the chat's own
+// workbench, never one the call names, and a session in the goal's session
+// tree. The report is read by agent session uuid, and one uuid can sit on
+// several terminal rows (a resume in another tab): every row carrying it must
+// be in the tree, whether the call names the uuid or a row's id. Every other
+// surface passes.
+func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, named int64, session string) error {
+	if b.Surface != tools.SurfaceWatchman {
 		return nil
+	}
+	if b.WorkbenchID == 0 || b.GoalTargetID == 0 {
+		return &tools.ValidationError{Msg: "this chat has no project"}
+	}
+	if named != 0 && named != b.WorkbenchID {
+		return &tools.ValidationError{Msg: fmt.Sprintf("this chat works on workbench %d: leave workbench_id out", b.WorkbenchID)}
 	}
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -198,6 +210,7 @@ func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, session st
 	}
 	defer func() { _ = tx.Rollback() }()
 	refusal := &tools.ValidationError{Msg: "session " + session + " is not in this goal's sessions"}
+	uuid := session
 	if id, perr := strconv.ParseInt(session, 10, 64); perr == nil {
 		refusal.Msg = fmt.Sprintf("session #%d is not in this goal's sessions", id)
 		in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, id)
@@ -207,22 +220,32 @@ func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, session st
 		if !in {
 			return refusal
 		}
-		return nil
+		var u sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT claude_session_id FROM terminal_sessions WHERE id = ?`, id).Scan(&u); err != nil {
+			return fmt.Errorf("reading session %d: %w", id, err)
+		}
+		if u.String == "" {
+			return nil // no report yet: agentSessionUUID says not found
+		}
+		uuid = u.String
 	}
-	ids, err := sessionIDsOf(ctx, tx, session)
+	ids, err := sessionIDsOf(ctx, tx, uuid)
 	if err != nil {
 		return err
+	}
+	if len(ids) == 0 {
+		return refusal
 	}
 	for _, id := range ids {
 		in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, id)
 		if err != nil {
 			return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
 		}
-		if in {
-			return nil
+		if !in {
+			return refusal
 		}
 	}
-	return refusal
+	return nil
 }
 
 // sessionIDsOf is the ids of the sessions whose agent session is uuid.

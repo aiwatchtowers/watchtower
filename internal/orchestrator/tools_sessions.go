@@ -472,18 +472,36 @@ func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAs
 // goalAsk is answer_ask's goal scope: the ask is one of a session in the
 // goal's tree; an ask with no session is not the goal's.
 func goalAsk(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
-	ask, err := d.GetOwnerAsk(b.WorkbenchID, a.AskID)
-	if errors.Is(err, db.ErrAskNotFound) {
+	if _, err := d.GetOwnerAsk(b.WorkbenchID, a.AskID); errors.Is(err, db.ErrAskNotFound) {
 		return notFound("ask", a.AskID)
-	}
-	if err != nil {
+	} else if err != nil {
 		return fmt.Errorf("reading ask #%d: %w", a.AskID, err)
 	}
-	refusal := &tools.ValidationError{Msg: fmt.Sprintf("ask #%d is not from this goal's sessions", a.AskID)}
-	if !ask.SessionID.Valid {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("reading the goal's sessions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return goalAskTx(tx, b, a.AskID)
+}
+
+// goalAskTx is goalAsk's tree check in tx, on the session the ask row names
+// now: run at the proposal, and again inside the answer's own transaction
+// (runAnswer), so an ask whose session left the tree meanwhile is not
+// answered. A binding with no goal passes.
+func goalAskTx(tx *sql.Tx, b tools.Binding, askID int64) error {
+	if b.GoalTargetID == 0 {
+		return nil
+	}
+	refusal := &tools.ValidationError{Msg: fmt.Sprintf("ask #%d is not from this goal's sessions", askID)}
+	var session sql.NullInt64
+	if err := tx.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, askID).Scan(&session); err != nil {
+		return fmt.Errorf("reading ask #%d: %w", askID, err)
+	}
+	if !session.Valid {
 		return refusal
 	}
-	err = goalSessionIn(ctx, d, b, ask.SessionID.Int64)
+	err := goalScope(tx, b, session.Int64)
 	var verr *tools.ValidationError
 	if errors.As(err, &verr) {
 		return refusal
@@ -526,10 +544,20 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	}
 	// The chat's provenance (D7) is written by the compare-and-set that
 	// stores the answer, so it exists exactly when the chat's answer won.
+	// On a goal chat the ask's session is checked against the tree in the
+	// same transaction: one that left it after the lock-time check (a stall
+	// restart moved the ask, the owner moved the target) rolls the answer
+	// back.
 	provenance := func(tx *sql.Tx) error {
+		if err := goalAskTx(tx, call.Binding, ask.ID); err != nil {
+			return err
+		}
 		return db.RecordOrchestratorAnswerTx(tx, ask.ID, call.ActionID, deps.now().UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	res, err := deps.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer, Also: provenance})
+	if verr := (*tools.ValidationError)(nil); errors.As(err, &verr) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("saving the answer to ask #%d: %w", a.AskID, err)
 	}

@@ -388,4 +388,37 @@ func TestGoalScope_GetAgentSession(t *testing.T) {
 	// The console reads the same session: it is the project's.
 	require.NoError(t, call(console, fmt.Sprint(out)))
 	require.NoError(t, call(console, "s-2"))
+
+	// One uuid on two rows (a resume in another tab), one in the tree and one
+	// out: its report covers both, so neither form reads it.
+	shared := session(goal, "s-3")
+	session(other, "s-3")
+	err = call(goalChat, "s-3")
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, "session s-3 is not in this goal's sessions", ve.Msg)
+	err = call(goalChat, fmt.Sprint(shared))
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, fmt.Sprintf("session #%d is not in this goal's sessions", shared), ve.Msg)
+	require.NoError(t, call(console, "s-3"))
+
+	// The workbench is the chat's: a call cannot name another, and a goal
+	// chat with no project reads nothing.
+	theirs, err := f.d.CreateWorkbench("acme-other", t.TempDir())
+	require.NoError(t, err)
+	_, err = reg.CallRead(context.Background(), "get_agent_session",
+		json.RawMessage(fmt.Sprintf(`{"session":"s-1","workbench_id":%d}`, theirs)), goalChat)
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, fmt.Sprintf("this chat works on workbench %d: leave workbench_id out", f.wb), ve.Msg)
+	_, err = reg.CallRead(context.Background(), "get_agent_session",
+		json.RawMessage(fmt.Sprintf(`{"session":"s-1","workbench_id":%d}`, f.wb)), goalChat)
+	require.NoError(t, err, "naming its own workbench")
+	noProject := goalChat
+	noProject.WorkbenchID = 0
+	_, err = reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(`{"session":"s-1"}`), noProject)
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, "this chat has no project", ve.Msg)
+	_, err = reg.CallRead(context.Background(), "get_agent_session",
+		json.RawMessage(fmt.Sprintf(`{"session":"s-1","workbench_id":%d}`, f.wb)), noProject)
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, "this chat has no project", ve.Msg, "a named workbench does not stand in for the chat's")
 }

@@ -195,3 +195,84 @@ func TestGoalScope_OrchestratorBindingUnchanged(t *testing.T) {
 	require.ErrorAs(t, goalScope(tx, b, fx.out), &verr)
 	assert.Equal(t, notInTree(fx.out), verr.Msg)
 }
+
+// writeTool is the named tool of WriteTools on fx's fake host.
+func (fx *goalFx) writeTool(name string) *tools.Tool {
+	fx.t.Helper()
+	for _, tl := range WriteTools(fx.fake.deps()) {
+		if tl.Name == name {
+			return tl
+		}
+	}
+	fx.t.Fatalf("no write tool %s", name)
+	return nil
+}
+
+// liveGoalBinding is goalBinding as Apply hands it to Execute: the goal
+// resolved from the context.
+func (fx *goalFx) liveGoalBinding() tools.Binding {
+	b := fx.goalBinding()
+	b.GoalTargetID = fx.goal
+	return b
+}
+
+// TestGoalScope_ExecuteRechecks: Execute checks the tree on its own, with no
+// registry re-scope before it: a session that left the goal's tree after
+// the proposal is refused, nothing is queued.
+func TestGoalScope_ExecuteRechecks(t *testing.T) {
+	fx := newGoalFx(t)
+	tl := fx.writeTool("message_session")
+	call := tools.Call{ActionID: 1, Binding: fx.liveGoalBinding(),
+		Args: json.RawMessage(fmt.Sprintf(`{"session_id":%d,"text":"hello","reason":"r"}`, fx.in))}
+	require.NoError(t, tl.Scope(context.Background(), fx.d, call.Args, call.Binding), "in the tree when proposed")
+	exec(t, fx.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, fx.other, fx.in)
+	_, err := tl.Execute(context.Background(), fx.d, call)
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Equal(t, notInTree(fx.in), verr.Msg)
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM session_messages`))
+}
+
+// TestGoalScope_AnswerRecheckedInItsTransaction: the ask's session leaves the
+// goal's tree after every earlier check (a stall restart, the owner's move),
+// inside the answer's own run: the answer's transaction checks the tree
+// again and rolls back. The ask stays open, no provenance row is written.
+func TestGoalScope_AnswerRecheckedInItsTransaction(t *testing.T) {
+	fx := newGoalFx(t)
+	ask := newAsk(t, fx.d, fx.wb, fx.in, "Which?", "pick")
+	fx.fake.probe = func(where string) {
+		if where == "answer" {
+			exec(t, fx.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, fx.other, fx.in)
+		}
+	}
+	rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "yes"}})
+	require.NoError(t, err, "in the tree when proposed")
+	assert.Equal(t, "failed", rc.Status)
+	assert.Equal(t, fmt.Sprintf("ask #%d is not from this goal's sessions", ask), rc.Error)
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND status = 'open' AND answer = ''`, ask),
+		"the answer is not stored")
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM orchestrator_answers`))
+
+	// The console's answer to the same ask is not the goal's: it stores.
+	fx.fake.probe = nil
+	rc, err = fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "yes"}})
+	appliedOn(t, rc, err, "the console")
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM orchestrator_answers WHERE ask_id = ?`, ask))
+}
+
+// TestGoalScope_ConsoleOnlyToolRefusedWithAGoal: a write with no goal check
+// (a console-only tool) refuses any binding that carries a goal, at the scope
+// and at the run, should one reach it outside the registry's surface row.
+func TestGoalScope_ConsoleOnlyToolRefusedWithAGoal(t *testing.T) {
+	fx := newGoalFx(t)
+	tl := fx.writeTool("set_goal")
+	b := fx.liveGoalBinding()
+	args := json.RawMessage(fmt.Sprintf(`{"target_id":%d,"goal":"ship","criteria":["done"],"reason":"r"}`, fx.goal))
+	var verr *tools.ValidationError
+	require.ErrorAs(t, tl.Scope(context.Background(), fx.d, args, b), &verr)
+	assert.Equal(t, "set_goal is not available on the watchman surface", verr.Msg)
+	_, err := tl.Execute(context.Background(), fx.d, tools.Call{ActionID: 1, Args: args, Binding: b})
+	require.ErrorAs(t, err, &verr)
+	assert.Equal(t, "set_goal is not available on the watchman surface", verr.Msg)
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))
+}
