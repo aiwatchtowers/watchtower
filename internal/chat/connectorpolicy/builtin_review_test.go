@@ -65,11 +65,11 @@ func TestReview_R3_EditRuleSkipsCodeRunningFiles(t *testing.T) {
 // R4: an option glued to its path is scanned like the path.
 func TestReview_R4_GluedOptionPath(t *testing.T) {
 	h := newBuiltinHome(t)
-	p := h.policy(h.repo, rule("Bash", "tar"))
-	if d := p.Decide(bash("tar -cf out.tar -C" + h.home + " .")); !d.TouchesCredentials || d.AlwaysKey != "" {
-		t.Errorf("tar -C<home> = %+v; want a credentials card", d)
+	p := h.policy(h.repo, rule("Bash", "sort"))
+	if d := p.Decide(bash("sort -T" + h.home + " a.txt")); !d.TouchesCredentials || d.AlwaysKey != "" {
+		t.Errorf("sort -T<home> = %+v; want a credentials card", d)
 	}
-	wantCardNoAlways(t, "tar -C<outside>", p.Decide(bash("tar -cf out.tar -C"+filepath.Join(h.home, "Projects/other")+" .")))
+	wantCardNoAlways(t, "sort -T<outside>", p.Decide(bash("sort -T"+filepath.Join(h.home, "Projects/other")+" a.txt")))
 }
 
 // R5: the gate places relative words against the chat's folder, not the
@@ -119,7 +119,7 @@ func TestReview_R7_RulesStayInScope(t *testing.T) {
 	}
 	wantCardNoAlways(t, "cat out/a.go", p.Decide(bash("cat out/a.go")))
 	// Inside the folders the rules still work, and make/npm/go test keep Always.
-	for _, line := range []string{"git log --output=log.txt", "go test ./...", "cat " + h.repo + "/main.go", "cat " + h.work + "/notes.md"} {
+	for _, line := range []string{"go test -c -o out.test", "go test ./...", "cat " + h.repo + "/main.go", "cat " + h.work + "/notes.md"} {
 		if d := p.Decide(bash(line)); d.Verdict != Allow {
 			t.Errorf("%q under its rule = %+v", line, d)
 		}

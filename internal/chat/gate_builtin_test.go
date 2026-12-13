@@ -48,9 +48,9 @@ func TestBuiltinGate_AsksWithABuiltinCard(t *testing.T) {
 		row := fx.sink.row(1)
 		require.NotNil(t, row.builtin, "a built-in card, not a connector call")
 		assert.Equal(t, BuiltinCall{TurnID: "t1", Tool: "Bash", Input: json.RawMessage(curlInput),
-			Cwd: fx.opts.WorkDir, AlwaysKey: connectorpolicy.AlwaysKey("Bash", "curl"),
-			AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Bash", "curl")},
-			AlwaysLabel: "Allow any “curl” command always", Reason: "runs a command"}, *row.builtin)
+			Cwd: fx.opts.WorkDir, AlwaysKey: connectorpolicy.AlwaysKey("Bash", "curl example.com"),
+			AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Bash", "curl example.com")},
+			AlwaysLabel: "Allow “curl” to example.com always", Reason: "runs a command"}, *row.builtin)
 
 		require.True(t, fx.sink.approve(1, ""))
 		h.next(EventToolEnd)

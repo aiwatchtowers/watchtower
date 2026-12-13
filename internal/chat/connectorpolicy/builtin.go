@@ -71,10 +71,13 @@ const SkillCardWarning = "This skill can run its own allowed tools without askin
 // an allowlist matched exactly as written, lowercase, so "Git" or
 // "WATCHTOWER" (the same program on a case-insensitive volume) only ever get
 // the card. subcommandPrograms are ruled per subcommand ("git log"),
-// plainPrograms as a whole ("curl"). Everything else — interpreters,
+// plainPrograms as a whole ("ls"), hostPrograms per host ("curl
+// example.com", hostRule). Everything else — interpreters,
 // Watchtower's own CLI (it could approve its own cards), cd and the like,
 // a program named by a path — gets the card every time. The spec's list
-// named watchtower; review round 1 (R2) took it out.
+// named watchtower; review round 1 (R2) took it out. rm, rmdir, mv, cp,
+// chmod, ln (delete or overwrite), tar, zip (run code: --to-command, -TT)
+// and unzip (writes where its archive says) are on no list (D5, #2874 T3).
 var subcommandPrograms = map[string]bool{
 	"git": true, "go": true, "gh": true, "npm": true, "pnpm": true, "yarn": true,
 	"cargo": true, "swift": true, "make": true, "docker": true, "kubectl": true,
@@ -84,9 +87,338 @@ var subcommandPrograms = map[string]bool{
 var plainPrograms = map[string]bool{
 	"ls": true, "cat": true, "head": true, "tail": true, "wc": true, "grep": true, "rg": true, "fd": true,
 	"jq": true, "diff": true, "sort": true, "uniq": true, "echo": true, "pwd": true, "which": true,
-	"date": true, "du": true, "df": true, "tree": true, "file": true, "stat": true, "cp": true, "mv": true,
-	"mkdir": true, "rmdir": true, "rm": true, "touch": true, "ln": true, "chmod": true, "tar": true,
-	"zip": true, "unzip": true, "gzip": true, "gunzip": true, "curl": true, "wget": true,
+	"date": true, "du": true, "df": true, "tree": true, "file": true, "stat": true,
+	"mkdir": true, "touch": true, "gzip": true, "gunzip": true,
+}
+
+// hostPrograms are ruled per host of the one URL they fetch (D5, D5a,
+// #2874 T3): "curl example.com", as WebFetch is.
+var hostPrograms = map[string]bool{"curl": true, "wget": true}
+
+// optionSet is a program's refused options in each spelling: short
+// letters, long names without the dashes, and whether its parser takes an
+// unambiguous prefix of a long name (GNU getopt_long, git's parse-options).
+type optionSet struct {
+	short  string
+	long   []string
+	abbrev bool
+}
+
+// refusedOptions keep a part off a rule (D5, #2874 T3), keyed by program
+// or by subcommand pattern ("git grep"): options that run a program
+// (rg --pre / --pre-glob / --hostname-bin, fd -x / -X, sort
+// --compress-program, git grep -O, ugrep's --filter / --pager / --view /
+// -Q / --query) or write a file through git (--output on any subcommand).
+// curl and wget take an allowlist instead (hostOptions, T3 review round 3).
+var refusedOptions = map[string]optionSet{
+	"fd":       {short: "xX", long: []string{"exec", "exec-batch"}},
+	"rg":       {long: []string{"pre", "pre-glob", "hostname-bin"}},
+	"sort":     {long: []string{"compress-program"}, abbrev: true},
+	"git":      {long: []string{"output"}, abbrev: true},
+	"git grep": {short: "O", long: []string{"open-files-in-pager"}, abbrev: true},
+	"grep":     {short: "Q", long: []string{"filter", "pager", "view", "query"}, abbrev: true},
+}
+
+// refusesOption reports a word of words (after the program) that is one of
+// key's refusedOptions: a single-dash word holding a refused short letter
+// anywhere (a cluster or a glued value may hide it: -nO<cmd>), or a
+// --name[=value] word whose name is a refused long option or, where the
+// program takes abbreviations, a prefix of one. Every word is scanned,
+// "--" included: it may be an option's value, and getopt and git go on
+// parsing options after it. A false hit costs a card.
+func refusesOption(key string, words []string) bool {
+	set, ok := refusedOptions[key]
+	if !ok {
+		return false
+	}
+	for _, w := range words[1:] {
+		if name, long := strings.CutPrefix(w, "--"); long {
+			name, _, _ = strings.Cut(name, "=")
+			if name != "" && slices.ContainsFunc(set.long, func(opt string) bool {
+				return name == opt || set.abbrev && strings.HasPrefix(opt, name)
+			}) {
+				return true
+			}
+			continue
+		}
+		if len(w) > 1 && w[0] == '-' && strings.ContainsAny(w[1:], set.short) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostOptionSet is the complete allowlist of a host program's options
+// (T3 review round 3): short letters that take no value (flags) and that
+// take one (values), and long names, each true when it takes a value.
+type hostOptionSet struct {
+	flags, values string
+	long          map[string]bool
+}
+
+// hostOptions are the only options a curl or wget part may carry and keep
+// its host rule (T3 review round 3), chosen for fetching a page or an API
+// and checked against curl 8.7 --help all and GNU Wget 1.25 --help. Any
+// other option word, an abbreviation, a --no- form, an unknown cluster
+// letter, gets no rule: an option the gate does not know may take a value
+// and shift every later word (curl --ciphers -o evil.example.org …), or
+// send, read or write past what the line shows. Besides these, curl takes
+// -q / --disable as its first word only and wget its leading wgetLead
+// words and -nv as a whole word. curl -w / --write-out is left out: its
+// useful formats need braces, which no plain word carries, and
+// %output{file} (curl 8.3) writes a file no word places. Spelling, per the tool: curl long names
+// stand alone with the value in the next word (curl has no --name=value);
+// wget's take --name=value or the next word; a cluster of flags may end in
+// one value letter whose value is the rest of the word or the next word.
+var hostOptions = map[string]hostOptionSet{
+	"curl": {flags: "sSfiIvG", values: "oXHdAem", long: map[string]bool{
+		"silent": false, "show-error": false, "fail": false, "fail-with-body": false, "include": false,
+		"head": false, "verbose": false, "get": false, "compressed": false,
+		"output": true, "request": true, "header": true, "data": true, "data-raw": true, "data-urlencode": true,
+		"json": true, "user-agent": true, "referer": true, "max-time": true, "connect-timeout": true,
+		"retry": true,
+	}},
+	"wget": {flags: "qS", values: "OTUt", long: map[string]bool{
+		"quiet": false, "no-verbose": false, "server-response": false, "spider": false,
+		"output-document": true, "timeout": true, "header": true, "user-agent": true, "tries": true,
+	}},
+}
+
+// proxyEnv are the variables in the gate's own environment that send curl
+// or wget past the one host their rule names (a proxy), or make curl write
+// a file no word of the line shows (SSLKEYLOGFILE): with any set, no curl /
+// wget part gets a key (T3 review round 2). The chat's child keeps them.
+var proxyEnv = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY",
+	"SSLKEYLOGFILE"}
+
+// hostEnv are every variable of the gate's own environment hostPartSafe
+// reads: the config file places, then proxyEnv.
+var hostEnv = append([]string{"CURL_HOME", "XDG_CONFIG_HOME", "WGETRC", "SYSTEM_WGETRC"}, proxyEnv...)
+
+// wgetLead are the words a wget part may open with, in any order, before
+// any other word: in that place each is wget's own option, never another
+// option's value (T3 review round 1).
+var wgetLead = []string{"--max-redirect=0", "--no-config"}
+
+// hostHeader matches a word that may set the Host or HTTP/2 :authority
+// header (-H 'Host: x', --header=HOST : x), in any case. Loose on purpose:
+// a false hit costs a card.
+var hostHeader = regexp.MustCompile(`(?i)(host|authority)\s*:`)
+
+// hostRule is the host a curl or wget command's rule names and the index
+// of its URL word (D5, D5a). Every option word must be in hostOptions,
+// spelled as the tool reads it (T3 review round 3), and the word after a
+// value option, whatever it looks like, is its value. Every other word is
+// a URL, a bare "example.org" included, so exactly one is allowed, and it
+// must be an http(s) URL on its scheme's default port to a host that is no
+// local name or IP literal (ruledHost, as WebFetch), with no path segment
+// an edit would card (sensitiveNames: wget saves under the last one). ok
+// is false otherwise, and for:
+//   - a "--" word anywhere: both read every later word as a URL (T3 review
+//     round 1);
+//   - wget without --max-redirect=0 among its leading words (wgetLead);
+//   - a curl word besides the URL holding "@" (a value read from a file:
+//     -d @f, -H @f, --data-urlencode n@f); the URL word is skipped by its
+//     index, never by its text (T3 review rounds 1-2);
+//   - a word besides the URL naming a Host or :authority header
+//     (hostHeader), which sends the request to another site's name.
+//
+// named reports a wget part whose -O / --output-document was read as an
+// option, never as another option's value.
+func hostRule(prog string, words []string) (host string, at int, named, ok bool) {
+	if slices.Contains(words[1:], "--") {
+		return "", 0, false, false
+	}
+	lead := 1
+	switch prog {
+	case "curl":
+		if len(words) > 1 && (words[1] == "-q" || words[1] == "--disable") {
+			lead = 2
+		}
+	case "wget":
+		for lead < len(words) && slices.Contains(wgetLead, words[lead]) {
+			lead++
+		}
+		if !slices.Contains(words[1:lead], "--max-redirect=0") {
+			return "", 0, false, false
+		}
+	}
+	opts := hostOptions[prog]
+	for i := lead; i < len(words); i++ {
+		w := words[i]
+		switch {
+		case prog == "wget" && w == "-nv":
+		case strings.HasPrefix(w, "--"):
+			name, _, glued := strings.Cut(w[2:], "=")
+			takes, known := opts.long[name]
+			if !known || glued && (prog == "curl" || !takes) {
+				return "", 0, false, false
+			}
+			named = named || name == "output-document"
+			if takes && !glued {
+				if i++; i == len(words) {
+					return "", 0, false, false
+				}
+			}
+		case len(w) > 1 && w[0] == '-':
+			for k := 1; k < len(w); k++ {
+				if strings.IndexByte(opts.flags, w[k]) >= 0 {
+					continue
+				}
+				if strings.IndexByte(opts.values, w[k]) < 0 {
+					return "", 0, false, false
+				}
+				named = named || prog == "wget" && w[k] == 'O'
+				if k == len(w)-1 {
+					if i++; i == len(words) {
+						return "", 0, false, false
+					}
+				}
+				break
+			}
+		default:
+			if at != 0 {
+				return "", 0, false, false
+			}
+			at = i
+		}
+	}
+	if at == 0 {
+		return "", 0, false, false
+	}
+	for i, w := range words[1:] {
+		if i+1 != at && (prog == "curl" && strings.Contains(w, "@") || hostHeader.MatchString(w)) {
+			return "", 0, false, false
+		}
+	}
+	u, err := url.Parse(words[at])
+	if err != nil {
+		return "", 0, false, false
+	}
+	if host, ok = ruledHost(u); !ok {
+		return "", 0, false, false
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if slices.ContainsFunc(sensitiveNames, func(name string) bool { return strings.EqualFold(seg, name) }) {
+			return "", 0, false, false
+		}
+	}
+	return host, at, named, true
+}
+
+// hostPartSafe reports a curl or wget part the gate may offer its host
+// rule for, past hostRule (T3 review round 1):
+//   - no proxyEnv variable is set in the gate's own environment (T3
+//     review round 2);
+//   - no word besides the URL names a place an edit would card
+//     (sensitive: .git, .claude, .mcp.json … in any spelling, through
+//     links);
+//   - a wget part without -O (named) saves the URL's last segment, or
+//     index.html, in the part's folder: that name is placed as an -O word
+//     is (locate, through links, protected-aware), must land in the chat's
+//     folders (inScope), be no sensitive name, and be absent. A name
+//     already there gets the card: wget would write name.1 (a name no word
+//     shows) or, with -c / -N, write through the old file (T3 review
+//     round 2);
+//   - curl carries -q / --disable as its first word or finds no curlrc
+//     ($CURL_HOME/.curlrc, $XDG_CONFIG_HOME/curlrc, ~/.config/curlrc,
+//     ~/.curlrc); wget carries --no-config among its leading words or
+//     WGETRC and SYSTEM_WGETRC are unset and ~/.wgetrc absent. Each
+//     candidate is looked up through the protected-aware walk (mayExist). Such a file can turn on
+//     redirects, recursion or a proxy no word of the line shows. The gate
+//     reads its own environment: a variable the chat's shell sets apart
+//     from it is a limit, as for GREP_OPTIONS.
+func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
+	if slices.ContainsFunc(proxyEnv, func(v string) bool { return os.Getenv(v) != "" }) {
+		return false
+	}
+	for i, w := range p.words[1:] {
+		if i+1 == p.url {
+			continue
+		}
+		cands, ok := pathCandidates(w)
+		if !ok {
+			return false
+		}
+		for _, cand := range cands {
+			if b.sensitive(b.locateIn(cand, p.dir)) {
+				return false
+			}
+		}
+	}
+	home := b.home()
+	switch p.words[0] {
+	case "curl":
+		if p.words[1] == "-q" || p.words[1] == "--disable" {
+			return true
+		}
+		var files []string
+		for _, v := range []string{"CURL_HOME", "XDG_CONFIG_HOME"} {
+			d := os.Getenv(v)
+			if hasDotDot(d) {
+				return false // curl follows a link before "..", a lexical join folds it away
+			}
+			if d != "" {
+				files = append(files, filepath.Join(d, ".curlrc"), filepath.Join(d, "curlrc"))
+			}
+		}
+		if home != "" {
+			files = append(files, filepath.Join(home, ".config", "curlrc"), filepath.Join(home, ".curlrc"))
+		}
+		return !slices.ContainsFunc(files, b.mayExist)
+	case "wget":
+		if !p.named {
+			// wget names the file from the URL as written, not decoded
+			// (a%2Fb saves a%2Fb): a "%" leaves the name unknown (T3 review
+			// round 4).
+			if strings.Contains(p.words[p.url], "%") {
+				return false
+			}
+			name := "index.html"
+			if u, err := url.Parse(p.words[p.url]); err == nil && u.Path != "" && !strings.HasSuffix(u.Path, "/") {
+				name = u.Path[strings.LastIndex(u.Path, "/")+1:]
+			}
+			s := b.locateIn(name, p.dir)
+			if s.err != nil || !b.inScope(s.resolved) || b.sensitive(s) || b.mayExist(s.lexical) {
+				return false
+			}
+		}
+		lead := p.words[1:]
+		for i, w := range lead {
+			if !slices.Contains(wgetLead, w) {
+				lead = lead[:i]
+				break
+			}
+		}
+		if slices.Contains(lead, "--no-config") {
+			return true
+		}
+		for _, v := range []string{"WGETRC", "SYSTEM_WGETRC"} {
+			if _, set := os.LookupEnv(v); set {
+				return false
+			}
+		}
+		return home == "" || !b.mayExist(filepath.Join(home, ".wgetrc"))
+	}
+	return true
+}
+
+// mayExist reports a path the gate cannot show absent: a relative one (it
+// would be read from a folder the gate does not know), one the
+// protected-aware walk refuses (locate: a protected folder, through a
+// link too, is never touched; a dangling link), or one whose walked
+// spelling exists or cannot be looked up for any reason but absence. A
+// false hit costs a card (T3 review round 2).
+func (b *BuiltinContext) mayExist(p string) bool {
+	if !filepath.IsAbs(p) {
+		return true
+	}
+	s := b.locate(p)
+	if s.err != nil {
+		return true
+	}
+	_, err := os.Lstat(s.resolved)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // readOnlyPrograms are the rule patterns whose commands only read files:
@@ -106,25 +438,10 @@ func isReadOnly(pattern string) bool { return readOnlyPrograms[pattern] }
 var nonWriters = map[string]bool{"echo": true, "pwd": true, "which": true, "date": true, "df": true}
 
 // canWrite reports a part D8 counts as changing files: not read-only and
-// not a nonWriter, or a read-only git pattern given an option that writes
-// a file or runs a program: --output on git log/show/diff, -O /
-// --open-files-in-pager on git grep (#2874 T3 refuses both for a rule).
-// Long options count in any abbreviation down to three bytes; every word
-// is scanned, "--" included (git grep -e -- -O<cmd> still runs <cmd>).
+// not a nonWriter. A read-only git pattern given an option that writes a
+// file or runs a program (--output, git grep -O) never becomes a part:
+// refusesOption keeps it off a rule (#2874 T3).
 func canWrite(p bashPart) bool {
-	opts := p.words[1:]
-	switch p.pattern {
-	case "git log", "git show", "git diff":
-		if slices.ContainsFunc(opts, func(w string) bool { return longOptionPrefix(w, "--output") }) {
-			return true
-		}
-	case "git grep":
-		if slices.ContainsFunc(opts, func(w string) bool {
-			return longOptionPrefix(w, "--open-files-in-pager") || shortCluster(w, 'O')
-		}) {
-			return true
-		}
-	}
 	return !isReadOnly(p.pattern) && !nonWriters[p.pattern]
 }
 
@@ -795,6 +1112,31 @@ func numericHost(host string) bool {
 	return true
 }
 
+// webSchemes are the URL schemes WebFetch, curl and wget are ruled for.
+var webSchemes = map[string]bool{"http": true, "https": true}
+
+// ruledHost is the host a per-host rule names for u (WebFetch, curl,
+// wget): its host name through idna, lowercased, "" when idna refuses it.
+// ruled is false for a scheme other than http(s), no host, a port other
+// than the scheme's default, an IP literal or a local name.
+func ruledHost(u *url.URL) (host string, ruled bool) {
+	if !webSchemes[u.Scheme] || u.Hostname() == "" {
+		return "", false
+	}
+	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(u.Hostname(), "."))
+	if err != nil {
+		return "", false
+	}
+	host = strings.ToLower(host)
+	// A rule covers the scheme's default port only.
+	defaultPort := u.Port() == ""
+	if !defaultPort {
+		std, err := net.LookupPort("tcp", u.Scheme)
+		defaultPort = err == nil && u.Port() == strconv.Itoa(std)
+	}
+	return host, defaultPort && !localHost(host)
+}
+
 func (b *BuiltinContext) decideFetch(c Call) Decision {
 	in, err := parseObject(c.Input)
 	if err != nil {
@@ -805,21 +1147,13 @@ func (b *BuiltinContext) decideFetch(c Call) Decision {
 		return deny("WebFetch has no url")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	if err != nil || !webSchemes[u.Scheme] || u.Hostname() == "" {
 		return deny("WebFetch url %q is not an http(s) address", raw)
 	}
-	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(u.Hostname(), "."))
-	if err != nil {
+	host, ruled := ruledHost(u)
+	if host == "" {
 		return Decision{Verdict: Ask, Reason: "WebFetch sends a request to " + u.Hostname()}
 	}
-	host = strings.ToLower(host)
-	// A rule covers the scheme's default port only.
-	defaultPort := u.Port() == ""
-	if !defaultPort {
-		std, err := net.LookupPort("tcp", u.Scheme)
-		defaultPort = err == nil && u.Port() == strconv.Itoa(std)
-	}
-	ruled := defaultPort && !localHost(host)
 	if ruled && b.hasRule("WebFetch", host) {
 		return Decision{Verdict: Allow, Reason: "the owner allowed " + host + " always"}
 	}
@@ -890,9 +1224,16 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: an earlier part may change what a later path points to, so each run needs the owner's OK"}
 	}
 	for _, p := range parts {
-		inside, viaRead := b.bashPathsInScope(p.words, p.dir, readsOnly(p))
+		words := p.words
+		if p.url > 0 { // a ruled host's URL is no path of the Mac's
+			words = slices.Delete(slices.Clone(words), p.url, p.url+1)
+		}
+		inside, viaRead := b.bashPathsInScope(words, p.dir, readsOnly(p))
 		if !inside {
 			return Decision{Verdict: Ask, Reason: "names a path outside the chat's folders: each run needs the owner's OK"}
+		}
+		if p.url > 0 && !b.hostPartSafe(p) {
+			return Decision{Verdict: Ask, Reason: "may write a protected file or read a config file the line does not show: each run needs the owner's OK"}
 		}
 		if viaRead && (slices.ContainsFunc(p.words[1:], func(w string) bool { return walkOption(p.words[0], w) }) ||
 			b.diffNotFiles(p) || b.gitPastRule(p)) {
@@ -982,12 +1323,17 @@ const maxBashParts = 8
 var nullRedirects = []string{"2>/dev/null", ">/dev/null", "1>/dev/null", "2>&1"}
 
 // bashPart is one command of a line a rule may cover: its rule pattern, the
-// button label for that rule alone, its words, and the folder its relative
-// words are placed against ("" = the chat's folder).
+// button label for that rule alone, its words, the folder its relative
+// words are placed against ("" = the chat's folder), and for curl / wget
+// the index in words of the one URL its host rule names (0 = none).
 type bashPart struct {
 	pattern, label string
 	words          []string
 	dir            string
+	url            int
+	// named: a wget part names its output file (-O), so it never writes
+	// the URL's default name (hostRule).
+	named bool
 }
 
 // bashRules reads a line as commands joined by && || ; | (D1), each of
@@ -1039,11 +1385,11 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 			}
 			continue
 		}
-		pattern, label, ok := bashPartRule(words)
+		part, ok := bashPartRule(words)
 		if !ok {
 			return nil, false
 		}
-		part := bashPart{pattern: pattern, label: label, words: words, dir: dir}
+		part.dir = dir
 		if outside && !readsOnly(part) {
 			return nil, false
 		}
@@ -1572,46 +1918,59 @@ func rawWords(text string) []string {
 // the R-A allowlists (matched exactly, so "Git" or "./build.sh" never
 // match), a subcommand program without a plain subcommand word, go run, a
 // file operand (R-D: "@file", "file:"), or a list of file names read from
-// a file or stdin, file -C, or jq --run-tests (unruledOption).
-func bashPartRule(words []string) (pattern, label string, ok bool) {
+// a file or stdin, file -C, or jq --run-tests (unruledOption), an option
+// that runs a program, writes through git or sends curl / wget elsewhere
+// (refusesOption), or a curl / wget command without one ruled host
+// (hostRule). The part carries words; its dir is the caller's.
+func bashPartRule(words []string) (part bashPart, ok bool) {
 	if len(words) == 0 {
-		return "", "", false
+		return bashPart{}, false
 	}
 	for _, w := range words[1:] {
 		cands, ok := pathCandidates(w)
 		if !ok {
-			return "", "", false
+			return bashPart{}, false
 		}
 		for _, cand := range cands {
 			if strings.HasPrefix(cand, "@") || strings.Contains(strings.ToLower(cand), "file:") {
-				return "", "", false // curl -d @file, file:///…: reads a file the rule never named
+				return bashPart{}, false // curl -d @file, file:///…: reads a file the rule never named
 			}
 		}
 	}
 	prog := words[0]
-	if slices.ContainsFunc(words[1:], func(w string) bool { return unruledOption(prog, w) }) {
-		return "", "", false
+	if slices.ContainsFunc(words[1:], func(w string) bool { return unruledOption(prog, w) }) ||
+		refusesOption(prog, words) {
+		return bashPart{}, false
 	}
 	if prog == "grep" && os.Getenv("GREP_OPTIONS") != "" {
-		return "", "", false // BSD grep prepends it: options no word of the line shows
+		return bashPart{}, false // BSD grep prepends it: options no word of the line shows
 	}
 	if prog == "file" && os.Getenv("MAGIC") != "" {
-		return "", "", false // file's magic path, a relative one read from the run folder
+		return bashPart{}, false // file's magic path, a relative one read from the run folder
 	}
 	if plainPrograms[prog] {
-		return prog, "Allow any “" + prog + "” command always", true
+		return bashPart{pattern: prog, label: "Allow any “" + prog + "” command always", words: words}, true
+	}
+	if hostPrograms[prog] {
+		host, at, named, ok := hostRule(prog, words)
+		if !ok {
+			return bashPart{}, false
+		}
+		pattern := prog + " " + host
+		return bashPart{pattern: pattern, label: "Allow “" + prog + "” to " + host + " always", words: words, url: at,
+			named: named}, true
 	}
 	if !subcommandPrograms[prog] {
-		return "", "", false
+		return bashPart{}, false
 	}
 	if len(words) < 2 || !subcommandWord.MatchString(words[1]) {
-		return "", "", false
+		return bashPart{}, false
 	}
-	pattern = prog + " " + words[1]
-	if neverRuledSub[pattern] {
-		return "", "", false
+	pattern := prog + " " + words[1]
+	if neverRuledSub[pattern] || refusesOption(pattern, words) {
+		return bashPart{}, false
 	}
-	return pattern, "Allow always “" + pattern + "”", true
+	return bashPart{pattern: pattern, label: "Allow always “" + pattern + "”", words: words}, true
 }
 
 // pathCandidates are the spellings of a path one shell word can carry: the
