@@ -3,23 +3,28 @@ import WatchtowerKit
 
 /// The Usage screen (iPhone usage mockup §3), pushed from the Apps tile and from the Inbox's usage line: a card per
 /// provider plan with its limits, the tower's AI spend for today, 7 or 30 days, and where the numbers come from.
-/// Read-only: pull-to-refresh fetches and sends nothing, since the replica's observation keeps the numbers current.
+/// Read-only: a pull re-reads what the Mac published (the local replica) at a fresh `now`, so numbers that went stale
+/// between the timeline's ticks show as stale; it never fetches from the relay nor sends anything.
 /// Every word comes from the Kit's `UsagePresentation`; the screen draws by the data and never by a provider's name.
 struct UsageScreen: View {
     @Environment(AppEnvironment.self) private var env
     /// The spend period on screen: "today", "7d" or "30d".
     @State private var period = "today"
+    @State private var clock: UsageScreenClock
+
+    init(clock: UsageScreenClock = UsageScreenClock()) {
+        _clock = State(initialValue: clock)
+    }
 
     static let periods: [(id: String, title: String)] = [("today", "Today"), ("7d", "7 days"), ("30d", "30 days")]
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            content(env.usageReplica.snapshot, env.usageContext(now: context.date))
+            content(env.usageReplica.snapshot, env.usageContext(now: clock.at(context.date)))
         }
         .navigationTitle("Usage")
         .navigationBarTitleDisplayMode(.inline)
-        // The replica is live: a pull only gives the observation a turn; the phone never asks the Mac to refresh (D3).
-        .refreshable {}
+        .refreshable { clock.pull() }
     }
 
     @ViewBuilder
@@ -143,5 +148,28 @@ struct UsageScreen: View {
                 }
             }
         }
+    }
+}
+
+/// The Usage screen's `now`: the timeline's tick, or the moment of the last pull when that is later. A pull only moves
+/// this time, which redraws the screen from the replica's current snapshot; no relay fetch, no outbox flush (D3).
+@MainActor
+@Observable
+final class UsageScreenClock {
+    private(set) var pulledAt: Date?
+    @ObservationIgnored private let now: () -> Date
+
+    nonisolated init(now: @escaping () -> Date = Date.init) {
+        self.now = now
+    }
+
+    /// The pull-to-refresh action.
+    func pull() {
+        pulledAt = now()
+    }
+
+    /// The time the screen reads at the timeline's `tick`.
+    func at(_ tick: Date) -> Date {
+        max(tick, pulledAt ?? tick)
     }
 }

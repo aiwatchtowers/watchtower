@@ -94,20 +94,29 @@ final class UsageReplicaModelTests: XCTestCase {
     /// F10: the tower is away once its heartbeat is past the away threshold: the context says so, the line reads
     /// "as of" in the stale tone, and that tone is grey. With a fresh heartbeat the tower is not away.
     func testTowerAwayFollowsTheHeartbeat() async throws {
-        let (env, _) = try await demoEnv()
+        let (env, demo) = try await demoEnv()
         try await poll({ env.usageReplica.snapshot != nil }, "the first Mac's usage record")
+        // One `now` throughout: the plan data stays fresh, only the heartbeat's age changes.
         let now = Date()
         let fresh = env.usageContext(now: now)
         XCTAssertFalse(fresh.towerAway, "a fresh heartbeat")
-        XCTAssertNotEqual(UsagePresentation.inboxLine(env.usageReplica.snapshot, fresh)?.tone, .stale)
+        let freshLine = try XCTUnwrap(UsagePresentation.inboxLine(env.usageReplica.snapshot, fresh))
+        XCTAssertNotEqual(freshLine.tone, .stale)
+        XCTAssertFalse(freshLine.text.contains("as of"), freshLine.text)
 
-        // The same heartbeat read past `MacStatus.isOnline`'s threshold.
-        let later = now.addingTimeInterval(2_400)
-        XCTAssertFalse(env.macReachability(now: later).isOnline)
-        let away = env.usageContext(now: later)
+        // The Mac's last heartbeat is past `MacStatus.isOnline`'s threshold; the usage record is untouched.
+        let usage = env.usageReplica.snapshot
+        try await publish(
+            [heartbeat(DemoSeed.primary, inbox: "on", updatedAt: now.addingTimeInterval(-2_400))],
+            to: DemoSeed.primary, demo, env: env
+        )
+        try await poll({ !env.macReachability(now: now).isOnline }, "the old heartbeat arrived")
+        XCTAssertEqual(env.usageReplica.snapshot, usage, "the plan data did not change")
+        let away = env.usageContext(now: now)
         XCTAssertTrue(away.towerAway)
         let line = try XCTUnwrap(UsagePresentation.inboxLine(env.usageReplica.snapshot, away))
         XCTAssertEqual(line.tone, .stale)
+        XCTAssertTrue(line.text.contains("as of"), line.text)
         XCTAssertEqual(PhoneTone.usage(.stale), .gray)
     }
 
@@ -158,11 +167,11 @@ final class UsageReplicaModelTests: XCTestCase {
         _ = await env.session(hub.hubID)?.refresh(.pull)
     }
 
-    /// `hub`'s heartbeat, fresh, with the Inbox capability `inbox`.
-    private func heartbeat(_ hub: DemoSeed.Hub, inbox: String) throws -> CloudRecord {
+    /// `hub`'s heartbeat with the Inbox capability `inbox`, beating at `updatedAt` (now by default).
+    private func heartbeat(_ hub: DemoSeed.Hub, inbox: String, updatedAt: Date = Date()) throws -> CloudRecord {
         let now = Date()
         let beat = HeartbeatPayload(
-            updatedAt: now, appVersion: "demo", hubID: hub.hubID, macName: hub.macName, flavor: hub.flavor,
+            updatedAt: updatedAt, appVersion: "demo", hubID: hub.hubID, macName: hub.macName, flavor: hub.flavor,
             lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now.addingTimeInterval(-86_400),
             ownerUser: "", sharing: .none, hubKind: hub.kind, capabilities: HeartbeatCapabilities(inbox: inbox, inboxReason: "policy")
         )

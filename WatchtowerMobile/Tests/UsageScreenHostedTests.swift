@@ -91,6 +91,29 @@ final class UsageScreenHostedTests: XCTestCase {
         }, "7 days shows $12.80: \(labels)")
     }
 
+    /// A pull redraws at a fresh `now`: data fresh at the screen's mount shows "as of" once the pull lands past the
+    /// stale threshold, with no relay fetch (the clock is the only thing the pull moves).
+    func testAPullRedrawsStaleNumbersAsStale() async throws {
+        let root = try await demo()
+        var now = Date()
+        let clock = UsageScreenClock { now }
+        let host = HostedStack(NavigationStack { UsageScreen(clock: clock) }, env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains("$3.20")
+        }, "the screen is drawn: \(labels)")
+        XCTAssertFalse(labels.contains { $0.contains("as of") }, "fresh data: \(labels)")
+
+        now = now.addingTimeInterval(UsagePresentation.staleAfter + 5 * 60)
+        clock.pull()
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains { $0.contains("as of") }
+        }, "after the pull the numbers read stale: \(labels)")
+    }
+
     private static func views<V: UIView>(_ type: V.Type, in root: UIView) -> [V] {
         root.subviews.flatMap { ($0 as? V).map { [$0] } ?? views(type, in: $0) }
     }
