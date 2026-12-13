@@ -31,6 +31,10 @@ package final class RecoveryUnlockModel {
         /// for a file whose key id matches but whose key does not open
         /// `watchtower.db`, which the header alone cannot see.
         case reread(RecoveryFileState)
+        /// The CLI answered `wrong_key`: this Mac's key loads but does not
+        /// open the database, so no phrase helps. The host shows the key
+        /// screen's `.wrongKey` variant.
+        case wrongKey
         /// Continue after the unlock: the host reopens the database.
         case reopen
     }
@@ -77,8 +81,8 @@ package final class RecoveryUnlockModel {
 
     /// Runs the unlock with the normalized phrase. Success and "already
     /// unlocked" reach Done; `wrong_phrase`, `not_a_phrase` and every code
-    /// outside `rereadCodes` keep the text and show the sentence; the
-    /// re-read codes close the sheet.
+    /// outside `rereadCodes` and `wrong_key` keep the text and show the
+    /// sentence; the re-read codes and `wrong_key` close the sheet.
     package func unlock() async {
         guard phase == .entry, let phrase = RecoveryPhrase.normalize(text) else { return }
         phase = .working
@@ -91,6 +95,10 @@ package final class RecoveryUnlockModel {
             text = ""
             phase = .entry
             onClose(.reread(Self.verdict(answer.error) ?? .corrupt))
+        } catch let RecoveryCLIError.answer(answer) where answer.error == .wrongKey {
+            text = ""
+            phase = .entry
+            onClose(.wrongKey)
         } catch let error as RecoveryCLIError {
             errorLine = error.message
             phase = .entry

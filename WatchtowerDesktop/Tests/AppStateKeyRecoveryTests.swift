@@ -183,6 +183,29 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         XCTAssertNil(appState.databaseKeyRecovery.unlock, "Enter recovery phrase is off")
     }
 
+    /// `wrong_key` from the unlock (the key changed after the screen
+    /// opened): the sheet closes and the screen shows the wrong-key variant,
+    /// with no way back into the sheet.
+    func testWrongKeyAnswerShowsTheWrongKeyVariant() async throws {
+        let cli = FakeCLI([.failure(.answer(RecoveryErrorAnswer(error: .wrongKey, message: "No phrase helps.")))])
+        let (appState, _) = await keyScreen(
+            KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing)]), files: [Self.ready], cli: cli
+        )
+        appState.openRecoveryUnlock()
+        let model = try XCTUnwrap(appState.databaseKeyRecovery.unlock)
+        model.edit(Self.phrase)
+        await model.unlock()
+
+        XCTAssertNil(appState.databaseKeyRecovery.unlock)
+        XCTAssertEqual(model.text, "", "the phrase is cleared")
+        XCTAssertEqual(appState.databaseKeyFailure, .wrongKey)
+        let screen = try XCTUnwrap(appState.databaseKeyScreenModel)
+        XCTAssertEqual(screen.body, DatabaseKeyCopy.wrongKeyBody)
+        XCTAssertEqual(screen.actions, [.startFresh, .reportProblem, .quit])
+        appState.openRecoveryUnlock()
+        XCTAssertNil(appState.databaseKeyRecovery.unlock, "Enter recovery phrase is off")
+    }
+
     /// A re-read that finds the file changed (removed meanwhile) shows what
     /// is there now, not the CLI's verdict.
     func testRereadThatFindsAChangedFileShowsIt() async throws {
