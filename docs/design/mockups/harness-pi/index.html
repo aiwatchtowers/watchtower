@@ -20,7 +20,7 @@
   .head b { display: block; font-weight: 600; }
   .cap { font-size: 11px; color: var(--sec); }
   .cap2 { font-size: 10px; color: var(--ter); }
-  .tiles { display: flex; gap: 12px; margin-bottom: 12px; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
   .tile { flex: 1; display: flex; gap: 8px; padding: 12px; border-radius: 8px; background: var(--rest); border: 1px solid var(--line); }
   .tile.sel { background: var(--sel); border: 2px solid var(--selStroke); padding: 11px; }
   .radio { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--sec); margin-top: 1px; flex: none; }
@@ -57,18 +57,23 @@
 <p class="note">Mockup for target #2998 (spec <code>docs/superpowers/specs/2026-12-13-harness-pi-design.md</code>). Drawn from the real
 views: <code>OnboardingAgentSection</code> + <code>OnboardingAgentChoice</code> (onboarding), <code>ProviderSettings</code> (Settings → AI),
 <code>SystemSettings+Workbench</code> (Settings → Workbench). Pi shows up in each of them as one more registry row (open
-<code>AgentKind</code>/<code>AIProvider</code> from phase 0, W9). The only new control is the subscription menu in Pi's sign-in panel,
+<code>AgentKind</code>/<code>AIProvider</code> from phase-0 Task 10). The only new control is the subscription menu in Pi's sign-in panel,
 marked with an orange bar. Sample data only.</p>
 
 <h2>1. Onboarding → AI agent, Pi picked, not signed in</h2>
-<p class="note">Today's "AI agent" card with a third tile (tiles come from the registry, in its display order). Pi's status uses
+<p class="note">Today's "AI agent" card; with six harnesses the tiles wrap into the two-column grid of the OpenCode spec's task U1
+(the goal cards' columns and spacing; tiles come from the registry, in its display order). Pi's status uses
 the same statuses as the other tiles. The panel is the existing <code>signedOut</code> panel. Pi's sign-in needs a provider
-(<code>pi auth login &lt;provider&gt;</code>), so the panel adds one menu Picker listing Pi's sign-in subscriptions.</p>
+(<code>pi auth login &lt;provider&gt;</code>), so the panel adds one menu Picker listing Pi's sign-in subscriptions. Nothing is preselected: until the owner picks one,
+the sign-in button is disabled with the hint "Pick the subscription you pay for". This scene shows the state after picking ChatGPT plan.</p>
 <div class="card">
   <div class="head"><span>✦</span><div><b>AI agent</b><span class="cap">Chat, briefings and Workbench run on it. You can change it later in Settings → AI.</span></div></div>
   <div class="tiles">
     <div class="tile"><span class="radio"></span><div><b>Claude Code</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
     <div class="tile"><span class="radio"></span><div><b>Codex CLI</b><span class="cap"><span class="dot" style="background:var(--ok)"></span>Ready · signed in</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>OpenCode</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>agy</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>Copilot CLI</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
     <div class="tile sel"><span class="radio"></span><div><b>Pi</b><span class="cap"><span class="dot" style="background:var(--warn)"></span>Installed · not signed in</span></div></div>
   </div>
   <div class="panel">
@@ -87,7 +92,7 @@ Waiting for the browser… ▍</div>
   </div>
 </div>
 <p class="note">Subscription menu: Pi's sign-in subscriptions from its docs, in the module (Go) as data —
-ChatGPT plan (<code>openai-codex</code>), GitHub Copilot (<code>github-copilot</code>), Google AI Ultra plan
+ChatGPT (<code>openai</code>), ChatGPT plan, Codex (<code>openai-codex</code>), GitHub Copilot (<code>github-copilot</code>), Google AI Ultra plan
 (<code>google-ai-ultra</code>), Kimi Code (<code>kimi-coding</code>), Meta Muse (<code>meta</code>), SuperGrok or X Premium
 (<code>xai</code>). API-key plans are out of the panel (the owner sets them in Pi itself); Claude Pro/Max is not offered by Pi.</p>
 
@@ -96,6 +101,9 @@ ChatGPT plan (<code>openai-codex</code>), GitHub Copilot (<code>github-copilot</
   <div class="tiles">
     <div class="tile"><span class="radio"></span><div><b>Claude Code</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
     <div class="tile"><span class="radio"></span><div><b>Codex CLI</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>OpenCode</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>agy</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>Copilot CLI</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
     <div class="tile sel"><span class="radio"></span><div><b>Pi</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
   </div>
   <div class="panel">
@@ -143,7 +151,7 @@ Reserve section: Pi is not a fallback peer (spec P2). No plan-limits health bloc
   <tr><td>Onboarding Continue</td><td>Same rule: writes <code>workbench.default_agent</code> then <code>ai.provider</code> = <code>pi</code>.</td></tr>
   <tr><td>Default pick</td><td>Same order: configured agent, first ready, first installed, first allowed. Pi is last in display order, so it is never preselected over a ready Claude or Codex.</td></tr>
   <tr><td>Organization policy</td><td>Pi off in <code>AllowedAIProviders</code> → tile "Turned off by your organization", menu item disabled, as today.</td></tr>
-  <tr><td>Claude / Codex screens</td><td>Pixel-identical: the third tile only shares the row.</td></tr>
+  <tr><td>Claude / Codex screens</td><td>Pixel-identical: the extra tiles only share the grid; the two-tile scenes of onboarding-agent are re-rendered pixel-equal (U1).</td></tr>
 </table>
 </body>
 </html>
