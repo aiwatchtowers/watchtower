@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -339,6 +340,7 @@ type sessionView struct {
 	LastActiveAt    string   `json:"last_active_at"`
 	Claims          []string `json:"claims"`
 	Wakeable        bool     `json:"wakeable"`
+	active          bool     // live or starting: kept ahead of stopped rows by the limit
 }
 
 // wakeableFn says whether a wake could revive session id of workbench wb; the
@@ -419,9 +421,25 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 	// the stopped view is newest activity first. Times compare as julian days:
 	// created_at has whole seconds, agent_state_at milliseconds. A target is
 	// shown only when it is on this workbench's board.
-	order := "id"
+	// A stopped row older than the window is cut in SQL (an unparseable stamp
+	// reads as oldest); live and starting rows are exempt.
+	order, window := "id", ""
+	args := []any{wb, wb, fmt.Sprintf("-%d days", listSessionsWindowDays), wb}
 	if a.IncludeStopped {
 		order = "julianday(COALESCE(agent_state_at, created_at)) DESC, id DESC"
+		window = " AND (" + startingSQL + " OR julianday(COALESCE(agent_state_at, created_at)) >= julianday('now', ?)"
+		args = append(args, fmt.Sprintf("-%d days", listSessionsWindowDays))
+		if len(runs) > 0 {
+			window += " OR id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(runs)), ",") + ")"
+			for id, up := range runs {
+				if up {
+					args = append(args, id)
+				} else {
+					args = append(args, int64(0))
+				}
+			}
+		}
+		window += ")"
 	}
 	rows, err := d.QueryContext(ctx, `SELECT id, title, workbench_folder_id, COALESCE(agent_state, ''), parent_session_id, `+
 		startingSQL+`, (SELECT t.id FROM targets t WHERE t.id = target_id AND t.project_id = ?),
@@ -429,9 +447,8 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 		COALESCE(worktree_branch, ''), finish_summary, COALESCE(agent_state_at, created_at),
 		julianday(COALESCE(agent_state_at, created_at)), julianday('now', ?)
 		FROM terminal_sessions
-		WHERE project_id = ? AND kind IN ('claude', 'codex') AND `+db.NotDeletingSQL+`
-		ORDER BY `+order,
-		wb, wb, fmt.Sprintf("-%d days", listSessionsWindowDays), wb)
+		WHERE project_id = ? AND kind IN ('claude', 'codex') AND `+db.NotDeletingSQL+window+`
+		ORDER BY `+order, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 	}
@@ -443,13 +460,13 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 		var folder, parent, target sql.NullInt64
 		var starting bool
 		var summary string
-		var activity, cutoff float64
+		var activity, cutoff sql.NullFloat64
 		if err := rows.Scan(&v.SessionID, &v.Title, &folder, &v.State, &parent, &starting, &target, &v.TargetText,
 			&v.Branch, &summary, &v.LastActiveAt, &activity, &cutoff); err != nil {
 			return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 		}
 		v.Live = runs[v.SessionID]
-		if !v.Live && !starting && (!a.IncludeStopped || activity < cutoff) {
+		if !v.Live && !starting && (!a.IncludeStopped || !activity.Valid || activity.Float64 < cutoff.Float64) {
 			continue
 		}
 		if v.State == "" && (v.Live || starting) {
@@ -473,10 +490,24 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 			continue
 		}
 		v.LastSummary = clipRunes(summary, lastSummaryRunes)
+		v.active = v.Live || starting
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
+	}
+	if a.IncludeStopped {
+		// Live and starting rows first, recency inside each group, so a small
+		// limit never drops a live session for a stopped one.
+		slices.SortStableFunc(out, func(x, y sessionView) int {
+			switch {
+			case x.active && !y.active:
+				return -1
+			case !x.active && y.active:
+				return 1
+			}
+			return 0
+		})
 	}
 	if a.IncludeStopped && len(out) > limit {
 		out = out[:limit]

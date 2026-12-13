@@ -566,3 +566,27 @@ func TestListSessions_QueryMatchesBranchAndDeletingStaysOut(t *testing.T) {
 	assert.Equal(t, []int64{br}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"needle"}`)))
 	assert.Equal(t, []int64{br}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
 }
+
+func TestListSessions_GarbageStampDoesNotBreakTheListing(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	bad := stoppedAt(t, fx.d, fx.a, "not a time")
+	badLive := stoppedAt(t, fx.d, fx.a, "also bad")
+	good := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	w.runs[badLive] = true
+	assert.Equal(t, []int64{badLive}, dirIDs(listDir(t, reg, fx.a, `{}`)))
+	got := dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`))
+	assert.Equal(t, []int64{badLive, good}, got)
+	assert.NotContains(t, got, bad)
+}
+
+func TestListSessions_SmallLimitKeepsTheLiveRow(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	live := stoppedAt(t, fx.d, fx.a, recentTS(t, 20*24*time.Hour))
+	stoppedAt(t, fx.d, fx.a, recentTS(t, time.Minute))
+	w.runs[live] = true
+	assert.Equal(t, []int64{live}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"limit":1}`)))
+}
