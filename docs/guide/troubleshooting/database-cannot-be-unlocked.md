@@ -45,7 +45,12 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 
 Start fresh renames `watchtower.db`, `agentlog.db` and the key files in the workspace folder to `<name>.unreadable-<time>`, and each database's `-wal` and `-shm` files to `<name>.unreadable-<time>-wal` and `-shm`. Nothing is deleted: if the old Mac or the phrase turns up later, those files still open with them. Watchtower then starts empty and runs setup again; connect your accounts again. Files outside the database, such as meeting recordings and Memory's notes, stay where they are.
 
-To bring a set-aside database back, quit Watchtower, move the new `watchtower.db` away, and rename `watchtower.db.unreadable-<time>` back to `watchtower.db`, its `-wal` and `-shm` files to `watchtower.db-wal` and `watchtower.db-shm`, and `dbkey.json.unreadable-<time>` back to `dbkey.json`. Rename the main file and its `-wal` together: the newest changes live in the `-wal` file.
+To bring a set-aside database back:
+
+1. Quit Watchtower.
+2. Move the current files out of the workspace folder: `watchtower.db` and `agentlog.db` with their `-wal` and `-shm` files, `dbkey.json`, `dbkey.recovery` and `dbkey.json.pending`. Leaving one behind mixes the new database's key with the old one's.
+3. Rename every file that ends in that Start fresh's `.unreadable-<time>` back by dropping that ending, `dbkey.recovery.unreadable-<time>` included. A `-wal` or `-shm` file keeps its ending: `watchtower.db.unreadable-<time>-wal` becomes `watchtower.db-wal`. Rename each database with its `-wal` file: the newest changes live there.
+4. Open Watchtower. On the Mac that made the database it opens; on another Mac, enter the recovery phrase.
 
 Stop the background sync first if you run Start fresh from a terminal (`watchtower db start-fresh`): it refuses while the sync runs. It cannot see other `watchtower` commands that still have the old database open, so close them first.
 
