@@ -69,7 +69,7 @@ func TestFeed01_CodexReaderLeavesTranscriptUntouched(t *testing.T) {
 	before, err := os.Stat(p)
 	require.NoError(t, err)
 
-	f, err := sessionfeed.Build([]sessionfeed.Conversation{{AgentSessionID: "A", Path: p, Codex: true}}, nil, nil)
+	f, err := sessionfeed.Build([]sessionfeed.Conversation{{AgentSessionID: "A", Path: p, Harness: ID}}, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, f.Entries, 6)
 

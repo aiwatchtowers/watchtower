@@ -29,7 +29,7 @@ func codexRolloutFile(t *testing.T, content []byte) Conversation {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "rollout-x.jsonl")
 	require.NoError(t, os.WriteFile(path, content, 0o600))
-	return Conversation{AgentSessionID: "A", Path: path, Codex: true}
+	return Conversation{AgentSessionID: "A", Path: path, Harness: codexID}
 }
 
 func TestFeed01_CompressedRolloutReadLeavesFileUntouched(t *testing.T) {

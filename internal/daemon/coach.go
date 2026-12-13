@@ -10,17 +10,16 @@ import (
 	"strings"
 	"time"
 
-	"watchtower/internal/agentlog"
 	"watchtower/internal/coach"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness"
 	"watchtower/internal/instructions"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
-	"watchtower/internal/sessionfeed"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -61,19 +60,11 @@ var coachGeneratorFactory = func(cfg *config.Config) digest.Generator {
 	}, providerrouting.GeneratorOptions{Timeout: digest.DaemonAICallTimeout})
 }
 
-// coachSessionDirs is the test seam for the transcript directories the owner
-// lines are read from (the same rules as the cmd terminal seams: Claude
-// Code's dir is always ~/.claude; Codex's is an absolute $CODEX_HOME, else
-// ~/.codex).
-var coachSessionDirs = func() sessionfeed.Dirs {
-	dirs := sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentlog.DefaultClaudeDir(), "projects")}
-	if dir := os.Getenv("CODEX_HOME"); filepath.IsAbs(dir) {
-		dirs.CodexHome = dir
-	} else if home, err := os.UserHomeDir(); err == nil {
-		dirs.CodexHome = filepath.Join(home, ".codex")
-	}
-	return dirs
-}
+// coachSessionEnv is the test seam for where the owner lines are read
+// from: each harness module's own transcript home (the same rules as the cmd
+// terminal seams: Claude Code's is always ~/.claude; Codex's is an absolute
+// $CODEX_HOME, else ~/.codex).
+var coachSessionEnv = func() harness.Env { return harness.Env{} }
 
 // Seams tests replace to count and script the steps.
 var (
@@ -207,7 +198,7 @@ func (d *Daemon) phaseCoach(ctx context.Context) {
 		} else {
 			d.logger.Printf("coach: %d judged, %d cut", judged, cuts)
 		}
-		in, err := coach.Collect(ctx, d.db, d.agentLog, instructions.NewFeedReader(ctx, d.db, coachSessionDirs()), now)
+		in, err := coach.Collect(ctx, d.db, d.agentLog, instructions.NewFeedReader(ctx, d.db, coachSessionEnv()), now)
 		if err != nil {
 			if ctx.Err() == nil {
 				d.markCoachFailed(now)

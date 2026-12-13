@@ -22,8 +22,8 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
-	"watchtower/internal/claude"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 )
 
 const shellWorkbenchID = 7

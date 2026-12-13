@@ -5,7 +5,7 @@
 # Threshold file format (one entry per line, '#' starts a comment):
 #   <full-package-path> <percent>
 # Example:
-#   watchtower/internal/claude 80
+#   watchtower/internal/harness/claude 80
 #
 # A package not listed is unconstrained. A package listed but absent
 # from `go test` output (e.g. removed) is reported as a missing package

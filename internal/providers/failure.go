@@ -124,7 +124,7 @@ func TerminalFailure(provider string, detail FailureDetail, status int, cause er
 	e := &Failure{Provider: provider, Category: category, Cause: cause}
 	if category == Quota {
 		e.Scope = "installation"
-		e.ResetAt = resetTime(detail.ResetsAt)
+		e.ResetAt = ResetTime(detail.ResetsAt)
 	}
 	return e
 }
@@ -222,4 +222,13 @@ func ProcessFailure(provider string, cause error) error {
 func diagnosticStatus(message, status string) bool {
 	prefix := "api error: " + status
 	return message == prefix || strings.HasPrefix(message, prefix+" ") || strings.HasPrefix(message, prefix+":")
+}
+
+// ResetTime is a Unix reset time from a provider envelope; zero when the
+// value is absent or out of range.
+func ResetTime(seconds int64) time.Time {
+	if seconds <= 0 || seconds > 253402300799 {
+		return time.Time{}
+	}
+	return time.Unix(seconds, 0).UTC()
 }

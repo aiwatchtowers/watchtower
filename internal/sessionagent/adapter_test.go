@@ -158,11 +158,11 @@ func TestSessionAgent_AdaptersMatchAgentKindRegistry(t *testing.T) {
 	}
 	assert.Equal(t, agentkind.All(), got)
 
-	err := checkAdapters([]Kind{agentkind.Claude, "gemini"}, []Adapter{claudeAdapter{}, MustFor(agentkind.Codex)})
+	err := checkAdapters([]Kind{agentkind.Claude, "gemini"}, []Adapter{MustFor(agentkind.Claude), MustFor(agentkind.Codex)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `agent kind "gemini" has no session adapter`)
 	assert.Contains(t, err.Error(), `session adapter "codex" serves no registered agent kind`)
-	err = checkAdapters([]Kind{agentkind.Claude}, []Adapter{claudeAdapter{}, claudeAdapter{}})
+	err = checkAdapters([]Kind{agentkind.Claude}, []Adapter{MustFor(agentkind.Claude), MustFor(agentkind.Claude)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `two session adapters for agent kind "claude"`)
 }
@@ -184,7 +184,7 @@ func TestSessionAgent_ForKnowsTheAgentKindsOnly(t *testing.T) {
 // Codex's MCP forms raise no state, so nothing goes to it while it works and
 // the phone sends it no Esc.
 func TestSessionAgent_DerivedGates(t *testing.T) {
-	claude, codex := claudeAdapter{}.Caps(), MustFor(agentkind.Codex).Caps()
+	claude, codex := MustFor(agentkind.Claude).Caps(), MustFor(agentkind.Codex).Caps()
 	// G7's rows on codex 0.159.2 (moved from agentkind.SessionCaps).
 	assert.True(t, claude.MidturnInput && claude.PhoneInput && claude.PermissionWait && claude.IdleSignal && claude.Elicitation)
 	assert.True(t, codex.MidturnInput && codex.PhoneInput)
@@ -195,7 +195,7 @@ func TestSessionAgent_DerivedGates(t *testing.T) {
 	assert.False(t, codex.TakesLineWhileWorking())
 	assert.False(t, codex.TakesInterrupt())
 	assert.True(t, codex.RolloutWatch())
-	_, pulls := claudeAdapter{}.Watch()
+	_, pulls := MustFor(agentkind.Claude).Watch()
 	assert.False(t, pulls)
 	_, pulls = MustFor(agentkind.Codex).Watch()
 	assert.True(t, pulls)

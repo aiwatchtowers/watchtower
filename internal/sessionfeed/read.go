@@ -60,7 +60,10 @@ func renderRefusal(err error) string {
 // speed.
 func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, error) {
 	for _, c := range convs {
-		if c.Codex {
+		if err := c.known(); err != nil {
+			return nil, "", err
+		}
+		if c.Rollout() {
 			res, path, err := findCodexSubagent(c, toolUseID, 0)
 			if err != nil {
 				return nil, "", err
@@ -134,7 +137,7 @@ func findCodexSubagent(c Conversation, selector string, depth int) (*Result, str
 		if !ok {
 			return nil, "", &selectedCodexSubagentError{fmt.Errorf("subagent transcript unavailable")}
 		}
-		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Codex: true}
+		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Harness: c.Harness}
 		nested, err := LiveOf(child, false, time.Now())
 		if err != nil {
 			return nil, "", &selectedCodexSubagentError{err}
@@ -144,7 +147,7 @@ func findCodexSubagent(c Conversation, selector string, depth int) (*Result, str
 			return nil, "", &selectedCodexSubagentError{err}
 		}
 		defer f.Close()
-		res, err := ParseCodex(f, 0, child.AgentSessionID)
+		res, err := parseRollout(child.Harness, f, 0, child.AgentSessionID)
 		if err != nil {
 			return nil, "", &selectedCodexSubagentError{err}
 		}
@@ -156,7 +159,7 @@ func findCodexSubagent(c Conversation, selector string, depth int) (*Result, str
 		if !ok {
 			continue
 		}
-		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Codex: true}
+		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Harness: c.Harness}
 		res, path, err := findCodexSubagent(child, selector, depth+1)
 		if res != nil {
 			return res, path, err

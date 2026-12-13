@@ -17,11 +17,11 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/asks"
-	"watchtower/internal/claude"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchmethod"

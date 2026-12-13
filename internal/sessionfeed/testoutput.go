@@ -135,14 +135,17 @@ type testFile struct {
 func testFiles(convs []Conversation) ([]testFile, error) {
 	var out []testFile
 	for _, c := range convs {
+		if err := c.known(); err != nil {
+			return nil, err
+		}
 		fi, err := os.Stat(c.Path)
 		switch {
 		case err == nil:
-			out = append(out, testFile{path: c.Path, codex: c.Codex, mod: fi.ModTime()})
+			out = append(out, testFile{path: c.Path, codex: c.Rollout(), mod: fi.ModTime()})
 		case !errors.Is(err, fs.ErrNotExist):
 			return nil, err
 		}
-		if c.Codex {
+		if c.Rollout() {
 			continue
 		}
 		dir := filepath.Join(strings.TrimSuffix(c.Path, ".jsonl"), "subagents")

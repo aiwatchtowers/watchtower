@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 )
 
@@ -104,14 +105,14 @@ func claudeUsageLine(line string, c *probeCall) {
 	c.ok, c.output = !ev.IsError, ev.Result
 	if ev.Usage != nil {
 		u := ev.Usage
-		t := llmusage.ClaudeTokens(u.Input, u.CacheRead, u.CacheCreation, u.Split.FiveMin, u.Split.OneHour, u.Output)
+		t := claude.Tokens(u.Input, u.CacheRead, u.CacheCreation, u.Split.FiveMin, u.Split.OneHour, u.Output)
 		if ev.CostUSD > 0 {
 			cost := ev.CostUSD
 			t.ReportedCostUSD = &cost
 		}
 		c.tokens = &t
 	}
-	c.model = llmusage.ModelFromUsage(ev.ModelUsage, c.model)
+	c.model = claude.ModelFromUsage(ev.ModelUsage, c.model)
 }
 
 // codexUsageLine reads codex exec --json, as d decodes it: the usage of

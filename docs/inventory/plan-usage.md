@@ -4,12 +4,12 @@
 > Modifying or weakening the protecting test requires explicit approval
 > from @Vadym.
 >
-> AI assistant: when working in `internal/planusage/`, `internal/claude/usage*.go`, `internal/db/plan_usage.go`,
+> AI assistant: when working in `internal/planusage/`, `internal/harness/claude/usage*.go`, `internal/db/plan_usage.go`,
 > `cmd/usage_plan.go`, `cmd/plan_usage_daemon.go` or the Desktop `PlanUsage*` files,
 > read this file first. Any proposed change that would break a guard test or remove
 > a contract must be raised as a question before touching code.
 
-**Module:** `internal/llmusage/` (LLMUSAGE-01) + `internal/planusage/` + `internal/claude/usage*.go` + `internal/db/plan_usage.go` + `cmd/usage_plan.go` + `cmd/plan_usage_daemon.go` + Desktop `PlanUsage*`
+**Module:** `internal/llmusage/` (LLMUSAGE-01) + `internal/planusage/` + `internal/harness/claude/usage*.go` + `internal/db/plan_usage.go` + `cmd/usage_plan.go` + `cmd/plan_usage_daemon.go` + Desktop `PlanUsage*`
 **Last full audit:** 2026-10-15
 
 ## PLANUSAGE-01 — Watchtower never reads, refreshes or writes Claude credentials
@@ -25,7 +25,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 **Test guards:**
 - `internal/planusage/nocredentials_test.go::TestPlanUsage01_NoClaudeCredentialReader` (credentials: static scan)
 - `internal/planusage/browserkeychain_test.go::TestPlanUsage01_BrowserKeychainServicesOnly` (the scan's one exemption reads only literal browser Safe Storage services)
-- `internal/claude/usage_test.go::TestPlanUsage01_ReaderArgvAndHome` (argv, working folder, HOME, stdin)
+- `internal/harness/claude/usage_test.go::TestPlanUsage01_ReaderArgvAndHome` (argv, working folder, HOME, stdin)
 
 **Locked since:** 2026-10-15 (rewritten 2026-11-18)
 

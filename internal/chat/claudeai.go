@@ -3,7 +3,7 @@ package chat
 import (
 	"strings"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 )

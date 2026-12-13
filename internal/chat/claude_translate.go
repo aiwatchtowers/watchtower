@@ -14,15 +14,15 @@ import (
 	"time"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
-	"watchtower/internal/providers"
 )
 
 // claudeLine is the union of the stream-json line shapes the translator reads.
 type claudeLine struct {
 	Error     json.RawMessage `json:"error"`
-	limit     *providers.ClaudeRateLimitInfo
+	limit     *claude.RateLimitInfo
 	Type      string       `json:"type"`
 	Subtype   string       `json:"subtype"`
 	SessionID string       `json:"session_id"`
@@ -149,7 +149,7 @@ type pendingBlock struct {
 // subagent events are dropped. Safe for concurrent use: the backend feeds it
 // from its reader goroutine and marks interrupts from Cancel.
 type ClaudeTranslator struct {
-	limits        providers.ClaudeLimitTracker
+	limits        claude.LimitTracker
 	turnID        func() string
 	recordContext context.Context
 
@@ -332,7 +332,7 @@ func (t *ClaudeTranslator) translate(line []byte) (fedLine, *llmusage.Call, erro
 // model is the stream's, else the one whose output grew most, else the
 // init's. It starts the next turn's clock.
 func (t *ClaudeTranslator) usageCall(l claudeLine) llmusage.Call {
-	outs := llmusage.ModelOutputs(l.ModelUsage)
+	outs := claude.ModelOutputs(l.ModelUsage)
 	grown := make(map[string]int64, len(outs))
 	for name, out := range outs {
 		prev := t.childOutputs[name]
@@ -345,7 +345,7 @@ func (t *ClaudeTranslator) usageCall(l claudeLine) llmusage.Call {
 	}
 	model := t.model
 	if model == "" {
-		model = llmusage.ModelFromOutputs(grown, t.initModel)
+		model = claude.ModelFromOutputs(grown, t.initModel)
 	}
 	c := llmusage.Call{
 		Provider:   "claude",
@@ -354,7 +354,7 @@ func (t *ClaudeTranslator) usageCall(l claudeLine) llmusage.Call {
 		OK:         l.Subtype == "success" && !l.IsError,
 	}
 	if u := l.Usage; u != nil {
-		c.Tokens = llmusage.ClaudeTokens(u.InputTokens, u.CacheRead, u.CacheCreation,
+		c.Tokens = claude.Tokens(u.InputTokens, u.CacheRead, u.CacheCreation,
 			u.CacheCreationTTL.FiveMin, u.CacheCreationTTL.OneHour, u.OutputTokens)
 	} else {
 		c.Estimated = true
@@ -514,7 +514,7 @@ func (t *ClaudeTranslator) result(l claudeLine, tokens llmusage.Tokens) []Event 
 		if msg == "" {
 			msg = "claude turn failed: " + l.Subtype
 		}
-		cause := providers.ClaudeResultFailure(l.Type, l.Subtype, l.IsError, l.Error, msg, l.limit, logredact.Errorf("claude turn failed: %s", logredact.Text(msg)))
+		cause := claude.ResultFailure(l.Type, l.Subtype, l.IsError, l.Error, msg, l.limit, logredact.Errorf("claude turn failed: %s", logredact.Text(msg)))
 		code, retry := ClassifyClaudeError(msg)
 		event := errorEvent(turnID, code, msg, retry)
 		event.Cause = cause

@@ -28,7 +28,7 @@ var (
 	watchmanGeneratorFactory = func(cfg *config.Config) digest.Generator { return coachGeneratorFactory(cfg) }
 	watchmanGit              = watchman.ExecGit
 	watchmanFeedReader       = func(ctx context.Context, d *Daemon) instructions.FeedReader {
-		return instructions.NewFeedReader(ctx, d.db, coachSessionDirs())
+		return instructions.NewFeedReader(ctx, d.db, coachSessionEnv())
 	}
 )
 

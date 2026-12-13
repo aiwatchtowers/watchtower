@@ -84,6 +84,9 @@ type liveReader struct {
 // LiveOf reads a bounded tail independently of the dialog cursor. A truncated
 // lifecycle is explicitly unknown. It never writes a transcript or database.
 func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
+	if err := c.known(); err != nil {
+		return nil, err
+	}
 	st, err := os.Lstat(c.Path)
 	if err != nil {
 		return nil, err
@@ -96,11 +99,11 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 		return nil, err
 	}
 	live := &Live{ObservedAt: now.UTC(), Conversation: c.AgentSessionID, TurnActive: true, Agents: []LiveAgent{}, AgentsState: "known", Steps: []LiveAction{}}
-	r := liveReader{live: live, agents: map[string]*LiveAgent{}, codex: c.Codex, sidechain: sidechain, path: c.Path}
+	r := liveReader{live: live, agents: map[string]*LiveAgent{}, codex: c.Rollout(), sidechain: sidechain, path: c.Path}
 	// A Claude main session's agents come from its sidecar metadata, which
 	// lists every agent it launched however long the transcript is; Codex and
 	// a sidechain see their agents only in the window.
-	if cut && (c.Codex || sidechain) {
+	if cut && (c.Rollout() || sidechain) {
 		live.AgentsState = "unknown"
 	}
 	r.cut = cut
@@ -111,7 +114,7 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 		tail = nil
 	}
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
-		if c.Codex {
+		if c.Rollout() {
 			r.codexLine(line)
 		} else {
 			r.claudeLine(line)
@@ -142,7 +145,7 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	} else {
 		live.Steps = append(live.Steps, r.steps...)
 	}
-	if !c.Codex {
+	if !c.Rollout() {
 		r.claudeAgents()
 	}
 	r.reconcileAgents()

@@ -22,7 +22,6 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/instructions"
-	"watchtower/internal/sessionfeed"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -751,10 +750,6 @@ type coachRunJSON struct {
 	JudgeError string `json:"judge_error"`
 }
 
-func coachSessionDirs() sessionfeed.Dirs {
-	return sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()}
-}
-
 // runCoachNow is the weekly pass on demand: fold the old instruction
 // suggestions in (once ever, coach.ImportSuggestions, under the lock), judge,
 // collect, propose. It ignores the daemon's stamp and does not write it. No
@@ -792,7 +787,7 @@ func runCoachNow(cmd *cobra.Command, e *coachEnv) (any, error) {
 		}
 		res.Judged, res.Cuts = judged, cuts
 	}
-	in, err := coach.Collect(ctx, e.db, e.al, instructions.NewFeedReader(ctx, e.db, coachSessionDirs()), now)
+	in, err := coach.Collect(ctx, e.db, e.al, instructions.NewFeedReader(ctx, e.db, sessionFeedEnv()), now)
 	if err != nil {
 		return nil, fmt.Errorf("collecting signals: %w", err)
 	}

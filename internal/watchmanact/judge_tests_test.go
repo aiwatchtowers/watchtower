@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -153,7 +155,7 @@ func (l *codexLog) verdict() string {
 	path := filepath.Join(e.t.TempDir(), "rollout.jsonl")
 	require.NoError(e.t, os.WriteFile(path, []byte(l.text.String()), 0o600))
 	var err error
-	e.tests, err = sessionfeed.TestOutput(context.Background(), []sessionfeed.Conversation{{Path: path, Codex: true}}, func(s string) string { return s }, 1<<20)
+	e.tests, err = sessionfeed.TestOutput(context.Background(), []sessionfeed.Conversation{{Path: path, Harness: harness.ID(agentkind.Codex)}}, func(s string) string { return s }, 1<<20)
 	require.NoError(e.t, err)
 	e.says(e.mark(0, "met", "seen", ev{Kind: "test", Ref: "TestExport"}), e.mark(1, "open", ""))
 	require.NoError(e.t, e.pass())

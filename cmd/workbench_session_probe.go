@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/asks"
-	"watchtower/internal/claudesession"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -41,7 +40,7 @@ const (
 
 // probeProcs is the process table the probe checks a registry entry's pid
 // against. A var for tests.
-var probeProcs claudesession.ProcInfo = claudesession.SystemProcs{}
+var probeProcs sessionagent.ProcInfo = sessionagent.SystemProcs{}
 
 var workbenchSessionProbeCmd = &cobra.Command{
 	Use:   "session-probe",
@@ -292,6 +291,6 @@ func sessionOutcome(row *db.TerminalSession, now time.Time) (outcome, rawStatus 
 		return probeUnknown, "", nil
 	}
 	r := sessionagent.Row{SessionID: row.ClaudeSessionID.String, TranscriptPath: row.TranscriptPath.String,
-		Home: a.Home(terminalAgentHomes())}
+		Home: a.Home(agentSeamsEnv(nil))}
 	return a.Probe(r, probeProcs, now)
 }

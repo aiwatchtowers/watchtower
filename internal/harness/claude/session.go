@@ -1,4 +1,4 @@
-package sessionagent
+package claude
 
 import (
 	"context"
@@ -6,33 +6,35 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
-	"watchtower/internal/config"
 
+	"watchtower/internal/agentfiles"
 	"watchtower/internal/agentkind"
-	"watchtower/internal/claudesession"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/terminal"
 )
 
-// claudeAdapter is Claude Code: hooks installed into the folder's
+// adapter is Claude Code: hooks installed into the folder's
 // .claude/settings.local.json, transcripts under ~/.claude/projects, the
 // session registry under ~/.claude/sessions.
-type claudeAdapter struct{}
+type adapter struct{}
 
-func (claudeAdapter) Kind() Kind { return agentkind.Claude }
+func (adapter) Kind() sessionagent.Kind { return agentkind.Claude }
 
 // claudeStateHook is a session-state hook row: async, so a prompt or a tool
 // call never waits for it.
-func claudeStateHook(event string) HookSpec {
-	return HookSpec{Event: event, Subcommand: "workbench session-state --workbench", TimeoutSec: 5, Async: true}
+func claudeStateHook(event string) sessionagent.HookSpec {
+	return sessionagent.HookSpec{Event: event, Subcommand: "workbench session-state --workbench", TimeoutSec: 5, Async: true}
 }
 
 // claudeHookSpecs is every hook event the workbench install owns an entry
 // in (devpack's ownedHookSpecs reads its rows by event and subcommand).
-var claudeHookSpecs = []HookSpec{
+var claudeHookSpecs = []sessionagent.HookSpec{
 	// The brief. The timeout bounds it so a stuck DB can never stall a
 	// Claude Code session start (`workbench brief` itself always exits 0).
 	{Event: "SessionStart", Subcommand: "workbench brief --workbench",
@@ -86,117 +88,123 @@ var claudeHookSpecs = []HookSpec{
 	// the third touch of one repository. `workbench outside-touch` bounds its
 	// one write well under this timeout and always exits 0.
 	{Event: "PostToolUse", Subcommand: "workbench outside-touch --workbench", TimeoutSec: 5,
-		Matcher: OutsideTouchMatcher},
+		Matcher: sessionagent.OutsideTouchMatcher},
 }
 
-// OutsideTouchMatcher is the tools whose path arguments the outside-bench
-// hook reads (spec 2026-11-18 §6.7) — never Bash.
-const OutsideTouchMatcher = "Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep"
-
-func withMatcher(spec HookSpec, matcher string) HookSpec {
+func withMatcher(spec sessionagent.HookSpec, matcher string) sessionagent.HookSpec {
 	spec.Matcher = matcher
 	return spec
 }
 
-func (claudeAdapter) HookSpecs() []HookSpec { return append([]HookSpec(nil), claudeHookSpecs...) }
+func (adapter) HookSpecs() []sessionagent.HookSpec { return HookSpecs() }
 
-func (claudeAdapter) Normalize(raw []byte) (Event, error) { return decodeEvent(raw) }
-
-func (claudeAdapter) Home(h Homes) string { return h.Claude() }
-
-func (claudeAdapter) Transcript(row Row) Transcript { return claudeTranscript{row: row} }
-
-func (claudeAdapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversations(ctx, d, rowID, false, folder, storedPath, dirs)
+// HookSpecs is the Claude workbench install's hook rows (a copy). devpack
+// reads it at package init, so it calls this directly: the import puts this
+// package's init (and the module's registration) before devpack's.
+func HookSpecs() []sessionagent.HookSpec {
+	return append([]sessionagent.HookSpec(nil), claudeHookSpecs...)
 }
 
-func (claudeAdapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversationsAll(ctx, d, rowID, false, folder, storedPath, dirs)
+func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return harness.DecodeEvent(raw) }
+
+// Home is ~/.claude (never $CLAUDE_CONFIG_DIR), or e's Claude override.
+func (adapter) Home(e harness.Env) string { return home(e) }
+
+func (adapter) Transcript(row sessionagent.Row) sessionagent.Transcript {
+	return claudeTranscript{row: row}
+}
+
+func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversations(ctx, d, rowID, ID, folder, storedPath, home(e))
+}
+
+func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversationsAll(ctx, d, rowID, ID, folder, storedPath, home(e))
 }
 
 // Probe is Claude Code's session registry verdict on the conversation, with
 // the entry's raw status ("" when there is no live entry). row.Home is
 // ~/.claude only, never $CLAUDE_CONFIG_DIR: the transcript readers' dual
 // path rule.
-func (claudeAdapter) Probe(row Row, procs claudesession.ProcInfo, _ time.Time) (outcome, raw string, err error) {
+func (adapter) Probe(row sessionagent.Row, procs sessionagent.ProcInfo, _ time.Time) (outcome, raw string, err error) {
 	if row.Home == "" {
 		return "", "", errors.New("claude config dir unknown: no home dir")
 	}
-	entry, found, err := claudesession.FindSessionWith(row.Home, row.SessionID, procs)
+	entry, found, err := FindSessionWith(row.Home, row.SessionID, procs)
 	if err != nil {
 		return "", "", fmt.Errorf("reading the claude session registry: %w", err)
 	}
 	if !found {
-		return ProbeGone, "", nil
+		return sessionagent.ProbeGone, "", nil
 	}
 	// A process table that cannot answer (a ps timeout or failed fork) is
 	// ok: false, never gone: ending a live count cannot be undone.
-	alive, err := claudesession.AliveWith(entry, procs)
+	alive, err := AliveWith(entry, procs)
 	if err != nil {
 		return "", "", fmt.Errorf("checking claude process %d: %w", entry.PID, err)
 	}
 	if !alive {
-		return ProbeGone, "", nil
+		return sessionagent.ProbeGone, "", nil
 	}
 	switch entry.Status {
-	case ProbeBusy, ProbeWaiting, ProbeIdle, ProbeShell:
+	case sessionagent.ProbeBusy, sessionagent.ProbeWaiting, sessionagent.ProbeIdle, sessionagent.ProbeShell:
 		return entry.Status, entry.Status, nil
 	}
-	return ProbeUnknown, entry.Status, nil
+	return sessionagent.ProbeUnknown, entry.Status, nil
 }
 
-func (claudeAdapter) NewProgramStatus() ProgramStatus { return nil }
+func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 
 // Watch: Claude Code reports a failed turn through StopFailure and an
 // interrupt through Stop, so nothing is pulled.
-func (claudeAdapter) Watch() (Puller, bool) { return nil, false }
+func (adapter) Watch() (sessionagent.Puller, bool) { return nil, false }
 
-func (claudeAdapter) Caps() Caps {
-	return Caps{
+func (adapter) Caps() sessionagent.Caps {
+	return sessionagent.Caps{
 		StateEvents: []string{"SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest",
 			"PreToolUse", "PostToolUse", "PostToolUseFailure", "StopFailure", "SubagentStart",
 			"SubagentStop", "Stop"},
-		FailureSignal: SignalHook, InterruptSignal: SignalHook,
+		FailureSignal: sessionagent.SignalHook, InterruptSignal: sessionagent.SignalHook,
 		IdleSignal: true, PermissionWait: true, MidturnInput: true, PhoneInput: true, Elicitation: true,
 		RegistryProbe: true, SubagentFeed: true, Analytics: true, BackgroundTasks: true,
 		AppSessionID: true, AnalyticsContext: true, ClaudeSessionFiles: true,
 	}
 }
 
-func (claudeAdapter) WireAgent() string { return "claude_code" }
+func (adapter) WireAgent() string { return "claude_code" }
 
-func (claudeAdapter) ComposerNewline() []byte { return nil }
+func (adapter) ComposerNewline() []byte { return nil }
 
-func (claudeAdapter) ComposerExactBackspace() bool { return true }
+func (adapter) ComposerExactBackspace() bool { return true }
 
 // LaunchCommand: `exec claude` with the app's id, `--resume` for a resume.
 // A first prompt travels in FirstPromptEnv: /bin/sh reads it whatever the
 // login shell, and `env -u` keeps it out of everything Claude Code runs.
 // claude is found on the login shell's PATH, so it always runs.
-func (claudeAdapter) LaunchCommand(s Start) LaunchCommand {
+func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 	switch {
 	case s.Resume:
-		return LaunchCommand{Command: "exec claude --resume " + s.SessionID, Runs: true}
+		return sessionagent.LaunchCommand{Command: "exec claude --resume " + s.SessionID, Runs: true}
 	case s.Prompt == nil:
-		return LaunchCommand{Command: "exec claude --session-id " + s.SessionID, Runs: true}
+		return sessionagent.LaunchCommand{Command: "exec claude --session-id " + s.SessionID, Runs: true}
 	}
-	return LaunchCommand{
-		Command: "exec /bin/sh -c 'exec env -u " + FirstPromptEnv + " claude --session-id " + s.SessionID +
-			` "$` + FirstPromptEnv + `"'`,
+	return sessionagent.LaunchCommand{
+		Command: "exec /bin/sh -c 'exec env -u " + sessionagent.FirstPromptEnv + " claude --session-id " + s.SessionID +
+			` "$` + sessionagent.FirstPromptEnv + `"'`,
 		Prompt: new(positionalPrompt(*s.Prompt)),
 		Runs:   true,
 	}
 }
 
-func (claudeAdapter) NotFoundReason() string { return "claude_not_found" }
+func (adapter) NotFoundReason() string { return "claude_not_found" }
 
 // NotFoundMessage: `exec claude` found no claude on the login shell's PATH.
-func (claudeAdapter) NotFoundMessage() string {
+func (adapter) NotFoundMessage() string {
 	return "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart."
 }
 
 // StoresTranscriptPath: Claude readers find a transcript by session id.
-func (claudeAdapter) StoresTranscriptPath() bool { return false }
+func (adapter) StoresTranscriptPath() bool { return false }
 
 // positionalPrompt gives a prompt starting with "-" a leading space, so
 // claude never reads it as a flag (its usage documents no `--`).
@@ -208,7 +216,7 @@ func positionalPrompt(p string) string {
 }
 
 // claudeTranscript is a Claude Code transcript (projects/*/<id>.jsonl).
-type claudeTranscript struct{ row Row }
+type claudeTranscript struct{ row sessionagent.Row }
 
 func (t claudeTranscript) OwnerText(capChars int) (string, error) {
 	tr, err := terminal.OpenClaudeTranscript(t.row.Home, t.row.SessionID)
@@ -236,6 +244,64 @@ func (claudeTranscript) Open(path string) (io.ReadCloser, bool, error) {
 	return f, false, nil
 }
 
-func (claudeAdapter) Binary(cfg *config.Config, f Finders) (string, string) {
-	return resolveBinary(cfg.ClaudePath, func() (string, error) { return f.Claude(), nil }), "claude"
+func (adapter) Binary(e harness.Env) (string, string) { return setup{}.Binary(e) }
+
+// resolveBinary: a configured path that exists and is not a directory wins
+// over the lookup (FindBinary's rule).
+func resolveBinary(override string, find func() string) string {
+	if override != "" {
+		if info, err := os.Stat(override); err == nil && !info.IsDir() {
+			return override
+		}
+	}
+	return find()
+}
+
+// SessionModel reads only the selected session's main conversation. Discovery
+// and transcript syntax belong to the adapter, not to review consumers.
+func (adapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, e harness.Env) (string, error) {
+	path, err := claudeMainTranscript(ctx, database, session, home(e))
+	if err != nil || path == "" {
+		return "", err
+	}
+	return sessionagent.TranscriptModel(ctx, path, false)
+}
+
+// Locate only this session's main transcript; discovery errors must fail the
+// review rather than silently selecting the default model.
+func claudeMainTranscript(ctx context.Context, database *db.DB, session *db.TerminalSession, home string) (string, error) {
+	id := session.ClaudeSessionID.String
+	if id == "" {
+		ledger, err := database.ListTerminalAgentSessions(session.ID)
+		if err != nil {
+			return "", err
+		}
+		if len(ledger) == 0 {
+			return "", nil
+		}
+		id = ledger[len(ledger)-1].AgentSessionID
+	}
+	if filepath.Base(id) != id {
+		return "", fmt.Errorf("invalid main conversation id")
+	}
+	roots := append([]string{session.FolderPath}, agentfiles.WorktreeRoots(ctx, session.FolderPath)...)
+	dirs, err := agentfiles.CandidateDirs(filepath.Join(home, "projects"), roots)
+	if err != nil {
+		return "", err
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(dir, id+".jsonl")
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		return path, nil
+	}
+	return "", nil
 }

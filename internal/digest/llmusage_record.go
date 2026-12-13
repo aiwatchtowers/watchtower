@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 )
 
@@ -24,7 +25,7 @@ func recordClaude(ctx context.Context, requestedModel string, resp *cliResponse,
 	}
 	switch {
 	case resp != nil:
-		c.Model = llmusage.ModelFromUsage(resp.ModelUsage, requestedModel)
+		c.Model = claude.ModelFromUsage(resp.ModelUsage, requestedModel)
 		c.Tokens = resp.Usage.tokens()
 		if resp.CostUSD > 0 {
 			cost := resp.CostUSD

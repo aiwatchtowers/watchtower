@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 )
 
 // recordingGate is a StreamGate that answers every control request with an

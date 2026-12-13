@@ -16,13 +16,32 @@ import (
 	"time"
 
 	"watchtower/internal/agentfiles"
+	"watchtower/internal/harness"
 	"watchtower/internal/rollout"
 )
 
-// Conversation is one Claude Code conversation of a tab, in ledger order.
+// Conversation is one agent conversation of a tab, in ledger order.
 type Conversation struct {
 	AgentSessionID, Path string
-	Codex                bool // Path is a Codex rollout
+	// Harness is the agent that wrote Path; "" reads as Claude Code. Any
+	// other harness's transcript is a rollout, read with that module's
+	// dialect (rolloutsOf): one without a dialect fails the read.
+	Harness harness.ID
+}
+
+// Rollout reports that c is read with a harness module's rollout dialect
+// rather than as a Claude Code transcript.
+func (c Conversation) Rollout() bool { return c.Harness != "" && c.Harness != claudeID }
+
+// known reports ErrNoDialect for a harness whose records this package
+// cannot read: the line readers (LiveOf, TestOutput, FindSubagent) know the
+// Claude transcript and the Codex rollout only, so any other harness fails
+// instead of being parsed as a rollout.
+func (c Conversation) known() error {
+	if c.Harness == "" || c.Harness == claudeID || c.Harness == codexID {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrNoDialect, c.Harness)
 }
 
 // Cursor marks how far a caller has read: a conversation and a byte offset
@@ -349,7 +368,7 @@ func parseFile(c Conversation, start int64) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 	}
-	if c.Codex {
+	if c.Rollout() {
 		return parseCodexFile(c, start)
 	}
 	f, err := os.Open(c.Path)
@@ -385,7 +404,7 @@ func parseCodexFile(c Conversation, start int64) (*Result, error) {
 		if _, err := rc.(*os.File).Seek(start, io.SeekStart); err != nil {
 			return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 		}
-		return ParseCodex(rc, start, c.AgentSessionID)
+		return parseRollout(c.Harness, rc, start, c.AgentSessionID)
 	}
 	_, err = io.CopyN(io.Discard, rc, start)
 	if errors.Is(err, io.EOF) {
@@ -394,10 +413,10 @@ func parseCodexFile(c Conversation, start int64) (*Result, error) {
 	}
 	if err == nil {
 		var res *Result
-		if res, err = ParseCodex(rc, start, c.AgentSessionID); err == nil {
+		if res, err = parseRollout(c.Harness, rc, start, c.AgentSessionID); err == nil {
 			return res, nil
 		}
-		if errors.Is(err, ErrNoCodexModule) {
+		if errors.Is(err, ErrNoCodexModule) || errors.Is(err, ErrNoDialect) {
 			return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 		}
 	}
@@ -413,7 +432,7 @@ func parseCodexFile(c Conversation, start int64) (*Result, error) {
 // same set FindSubagent opens, bounded to the live window). A rollout with no
 // readable activity lists none.
 func subagentMarkers(c Conversation) []Entry {
-	if !c.Codex {
+	if !c.Rollout() {
 		return metaMarkers(strings.TrimSuffix(c.Path, ".jsonl"), c.AgentSessionID)
 	}
 	live, err := LiveOf(c, false, time.Now())

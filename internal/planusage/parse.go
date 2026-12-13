@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 )
 
 // Projection says whether a limit will be hit before its window resets.

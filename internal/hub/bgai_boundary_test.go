@@ -17,7 +17,7 @@ var bgaiModelLeaves = map[string]bool{
 	"watchtower/internal/digest":              true,
 	"watchtower/internal/agentloop":           true,
 	"watchtower/internal/providers/transport": true,
-	"watchtower/internal/claude":              true,
+	"watchtower/internal/harness/claude":      true,
 	"watchtower/internal/harness/codex":       true,
 }
 
