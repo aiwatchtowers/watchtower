@@ -123,7 +123,8 @@ final class PhoneComposerUITextView: PastingUITextView {
 /// and the outside writes the field took in. Every edit it makes is one step on the view's undo stack (shake to
 /// undo), except an outside rewrite, which clears it as setting the text always did (D12).
 @MainActor
-final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate {
+final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegate, UITextPasteDelegate,
+    UIGestureRecognizerDelegate {
     weak var view: PhoneComposerUITextView?
     var text: Binding<String>?
     var wiring: ComposerFieldWiring?
@@ -134,6 +135,8 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
     /// A text drop from outside the field is being performed: its text goes the paste's way (a long one is a chip).
     /// A move inside the field stays as UIKit does it.
     private(set) var droppingFromOutside = false
+    /// The draft key the view last showed: a change of it between two syncs is a switch, never undoable.
+    private var syncedKey: String??
 
     private var state: ComposerFieldState? {
         get { wiring?.state.wrappedValue }
@@ -144,6 +147,7 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         self.view = view
         view.delegate = self
         view.textDropDelegate = self
+        view.pasteDelegate = self
         view.routePaste = { [weak self] in self?.routePaste($0) ?? $0 }
         view.chipDeletion = { [weak self] offset in
             guard let self, let view = self.view, let chips = state?.chips else { return nil }
@@ -163,6 +167,8 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
     /// Clears every hook the view and the editor hold into the SwiftUI side (the view went away).
     func detach() {
         view?.routePaste = nil
+        view?.textDropDelegate = nil
+        view?.pasteDelegate = nil
         view?.chipDeletion = nil
         view?.onListEdit = nil
         view = nil
@@ -199,16 +205,22 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         droppingFromOutside = false
     }
 
-    /// A dropped text from outside: when it routes to a chip, the label goes in its place as one undoable edit.
-    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        guard droppingFromOutside, !text.isEmpty else { return true }
-        droppingFromOutside = false
-        let inserted = routePaste(text)
-        guard inserted != text else { return true }
-        let display = ((textView.text ?? "") as NSString).replacingCharacters(in: range, with: inserted)
-        let caret = NSRange(location: range.location + (inserted as NSString).length, length: 0)
-        replace(with: display, selection: caret, report: true)
-        return false
+    /// A dropped item from outside: its text goes the paste's way before UIKit inserts it, so a long one arrives as
+    /// the chip label and UIKit's own insert sets the caret and the undo step for the label (one consistent step).
+    /// A move inside the field and a non-text item keep UIKit's default.
+    func textPasteConfigurationSupporting(
+        _ textPasteConfigurationSupporting: UITextPasteConfigurationSupporting,
+        transform item: UITextPasteItem
+    ) {
+        let provider = item.itemProvider
+        guard droppingFromOutside, provider.canLoadObject(ofClass: NSString.self) else { return item.setDefaultResult() }
+        _ = provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+            let text = (object as? NSString).map { String($0) }
+            DispatchQueue.main.async {
+                guard let self, let text else { return item.setDefaultResult() }
+                item.setResult(string: self.routePaste(text))
+            }
+        }
     }
 
     /// Marks a drop from outside as under way (what `willPerformDrop` does), for tests.
@@ -263,40 +275,47 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
 
     // MARK: - Outside writes
 
-    /// Brings the view to the field's display after an update. An outside append (dictation) and the field's own
-    /// writes (the over-limit link) are undoable steps; an outside clear (a send) too, its undo waking the chips;
-    /// any other outside rewrite sets the text and clears the stack, as before (D12).
+    /// Brings the view to the field's display after an update. Within one draft, an outside append (dictation, a
+    /// picked mention) and the field's own write (the over-limit link) are undoable steps; any other write (a send,
+    /// a queue, a switch, a rewrite) sets the text and clears the stack, as before (D12).
     func sync() {
         guard let view, let wiring else { return }
         let display = wiring.state.wrappedValue.display
         let shown = view.text ?? ""
+        let key = wiring.state.wrappedValue.key
+        let sameDraft = syncedKey == .some(key)
+        syncedKey = .some(key)
         guard shown != display else { return }
         switch wiring.outside {
-        case .append(let tail) where display == shown + tail:
+        case .append(let tail) where display == shown + tail && sameDraft:
             // A caret at the end follows the appended text (a picked mention, dictation); one elsewhere stays.
             let length = (shown as NSString).length
-            let caret = view.selectedRange.location >= length
-                ? NSRange(location: (display as NSString).length, length: 0) : view.selectedRange
-            apply(display, selection: caret, report: false) { $0.undoAppend(to: shown, from: display) }
-        case .replace(let new) where new == display:
-            // Any other outside write (a send, a queued message, a refusal putting text back) sets the text and
-            // clears the undo stack, as before (D12): the field cannot tell a send from a queue, and an undo that
-            // brought a queued message back would let Send queue it twice.
+            let before = view.selectedRange
+            let after = before.location >= length ? NSRange(location: (display as NSString).length, length: 0) : before
+            apply(display, selection: after, report: false) {
+                $0.undoAppend(to: shown, selection: before, from: display, selection: after)
+            }
+        case .none where sameDraft:
+            // The field's own write (the over-limit link taking a label out): undo puts back the text the view
+            // showed just before — the latest synced text, so never one from before an outside write.
+            let end = NSRange(location: (display as NSString).length, length: 0)
+            apply(display, selection: end, report: false) { $0.replace(with: shown, selection: end, report: true) }
+        default:
+            // Any other write (a send, a queued message, a refusal putting text back, a draft switch, an outside
+            // rewrite) sets the text and clears the undo stack, as before (D12): the field cannot tell a send from
+            // a queue or a switch, and an undo that brought a queued message or another draft back would be wrong.
             isApplying = true
             let caret = PastingTextField.setText(display, in: view)
             view.undoManager?.removeAllActions()
             isApplying = false
             restyle()
             reportCaretLater(display, caret)
-        default:
-            let end = NSRange(location: (display as NSString).length, length: 0)
-            apply(display, selection: end, report: false) { $0.replace(with: shown, selection: end, report: true) }
         }
     }
 
-    private func undoAppend(to shown: String, from display: String) {
-        let end = NSRange(location: (shown as NSString).length, length: 0)
-        apply(shown, selection: end, report: true) { $0.replace(with: display, selection: end, report: true) }
+    /// Undo of an outside append: the text and the caret from before it; redo brings both from after it back.
+    private func undoAppend(to shown: String, selection before: NSRange, from display: String, selection after: NSRange) {
+        apply(shown, selection: before, report: true) { $0.replace(with: display, selection: after, report: true) }
     }
 
     // MARK: - Undoable edits

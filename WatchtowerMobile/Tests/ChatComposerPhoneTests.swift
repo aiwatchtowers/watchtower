@@ -399,6 +399,45 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertTrue(pump { box.cursor?.1 == 10 }, "the picker gets the caret after the mention")
     }
 
+    /// Undo and redo of a picked mention put the caret back where each side had it: redo leaves it after the
+    /// mention, so the picker stays closed (fix round 2).
+    func testPhonePickedMentionRedoKeepsCaretAtEnd() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("ask @Ann")
+        pump()
+
+        box.text = "ask @Anna "
+        XCTAssertTrue(pump { view.text == "ask @Anna " })
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, "ask @Ann")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 8, length: 0))
+
+        view.undoManager?.redo()
+        pump()
+        XCTAssertEqual(view.text, "ask @Anna ")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 10, length: 0))
+        XCTAssertTrue(pump { box.cursor?.0 == "ask @Anna " && box.cursor?.1 == 10 },
+                      "the picker sees the caret after the mention's space")
+    }
+
+    /// A draft switch that leaves the bound text as it was (only the key changes) still clears the undo stack: no
+    /// undo brings the previous draft's chips back (fix round 2, the field-write branch).
+    func testPhoneKeySwitchWithSameTextIsNotUndoable() throws {
+        let box = Box()
+        let view = try host(box)
+        pasteChip(view, log(20))
+        XCTAssertEqual(view.text, "[Pasted text #1 +20 lines]")
+
+        box.key = key + ".other"
+        XCTAssertTrue(pump { view.text == log(20) }, view.text)
+
+        XCTAssertEqual(view.undoManager?.canUndo ?? false, false)
+        ComposerChipsCache.shared.remove(key + ".other")
+    }
+
     /// An outside append with the caret mid-text leaves the caret where it was.
     func testPhoneAppendKeepsMidTextCaret() throws {
         let box = Box()
@@ -415,24 +454,57 @@ final class ChatComposerPhoneTests: XCTestCase {
 
     // MARK: - Drops and lifetime (fix round 1)
 
-    /// A long text dropped from another app becomes a chip, like a paste; a drop inside the field stays UIKit's.
+    /// A dropped item as UIKit hands it to the paste delegate.
+    final class DropItem: NSObject, UITextPasteItem {
+        let itemProvider: NSItemProvider
+        let localObject: Any? = nil
+        let defaultAttributes: [NSAttributedString.Key: Any] = [:]
+        var result: String?
+        var defaulted = false
+
+        init(_ text: String) {
+            itemProvider = NSItemProvider(object: text as NSString)
+        }
+
+        func setResult(string: String) { result = string }
+        func setResult(attributedString: NSAttributedString) { result = attributedString.string }
+        func setResult(attachment textAttachment: NSTextAttachment) {}
+        func setNoResult() {}
+        func setDefaultResult() { defaulted = true }
+    }
+
+    /// A long text dropped mid-draft from another app arrives as the chip label before UIKit inserts it: the caret
+    /// lands right after the label, and one undo takes exactly the chip out (fix round 2). A drop inside the field
+    /// keeps UIKit's default.
     func testPhoneOutsideTextDropBecomesChip() throws {
         let box = Box()
         let view = try host(box)
         let editor = try editor(view)
-        view.insertText("see ")
-        pump()
+        box.text = "see  now"
+        XCTAssertTrue(pump { view.text == "see  now" })
+        view.selectedRange = NSRange(location: 4, length: 0)
 
-        XCTAssertTrue(editor.textView(view, shouldChangeTextIn: NSRange(location: 4, length: 0),
-                                      replacementText: log(20)), "no drop under way: UIKit inserts it")
+        let inside = DropItem(log(20))
+        editor.textPasteConfigurationSupporting(view, transform: inside)
+        XCTAssertTrue(inside.defaulted, "no drop from outside: UIKit inserts it as it is")
+
         editor.beginOutsideDrop()
-        XCTAssertFalse(editor.textView(view, shouldChangeTextIn: NSRange(location: 4, length: 0),
-                                       replacementText: log(20)))
-        pump()
+        let item = DropItem(log(20))
+        editor.textPasteConfigurationSupporting(view, transform: item)
+        XCTAssertTrue(pump { item.result != nil })
+        let label = "[Pasted text #1 +20 lines]"
+        XCTAssertEqual(item.result, label)
 
-        XCTAssertEqual(view.text, "see [Pasted text #1 +20 lines]")
-        XCTAssertEqual(box.text, "see " + log(20))
-        XCTAssertFalse(editor.droppingFromOutside)
+        view.insertText(label) // what UIKit does with the result
+        pump()
+        XCTAssertEqual(view.text, "see \(label) now")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 4 + (label as NSString).length, length: 0))
+        XCTAssertEqual(box.text, "see " + log(20) + " now")
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, "see  now")
+        XCTAssertEqual(box.text, "see  now")
     }
 
     /// The editor goes with the field: nothing it holds keeps the SwiftUI view alive in a cycle.
