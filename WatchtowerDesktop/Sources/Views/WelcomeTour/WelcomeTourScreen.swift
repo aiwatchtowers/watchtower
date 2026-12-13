@@ -7,11 +7,14 @@ import WatchtowerCore
 /// **Start using Watchtower** — over the map page (`WelcomeTourWebView`),
 /// or over a native fallback when the page cannot show (its data does not
 /// load, it is not ready within 3 s, or it reports an error). The toolbar
-/// works whatever the page does. Esc closes for this launch: natively,
-/// and through the page's `close` message when focus is in the page.
+/// works whatever the page does. The tour takes the keyboard while it is up
+/// (`WelcomeTourKeyboard`): the page once ready, the screen itself before
+/// and in the fallback. Esc closes for this launch: natively, and through
+/// the page's `close` message when the page has the keyboard.
 struct WelcomeTourScreen: View {
     @Environment(AppState.self) private var appState
     @State private var model: WelcomeTourModel
+    @State private var keyboard = WelcomeTourKeyboard()
     /// The page's data, read once on appear; nil until then or when it
     /// cannot be read (the fallback shows).
     @State private var page: Page?
@@ -39,6 +42,7 @@ struct WelcomeTourScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Surface.window.ignoresSafeArea())
+        .background(WelcomeTourKeyboardHolder(keyboard: keyboard, holds: model.phase != .ready) { model.requestClose() })
         .onExitCommand { model.requestClose() }
         .onChange(of: model.closeRequested) { _, requested in
             if requested { appState.closeWelcomeTour(dontShowAgain: false) }
@@ -50,7 +54,7 @@ struct WelcomeTourScreen: View {
         if model.phase == .failed {
             WelcomeTourFallback { appState.closeWelcomeTour(dontShowAgain: false) }
         } else if let page {
-            WelcomeTourWebView(data: page.injected, mode: model.mode) { message in
+            WelcomeTourWebView(data: page.injected, mode: model.mode, keyboard: keyboard) { message in
                 guard let module = model.handle(message) else { return }
                 appState.openTourModule(module, in: page.modules)
             }

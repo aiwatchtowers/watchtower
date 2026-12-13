@@ -20,10 +20,13 @@ private let welcomeTourLog = Logger(subsystem: Constants.bundleID, category: "we
 /// (`WelcomeTourMessage`) reach `onMessage`.
 ///
 /// `data` is read once, when the view is made. `mode` goes to the page
-/// through `WT.setMode`, except a mode the page reported itself.
+/// through `WT.setMode`, except a mode the page reported itself. Once the
+/// page is ready the web view takes the keyboard through `keyboard`, so Esc
+/// and the arrow keys reach the page without a click.
 struct WelcomeTourWebView: NSViewRepresentable {
     let data: WelcomeTourInjected
     let mode: WelcomeTourMode
+    var keyboard: WelcomeTourKeyboard?
     let onMessage: @MainActor (WelcomeTourMessage) -> Void
 
     /// The message handler's name, the page's `window.webkit.messageHandlers.tour`.
@@ -36,12 +39,14 @@ struct WelcomeTourWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let coordinator = context.coordinator
         let webView = Self.makeWebView(coordinator: coordinator)
+        coordinator.keyboard = keyboard
         coordinator.startTask = Task { await coordinator.start(rules: WelcomeTourRules.list) }
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.onMessage = onMessage
+        context.coordinator.keyboard = keyboard
         context.coordinator.update(mode: mode)
     }
 
@@ -95,6 +100,7 @@ struct WelcomeTourWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var onMessage: @MainActor (WelcomeTourMessage) -> Void
+        var keyboard: WelcomeTourKeyboard?
         var startTask: Task<Void, Never>?
         private let data: WelcomeTourInjected
         /// The mode the app asks for.
@@ -188,6 +194,7 @@ struct WelcomeTourWebView: NSViewRepresentable {
             case .ready:
                 shown = .explore
                 if requested != .explore { setPageMode(requested) }
+                if let webView, let window = webView.window { keyboard?.take(in: window, for: webView) }
             case let .mode(mode):
                 shown = mode
             default:
