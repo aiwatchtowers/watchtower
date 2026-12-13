@@ -11,15 +11,19 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
 	"watchtower/internal/db"
 	"watchtower/internal/workbenchfolders"
 )
 
 // Claim refusal codes ("<code>: <sentence>", spec D42).
 const (
-	CodeHeldBy     = "held_by"
-	CodeNotYours   = "not_yours"
-	CodeInvalidKey = "invalid_key"
+	CodeHeldBy      = "held_by"
+	CodeNotYours    = "not_yours"
+	CodeInvalidKey  = "invalid_key"
+	CodeInvalidNote = "invalid_note"
 )
 
 // MaxKeyRunes bounds a claim key; MaxNoteRunes its note.
@@ -39,9 +43,15 @@ func refuse(code, format string, args ...any) error {
 	return &workbenchfolders.Refusal{Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
+// foldKey is s as the filesystem compares names: NFC, Unicode case folded
+// (so "Σ" and "ς" are one key).
+func foldKey(s string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFC.String(s)))
+}
+
 // NormalizeKey trims and case-folds a claim key; 1-120 runes remain.
 func NormalizeKey(s string) (string, error) {
-	k := strings.ToLower(strings.TrimSpace(s))
+	k := foldKey(strings.TrimSpace(s))
 	if k == "" {
 		return "", refuse(CodeInvalidKey, "key: required.")
 	}
@@ -65,17 +75,29 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// takeSeamFn lets a test act inside Take's retry loop: stage "insert" is
+// before an insert, "conflict" after an insert lost to a holder and before
+// the holder is read.
+var takeSeamFn func(stage string, attempt int)
+
+func takeSeam(stage string, attempt int) {
+	if takeSeamFn != nil {
+		takeSeamFn(stage, attempt)
+	}
+}
+
 // Take claims key for sessionID in the workbench. One autocommit insert: of
 // two takes of a key the primary key lets the first commit win and the other
 // gets held_by with the holder's id, title, time and note. A key the caller
 // already holds is a no-op success.
 func Take(ctx context.Context, d *db.DB, workbenchID, sessionID int64, key, note string, now time.Time) error {
 	if utf8.RuneCountInString(note) > MaxNoteRunes {
-		return refuse(CodeInvalidKey, "note: at most %d characters.", MaxNoteRunes)
+		return refuse(CodeInvalidNote, "note: at most %d characters.", MaxNoteRunes)
 	}
 	// A holder released between the insert and the read gives the key back:
 	// one more insert settles it.
-	for range 2 {
+	for attempt := range 2 {
+		takeSeam("insert", attempt)
 		res, err := d.ExecContext(ctx, `INSERT INTO session_claims (workbench_id, key, session_id, note, created_at)
 			VALUES (?, ?, ?, ?, ?) ON CONFLICT (workbench_id, key) DO NOTHING`,
 			workbenchID, key, sessionID, note, now.UTC().Format(claimTimeLayout))
@@ -85,6 +107,7 @@ func Take(ctx context.Context, d *db.DB, workbenchID, sessionID int64, key, note
 		if n, err := res.RowsAffected(); err != nil || n == 1 {
 			return err //nolint:wrapcheck // nil, or the driver's own message
 		}
+		takeSeam("conflict", attempt)
 		holder, ok, err := holderOf(ctx, d, workbenchID, key)
 		if err != nil {
 			return err
@@ -154,7 +177,7 @@ func Release(ctx context.Context, d *db.DB, workbenchID, sessionID int64, key st
 		return err //nolint:wrapcheck // nil, or the driver's own message
 	}
 	holder, ok, err := holderOf(ctx, d, workbenchID, key)
-	if err != nil || !ok {
+	if err != nil || !ok || holder.SessionID == sessionID {
 		return err
 	}
 	return notYoursErr(key, holder)

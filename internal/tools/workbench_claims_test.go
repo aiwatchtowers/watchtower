@@ -94,3 +94,19 @@ func TestClaim_FinishReleases(t *testing.T) {
 	assert.NotContains(t, out, "claims_warning")
 	assert.Equal(t, map[string]int64{"c": s2}, claimHolders(t, fx.d), "only the finisher's claims go")
 }
+
+func TestClaim_FinishWarnsWhenTheReleaseFails(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	s1 := seedTerminalSession(t, fx.d, fx.a)
+	reg := claimRegistry(t, fx.d, s1)
+	mustApply(t, reg, fx.a, "claim", `{"key":"a","reason":"r"}`)
+	_, err := fx.d.Exec(`CREATE TRIGGER no_claim_delete BEFORE DELETE ON session_claims BEGIN SELECT RAISE(ABORT, 'boom'); END`)
+	require.NoError(t, err)
+
+	out := mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done.","reason":"r"}`)
+	warning, _ := out["claims_warning"].(string)
+	assert.Contains(t, warning, "stay until they go stale")
+	assert.Contains(t, warning, "boom")
+	assert.NotEmpty(t, out["finished_at"], "the finish itself stands")
+	assert.Equal(t, map[string]int64{"a": s1}, claimHolders(t, fx.d), "the claim waits for the sweep")
+}

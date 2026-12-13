@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"os"
 	"strconv"
 	"testing"
 
@@ -65,4 +66,35 @@ func TestClaimCLI_TakeReleaseList(t *testing.T) {
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(s1, 10))
 	_, err = runClaim(t, "take", "--workbench", strconv.FormatInt(wb+99, 10), "--key", "k")
 	require.Error(t, err, "a session of another workbench")
+}
+
+func TestClaimCLI_ListIsScopedToTheCallersWorkbench(t *testing.T) {
+	database := writeActionsConfig(t)
+	wbA, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	wbB, err := database.CreateWorkbench("beta", t.TempDir())
+	require.NoError(t, err)
+	a, b := insertCodexSession(t, database, wbA), insertCodexSession(t, database, wbB)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(b, 10))
+	_, err = runClaim(t, "take", "--workbench", strconv.FormatInt(wbB, 10), "--key", "secret", "--note", "private")
+	require.NoError(t, err)
+
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(a, 10))
+	out, err := runClaim(t, "list", "--workbench", strconv.FormatInt(wbB, 10), "--json")
+	require.Error(t, err)
+	assert.NotContains(t, out, "secret")
+	assert.Contains(t, err.Error(), "only its own workbench's claims")
+	_, err = runClaim(t, "list", "--workbench", strconv.FormatInt(wbA, 10), "--json")
+	require.NoError(t, err)
+
+	// The owner, with no session, lists any workbench.
+	require.NoError(t, os.Unsetenv(terminalSessionEnv))
+	out, err = runClaim(t, "list", "--workbench", strconv.FormatInt(wbB, 10), "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, "secret")
+}
+
+func TestClaimCLI_HumanOutputIsPlainText(t *testing.T) {
+	assert.Equal(t, "a[31mbc", plainText("a\x1b[31m\u202eb\x9b\x00c"), "ESC, bidi, C1 and NUL go; the rest stays")
+	assert.Equal(t, "ok", plainText("o\xffk"))
 }

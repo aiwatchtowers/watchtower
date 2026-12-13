@@ -75,6 +75,16 @@ func TestClaim_KeyCaseAndSpaceFolded(t *testing.T) {
 	k, err := NormalizeKey("  File:CMD/Actions.go ")
 	require.NoError(t, err)
 	assert.Equal(t, "file:cmd/actions.go", k)
+	sigma, err := NormalizeKey("ΟΔΟΣ")
+	require.NoError(t, err)
+	final, err := NormalizeKey("οδος")
+	require.NoError(t, err)
+	assert.Equal(t, sigma, final, "Σ, σ and ς are one key")
+	composed, err := NormalizeKey("Caf\u00e9")
+	require.NoError(t, err)
+	decomposed, err := NormalizeKey("cafe\u0301")
+	require.NoError(t, err)
+	assert.Equal(t, composed, decomposed, "NFC")
 	for _, bad := range []string{"", "   ", strings.Repeat("x", 121)} {
 		_, err := NormalizeKey(bad)
 		require.Error(t, err)
@@ -135,7 +145,7 @@ func TestClaim_StaleSweepSparesRetake(t *testing.T) {
 	ctx := context.Background()
 	now := t0.Add(48 * time.Hour)
 	w.setState(t, s1, t0)
-	w.setState(t, s2, now) // s2 is active
+	w.setState(t, s2, t0) // s2 is as stale as s1: only the holder match spares its row
 	require.NoError(t, Take(ctx, w.d, w.wb, s1, "x", "", t0))
 
 	// The sweep reads (x, s1, created_at) as stale; before it deletes, s1
@@ -148,7 +158,7 @@ func TestClaim_StaleSweepSparesRetake(t *testing.T) {
 
 	released, err := SweepStaleClaims(ctx, w.d, nil, now)
 	require.NoError(t, err)
-	assert.Zero(t, released, "the retaken claim is spared")
+	assert.Zero(t, released, "the retaken claim is spared by the holder and created_at match")
 	assert.Equal(t, map[int64][]string{s2: {"x"}}, w.keys(t))
 }
 
@@ -220,4 +230,68 @@ func TestClaim_HeldByGroupsKeysPerSession(t *testing.T) {
 	}
 	require.NoError(t, Take(ctx, w.d, w.wb, b, "z", "", t0))
 	assert.Equal(t, map[int64][]string{a: {"x", "y"}, b: {"z"}}, w.keys(t))
+}
+
+func TestClaim_DeletingHolderStillRefuses(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.session(t, "going away"), w.session(t, "b")
+	ctx := context.Background()
+	require.NoError(t, Take(ctx, w.d, w.wb, a, "k", "", t0))
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, db.AgentStateStamp(t0), a)
+	require.NoError(t, err)
+
+	err = Take(ctx, w.d, w.wb, b, "k", "", t0)
+	require.Error(t, err)
+	assert.Equal(t, CodeHeldBy, code(t, err))
+	assert.Contains(t, err.Error(), "“going away”")
+	cs, err := List(ctx, w.d, w.wb)
+	require.NoError(t, err)
+	require.Len(t, cs, 1)
+	assert.Equal(t, a, cs[0].SessionID)
+	assert.Equal(t, CodeNotYours, code(t, Release(ctx, w.d, w.wb, b, "k")))
+}
+
+func TestClaim_TakeRetriesWhenTheHolderVanishes(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.session(t, "a"), w.session(t, "b")
+	ctx := context.Background()
+	require.NoError(t, Take(ctx, w.d, w.wb, a, "k", "", t0))
+	takeSeamFn = func(stage string, attempt int) {
+		if stage == "conflict" && attempt == 0 { // the holder releases between the insert and the read
+			require.NoError(t, Release(ctx, w.d, w.wb, a, "k"))
+		}
+	}
+	t.Cleanup(func() { takeSeamFn = nil })
+
+	require.NoError(t, Take(ctx, w.d, w.wb, b, "k", "", t0))
+	assert.Equal(t, map[int64][]string{b: {"k"}}, w.keys(t), "the second insert won")
+}
+
+func TestClaim_TakeGivesUpWhenTheHolderKeepsChanging(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.session(t, "a"), w.session(t, "b")
+	ctx := context.Background()
+	require.NoError(t, Take(ctx, w.d, w.wb, a, "k", "", t0))
+	takeSeamFn = func(stage string, attempt int) {
+		switch {
+		case stage == "conflict": // gone before the read, every time
+			require.NoError(t, Release(ctx, w.d, w.wb, a, "k"))
+		case attempt == 1: // and back before the second insert
+			require.NoError(t, Take(ctx, w.d, w.wb, a, "k", "", t0))
+		}
+	}
+	t.Cleanup(func() { takeSeamFn = nil })
+
+	err := Take(ctx, w.d, w.wb, b, "k", "", t0)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the holder kept changing")
+	assert.NotContains(t, err.Error(), CodeHeldBy)
+}
+
+func TestClaim_BadNoteHasItsOwnCode(t *testing.T) {
+	w := newWorld(t)
+	a := w.session(t, "a")
+	err := Take(context.Background(), w.d, w.wb, a, "k", strings.Repeat("n", MaxNoteRunes+1), t0)
+	require.Error(t, err)
+	assert.Equal(t, CodeInvalidNote, code(t, err))
 }

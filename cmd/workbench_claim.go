@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -132,6 +134,9 @@ func runWorkbenchClaimList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer database.Close()
+	if err := claimListScope(database); err != nil {
+		return err
+	}
 	claims, err := agentbus.List(cmdContext(cmd), database, claimFlagWorkbench)
 	if err != nil {
 		return err //nolint:wrapcheck // List names the workbench
@@ -144,7 +149,7 @@ func runWorkbenchClaimList(cmd *cobra.Command, _ []string) error {
 		return writeJSON(cmd.OutOrStdout(), rows)
 	}
 	for _, r := range rows {
-		fmt.Fprintf(cmd.OutOrStdout(), "%s\t#%d %s\t%s\t%s\n", r.Key, r.SessionID, r.SessionTitle, r.Since, r.Note)
+		fmt.Fprintf(cmd.OutOrStdout(), "%s\t#%d %s\t%s\t%s\n", plainText(r.Key), r.SessionID, plainText(r.SessionTitle), r.Since, plainText(r.Note))
 	}
 	return nil
 }
@@ -162,5 +167,44 @@ func claimRefused(cmd *cobra.Command, err error) error {
 			return werr
 		}
 	}
-	return &exitCodeError{code: 1, err: r}
+	// The text names a key, title and note other agents wrote: print it plain.
+	return &exitCodeError{code: 1, err: errors.New(plainText(r.Error()))}
+}
+
+// plainText is s without control and format runes (an escape sequence loses
+// its ESC), line separators and invalid UTF-8, for terminal output of text
+// another agent wrote.
+func plainText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+}
+
+// claimListScope confines a caller inside a terminal session to its own
+// workbench's claims, and one under another agent marker (no session to scope
+// by) is refused; the owner's sessionless use is unrestricted.
+func claimListScope(database *db.DB) error {
+	caller, err := envTerminalSession(os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	if caller == 0 {
+		for _, name := range agentEnvMarkers {
+			if os.Getenv(name) != "" {
+				return usageError("refusing to list claims under an AI agent (%s is set) outside a workbench session", name)
+			}
+		}
+		return nil
+	}
+	s, err := database.GetTerminalSession(caller)
+	if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return err //nolint:wrapcheck // GetTerminalSession names the session
+	}
+	if err != nil || s.WorkbenchID.Int64 != claimFlagWorkbench {
+		return usageError("inside terminal session %d only its own workbench's claims can be listed", caller)
+	}
+	return nil
 }
