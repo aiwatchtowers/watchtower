@@ -156,13 +156,13 @@ While the agent works, the line reads **This turn · N steps** with the step tha
 
 ## When it's empty or wrong
 
-- **Activity unavailable** or **Activity out of date · …**. The live hint could not refresh, or is more than ten seconds old. Timers stop and the agent count becomes unknown; click **Retry**.
-- **⌃` does nothing.** No session is on screen, or both its modes show side by side in the split: pick a session, or turn the split off.
-- **Stop says A permission prompt is open — answer it on the card or in the terminal.** Esc would answer the prompt, so Stop holds back.
-- **Could not read the permission prompt.** Watchtower could not read its database, so no card shows. Answer in the terminal; the next session update tries again.
-- **No permission card, but the session says Needs approval.** Only prompts the agent's hooks report get a card. Answer in the terminal.
-- **Your line says Waiting: the terminal prompt holds text.** Unsent text in the terminal shows under the caption. Send or erase it and the line goes; **Send together** puts it beside that text; your next Return there sends both.
-- **Your line says Reconnecting to the session — sends once it's back.** The connection dropped; the session keeps running. The line goes once it's back, and sending asks Watchtower to reconnect now. If the session ended, its text comes back. See [Updates and quitting](updates-and-quitting.md).
+- **Activity unavailable** or **Activity out of date · …**. The live hint could not refresh, or is over ten seconds old; click **Retry**.
+- **⌃` does nothing.** No session is on screen, or both modes show in the split: pick a session, or turn the split off.
+- **Stop says A permission prompt is open — answer it on the card or in the terminal.** Esc would answer the prompt.
+- **Could not read the permission prompt.** No card shows. Answer in the terminal; the next session update tries again.
+- **No permission card, but the session says Needs approval.** Only prompts its hooks report get a card: answer in the terminal.
+- **Your line says Waiting: the terminal prompt holds text.** Send or erase that text and the line goes; **Send together** puts it beside the text, and your next Return there sends both.
+- **Your line says Reconnecting to the session — sends once it's back.** The connection dropped; it goes once it's back. See [Updates and quitting](updates-and-quitting.md).
 - **⌘V of files copied in Finder adds nothing.** Drag the files onto the field, or use the paperclip.
 
 ## Related
