@@ -826,6 +826,7 @@ enum DesignShotCatalog {
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
+            + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
     }
 }
 

@@ -46,6 +46,8 @@ extension AppState {
 
     /// ⌘/ (Help → Ask Watchtower…).
     func askWatchtower() {
+        // The welcome tour covers the main window: nothing opens behind it.
+        guard mainCommandsEnabled else { return }
         let webView = Self.webViewWithKeyboard()
         switch HelpChatPolicy.action(destination: selectedDestination, editorHasKeyboard: webView != nil) {
         case .focusChatComposer:
@@ -80,8 +82,10 @@ extension AppState {
     /// A `watchtower-nav://<screen>` link from AI Chat, the popup or an Inbox
     /// card: opens a visible screen — an old screen name its Inbox entry —
     /// and closes the popup. An unknown or hidden screen is ignored (the link
-    /// does nothing).
+    /// does nothing), and so is every link while the welcome tour is up
+    /// (`openModuleFromTour` closes it first).
     func openNavLink(_ url: URL) {
+        guard mainCommandsEnabled else { return }
         guard let raw = NavLink.destination(from: url, allowed: visibleHelpScreenIDs) else { return }
         if let route = InboxRoute.fromNavHost(raw, today: Self.inboxToday()) {
             openInbox(route)
