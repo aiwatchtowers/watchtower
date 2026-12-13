@@ -333,3 +333,76 @@ func TestChildEnviron_GatedChatKeepsTheStartFolder(t *testing.T) {
 		assert.Contains(t, c.childEnviron(), claude.KeepStartFolderEnv, "SetChildEnv=%v", set)
 	}
 }
+
+// TestChildEnviron_GatedChatDropsCDPATH (#2874 T2 round 2): the Bash gate
+// places the folder after a leading `cd` itself, so a gated run's shell must
+// not search an inherited CDPATH for it; a run without the gate keeps it.
+func TestChildEnviron_GatedChatDropsCDPATH(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	t.Setenv("CDPATH", t.TempDir())
+	lastCDPATH := func(env []string) string {
+		got := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, "CDPATH=") {
+				got = e
+			}
+		}
+		return got
+	}
+	plain := NewClient("m", "", "claude")
+	assert.NotEmpty(t, lastCDPATH(plain.childEnviron()))
+	for _, set := range []bool{false, true} {
+		c := NewClient("m", "", "claude")
+		if set {
+			c.SetChildEnv([]string{"A=1", "CDPATH=" + t.TempDir()})
+		}
+		c.SetStreamJSONInput(true)
+		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		assert.Empty(t, lastCDPATH(c.childEnviron()), "SetChildEnv=%v", set)
+	}
+}
+
+// #2874 review round 5: a gated chat child gets only absolute PATH entries
+// and an empty GREP_OPTIONS; an ungated child keeps the rich PATH as is.
+func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin:/bin")
+	for _, v := range claude.GatedChildEnvDrop {
+		t.Setenv(v, "x")
+	}
+	last := func(env []string, key string) string {
+		got := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, key+"=") {
+				got = e
+			}
+		}
+		return got
+	}
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+	plain := NewClient("m", "", "claude")
+	assert.Equal(t, "PATH=.:/usr/bin:node_modules/.bin:/bin", last(plain.childEnviron(), "PATH"))
+	assert.Equal(t, "GIT_OPTIONAL_LOCKS=1", last(plain.childEnviron(), "GIT_OPTIONAL_LOCKS"))
+	assert.Equal(t, "MAGIC=x", last(plain.childEnviron(), "MAGIC"))
+	for _, set := range []bool{false, true} {
+		c := NewClient("m", "", "claude")
+		if set {
+			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "MAGIC=magic", "POSIXLY_CORRECT=1", "CDPATH=/x", "PATH=.",
+				"GIT_OPTIONAL_LOCKS=1"})
+		}
+		c.SetStreamJSONInput(true)
+		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		env := c.childEnviron()
+		assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"), "SetChildEnv=%v", set)
+		for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {
+			assert.Empty(t, last(env, v), "SetChildEnv=%v: child env has %s", set, v)
+		}
+		var locks []string
+		for _, e := range env {
+			if strings.HasPrefix(e, "GIT_OPTIONAL_LOCKS=") {
+				locks = append(locks, e)
+			}
+		}
+		assert.Equal(t, []string{"GIT_OPTIONAL_LOCKS=0"}, locks, "SetChildEnv=%v", set)
+	}
+}
