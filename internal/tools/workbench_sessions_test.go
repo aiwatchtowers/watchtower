@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -309,7 +311,7 @@ func TestListSessionsShowsOnlyLiveOnesOfTheBench(t *testing.T) {
 			"parent_session_id": float64(parent), "live": true},
 		{"session_id": float64(starting), "title": "New session", "folder": home.Name, "state": "starting",
 			"parent_session_id": nil, "live": false},
-	}, got)
+	}, stripDirectory(got))
 }
 
 func TestWorkbenchInfoListsFolders(t *testing.T) {
@@ -334,4 +336,257 @@ func TestWorkbenchInfoListsFolders(t *testing.T) {
 	_, err = fx.d.Exec(`UPDATE workbench_folders SET removed_at = '2026-11-18T00:00:00Z' WHERE workbench_id = ?`, fx.a)
 	require.NoError(t, err)
 	assert.Contains(t, callReadIn(t, reg, fx.a, "workbench_info", `{}`), `"folders":[]`)
+}
+
+// stripDirectory drops the directory fields (target, branch, summary,
+// activity, claims, wakeable) from decoded rows, keeping the original six.
+func stripDirectory(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, len(rows))
+	for i, r := range rows {
+		c := map[string]any{}
+		for _, k := range []string{"session_id", "title", "folder", "state", "parent_session_id", "live"} {
+			c[k] = r[k]
+		}
+		out[i] = c
+	}
+	return out
+}
+
+type dirRow struct {
+	SessionID    int64    `json:"session_id"`
+	State        string   `json:"state"`
+	Live         bool     `json:"live"`
+	TargetID     *int64   `json:"target_id"`
+	TargetText   string   `json:"target_text"`
+	Branch       string   `json:"branch"`
+	LastSummary  string   `json:"last_summary"`
+	LastActiveAt string   `json:"last_active_at"`
+	Claims       []string `json:"claims"`
+	Wakeable     bool     `json:"wakeable"`
+}
+
+func listDir(t *testing.T, reg *Registry, wb int64, args string) []dirRow {
+	t.Helper()
+	var rows []dirRow
+	require.NoError(t, json.Unmarshal([]byte(callReadIn(t, reg, wb, "list_sessions", args)), &rows))
+	return rows
+}
+
+func dirIDs(rows []dirRow) []int64 {
+	ids := []int64{}
+	for _, r := range rows {
+		ids = append(ids, r.SessionID)
+	}
+	return ids
+}
+
+// stoppedAt seeds a session that is not in the host, last active at ts.
+func stoppedAt(t *testing.T, d *db.DB, wb int64, ts string) int64 {
+	t.Helper()
+	id := childOf(t, d, wb, 0)
+	_, err := d.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, ts, id)
+	require.NoError(t, err)
+	return id
+}
+
+func recentTS(t *testing.T, ago time.Duration) string {
+	t.Helper()
+	return time.Now().UTC().Add(-ago).Format("2006-01-02T15:04:05.000Z")
+}
+
+func addClaim(t *testing.T, d *db.DB, wb int64, key string, session int64) {
+	t.Helper()
+	_, err := d.Exec(`INSERT INTO session_claims (workbench_id, key, session_id) VALUES (?, ?, ?)`, wb, key, session)
+	require.NoError(t, err)
+}
+
+func TestListSessions_DefaultStaysLiveOnly(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	live := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	stopped := stoppedAt(t, fx.d, fx.a, recentTS(t, 2*time.Hour))
+	w.runs[live] = true
+
+	assert.Equal(t, []int64{live}, dirIDs(listDir(t, reg, fx.a, `{}`)))
+	assert.Equal(t, []int64{live}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":false}`)))
+	assert.Equal(t, []int64{live, stopped}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
+}
+
+func TestListSessions_IncludeStoppedCarriesTargetBranchSummary(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Ship the bus', '2026-12-01', '2026-12-31', ?)`, fx.a)
+	require.NoError(t, err)
+	tid, err := res.LastInsertId()
+	require.NoError(t, err)
+	long := strings.Repeat("я", 600)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET target_id = ?, worktree_branch = 'wt/bus', finish_summary = ? WHERE id = ?`, tid, long, id)
+	require.NoError(t, err)
+	addClaim(t, fx.d, fx.a, "MIGRATION:00232", id)
+	addClaim(t, fx.d, fx.a, "FILE:a.go", id)
+
+	rows := listDir(t, reg, fx.a, `{"include_stopped":true}`)
+	require.Len(t, rows, 1)
+	r := rows[0]
+	require.NotNil(t, r.TargetID)
+	assert.Equal(t, tid, *r.TargetID)
+	assert.Equal(t, "Ship the bus", r.TargetText)
+	assert.Equal(t, "wt/bus", r.Branch)
+	assert.Equal(t, strings.Repeat("я", 500), r.LastSummary)
+	assert.Equal(t, []string{"FILE:a.go", "MIGRATION:00232"}, r.Claims)
+	assert.False(t, r.Live)
+	assert.False(t, r.Wakeable)
+	assert.NotEmpty(t, r.LastActiveAt)
+}
+
+func TestListSessions_QueryMatchesSummaryAndClaims(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	holder := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	writer := stoppedAt(t, fx.d, fx.a, recentTS(t, 2*time.Hour))
+	other := stoppedAt(t, fx.d, fx.a, recentTS(t, 3*time.Hour))
+	addClaim(t, fx.d, fx.a, "MIGRATION:00232", holder)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET finish_summary = 'Fixed the Parser bug' WHERE id = ?`, writer)
+	require.NoError(t, err)
+
+	assert.Equal(t, []int64{holder}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"migration:0023"}`)))
+	assert.Equal(t, []int64{writer}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"PARSER BUG"}`)))
+	assert.Empty(t, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"nothing here"}`)))
+	assert.NotContains(t, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"migration"}`)), other)
+}
+
+func TestListSessions_QueryMatchesCurrentTargetText(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Old name', '2026-12-01', '2026-12-31', ?)`, fx.a)
+	require.NoError(t, err)
+	tid, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, tid, id)
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE targets SET text = 'Renamed Goal' WHERE id = ?`, tid)
+	require.NoError(t, err)
+
+	assert.Equal(t, []int64{id}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"renamed goal"}`)))
+	assert.Empty(t, listDir(t, reg, fx.a, `{"include_stopped":true,"query":"old name"}`))
+}
+
+func TestListSessions_FailedWakeDoesNotLiftTheSession(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	older := stoppedAt(t, fx.d, fx.a, recentTS(t, 5*time.Hour))
+	newer := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ancient := stoppedAt(t, fx.d, fx.a, recentTS(t, 31*24*time.Hour))
+	// A resume bumps last_active_at only.
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id IN (?, ?)`, recentTS(t, time.Minute), older, ancient)
+	require.NoError(t, err)
+
+	assert.Equal(t, []int64{newer, older}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
+}
+
+func TestListSessions_Limit(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	for i := 0; i < 205; i++ {
+		stoppedAt(t, fx.d, fx.a, recentTS(t, time.Duration(i+1)*time.Minute))
+	}
+	assert.Len(t, listDir(t, reg, fx.a, `{"include_stopped":true}`), 50)
+	assert.Len(t, listDir(t, reg, fx.a, `{"include_stopped":true,"limit":0}`), 50)
+	assert.Len(t, listDir(t, reg, fx.a, `{"include_stopped":true,"limit":500}`), 200)
+	assert.Len(t, listDir(t, reg, fx.a, `{"include_stopped":true,"limit":3}`), 3)
+}
+
+func TestListSessions_LiveRowsStayWhateverTheirAge(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	live := stoppedAt(t, fx.d, fx.a, recentTS(t, 31*24*time.Hour))
+	w.runs[live] = true
+	ancient := stoppedAt(t, fx.d, fx.a, recentTS(t, 31*24*time.Hour))
+	assert.Equal(t, []int64{live}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
+	assert.NotContains(t, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)), ancient)
+}
+
+func TestListSessions_DefaultIsNotCapped(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	for i := 0; i < 55; i++ {
+		w.runs[childOf(t, fx.d, fx.a, 0)] = true
+	}
+	assert.Len(t, listDir(t, reg, fx.a, `{}`), 55)
+}
+
+func TestListSessions_ForeignAndPersonalTargetsStayEmpty(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	foreign := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	personal := stoppedAt(t, fx.d, fx.a, recentTS(t, 2*time.Hour))
+	for sess, proj := range map[int64]any{foreign: fx.b, personal: nil} {
+		res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('secret', '2026-12-01', '2026-12-31', ?)`, proj)
+		require.NoError(t, err)
+		tid, err := res.LastInsertId()
+		require.NoError(t, err)
+		_, err = fx.d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, tid, sess)
+		require.NoError(t, err)
+	}
+	rows := listDir(t, reg, fx.a, `{"include_stopped":true}`)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		assert.Nil(t, r.TargetID)
+		assert.Empty(t, r.TargetText)
+	}
+}
+
+func TestListSessions_MixedTimestampPrecisionOrders(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	day := time.Now().UTC().Add(-48 * time.Hour).Format("2006-01-02")
+	createdOnly := childOf(t, fx.d, fx.a, 0)
+	withState := childOf(t, fx.d, fx.a, 0)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = ?, agent_state_at = NULL WHERE id = ?`, day+"T12:00:00Z", createdOnly)
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, day+"T12:00:00.750Z", withState)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{withState, createdOnly}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
+}
+
+func TestListSessions_QueryMatchesBranchAndDeletingStaysOut(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	br := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	del := stoppedAt(t, fx.d, fx.a, recentTS(t, 2*time.Hour))
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET worktree_branch = 'wt/Needle' WHERE id = ?`, br)
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-11-18T00:00:00Z' WHERE id = ?`, del)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{br}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"needle"}`)))
+	assert.Equal(t, []int64{br}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
+}
+
+func TestListSessions_GarbageStampDoesNotBreakTheListing(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	bad := stoppedAt(t, fx.d, fx.a, "not a time")
+	badLive := stoppedAt(t, fx.d, fx.a, "also bad")
+	good := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	w.runs[badLive] = true
+	assert.Equal(t, []int64{badLive}, dirIDs(listDir(t, reg, fx.a, `{}`)))
+	got := dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`))
+	assert.Equal(t, []int64{badLive, good}, got)
+	assert.NotContains(t, got, bad)
+}
+
+func TestListSessions_SmallLimitKeepsTheLiveRow(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	live := stoppedAt(t, fx.d, fx.a, recentTS(t, 20*24*time.Hour))
+	stoppedAt(t, fx.d, fx.a, recentTS(t, time.Minute))
+	w.runs[live] = true
+	assert.Equal(t, []int64{live}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"limit":1}`)))
 }
