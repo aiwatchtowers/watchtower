@@ -46,6 +46,9 @@ public struct ChatComposerFieldConfig {
     /// The Workchat only: the text behind each of its own live `[Pasted text #N …]` tokens, so they open the same
     /// popover as a field chip (#2833 §4.6).
     public var livePasteTexts: [Int: String] = [:]
+    /// The Workchat only: ⌘Z of a Remove or Expand on one of its text tokens hands back the token's number and text,
+    /// which the model dropped when the label left its draft (#2833 §4.6).
+    public var restorePaste: ((Int, String) -> Void)?
 
     /// The key the field's chips live under: `chipsKey`, else the dictation target; nil keeps none.
     var effectiveChipsKey: String? { chipsKey ?? dictationTargetID }
@@ -65,7 +68,8 @@ public struct ChatComposerFieldConfig {
         livePastes: [Int: PasteKind] = [:],
         pasteMenu: Bool = false,
         chipsKey: String? = nil,
-        livePasteTexts: [Int: String] = [:]
+        livePasteTexts: [Int: String] = [:],
+        restorePaste: ((Int, String) -> Void)? = nil
     ) {
         self.placeholder = placeholder
         self.maxHeight = maxHeight
@@ -82,6 +86,7 @@ public struct ChatComposerFieldConfig {
         self.pasteMenu = pasteMenu
         self.chipsKey = chipsKey
         self.livePasteTexts = livePasteTexts
+        self.restorePaste = restorePaste
     }
 }
 
@@ -131,6 +136,8 @@ public struct ChatComposerField: View {
     @State private var pasteRequest: UUID?
     /// The paperclip's view, where its menu opens.
     @State private var attachAnchor = ComposerMenuAnchor()
+    /// The last change to the text made outside the text view that its ⌘Z undoes (the Mac's, #2833 D12).
+    @State private var outsideEdit: ComposerOutsideEdit?
 
     public init(
         text: Binding<String>,
@@ -211,11 +218,7 @@ public struct ChatComposerField: View {
             }
             if let chip = fieldState.overLimitChip, let pastableData, !attachingOverLimit {
                 Button("Attach Pasted text #\(chip) as a file") {
-                    attachingOverLimit = true
-                    Task {
-                        await Self.attachOverLimit(state: $fieldState, bound: $text, using: pastableData)
-                        attachingOverLimit = false
-                    }
+                    attachOverLimit(chip, using: pastableData)
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
@@ -224,12 +227,21 @@ public struct ChatComposerField: View {
             row
         }
         .onChange(of: text) { _, bound in
-            // The input reads `display` back; T3/T4 apply an `.append` undoably instead.
-            _ = fieldState.external(bound: bound)
+            // Another draft (its key changed with the text): its own chips, and no ⌘Z back into the last one.
+            guard config.effectiveChipsKey == fieldState.key else { return switchDraft(to: config.effectiveChipsKey) }
+            let before = fieldState
+            switch fieldState.external(bound: bound) {
+            case .append:
+                outsideEdit = ComposerOutsideEdit(wake: [])
+            case .replace("") where !before.display.isEmpty:
+                // A send: ⌘Z brings the text back and every chip it held awake, so a chip removed before the send
+                // comes back live with its own later ⌘Z.
+                outsideEdit = ComposerOutsideEdit(wake: before.chips.awakeEntries)
+            case .replace, .none:
+                break
+            }
         }
-        .onChange(of: config.effectiveChipsKey) { _, key in
-            fieldState.follow(key: key, bound: text, cache: .shared)
-        }
+        .onChange(of: config.effectiveChipsKey) { _, key in switchDraft(to: key) }
         .onChange(of: fieldState.cacheEntry) { _, entry in
             // One snapshot of key and chips: a draft's chips never land under another draft's key.
             ComposerChipsCache.shared.save(entry)
@@ -287,6 +299,37 @@ public struct ChatComposerField: View {
             pasteRequest: pasteRequest,
             onSubmit: submit
         )
+        #if os(macOS)
+        .chips(ComposerChipWiring(
+            state: $fieldState,
+            livePasteTexts: config.livePasteTexts,
+            onAttachChip: attachingOverLimit ? nil : pastableData.map { attach in
+                { chip in attachOverLimit(chip, using: attach) }
+            },
+            onRestorePaste: config.restorePaste,
+            outsideEdit: outsideEdit
+        ))
+        #endif
+    }
+
+    /// The field shows draft `key` now: its cached chips, the bound text as it is, and an undo stack of its own (a
+    /// ⌘Z never brings the last draft's text into this one).
+    private func switchDraft(to key: String?) {
+        guard key != fieldState.key else { return }
+        fieldState.follow(key: key, bound: text, cache: .shared)
+        outsideEdit = ComposerOutsideEdit(wake: [], reset: true)
+    }
+
+    /// The over-limit attach of text chip `chip` (the link or its popover's Attach as file); one at a time.
+    private func attachOverLimit(_ chip: Int, using attach: @escaping (Data, String) async -> Bool) {
+        guard !attachingOverLimit else { return }
+        attachingOverLimit = true
+        Task {
+            await Self.attachOverLimit(state: $fieldState, bound: $text, number: chip, using: attach) {
+                outsideEdit = ComposerOutsideEdit(wake: [])
+            }
+            attachingOverLimit = false
+        }
     }
 
     /// The text view's text: the display; an edit writes the expanded text into the binding.
@@ -324,17 +367,20 @@ public struct ChatComposerField: View {
         }
     }
 
-    /// G4's attach link: the over-limit chip's text goes to `onPasteData` as a file; its label leaves the field
-    /// through the field's own write only once the file was taken and the label is still live with the same text.
+    /// G4's attach link: the over-limit chip's text (or chip `number`'s) goes to `onPasteData` as a file; its label
+    /// leaves the field through the field's own write only once the file was taken and the label is still live with
+    /// the same text; `onRemoved` then lets the text view put that removal on its undo stack.
     /// After the await the state first takes in whatever the binding got meanwhile, so an outside write survives and
     /// an edit that removed the label wins; when the field moved to another draft's key meanwhile, the field is left
     /// alone (the file is attached, the text stays). The payload stays stored, so ⌘Z brings the chip back (D11).
     static func attachOverLimit(
         state: Binding<ComposerFieldState>,
         bound: Binding<String>,
-        using onPasteData: (Data, String) async -> Bool
+        number chip: Int? = nil,
+        using onPasteData: (Data, String) async -> Bool,
+        onRemoved: (() -> Void)? = nil
     ) async {
-        guard let number = state.wrappedValue.overLimitChip,
+        guard let number = chip ?? state.wrappedValue.overLimitChip,
               let payload = state.wrappedValue.chipText(number) else { return }
         let key = state.wrappedValue.key
         guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName),
@@ -348,6 +394,7 @@ public struct ChatComposerField: View {
         let display = (current.display as NSString).replacingCharacters(in: range, with: "")
         bound.wrappedValue = current.edited(display: display)
         state.wrappedValue = current
+        onRemoved?()
     }
 
     /// Enter: sends only what Send would.
@@ -422,4 +469,14 @@ public struct ChatComposerField: View {
         ComposerButtonMode.resolve(isStreaming: isStreaming, sendWhileStreaming: config.sendWhileStreaming,
                                    canSend: canSend, canStop: onStop != nil, stopOnlyWhenActive: config.stopOnlyWhenActive)
     }
+}
+
+/// A change to the field's text made outside its text view (a dictated tail, a send's clear, the over-limit attach):
+/// a new `id` asks the Mac text view to apply it undoably; `wake` are the chips a clear made dormant, restored by its
+/// ⌘Z (#2833 D11/D12). `reset`: another draft took the field (its key changed): the text is set as it is and the
+/// field's undo stack is cleared instead.
+struct ComposerOutsideEdit: Equatable {
+    let id = UUID()
+    var wake: [ComposerChipEntry]
+    var reset = false
 }

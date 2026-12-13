@@ -34,7 +34,8 @@ struct HelpChatPanel: View {
                     autoFocus: true,
                     // Sent while the assistant answers, a message queues behind the turn (`ChatComposerModel`).
                     sendBlocked: !chatVM.composer.canSend,
-                    sendWhileStreaming: true
+                    sendWhileStreaming: true,
+                    chipsKey: "chat.help"
                 ),
                 onSend: send,
                 onStop: chatVM.conversation.canStop ? { chatVM.stop() } : nil,

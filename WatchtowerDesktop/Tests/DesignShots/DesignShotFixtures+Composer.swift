@@ -112,7 +112,13 @@ enum ComposerShotFixtures {
             DesignShot(name: "composer-help-panel", size: NSSize(width: 420, height: 0)) { helpPanel() },
             DesignShot(name: "composer-target-brief", size: NSSize(width: 560, height: 0)) { targetBrief() },
             DesignShot(name: "composer-workchat-attachments", size: wide) { workchatAttachments() },
-            DesignShot(name: "composer-workchat-paste-tokens", size: wide) { workchatPasteTokens() }
+            DesignShot(name: "composer-workchat-paste-tokens", size: wide) { workchatPasteTokens() },
+            DesignShot(name: "composer-list-items", size: wide) { composerListItems() },
+            DesignShot(name: "composer-link-chip", size: wide) { composerLinkChip() },
+            DesignShot(name: "composer-paste-chip-popover", size: NSSize(width: 460, height: 0)) {
+                composerPasteChipPopover()
+            },
+            DesignShot(name: "composer-over-limit", size: wide) { composerOverLimit() }
         ]
     }
 

@@ -123,6 +123,7 @@ struct SpecReviewCardThreadSection: View {
                     SpecReviewThreadView(
                         content: content,
                         placeholder: placeholder,
+                        chipsKey: "spec-review.\(key)",
                         autoFocus: visibility == .discussed,
                         onSend: { threads.send(key, $0) },
                         onAddToReview: { threads.addToReview(key, $0) },
@@ -205,6 +206,8 @@ struct SpecReviewThreadFoldedLine: View {
 struct SpecReviewThreadView: View {
     let content: SpecReviewThreadContent
     var placeholder = "Ask about this finding"
+    /// Where the composer keeps its pasted-text chips across a rebuild (#2833 D8): one per thread.
+    var chipsKey: String?
     /// The composer takes the focus: on an explicit **Discuss** press only.
     var autoFocus = false
     let onSend: (String) -> Bool
@@ -277,7 +280,7 @@ struct SpecReviewThreadView: View {
                     isStreaming: content.isReplying || content.isQueued,
                     // While it reads again the owner keeps typing; Send waits.
                     config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
-                                                    sendBlocked: content.isReading),
+                                                    sendBlocked: content.isReading, chipsKey: chipsKey),
                     onSend: send,
                     onStop: onStop
                 )

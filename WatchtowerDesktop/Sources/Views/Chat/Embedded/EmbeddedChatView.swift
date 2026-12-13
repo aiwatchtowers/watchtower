@@ -316,6 +316,9 @@ struct EmbeddedChatComposer: View {
     @Bindable var engine: EmbeddedChatEngine
     let placeholder: String
     var dictationTargetID: String?
+    /// Where the field keeps its pasted-text chips across a rebuild (#2833 D8); nil: the dictation target, else
+    /// this engine.
+    var chipsKey: String?
     var density: ChatDensity = .regular
     var onEscape: (() -> Void)?
     var autoFocus = false
@@ -348,7 +351,8 @@ struct EmbeddedChatComposer: View {
                     placeholder: placeholder,
                     maxHeight: density.composerMaxHeight,
                     dictationTargetID: dictationTargetID,
-                    autoFocus: autoFocus
+                    autoFocus: autoFocus,
+                    chipsKey: chipsKey ?? dictationTargetID ?? "embedded.\(ObjectIdentifier(engine))"
                 ),
                 onSend: { engine.sendDraft() },
                 // Nothing stops a turn whose rows or end are being written.

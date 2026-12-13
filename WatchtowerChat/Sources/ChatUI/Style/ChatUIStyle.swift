@@ -56,6 +56,8 @@ public protocol ChatUIStyle {
     func quoteRow(_ quote: ChatQuoteDraft, comment: Binding<String>, onRemove: @escaping () -> Void) -> AnyView
     /// The `@`/`/` picker's rows, the selected one marked.
     func pickerList(_ rows: [ComposerPickerItem], selected: Int, onPick: @escaping (Int) -> Void) -> AnyView
+    /// The body of a composer chip's popover (#2833 §4.5): the Mac's kit popover surface; the default leaves it as is.
+    func chipPopoverSurface(_ content: AnyView) -> AnyView
 
     // MARK: The approval card (unified chat T15)
 
@@ -248,6 +250,8 @@ extension ChatUIStyle {
             .background(Fill.card, in: RoundedRectangle(cornerRadius: Radius.row))
         )
     }
+
+    public func chipPopoverSurface(_ content: AnyView) -> AnyView { content }
 
     public func pickerList(_ rows: [ComposerPickerItem], selected: Int, onPick: @escaping (Int) -> Void) -> AnyView {
         AnyView(

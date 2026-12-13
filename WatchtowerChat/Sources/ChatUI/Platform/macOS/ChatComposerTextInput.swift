@@ -26,6 +26,8 @@ struct ChatComposerTextInput: View {
     var focusRequest: UUID?
     /// Each new value pastes the clipboard into the field (the paperclip's "Paste …" item, #2201 §4).
     var pasteRequest: UUID?
+    /// The field's chips (#2833): nil keeps the text view without them.
+    var chips: ComposerChipWiring?
     let onSubmit: () -> Void
 
     /// The placeholder sits over the text view's first glyph (its line padding plus a point).
@@ -59,10 +61,31 @@ struct ChatComposerTextInput: View {
                 pasteRequest: pasteRequest,
                 onSubmit: onSubmit
             )
+            .chips(chips)
             .frame(height: height)
         }
         .accessibilityIdentifier("chat.composer.field")
     }
+
+    /// The same input over the field's chips.
+    func chips(_ wiring: ComposerChipWiring) -> Self {
+        var copy = self
+        copy.chips = wiring
+        return copy
+    }
+}
+
+/// What the field hands the Mac text view for its chips (#2833 §4.5).
+struct ComposerChipWiring {
+    var state: Binding<ComposerFieldState>
+    /// The Workchat's text tokens' texts, for their popover.
+    var livePasteTexts: [Int: String] = [:]
+    /// Over the limit: attach text chip N as a file. nil: the field takes no files.
+    var onAttachChip: ((Int) -> Void)?
+    /// The Workchat only: ⌘Z of a token's Remove or Expand gives its text back (`ChatComposerFieldConfig.restorePaste`).
+    var onRestorePaste: ((Int, String) -> Void)?
+    /// The last edit made outside the text view that ⌘Z should undo.
+    var outsideEdit: ComposerOutsideEdit?
 }
 
 // MARK: - Auto-expanding native text input
@@ -98,6 +121,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
     /// Each new value makes the text view first responder and pastes into it, as ⌘V would.
     var pasteRequest: UUID?
     var onSubmit: () -> Void
+    var chips: ComposerChipWiring?
 
     private let minHeight: CGFloat = 20
 
@@ -139,6 +163,13 @@ public struct ExpandingTextInput: NSViewRepresentable {
         self.onSubmit = onSubmit
     }
 
+    /// The same text view over the field's chips.
+    func chips(_ wiring: ComposerChipWiring?) -> Self {
+        var copy = self
+        copy.chips = wiring
+        return copy
+    }
+
     public func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         let textView = PastingTextView(frame: .zero)
@@ -166,6 +197,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes
         textView.onOptionArrowDown = onOptionArrowDown
+        wireChips(textView, context: context)
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -204,8 +236,24 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes
         textView.onOptionArrowDown = onOptionArrowDown
-        if textView.string != text {
-            textView.string = text
+        wireChips(textView, context: context)
+        let outside = chips?.outsideEdit
+        if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
+            // Another draft took the field: its text as it is, and nothing to undo back into the last one.
+            if textView.string != text { textView.string = text }
+            textView.clearUndoStack()
+            DispatchQueue.main.async {
+                context.coordinator.recalculateHeight(textView)
+            }
+        } else if textView.string != text {
+            if let outside, outside.id != context.coordinator.outsideEdit {
+                // The field already holds this text: the delegate's write back is skipped.
+                context.coordinator.applyingOutside = true
+                textView.applyOutside(text, wake: outside.wake)
+                context.coordinator.applyingOutside = false
+            } else {
+                textView.string = text
+            }
             DispatchQueue.main.async {
                 context.coordinator.recalculateHeight(textView)
             }
@@ -214,7 +262,17 @@ public struct ExpandingTextInput: NSViewRepresentable {
             context.coordinator.focusRequest = focusRequest
             if focusRequest != nil { Self.focus(textView) }
         }
+        context.coordinator.outsideEdit = outside?.id
         Self.takePasteRequest(pasteRequest, seen: &context.coordinator.pasteRequest, into: textView)
+    }
+
+    private func wireChips(_ textView: PastingTextView, context: Context) {
+        textView.fieldState = chips?.state
+        textView.livePasteTexts = chips?.livePasteTexts ?? [:]
+        textView.onAttachChip = chips?.onAttachChip
+        textView.onRestorePaste = chips?.onRestorePaste
+        textView.openURL = context.environment.openURL
+        textView.chipStyle = context.environment.chatUIStyle
     }
 
     /// A `pasteRequest` other than the last one `seen` pastes into `textView` on the next turn; true when it does.
@@ -247,11 +305,18 @@ public struct ExpandingTextInput: NSViewRepresentable {
         var focusRequest: UUID?
         /// The last `pasteRequest` seen: only a new one pastes.
         var pasteRequest: UUID?
+        /// The last outside edit applied (`ComposerChipWiring.outsideEdit`).
+        var outsideEdit: UUID?
+        /// An outside edit is being applied: its text is the binding's already.
+        var applyingOutside = false
+        /// Shift held for the Return being handled; tests set it.
+        var shiftDown: () -> Bool = { NSApp.currentEvent?.modifierFlags.contains(.shift) == true }
 
         init(_ parent: ExpandingTextInput) {
             self.parent = parent
             focusRequest = parent.focusRequest
             pasteRequest = parent.pasteRequest
+            outsideEdit = parent.chips?.outsideEdit?.id
         }
 
         deinit {
@@ -260,7 +325,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            parent.text = textView.string
+            if !applyingOutside { parent.text = textView.string }
             recalculateHeight(textView)
         }
 
@@ -303,9 +368,13 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 if let edit = result.edit { apply(edit, to: textView) }
                 if result.consumed { return true }
             }
+            if let pasting = textView as? PastingTextView, let list = listEdit(for: sel, in: textView) {
+                pasting.breakUndoCoalescing()
+                pasting.applyUndoably(list.text, selection: list.selection)
+                return true
+            }
             if sel == #selector(NSResponder.insertNewline(_:)) {
-                let event = NSApp.currentEvent
-                if event?.modifierFlags.contains(.shift) == true {
+                if shiftDown() {
                     textView.insertNewlineIgnoringFieldEditor(nil)
                     return true
                 }
@@ -322,6 +391,23 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 return true
             }
             return false
+        }
+
+        /// ⇧Return on a list line continues the list; Tab and ⇧Tab on one indent and outdent it (§4.4). nil: the
+        /// key's stock behaviour.
+        private func listEdit(for sel: Selector, in textView: NSTextView) -> ComposerTextEdit? {
+            let text = textView.string
+            let selection = textView.selectedRange()
+            switch sel {
+            case #selector(NSResponder.insertNewline(_:)) where shiftDown():
+                return ComposerLists.newline(text: text, selection: selection)
+            case #selector(NSResponder.insertTab(_:)):
+                return ComposerLists.indent(text: text, selection: selection)
+            case #selector(NSResponder.insertBacktab(_:)):
+                return ComposerLists.outdent(text: text, selection: selection)
+            default:
+                return nil
+            }
         }
 
         func recalculateHeight(_ textView: NSTextView) {
