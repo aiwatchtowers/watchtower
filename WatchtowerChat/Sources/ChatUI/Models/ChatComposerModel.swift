@@ -140,6 +140,12 @@ public final class ChatComposerModel {
     /// The client's draw delay has passed since the provisional send went (`ChatClient.provisionalDrawDelay`): the
     /// feed draws its bubble only then.
     public private(set) var provisionalIsDue = false
+    /// The send on its way whose message the feed already has (its bubble went, its echo has not come yet): the
+    /// strip keeps its queued head hidden until the echo settles it.
+    private var landedKey: String?
+    /// The newest owner message an echo of this composer named: the next bubble's floor, even once its own bubble
+    /// is gone (a send of files alone) and before its row is in the feed.
+    @ObservationIgnored private var lastAckedUserMessageID: Int64?
     /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
     /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
     /// other than the one adopted.
@@ -151,9 +157,12 @@ public final class ChatComposerModel {
     /// The messages sent while a turn ran, oldest first.
     public private(set) var queued: [ChatQueuedMessage] = []
     /// The queue as the strip shows it: the head on its way leaves the strip once its provisional bubble shows in
-    /// the feed (never both at once); it stays in `queued` until its echo settles it.
+    /// the feed, and stays out once the feed has its message (never both at once); it stays in `queued` until its
+    /// echo settles it.
     public var visibleQueued: [ChatQueuedMessage] {
-        guard provisionalIsDue, let key = provisional?.clientKey, key == inFlightKey else { return queued }
+        guard let key = inFlightKey else { return queued }
+        let bubbleShows = provisionalIsDue && provisional?.clientKey == key
+        guard bubbleShows || landedKey == key else { return queued }
         return queued.filter { !$0.isSending }
     }
     /// The reply the queue's head waits for: the turn running when the queue formed, then each queued turn's own.
@@ -360,9 +369,9 @@ public final class ChatComposerModel {
             return
         }
         let newest = conversation.messages.last { $0.role == "user" }?.id
-        let floor = [newest, provisional?.userMessageID].compactMap { $0 }.max()
+        let floor = [newest, lastAckedUserMessageID].compactMap { $0 }.max()
         provisional = ChatProvisionalTurn(
-            clientKey: clientKey, text: text, startedAt: Date(), ownerMessageFloor: floor, skill: content.skill,
+            clientKey: clientKey, text: text, ownerMessageFloor: floor, skill: content.skill,
             mentionTokens: content.mentions.map { "\($0.kind):\($0.id)" }
         )
         let delay = client.provisionalDrawDelay
@@ -379,6 +388,10 @@ public final class ChatComposerModel {
     /// echo names, or (an echo that names none, the Tune chat's) by its floor and composed text; gone at once if the
     /// feed has it already. Refused or stopped, it goes.
     private func settleProvisional(_ echo: ChatEcho?, clientKey: String) {
+        if landedKey == clientKey { landedKey = nil }
+        if case .applied(.turn(let started))? = echo, started.userMessageID > 0 {
+            lastAckedUserMessageID = max(lastAckedUserMessageID ?? 0, started.userMessageID)
+        }
         guard provisional?.clientKey == clientKey else { return }
         guard case .applied(let result)? = echo else {
             provisional = nil
@@ -389,9 +402,11 @@ public final class ChatComposerModel {
         dropMatchedProvisional()
     }
 
-    /// The feed has the provisional send's message: the bubble goes.
+    /// The feed has the provisional send's message: the bubble goes. A send still awaiting its echo is marked landed.
     private func dropMatchedProvisional() {
-        if let turn = provisional, ChatProvisionalTurn.isMatched(turn, in: conversation.messages) { provisional = nil }
+        guard let turn = provisional, ChatProvisionalTurn.isMatched(turn, in: conversation.messages) else { return }
+        if turn.clientKey == inFlightKey { landedKey = turn.clientKey }
+        provisional = nil
     }
 
     // MARK: - The queue (send while the assistant answers)

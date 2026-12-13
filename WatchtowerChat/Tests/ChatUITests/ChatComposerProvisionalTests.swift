@@ -65,10 +65,9 @@ final class ChatComposerProvisionalTests: XCTestCase {
     private static func turn(
         text: String = "Hello",
         floor: Int64? = 1,
-        userMessageID: Int64? = nil,
-        startedAt: Date = Date(timeIntervalSince1970: 1_000)
+        userMessageID: Int64? = nil
     ) -> ChatProvisionalTurn {
-        ChatProvisionalTurn(clientKey: "k", text: text, startedAt: startedAt, ownerMessageFloor: floor,
+        ChatProvisionalTurn(clientKey: "k", text: text, ownerMessageFloor: floor,
                             userMessageID: userMessageID)
     }
 
@@ -309,7 +308,7 @@ final class ChatComposerProvisionalTests: XCTestCase {
     /// Same words from elsewhere with another skill (or other mentions) do not take the bubble; this send's composed
     /// text does.
     func testSameBodyAnotherSkillIsNotTheSend() {
-        let turn = ChatProvisionalTurn(clientKey: "k", text: "Hello", startedAt: Date(), ownerMessageFloor: 1, skill: "review",
+        let turn = ChatProvisionalTurn(clientKey: "k", text: "Hello", ownerMessageFloor: 1, skill: "review",
                                        mentionTokens: ["person:U1"])
         let other = "Use skill other: load it with load_skill first.\n\nHello\n\nREFERENCED: person:U1 \"Anna\""
         XCTAssertFalse(ChatProvisionalTurn.isMatched(turn, in: [ChatUIFixtures.message(3, role: "user", text: other)]))
@@ -369,6 +368,69 @@ final class ChatComposerProvisionalTests: XCTestCase {
         XCTAssertNotNil(composer.provisional, "a row at the floor is an older one")
         conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: "Hello")))
         XCTAssertNil(composer.provisional)
+    }
+
+    // MARK: - Review round 3
+
+    /// The queued head's row lands before its echo: the bubble goes, and the head stays out of the strip (it never
+    /// shows again under its own message) until the echo settles it.
+    func testAQueuedHeadWhoseRowLandsStaysOutOfTheStripUntilItsEcho() async {
+        await queueBehindARunningTurn("And then?")
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started
+        }
+        endTheRunningTurn()
+        _ = await client.nextOp()
+        await drawDelayPasses()
+        XCTAssertTrue(composer.visibleQueued.isEmpty, "the bubble shows it")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: "And then?")))
+        XCTAssertNil(composer.provisional, "the feed has its row: the bubble goes")
+        XCTAssertEqual(composer.queued.count, 1, "still queued until its echo")
+        XCTAssertTrue(composer.visibleQueued.isEmpty, "its row is in the feed: the strip does not show it again")
+        await gate.release()
+        await until(composer.queued.isEmpty, "the echo settles it")
+        XCTAssertTrue(composer.visibleQueued.isEmpty)
+    }
+
+    /// A send of files alone between two sends of the same words keeps the floor the first echo named: the first
+    /// send's row, landing late, does not take the second bubble.
+    func testAFilesOnlySendKeepsTheAckedFloor() async {
+        client.respond { _ in Self.started }
+        composer.draft = "ok"
+        await composer.send()
+        XCTAssertEqual(composer.provisional?.userMessageID, 3, "acked as 3; its row is not in the feed yet")
+        composer.draft = ""
+        composer.hasShellAttachments = true
+        client.respond { _ in .applied(.none) }
+        await composer.send()
+        XCTAssertNil(composer.provisional)
+        composer.hasShellAttachments = false
+        let gate = Gate()
+        let second = await sendHeld("ok", gate: gate,
+                                    echo: .applied(.turn(ChatTurnStarted(userMessageID: 5, assistantMessageID: 6, turnID: "t6"))))
+        XCTAssertEqual(composer.provisional?.ownerMessageFloor, 3, "the first echo's message is still the floor")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: "ok")))
+        XCTAssertNotNil(composer.provisional, "the first send's row does not take the second bubble")
+        await gate.release()
+        _ = await second.value
+    }
+
+    /// An applied echo that names its message but no turn (the Tune chat's) does not make Stop this client's: a
+    /// running turn without a lease offers no Stop of an empty id.
+    func testAnEchoWithNoTurnIDNamesNoTurnToStop() async {
+        client.respond { _ in .applied(.turn(ChatTurnStarted(userMessageID: 3, assistantMessageID: 0, turnID: ""))) }
+        composer.draft = "Hello"
+        await composer.send()
+        XCTAssertEqual(composer.provisional?.userMessageID, 3, "the bubble waits for its own row")
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(1, role: "user", text: "Earlier"),
+            ChatUIFixtures.message(2, text: "Hi."),
+            ChatUIFixtures.message(4, status: ChatMessageStatus.pending)
+        ])))
+        XCTAssertTrue(conversation.isTurnRunning)
+        XCTAssertNil(conversation.runningTurnID, "no turn id from the echo: Stop stays the feed's")
     }
 
     // MARK: - Queue helpers

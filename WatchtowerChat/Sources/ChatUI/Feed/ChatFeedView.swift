@@ -376,8 +376,9 @@ public struct ChatFeedRows: View {
 
     private static let placeholder = ChatFeed.Message(id: 0, role: "assistant", text: "", createdAt: .distantPast)
 
-    /// The provisional send as a message, for its text part's context only (never put in `messages`).
+    /// The provisional send as a message, for its text part's context only (never put in `messages`; the context
+    /// reads no date).
     private static func provisionalMessage(_ turn: ChatProvisionalTurn) -> ChatFeed.Message {
-        ChatFeed.Message(id: 0, role: "user", text: turn.text, createdAt: turn.startedAt)
+        ChatFeed.Message(id: 0, role: "user", text: turn.text, createdAt: .distantPast)
     }
 }

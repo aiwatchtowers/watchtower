@@ -10,7 +10,6 @@ public struct ChatProvisionalTurn: Equatable {
 
     public let clientKey: String
     public let text: String
-    public let startedAt: Date
     /// The newest owner message id when it went (nil: none): an older row of the same text is not this send's.
     public let ownerMessageFloor: Int64?
     /// The skill the send picked, and its mentions still in the text (`<kind>:<id>`, in pick order): the engine
@@ -25,7 +24,6 @@ public struct ChatProvisionalTurn: Equatable {
     public init(
         clientKey: String,
         text: String,
-        startedAt: Date,
         ownerMessageFloor: Int64?,
         skill: String? = nil,
         mentionTokens: [String] = [],
@@ -34,7 +32,6 @@ public struct ChatProvisionalTurn: Equatable {
     ) {
         self.clientKey = clientKey
         self.text = text
-        self.startedAt = startedAt
         self.ownerMessageFloor = ownerMessageFloor
         self.skill = skill
         self.mentionTokens = mentionTokens

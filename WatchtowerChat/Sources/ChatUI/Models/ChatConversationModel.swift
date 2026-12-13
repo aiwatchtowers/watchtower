@@ -339,7 +339,8 @@ public final class ChatConversationModel {
         while true {
             do {
                 let echo = try await client.send(.turn(request))
-                if case .applied(.turn(let started)) = echo { ownTurnID = started.turnID }
+                // An echo with no turn id (the Tune chat's) names no turn: Stop stays the feed's.
+                if case .applied(.turn(let started)) = echo, !started.turnID.isEmpty { ownTurnID = started.turnID }
                 return echo
             } catch is ChatConnectionError {
                 if resendNow {
