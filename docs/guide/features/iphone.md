@@ -54,6 +54,8 @@ done_when: iphone.paired
 4. The phone shows a four-digit code. Check it matches the code on the Mac, then click **Link** there (**Refuse** cancels).
 5. The phone shows **Linked to <Mac name>**. **Continue** asks for notification permission and opens **Inbox**.
 
+The Mac's sheet lists **After Link, this phone** (a re-linked phone keeps its grants). After **Link**, **What <phone name> may do** offers the row's **Allow…** and **Revoke** and its last contact.
+
 On the Mac's Apple ID, the phone syncs through your private iCloud. With another Apple ID, it joins the two folders the Mac shares. Failed phone recordings wait under **Recordings** (**Retry**, **Discard…**).
 
 ### Use the tabs
@@ -165,16 +167,16 @@ kind: tip
 since: 0.28.3
 -->
 
-**Apps → Towers** lists your towers. **Add tower** scans another code (up to four); drag to reorder. **Unlink** (or **Forget**, for one that removed the phone or is long offline) deletes its data from the phone and says how many unsent changes it lost. With several, the status chip atop every tab lists them and their waiting questions; tap one to switch.
+**Apps → Towers** lists your towers. **Add tower** scans another code (up to four); drag to reorder. **Unlink** (or **Forget**, for a tower that removed the phone or is long offline) deletes its data from the phone and counts the unsent changes lost.
 
 On the Mac, **Remove…** next to a phone unlinks it. The phone keeps what it synced readable until you tap **Forget**. A phone on another Apple ID also leaves the Mac's iCloud sharing.
 
 ## When it's empty or wrong
 
-- **The tower doesn't show up on the phone.** Check that Watchtower is open, **Mobile sync** is on, the Mac is awake, its build is signed and iCloud is on.
+- **The tower doesn't show up on the phone.** Check that Watchtower is open, **Mobile sync** is on, the Mac is awake and iCloud is on.
 - **"This code expired" or "This code can't be used".** Press **New code** on the Mac and scan again. A code works for one phone. If it also says "This iPhone is already linked to <tower>", close the screen.
-- **"Sign in to iCloud on this iPhone to use Watchtower".** The phone and the Mac both need an iCloud account ("Mobile isn't available on this Mac: iCloud is off.").
-- **Another Apple ID won't link.** "This tower can't share with another Apple ID right now" means the Mac's share failed. Show a new code.
+- **"Sign in to iCloud on this iPhone to use Watchtower".** The phone and the Mac both need iCloud.
+- **Another Apple ID won't link.** "This tower can't share with another Apple ID right now" means the Mac's share failed.
 - **"<tower> hasn't synced for a day".** No heartbeat for a day. If the Mac changed iCloud account, link again.
 - **"<tower> removed this phone".** Its data stays readable, nothing new arrives; **Forget** deletes it and clears the row.
 - **"Your Mac has not allowed this phone to start sessions"** under **Start session**. Allow it on the Mac as above (a server tower names its `watchtower hub allow` commands).
