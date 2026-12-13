@@ -269,7 +269,10 @@ func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
 		return nil, nil, err
 	}
 	cmd := exec.Command(r.c.Exe, TuneArgv(r.c.Workspace, r.c.Config, r.c.DBPath, t, withTools)...)
-	cmd.Env = aiconsent.OwnerEnv(os.Environ())
+	// The turn is the owner's (a phone turn verified by its grants): a hub
+	// started from an agent's shell must not hand the child the markers the
+	// CLI refuses an owner turn under.
+	cmd.Env = aiconsent.WithoutAgentMarkers(aiconsent.OwnerEnv(os.Environ()))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = &tuneStderr{conv: t.ConversationID, turn: t.TurnID, logf: log.Printf}
 	return cmd, stdin, nil

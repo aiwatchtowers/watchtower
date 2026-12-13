@@ -899,3 +899,31 @@ func (r *tuneRunner) abandon(conv int64) {
 		}
 	}
 }
+
+// TestTuneRunner_ChildDropsAgentMarkers: a hub started from an agent's shell
+// hands an owner turn's child none of the agent markers (the CLI refuses an
+// owner turn under them); the rest of its environment stays.
+func TestTuneRunner_ChildDropsAgentMarkers(t *testing.T) {
+	for _, name := range aiconsent.AgentEnvMarkers {
+		t.Setenv(name, "1")
+	}
+	t.Setenv("WATCHTOWER_TEST_KEEP", "kept")
+	g := newTuneRunnerRig(t)
+	g.r.c.Devices = fakeDevices{linked: true, d: state.Device{ChatAllowed: true, TypingAllowed: true}}
+	for _, kind := range []string{"orchestrator", "watchman_goal", "inbox_tuning"} {
+		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: kind, ContextID: "7", TurnID: "hub-K",
+			Text: "x", Device: "dev-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range cmd.Env {
+			name, _, _ := strings.Cut(kv, "=")
+			if slices.Contains(aiconsent.AgentEnvMarkers, name) {
+				t.Fatalf("%s child carries %s", kind, kv)
+			}
+		}
+		if !slices.Contains(cmd.Env, "WATCHTOWER_TEST_KEEP=kept") {
+			t.Fatalf("%s child lost the rest of its environment", kind)
+		}
+	}
+}
