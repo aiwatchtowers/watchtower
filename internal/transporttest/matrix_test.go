@@ -20,7 +20,7 @@ import (
 
 	"watchtower/internal/codex"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/ollama"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/matrix.golden from today's results")
