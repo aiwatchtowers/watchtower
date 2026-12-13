@@ -22,6 +22,9 @@ final class DatabaseRecoveryCenter: ObservableObject {
     private(set) var creating: Task<Void, Never>?
     /// The pending two-minute clear, kept so tests can await it.
     private(set) var pendingClear: Task<Void, Never>?
+    /// The pasteboard's change count after the last Copy, until it is
+    /// cleared (or found replaced).
+    private var copiedCount: Int?
 
     private let cli: any RecoveryCLI
     private let pasteboard: any ConcealedPasteboard
@@ -82,14 +85,31 @@ final class DatabaseRecoveryCenter: ObservableObject {
     func copyPhrase() {
         guard case .phrase(let phrase) = state else { return }
         let written = pasteboard.write(phrase)
-        pendingClear = Task { [pasteboard, sleep] in
+        copiedCount = written
+        pendingClear = Task { [sleep] in
             do {
                 try await sleep(Self.pasteboardLifetime)
             } catch {
                 return
             }
-            if pasteboard.changeCount == written { pasteboard.clear() }
+            self.clearCopy(ifStill: written)
         }
+    }
+
+    /// The app is quitting: a copied phrase still on the pasteboard goes now
+    /// rather than outliving the two minutes (`TrayAppDelegate`'s
+    /// `applicationWillTerminate`). Something copied since stays.
+    func clearCopyNow() {
+        guard let copiedCount else { return }
+        clearCopy(ifStill: copiedCount)
+    }
+
+    /// Clears the pasteboard if it still holds the copy that wrote `count`.
+    /// A later Copy owns the clear from then on.
+    private func clearCopy(ifStill count: Int) {
+        guard copiedCount == count else { return }
+        copiedCount = nil
+        if pasteboard.changeCount == count { pasteboard.clear() }
     }
 }
 

@@ -129,6 +129,43 @@ final class DatabaseRecoveryCenterTests: XCTestCase {
         XCTAssertEqual(pasteboard.clears, 1)
     }
 
+    /// Quitting clears a copy still on the pasteboard, once.
+    func testQuitClearsAnUnchangedCopy() async {
+        let center = await createdCenter()
+        center.copyPhrase()
+        center.clearCopyNow()
+        XCTAssertEqual(pasteboard.clears, 1)
+        center.clearCopyNow()
+        XCTAssertEqual(pasteboard.clears, 1, "nothing left to clear")
+        await center.pendingClear?.value
+        XCTAssertEqual(pasteboard.clears, 1, "the timer finds it gone")
+    }
+
+    /// Quitting leaves what the owner copied after the phrase.
+    func testQuitKeepsALaterCopy() async {
+        let center = await createdCenter()
+        center.copyPhrase()
+        pasteboard.changeCount += 1
+        center.clearCopyNow()
+        XCTAssertEqual(pasteboard.clears, 0)
+        let fresh = makeCenter()
+        fresh.clearCopyNow()
+        XCTAssertEqual(pasteboard.clears, 0, "no Copy, nothing to clear")
+    }
+
+    /// A second Copy owns the clear: the first one's timer leaves it.
+    func testSecondCopyOwnsTheClear() async {
+        sleeper.meanwhile = nil
+        let center = await createdCenter()
+        center.copyPhrase()
+        let first = center.pendingClear
+        center.copyPhrase()
+        await first?.value
+        await center.pendingClear?.value
+        XCTAssertEqual(pasteboard.writes.count, 2)
+        XCTAssertEqual(pasteboard.clears, 1, "cleared once, by the second Copy's timer")
+    }
+
     /// The app's pasteboard writes the concealed marker beside the text, and
     /// clears. A private named pasteboard, never the owner's.
     func testGeneralPasteboardMarksTheCopyConcealed() throws {
