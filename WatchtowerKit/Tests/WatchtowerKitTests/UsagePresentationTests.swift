@@ -529,10 +529,12 @@ final class UsagePresentationTests: XCTestCase {
     }
 
     func testElapsedResetIsLeftOutOfTheLine() {
-        // A 100 % window whose reset passed is last-known data: not reached, not red,
-        // today's spend is back, its row is dimmed without a reset time.
+        // A 100 % window whose reset passed is last-known data: not reached, not red, its
+        // number out of the line and the tile, today's spend is back, its row is dimmed
+        // without a reset time.
         let s = snapshot([claude(fetched: at(13, 58), session: 100, reset: at(13, 30)), codex(fetched: at(13, 58))])
-        assertLine(s, nil, "◔ Claude 5h 100% · week 61% · Codex 18% · today $3.20", .normal)
+        assertLine(s, nil, "◔ Claude week 61% · Codex 18% · today $3.20", .normal)
+        XCTAssertEqual(tile(s).0, "Claude 61% · Codex 18%")
         XCTAssertEqual(tile(s).1, .normal)
         let card = UsagePresentation.providerCard(s.plans[0], context())
         XCTAssertEqual(card.tone, .normal)
@@ -541,6 +543,32 @@ final class UsagePresentationTests: XCTestCase {
         XCTAssertNil(card.rows[0].resetText)
         XCTAssertEqual(UsagePresentation.limitTone(session(100, reset: at(14, 0)), now: at(14, 0)), .normal)
         XCTAssertEqual(UsagePresentation.limitTone(session(100, reset: at(14, 1)), now: at(14, 0)), .critical)
+    }
+
+    func testElapsedResetLosesToALiveWindow() {
+        // Codex: a lapsed 5-hour window at 100 % and a live week at 85 %: the number is 85.
+        let plan = Plan(provider: "codex", title: "Codex", tool: "Codex", state: "ok", fetchedAt: at(13, 58), limits: [
+            Limit(key: "codex_5h", label: "5 hours", windowMins: 300, percent: 100, resetsAt: at(13, 0)),
+            Limit(key: "codex_week", label: "Weekly", windowMins: 10_080, percent: 85, resetsAt: at(11, 0, day: 17))
+        ])
+        let withClaude = snapshot([claude(fetched: at(13, 58)), plan])
+        assertLine(withClaude, nil, "◔ Claude 5h 42% · week 61% · Codex 85% · today $3.20", .warning)
+        XCTAssertEqual(tile(withClaude).0, "Claude 61% · Codex 85%")
+        assertLine(snapshot([plan]), nil, "◔ Codex week 85% · today $3.20", .warning)
+        XCTAssertEqual(tile(snapshot([plan])).0, "Codex 85%")
+    }
+
+    func testAllWindowsLapsedKeepTheLastKnownNumbers() {
+        // Every window's reset passed: the last-known numbers stay, untoned.
+        let plan = Plan(provider: "claude", title: "Claude", tool: "Claude Code", state: "ok", fetchedAt: at(13, 58), limits: [
+            session(100, reset: at(13, 30)),
+            Limit(key: "weekly_all", label: "Weekly", windowMins: 10_080, percent: 61, resetsAt: at(13, 0),
+                  primary: true)
+        ])
+        let s = snapshot([plan])
+        assertLine(s, nil, "◔ Claude 5h 100% · week 61% · today $3.20", .normal)
+        XCTAssertEqual(tile(s).0, "Claude 100%")
+        XCTAssertEqual(tile(s).1, .normal)
     }
 
     func testElapsedResetDoesNotHideAnotherReachedLimit() {

@@ -185,8 +185,8 @@ func LLMCallCost(reported, est *float64) (usd float64, estimated, known bool) {
 
 // llmQueryer is the read transaction ReadLLMUsage runs the ledger reads on.
 type llmQueryer interface {
-	Query(query string, args ...any) (*sql.Rows, error)
-	QueryRow(query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // LLMUsageSnapshot is everything `usage llm` reads from llm_calls, taken
@@ -205,6 +205,7 @@ type LLMUsageSnapshot struct {
 // ReadLLMUsage reads the groups and runs since since, the ledger start and
 // which of ids are stored, in one read-only transaction (it never blocks a
 // writer, and an import committing meanwhile is seen by none of the parts).
+// Every query runs under ctx: a cancelled ctx stops the read.
 func (db *DB) ReadLLMUsage(ctx context.Context, since time.Time, ids []string) (LLMUsageSnapshot, error) {
 	var s LLMUsageSnapshot
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -212,24 +213,24 @@ func (db *DB) ReadLLMUsage(ctx context.Context, since time.Time, ids []string) (
 		return s, fmt.Errorf("begin llm usage read: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if s.Groups, err = llmUsageRows(tx, since); err != nil {
+	if s.Groups, err = llmUsageRows(ctx, tx, since); err != nil {
 		return s, err
 	}
-	if s.Runs, err = llmAutomationRuns(tx, since); err != nil {
+	if s.Runs, err = llmAutomationRuns(ctx, tx, since); err != nil {
 		return s, err
 	}
-	if s.Since, s.SinceFound, err = llmLedgerSince(tx); err != nil {
+	if s.Since, s.SinceFound, err = llmLedgerSince(ctx, tx); err != nil {
 		return s, err
 	}
-	if s.Present, err = llmCallIDsPresent(tx, ids); err != nil {
+	if s.Present, err = llmCallIDsPresent(ctx, tx, ids); err != nil {
 		return s, err
 	}
 	return s, nil
 }
 
 // llmUsageRows aggregates the calls that finished at or after since.
-func llmUsageRows(q llmQueryer, since time.Time) ([]LLMUsageGroup, error) {
-	rows, err := q.Query(`
+func llmUsageRows(ctx context.Context, q llmQueryer, since time.Time) ([]LLMUsageGroup, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT l.surface, l.purpose,
 		       CASE WHEN l.purpose = '' THEN l.process ELSE '' END AS proc_key,
 		       l.model, l.automation_id,
@@ -275,8 +276,8 @@ func llmUsageRows(q llmQueryer, since time.Time) ([]LLMUsageGroup, error) {
 // llmAutomationRuns returns, per automation, the distinct run ids of its
 // calls that finished at or after since (a run's calls can span several
 // LLMUsageGroup rows, so their Runs do not add up).
-func llmAutomationRuns(q llmQueryer, since time.Time) (map[int64][]int64, error) {
-	rows, err := q.Query(`SELECT DISTINCT automation_id, automation_run_id FROM llm_calls
+func llmAutomationRuns(ctx context.Context, q llmQueryer, since time.Time) (map[int64][]int64, error) {
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT automation_id, automation_run_id FROM llm_calls
 		WHERE at >= ? AND automation_id IS NOT NULL AND automation_run_id IS NOT NULL`,
 		since.UTC().Format(time.RFC3339))
 	if err != nil {
@@ -295,12 +296,12 @@ func llmAutomationRuns(q llmQueryer, since time.Time) (map[int64][]int64, error)
 }
 
 // llmCallIDsPresent returns which of ids are already in llm_calls.
-func llmCallIDsPresent(q llmQueryer, ids []string) (map[string]bool, error) {
+func llmCallIDsPresent(ctx context.Context, q llmQueryer, ids []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	const chunk = 500
 	for start := 0; start < len(ids); start += chunk {
 		part := ids[start:min(start+chunk, len(ids))]
-		if err := llmCallIDsIn(q, part, out); err != nil {
+		if err := llmCallIDsIn(ctx, q, part, out); err != nil {
 			return nil, err
 		}
 	}
@@ -308,12 +309,12 @@ func llmCallIDsPresent(q llmQueryer, ids []string) (map[string]bool, error) {
 }
 
 // llmCallIDsIn marks in out which of ids are in llm_calls.
-func llmCallIDsIn(q llmQueryer, ids []string, out map[string]bool) error {
+func llmCallIDsIn(ctx context.Context, q llmQueryer, ids []string, out map[string]bool) error {
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := q.Query(`SELECT call_id FROM llm_calls WHERE call_id IN (?`+
+	rows, err := q.QueryContext(ctx, `SELECT call_id FROM llm_calls WHERE call_id IN (?`+
 		strings.Repeat(",?", len(ids)-1)+`)`, args...)
 	if err != nil {
 		return fmt.Errorf("query llm call ids: %w", err)
@@ -331,9 +332,9 @@ func llmCallIDsIn(q llmQueryer, ids []string, out map[string]bool) error {
 
 // llmLedgerSince returns the earliest recorded call's time; false when the
 // ledger is empty.
-func llmLedgerSince(q llmQueryer) (time.Time, bool, error) {
+func llmLedgerSince(ctx context.Context, q llmQueryer) (time.Time, bool, error) {
 	var at sql.NullString
-	if err := q.QueryRow(`SELECT MIN(at) FROM llm_calls`).Scan(&at); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT MIN(at) FROM llm_calls`).Scan(&at); err != nil {
 		return time.Time{}, false, fmt.Errorf("query llm ledger start: %w", err)
 	}
 	if !at.Valid {

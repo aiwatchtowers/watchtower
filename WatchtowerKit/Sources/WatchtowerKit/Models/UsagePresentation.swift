@@ -102,7 +102,7 @@ public enum UsagePresentation {
         }
         let fresh = shown.filter { !isStale($0, c) }
         if fresh.isEmpty {
-            let parts = ["Limits as of \(time(oldestFetch(shown, s), c))"] + shown.map(shortForm)
+            let parts = ["Limits as of \(time(oldestFetch(shown, s), c))"] + shown.map { shortForm($0, c.now) }
             return ("◔ " + parts.joined(separator: " · "), .stale)
         }
         // F7: with no fresh plan marking primary windows (Claude hidden or stale),
@@ -112,7 +112,7 @@ public enum UsagePresentation {
         var parts: [String] = []
         for plan in shown {
             if isStale(plan, c) {
-                parts.append("\(shortForm(plan)) as of \(time(plan.fetchedAt ?? s.generatedAt, c))")
+                parts.append("\(shortForm(plan, c.now)) as of \(time(plan.fetchedAt ?? s.generatedAt, c))")
             } else if let reached = reachedLimit(plan, c.now) {
                 var part = "\(name(plan)) \(reachedName(reached, in: plan)) \(reached.percent)%"
                 if let reset = reached.resetsAt, reset > c.now { part += " · resets \(clock(reset, c))" }
@@ -120,7 +120,7 @@ public enum UsagePresentation {
             } else if hasPrimary(plan) || !primaryFresh {
                 // Primary windows (Claude): the 5-hour and week form. Without them
                 // (Codex): one number, the limit nearest its hit, unless F7 applies.
-                parts.append(longForm(plan))
+                parts.append(longForm(plan, c.now))
             } else {
                 parts.append("\(name(plan)) \(mostRestrictive(plan, c.now)?.percent ?? 0)%")
             }
@@ -143,7 +143,7 @@ public enum UsagePresentation {
         if fresh.isEmpty { return ("Limits as of \(time(oldestFetch(shown, s), c))", .stale) }
         let parts = shown.map { plan in
             if isStale(plan, c) {
-                return "\(shortForm(plan)) as of \(time(plan.fetchedAt ?? s.generatedAt, c))"
+                return "\(shortForm(plan, c.now)) as of \(time(plan.fetchedAt ?? s.generatedAt, c))"
             }
             return "\(name(plan)) \(tilePercent(plan, c.now))%"
         }
@@ -264,12 +264,26 @@ public enum UsagePresentation {
         return reset <= now
     }
 
+    /// The limits whose numbers count: those whose reset has not passed, or all
+    /// of them when every one has (last-known numbers are all there is).
+    private static func live(_ limits: [UsageSnapshot.Limit], _ now: Date) -> [UsageSnapshot.Limit] {
+        let live = limits.filter { !hasReset($0, now) }
+        return live.isEmpty ? limits : live
+    }
+
+    /// The pool the "N%" and "5h N% · week N%" forms read: the primary limits when
+    /// the provider marks any, all limits otherwise, either without the lapsed ones (`live`).
+    private static func numberPool(_ p: UsageSnapshot.Plan, _ now: Date) -> [UsageSnapshot.Limit] {
+        let primaries = p.limits.filter(\.primary)
+        return live(primaries.isEmpty ? p.limits : primaries, now)
+    }
+
     /// The reached limit (`reachedLimit`), else the drawable will_hit with the earliest
-    /// hit (as the Mac ranks them), else the highest percent.
+    /// hit (as the Mac ranks them), else the highest percent among the `live` limits.
     private static func mostRestrictive(_ p: UsageSnapshot.Plan, _ now: Date) -> UsageSnapshot.Limit? {
         reachedLimit(p, now)
             ?? p.limits.filter { willHit($0, now) }.min { ($0.hitAt ?? .distantFuture) < ($1.hitAt ?? .distantFuture) }
-            ?? p.limits.max { $0.percent < $1.percent }
+            ?? live(p.limits, now).max { $0.percent < $1.percent }
     }
 
     /// A fresh provider's tile number: a reached limit's percent first, so the
@@ -277,7 +291,7 @@ public enum UsagePresentation {
     /// the provider marks any (Claude), the most restrictive limit otherwise (Codex).
     private static func tilePercent(_ p: UsageSnapshot.Plan, _ now: Date) -> Int {
         if let reached = reachedLimit(p, now) { return reached.percent }
-        return hasPrimary(p) ? shortPercent(p) : mostRestrictive(p, now)?.percent ?? 0
+        return hasPrimary(p) ? shortPercent(p, now) : mostRestrictive(p, now)?.percent ?? 0
     }
 
     /// How the 100 % form names a reached limit: its window ("5h", "week") when
@@ -287,28 +301,25 @@ public enum UsagePresentation {
         l.primary || !p.limits.contains(where: \.primary) ? window(l) : l.label
     }
 
-    /// "<Provider> N%": the highest percent of the primary limits, or of all
-    /// limits without a primary one. Used for stale numbers.
-    private static func shortForm(_ p: UsageSnapshot.Plan) -> String {
-        "\(name(p)) \(shortPercent(p))%"
+    /// "<Provider> N%": the highest percent of the `numberPool`. Used for stale numbers.
+    private static func shortForm(_ p: UsageSnapshot.Plan, _ now: Date) -> String {
+        "\(name(p)) \(shortPercent(p, now))%"
     }
 
-    private static func shortPercent(_ p: UsageSnapshot.Plan) -> Int {
-        let primaries = p.limits.filter(\.primary)
-        return (primaries.isEmpty ? p.limits : primaries).map(\.percent).max() ?? 0
+    private static func shortPercent(_ p: UsageSnapshot.Plan, _ now: Date) -> Int {
+        numberPool(p, now).map(\.percent).max() ?? 0
     }
 
     /// "<Provider> 5h N% · week N%": the 5-hour and week windows (the primary
     /// ones when the provider marks any; the highest of each window otherwise),
-    /// or the most restrictive limit when it has neither.
-    private static func longForm(_ p: UsageSnapshot.Plan) -> String {
-        let primaries = p.limits.filter(\.primary)
-        let pool = primaries.isEmpty ? p.limits : primaries
+    /// or the most restrictive limit when it has neither; lapsed windows left out (`numberPool`).
+    private static func longForm(_ p: UsageSnapshot.Plan, _ now: Date) -> String {
+        let pool = numberPool(p, now)
         let windows = [300, 10_080].compactMap { mins in
             pool.filter { $0.windowMins == mins }.max { $0.percent < $1.percent }
         }
         let picked = windows.isEmpty ? pool.max { $0.percent < $1.percent }.map { [$0] } ?? [] : windows
-        guard !picked.isEmpty else { return shortForm(p) }
+        guard !picked.isEmpty else { return shortForm(p, now) }
         return "\(name(p)) " + picked.map { "\(window($0)) \($0.percent)%" }.joined(separator: " · ")
     }
 
