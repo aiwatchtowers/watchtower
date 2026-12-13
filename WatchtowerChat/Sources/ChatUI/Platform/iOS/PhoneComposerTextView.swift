@@ -137,6 +137,10 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
     private(set) var droppingFromOutside = false
     /// The draft key the view last showed: a change of it between two syncs is a switch, never undoable.
     private var syncedKey: String??
+    /// The `outsideSerial` whose outside write the view already took: the same count again is no outside write.
+    private var appliedSerial: Int?
+    /// How many items the drop under way carries (several: each one's text is kept byte-exact).
+    private var dropItemCount = 1
 
     private var state: ComposerFieldState? {
         get { wiring?.state.wrappedValue }
@@ -199,6 +203,7 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
 
     func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
         droppingFromOutside = !drop.isSameView
+        dropItemCount = drop.dropSession.items.count
     }
 
     func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnd session: UIDropSession) {
@@ -214,18 +219,30 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
     ) {
         let provider = item.itemProvider
         guard droppingFromOutside, provider.canLoadObject(ofClass: NSString.self) else { return item.setDefaultResult() }
+        let items = dropItemCount
         _ = provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
             let text = (object as? NSString).map { String($0) }
             DispatchQueue.main.async {
                 guard let self, let text else { return item.setDefaultResult() }
-                item.setResult(string: self.routePaste(text))
+                item.setResult(string: self.routeDropped(text, items: items))
             }
         }
     }
 
-    /// Marks a drop from outside as under way (what `willPerformDrop` does), for tests.
-    func beginOutsideDrop() {
+    /// A dropped item's text the paste's way. With several items UIKit joins the results, so a text chip keeps the
+    /// line breaks its payload drops (`ComposerChips.add` trims them) after its label: the expanded draft is the
+    /// items' text exactly. A single drop reads like a paste.
+    private func routeDropped(_ text: String, items: Int) -> String {
+        let routed = routePaste(text)
+        guard items > 1, routed != text else { return routed }
+        let breaks = String(text.reversed().prefix { $0.isNewline }.reversed())
+        return routed.hasSuffix(breaks) ? routed : routed + breaks
+    }
+
+    /// Marks a drop from outside of `items` items as under way (what `willPerformDrop` does), for tests.
+    func beginOutsideDrop(items: Int = 1) {
         droppingFromOutside = true
+        dropItemCount = items
     }
 
     private func routePaste(_ pasted: String) -> String {
@@ -286,7 +303,11 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         let sameDraft = syncedKey == .some(key)
         syncedKey = .some(key)
         guard shown != display else { return }
-        switch wiring.outside {
+        // An outside write is applied once: a later display change under the same count is the field's own write
+        // (the over-limit link), whatever the marker still says.
+        let outside = appliedSerial == wiring.outsideSerial ? .none : wiring.outside
+        appliedSerial = wiring.outsideSerial
+        switch outside {
         case .append(let tail) where display == shown + tail && sameDraft:
             // A caret at the end follows the appended text (a picked mention, dictation); one elsewhere stays.
             let length = (shown as NSString).length

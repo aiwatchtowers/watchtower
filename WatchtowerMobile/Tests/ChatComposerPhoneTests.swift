@@ -289,6 +289,30 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(box.text, big)
     }
 
+    /// After an outside append (a picked mention), the field's own over-limit link taking the chip out is still an
+    /// undoable step: the append's marker was used up when the view applied it (fix round 3).
+    func testPhoneOverLimitAttachAfterAppendIsUndoable() async throws {
+        let box = Box()
+        let view = try host(box)
+        let big = (1...40).map { _ in String(repeating: "x", count: 1_000) }.joined(separator: "\n")
+        pasteChip(view, big)
+        let label = view.text ?? ""
+
+        box.text = big + " @Anna "
+        XCTAssertTrue(pump { view.text == label + " @Anna " })
+
+        let wiring = try XCTUnwrap(try editor(view).wiring)
+        await ChatComposerField.attachOverLimit(state: wiring.state, bound: wiring.bound) { _, _ in true }
+        XCTAssertTrue(pump { view.text == " @Anna " }, view.text)
+        XCTAssertEqual(box.text, " @Anna ")
+        XCTAssertEqual(view.undoManager?.canUndo, true)
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, label + " @Anna ")
+        XCTAssertEqual(box.text, big + " @Anna ")
+    }
+
     /// An outside append (dictation) is one undo step that leaves the owner's typing undoable before it (carry 1).
     func testPhoneOutsideAppendIsUndoable() throws {
         let box = Box()
@@ -461,13 +485,19 @@ final class ChatComposerPhoneTests: XCTestCase {
         let defaultAttributes: [NSAttributedString.Key: Any] = [:]
         var result: String?
         var defaulted = false
+        /// Fulfilled when the delegate set the result: the test waits on it, not on run-loop turns.
+        let done = XCTestExpectation(description: "drop result")
 
         init(_ text: String) {
             itemProvider = NSItemProvider(object: text as NSString)
         }
 
-        func setResult(string: String) { result = string }
-        func setResult(attributedString: NSAttributedString) { result = attributedString.string }
+        func setResult(string: String) {
+            result = string
+            done.fulfill()
+        }
+
+        func setResult(attributedString: NSAttributedString) { setResult(string: attributedString.string) }
         func setResult(attachment textAttachment: NSTextAttachment) {}
         func setNoResult() {}
         func setDefaultResult() { defaulted = true }
@@ -491,7 +521,7 @@ final class ChatComposerPhoneTests: XCTestCase {
         editor.beginOutsideDrop()
         let item = DropItem(log(20))
         editor.textPasteConfigurationSupporting(view, transform: item)
-        XCTAssertTrue(pump { item.result != nil })
+        wait(for: [item.done], timeout: 30) // a hang guard only: the expectation is the sync point
         let label = "[Pasted text #1 +20 lines]"
         XCTAssertEqual(item.result, label)
 
@@ -505,6 +535,28 @@ final class ChatComposerPhoneTests: XCTestCase {
         pump()
         XCTAssertEqual(view.text, "see  now")
         XCTAssertEqual(box.text, "see  now")
+    }
+
+    /// A drop of several items, the first a long text ending in a line break: UIKit joins the results, and the
+    /// expanded draft is the items' text exactly — the break the chip's payload drops stays after its label (fix
+    /// round 3).
+    func testPhoneMultiItemDropKeepsItemsExact() throws {
+        let box = Box()
+        let view = try host(box)
+        let editor = try editor(view)
+
+        editor.beginOutsideDrop(items: 2)
+        let first = DropItem(log(20) + "\n")
+        let second = DropItem("tail")
+        editor.textPasteConfigurationSupporting(view, transform: first)
+        editor.textPasteConfigurationSupporting(view, transform: second)
+        wait(for: [first.done, second.done], timeout: 30) // a hang guard only
+        XCTAssertEqual(first.result, "[Pasted text #1 +20 lines]\n")
+        XCTAssertEqual(second.result, "tail")
+
+        view.insertText((first.result ?? "") + (second.result ?? "")) // what UIKit does with the results
+        pump()
+        XCTAssertEqual(box.text, log(20) + "\ntail")
     }
 
     /// The editor goes with the field: nothing it holds keeps the SwiftUI view alive in a cycle.

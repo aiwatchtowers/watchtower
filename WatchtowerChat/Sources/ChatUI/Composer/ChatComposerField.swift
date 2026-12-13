@@ -96,6 +96,9 @@ struct ComposerFieldWiring {
     let inlinePastes: Bool
     let canAttach: Bool
     var attaching: Binding<Bool> = .constant(false)
+    /// Counts the binding changes `outside` came from: a text view applies one write once (a later change of the
+    /// display under the same count is the field's own write, not that outside write again).
+    var outsideSerial = 0
 }
 
 /// The one input row every chat uses, on the Mac and the phone: the attachment notices and chips, the paperclip,
@@ -138,6 +141,7 @@ public struct ChatComposerField: View {
     @State private var fieldState: ComposerFieldState
     /// The last outside write the field took in (`external`): the text view appends an `.append` undoably (D12).
     @State private var outsideWrite: ComposerFieldState.ExternalResult = .none
+    @State private var outsideSerial = 0
     /// The over-limit attach is on its way: its link hides, so a second click sends no second file.
     @State private var attachingOverLimit = false
     /// The U1 reason after a refused drop or paste; cleared on the next accepted one.
@@ -242,6 +246,7 @@ public struct ChatComposerField: View {
             // The input reads `display` back, and `outsideWrite` says how to apply it: only this change (an owner
             // edit or the field's own write resets it to `.none`).
             outsideWrite = fieldState.external(bound: bound)
+            outsideSerial &+= 1
         }
         .onChange(of: config.effectiveChipsKey) { _, key in
             fieldState.follow(key: key, bound: text, cache: .shared)
@@ -303,7 +308,7 @@ public struct ChatComposerField: View {
             pasteRequest: pasteRequest,
             wiring: ComposerFieldWiring(state: $fieldState, bound: $text, outside: outsideWrite,
                                         inlinePastes: config.inlinePastes, canAttach: pastableData != nil,
-                                        attaching: $attachingOverLimit),
+                                        attaching: $attachingOverLimit, outsideSerial: outsideSerial),
             onSubmit: submit
         )
     }
