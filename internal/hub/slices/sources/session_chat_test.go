@@ -30,10 +30,11 @@ import (
 // handlers.ChatWatchRegistry; the source reads the feed in-process.
 
 // chatClock is a settable clock shared by the registry's stamps and the
-// source.
+// source. A non-zero step moves it forward after every read.
 type chatClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu   sync.Mutex
+	now  time.Time
+	step time.Duration
 }
 
 func newChatClock() *chatClock { return &chatClock{now: time.Unix(1_800_000_000, 0)} }
@@ -41,7 +42,16 @@ func newChatClock() *chatClock { return &chatClock{now: time.Unix(1_800_000_000,
 func (c *chatClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	now := c.now
+	c.now = c.now.Add(c.step)
+	return now
+}
+
+// stepping makes every later read move the clock forward by d.
+func (c *chatClock) stepping(d time.Duration) {
+	c.mu.Lock()
+	c.step = d
+	c.mu.Unlock()
 }
 
 func (c *chatClock) advance(d time.Duration) {

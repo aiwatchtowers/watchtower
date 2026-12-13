@@ -599,3 +599,20 @@ func TestSessionChatPruneDropsARunOfAnotherWatch(t *testing.T) {
 		t.Fatal("a pass is still owed right after the new watch's open")
 	}
 }
+
+// nextPass decides from one clock read. With a clock that moves on every
+// read, a kicked run whose floor ends between two reads must either be read
+// in this pass or get a timer no longer than the floor's remainder at the
+// decision's read; a second read that sees the floor over, after a first
+// that saw it held, would leave the run with neither and wait for the tick.
+func TestSessionChatNextPassReadsTheClockOnce(t *testing.T) {
+	r, s := kickRig(t, nil) // feed 7 read at t0
+	r.clock.advance(700 * time.Millisecond)
+	s.Kick(7) // the floor has 50 ms left
+	r.clock.stepping(30 * time.Millisecond)
+
+	again, wait, timed := s.nextPass()
+	if !again && (!timed || wait > 50*time.Millisecond) {
+		t.Fatalf("nextPass = again %v, wait %v, timed %v; want the kicked run read now or within its 50 ms floor", again, wait, timed)
+	}
+}
