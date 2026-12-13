@@ -66,6 +66,12 @@ type Device struct {
 	// main AI chat. On by default (ask #1340). Read only here; the grant's
 	// writers come with the link paths.
 	ChatAllowed bool
+	// Model and AppVersion are the phone's own model and Watchtower version
+	// (00021), written at link and refreshed by its device record; "" when
+	// the phone never said. LastContactAt is the phone's last contact with
+	// the hub (zero = unknown); only SavePhoneContacts writes it.
+	Model, AppVersion string
+	LastContactAt     time.Time
 }
 
 // MarkRelayAdmitted stamps at on the linked phones among relayIDs (their
@@ -97,13 +103,14 @@ func (s *Store) MarkRelayAdmitted(relayIDs []string, at time.Time) (int, error) 
 const deviceColumns = `device_id, name, scope, linked_at, signing_key, agreement_key, link_nonce,
 	typing_allowed, typing_requested, permissions_allowed, permissions_requested,
 	start_sessions_allowed, start_sessions_granted,
-	last_applied_action_seq, ordered, relay_device_id, resend_requested_from, acked_epoch`
+	last_applied_action_seq, ordered, relay_device_id, resend_requested_from, acked_epoch,
+	model, app_version`
 
 // deviceRead is what a read selects: the link's columns, the relay's admission
 // stamp, which only MarkRelayAdmitted writes (a re-link clears it), the
 // switch only a device record's rewrite writes (a re-link clears it too), and
 // the relay key offer only SetKXOffer writes (a re-link clears it).
-const deviceRead = deviceColumns + `, relay_admitted_at, relay_lapsed_at, relay_skip_before, relay_skip_seq, work_alerts_off, resend_requested_at, kx_offer, kx_offer_epoch, chat_allowed`
+const deviceRead = deviceColumns + `, relay_admitted_at, relay_lapsed_at, relay_skip_before, relay_skip_seq, work_alerts_off, resend_requested_at, kx_offer, kx_offer_epoch, chat_allowed, last_contact_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -119,11 +126,13 @@ func scanDevice(r rowScanner) (Device, error) {
 		skipSeq            int64
 		resendAt           sql.NullFloat64
 		offerEpoch         int64
+		model, version     sql.NullString
+		contact            sql.NullFloat64
 	)
 	err := r.Scan(&d.ID, &d.Name, &d.Scope, &linked, &d.SigningKey, &d.AgreementKey, &nonce,
 		&d.TypingAllowed, &d.TypingRequested, &d.PermissionsAllowed, &d.PermissionsRequested,
 		&d.StartSessionsAllowed, &d.StartSessionsGranted,
-		&lastApplied, &d.Ordered, &relayID, &resnd, &acked, &admitted, &lapsed, &skip, &skipSeq, &d.WorkAlertsOff, &resendAt, &d.KXOffer, &offerEpoch, &d.ChatAllowed)
+		&lastApplied, &d.Ordered, &relayID, &resnd, &acked, &model, &version, &admitted, &lapsed, &skip, &skipSeq, &d.WorkAlertsOff, &resendAt, &d.KXOffer, &offerEpoch, &d.ChatAllowed, &contact)
 	if err != nil {
 		return Device{}, err
 	}
@@ -138,6 +147,10 @@ func scanDevice(r rowScanner) (Device, error) {
 		t := fromReal(skip.Float64)
 		d.RelaySkipBefore = &t
 	}
+	if contact.Valid {
+		d.LastContactAt = fromReal(contact.Float64)
+	}
+	d.Model, d.AppVersion = model.String, version.String
 	if resendAt.Valid {
 		d.ResendRequestedAt = fromReal(resendAt.Float64)
 	}

@@ -18,12 +18,13 @@
 
 **Observable:** Plan limits come only from the installed `claude` command's `get_usage` answer; no source reads the Claude Code Keychain item or credentials file, and no Watchtower code calls Anthropic's usage endpoint. The reader starts `claude` with a pinned argv in a neutral folder and writes only the one `get_usage` control request.
 
-The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReader`: no non-test Go file of the module and no Swift file of a `*/Sources` tree names a Claude credential store, the token header or the usage endpoint. `TestPlanUsage01_ReaderArgvAndHome` guards the reader's argv, working folder, stdin and that it starts nothing besides `claude`; its decoys cannot see a read made from Go code.
+The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReader`: no non-test Go file of the module and no Swift file of a `*/Sources` tree names a Claude credential store, the token header or the usage endpoint. The one exception is `find-generic-password` in `internal/agentbrowser/keychain.go` only (the agent browser's cookie import reads a browser's Safe Storage key); `TestPlanUsage01_BrowserKeychainServicesOnly` pins that file to `security` reads whose `-s` service is a string literal from a fixed allowlist of browser Safe Storage names (no variable, format, concatenation or spread) and to naming no Claude marker. `TestPlanUsage01_ReaderArgvAndHome` guards the reader's argv, working folder, stdin and that it starts nothing besides `claude`; its decoys cannot see a read made from Go code.
 
 **Why locked:** Claude Code's terms forbid collecting or intermediating Claude credentials.
 
 **Test guards:**
 - `internal/planusage/nocredentials_test.go::TestPlanUsage01_NoClaudeCredentialReader` (credentials: static scan)
+- `internal/planusage/browserkeychain_test.go::TestPlanUsage01_BrowserKeychainServicesOnly` (the scan's one exemption reads only literal browser Safe Storage services)
 - `internal/claude/usage_test.go::TestPlanUsage01_ReaderArgvAndHome` (argv, working folder, HOME, stdin)
 
 **Locked since:** 2026-10-15 (rewritten 2026-11-18)
@@ -73,6 +74,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 
 ## Changelog
 
+- 2026-12-13: PLANUSAGE-01 static scan exempts `find-generic-password` in `internal/agentbrowser/keychain.go` only (agent browser Chrome cookie import reads the browser's Safe Storage key; owner approved in ask #2441); new guard `TestPlanUsage01_BrowserKeychainServicesOnly` pins that file to literal browser Safe Storage services; Claude markers unchanged. LLMUSAGE-01 unchanged: `knownNonLLMExec` adds `agentbrowser.runCommand` (`security` reading that key, no model call).
 - 2026-12-02 (instant session start, #2544): LLMUSAGE-01 unchanged — `knownNonLLMExec` adds `cmd.workbenchSpareSpawn` (the detached `workbench worktree spare` prep: git and the workbench install, no model call); no guard relaxed.
 - 2026-12-02 (#2427, inbox redesign Task 20c, ask #1997): LLMUSAGE-01 unchanged, extended: `knownNonLLMExec` adds `hub.(*tuneRunner).command`, the hub spawning the daemon's own `ai query --persist --compose inbox_tuning` child for a phone Tune turn; that child records its model call itself, so the hub records nothing (no double count). No guard relaxed.
 - 2026-11-18: PLANUSAGE-01 and PLANUSAGE-02 rewritten (plan limits without the token, spec `docs/superpowers/specs/2026-11-17-plan-limits-without-token-design.md`, approved in ask #1448): the token reader and its guards `TestPlanUsage01_ExpiredTokenMakesNoRequest` / `TestPlanUsage02_TokenNeverPersisted` are deleted with the code; new guards are strictly stronger. LLMUSAGE-01 unchanged: `knownNonLLMExec` swaps `planusage.DefaultCredentialSource` for `claude.usageProcess` and adds `claude.loginShellPATHUntil` (the usage reader's bounded login-shell PATH lookup, no model call); no guard relaxed.

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/claude"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 )
@@ -106,6 +107,9 @@ func init() {
 	// A package var's initializer runs before any init(), so this replaces
 	// cmd/workbench.go's no-op default.
 	workbenchRemoveInstall = removeWorkbenchInstall
+	workbenchRemoveDeletedBrowser = func(ctx context.Context, cfg *config.Config, p *db.Workbench) error {
+		return removeWorkbenchBrowser(ctx, cfg, p, true)
+	}
 }
 
 // resolveSkillsDir turns --scope/--path into one directory. An explicit path

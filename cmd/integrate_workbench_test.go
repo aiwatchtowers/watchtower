@@ -54,7 +54,7 @@ func (f *fakeWorkbenchClaude) run(_ context.Context, dir, name string, args ...s
 		if f.registered[key] {
 			return nil, nil
 		}
-		return nil, devpack.ErrCommandExit
+		return []byte("No MCP server named \"" + server + "\"."), devpack.ErrCommandExit
 	case "add":
 		if f.failAdd {
 			return []byte("add failed"), devpack.ErrCommandExit
