@@ -435,6 +435,29 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         XCTAssertEqual(AppState.runningTurns(in: list), [5: "turn-7"])
     }
 
+    /// #2833 I1: each draft the one composer shows has its own key (the field's chips and undo stack follow it): a
+    /// saved chat its id, the landing its own. The landing's first keystroke making its chat keeps the key (the
+    /// owner is typing in the same draft); a landing after that chat is a new draft with a new key.
+    func testComposerDraftKeyFollowsTheDraftOnScreen() async throws {
+        let landing = vm.composerDraftKey
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composerDraftKey, "4")
+        vm.select(conversationID: 5)
+        XCTAssertEqual(vm.composerDraftKey, "5")
+        vm.showLanding()
+        XCTAssertEqual(vm.composerDraftKey, landing, "back on the landing: its draft and its chips")
+        vm.composer.draft = "S"
+        await vm.draftStarted()
+        await vm.engineCallsSettled()
+        XCTAssertEqual(vm.landingDraftID, 9)
+        XCTAssertEqual(vm.composerDraftKey, landing, "the first keystroke's chat is the same draft")
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composerDraftKey, "4")
+        vm.showLanding()
+        XCTAssertNotEqual(vm.composerDraftKey, landing, "the landing's last draft became chat 9")
+        XCTAssertNotEqual(vm.composerDraftKey, "4")
+    }
+
     /// I4a: the landing's first keystroke makes its chat (with the pill's routing) and warms its session; leaving
     /// the landing unsent discards the draft; a sent draft is never discarded.
     func testTheLandingWarmsItsChatOnTheFirstKeystrokeAndDiscardsItIfLeft() async throws {

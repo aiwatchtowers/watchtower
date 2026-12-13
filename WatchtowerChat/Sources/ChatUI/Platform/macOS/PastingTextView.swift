@@ -47,6 +47,8 @@ public final class PastingTextView: NSTextView {
     }
     /// Over the limit, a text chip's popover offers to attach it as a file through this (the field's attach).
     var onAttachChip: ((Int) -> Void)?
+    /// The host's over-limit verdict (`ChatComposerFieldConfig.overLimit`); false: the field's text decides.
+    var hostOverLimit = false
     /// The Workchat only: ⌘Z of a token's Remove or Expand hands its number and text back to the model.
     var onRestorePaste: ((Int, String) -> Void)?
     /// The chat's style and URL opener, from the SwiftUI environment: the popover's look and a link chip's Open.
@@ -57,11 +59,15 @@ public final class PastingTextView: NSTextView {
     var presentChipPopover: ((ComposerChipPopoverContent, NSRect) -> Bool)?
     /// Closes the chip popover; nil: `chipPopover`. Tests record here.
     var dismissChipPopover: (() -> Void)?
+    /// Whether a screen point is on the chip popover; nil: `chipPopover`'s window. Tests answer here.
+    var pointerInChipPopover: ((NSPoint) -> Bool)?
     let chipPopover = ComposerChipPopoverHost()
     /// The link chip the mouse is over, whose popover is up: moving within it does not reopen it.
     var hoveredLink: Int?
     /// The popover up was opened by a click (or an action), not the pointer: hover neither replaces nor closes it.
     var popoverFromClick = false
+    /// Counts the drafts this field has shown: a popover's actions belong to the draft it opened over (#2833).
+    var draftGeneration = 0
     private var chipTracking: NSTrackingArea?
 
     override public func keyDown(with event: NSEvent) {
@@ -166,8 +172,9 @@ public final class PastingTextView: NSTextView {
         let inside = (sender.draggingSource as? NSView) === self
         let mask = sender.draggingSourceOperationMask
         if inside, mask.contains(.move) || mask.contains(.generic) {  // ⌥ leaves only .copy: a copy, expanded
-            // AppKit's move of several ranges drops at the raw point (inside a pill too): refused instead.
-            guard selectedRanges.count == 1 else { return false }
+            // AppKit's move of several ranges drops at the raw point (inside a pill too): refused in a draft with
+            // pills (`draggingUpdated` shows no drop for it), AppKit's own drop without.
+            guard selectedRanges.count == 1 else { return tokenRanges.isEmpty && super.performDragOperation(sender) }
             return moveSelection(to: index) || super.performDragOperation(sender)
         }
         let saved = selectedRange()
@@ -179,6 +186,16 @@ public final class PastingTextView: NSTextView {
         }
         setSelectedRange(saved)
         return super.performDragOperation(sender)
+    }
+
+    /// No drop for the move `performDragOperation` refuses: several ranges moved inside a draft with pills.
+    override public func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let mask = sender.draggingSourceOperationMask
+        let refused = isEditable && selectedRanges.count > 1 && !tokenRanges.isEmpty
+            && (sender.draggingSource as? NSView) === self && (mask.contains(.move) || mask.contains(.generic))
+            && sender.draggingPasteboard.availableType(from: [.fileURL]) == nil
+            && sender.draggingPasteboard.string(forType: .string) != nil
+        return refused ? [] : super.draggingUpdated(sender)
     }
 
     /// `index`, or the end of the pill it falls inside.
@@ -204,12 +221,20 @@ public final class PastingTextView: NSTextView {
     }
 
     /// ⌘C, ⌘X and a drag out of the field of a selection holding whole chips or Workchat text tokens put their full
-    /// text on the pasteboard (a move inside the field moves the labels, `performDragOperation`).
+    /// text on the pasteboard (a move inside the field moves the labels, `performDragOperation`). Several ranges go
+    /// as AppKit writes them: joined, with each range's line count under the multi-range type.
     override public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
-        guard let expanded = expandedSelection() else { return super.writeSelection(to: pboard, types: types) }
+        guard let pieces = expandedSelectionPieces() else { return super.writeSelection(to: pboard, types: types) }
         pboard.clearContents()
-        return pboard.setString(expanded, forType: .string)
+        guard pboard.setString(pieces.joined(), forType: .string) else { return false }
+        if pieces.count > 1 {
+            pboard.setPropertyList(pieces.map { max(PasteTokens.lineCount($0), 1) }, forType: Self.multipleTextSelection)
+        }
+        return true
     }
+
+    /// AppKit's multi-range selection type: one line count per range of the joined string.
+    static let multipleTextSelection = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
 
     /// Hands the paste to the owner and puts the token it returns where the paste was made: over the selection
     /// then, when the field has not changed meanwhile, otherwise at the caret, on a line of its own when it would
@@ -355,6 +380,16 @@ public final class PastingTextView: NSTextView {
         hoveredLink = hit.number
     }
 
+    /// The pointer left the field: a hover-opened link popover closes, unless the pointer went into it (its own
+    /// hover closes it on the way out). A clicked one stays.
+    override public func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        guard hoveredLink != nil, !popoverFromClick else { return }
+        let screen = window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+        if pointerInChipPopover?(screen) ?? chipPopover.contains(screenPoint: screen) { return }
+        closeChipPopover()
+    }
+
     /// Whether `point` is on field chip `number`'s pill or within a few points of it.
     private func isNearChip(_ number: Int, _ point: NSPoint) -> Bool {
         guard let hit = chipHits().first(where: { $0.number == number && $0.isLink }) else { return false }
@@ -364,7 +399,8 @@ public final class PastingTextView: NSTextView {
     override public func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let chipTracking { removeTrackingArea(chipTracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
+        let options: NSTrackingArea.Options = [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
+        let area = NSTrackingArea(rect: .zero, options: options, owner: self)
         addTrackingArea(area)
         chipTracking = area
     }

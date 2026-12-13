@@ -125,13 +125,41 @@ final class ComposerFieldStateTests: XCTestCase {
 
     func testChipAtEndSurvivesRemainderTrim() {
         var state = ComposerFieldState(bound: "")
-        let label = pasted(log(20) + "\n\n", into: &state)
+        let insertion = pasted(log(20) + "\n\n", into: &state)
+        XCTAssertTrue(insertion.hasSuffix("]\n\n"), "the paste's line breaks follow the label as text")
+        let label = String(insertion.dropLast(2))
         let expanded = state.edited(display: "see " + label)
+        XCTAssertEqual(state.chipText(1), log(20), "the payload's trailing line breaks are not stored")
         XCTAssertFalse(expanded.hasSuffix("\n"), "the payload's trailing line breaks are not stored")
         XCTAssertEqual(state.expandedText(), "see " + log(20))
         let sent = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(sent, expanded, "the model's trim takes nothing off the chip")
         XCTAssertEqual(ChatComposerModel.remainder(of: expanded, after: sent), "")
+    }
+
+    /// A long paste ending in a line break, into the middle of a draft: the model gets exactly the pasted text, the
+    /// break included (the payload drops it, the field keeps it after the label).
+    func testLongPasteKeepsItsTrailingLineBreaks() {
+        var state = ComposerFieldState(bound: "tail")
+        let pastedText = log(20) + "\n"
+        let insertion = pasted(pastedText, into: &state)
+        XCTAssertEqual(state.edited(display: insertion + "tail"), pastedText + "tail")
+        var two = ComposerFieldState(bound: "head tail")
+        let breaks = pasted(log(20, tag: "b") + "\n\n", into: &two)
+        XCTAssertEqual(two.edited(display: "head " + breaks + "tail"), "head " + log(20, tag: "b") + "\n\ntail")
+    }
+
+    /// Copy and Cut of a display range (the phone's): each whole live chip in it as its payload, a label cut in part
+    /// as text; nil when it holds no whole chip (the platform's own copy then).
+    func testExpandedTextOfARangeExpandsWholeChipsOnly() {
+        var state = ComposerFieldState(bound: "")
+        let label = pasted(log(20), into: &state)
+        _ = state.edited(display: "see " + label + " end")
+        let length = (label as NSString).length
+        XCTAssertEqual(state.expandedText(of: NSRange(location: 0, length: 4 + length + 4)), "see " + log(20) + " end")
+        XCTAssertEqual(state.expandedText(of: NSRange(location: 4, length: length)), log(20))
+        XCTAssertNil(state.expandedText(of: NSRange(location: 5, length: 6)), "part of a label is text")
+        XCTAssertNil(state.expandedText(of: NSRange(location: 0, length: 3)))
     }
 
     func testAppendKeepsUndo() {
@@ -274,6 +302,56 @@ final class ComposerFieldStateTests: XCTestCase {
         XCTAssertNil(state.overLimitChip, "within the limit")
         _ = state.edited(display: small + big)
         XCTAssertEqual(state.overLimitChip, 2)
+    }
+
+    /// The host's verdict (the composed message: quotes and all, as Send checks it) decides the offer: a chip whose
+    /// field text fits is offered once the host says the message is over; a field over by itself is offered either way.
+    func testHostOverLimitDecidesTheAttachOffer() {
+        var state = ComposerFieldState(bound: "")
+        let label = pasted(String(repeating: "b", count: ChatLimits.maxTextScalars - 10), into: &state)
+        _ = state.edited(display: label)
+        XCTAssertNil(state.overLimitChip, "the field text alone fits")
+        XCTAssertNil(state.overLimitChip(hostOverLimit: false), "the host says it fits and so does the field")
+        XCTAssertEqual(state.overLimitChip(hostOverLimit: true), 1, "the composed message is over")
+        let second = pasted(String(repeating: "c", count: 3_000), into: &state)
+        _ = state.edited(display: label + second)
+        XCTAssertEqual(state.overLimitChip, 1)
+        XCTAssertEqual(state.overLimitChip(hostOverLimit: false), 1, "the field's own text is over")
+    }
+
+    /// A chip that fits alone, in a message the host says is over: the link attaches it and its label leaves.
+    func testOverLimitAttachFollowsTheHostVerdict() async {
+        var initial = ComposerFieldState(bound: "")
+        let label = pasted(String(repeating: "b", count: ChatLimits.maxTextScalars - 10), into: &initial)
+        var bound = initial.edited(display: "see " + label)
+        var state = initial
+        let stateBinding = Binding(get: { state }, set: { state = $0 })
+        let boundBinding = Binding(get: { bound }, set: { bound = $0 })
+        var attached = 0
+        await ChatComposerField.attachOverLimit(state: stateBinding, bound: boundBinding, hostOverLimit: false) { _, _ in
+            attached += 1
+            return true
+        }
+        XCTAssertEqual(attached, 0, "the host says it fits: nothing to attach")
+        await ChatComposerField.attachOverLimit(state: stateBinding, bound: boundBinding, hostOverLimit: true) { _, _ in
+            attached += 1
+            return true
+        }
+        XCTAssertEqual(attached, 1)
+        XCTAssertEqual(bound, "see ", "the model gets the text without the attached payload")
+    }
+
+    /// The AI chat hands the field its Send verdict: a draft that fits plus a quote that does not is over.
+    func testComposerViewPassesTheComposedMessageVerdict() {
+        let conversation = ChatConversationModel(client: FakeChatClient(), conversationID: 7, clock: ManualClock())
+        defer { conversation.stop() }
+        let model = ChatComposerModel(conversation: conversation)
+        model.draft = String(repeating: "b", count: ChatLimits.maxTextScalars - 10)
+        let field = ChatComposerFieldConfig(placeholder: "Message")
+        XCTAssertEqual(ChatComposerView.fieldConfig(field, model: model).overLimit, false)
+        model.quotes = [ChatQuoteDraft(quote: String(repeating: "q", count: 100), comment: "")]
+        XCTAssertFalse(model.fits)
+        XCTAssertEqual(ChatComposerView.fieldConfig(field, model: model).overLimit, true)
     }
 
     func testOverLimitAttachRemovesChipOnlyWhenTaken() async {

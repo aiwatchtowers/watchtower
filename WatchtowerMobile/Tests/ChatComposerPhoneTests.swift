@@ -226,6 +226,35 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(box.text, "see ")
     }
 
+    /// Codex P2: Copy and Cut of a selection holding a chip put its text on the pasteboard, not the label; Cut
+    /// leaves the rest as the draft and undoes in one step.
+    func testPhoneCopyAndCutExpandTheChip() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("see ")
+        pasteChip(view, log(20))
+        let all = NSRange(location: 0, length: ((view.text ?? "") as NSString).length)
+
+        view.selectedRange = all
+        pasteboard.string = ""
+        view.copy(nil)
+        XCTAssertEqual(pasteboard.string, "see " + log(20))
+        XCTAssertEqual(view.text, "see [Pasted text #1 +20 lines]", "Copy leaves the field as it is")
+
+        // No chip: the hook declines, so UIKit's own copy runs (not called here: it writes the general pasteboard).
+        XCTAssertNil(view.expandedSelection?(NSRange(location: 1, length: 2)), "no chip: UIKit's own copy")
+
+        view.selectedRange = NSRange(location: 4, length: all.length - 4)
+        view.cut(nil)
+        pump()
+        XCTAssertEqual(pasteboard.string, log(20))
+        XCTAssertEqual(view.text, "see ")
+        XCTAssertEqual(box.text, "see ", "the model gets what is left")
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(box.text, "see " + log(20), "one undo brings the chip back")
+    }
+
     // MARK: - Over the limit
 
     func testPhoneOverLimitShowsAttachOnlyWithPasteData() throws {
@@ -252,6 +281,23 @@ final class ChatComposerPhoneTests: XCTestCase {
         let chip = try XCTUnwrap(state.chips.payloads[1])
         XCTAssertEqual(ComposerChipSheet.actions(for: chip, canAttach: true), [.expand, .copy, .remove, .attach])
         XCTAssertEqual(ComposerChipSheet.actions(for: chip, canAttach: false), [.expand, .copy, .remove])
+    }
+
+    /// The sheet's Attach follows the host's Send verdict (a quote can push a fitting draft over).
+    func testPhoneAttachFollowsTheHostVerdict() {
+        let fits = String(repeating: "x", count: 31_990)  // under the 32 000 cap alone
+        var state = ComposerFieldState(bound: "")
+        guard case .chip(let label) = state.paste(text: fits, inlinePastes: false) else {
+            return XCTFail("a long paste is a chip")
+        }
+        _ = state.edited(display: label)
+        let takes: (Data, String) async -> Bool = { _, _ in true }
+        func wiring(_ hostOverLimit: Bool) -> ComposerFieldWiring {
+            ComposerFieldWiring(state: .constant(state), bound: .constant(fits), outside: .none,
+                                inlinePastes: false, canAttach: true, hostOverLimit: hostOverLimit)
+        }
+        XCTAssertFalse(ChatComposerTextInput.canAttach(1, wiring: wiring(false), onPasteData: takes))
+        XCTAssertTrue(ChatComposerTextInput.canAttach(1, wiring: wiring(true), onPasteData: takes))
     }
 
     func testPhoneLinkSheetOffersOpen() throws {

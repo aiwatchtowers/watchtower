@@ -103,38 +103,49 @@ extension PastingTextView {
 
     func popoverContent(for hit: ComposerChipHit) -> ComposerChipPopoverContent {
         let number = hit.number
+        let draft = draftGeneration
         let inField = hit.inField
         let payload = hit.chip.payload
         var content = ComposerChipPopoverContent(
             kind: hit.isLink ? .link : .text,
             number: number,
             payload: payload,
-            expand: { [weak self] in self?.chipAction { $0.expandChip(number, inField: inField) } },
-            remove: { [weak self] in self?.chipAction { $0.removeChip(number, inField: inField) } }
+            expand: { [weak self] in self?.chipAction(in: draft) { $0.expandChip(number, inField: inField) } },
+            remove: { [weak self] in self?.chipAction(in: draft) { $0.removeChip(number, inField: inField) } }
         )
+        content.canExpand = inField || !expandDoublesALabel(hit)
         if hit.isLink {
             content.open = { [weak self] in
-                self?.chipAction { view in
+                self?.chipAction(in: draft) { view in
                     if let url = URL(string: payload) { view.openURL?(url) }
                 }
             }
         } else {
             content.copy = { [weak self] in
-                self?.chipAction { view in
+                self?.chipAction(in: draft) { view in
                     view.pasteboard.clearContents()
                     view.pasteboard.setString(payload, forType: .string)
                 }
             }
         }
-        if inField, !hit.isLink, let onAttachChip, shownFieldState?.overLimitChip != nil {
-            content.attach = { [weak self] in self?.chipAction { _ in onAttachChip(number) } }
+        if inField, !hit.isLink, let onAttachChip, shownFieldState?.overLimitChip(hostOverLimit: hostOverLimit) != nil {
+            content.attach = { [weak self] in self?.chipAction(in: draft) { _ in onAttachChip(number) } }
         }
         return content
     }
 
-    private func chipAction(_ action: (PastingTextView) -> Void) {
+    /// Runs a popover's action, closing it first. An action of a draft the field no longer shows does nothing, not
+    /// even close: the popover up now is the current draft's.
+    private func chipAction(in draft: Int, _ action: (PastingTextView) -> Void) {
+        guard draft == draftGeneration else { return }
         closeChipPopover()
         action(self)
+    }
+
+    /// Another draft took the field: an open chip popover closes, and the actions it handed out go dead.
+    func leaveDraft() {
+        draftGeneration += 1
+        closeChipPopover()
     }
 
     /// Remove: the label leaves the text as the user's own delete would (⌘Z brings the chip back; a field chip's
@@ -169,6 +180,7 @@ extension PastingTextView {
     func expandChip(_ number: Int, inField: Bool) {
         guard let hit = currentHit(number, inField: inField) else { return }
         guard inField, let fieldState, var state = shownFieldState else {
+            guard !expandDoublesALabel(hit) else { return }
             return replaceToken(hit, with: hit.chip.payload, actionName: "Expand to Text")
         }
         let before = string
@@ -184,20 +196,37 @@ extension PastingTextView {
         undoManager?.setActionName("Expand to Text")
     }
 
+    /// A Workchat text whose own text holds the label of a token that has a payload (another one's, or its own):
+    /// expanded, that label would be in the draft twice (neither a token any more, its payload dropped) or a token
+    /// again, so the message sent would change.
+    private func expandDoublesALabel(_ hit: ComposerChipHit) -> Bool {
+        !PasteTokens.heldNumbers(in: hit.chip.payload, kinds: livePastes).isEmpty
+    }
+
     // MARK: - Copy
 
     /// The selection with each whole chip and Workchat text token in it as its text; nil when it holds none.
     func expandedSelection() -> String? {
-        let selection = selectedRange()
-        guard selection.length > 0 else { return nil }
-        let inside = chipHits().filter { NSIntersectionRange($0.range, selection).length == $0.range.length }
-        guard !inside.isEmpty else { return nil }
-        let result = NSMutableString(string: (string as NSString).substring(with: selection))
-        for hit in inside.sorted(by: { $0.range.location > $1.range.location }) {
-            let local = NSRange(location: hit.range.location - selection.location, length: hit.range.length)
-            result.replaceCharacters(in: local, with: hit.chip.payload)
+        expandedSelectionPieces()?.joined()
+    }
+
+    /// Each range of the selection, in order, with every whole chip and Workchat text token in it as its text; nil
+    /// when no range holds one (AppKit's own copy then).
+    func expandedSelectionPieces() -> [String]? {
+        let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        let hits = chipHits()
+        var found = false
+        let pieces = ranges.map { selection -> String in
+            let inside = hits.filter { NSIntersectionRange($0.range, selection).length == $0.range.length }
+            found = found || !inside.isEmpty
+            let result = NSMutableString(string: (string as NSString).substring(with: selection))
+            for hit in inside.sorted(by: { $0.range.location > $1.range.location }) {
+                let local = NSRange(location: hit.range.location - selection.location, length: hit.range.length)
+                result.replaceCharacters(in: local, with: hit.chip.payload)
+            }
+            return result as String
         }
-        return result as String
+        return found ? pieces : nil
     }
 
     // MARK: - Edits

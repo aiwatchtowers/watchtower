@@ -79,6 +79,8 @@ struct ComposerChipWiring {
     var onRestorePaste: ((Int, String) -> Void)?
     /// The last edit made outside the text view that ⌘Z should undo.
     var outsideEdit: ComposerOutsideEdit?
+    /// `ChatComposerFieldConfig.overLimit`: also offers the popover's Attach as file.
+    var hostOverLimit = false
 }
 
 // MARK: - Auto-expanding native text input
@@ -232,7 +234,9 @@ public struct ExpandingTextInput: NSViewRepresentable {
         wireChips(textView, context: context)
         let outside = chips?.outsideEdit
         if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
-            // Another draft took the field: its text as it is, and nothing to undo back into the last one.
+            // Another draft took the field: its text as it is, nothing to undo back into the last one, and no popover
+            // of the last one's chips.
+            textView.leaveDraft()
             if textView.string != text { textView.string = text }
             textView.clearUndoStack()
             DispatchQueue.main.async {
@@ -263,6 +267,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.fieldState = chips?.state
         textView.livePasteTexts = chips?.livePasteTexts ?? [:]
         textView.onAttachChip = chips?.onAttachChip
+        textView.hostOverLimit = chips?.hostOverLimit ?? false
         textView.onRestorePaste = chips?.onRestorePaste
         textView.openURL = context.environment.openURL
         textView.chipStyle = context.environment.chatUIStyle

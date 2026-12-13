@@ -130,12 +130,20 @@ public struct ChatComposerView: View {
         return model.statusNotice.map(ChatComposerStatus.error)
     }
 
-    private var input: ChatComposerField {
+    /// The surface's config with what the composer model adds: its quotes as pending content, its Send verdict,
+    /// its queue, and whether the message Send would carry (quotes and all) is over the limit.
+    static func fieldConfig(_ field: ChatComposerFieldConfig, model: ChatComposerModel) -> ChatComposerFieldConfig {
         var config = field
         config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
         config.sendBlocked = config.sendBlocked || !model.canSend
         // The AI chat queues a message sent while the assistant answers (`ChatComposerModel.queued`).
         config.sendWhileStreaming = true
+        config.overLimit = !model.fits
+        return config
+    }
+
+    private var input: ChatComposerField {
+        let config = Self.fieldConfig(field, model: model)
         let canStop = conversation.canStop
         return ChatComposerField(
             text: $model.draft,
