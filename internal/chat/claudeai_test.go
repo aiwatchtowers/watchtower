@@ -192,8 +192,17 @@ func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
 		}
 		return got
 	}
-	env := claudeEnv(ClaudeOptions{Env: []string{"MAGIC=magic"}})
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+	env := claudeEnv(ClaudeOptions{Env: []string{"MAGIC=magic", "GIT_OPTIONAL_LOCKS=1"}})
 	assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"))
+	// Round 9: git status under a Read rule must not refresh .git/index.
+	var locks []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_OPTIONAL_LOCKS=") {
+			locks = append(locks, kv)
+		}
+	}
+	assert.Equal(t, []string{"GIT_OPTIONAL_LOCKS=0"}, locks)
 	// Round 7: unset, not empty — an empty MAGIC makes file find no magic
 	// at all, and POSIXLY_CORRECT set at all changes GNU option parsing.
 	for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {

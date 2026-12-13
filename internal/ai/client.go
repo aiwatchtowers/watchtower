@@ -261,7 +261,8 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // folder (claude.KeepStartFolderEnv), gets only the absolute PATH entries
 // (a relative one would run a file of a cd folder) and none of
 // claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
-// so a leading `cd` and the programs after it run as the Bash gate read them.
+// so a leading `cd` and the programs after it run as the Bash gate read them,
+// and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
 func (c *Client) childEnviron() []string {
 	base := os.Environ()
 	if c.childEnvSet {
@@ -273,8 +274,8 @@ func (c *Client) childEnviron() []string {
 		}
 	}
 	if c.chatGated() {
-		return append(claude.WithoutEnv(base, claude.GatedChildEnvDrop),
-			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
+		return append(claude.WithoutEnv(base, append(claude.GatedChildEnvDrop, "GIT_OPTIONAL_LOCKS")),
+			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv, claude.GitNoOptionalLocksEnv)
 	}
 	return append(base, "PATH="+claude.RichPATH())
 }

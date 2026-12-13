@@ -379,13 +379,16 @@ func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
 		}
 		return got
 	}
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
 	plain := NewClient("m", "", "claude")
 	assert.Equal(t, "PATH=.:/usr/bin:node_modules/.bin:/bin", last(plain.childEnviron(), "PATH"))
+	assert.Equal(t, "GIT_OPTIONAL_LOCKS=1", last(plain.childEnviron(), "GIT_OPTIONAL_LOCKS"))
 	assert.Equal(t, "MAGIC=x", last(plain.childEnviron(), "MAGIC"))
 	for _, set := range []bool{false, true} {
 		c := NewClient("m", "", "claude")
 		if set {
-			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "MAGIC=magic", "POSIXLY_CORRECT=1", "CDPATH=/x", "PATH=."})
+			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "MAGIC=magic", "POSIXLY_CORRECT=1", "CDPATH=/x", "PATH=.",
+				"GIT_OPTIONAL_LOCKS=1"})
 		}
 		c.SetStreamJSONInput(true)
 		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
@@ -394,5 +397,12 @@ func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
 		for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {
 			assert.Empty(t, last(env, v), "SetChildEnv=%v: child env has %s", set, v)
 		}
+		var locks []string
+		for _, e := range env {
+			if strings.HasPrefix(e, "GIT_OPTIONAL_LOCKS=") {
+				locks = append(locks, e)
+			}
+		}
+		assert.Equal(t, []string{"GIT_OPTIONAL_LOCKS=0"}, locks, "SetChildEnv=%v", set)
 	}
 }

@@ -404,11 +404,13 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 // (claude.KeepStartFolderEnv), the claude.ai mode values, then the extra
 // ClaudeOptions.Env (a later entry of a key wins), all without any of
 // claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
-// so a leading cd and the programs after it run as the Bash gate read them.
+// so a leading cd and the programs after it run as the Bash gate read them,
+// and with GIT_OPTIONAL_LOCKS=0 last (git never refreshes .git/index).
 func claudeEnv(o ClaudeOptions) []string {
 	env := append(os.Environ(), "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
-	return claude.WithoutEnv(append(env, o.Env...), claude.GatedChildEnvDrop)
+	env = claude.WithoutEnv(append(env, o.Env...), append(claude.GatedChildEnvDrop, "GIT_OPTIONAL_LOCKS"))
+	return append(env, claude.GitNoOptionalLocksEnv)
 }
 
 // Start spawns the warm process.

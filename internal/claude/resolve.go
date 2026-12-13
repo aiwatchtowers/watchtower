@@ -316,6 +316,12 @@ func SetRichPATHForTest(t testing.TB, p string) {
 // GNU tools honour POSIXLY_CORRECT set to anything.
 var GatedChildEnvDrop = []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"}
 
+// GitNoOptionalLocksEnv is appended to a gated chat child's environment
+// after WithoutEnv dropped any inherited GIT_OPTIONAL_LOCKS: git status and
+// other read subcommands then never refresh and write .git/index in a
+// repository only a Read rule reaches (#2874).
+const GitNoOptionalLocksEnv = "GIT_OPTIONAL_LOCKS=0"
+
 // WithoutEnv is a copy of env with every entry for one of keys left out
 // ("KEY=…", or a bare "KEY").
 func WithoutEnv(env []string, keys []string) []string {
