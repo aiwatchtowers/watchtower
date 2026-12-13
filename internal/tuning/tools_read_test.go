@@ -491,27 +491,31 @@ func TestGoalScope_GetAgentSessionReadsCheckedUUID(t *testing.T) {
 	assert.Equal(t, []string{"s-1"}, g.read)
 }
 
-// TestGoalScope_GetAgentSessionDeletingRows: a row being deleted counts
-// neither in nor out of the goal's tree. Its uuid sitting out of the tree
-// does not refuse a live in-tree row's read; a uuid on deleting rows only,
-// and a deleting row named by id, are refused.
+// TestGoalScope_GetAgentSessionDeletingRows: a row being deleted is never in
+// the goal's tree, yet still owns its uuid's analytics events, which the
+// report reads. So a deleting out-of-tree row sharing a live in-tree row's
+// uuid refuses the read (fail closed), and so do a uuid on deleting rows
+// only and a deleting row named by id.
 func TestGoalScope_GetAgentSessionDeletingRows(t *testing.T) {
 	g := newGoalReadFx(t)
 	deleting := func(id int64) {
 		_, err := g.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-14T00:00:00Z' WHERE id = ?`, id)
 		require.NoError(t, err)
 	}
-	g.session(t, g.goal, "s-4")
+	live := g.session(t, g.goal, "s-4")
 	deleting(g.session(t, g.other, "s-4"))
-	require.NoError(t, g.call(g.chat, "s-4"), "the deleting row out of the tree does not count")
+	var ve *tools.ValidationError
+	require.ErrorAs(t, g.call(g.chat, "s-4"), &ve)
+	assert.Equal(t, "session s-4 is not in this goal's sessions", ve.Msg, "the deleting row out of the tree still owns s-4's events")
+	require.ErrorAs(t, g.call(g.chat, fmt.Sprint(live)), &ve)
+	assert.Equal(t, fmt.Sprintf("session #%d is not in this goal's sessions", live), ve.Msg, "by the live row's id too")
 	gone := g.session(t, g.goal, "s-5")
 	deleting(gone)
-	var ve *tools.ValidationError
 	require.ErrorAs(t, g.call(g.chat, "s-5"), &ve)
 	assert.Equal(t, "session s-5 is not in this goal's sessions", ve.Msg, "the deleting row in the tree does not count")
 	require.ErrorAs(t, g.call(g.chat, fmt.Sprint(gone)), &ve)
 	assert.Equal(t, fmt.Sprintf("session #%d is not in this goal's sessions", gone), ve.Msg)
-	assert.Equal(t, []string{"s-4"}, g.read)
+	assert.Empty(t, g.read)
 }
 
 // TestGoalScope_GetAgentSessionNoGoal: a watchman binding with a workbench but

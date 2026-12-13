@@ -90,7 +90,9 @@ var lookupByID = map[string]allowedRead{
 	// session report: by id, and summaries the Desktop shows on a Not fully
 	// cleaned row; the phone joins them only to the sessions its filtered
 	// terminal_session slice publishes.
-	"internal/sessionreport/scope.go:loadSession":     {1, "one row by id"},
+	"internal/sessionreport/scope.go:loadSession": {1, "one row by id"},
+	// tuning: the goal chat's report read.
+	"internal/tuning/tools_read.go:sessionIDsOf":      {1, "goal chat's ownership check of a shared agent uuid: rows being deleted still own analytics events the report reads, so leaving them out leaks scope (a deleting row refuses the read, fail closed)"},
 	"internal/sessionreport/scope.go:workbenchLinks":  {1, "target links of sessions chosen elsewhere"},
 	"internal/sessionreport/summary.go:agentSessions": {1, "summaries keyed by session id; the Desktop's finished group shows a Not fully cleaned row's"},
 }

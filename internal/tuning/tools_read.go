@@ -201,11 +201,11 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 // be in the tree, whether the call names the uuid or a row's id. It returns
 // the uuid it checked, read in the same transaction, and the caller reads the
 // report for exactly that one (a SessionStart hook re-pointing the row
-// afterwards does not change what is read). A row being deleted counts
-// neither way: it is not in the tree (InGoalSessionTreeTx skips it), names
-// no uuid, and is not among the uuid's rows; a uuid left with no live row is
-// refused. Every other surface passes with "", and the caller resolves the
-// session itself.
+// afterwards does not change what is read). A row being deleted is never in
+// the tree (InGoalSessionTreeTx skips it) and, named by id, names no uuid;
+// but it still owns its uuid's analytics events, which the report reads, so
+// a deleting row sharing the uuid refuses the read (fail closed). Every
+// other surface passes with "", and the caller resolves the session itself.
 func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, named int64, session string) (string, error) {
 	if b.Surface != tools.SurfaceWatchman {
 		return "", nil
@@ -265,11 +265,12 @@ func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, named int6
 	return uuid, nil
 }
 
-// sessionIDsOf is the ids of the sessions whose agent session is uuid, in
-// any workbench, rows being deleted left out.
+// sessionIDsOf is the ids of every session whose agent session is uuid, in
+// any workbench, rows being deleted included: the report reads the uuid's
+// analytics events, a deleting row's among them, so the ownership check must
+// see that row too (leaving it out leaks its data past the goal's scope).
 func sessionIDsOf(ctx context.Context, tx *sql.Tx, uuid string) ([]int64, error) {
-	//nolint:gosec // G202: db.NotDeletingSQL is a package constant; every value is a bound arg.
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE claude_session_id = ? AND `+db.NotDeletingSQL, uuid)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE claude_session_id = ?`, uuid)
 	if err != nil {
 		return nil, fmt.Errorf("reading session %s: %w", uuid, err)
 	}
