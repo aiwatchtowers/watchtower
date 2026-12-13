@@ -130,9 +130,10 @@ var mergeTables = []mergeTable{
 	// a lone review left to Watchman is gone by now.
 	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
 	// Worktree cleanup cache folders (00233): B's rows move; on a path both
-	// store (without case) the surviving bench's row stays. The stricter
-	// cleanup mode was written onto it first (stricterWorktreeCleanup).
-	{table: "workbench_cache_folders", column: "workbench_id", op: opDedupe},
+	// store (without case) the owner's row wins, else the surviving bench's
+	// (ownerCacheFoldersThenDedupe). The stricter cleanup mode was written
+	// onto the survivor first (stricterWorktreeCleanup).
+	{table: "workbench_cache_folders", column: "workbench_id", op: opCustom, apply: ownerCacheFoldersThenDedupe},
 	// A merge item's NULL folder means B's home, as a target's does
 	// (#2568 X3).
 	{table: "watchman_items", column: "workbench_id", op: opCustom, apply: pinWatchmanItemsThenMove},
@@ -358,6 +359,22 @@ func stricterWorktreeCleanup(ctx context.Context, tx *sql.Tx, from, into int64) 
 				FROM projects f WHERE f.id = ?1)
 			> CASE worktree_cleanup WHEN 'leave' THEN 2 WHEN 'caches_only' THEN 1 ELSE 0 END`, from, into)
 	return err //nolint:wrapcheck // Merge names the step
+}
+
+// ownerCacheFoldersThenDedupe merges the cache folder rows. On a path both
+// benches store, an owner's row beats an agent's, so an agent's remove can
+// never take a path the owner added (or switched off); with the same writer
+// the surviving bench's row stays. The survivor's clashing agent rows go
+// first, then the plain dedupe keeps what is left of the survivor's.
+func ownerCacheFoldersThenDedupe(ctx context.Context, tx *sql.Tx, m *merger) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workbench_cache_folders
+		WHERE workbench_id = ?1 AND added_by = 'agent'
+			AND EXISTS (SELECT 1 FROM workbench_cache_folders f
+				WHERE f.workbench_id = ?2 AND f.path = workbench_cache_folders.path AND f.added_by = 'owner')`,
+		m.into, m.from); err != nil {
+		return err //nolint:wrapcheck // Merge names the table
+	}
+	return mergeTable{table: "workbench_cache_folders", column: "workbench_id", op: opDedupe}.run(ctx, tx, m)
 }
 
 // run applies t to the merged bench's rows.

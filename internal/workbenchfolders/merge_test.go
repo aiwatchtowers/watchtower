@@ -1141,3 +1141,62 @@ func TestMergeKeepsTheStricterWorktreeCleanup(t *testing.T) {
 		})
 	}
 }
+
+// TestMergeCacheFoldersOwnerRowWins: on a path both benches store, the
+// owner's row survives whichever bench had it; with the same writer the
+// surviving bench's row does.
+func TestMergeCacheFoldersOwnerRowWins(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name             string
+		intoBy, fromBy   string
+		wantBy, wantFrom string // wantFrom: the label of the winning row
+	}{
+		{"survivor agent, merged owner", db.CacheAddedByAgent, db.CacheAddedByOwner, db.CacheAddedByOwner, "from"},
+		{"survivor owner, merged agent", db.CacheAddedByOwner, db.CacheAddedByAgent, db.CacheAddedByOwner, "into"},
+		{"both agent", db.CacheAddedByAgent, db.CacheAddedByAgent, db.CacheAddedByAgent, "into"},
+		{"both owner", db.CacheAddedByOwner, db.CacheAddedByOwner, db.CacheAddedByOwner, "into"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme", dir(t, "acme"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			_, _, err := d.AddCacheFolder(ctx, a, db.CacheFolderRow{Path: ".cache", State: db.CacheFolderAdded, AddedBy: tc.intoBy, SessionLabel: "into"})
+			require.NoError(t, err)
+			_, _, err = d.AddCacheFolder(ctx, b, db.CacheFolderRow{Path: ".Cache", State: db.CacheFolderAdded, AddedBy: tc.fromBy, SessionLabel: "from"})
+			require.NoError(t, err)
+
+			_, err = Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := d.WorktreeCleanup(ctx, a)
+			require.NoError(t, err)
+			require.Len(t, s.Rows, 1)
+			assert.Equal(t, tc.wantBy, s.Rows[0].AddedBy)
+			assert.Equal(t, tc.wantFrom, s.Rows[0].SessionLabel)
+		})
+	}
+}
+
+// TestMergeCacheFoldersOwnerOffBeatsAgentAdd: the merged bench's owner 'off'
+// row beats the survivor's agent 'added' row on the same name, so the kind
+// stays switched off and no agent can remove it.
+func TestMergeCacheFoldersOwnerOffBeatsAgentAdd(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	_, _, err := d.AddCacheFolder(ctx, a, db.CacheFolderRow{Path: "node_modules", State: db.CacheFolderAdded, AddedBy: db.CacheAddedByAgent})
+	require.NoError(t, err)
+	require.NoError(t, d.SetCacheKindOff(ctx, b, "node_modules", true))
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	removed, err := d.RemoveCacheFolder(ctx, a, "node_modules", true)
+	require.NoError(t, err)
+	assert.False(t, removed)
+	s, err := d.WorktreeCleanup(ctx, a)
+	require.NoError(t, err)
+	require.Len(t, s.Rows, 1)
+	assert.Equal(t, db.CacheFolderOff, s.Rows[0].State)
+	assert.Equal(t, db.CacheAddedByOwner, s.Rows[0].AddedBy)
+}
