@@ -45,7 +45,7 @@
 | 8 | 6 |
 | 9 | 1–8 |
 
-Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9.
+Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9. Tasks 5 and 6 both touch `internal/orchestrator/tools.go` (`ToolDeps`, `StartRequest`) and `cmd/orchestrator_tools.go`: Task 5 merges first, and Task 6's lane rebases on it before its review.
 
 ---
 
@@ -70,22 +70,25 @@ Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9.
 ### Task 2: Binding, turn gate, turn row, settle
 
 **Files:**
-- Modify: `internal/tools/registry.go` (`Binding`: add `GoalTargetID int64`; `bindingOf`: `watchman_goal` case), `internal/tools/chat_workbench.go` (`chatContextWorkbench`: `watchman_goal` case), `internal/tools/workbench_scope.go` (`workbenchArgOf` passes `GoalTargetID`), `cmd/mcp.go` (`checkedChatBinding` sets the gate for watchman), `cmd/ai_query_compose.go:163-190` (`checkQueryCompose`), `internal/chatstore/embedded.go:61` (`BeginOrchestratorTurn`), `internal/orchestrator/settle.go:55,77`, `internal/orchestrator/access.go` (`Allows` falls back to `GoalToolGrants`; declare `var GoalToolGrants = map[string]Grant{"close_session": GrantTyping}` here so the gate compiles before Task 6), `internal/hub/tune_runner.go` (grants + `--turn-origin phone` for `watchman`).
-- Test: `internal/tools/…_test.go`, `cmd/mcp_watchman_turn_test.go` (new), `cmd/ai_query_compose_test.go`, `internal/chatstore/embedded_test.go`, `internal/orchestrator/settle_test.go`, `internal/hub/tune_runner_test.go`.
+- Modify: `internal/tools/registry.go` (`Binding`: add `GoalTargetID int64`; `bindingOf`: `watchman_goal` case), `internal/tools/chat_workbench.go` (`chatContextWorkbench`: `watchman_goal` case), `internal/tools/workbench_scope.go` (`workbenchArgOf` passes `GoalTargetID`), `cmd/mcp.go` (`checkedChatBinding` sets the gate for watchman), `cmd/ai_query_compose.go:163-190` (`checkQueryCompose`), `internal/chatstore/embedded.go:61` (`BeginOrchestratorTurn`), `internal/orchestrator/settle.go:55,77`, `internal/orchestrator/access.go` (`Allows` falls back to `GoalToolGrants`; declare `var GoalToolGrants = map[string]Grant{"close_session": GrantTyping}` here so the gate compiles before Task 6), `internal/hub/tune_runner.go` (grants + `--turn-origin phone` for `watchman`), `cmd/ai_query*.go` (a `watchman` compose pins the MCP child's `--chat-workbench` to T's workbench read when the turn is composed), WatchtowerDesktop `WatchmanChatSurface` (append `--turn-origin mac`, as `OrchestratorChatSurface` does — here, not later, so the Mac chat never runs a turn with an unknown origin once the gate exists).
+- Test: `internal/tools/…_test.go`, `cmd/mcp_watchman_turn_test.go` (new), the Desktop test of `WatchmanChatSurface`'s arguments, `cmd/ai_query_compose_test.go`, `internal/chatstore/embedded_test.go`, `internal/orchestrator/settle_test.go`, `internal/hub/tune_runner_test.go`.
 
 **Interfaces:**
-- Produces: `tools.Binding.GoalTargetID int64` (T on `watchman_goal`, 0 elsewhere); `orchestrator.GoalToolGrants`; `Access.Allows` covering goal tools; watchman turns gated exactly as orchestrator turns.
+- Produces: `tools.Binding.GoalTargetID int64` (T on `watchman_goal`, 0 elsewhere); `orchestrator.GoalToolGrants`; `Access.Allows` covering goal tools; `func WatchmanTurnGate(a Access) func(tool string, args json.RawMessage) error` in `internal/orchestrator/access.go`: a tool in `ToolGrants` or `GoalToolGrants` goes through `a.Allows`; any other tool (the three `watchman_*` card tools) returns nil, as today, so a phone or unknown-origin turn keeps proposing cards.
 
 - [ ] **Step 1: Failing tests.**
-  - `TestBinding_WatchmanGoalCarriesWorkbenchAndGoal`: target T in workbench W → `WorkbenchID == W`, `GoalTargetID == T`; deleted T → error text "this chat has no project"; T moved to workbench W2 after the chat began with W → refused, not rebound. `bindingOf` on a stored `watchman_goal` row rebuilds both fields.
+  - `TestBinding_WatchmanGoalCarriesWorkbenchAndGoal`: target T in workbench W → `WorkbenchID == W`, `GoalTargetID == T`; deleted T → error text "this chat has no project"; T moved to workbench W2 after the turn was composed with W (the `--chat-workbench` hint is W, the target now reads W2) → `chatContextWorkbench` returns 0, "this chat has no project", not rebound; the next turn composes with W2 and follows the target. `bindingOf` on a stored `watchman_goal` row rebuilds both fields.
   - `TestWatchmanTurn_MacWrites`, `_NoOriginReadsOnly`, `_PhoneNeedsGrants` (table: message/stop → Typing; restart/start → StartSessions+Typing; answer_ask → Permissions; close_session → Typing; each refused without its grant), `_StalePhoneReadsOnly` (turn older than 10 min).
+  - `TestWatchmanTurn_CardToolsUngated`: `watchman_goal_set`, `watchman_instruction_set`, `watchman_agent_line` still file their cards on a phone turn with grants `none`, on a stale turn and with no origin (today's behaviour kept).
+  - `TestCheckQueryCompose_WatchmanPinsChatWorkbench`: the MCP child of a `watchman` compose carries `--chat-workbench <T's workbench>`.
+  - Desktop: `WatchmanChatSurface`'s argv carries `--turn-origin mac`.
   - `TestCheckQueryCompose_WatchmanTurnFlags`: `--turn-origin`/`--turn-grants` accepted with compose `watchman`.
   - `TestBeginOrchestratorTurn_WatchmanGoal`: a `watchman_goal` conversation gets its turn row.
   - `TestSettle_WatchmanGoalRowsFailed`: an `executing` row with context `watchman_goal`/T settles `failed` "interrupted", workbench read through T; `TestSettle_NextTurnSettlesWatchmanGoal` via `SettleConversation`.
   - In `internal/hub/tune_runner_test.go`, flip the tail of `TestOrchestratorRunner_HubTurnIsNeverMac`: the watchman argv carries `--turn-origin phone` and the grants, never `mac` (assertion flipped, not dropped).
 - [ ] **Step 2:** run each package's tests → FAIL.
-- [ ] **Step 3: Implement** per the Files list. `chatContextWorkbench` reads `targets.workbench_id` of the context id for `watchman_goal`, the same as the target case. The TurnGate is `orchestrator.ParseAccess(origin, grants).Allows`.
-- [ ] **Step 4:** `go test ./internal/tools ./internal/orchestrator ./internal/chatstore ./internal/hub` and `go test ./cmd -run 'TestWatchmanTurn|TestCheckQueryCompose|TestOrchestratorTools|TestBuildToolRegistry'` → PASS.
+- [ ] **Step 3: Implement** per the Files list. `chatContextWorkbench` reads `targets.workbench_id` of the context id for `watchman_goal`, the same as the target case. On `watchman` the TurnGate is `orchestrator.WatchmanTurnGate(orchestrator.ParseAccess(origin, grants))`; the orchestrator keeps `ParseAccess(…).Allows`. For `watchman_goal`, `chatContextWorkbench` returns 0 when `hint != 0` and the target's workbench differs from it.
+- [ ] **Step 4:** `go test ./internal/tools ./internal/orchestrator ./internal/chatstore ./internal/hub` and `go test ./cmd -run 'TestWatchmanTurn|TestCheckQueryCompose|TestOrchestratorTools|TestBuildToolRegistry'`, `make test-swift FILTER=WatchmanChatSurface`, `make lint-swift` → PASS.
 - [ ] **Step 5: Commit** `feat(watchman): goal chat binding, owner-turn gate and settle (#2986)`.
 
 ### Task 3: Mount, scope, result fence
@@ -99,8 +102,8 @@ Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9.
 - Produces: `func goalScope(tx *sql.Tx, b tools.Binding, sessionID int64) error` in `internal/orchestrator` (nil when `b.GoalTargetID == 0`), used by Tasks 5 and 6; `func GoalTools(deps ToolDeps) []*tools.Tool` (returns nil until Task 6 fills it) mounted from `cmd/actions_registry.go`.
 
 - [ ] **Step 1: Failing tests.**
-  - Rename `TestWatchmanChat_MountsOnlyItsThreeTools` → `TestAgent04_WatchmanChatMountsExactlyTheSpecSet`: exact set of the ten names (`close_session` is expected; the test turns green in Task 6 — mark the `close_session` subtest `t.Skip("Task 6")` here and remove the skip in Task 6); the three `watchman_*` are `AlwaysAsk`; every other write tool refuses outside an owner turn; `close_session` is not on `orchestrator`, `session`, `default`. Update its references in `docs/features/agent-actions.md` and `cmd/hub_tune_test.go`.
-  - `TestNarrowSurfaces_Pinned`: the watchman row is the seven new names plus the three `watchman_*`.
+  - Rename `TestWatchmanChat_MountsOnlyItsThreeTools` → `TestAgent04_WatchmanChatMountsExactlyTheSpecSet`: exact set of the nine names this task mounts (no skip; Task 6 adds `close_session` to the expected set and its "not on orchestrator, session, default" row, so the guard is never green without checking what is mounted); the three `watchman_*` are `AlwaysAsk`; every other write tool refuses outside an owner turn; `close_session` is not on `orchestrator`, `session`, `default`. Update its references in `docs/features/agent-actions.md` and `cmd/hub_tune_test.go`.
+  - `TestNarrowSurfaces_Pinned`: the watchman row is the ten names (the narrow row allows `close_session` from here; nothing mounts it until Task 6).
   - Scope, one test per tool (`TestGoalScope_MessageSession`, `_StopSession`, `_RestartSession`, `_AnswerAsk`, `_StartProjectSession`, `_GetAgentSession`): outside the tree → the spec's refusal text; same call on the orchestrator binding → passes.
   - `TestGoalScope_RecheckedUnderLock`: the scope hook's second call (under the apply lock) sees the target moved out → refused.
   - `TestResultsFenced_Watchman`: a watchman-surface result is wrapped in the untrusted-data envelope.
@@ -144,7 +147,7 @@ Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9.
 
 **Files:**
 - Create: `internal/orchestrator/tools_close.go`, `internal/orchestrator/tools_close_test.go`, `cmd/orchestrator_close_test.go` (real temp repo).
-- Modify: `internal/orchestrator/tools.go` (`ToolDeps.Close`, `ToolDeps.NotifyClosed`; `GoalTools` returns `closeSessionTool(deps)`), `internal/orchestrator/access.go` (`GoalToolGrants` already declared in Task 2 — check), `cmd/orchestrator_tools.go` (fill `Close` with the steps over `daemonSessionClose` + `closeCleanupLock` and the DB mark/delete/clear, `NotifyClosed` over `hubWrite`), `internal/hub/control.go` (`OpSessionClosed = "session_closed"`, handler relays `EventSessionClosed` via `supervisor.notifyDesktop`), `internal/tools/testdata/no_retry_tools.json`, `WatchtowerChat/Sources/ChatWire/Actions/ChatAgentAction.swift` (`noRetryTools`), `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/InboxApprovalModel.swift` (`noRetryTools`); remove the Task 3 `t.Skip`.
+- Modify: `internal/orchestrator/tools.go` (`ToolDeps.Close`, `ToolDeps.NotifyClosed`; `GoalTools` returns `closeSessionTool(deps)`), `internal/orchestrator/access.go` (`GoalToolGrants` already declared in Task 2 — check), `cmd/orchestrator_tools.go` (fill `Close` with the steps over `daemonSessionClose` + `closeCleanupLock` and the DB mark/delete/clear, `NotifyClosed` over `hubWrite`), `internal/hub/control.go` (`OpSessionClosed = "session_closed"`, handler relays `EventSessionClosed` via `supervisor.notifyDesktop`), `internal/tools/testdata/no_retry_tools.json`, `WatchtowerChat/Sources/ChatWire/Actions/ChatAgentAction.swift` (`noRetryTools`), `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/InboxApprovalModel.swift` (`noRetryTools`); add `close_session` to `TestAgent04_WatchmanChatMountsExactlyTheSpecSet`'s expected set (ten names) and its "not on orchestrator, session, default" check.
 - Test: `internal/hub/control_test.go`, `WatchtowerChat/Tests/ChatWireTests/ChatAgentActionTests.swift`.
 
 **Interfaces:**
@@ -174,19 +177,19 @@ Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9.
 ### Task 8: Mac/phone text, retry note, Mac turn origin
 
 **Files:**
-- Modify: `internal/inboxfeed/act_approval.go:212` (`noRetryReason(t *tools.Tool, surface string)`), `internal/inboxfeed/approvaltext.go` (`close_session` title), `WatchtowerChat/Sources/ChatWire/Actions/ChatAgentAction.swift` (`askAgainNote` by the row's `surface`), the WatchtowerChat `ActionToolCatalog.swift` (`close_session` title), `WatchtowerDesktop` `WatchmanChatSurface` (append `--turn-origin mac`, as `OrchestratorChatSurface`).
-- Test: `internal/inboxfeed/…_test.go`, `WatchtowerChat/Tests/ChatWireTests/ChatAgentActionTests.swift`, `ActionHeadlineTests.swift`, the Desktop surface test for `WatchmanChatSurface` args.
+- Modify: `internal/inboxfeed/act_approval.go:212` (`noRetryReason(t *tools.Tool, surface string)`), `internal/inboxfeed/approvaltext.go` (`close_session` title), `WatchtowerChat/Sources/ChatWire/Actions/ChatAgentAction.swift` (`askAgainNote` by the row's `surface`), the WatchtowerChat `ActionToolCatalog.swift` (`close_session` title), `WatchtowerChat/Sources/ChatWire/Actions/ActionSummaryLines.swift` only if the next test fails (it should already read `result_json.line` for any surface).
+- Test: `internal/inboxfeed/…_test.go`, `WatchtowerChat/Tests/ChatWireTests/ChatAgentActionTests.swift`, `ActionHeadlineTests.swift`.
 
-- [ ] **Step 1: Failing tests** `TestRetryNote_BySurface` (watchman → "Ask Watchman to propose it again."; orchestrator → today's note), `TestRetryAction_NoRetryNamesTheToolsChat` keyed on the row's surface with both surfaces asserted, `TestApprovalText_CloseSession`, Swift: `close_session` offers no Retry, the note by surface, the headline title; Desktop: watchman chat argv carries `--turn-origin mac`.
+- [ ] **Step 1: Failing tests** `TestRetryNote_BySurface` (watchman → "Ask Watchman to propose it again."; orchestrator → today's note), `TestRetryAction_NoRetryNamesTheToolsChat` keyed on the row's surface with both surfaces asserted, `TestApprovalText_CloseSession`, Swift: `close_session` offers no Retry, the note by surface, the headline title, and `ChatAgentActionTests.testDoneGoalChatRowShowsResultLine`: a done `close_session` row on surface `watchman` with `result_json` `{"line":"Closed #12: worktree removed"}` shows that line under the card (spec §7).
 - [ ] **Step 2:** run → FAIL.
 - [ ] **Step 3: Implement** per Files.
-- [ ] **Step 4:** `go test ./internal/inboxfeed`, `make test-swift FILTER='ChatAgentActionTests|ActionHeadlineTests|WatchmanChatSurface'`, `make lint-swift` → PASS.
+- [ ] **Step 4:** `go test ./internal/inboxfeed`, `make test-swift FILTER='ChatAgentActionTests|ActionHeadlineTests'`, `make lint-swift` → PASS.
 - [ ] **Step 5: Commit** `feat(watchman): goal chat titles, retry note by surface, Mac turn origin (#2986)`.
 
 ### Task 9: Docs
 
 **Files:**
-- Modify: `docs/features/watchman.md`, `docs/features/README.md` (summary line), `docs/inventory/` AGENT-04, AGENT-07, WATCHMAN-04 entries (spec §8 wording), `docs/features/agent-actions.md` (guard rename), `docs/guide/` Watchman page (per `docs/guide/WRITING.md`), the design doc's `## Decisions` (copy from the spec).
+- Modify: `docs/features/watchman.md`, `docs/features/README.md` (summary line), `docs/inventory/` AGENT-04, AGENT-07, WATCHMAN-04 entries (spec §8 wording), `docs/features/agent-actions.md` (guard rename), `docs/guide/` Watchman page (per `docs/guide/WRITING.md`). The design doc's `## Decisions` placeholder becomes one line pointing at the spec's Decisions (no second copy).
 
 - [ ] **Step 1:** Write the changes. The guide page says what the goal chat can do to its sessions and that a close keeps unmerged work.
 - [ ] **Step 2:** `go test ./docs/guide` → PASS (8 KB cap).
