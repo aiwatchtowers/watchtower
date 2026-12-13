@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -304,4 +305,26 @@ func SetRichPATHForTest(t testing.TB, p string) {
 	}
 	prev := richPATHForTest.Swap(&p)
 	t.Cleanup(func() { richPATHForTest.Store(prev) })
+}
+
+// GatedChildEnvDrop names the variables a gated chat child never gets
+// (#2874): CDPATH would send the leading "cd sub" the Bash gate placed in
+// the chat's folder elsewhere, GREP_OPTIONS adds options to every grep
+// (BSD grep), MAGIC points file at a magic file (a relative one read from
+// the cd folder), POSIXLY_CORRECT makes GNU tools stop reading options at
+// the first operand. Unset, not empty: file fails on an empty MAGIC, and
+// GNU tools honour POSIXLY_CORRECT set to anything.
+var GatedChildEnvDrop = []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"}
+
+// WithoutEnv is a copy of env with every entry for one of keys left out
+// ("KEY=…", or a bare "KEY").
+func WithoutEnv(env []string, keys []string) []string {
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		if !slices.Contains(keys, name) {
+			out = append(out, e)
+		}
+	}
+	return out
 }

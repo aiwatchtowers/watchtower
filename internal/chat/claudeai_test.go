@@ -167,17 +167,12 @@ func TestClaudeEnv_KeepsTheStartFolder(t *testing.T) {
 
 // TestClaudeEnv_DropsCDPATH (#2874 T2 review round 1): the gate places a
 // leading "cd sub" in the chat's folder; an inherited CDPATH would send it
-// elsewhere, so the child gets it empty (the last entry wins).
+// elsewhere, so the child gets none at all (round 7: unset, not empty).
 func TestClaudeEnv_DropsCDPATH(t *testing.T) {
 	t.Setenv("CDPATH", "/elsewhere")
-	env := claudeEnv(ClaudeOptions{})
-	last := ""
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "CDPATH=") {
-			last = kv
-		}
+	for _, kv := range claudeEnv(ClaudeOptions{Env: []string{"CDPATH=/elsewhere"}}) {
+		assert.False(t, strings.HasPrefix(kv, "CDPATH="), "child env has %q", kv)
 	}
-	assert.Equal(t, "CDPATH=", last)
 }
 
 // #2874 review round 5: the chat child gets only absolute PATH entries (a
@@ -185,8 +180,9 @@ func TestClaudeEnv_DropsCDPATH(t *testing.T) {
 // an empty GREP_OPTIONS (BSD grep prepends it to every grep).
 func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
 	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin::/bin")
-	t.Setenv("GREP_OPTIONS", "-r")
-	t.Setenv("MAGIC", "magic")
+	for _, v := range claude.GatedChildEnvDrop {
+		t.Setenv(v, "x")
+	}
 	last := func(env []string, key string) string {
 		got := ""
 		for _, kv := range env {
@@ -196,8 +192,11 @@ func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
 		}
 		return got
 	}
-	env := claudeEnv(ClaudeOptions{})
+	env := claudeEnv(ClaudeOptions{Env: []string{"MAGIC=magic"}})
 	assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"))
-	assert.Equal(t, "GREP_OPTIONS=", last(env, "GREP_OPTIONS"))
-	assert.Equal(t, "MAGIC=", last(env, "MAGIC"))
+	// Round 7: unset, not empty — an empty MAGIC makes file find no magic
+	// at all, and POSIXLY_CORRECT set at all changes GNU option parsing.
+	for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {
+		assert.Empty(t, last(env, v), "child env has %s", v)
+	}
 }

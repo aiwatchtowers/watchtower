@@ -350,7 +350,7 @@ func TestChildEnviron_GatedChatDropsCDPATH(t *testing.T) {
 		return got
 	}
 	plain := NewClient("m", "", "claude")
-	assert.NotEqual(t, "CDPATH=", lastCDPATH(plain.childEnviron()))
+	assert.NotEmpty(t, lastCDPATH(plain.childEnviron()))
 	for _, set := range []bool{false, true} {
 		c := NewClient("m", "", "claude")
 		if set {
@@ -358,7 +358,7 @@ func TestChildEnviron_GatedChatDropsCDPATH(t *testing.T) {
 		}
 		c.SetStreamJSONInput(true)
 		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
-		assert.Equal(t, "CDPATH=", lastCDPATH(c.childEnviron()), "SetChildEnv=%v", set)
+		assert.Empty(t, lastCDPATH(c.childEnviron()), "SetChildEnv=%v", set)
 	}
 }
 
@@ -367,8 +367,9 @@ func TestChildEnviron_GatedChatDropsCDPATH(t *testing.T) {
 func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
 	SetChatBuiltinsForTest(t, true)
 	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin:/bin")
-	t.Setenv("GREP_OPTIONS", "-r")
-	t.Setenv("MAGIC", "magic")
+	for _, v := range claude.GatedChildEnvDrop {
+		t.Setenv(v, "x")
+	}
 	last := func(env []string, key string) string {
 		got := ""
 		for _, e := range env {
@@ -380,16 +381,18 @@ func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
 	}
 	plain := NewClient("m", "", "claude")
 	assert.Equal(t, "PATH=.:/usr/bin:node_modules/.bin:/bin", last(plain.childEnviron(), "PATH"))
+	assert.Equal(t, "MAGIC=x", last(plain.childEnviron(), "MAGIC"))
 	for _, set := range []bool{false, true} {
 		c := NewClient("m", "", "claude")
 		if set {
-			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "MAGIC=magic", "PATH=."})
+			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "MAGIC=magic", "POSIXLY_CORRECT=1", "CDPATH=/x", "PATH=."})
 		}
 		c.SetStreamJSONInput(true)
 		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
 		env := c.childEnviron()
 		assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"), "SetChildEnv=%v", set)
-		assert.Equal(t, "GREP_OPTIONS=", last(env, "GREP_OPTIONS"), "SetChildEnv=%v", set)
-		assert.Equal(t, "MAGIC=", last(env, "MAGIC"), "SetChildEnv=%v", set)
+		for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {
+			assert.Empty(t, last(env, v), "SetChildEnv=%v: child env has %s", set, v)
+		}
 	}
 }

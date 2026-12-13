@@ -1416,10 +1416,15 @@ func (b *BuiltinContext) exists(p string) bool {
 // rule. Every word that is not a flag cluster (a long option's "=" value
 // too, --from-file=R) must stat as a regular file; an option's separate
 // value (-x pat) fails that and costs a card. "--" refuses: after it a
-// word starting with "-" (a folder named "-d") is an operand too.
+// word starting with "-" (a folder named "-d") is an operand too, and so
+// does a POSIXLY_CORRECT in the gate's environment (set to anything), under
+// which GNU diff takes every word after the first operand as an operand.
 func (b *BuiltinContext) diffNotFiles(p bashPart) bool {
 	if p.words[0] != "diff" {
 		return false
+	}
+	if _, set := os.LookupEnv("POSIXLY_CORRECT"); set {
+		return true // GNU diff then reads every word after the first operand as one
 	}
 	for _, w := range p.words[1:] {
 		if w == "--" {

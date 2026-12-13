@@ -1390,9 +1390,26 @@ func TestMain_NeutralGateEnv(t *testing.T) {
 	if got := os.Getenv("PATH"); got != "/usr/bin:/bin" {
 		t.Errorf("PATH = %q", got)
 	}
-	for _, v := range append([]string{"GREP_OPTIONS", "MAGIC", "CDPATH"}, gitRepoEnv...) {
+	for _, v := range append([]string{"GREP_OPTIONS", "MAGIC", "CDPATH", "POSIXLY_CORRECT"}, gitRepoEnv...) {
 		if _, set := os.LookupEnv(v); set {
 			t.Errorf("%s is set", v)
 		}
 	}
+}
+
+// Review round 7, fix 2: with POSIXLY_CORRECT set GNU diff stops reading
+// options at the first operand, so a later "-d" word is a folder operand
+// diffNotFiles never checked; a Read-placed diff then gets no key.
+func TestBashRules_ReadRuledDiffRefusedUnderPosixlyCorrect(t *testing.T) {
+	c := newCdHome(t)
+	if err := os.WriteFile(filepath.Join(c.r, "b.txt"), []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "diff"))
+	line := "cd " + c.r + " && diff a.txt b.txt"
+	if d := p.Decide(bash(line)); d.Verdict != Allow {
+		t.Fatalf("%q = %+v; want Allow", line, d)
+	}
+	t.Setenv("POSIXLY_CORRECT", "")
+	wantNoKeys(t, line, p.Decide(bash(line)))
 }
