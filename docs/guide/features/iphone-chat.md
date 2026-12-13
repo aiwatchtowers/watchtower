@@ -17,9 +17,9 @@ Until then the **Chats** tab explains what is missing, for example **Chat works 
 ## How it works
 <!-- learn: none -->
 
-Your phone never talks to an AI provider. It sends your message to your tower, the tower runs it with your provider (up to three chats at once, shared with the Mac) and writes the answer into the same chats the Mac shows. The phone shows the answer as it grows and keeps a copy of the chats you opened, so you can read them when the Mac is asleep.
+Your phone never talks to an AI provider. It sends your message to your tower, the tower runs it with your provider (up to three chats at once, shared with the Mac) and writes the answer into the same chats the Mac shows. The phone shows the answer as it grows (**Thinking…** first) and keeps a copy of the chats you opened, so you can read them when the Mac is asleep.
 
-One answer runs per chat at a time, and it streams live on both devices whichever one started it; **Stop** works from either. Pressing Send while an answer is running, on either device, queues your message above the field; it goes when the answer finishes. An answer keeps running when the Mac's background service restarts, and ends when you quit Watchtower on the Mac.
+One answer runs per chat at a time, and it streams live on both devices whichever one started it; **Stop** works from either. Pressing Send while an answer is running, on either device, queues your message above the field; it goes when the answer finishes. An answer keeps running when the Mac's background service restarts, and ends when you quit Watchtower on the Mac. Your message shows at once with **Sending…**, then **Tower picked it up**, or **Waiting for your Mac…** (**Waiting for your tower…** when the host is not a Mac) if it stalls.
 
 When an answer is ready, a chat you are not looking at sends a notification (**Answer ready**, **The answer stopped**, or **Waiting for your approval**), only while you are away from the Mac. It never shows the answer text. Tap it to open the chat.
 
