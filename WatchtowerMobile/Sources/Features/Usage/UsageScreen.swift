@@ -19,8 +19,8 @@ struct UsageScreen: View {
     static let periods: [(id: String, title: String)] = [("today", "Today"), ("7d", "7 days"), ("30d", "30 days")]
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            content(env.usageReplica.snapshot, env.usageContext(now: clock.at(context.date)))
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            content(env.usageReplica.snapshot, env.usageContext(now: clock.now()))
         }
         .navigationTitle("Usage")
         .navigationBarTitleDisplayMode(.inline)
@@ -151,25 +151,27 @@ struct UsageScreen: View {
     }
 }
 
-/// The Usage screen's `now`: the timeline's tick, or the moment of the last pull when that is later. A pull only moves
-/// this time, which redraws the screen from the replica's current snapshot; no relay fetch, no outbox flush (D3).
+/// The Usage screen's `now`, read at every render from the injected clock. A pull only counts itself, which
+/// invalidates the render; the redraw then reads the replica's current snapshot at a fresh `now`. No relay fetch,
+/// no outbox flush (D3), and no remembered time, so a clock set back is followed at once.
 @MainActor
 @Observable
 final class UsageScreenClock {
-    private(set) var pulledAt: Date?
-    @ObservationIgnored private let now: () -> Date
+    private(set) var pulls = 0
+    @ObservationIgnored private let read: () -> Date
 
     nonisolated init(now: @escaping () -> Date = Date.init) {
-        self.now = now
+        read = now
     }
 
     /// The pull-to-refresh action.
     func pull() {
-        pulledAt = now()
+        pulls += 1
     }
 
-    /// The time the screen reads at the timeline's `tick`.
-    func at(_ tick: Date) -> Date {
-        max(tick, pulledAt ?? tick)
+    /// The time the screen reads; touching `pulls` makes a pull redraw.
+    func now() -> Date {
+        _ = pulls
+        return read()
     }
 }

@@ -91,27 +91,64 @@ final class UsageScreenHostedTests: XCTestCase {
         }, "7 days shows $12.80: \(labels)")
     }
 
-    /// A pull redraws at a fresh `now`: data fresh at the screen's mount shows "as of" once the pull lands past the
-    /// stale threshold, with no relay fetch (the clock is the only thing the pull moves).
+    /// The owner's pull redraws at a fresh `now` and fetches nothing: data fresh at mount stays fresh while only the
+    /// clock moves, then reads "as of" once the List's refresh control runs `.refreshable`; the relay is never asked.
     func testAPullRedrawsStaleNumbersAsStale() async throws {
-        let root = try await demo()
+        let remote = RemoteFetchRecorder()
+        let defaults = try makeDefaults()
+        let fetch: @Sendable (RemoteFetchDepth) async throws -> Void = { try await remote.fetch($0) }
+        let session = try HubSession(
+            transport: InMemoryCloudTransport(),
+            replicaPath: try makeReplicaPath(),
+            backend: .inMemoryDemo,
+            defaults: defaults,
+            recordingsDirectory: try makeRecordingsDirectory(),
+            remoteFetch: fetch
+        )
+        addTeardownBlock { @MainActor in session.stop() }
+        let env = AppEnvironment.single(session, defaults: defaults)
+        let root = try AppRoot.demo(env, defaults: defaults)
+        try await poll({ env.usageReplica.snapshot != nil && env.workbenchReplica.snapshot.heartbeat != nil }, "the demo hydrated")
+
         var now = Date()
         let clock = UsageScreenClock { now }
-        let host = HostedStack(NavigationStack { UsageScreen(clock: clock) }, env: root.env, linking: root.linking)
+        let host = HostedStack(NavigationStack { UsageScreen(clock: clock) }, env: env, linking: root.linking)
         defer { host.close() }
         var labels: [String] = []
+        var controls: [UIRefreshControl] = []
         XCTAssertTrue(host.pump {
             labels = HostedStack.accessibilityLabels(in: host.window)
-            return labels.contains("$3.20")
-        }, "the screen is drawn: \(labels)")
+            controls = Self.refreshControls(in: host.window)
+            return labels.contains("$3.20") && !controls.isEmpty
+        }, "the screen is drawn with a refresh control: \(labels)")
+        XCTAssertEqual(controls.count, 1, "one pull-to-refresh on the screen")
         XCTAssertFalse(labels.contains { $0.contains("as of") }, "fresh data: \(labels)")
 
+        // Only the clock moves: nothing redraws by itself.
         now = now.addingTimeInterval(UsagePresentation.staleAfter + 5 * 60)
-        clock.pull()
+        XCTAssertFalse(host.pump {
+            HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("as of") }
+        }, "no redraw without a pull")
+        let fetches = remote.depths.count
+
+        // The owner's pull: the control's action runs the screen's `.refreshable`.
+        let control = try XCTUnwrap(controls.first)
+        control.beginRefreshing()
+        control.sendActions(for: .valueChanged)
+        // `.refreshable` runs its action in a task on the main actor: give it turns of the concurrency runtime.
+        try await poll({ clock.pulls == 1 }, "the pull ran the screen's action")
         XCTAssertTrue(host.pump {
             labels = HostedStack.accessibilityLabels(in: host.window)
             return labels.contains { $0.contains("as of") }
         }, "after the pull the numbers read stale: \(labels)")
+        XCTAssertEqual(clock.pulls, 1, "one pull, one action")
+        XCTAssertEqual(remote.depths.count, fetches, "a pull on Usage fetches nothing from the relay")
+    }
+
+    /// Every refresh control on a scroll view under `view`.
+    private static func refreshControls(in view: UIView) -> [UIRefreshControl] {
+        let own = (view as? UIScrollView)?.refreshControl.map { [$0] } ?? []
+        return own + view.subviews.flatMap { refreshControls(in: $0) }
     }
 
     private static func views<V: UIView>(_ type: V.Type, in root: UIView) -> [V] {
