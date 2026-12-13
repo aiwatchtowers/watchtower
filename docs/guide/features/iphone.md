@@ -94,7 +94,7 @@ text: Open **Usage** in **Apps** to see your Claude and Codex plan limits and AI
 area: iphone
 level: next
 kind: feature
-since: 0.32.0
+since: next
 -->
 
 - **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, a week-old row folds under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to tune the Inbox. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
