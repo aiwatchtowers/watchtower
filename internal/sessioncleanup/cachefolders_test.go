@@ -330,3 +330,63 @@ func TestCacheKinds_TableIsACopy(t *testing.T) {
 		t.Fatal("CacheKinds hands out the table itself")
 	}
 }
+
+// Fix round 1: case-insensitive volumes, pathspec magic, a root ending in a
+// space.
+
+func TestCacheFolderPath_ProtectedNamesIgnoreCase(t *testing.T) {
+	t.Parallel()
+	for raw, name := range map[string]string{
+		".Claude/z":    ".Claude",
+		"x/.GIT/y":     ".GIT",
+		".ENV.local":   ".ENV.local",
+		".SuperPowers": ".SuperPowers",
+	} {
+		_, r := CleanCacheFolderPath(raw)
+		wantRefusal(t, r, RefusalProtected)
+		if want := name + " is never a cache: it can hold unsaved work."; r.Message != want {
+			t.Fatalf("%s: text = %q, want %q", raw, r.Message, want)
+		}
+	}
+}
+
+func TestCacheFolderAdd_TrackedInOtherCaseRefuses(t *testing.T) {
+	t.Parallel()
+	repo := cacheRepo(t, "", "Generated/a.txt", "x\n")
+	// Ignored after it was tracked: only the tracked check can refuse it.
+	writeFile(t, filepath.Join(repo, ".gitignore"), "generated/\nGenerated/\n")
+	gitIn(t, repo, "add", ".gitignore")
+	gitIn(t, repo, "commit", "-q", "-m", "ignore")
+	if out := gitIn(t, repo, "ls-files", "Generated"); out != "Generated/a.txt" {
+		t.Fatalf("setup: tracked = %q", out)
+	}
+	wantRefusal(t, CheckCacheFolderAdd(context.Background(), SystemGit{}, []string{repo}, "generated"), RefusalTracked)
+}
+
+func TestCacheFolderAdd_ColonNameIsNoPathspecMagic(t *testing.T) {
+	t.Parallel()
+	repo := cacheRepo(t, ":gen/\n", "README.md", "hi\n")
+	if r := CheckCacheFolderAdd(context.Background(), SystemGit{}, []string{repo}, ":gen"); r != nil {
+		t.Fatalf("an ignored folder named :gen was refused: %+v", r)
+	}
+	wantRefusal(t, CheckCacheFolderAdd(context.Background(), SystemGit{}, []string{repo}, ":other"), RefusalNotIgnored)
+}
+
+func TestCacheFolderAdd_CheckoutRootEndingInASpace(t *testing.T) {
+	t.Parallel()
+	if _, ok := gitbin.Locate(); !ok {
+		t.Skip("git is not available")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, base, "init", "-q", "-b", "main", "top ")
+	repo := filepath.Join(base, "top ")
+	writeFile(t, filepath.Join(repo, ".gitignore"), ".cache/\n")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "init")
+	if r := CheckCacheFolderAdd(context.Background(), SystemGit{}, []string{repo}, ".cache"); r != nil {
+		t.Fatalf("a checkout root ending in a space was refused: %+v", r)
+	}
+}

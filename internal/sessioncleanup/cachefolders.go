@@ -160,8 +160,10 @@ func refuse(code, message string) *CacheFolderRefusal {
 }
 
 // protectedName: a folder of this name can hold unsaved work and is never a
-// cache, nor inside one (D3).
+// cache, nor inside one (D3). Compared case-insensitively: on a
+// case-insensitive volume `.Claude` and `.ENV.local` are the same folders.
 func protectedName(name string) bool {
+	name = strings.ToLower(name)
 	switch name {
 	case ".git", ".superpowers", ".watchtower", ".claude", ".codex":
 		return true
@@ -201,8 +203,10 @@ func CleanCacheFolderPath(raw string) (string, *CacheFolderRefusal) {
 // CheckCacheFolderAdd is nil when raw may be added to a workbench whose
 // folders are folders, else its refusal (spec §3.2): the path checks of
 // CleanCacheFolderPath, then git in every folder that is a git repository,
-// from its checkout's root — at least one must ignore `<path>/`
-// (check-ignore) and none may track a file in it (ls-files --cached).
+// from its checkout's root — at least one must ignore `./<path>/`
+// (check-ignore; the `./` keeps a leading `:` from reading as pathspec
+// magic) and none may track a file in it under any case spelling
+// (ls-files --cached, icase and literal).
 // Tracked wins over not ignored. A folder that is not a repository is
 // skipped; none at all is no_repository. Any git failure is check_failed
 // (fail closed): nothing may be saved on a check that did not run.
@@ -233,13 +237,16 @@ func CheckCacheFolderAdd(ctx context.Context, git GitRunner, folders []string, r
 		if err != nil {
 			return failed(err)
 		}
-		top := strings.TrimSpace(string(out))
-		out, err = g.output(ctx, top, "ls-files", "-z", "--cached", "--", ":(literal)"+p)
+		// Only git's newline goes: a checkout root may end in a space.
+		top := strings.TrimSuffix(string(out), "\n")
+		// Any spelling of p: on a case-insensitive volume the index's
+		// Generated/ is the folder named generated.
+		out, err = g.output(ctx, top, "ls-files", "-z", "--cached", "--", ":(icase,literal)"+p)
 		if err != nil {
 			return failed(err)
 		}
 		tracked = tracked || len(out) > 0
-		_, code, err := g.exitCode(ctx, top, "check-ignore", "-q", "--", p+"/")
+		_, code, err := g.exitCode(ctx, top, "check-ignore", "-q", "--", "./"+p+"/")
 		if err != nil {
 			return failed(err)
 		}
