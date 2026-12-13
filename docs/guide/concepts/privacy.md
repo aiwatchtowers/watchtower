@@ -198,6 +198,7 @@ A company's configuration profile can restrict sources, iPhone sync, Quick Conne
 A [headless host](../features/headless-host.md) keeps the same promise: everything it sends your phone is end-to-end encrypted, and the relay carries only ciphertext. Its key is a file in `~/.local/share/watchtower/.hub`, readable only by your user, as on the Mac: keep the box's disk and your account to yourself. A few things differ from the Mac app.
 
 - **No audit line in a system log on Linux.** There the content-free read line described above is not written. The read limits still hold.
+- **No database encryption on Linux.** The database is a plain file: keep the box's disk to yourself.
 - **No organization policy on Linux.** A configuration profile exists only on macOS, so nothing is managed on a Linux host.
 - **The service holds no secret.** Its logs carry ids, counts and errors, as Watchtower's logs do on the Mac.
 
