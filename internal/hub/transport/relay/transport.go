@@ -117,6 +117,8 @@ type Transport struct {
 	accountKnown bool
 	// acctSlot admits one account-state read at a time (see AccountState).
 	acctSlot chan struct{}
+	// accountWaiting, when set (tests), is called right before a read waits for the slot.
+	accountWaiting func()
 	// observe sees every save's result per zone (ObserveSaves; nil = none).
 	observe func(zone string, err error)
 	// own is, per zone, the record seqs the hub's own saves got (ascending,
@@ -390,6 +392,9 @@ func (t *Transport) readAccountNow() {
 // its WebSocket-to-HTTPS retry, so the read that finishes last is the freshest
 // and the cache never goes back to an older answer. A waiter honours ctx.
 func (t *Transport) AccountState(ctx context.Context) (*relayv1.AccountState, error) {
+	if t.accountWaiting != nil {
+		t.accountWaiting()
+	}
 	select {
 	case t.acctSlot <- struct{}{}:
 	case <-ctx.Done():
