@@ -41,7 +41,13 @@ var rowidTables = []struct {
 // repeat rows. If this fails after a driver upgrade, compaction must reset
 // those cursors (spec D2.8) — do not relax the test.
 func TestCompact_PreservesRowids(t *testing.T) {
-	path := compactFixture(t)
+	checkCompactPreservesRowids(t, compactFixture(t))
+}
+
+// checkCompactPreservesRowids seeds rowidTables in the database at path,
+// compacts it and fails the test when a rowid changed.
+func checkCompactPreservesRowids(t *testing.T, path string) {
+	t.Helper()
 	d, err := Open(path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

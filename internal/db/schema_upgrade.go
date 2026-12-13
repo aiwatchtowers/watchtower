@@ -43,7 +43,12 @@ func RunSchemaUpgrade(dbPath string) error {
 	// whenever another process (the daemon, the Desktop) holds the write
 	// lock; BEGIN IMMEDIATE makes the tx take that lock before its re-check
 	// read, so the read sees what a concurrent upgrader committed.
-	raw := sql.OpenDB(metricsConnector(sqliteDSN(dbPath, fmt.Sprintf("%s&_busy_timeout=%d", immediateTxDSN, busyTimeoutMS))))
+	// It never creates a key: an absent file opens as before.
+	key, err := keyFor(dbPath, false)
+	if err != nil {
+		return fmt.Errorf("opening db for schema upgrade: %w", err)
+	}
+	raw := sql.OpenDB(metricsConnector(sqliteDSN(dbPath, fmt.Sprintf("%s&_busy_timeout=%d", immediateTxDSN, busyTimeoutMS)), key))
 	defer raw.Close()
 	raw.SetMaxOpenConns(1)
 	// Only an open that worked points the lock-metrics sink at its file.

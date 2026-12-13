@@ -36,7 +36,7 @@ this plan assumes it passes. "If the gate fails" is near the end.
 - **Never delete `WatchtowerDesktop/.build`.** A new worktree copies main's
   `.build` with `cp -c` and removes only the path-bound `ModuleCache`.
 - **Parallel lanes** per the table below, each in its own worktree and branch,
-  merged by the controller into the umbrella `feature/1277-db-encryption-stage2`.
+  merged by the controller into the Stage 2 branch `feature/1278-stage2-key` (itself under the umbrella `feature/1275-db-encryption`).
   At most three implementers at a time. Run `bash scripts/dev-health.sh`
   before each phase and stop dispatching on `HEALTH: overloaded`.
 - **No team id in the repo.** Entitlements get the application identifier and
@@ -55,7 +55,8 @@ this plan assumes it passes. "If the gate fails" is near the end.
   read returns `errSecItemNotFound`, which must never be read as key loss).
 - **Every failure has a named exit.** `dbkey.ErrLocked`, `dbkey.ErrKeyMissing`,
   `dbkey.ErrNoEntitlement`, `dbkey.ErrSidecarCorrupt`, `dbkey.ErrKeychain`
-  (wrapping `*dbkey.OSStatusError`), `dbkey.ErrUnsupported`, `db.ErrWrongKey` and
+  (an `*dbkey.OSStatusError` unwraps to it), `dbkey.ErrUnsupported`,
+  `dbkey.ErrCreateBusy` (the `dbkey.lock` wait ran out), `db.ErrWrongKey` and
   `db.ErrNoKeySource` (an encrypted file met by a process that installed no key
   source: a `cmd` path that skipped the wiring, or a tool built on `internal/db`
   alone).
@@ -78,6 +79,22 @@ this plan assumes it passes. "If the gate fails" is near the end.
   table) kill and wait for their process group in `t.Cleanup`, on the failure
   path too. Packages that make git repositories already call
   `gittest.DisableBackgroundGit()`.
+- **Where Go tests run.** CI's Go Test shards run on the owner's Mac when its
+  runners are online and on `ubuntu-24.04` otherwise (fork PRs, API errors);
+  the race pass always runs on `ubuntu-24.04`. So every Go test passes on
+  Linux too: only a genuinely darwin fact (cgo Keychain, the unsigned test
+  binary) sits in a `_darwin_test.go` file or carries `//go:build darwin`.
+  Tests never reach the real Keychain for a key kind: they build a
+  `dbkey.Store` on `internal/dbkey/dbkeytest` (Task 1).
+- **`cmd` tests and keys.** `cmd/testmain_test.go` calls
+  `db.InitTestFileTemplate()`, which seeds every new file with a **plaintext**
+  template before classification. A `cmd` test that needs a new encrypted
+  workspace calls `db.LeaveTestFileUnseeded(<dir>/watchtower.db)` (and the
+  same for `agentlog.db`) before the open, or builds the encrypted file
+  explicitly with the fixed test key. It installs its store through
+  `withTestKeyStore(t, store)` (Task 5: swaps the process-wide key source,
+  restores it in `t.Cleanup`), never directly, and such a test does not call
+  `t.Parallel()`.
 - Swift: read "Swift / Desktop conventions" in `docs/review/review-rules.md` and
   `docs/design/desktop-style-guide.md`. New screens use the DesignKit. Pure
   logic goes in `WatchtowerCore`/`Tests/Core`. Async work that must outlive a
@@ -169,6 +186,7 @@ this plan assumes it passes. "If the gate fails" is near the end.
    | `ErrNoEntitlement` | exits 1 | exits 1 | fail open | "locked to the signed app" screen, never Start fresh |
    | other (`ErrKeychain`, `ErrSidecarCorrupt`) | exits 1 | exits 1 | fail open | key screen, generic, Try Again |
    | `db.ErrNoKeySource` | exits 1 | exits 1 | fail open | not reachable (the Desktop opens through GRDB, never through Go); a CLI answer `no_key_source` shows its sentence |
+   | `dbkey.ErrCreateBusy` (only where a key is created or changed: `workspace init`, `db migrate`, recovery verbs) | exits 1 | exits 1 with Task 7's `busy` sentence | fail open | never from GRDB (Swift never creates); onboarding's `workspace init` failure shows the CLI's sentence as today's CLI-error text, and its Continue retries |
 
    `db.ErrNoKeySource` is a wiring bug, not a key state: it never offers Start
    fresh and never reads as `ErrKeyMissing`. Its sentence: "This Watchtower
@@ -187,7 +205,8 @@ this plan assumes it passes. "If the gate fails" is near the end.
       at onboarding.
     - **Format 1** as spec §5.8: JSON, PBKDF2-HMAC-SHA256 (600 000 iterations,
       32-byte salt), AES-256-GCM (12-byte nonce), the header as associated data,
-      `key_id` checked against the sidecar before the phrase is read. Readers
+      `key_id` checked against the sidecar before the phrase is read (the CLI
+      runs `UnlockPrecheck` before it prompts, Task 7). Readers
       accept 600 000–5 000 000 iterations.
     - **`mac` kind only.** `dev` (the key file moves with the folder) and
       plaintext workspaces are refused with `ErrRecoveryNotNeeded`.
@@ -197,7 +216,8 @@ this plan assumes it passes. "If the gate fails" is near the end.
       Forget once the move is done.
     - **Set aside, never orphaned.** `db start-fresh` and the stale-sidecar
       path rename `dbkey.recovery` along with `dbkey.json`, so a set-aside
-      database keeps its own recovery file.
+      database keeps its own recovery file. `db start-fresh` also renames a
+      `dbkey.dev`, so a set-aside `dev` database keeps its key file.
     - **Agents.** `db key recovery create` (prints a secret), `unlock`,
       `forget` and `db start-fresh` are refused under the agent markers
       (`refuseUnderAgent`), like `db shell --write` (O4).
@@ -210,16 +230,24 @@ this plan assumes it passes. "If the gate fails" is near the end.
 | Lane | Tasks | Kind |
 |---|---|---|
 | A — key core (Go) | 1 → 2 | Go, cgo |
-| B — openers (Go) | 3 → 4 | Go |
-| C — commands (Go) | 5 (after 1, 2, 3) → 7; 6 (after 3) | Go |
+| B — openers (Go) | 3 (after 1) → 4 | Go |
+| C — commands (Go) | 5 (after 1, 2, 3, 4) → 7; 6 (after 1, 3, 5) | Go |
 | D — packaging | 8 and 10 in parallel; 9 (Swift) in parallel, merged together with 8 | shell, Go, Swift |
 | E — Desktop | 11 (after 2) → 12 → 13 (also after 5) → 14 (also after 7) → 15 → 15b | Swift |
-| — | 16 (after 3, 4), 17 (docs, after 5, 6, 7, 13, 14, 15, 15b), 18 (manual, after 8, 9, 13, 14, 15, 15b), 19 (gate) | controller and agents |
+| — | 16 (after 3, 4), 18 (manual, after 8, 9, 13, 14, 15, 15b, 16), 17 (docs, after 5, 6, 7, 8, 9, 10, 13, 14, 15, 15b, 16, 18), 19 (gate) | controller and agents |
 
-Phases (the controller runs the phase gate after each): **P1** = 1, 3, 8, 9,
-10 (Task 3's off-darwin test after Task 1's merge). **P2** = 2, 4, 5, 11.
-**P3** = 6, 7, 12, 13, 16. **P4** = 14, 15, 15b, 17, 18 (in lane E's order;
-17 and 18 last). Then 19.
+Phases (the controller runs the phase gate after each; at most three
+implementers at a time; "after N" means after N is merged into the umbrella):
+
+- **P1** = 1, 8, 9, 10 in parallel, then 3 once 1 is merged (Task 3 needs
+  `internal/dbfile` and the real `Store` from Task 1). 8 and 9 merge together.
+- **P2** = 2 and 4 in parallel; then 5 and 11, both started only after 2 is
+  merged (on darwin `SystemKeychain` comes from Task 2), and 5 also after 4
+  (both edit `cmd/sync.go`).
+- **P3** = 6, 7, 12, 16; then 13 (after 12).
+- **P4** = 14 → 15 → 15b (lane E's order); then 18 (manual, includes the
+  by-eye `cache_size` check moved from 16); then 17 last (it records 16's
+  verdict and 18's gate results). Then 19.
 
 ---
 
@@ -232,8 +260,38 @@ Files: `internal/dbkey/{dbkey.go,sidecar.go,store.go,dev.go,lock.go,errors.go}`,
 returns nil; here rather than in Task 2 so Task 3's off-darwin test can wire the
 real store before Task 2 lands) and tests. Pure Go plus `golang.org/x/sys/unix`
 flock. No cgo in this task: the `mac` kind runs against a fake `Keychain`.
+Also:
+
+- `internal/dbfile/dbfile.go` (new leaf package, pure Go, no cgo, imports only
+  the standard library): the one header rule, used by `dbkey` (here), `db`
+  (Task 3), `db shell` (Task 6) and Stage 3. `dbkey` cannot import
+  `internal/db` (cgo SQLCipher), so the rule lives below both.
+- `internal/dbkey/dbkeytest/fake.go` (new, exported, imported by `dbkey`'s
+  external tests and by `cmd` tests in Tasks 5–7).
+- `internal/dbkey/export_test.go` (package `dbkey`): the test seams
+  (`SetLockWait`, `SetRand`, `SetNow` on a `*Store`), so the `dbkey` tests are
+  package `dbkey_test` and use `dbkeytest` without an import cycle.
 
 Interfaces (exact):
+
+- `internal/dbfile`: `type State int`, with `Absent`, `Plaintext`, `Encrypted`,
+  and `func Classify(path string) (State, error)`:
+  - a missing or zero-byte file → `Absent`;
+  - the first 16 bytes are `SQLite format 3\0` → `Plaintext`;
+  - otherwise (a non-empty file, including one shorter than 16 bytes) →
+    `Encrypted`;
+  - an unreadable file → an error.
+- `internal/dbkey/dbkeytest`: `type FakeKeychain struct` implementing
+  `dbkey.Keychain` in memory, with `func NewFakeKeychain(group string) *FakeKeychain`,
+  `func (f *FakeKeychain) FailNext(op string, err error)` (op is the method
+  name; the error is returned once), `func (f *FakeKeychain) Fail(op string, err error)`
+  (every call), `func (f *FakeKeychain) Calls() []string`,
+  `func (f *FakeKeychain) Wipe()` (drops every SE key and item: a new Mac) and
+  `func NoEntitlement() dbkey.Keychain` (a Keychain whose `AccessGroup`
+  returns `ErrNoEntitlement` and whose other methods fail the test: the `dev`
+  kind on any platform). Wrap/Unwrap are a reversible test transform keyed by
+  the SE tag (no crypto), so a wrapped blob opens only with its own SE key.
+  Task 7 adds a file-backed mode for its two-process test.
 
 - `type Kind string`; `const KindMac Kind = "mac"`, `KindDev Kind = "dev"`.
 - File names: `SidecarFile = "dbkey.json"`, `PendingFile = "dbkey.json.pending"`,
@@ -292,10 +350,11 @@ Interfaces (exact):
   A failed unwrap of a present blob (SE key gone, or a blob from another SE)
   is `ErrKeyMissing`. Only a success is cached; an error is not.
 - `func (s *Store) ForNew(dir string) ([]byte, error)` (satisfies
-  `db.KeySource`). It takes the lock, re-reads the sidecar and returns its key
-  when the sidecar is there. Otherwise it recovers a pending file (below) or runs
-  `Mint` + `Commit`. With no Keychain platform it returns `nil, nil`
-  (plaintext).
+  `db.KeySource`). With no Keychain platform (`kc == nil`) it returns
+  `nil, nil` (plaintext) **first**, before taking the lock, so nothing at all
+  is written in `dir` (spec §5.6). Otherwise it takes the lock, re-reads the
+  sidecar and returns its key when the sidecar is there; else it recovers a
+  pending file (below) or runs `Mint` + `Commit`.
 - `func (s *Store) Mint(dir string) (*Pending, error)` and
   `func (p *Pending) Key() []byte`, `func (p *Pending) Sidecar() Sidecar`,
   `func (p *Pending) Commit() error` (rename pending → sidecar, fsync the
@@ -331,30 +390,43 @@ Behaviour:
   tmp + rename + fsync).
 - **Pending recovery under the lock** (no sidecar, pending present):
   - the pending key loads (`Existing` logic) → promote it with `Commit`;
-  - it does not load and no encrypted file is in `dir` → delete the leftovers
+  - it fails with `ErrKeyMissing` and no encrypted file
+    (`dbfile.Classify` = `Encrypted`) is in `dir` → delete the leftovers
     (`DeleteSEKey`/`DeleteWrapped`, ignoring `ErrKeyMissing`), remove the
     pending file and mint fresh;
-  - it does not load and an encrypted file exists → `ErrKeyMissing` (never
-    re-key while encrypted data exists).
-- **Stale sidecar:** a sidecar whose key does not load while `dir` has no
-  database file (`watchtower.db`, `agentlog.db`, or their `-wal`) is renamed to
-  `dbkey.json.stale-<UTC stamp>`, a `dbkey.recovery` beside it is renamed to
-  `dbkey.recovery.stale-<same stamp>`, and a fresh key is minted. With any database
-  file present → `ErrKeyMissing`.
+  - it fails with `ErrKeyMissing` and an encrypted file exists →
+    `ErrKeyMissing` (never re-key while encrypted data exists);
+  - any other error (`ErrLocked`, `ErrNoEntitlement`, `ErrKeychain`, …) is
+    returned as is: nothing is deleted or minted (spec §5.2, no automatic
+    re-key; §5.4, an unentitled build never touches a `mac` workspace).
+- **Stale sidecar:** a sidecar whose key fails with `ErrKeyMissing` or
+  `ErrSidecarCorrupt` while `dir` has no database file (`watchtower.db`,
+  `agentlog.db`, or their `-wal`; any non-absent `dbfile.Classify` state
+  counts) is renamed to `dbkey.json.stale-<UTC stamp>`, a `dbkey.recovery`
+  beside it is renamed to `dbkey.recovery.stale-<same stamp>`, and a fresh key
+  is minted. With any database file present → `ErrKeyMissing`. Any other
+  error is returned as is and nothing is renamed.
 - **The lock:** blocking flock on `dir/dbkey.lock` (created 0600), polled up to
   `lockWait`; past it → `ErrCreateBusy`. `Existing` takes no lock.
 - **Buffers:** zeroed after use. The cache holds one copy per directory.
 
-Tests (`dbkey_test.go`, `store_test.go` on a `fakeKeychain` that records calls
-and can fail any op with any error):
+Tests (`dbkey_test.go`, `store_test.go`, package `dbkey_test`, on
+`dbkeytest.FakeKeychain`, which records calls and can fail any op with any
+error; every one of them runs on Linux too):
 
+- `TestClassify` (`internal/dbfile`): absent, zero bytes, plaintext, a
+  10-byte non-SQLite file, an encrypted file's first page (a fixed byte
+  string in the test, no cgo), unreadable (0000).
+- `TestFakeKeychain_WrapNeedsItsOwnSEKey` (`dbkeytest`): a blob wrapped under
+  one tag does not unwrap under another, and not after `Wipe`.
 - `TestReadSidecar_RoundTripAndRejects` (bad JSON, format 2, short key id,
   kind `x`, a malformed `restored_at`; a sidecar without `restored_at` and one
   with it both round-trip).
 - `TestForNew_MacMintsOnceAndCaches`: items created, sidecar written, the
   pending file gone, and the second call makes no Keychain call.
 - `TestForNew_DevWithoutEntitlement` (0600 modes checked).
-- `TestForNew_NoKeychainPlaintext` (`nil, nil`).
+- `TestForNew_NoKeychainPlaintext` (`nil, nil`, and `dir` is still empty:
+  no `dbkey.lock`, sidecar, pending or key file).
 - `TestForNew_TwoRacersOneKey`: two goroutines with separate `Store`s on one dir
   get equal keys, and one `CreateSEKey` call in total.
 - `TestForNew_TwoProcessesOneKey`: re-exec through `TestMain` helper mode with
@@ -367,10 +439,17 @@ and can fail any op with any error):
   - pending + SE key + wrapped (promoted);
   - pending + an encrypted `watchtower.db` with the key gone (`ErrKeyMissing`, nothing deleted);
   - `dev` pending + `dbkey.dev` (promoted);
-  - `dev` pending with no key file.
+  - `dev` pending with no key file;
+  - `locked`: pending + `GetWrapped` failing `ErrLocked` → `ErrLocked`,
+    nothing deleted, the pending file kept, no mint;
+  - `no_entitlement`: a `mac` pending on a store built on
+    `dbkeytest.NoEntitlement()` → `ErrNoEntitlement`, nothing deleted, no
+    `dev` key minted.
 - `TestForNew_StaleSidecarWithoutFiles` (set aside with its recovery file,
-  re-minted) and
-  `TestForNew_StaleSidecarWithDatabaseRefuses`.
+  re-minted),
+  `TestForNew_StaleSidecarWithDatabaseRefuses` and
+  `TestForNew_StaleSidecarOtherErrorsLeaveIt` (`ErrLocked`,
+  `ErrNoEntitlement`, an `OSStatusError`: returned as is, nothing renamed).
 - `TestExisting_Errors`, table:
   - no sidecar → `ErrKeyMissing`;
   - `mac` on a store whose `AccessGroup` fails → `ErrNoEntitlement`, and no
@@ -393,9 +472,10 @@ and can fail any op with any error):
 - `TestExisting_MacSidecarWithoutKeychain`: `NewStore(nil)` on a `mac` sidecar
   → `ErrNoEntitlement`.
 
-Commands: `go test ./internal/dbkey`, `make lint-diff`.
-Contracts: none yet. `db.KeySource` (Task 3) is satisfied by method set: name
-and signature are fixed here and in Task 3.
+Commands: `go test ./internal/dbfile ./internal/dbkey/...`, `make lint-diff`.
+Contracts: `internal/dbfile` (Tasks 3, 6, Stage 3) and `dbkeytest` (Tasks 5,
+7). `db.KeySource` (Task 3) is satisfied by method set: name and signature are
+fixed here and in Task 3.
 
 ## Task 2: `internal/dbkey` — the darwin Keychain and Secure Enclave backend
 
@@ -480,10 +560,14 @@ Tests:
   3. Wrap fresh with the public key and unwrap again.
 
   `-update` regenerates the fixture from random bytes:
-  `{private_key_x963_hex, wrapped_hex, db_key_hex, sidecar}`. The test functions
+  `{service, se_tag_prefix, private_key_x963_hex, wrapped_hex, db_key_hex, sidecar}`
+  (`service` and `se_tag_prefix` are the item names, spec §10's "fixture test
+  on item names"). The test functions
   run the same wrap/unwrap C helpers the backend uses, with the key reference
   injected.
 - `TestWrapBlobShape`: the blob length equals 65 (ephemeral point) + 32 + 16 (GCM tag).
+- `TestECIESFixture_ItemNames` (pure, all platforms): the fixture's `service`
+  equals `Service` and `se_tag_prefix` equals `SETagPrefix`.
 
 Commands: `go test ./internal/dbkey` (macOS); `GOOS=linux go vet ./internal/dbkey`
 (cross-vet; the Go Build (Linux) CI job builds it for real); `make lint-diff`.
@@ -491,11 +575,10 @@ Contracts: the fixture is the Go↔Swift contract (Task 11 reads it).
 
 ## Task 3: `internal/db` — keyed openers
 
-Depends on: none for everything but its last test. `db` defines the interface,
-and `dbkey` satisfies it by method set. The off-darwin test
-(`TestOpen_NewWorkspacePlaintextOffDarwin`, below) wires the real `dbkey.Store`,
-so it is written last, after the controller has merged Task 1 into the umbrella
-and the implementer has merged the umbrella in (both are in P1).
+Depends on: Task 1 (`internal/dbfile`, and the real `dbkey.Store` for the
+off-darwin test). `db` defines the `KeySource` interface, and `dbkey`
+satisfies it by method set; `db` imports only `internal/dbfile`, never
+`internal/dbkey` (its tests may).
 
 Files: `internal/db/keying.go` (new), `internal/db/export.go` (new, the Stage 3
 seam), `internal/db/db.go`, `internal/db/schema_upgrade.go`,
@@ -505,17 +588,15 @@ seam), `internal/db/db.go`, `internal/db/schema_upgrade.go`,
 
 Interfaces (exact):
 
-- `type FileState int`, with `FileAbsent`, `FilePlaintext`, `FileEncrypted`, and
-  `func ClassifyFile(path string) (FileState, error)`:
-  - a missing or zero-byte file → `FileAbsent`;
-  - the first 16 bytes are `SQLite format 3\0` → `FilePlaintext`;
-  - otherwise → `FileEncrypted`;
-  - an unreadable file → an error.
+- The header rule is `dbfile.Classify` (Task 1); `db` has no copy of it.
 - `type KeySource interface { Existing(dir string) ([]byte, error); ForNew(dir string) ([]byte, error) }`
-  and `func SetKeySource(ks KeySource)` (process-wide, set once by `cmd`;
-  `nil` = Stage 1 behaviour).
+  and `func SetKeySource(ks KeySource) (previous KeySource)` (process-wide, set
+  by `cmd`; `nil` = Stage 1 behaviour; the returned previous source lets a test
+  helper restore it).
 - `var ErrWrongKey = errors.New(...)`: a key was found, and the engine says
   `file is not a database` (`SQLITE_NOTADB`) on the first read.
+- `var ErrNoKeySource = errors.New(...)`: an encrypted file met with no key
+  source installed. It wraps no other sentinel (Decision 9).
 - `type SidecarOption func(*sidecarOpts)` and `func Keyed() SidecarOption`.
   `OpenSidecar(path string, migrations fs.FS, opts ...SidecarOption)`. Only
   `agentlogdb.Open` passes `db.Keyed()`. `internal/hub/state` stays unkeyed
@@ -539,7 +620,7 @@ Behaviour:
 
 - **One resolver, `keyFor(dbPath string, create bool) (func() ([]byte, error), error)`.**
   - `:memory:` → none.
-  - `ClassifyFile`:
+  - `dbfile.Classify`:
     - plaintext → none;
     - encrypted → `Existing(dir)` as the connector's `Key`. No `KeySource` →
       `db.ErrNoKeySource` ("this build cannot open encrypted databases"), its
@@ -557,12 +638,14 @@ Behaviour:
   A keyed connection whose first statement fails `SQLITE_NOTADB` becomes
   `ErrWrongKey`.
 - **Seeding:** `seedNewFileHook` (test template clones) runs before
-  classification, so seeded test databases stay plaintext.
+  classification, so seeded test databases stay plaintext. A test that needs
+  a new keyed file calls `LeaveTestFileUnseeded(path)` first (Global
+  Constraints, "`cmd` tests and keys").
 
 Tests (`internal/db/keying_test.go`, with a fake `KeySource` that counts calls):
 
-- `TestClassifyFile`: absent, zero bytes, plaintext, an encrypted file (made with
-  the fixed test key), unreadable (0000).
+- `TestClassify_EncryptedSQLCipherFile` (`internal/db`, cgo): a real file
+  encrypted with the fixed test key classifies `dbfile.Encrypted`.
 - `TestOpen_NewFileKeyedWhenSourceSet`: no `SQLite format 3` header; reopens;
   `ForNew` called once, then `Existing`.
 - `TestOpen_NoSourceStaysPlaintext`: Stage 1 behaviour, and every existing test
@@ -606,18 +689,20 @@ Tests (`internal/db/keying_test.go`, with a fake `KeySource` that counts calls):
   test key) with a copied `mac` sidecar fails `OpenExisting` with
   `errors.Is(err, dbkey.ErrNoEntitlement)`.
 
-  Where it runs: only on CI's **Go (linux/arm64)** job (`go-linux-arm64`,
-  always `ubuntu-24.04-arm`). This task adds `./internal/db` and
-  `./internal/dbkey` to that job's test step as
-  `go test ./internal/db ./internal/dbkey -run 'OffDarwin|TestAttrs_|TestReadSidecar|TestForNew_NoKeychain|TestExisting_MacSidecarWithoutKeychain'`.
-  The Go Test shards cannot carry it: they run on the owner's Mac while it
-  serves CI. **Go Build (Linux)** only builds and vets. The cgo SQLCipher build
-  cannot cross-compile, so it does not run on the dev Mac either. Locally the
-  task runs `GOOS=linux go vet ./internal/dbkey` and the all-platform twin
-  above; the gate names the Linux job as CI-only (Task 19).
+  Where it runs: CI's **Go (linux/arm64)** job (`go-linux-arm64`, always
+  `ubuntu-24.04-arm`) is the one job guaranteed to run it. This task adds a
+  step to that job:
+  `go test ./internal/dbfile ./internal/db ./internal/dbkey/... -run 'OffDarwin|TestClassify|TestAttrs_|TestECIESFixture_ItemNames|TestReadSidecar|TestForNew_NoKeychain|TestExisting_MacSidecarWithoutKeychain'`.
+  The Go Test shards run it too whenever they fall back to `ubuntu-24.04`,
+  and the race pass always does, but neither is guaranteed to be on Linux for
+  a given PR. **Go Build (Linux)** only builds and vets. The cgo SQLCipher
+  build cannot cross-compile, so it does not run on the dev Mac either.
+  Locally the task runs `GOOS=linux go vet ./internal/dbfile ./internal/dbkey/...`
+  and the all-platform twin above; the gate names the Linux job as CI-only
+  (Task 19).
 
 Commands: `go test ./internal/db/... ./internal/agentlogdb ./internal/hub/state`,
-`GOOS=linux go vet ./internal/dbkey`, `make lint-diff`.
+`GOOS=linux go vet ./internal/dbfile ./internal/dbkey/...`, `make lint-diff`.
 Contracts: `db.KeySource` (Task 1 implements it); the `OpenSidecar` signature
 (callers in `agentlogdb` and `hub/state`); `db.VerifyKey` (Task 7);
 `db.ExportEncrypted`/`db.VerifyCopy` (Task 16, Stage 3).
@@ -636,7 +721,8 @@ Interfaces:
   from the file's size when the connection opens).
 - `func (db *DB) SetCacheBudget(b CacheBudget)`: stored on the connector and
   re-applied by `pragmaConnector.Connect` on every new connection, like
-  `SetBusyTimeout`.
+  `SetBusyTimeout`. `func (db *DB) CacheBudget() CacheBudget` reads it back
+  (for the daemon test).
 
 Behaviour:
 
@@ -657,32 +743,57 @@ Tests:
 - `TestCacheBudget_SurvivesIdleClose` (drop the pool connection, then reopen).
 - `TestCacheBudget_HooksDefault` (`OpenExisting` on a keyed file gives the
   engine default).
+- `TestSyncDaemon_SetsDaemonCacheBudget` (`cmd`, through the harness the
+  existing `TestSyncDaemon_*` tests use): after `runSyncDaemon`'s setup the
+  handle's `CacheBudget()` is `db.CacheDaemon` (spec §5.5's daemon row).
 
 Commands: `go test ./internal/db/...`, `go test ./cmd -run 'TestSyncDaemon'`,
 `make lint-diff`.
-Contracts: none outside `db`.
+Contracts: none outside `db`. Task 5 also edits `cmd/sync.go` and starts after
+this task is merged.
 
 ## Task 5: `cmd` wiring — key source, errors per caller, `db key status`, `db start-fresh`
 
-Depends on: Task 1, Task 2, Task 3.
+Depends on: Task 1, Task 2, Task 3, Task 4 (both edit `cmd/sync.go`; this task
+starts after Task 4 is merged).
 
 Files: `cmd/root.go`, `cmd/dbkey_errors.go` (new), `cmd/db_key.go` (new),
 `cmd/db_start_fresh.go` (new), `cmd/sync.go`, `cmd/workspace.go` (check only),
-tests.
+`cmd/keystore_test_helpers_test.go` (new: `withTestKeyStore`),
+`cmd/testdata/key_error_sentences.json` (new), tests.
 
 Behaviour:
 
-- **Wiring.** At process start, `cmd` installs
-  `db.SetKeySource(dbkey.NewStore(dbkey.SystemKeychain()))` (in the root's
-  `PersistentPreRunE` path before any open, and in `lookupRunTrigger`'s path).
-  `internal/*` tests never install it, so they stay plaintext.
+- **Wiring.** `cmd` installs the key source in `cobra.OnInitialize`, next to
+  `wireAIConsent` (`cmd/root.go`'s `init`), through one function
+  `wireKeySource()` that calls `db.SetKeySource(keyStore())`, where
+  `var keyStore = func() *dbkey.Store` returns one process-wide
+  `dbkey.NewStore(dbkey.SystemKeychain())`. `OnInitialize` runs for every
+  command, including the ones whose own `PersistentPreRunE` replaces the
+  root's (`db compact`, `diagnostics`, `ai*`, `code`, `guide`, `policy`,
+  `extract-pdf`, `mcp`, `session-host`, …), and before `lookupRunTrigger`'s
+  first open. `db key status` reads `keyStore().Status`. `internal/*` tests
+  never install it, so they stay plaintext.
+- **Test seam.** `withTestKeyStore(t *testing.T, s *dbkey.Store)` replaces
+  `keyStore`, calls `db.SetKeySource(s)` and restores both in `t.Cleanup`
+  (also on failure). `withTestKeyStore(t, nil)` means "no key source". Tests
+  using it never call `t.Parallel()`. A `dev` store is
+  `dbkey.NewStore(dbkeytest.NoEntitlement())`; a `mac` store is
+  `dbkey.NewStore(dbkeytest.NewFakeKeychain("test.group"))`. No `cmd` test
+  depends on the real Keychain, so every one passes on Linux.
 - **Messages.** `cmd/dbkey_errors.go` holds `func explainKeyError(err error) (msg string, ok bool)`,
-  one sentence per error, used by every command that opens the database:
+  one sentence per error, used by every command that opens the database. The
+  sentences are also written, keyed by the sentinel's name, to
+  `cmd/testdata/key_error_sentences.json`
+  (`{"ErrLocked":"…","ErrKeyMissing":"…",…}`, `<n>` standing for the
+  status), which a Go test pins and Task 13's Swift test reads:
   - `ErrLocked`: "Watchtower's database key is not available until you log in once after a restart."
   - `ErrKeyMissing`, `ErrWrongKey`: "Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh)."
   - `ErrNoEntitlement`: "This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace." (spec §5.4)
-  - `ErrKeychain` and `ErrSidecarCorrupt`: the sentence plus the OSStatus.
-  - `db.ErrNoKeySource`: "This Watchtower build can't open encrypted databases. Use the installed app's watchtower command." (Decision 9).
+  - `ErrKeychain`: "Watchtower couldn't read its database key. (OSStatus <n>)" (§8.1's title, plus the status).
+  - `ErrSidecarCorrupt`: "Watchtower couldn't read its database key. Its key file (dbkey.json) is damaged."
+  - `ErrCreateBusy`: "Another Watchtower process is changing the database key. Try again in a moment."
+  - `db.ErrNoKeySource` (key `ErrNoKeySource`): "This Watchtower build can't open encrypted databases. Use the installed app's watchtower command." (Decision 9).
 
   The commands exit 1. The root's error printer wraps through it.
 - **Daemon** (`cmd/sync.go`, daemon branch, before `runSyncDaemon`): on
@@ -716,9 +827,11 @@ Behaviour:
   - "not encrypted (created before encryption)";
   - "not encrypted (this platform has no keychain)".
 
-  Other Keychain lines: "locked until you log in after a restart", "key
-  missing — this Mac cannot unlock the database", "not available in this
-  build", "error (OSStatus N)".
+  Other Keychain lines, one per `Status.Keychain` value: `locked` "locked
+  until you log in after a restart", `missing` "key missing — this Mac cannot
+  unlock the database", `no_entitlement` "not available in this build",
+  `unsupported` "not available on this platform", `corrupt` "damaged key file
+  (dbkey.json)", `error` "error (OSStatus N)".
 
   **Other keys** (spec §11, no prune in v1), one more line when
   `Status.OtherKeys` is not empty: "Other Watchtower keys in this Mac's
@@ -735,20 +848,36 @@ Behaviour:
   - Refused unless the workspace database fails with `ErrKeyMissing` or
     `ErrWrongKey`, so a good, locked or wrong-build database is never set
     aside. Refused while the daemon pid is alive.
-  - Renames `watchtower.db`, its `-wal`/`-shm`, `agentlog.db*`, `dbkey.json`
-    and `dbkey.recovery` (when present) to `<name>.unreadable-<UTC stamp>` in
-    the same directory, so the set-aside database keeps the recovery file that
-    opens it. Never deletes.
+  - Renames `watchtower.db`, its `-wal`/`-shm`, `agentlog.db*`, `dbkey.json`,
+    and `dbkey.recovery` and `dbkey.dev` (when present) to
+    `<name>.unreadable-<UTC stamp>` in the same directory, so the set-aside
+    database keeps the recovery file or `dev` key file that opens it. Never
+    deletes.
   - Final JSON line: `{"ok":true,"set_aside":["…"]}`, with names only, no
-    paths.
+    paths. A refusal exits 1, and with `--json` its final line is Task 7's
+    shape `{"ok":false,"error":"<code>","message":"<sentence>"}`:
+    - `not_needed`: the database opens (or is plaintext): "This database opens on this Mac. Start fresh is only for a database this Mac can't unlock.";
+    - `locked`, `no_entitlement`, `keychain`, `no_key_source`: the open failed
+      with that error; the Task 5 sentence;
+    - `daemon_running`: "Watchtower's background sync is running. Stop it (watchtower sync stop) and try again.";
+    - `refused_under_agent`: the `refuseUnderAgent` sentence.
 - **`workspace init` and `db migrate`** create the key through `db.Open` (Task 3).
   BACKUP-01's three entry points are untouched. Verified by re-running the
   guards.
 
-Tests:
+Tests (every one builds its workspace per Global Constraints "`cmd` tests and
+keys": unseeded or explicitly encrypted files, a store through
+`withTestKeyStore`):
 
-- `TestRoot_InstallsKeySource`, `TestExplainKeyError_EachSentinel` (with
-  `db.ErrNoKeySource`: its own sentence, and not the key-missing one).
+- `TestRoot_InstallsKeySource` (the source is installed for a root command
+  and for a command with its own no-op `PersistentPreRunE`),
+  `TestExplainKeyError_EachSentinel` (with `db.ErrNoKeySource`: its own
+  sentence, and not the key-missing one; every sentence equals its entry in
+  `cmd/testdata/key_error_sentences.json`).
+- `TestDBCompact_OpensEncryptedDevWorkspace` and
+  `TestDiagnostics_OpensEncryptedDevWorkspace`: both commands (which replace
+  the root's `PersistentPreRunE`) open an encrypted `dev` workspace through
+  the key source installed by `OnInitialize`.
 - `TestSyncDaemon_LockedRetriesThenRuns` (fake source: locked twice, then OK;
   injected retry interval; one log line), `TestSyncDaemon_KeyMissingExits1`,
   `TestSyncDaemon_NoKeySourceExits1` (no retry).
@@ -761,29 +890,37 @@ Tests:
 - `TestHooks_KeyUnavailableFailOpen` (above).
 - `TestDBKeyStatus_TextAndJSON`, one case per state, with golden lines.
 - `TestDBKeyStatus_NoKeyBytesInOutput`: the dev key's hex and base64 never appear.
-- `TestDBKeyStatus_OtherKeys`: the fake source's `Status` with two other keys
-  (one set aside) → the text line with "2 (1 from a database set aside here)"
-  and the JSON `other_keys` array; none → no line and `"other_keys":[]`.
-- `TestStartFresh_SetsAsideOnKeyMissing`, `TestStartFresh_RefusesHealthyLockedOrWrongBuild`,
-  `TestStartFresh_RefusedUnderAgent`, `TestStartFresh_RefusedWhileDaemonRuns`,
-  `TestStartFresh_NeverDeletes`, `TestStartFresh_SetsAsideRecoveryFile`.
-- `TestWorkspaceInit_NewWorkspaceEncryptedDev`: `go test` has no entitlement,
-  so the file is `dev`-keyed, with sidecar kind `dev` and `dbkey.dev` 0600.
+- `TestDBKeyStatus_OtherKeys`: a `mac` store on a `dbkeytest.FakeKeychain`
+  holding two other keys (one named by a `dbkey.json.unreadable-<stamp>`) →
+  the text line with "2 (1 from a database set aside here)" and the JSON
+  `other_keys` array; none → no line and `"other_keys":[]`.
+- `TestStartFresh_SetsAsideOnKeyMissing`, `TestStartFresh_RefusesHealthyLockedOrWrongBuild`
+  (codes `not_needed`, `locked`, `no_entitlement`),
+  `TestStartFresh_RefusedUnderAgent`, `TestStartFresh_RefusedWhileDaemonRuns`
+  (`daemon_running`), `TestStartFresh_NeverDeletes`,
+  `TestStartFresh_SetsAsideRecoveryFile`, `TestStartFresh_SetsAsideDevKeyFile`,
+  `TestStartFresh_JSONErrorLine` (every refusal's `--json` line decodes with
+  `ok:false`, its code and its sentence).
+- `TestWorkspaceInit_NewWorkspaceEncryptedDev`: with the `dev` store
+  (`dbkeytest.NoEntitlement()`) and unseeded files, the new file is
+  `dev`-keyed, with sidecar kind `dev` and `dbkey.dev` 0600. Runs on Linux too.
 - `TestDBMigrate_NoWorkspaceCreatesNothing`: no key and no file on a fresh
   config.
 - BACKUP-01 guards and DIAG-01's `TestDIAG01_NoNamesOrText` re-run unchanged.
   Add `TestDiagnostics_KeyErrorIsAnOpenFailure`: a key error reads as the
   existing partial or unreadable state, and no path or sentence leaks.
 
-Commands: `go test ./cmd -run 'TestRoot_|TestExplainKeyError|TestSyncDaemon_|TestHooks_KeyUnavailable|TestMCP_KeyErrors|TestDBKeyStatus|TestStartFresh|TestWorkspaceInit|TestDBMigrate|TestBackup01|TestDIAG01|TestDiagnostics_'`
-(targeted: `go test ./cmd` is heavy), `go test ./internal/dbkey ./internal/db`, `make lint-diff`.
+Commands: `go test ./cmd -run 'TestRoot_|TestExplainKeyError|TestSyncDaemon_|TestHooks_KeyUnavailable|TestMCP_KeyErrors|TestDBKeyStatus|TestStartFresh|TestWorkspaceInit|TestDBMigrate|TestBackup01|TestDIAG01|TestDiagnostics_|TestDBCompact_'`
+(targeted: `go test ./cmd` is heavy), `go test ./internal/dbkey/... ./internal/db`, `make lint-diff`.
 Contracts: the `db key status --json` keys (`other_keys` included; Task 7 adds
-`recovery`, `recovery_created_at` and `restored_at`), the `db start-fresh --json` keys, and the sentences
-(Task 13's Swift copy matches them).
+`recovery`, `recovery_created_at` and `restored_at`), the `db start-fresh --json`
+lines (success and error), `cmd/testdata/key_error_sentences.json` (Task 13's
+Swift test reads it), and `withTestKeyStore` (Tasks 6, 7).
 
 ## Task 6: `watchtower db shell`
 
-Depends on: Task 3.
+Depends on: Task 1, Task 3, Task 5 (`dev` keys, the key wiring and
+`withTestKeyStore`, the sentences).
 
 Files: `internal/dbshell/{split.go,dot.go,format.go}` (pure), `cmd/db_shell.go`.
 
@@ -797,7 +934,7 @@ Behaviour:
 - **Opening:**
   - the workspace database: `db.OpenExisting` (`query_only`), or `OpenExistingRW`
     with `--write`;
-  - `--file PATH`: `ClassifyFile`:
+  - `--file PATH`: `dbfile.Classify`:
     - plaintext → open it;
     - encrypted with a `dbkey.json` beside it → open with that sidecar's key;
     - encrypted with no sidecar → refused: "this file is encrypted and has no
@@ -823,7 +960,8 @@ Tests:
   trailing statement with no `;`), `TestDot_Commands`,
   `TestFormat_TableTSVJSON` (golden), `TestFormat_BlobAndNull`.
 - `cmd`:
-  - `TestDBShell_CommandJSON` (`-c` on an encrypted dev workspace);
+  - `TestDBShell_CommandJSON` (`-c` on an encrypted `dev` workspace: the
+    `dev` store through `withTestKeyStore`, files left unseeded);
   - `TestDBShell_ReadOnlyRefusesWrite` (a write without `--write` fails with
     `attempt to write a readonly database`);
   - `TestDBShell_WriteRefusedUnderAgent`, `TestDBShell_WriteAllowedPlainTerminal`;
@@ -840,6 +978,7 @@ Contracts: none.
 Depends on: Task 1, Task 3, Task 5.
 
 Files: `internal/dbkey/{recovery.go,phrase.go,recovery_test.go,phrase_test.go}`,
+`internal/dbkey/dbkeytest/fake.go` (the file-backed mode),
 `internal/dbkey/testdata/recovery_fixture.json`, `cmd/db_key_recovery.go`,
 `cmd/db_key.go` (the status lines), `cmd/testdata/recovery_answers/*.json`
 (golden JSON lines Task 14 decodes), tests.
@@ -878,36 +1017,46 @@ Interfaces (exact):
 - `func (s *Store) Unlock(dir string, phrase []byte, verify func(key []byte) error) (UnlockResult, error)`,
   with `type UnlockResult struct { AlreadyUnlocked bool; SidecarWritten bool }`.
   `cmd` passes `func(k []byte) error { return db.VerifyKey(<dir>/watchtower.db, k) }`.
-- `Status` gains `Recovery string` (`present`, `absent`, `corrupt`,
-  `other_key`) and `RecoveryCreatedAt string`, from `ReadRecovery` plus the
-  `key_id` check. Never the phrase or the ciphertext.
+- `func (s *Store) UnlockPrecheck(dir string) (UnlockResult, error)`: steps
+  1–5 below, read-only and without the lock, so the CLI learns about a
+  missing, damaged or foreign recovery file (and "not needed", "already
+  unlocked") **before** it asks for the phrase (spec §5.8: "`key_id` …
+  checked before the phrase is asked for"). `Unlock` runs every step again
+  under the lock.
+- `Status` gains `Recovery string` (`ready`, `absent`, `corrupt`,
+  `other_key`: the same words as the fixture's `want` and Swift's
+  `RecoveryFileState`), `RecoveryCreatedAt string` and `RestoredAt string`
+  (copied from the sidecar), from `ReadRecovery` plus the `key_id` check.
+  Never the phrase or the ciphertext.
 
 Unlock behaviour (spec §5.8), under the `dbkey.lock` flock (`lockWait`, then
 `ErrCreateBusy`):
 
-1. `AccessGroup()` fails → `ErrNoEntitlement`, with no other Keychain call.
-2. A sidecar of kind `dev`, or a plaintext `watchtower.db` →
-   `ErrRecoveryNotNeeded`.
+1. A sidecar of kind `dev`, or a plaintext `watchtower.db` →
+   `ErrRecoveryNotNeeded` (files only, so an unsigned CLI on a `dev`
+   workspace hears "not needed", not "locked to the signed app").
+2. `AccessGroup()` fails → `ErrNoEntitlement`, with no other Keychain call.
 3. `Existing(dir)` succeeds → `{AlreadyUnlocked: true}`; nothing is read or
    written.
-4. `NormalizePhrase` (→ `ErrNotAPhrase`), then `ReadRecovery`.
+4. `ReadRecovery` (→ `ErrRecoveryMissing`, `ErrRecoveryCorrupt`).
 5. The sidecar exists and its `key_id` differs → `ErrRecoveryOtherKey`. No
-   sidecar → the recovery file's `key_id` is used, and step 7 must pass.
-6. PBKDF2, AES-GCM open with the AAD. Failure → `ErrRecoveryPhrase`.
-7. `verify(key)` fails → `ErrRecoveryOtherKey` ("the recovery file does not
+   sidecar → the recovery file's `key_id` is used, and step 8 must pass.
+6. `NormalizePhrase` (→ `ErrNotAPhrase`).
+7. PBKDF2, AES-GCM open with the AAD. Failure → `ErrRecoveryPhrase`.
+8. `verify(key)` fails → `ErrRecoveryOtherKey` ("the recovery file does not
    open this database"). Nothing has been written yet.
-8. `DeleteSEKey`/`DeleteWrapped` for this `key_id`, ignoring `ErrKeyMissing`
+9. `DeleteSEKey`/`DeleteWrapped` for this `key_id`, ignoring `ErrKeyMissing`
    (a crashed earlier attempt), then `CreateSEKey`, `Wrap`, `AddWrapped`. An
    error here deletes what this attempt made and returns the error
    (`ErrLocked` stays `ErrLocked`).
-9. Write the sidecar (`format`, `key_id`, `kind: mac`, the old `created_at` or
-   now when it was missing, `restored_at` = now) by temp file + rename +
-   fsync. Clear the cache and re-read through `Existing` as the last check.
-10. `dbkey.recovery` is left in place. Buffers (phrase, derived key, DB key)
+10. Write the sidecar (`format`, `key_id`, `kind: mac`, the old `created_at` or
+    now when it was missing, `restored_at` = now) by temp file + rename +
+    fsync. Clear the cache and re-read through `Existing` as the last check.
+11. `dbkey.recovery` is left in place. Buffers (phrase, derived key, DB key)
     are zeroed.
 
 Crash states, each recognisable and repaired by re-running unlock: nothing
-made; an SE key only (step 8 deletes it); both items but the old sidecar (step
+made; an SE key only (step 9 deletes it); both items but the old sidecar (step
 3 sees the key load: already unlocked, the cosmetic `restored_at` is not
 written); a `dbkey.json.tmp` left over (removed on the next write).
 
@@ -920,10 +1069,12 @@ CLI (`cmd/db_key_recovery.go`), under `watchtower db key recovery`:
   file." `--json` final line:
   `{"ok":true,"phrase":"ABCD-…","created_at":"…","replaced":false}`.
 - `forget [--json]`: `{"ok":true,"removed":true}`.
-- `unlock [--phrase-stdin] [--json]`: the phrase from one stdin line with
-  `--phrase-stdin`, else from the TTY with no echo (`golang.org/x/term`), else
-  refused ("enter the phrase on a terminal, or pass --phrase-stdin"). There is
-  no flag that takes the phrase. `{"ok":true,"already_unlocked":false}`. The
+- `unlock [--phrase-stdin] [--json]`: first `UnlockPrecheck`; an error exits
+  with its code and the phrase is never read, and `AlreadyUnlocked` answers
+  at once. Only then the phrase: from one stdin line with `--phrase-stdin`,
+  else from the TTY with no echo (`golang.org/x/term`), else refused ("enter
+  the phrase on a terminal, or pass --phrase-stdin"). There is no flag that
+  takes the phrase. `{"ok":true,"already_unlocked":false}`. The
   text ends with "Unlocked. Your accounts keep working; pair your iPhone again.
   Your recovery phrase still works with copies of this folder: once you've
   moved, make a new one or forget it."
@@ -948,8 +1099,10 @@ CLI (`cmd/db_key_recovery.go`), under `watchtower db key recovery`:
   Mac 2026-12-15 from a recovery phrase" when `restored_at` is set. `--json`
   gains `"recovery"`, `"recovery_created_at"` and `"restored_at"`.
 
-Tests (`internal/dbkey`, on the `fakeKeychain` from Task 1, which gains a
-file-backed mode for the two-process test):
+Tests (`internal/dbkey`, package `dbkey_test`, on `dbkeytest.FakeKeychain`
+from Task 1, which gains a file-backed mode for the two-process test:
+`func NewFileFakeKeychain(path, group string) *FakeKeychain`, its state in one
+JSON file guarded by the caller's lock):
 
 - `TestPhrase_FormatAndNormalize`: format and length, the reader used,
   lowercase and spaces accepted, `0`, `1`, `8`, `9`, 23 and 25 characters →
@@ -982,8 +1135,16 @@ file-backed mode for the two-process test):
   `TestUnlock_CorruptFile`, `TestUnlock_OtherKeyID`, `TestUnlock_VerifyFails`:
   each returns its error, and the fake records no Keychain write and the files
   are unchanged.
+- `TestUnlock_FileCheckedBeforePhrase`: a missing, corrupt or other-key
+  recovery file with a malformed phrase returns the file's error, not
+  `ErrNotAPhrase`.
+- `TestUnlockPrecheck_StepsOneToFive`: each of steps 1–5's outcomes, no lock
+  file is created, no Keychain call beyond `AccessGroup` and `Existing`'s
+  reads.
 - `TestUnlock_AlreadyUnlocked` (no write, the recovery file not even read).
-- `TestUnlock_NotNeededForDevAndPlaintext`.
+- `TestUnlock_NotNeededForDevAndPlaintext` (also on a store built on
+  `dbkeytest.NoEntitlement()`: still `ErrRecoveryNotNeeded`, not
+  `ErrNoEntitlement`).
 - `TestUnlock_NoEntitlementMakesNoCall`.
 - `TestUnlock_SidecarMissing`: the sidecar is written from the recovery file's
   `key_id` only after `verify` passes; with `verify` failing, nothing is written.
@@ -998,8 +1159,9 @@ file-backed mode for the two-process test):
 - `TestUnlock_LockBusy` → `ErrCreateBusy`.
 - `TestUnlock_ZeroesBuffers` (the phrase slice passed in is zeroed on return,
   on success and on error).
-- `TestStatus_Recovery`: one case per `Recovery` value; no phrase or
-  ciphertext in any field.
+- `TestStatus_Recovery`: one case per `Recovery` value (`ready`, `absent`,
+  `corrupt`, `other_key`); `RestoredAt` copied from a sidecar that has it and
+  empty without; no phrase or ciphertext in any field.
 
 Tests (`cmd`):
 
@@ -1007,13 +1169,19 @@ Tests (`cmd`):
 - `TestDBKeyRecovery_UnlockReadsStdinOnly`: `--phrase-stdin` works; no TTY and
   no flag → refused; the command has no flag that takes a phrase (checked on
   the cobra flag set).
+- `TestDBKeyRecovery_ChecksFileBeforePrompt`: with no recovery file (and with
+  a damaged one, and one for another key) `unlock --phrase-stdin` exits with
+  `recovery_missing` / `recovery_corrupt` / `other_key` and reads nothing from
+  stdin (a recording reader).
 - `TestDBKeyRecovery_PhraseNeverLogged`: a log-writer canary over create and
   unlock (success and wrong phrase); the phrase appears only on create's stdout.
 - `TestDBKeyRecovery_JSONGoldens`: every success line and every error code
   matches `cmd/testdata/recovery_answers/*.json`.
-- `TestDBKeyRecovery_UnlockEndToEnd`: a `t.TempDir()` workspace with a `mac`
-  sidecar on the fake key source, an encrypted `watchtower.db`, create, wipe
-  the fake Keychain, unlock, then `db.Open` reads the rows.
+- `TestDBKeyRecovery_UnlockEndToEnd`: a `t.TempDir()` workspace (files left
+  unseeded) with a `mac` store on a `dbkeytest.FakeKeychain` through
+  `withTestKeyStore`, `workspace init` makes the encrypted `watchtower.db`,
+  create, `Wipe` the fake Keychain, a fresh store on the same fake, unlock,
+  then `db.Open` reads the rows.
 - `TestDBKeyStatus_RecoveryLines`.
 
 Commands: `go test ./internal/dbkey ./internal/db`,
@@ -1033,6 +1201,7 @@ Files:
 - `scripts/build-app.sh` (new block `cli-helper`, plus the `app-codesign`,
   `provision-profile-check` and `cli-zip` blocks);
 - `scripts/WatchtowerCLI-Info.plist.in` (new);
+- `scripts/WatchtowerCLI.entitlements` (new);
 - `scripts/install.sh`;
 - `scripts/tests/test-build-app-cli-helper.sh` (new), and updates to
   `test-build-app-cloud.sh` and `test-build-app-relay.sh`.
@@ -1098,7 +1267,8 @@ Depends on: none (the layout is fixed by Decision 6). Merged together with Task 
 Files: `WatchtowerDesktop/Sources/WatchtowerCore/Utilities/CLIBinaryStore.swift`,
 `WatchtowerDesktop/Sources/WatchtowerCore/Utilities/Constants.swift`,
 `WatchtowerDesktop/Sources/App/AppState.swift` (the `bundledCLIPath` call site),
-tests in `Tests/Core`.
+tests in `Tests/CLIBinaryStoreTests.swift` and
+`Tests/Core/ConstantsBundledCLITests.swift`.
 
 Interfaces:
 
@@ -1138,8 +1308,8 @@ Behaviour:
   `embedded.provisionprofile`.
 - **`syncOCRHelper`:** unchanged (a file next to the symlink).
 
-Tests (`Tests/Core/CLIBinaryStoreTests`, extended, on fixture bundles in a temp
-dir):
+Tests (`WatchtowerDesktop/Tests/CLIBinaryStoreTests.swift`, app test target,
+extended, on fixture bundles in a temp dir):
 
 - `testSyncCopiesBundleAndLinks`.
 - `testSyncReplacesLegacyRegularFile`.
@@ -1150,8 +1320,12 @@ dir):
 - `testInstalledPathRejectsModifiedInnerFile` (the TOCTOU case).
 - `testCacheMissesOnCodeResourcesChange`.
 - `testNoBundledCLIIgnoresStore`.
+- `ConstantsBundledCLITests` (new, `Tests/Core/ConstantsBundledCLITests.swift`,
+  beside the existing `Constants*Tests`): `bundledCLIBundlePath()` is the
+  helper bundle when it exists and nil when not; `bundledCLIPath()` is its
+  inner executable; both nil under `swift test`.
 
-Commands: `make test-swift FILTER='CLIBinaryStoreTests|ConstantsTests'`,
+Commands: `make test-swift FILTER='CLIBinaryStoreTests|ConstantsBundledCLITests'`,
 `make lint-swift`.
 Contracts: the store path and the symlink (hooks and MCP command lines,
 unchanged); `docs/features/tray-daemon-lifecycle.md` (Task 17).
@@ -1205,7 +1379,7 @@ Interfaces:
   rules equal Go's `ReadSidecar`.
 - `package enum DatabaseFileState { case absent, plaintext, encrypted }` and
   `static func classify(path: String) throws -> DatabaseFileState`: Go's
-  `ClassifyFile` rule.
+  `dbfile.Classify` rule.
 - `package enum DatabaseKeyFailure: Error, Equatable`:
   `.locked`, `.keyMissing`, `.wrongKey`, `.notThisBuild`, `.sidecarCorrupt`,
   `.keychain(status: Int32)`.
@@ -1216,19 +1390,26 @@ Interfaces:
   ECIES algorithm constant. It never touches the Keychain.
 - `package enum DatabaseKeyCopy`: the screen titles, bodies and button labels
   (English), copied from spec §8.1 (canonical: where this plan's wording
-  differs, §8.1 wins), and the CLI sentences from Task 5 kept equal by a test.
+  differs, §8.1 wins). The check against the CLI's sentences is Task 13's
+  (it depends on Task 5; this task does not).
 - `package enum DatabaseCacheSize { static let desktopKiB = 65_536 }`.
+- `package enum DatabaseKeyNames { static let service = "com.watchtower.dbkey"; static let seTagPrefix = "com.watchtower.dbkey.se." }`:
+  the only place Swift spells the Keychain names.
 
 Tests:
 
 - `DatabaseKeyFixtureTests`: reads `internal/dbkey/testdata/ecies_fixture.json`
   from the repo (the `SQLCipherEngineTests` way of reading `internal/sqlcipher/VERSION`),
   imports the private key with `SecKeyCreateWithData`, unwraps, and compares;
-  the fixture's sidecar decodes equal.
+  the fixture's sidecar decodes equal; the fixture's `service` and
+  `se_tag_prefix` equal `DatabaseKeyNames`.
 - `DatabaseKeySidecarTests`: the same accept and reject table as Go.
 - `DatabaseFileStateTests`.
-- `DatabaseKeyFailureTests`: `offersStartFresh` is false for `.notThisBuild`,
-  `.locked`, `.keychain` and `.sidecarCorrupt`.
+- `DatabaseKeyFailureTests`: all six cases for both properties —
+  `offersStartFresh` true for `.keyMissing` and `.wrongKey` and false for
+  `.notThisBuild`, `.locked`, `.keychain` and `.sidecarCorrupt`; `offersRetry`
+  true for `.locked`, `.keychain` and `.sidecarCorrupt` and false for
+  `.keyMissing`, `.wrongKey` and `.notThisBuild`.
 
 Commands: `make test-swift FILTER='DatabaseKey|DatabaseFileState'`,
 `make lint-swift`.
@@ -1241,29 +1422,53 @@ Depends on: Task 11.
 
 Files:
 
-- `WatchtowerDesktop/Sources/Database/DatabaseKeyStore.swift` (new; app target,
-  which already links `WatchtowerSync`);
+- `WatchtowerDesktop/Sources/WatchtowerCore/Database/Key/DatabaseKeyStore.swift`
+  (new; WatchtowerCore, as spec §5.1 says: it needs only Security.framework,
+  which Core already imports, and not the Kit);
+- `WatchtowerDesktop/Sources/WatchtowerCore/Database/Key/DatabaseKeyStatus.swift`
+  (new);
 - `WatchtowerDesktop/Sources/Database/DatabaseManager.swift`;
-- `WatchtowerKit/Sources/WatchtowerSync/Secure/KeychainBackend.swift`
-  (`error(for:)` made `public`);
+- `internal/sqlcipher/cmd/interop/main.go` (a new `dev-workspace` verb: it
+  installs a `dev` store on `dbkeytest.NoEntitlement()` and runs `db.Open`
+  on a new path, so the file carries the app's schema floor tables);
+- `WatchtowerDesktop/Tests/Support/GoInteropHelper.swift` (new: the Go helper
+  build-and-run launcher moved out of `Tests/Core/SQLCipherInteropTests.swift`,
+  where it is private today, so both test targets can reach it;
+  `SQLCipherInteropTests` uses it unchanged in behaviour);
 - tests.
+
+The Kit (`WatchtowerKit/…/KeychainBackend.swift`) is **not** changed: its
+`read` query sets no `kSecUseAuthenticationUI = Fail`, so the Desktop builds
+its own queries (Global Constraint: the Keychain is never asked to prompt).
 
 Interfaces:
 
-- `protocol DatabaseKeychain: Sendable`: `accessGroup() throws -> String`,
+- `package protocol DatabaseKeychain: Sendable`: `accessGroup() throws -> String`,
   `wrapped(account:group:) throws -> Data?`,
   `seKey(tag:group:) throws -> SecKey?`.
-- `struct SecItemDatabaseKeychain: DatabaseKeychain`:
-  - `accessGroup` from `SecTaskCopyValueForEntitlement`;
-  - `wrapped` through `SecItemKeychainBackend(service: "com.watchtower.dbkey").read(account:group:)`;
-  - `seKey` through `SecItemCopyMatching` (`kSecClassKey`, the tag, the group,
-    data protection, `kSecReturnRef`, `kSecUseAuthenticationUIFail`).
-- `final class DatabaseKeyStore: Sendable`:
-  - `init(keychain: DatabaseKeychain = SecItemDatabaseKeychain())`;
-  - `func key(forDatabaseAt path: String) throws -> Data?`: nil for a plaintext
-    file, else the key, or a thrown `DatabaseKeyFailure`;
-  - `func status(forDatabaseAt path: String) -> DatabaseKeyStatus`, for the
-    Settings line.
+- `package struct SecItemDatabaseKeychain: DatabaseKeychain`:
+  - `accessGroup` from `SecTaskCopyValueForEntitlement` (Task 2's rule);
+  - `wrapped` and `seKey` through `SecItemCopyMatching` with the dictionaries
+    of two pure builders, `static func wrappedQuery(account:group:) -> [String: Any]`
+    (`kSecClassGenericPassword`, `kSecAttrService = DatabaseKeyNames.service`,
+    the account, the group, `kSecReturnData`, `kSecMatchLimitOne`) and
+    `static func seKeyQuery(tag:group:) -> [String: Any]` (`kSecClassKey`,
+    `kSecAttrApplicationTag = DatabaseKeyNames.seTagPrefix + key id` as bytes,
+    the group, `kSecReturnRef`). Both always carry
+    `kSecUseDataProtectionKeychain = true` and
+    `kSecUseAuthenticationUI = kSecUseAuthenticationUIFail`.
+- `package struct DatabaseKeyStatus: Equatable, Sendable` (for Task 15's
+  `DatabaseSettingsModel`): `kind: Kind` (`.mac`, `.dev`, `.plaintext`),
+  `failure: DatabaseKeyFailure?` (nil when the key loaded or none is needed),
+  `createdAt: String?`, `restoredAt: String?` (from the sidecar). It never
+  carries key bytes.
+- `package final class DatabaseKeyStore: Sendable`:
+  - `package static let shared = DatabaseKeyStore()`;
+  - `package init(keychain: DatabaseKeychain = SecItemDatabaseKeychain())`;
+  - `package func key(forDatabaseAt path: String) throws -> Data?`: nil for a
+    plaintext file, else the key, or a thrown `DatabaseKeyFailure`;
+  - `package func status(forDatabaseAt path: String) -> DatabaseKeyStatus`, for
+    the Settings line.
 
   It caches per directory, and it never creates.
 - `DatabaseManager.init(path: String, keyStore: DatabaseKeyStore = .shared)`.
@@ -1275,30 +1480,45 @@ Interfaces:
 
 Behaviour:
 
-- Error mapping: an absent entitlement → `.notThisBuild`, with no `SecItem` call.
-  Then `KeyStoreError.locked` → `.locked`, not found → `.keyMissing`, and any
-  other status → `.keychain(status)`.
-- A `dev` sidecar → `dbkey.dev`.
+- **The entitlement check is for `mac` sidecars only.** A `dev` sidecar reads
+  `dbkey.dev` on any build, so `swift run` opens its own dev workspace
+  (spec §5.4). A `mac` sidecar with no entitlement → `.notThisBuild`, with no
+  `SecItem` call.
+- Status mapping of the queries: `errSecInteractionNotAllowed` → `.locked`;
+  `errSecItemNotFound` (item or SE key) or a failed unwrap → `.keyMissing`;
+  `errSecMissingEntitlement` → `.notThisBuild`; any other status →
+  `.keychain(status)`. A corrupt `dbkey.json` → `.sidecarCorrupt`.
 
-Tests (`Tests/DatabaseKeyStoreTests`, with a fake `DatabaseKeychain`):
+Tests:
 
-- `testPlaintextNeedsNoKeychain`.
-- `testMacReadsAndCaches`.
-- `testNoEntitlementNeverQueries`.
-- `testLockedNotFoundOtherMapping`.
-- `testDevKeyFile`, `testEncryptedWithoutSidecarIsKeyMissing`.
-- `testKeyedPoolOpensGoCreatedFile`: through `SQLCipherInteropTests`' Go helper,
-  a new case `dev-workspace` writes a dev-keyed workspace with the app's schema
-  floor tables, and `DatabaseManager(path:)` opens it and checks `cache_size`.
-- `testWrongKeyIsWrongKey`.
-- `testKeyPragmaRunsBeforeInstrumentation` (the instrumentation's first
-  statement succeeds on a keyed file).
-- Kit: `make kit-test FILTER=KeyStoreTests` stays green.
+- `DatabaseKeyStoreTests` (Core, with a fake `DatabaseKeychain`):
+  - `testPlaintextNeedsNoKeychain`;
+  - `testMacReadsAndCaches`;
+  - `testNoEntitlementNeverQueries`;
+  - `testLockedNotFoundOtherMapping` (including `errSecMissingEntitlement` →
+    `.notThisBuild`);
+  - `testDevKeyFile`, `testDevKeyFileWithoutEntitlement` (a `dev` workspace
+    opens with `accessGroup` throwing, and no query is made),
+    `testEncryptedWithoutSidecarIsKeyMissing`;
+  - `testStatusPerKind` (`mac` loaded, `mac` failing, `dev`, plaintext;
+    `restoredAt` copied).
+- `DatabaseKeychainQueryTests` (Core, pure, spec §10's "asserted on the query
+  dictionary"): both builders carry data protection, UIFail, the group and
+  `DatabaseKeyNames`; the wrapped query asks for data, the SE key query for a
+  reference only; neither names a legacy ACL or a keychain reference.
+- `DatabaseManagerKeyedTests` (app test target `Tests/`):
+  - `testKeyedPoolOpensGoCreatedFile`: through `GoInteropHelper`, the
+    `dev-workspace` verb writes a dev-keyed workspace, and
+    `DatabaseManager(path:)` opens it and checks `cache_size`;
+  - `testWrongKeyIsWrongKey`;
+  - `testKeyPragmaRunsBeforeInstrumentation` (the instrumentation's first
+    statement succeeds on a keyed file).
 
-Commands: `make test-swift FILTER='DatabaseKeyStoreTests|SQLCipherInteropTests|DatabaseManagerTests'`,
-`make kit-test FILTER=KeyStoreTests`, `make lint-swift`.
-Contracts: Go↔Swift (the kind rules and errors). The phone is untouched (it
-never keys).
+Commands: `make test-swift FILTER='DatabaseKeyStoreTests|DatabaseKeychainQueryTests|DatabaseManagerKeyedTests|SQLCipherInteropTests|DatabaseManagerTests'`,
+`go test ./internal/sqlcipher/...`, `make lint-swift`, `make lint-diff`.
+Contracts: Go↔Swift (the kind rules and errors, the item names through
+`DatabaseKeyNames`). The Kit and the phone are untouched (the phone never
+keys).
 
 ## Task 13: Desktop launch — the key screen and Start fresh
 
@@ -1319,6 +1539,8 @@ Files:
   (its `openDatabase()` retry);
 - `WatchtowerDesktop/Sources/WatchtowerCore/Services/DatabaseKeyScreenModel.swift`
   (new, pure);
+- `WatchtowerDesktop/Tests/NavigationTests.swift` (new, app test target:
+  `Navigation` lives in the App target);
 - tests.
 
 Behaviour:
@@ -1353,9 +1575,18 @@ Behaviour:
     where it was under the key screen. AppState records where the failure came
     from (`launch` or `onboarding`): Try Again and Check Again re-run that same
     open (`migrateCompactOpen`, or `openDatabaseForOnboarding`, whose success
-    starts the daemon as today). Start fresh returns to onboarding at that
-    step.
+    starts the daemon as today). Start fresh restarts onboarding from its
+    first step (below).
   - Every other error keeps today's text.
+- **Start fresh → onboarding** (spec §8: Start fresh "runs onboarding"). From
+  either source, after `db start-fresh` succeeds, AppState drops the
+  `databaseManager` (nil), clears `databaseKeyFailure`, calls
+  `onboarding.goTo(.purpose)` (persisted, so a finished install's `.complete`
+  no longer keeps it out), then `reconcileOnboarding(dbPool: nil)`, which sets
+  `needsOnboarding`. Goals' Continue then runs `workspace init`, which mints
+  the new key. On failure (the CLI's `{"ok":false,…}` line, Task 5) the key
+  screen stays, with the line's `message` under the buttons; nothing changes
+  in AppState.
 - **`DatabaseKeyView`** (DesignKit, full window like `AmbiguousWorkspaceView`).
   Variants from `DatabaseKeyScreenModel`:
   - **`.keyMissing` / `.wrongKey`:** title "Watchtower can't unlock its
@@ -1381,21 +1612,36 @@ Behaviour:
   - **`.locked`:** title "Watchtower's database key is not available yet."
     **Try Again** (default; re-runs `migrateCompactOpen`) and **Quit**.
   - **`.keychain` / `.sidecarCorrupt`:** title "Watchtower couldn't read its
-    database key." Secondary text "OSStatus <n>", **Try Again** (default),
-    **Report a Problem…** (the app's existing item) and **Quit**.
+    database key." Secondary text "OSStatus <n>" for `.keychain` only
+    (`.sidecarCorrupt` has no status, so no secondary line), **Try Again**
+    (default), **Report a Problem…** (the app's existing item) and **Quit**.
   - The app icon sits above the title, as on `AmbiguousWorkspaceView` (§8.1).
 
 Tests:
 
-- `NavigationTests` (Core): `testKeyFailureWinsOverOnboardingAndAmbiguous`.
+- `NavigationTests` (app target): `testKeyFailureWinsOverOnboardingAndAmbiguous`.
 - `DatabaseKeyScreenModelTests` (Core): the buttons per variant, and no Start
-  fresh outside `.keyMissing`/`.wrongKey`.
+  fresh outside `.keyMissing`/`.wrongKey`; the default button per variant as
+  in §8.1, and the Start fresh confirm's default is Cancel; `.keychain` shows
+  its OSStatus line and `.sidecarCorrupt` shows none.
+- `DatabaseKeyCopySentenceTests` (Core): reads
+  `cmd/testdata/key_error_sentences.json` from the repo (the
+  `SQLCipherEngineTests` way); the `.notThisBuild` text equals
+  `ErrNoEntitlement`'s sentence, and the `.keyMissing`/`.wrongKey` and
+  `.keychain` titles equal the first sentence of `ErrKeyMissing`'s and
+  `ErrKeychain`'s. (`.locked`'s §8.1 title is deliberately shorter than the
+  CLI's sentence and is not compared.)
 - `AppStateKeyLaunchTests`:
   - `testKeyFailureDoesNotReconcileOnboarding`;
   - `testKeyFailureBlocksDaemonStarts` (every start entry, through the
     `DaemonControl` fake);
-  - `testStartFreshRunsCLIThenOnboarding` (fake CLI);
-  - `testStartFreshFailureStaysOnScreen`;
+  - `testStartFreshRunsCLIThenOnboarding` (fake CLI; launch source on an
+    install whose onboarding was `.complete`: afterwards `needsOnboarding` is
+    true, the step is `.purpose`, `databaseManager` is nil and the screen is
+    onboarding);
+  - `testStartFreshFromOnboardingRestartsAtPurpose`;
+  - `testStartFreshFailureStaysOnScreen` (the CLI's error line decoded, its
+    `message` shown, onboarding state unchanged);
   - `testTryAgainReopens`, `testCheckAgainReopens`.
 - `AppStateOnboardingKeyFailureTests` (fake `openDatabase` throwing each
   `DatabaseKeyFailure`, `DaemonControl` fake):
@@ -1411,15 +1657,14 @@ Tests:
     open the database: …" and sets no `databaseKeyFailure`;
   - `testKeyFailureThenTryAgainResumesOnboarding`: after Try Again succeeds,
     the screen is onboarding again at the same step and the daemon starts once.
-- `DatabaseKeyScreenModelTests` (Core): the default button per variant as in
-  §8.1, and the Start fresh confirm's default is Cancel.
 - `make desktop-shots DESKTOP_SHOTS=<scratch>` for the four variants, attached
   to the review.
 
-Commands: `make test-swift FILTER='NavigationTests|DatabaseKeyScreenModelTests|AppStateKeyLaunchTests|AppStateOnboardingKeyFailureTests'`,
+Commands: `make test-swift FILTER='NavigationTests|DatabaseKeyScreenModelTests|DatabaseKeyCopySentenceTests|AppStateKeyLaunchTests|AppStateOnboardingKeyFailureTests'`,
 `make lint-swift`.
-Contracts: the CLI's `db start-fresh --json` keys; the `DatabaseKeyCopy`
-sentences against Task 5's (Task 11 test).
+Contracts: the CLI's `db start-fresh --json` lines (success and error); the
+`DatabaseKeyCopy` sentences against `cmd/testdata/key_error_sentences.json`
+(Task 5).
 
 ## Task 14: Desktop — the recovery file reader and Enter recovery phrase
 
@@ -1497,8 +1742,10 @@ Behaviour:
      so a typo can be fixed; Unlock again. `wrong_phrase` and `not_a_phrase`
      stay in the sheet; `recovery_corrupt`, `other_key` and
      `recovery_missing` close the sheet and re-read the screen's variant;
-     `locked`, `keychain`, `busy`, `no_key_source`, `.unknown` and `.launch`
-     stay with the sentence.
+     every other code (`locked`, `keychain`, `busy`, `no_key_source`,
+     `key_missing`, `no_entitlement`, `not_needed`, `refused_under_agent`,
+     `.unknown`) and `.launch` stay in the sheet with the sentence: that is
+     the default for any code not listed above.
   4. **Done:** title "Unlocked", body "Your accounts keep working. Pair your
      iPhone again in Settings → Mobile. Your recovery phrase still works with
      copies of this folder: once you've moved, make a new one or forget it in
@@ -1526,6 +1773,8 @@ Tests:
   - the phrase reaches the fake only through `unlock(phrase:)`;
   - `wrong_phrase` keeps the text and shows the sentence;
   - `other_key` asks the screen to re-read;
+  - every code outside the three re-read ones (each of Task 7's codes, and
+    `.unknown`) stays in the sheet with its sentence;
   - success and `already_unlocked` reach Done; Continue requests the reopen;
   - Cancel, dismissal and Done clear the phrase.
 - `RecoveryCLIRunnerTests` (with a stub executable that records its argv and
@@ -1548,6 +1797,8 @@ Files:
 
 - `WatchtowerDesktop/Sources/Services/DatabaseRecoveryCenter.swift` (new,
   owned by `AppState`);
+- `WatchtowerDesktop/Sources/App/AppState.swift` (the center's property and
+  its construction);
 - `WatchtowerDesktop/Sources/WatchtowerCore/Services/DatabaseRecovery/{PrepareMoveModel,DatabaseSettingsModel}.swift`
   (new, pure);
 - `WatchtowerDesktop/Sources/Views/Settings/{SystemSettings.swift,DatabaseSettingsSection.swift,PrepareMoveSheet.swift}`;
@@ -1556,18 +1807,20 @@ Files:
 Interfaces:
 
 - `@MainActor final class DatabaseRecoveryCenter: ObservableObject`, with
-  `init(cli: RecoveryCLI, pasteboard: ConcealedPasteboard)`,
+  `init(cli: RecoveryCLI, pasteboard: ConcealedPasteboard, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) })`,
   `@Published private(set) var state: PrepareMoveModel.State`,
   `func create()`, `func acknowledge()` (Done), `func forget() async throws`,
-  `func copyPhrase()`.
-- `package protocol ConcealedPasteboard`: `write(_ s: String) -> Int` (returns
-  the change count), `clearIfUnchanged(since: Int)`. The app's implementation
-  writes `NSPasteboard.general` with the `org.nspasteboard.ConcealedType`
-  marker, so clipboard managers skip it, and clears it after two minutes if
-  the change count is still ours.
+  `func copyPhrase()`. The center owns the two-minute clear: `copyPhrase`
+  writes, remembers the returned change count, awaits `sleep(.seconds(120))`,
+  then clears only if `pasteboard.changeCount` still equals it.
+- `package protocol ConcealedPasteboard`: `func write(_ s: String) -> Int`
+  (returns the change count after the write), `var changeCount: Int { get }`,
+  `func clear()`. The app's implementation only writes
+  `NSPasteboard.general` with the `org.nspasteboard.ConcealedType` marker (so
+  clipboard managers skip it), reads `changeCount` and clears: no timer.
 - `package struct DatabaseSettingsModel` built from `DatabaseKeyStatus`
-  (Task 12) and `RecoveryFileState` (Task 14): `statusLine`, `recoveryLine`,
-  `showsPrepare`, `showsForget`.
+  (Task 12, WatchtowerCore) and `RecoveryFileState` (Task 14): `statusLine`,
+  `recoveryLine`, `showsPrepare`, `showsForget`.
 
 Behaviour:
 
@@ -1628,8 +1881,10 @@ Tests:
 - `DatabaseRecoveryCenterTests` (fake CLI and pasteboard):
   - `testPhraseSurvivesSheetClose`;
   - `testDoneDropsPhrase`;
-  - `testCopyIsConcealedAndClearedIfUnchanged` (and not cleared when the
-    owner copied something else);
+  - `testCopyIsConcealedAndClearedIfUnchanged` (an injected `sleep` that
+    returns at once and records 120 s; a fake pasteboard: cleared when the
+    count is unchanged, and not cleared when the owner copied something else
+    meanwhile; no real wait);
   - `testForgetErrorSurfaces`.
 - `desktop-shots` of the section (`mac` with and without a phrase, `dev`,
   plaintext), the four sheet states and the Forget alert.
@@ -1709,8 +1964,10 @@ Behaviour:
   **Create Recovery Phrase…** and **Not Now**.
   - **Create Recovery Phrase…** sets `dismissed` (the card shows once) and calls
     `openDatabaseSettings(prepare: true)`.
-  - **Not Now** sets `dismissed`. The card never shows again on this install,
-    even if the recovery file is later forgotten.
+  - **Not Now** sets `dismissed`. The card never shows again for this key,
+    even if the recovery file is later forgotten. Only a new key minted by
+    the onboarding after Start fresh shows it once more (above; spec §8.1 and
+    O7 as amended after plan review round 3, ask #1230).
 - Home re-reads the inputs when Home appears and after the Prepare sheet's
   Done. Making a phrase also hides the card through `.ready`.
 
@@ -1738,7 +1995,8 @@ Tests:
   - `testCreateRoutesToSystemDatabaseWithPrepare`: `settingsTab == .system`,
     the prepare flag is set, `openSettingsWindow` is called once, and
     `dismissed` is set;
-  - `testNotNowDismissesForGood`.
+  - `testNotNowDismissesForThisKey` (a relaunch, a re-run of onboarding on
+    the same key and a forgotten recovery file all keep it hidden).
 - `DatabaseSettingsSectionTests` (or the section's model test from Task 15):
   the prepare request opens the sheet once and clears the flag. A request on a
   `dev` or plaintext workspace clears the flag and opens nothing.
@@ -1753,8 +2011,10 @@ Contracts: none outside the app. The UserDefaults keys are new and per install.
 
 Depends on: Task 3, Task 4.
 
-Agent work, on a copy of an install. The copy is taken with `watchtower db shell`
-or `sqlite3 .backup` of a **copy**, into the scratchpad. It is encrypted with
+Agent work, on a copy of an install. The owner's install is plaintext in
+Stage 2: first copy its `watchtower.db` (with `-wal`) into the scratchpad,
+then take the bench copy with `sqlite3 <copy> ".backup <bench copy>"` (`db
+shell` has no `.backup`). It is encrypted with
 `db.ExportEncrypted` (Task 3) and a throwaway raw key through a test-only helper,
 `internal/db/cmd/cachebench` (a `//go:build ignore` program, never built by
 `build-app.sh`), which then runs the Stage 1 query set:
@@ -1772,17 +2032,21 @@ Each runs on plaintext and on encrypted, at `CacheDefault`, `CacheCommand` and
   records the verdict and the sizes kept. If the bar is missed, the follow-up
   target from spec §5.5 (incremental LIKE scans) is opened and the cache is not
   raised.
-- The Desktop's inbox and search screens are checked by eye on a scratch build
-  pointed at an encrypted copy (Task 18's scratch workspace).
+- The by-eye check of the Desktop's inbox and search screens on an encrypted
+  copy needs Task 18's signed scratch build, so it is a Task 18 item.
 
-Commands: `go run ./internal/db/cmd/cachebench -db <scratch copy>` (the program
-prints a Markdown table).
+Commands: `go run ./internal/db/cmd/cachebench/main.go -db <scratch copy>`
+(naming the file runs it despite `//go:build ignore`; `go run` on the package
+path fails with "build constraints exclude all Go files"). The program prints
+a Markdown table.
 Contracts: none. The sizes in Task 4 change only through a follow-up commit
 if the data says so.
 
 ## Task 17: docs and guide
 
-Depends on: Task 5, Task 6, Task 7, Task 13, Task 14, Task 15, Task 15b.
+Depends on: Task 5, Task 6, Task 7, Task 8, Task 9, Task 10, Task 13, Task 14,
+Task 15, Task 15b, Task 16 (the `cache_size` verdict), Task 18 (the gate
+results). It runs last, after Task 18.
 
 - `docs/features/db-encryption.md`: a Stage 2 section, as built. It covers:
   - `internal/dbkey` (kinds, item names, the pending protocol and its crash
@@ -1853,7 +2117,7 @@ manual read against `WRITING.md`.
 
 ## Task 18: manual checks on a signed scratch build
 
-Depends on: Task 8, Task 9, Task 13, Task 14, Task 15, Task 15b.
+Depends on: Task 8, Task 9, Task 13, Task 14, Task 15, Task 15b, Task 16.
 
 The owner or an agent with the owner watching for dialogs, on a Developer ID +
 profile build (`make app-dev`, which signs with the DevID profile), always on
@@ -1926,6 +2190,10 @@ feature note's Stage 2 section (team id redacted).
   `mac` key, and `db key status` says bound to this Mac (G8).
 - [ ] Under a coding agent, `db key recovery create` and `unlock` and
   `db start-fresh` refuse with the agent sentence.
+- [ ] `cache_size` by eye (moved from Task 16): a scratch workspace holding
+  Task 16's encrypted bench copy (`--workspace stage2-check-cache`); the
+  Desktop's inbox and search screens feel no slower than on the plaintext
+  copy. Noted in the Task 18 report.
 - [ ] Home card (Task 15b) on `stage2-check-1`, after onboarding: it shows
   above Getting ready. Create Recovery Phrase… opens Settings → System →
   Database with the Prepare sheet. On a second fresh scratch workspace, Not Now
@@ -1948,14 +2216,16 @@ Controller:
 - `go test ./cmd/...`;
 - `make test-scripts`;
 - `scripts/leak-check.sh` over the umbrella;
-- `make mobile-test` (the Kit's `KeychainBackend` changed visibility only);
-- Linux: `GOOS=linux go vet ./internal/dbkey` locally. The Linux tests
-  themselves (`TestOpen_NewWorkspacePlaintextOffDarwin` and the `dbkey` cases
-  in the `go-linux-arm64` job's step, Task 3) **run only on CI's Go
-  (linux/arm64) job**. The cgo SQLCipher build cannot cross-compile, and the
-  Go Test shards run on the owner's Mac while it serves CI. The report names
-  this job as not run locally. It runs on the umbrella's PR into main, and the
-  PR is not merged until it is green;
+- `make mobile-test` only if a phone or Kit file changed (this plan changes
+  none: the Desktop builds its own Keychain queries, Task 12);
+- Linux: `GOOS=linux go vet ./internal/dbfile ./internal/dbkey/...` locally.
+  The Linux tests themselves (`TestOpen_NewWorkspacePlaintextOffDarwin` and
+  the `dbfile`/`dbkey` cases in the `go-linux-arm64` job's step, Task 3) are
+  guaranteed to run only on CI's Go (linux/arm64) job (the Go Test shards
+  reach Linux only on their fallback runner, the race pass only on schedule
+  or dispatch). The cgo SQLCipher build cannot cross-compile. The report
+  names this job as not run locally. It runs on the umbrella's PR into main,
+  and the PR is not merged until it is green;
 - every other `.github/workflows/*.yml` job by its own command. A job that
   cannot run locally is named in the report.
 
@@ -1971,7 +2241,7 @@ main, with the owner's approval.
   "encrypted + `dbkey.json.pending` whose key loads → Commit". Stage 3 runs with
   the daemon stopped, so a concurrent `ForNew` promoting that pending file early
   is harmless (the key is the same). The Stage 3 plan re-checks this.
-- `db.ClassifyFile`: Stage 3's "due" check (a `SQLite format 3` header on either
+- `dbfile.Classify`: Stage 3's "due" check (a `SQLite format 3` header on either
   file).
 - `db.ExportEncrypted(…, key)` + `db.VerifyCopy` (Task 3): Stage 3 §6.2 steps
   2–3 verbatim. Stage 3 adds the exclusive lock, `renameatx_np(RENAME_SWAP)` and the
@@ -2075,7 +2345,8 @@ Decided 2026-12-12, ask #1227: each as recommended (spec §12.1, §13):
   one-time Home card after onboarding: "Your Watchtower data is locked to this
   Mac. Create a recovery phrase so you can move it to a new Mac." with
   **Create Recovery Phrase…** and **Not Now** (dismissed once, never shown
-  again). Task 15b builds it and tests show/dismiss/never-again. The Stage 3
+  again for that key; a new key after Start fresh shows it once more, ask
+  #1230). Task 15b builds it and tests show/dismiss/never-again. The Stage 3
   notice stays, reworded for the recovery phrase (spec §12 Q3).
 
 Withdrawn with the transfer file: **O5** (transfer contents) and **O8**
@@ -2134,7 +2405,8 @@ Visible changes:
 - **V10.** A one-time Home card on a new Stage 2 install (O7 (b), §8.1): "Your
   Watchtower data is locked to this Mac. Create a recovery phrase so you can
   move it to a new Mac." **Create Recovery Phrase…** (opens Settings → System
-  → Database with the Prepare sheet) and **Not Now** (never again).
+  → Database with the Prepare sheet) and **Not Now** (never again for this
+  key; after Start fresh the new key shows it once more).
 - **V11.** `db key status` lists other Watchtower keys in this Mac's Keychain
   (count, and how many belong to a database set aside here). v1 has no command
   that deletes them (spec §11).

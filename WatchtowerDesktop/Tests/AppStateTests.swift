@@ -404,7 +404,9 @@ final class AppStateTests: XCTestCase {
     }
 
     private func screen(_ appState: AppState) -> NavigationRoot.Screen {
-        NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: [], needsOnboarding: appState.needsOnboarding)
+        NavigationRoot.screen(
+            isLoading: false, ambiguousWorkspaces: [], databaseKeyFailure: nil, needsOnboarding: appState.needsOnboarding
+        )
     }
 
     /// GUARD: no UserDefaults at all (a new Mac, a wiped defaults domain) on

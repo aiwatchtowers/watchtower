@@ -5,26 +5,65 @@ struct NavigationRoot: View {
     @Environment(AppState.self) private var appState
 
     enum Screen: Equatable {
-        case splash, ambiguousWorkspace, onboarding, main
+        case splash, databaseKey, ambiguousWorkspace, onboarding, main
     }
 
-    /// Which top-level screen launch state selects. The ambiguous-workspace
-    /// screen wins over onboarding: with no workspace picked there is no
-    /// database to onboard into.
-    static func screen(isLoading: Bool, ambiguousWorkspaces: [String], needsOnboarding: Bool) -> Screen {
+    /// Which top-level screen launch state selects. The key screen wins over
+    /// everything but the splash: a lost key must never fall into onboarding,
+    /// whose Goals would run `workspace init` over the old workspace. The
+    /// ambiguous-workspace screen wins over onboarding: with no workspace
+    /// picked there is no database to onboard into.
+    static func screen(
+        isLoading: Bool,
+        ambiguousWorkspaces: [String],
+        databaseKeyFailure: DatabaseKeyFailure?,
+        needsOnboarding: Bool
+    ) -> Screen {
         if isLoading { return .splash }
+        if databaseKeyFailure != nil { return .databaseKey }
         if !ambiguousWorkspaces.isEmpty { return .ambiguousWorkspace }
         return needsOnboarding ? .onboarding : .main
+    }
+
+    /// The Enter recovery phrase sheet shows while its model exists; a
+    /// dismissal (Escape) drops the model and the phrase.
+    private var recoveryUnlockShown: Binding<Bool> {
+        Binding(
+            get: { appState.databaseKeyRecovery.unlock != nil },
+            set: { shown in if !shown { appState.dismissRecoveryUnlock() } }
+        )
     }
 
     var body: some View {
         switch Self.screen(
             isLoading: appState.isLoading,
             ambiguousWorkspaces: appState.ambiguousWorkspaces,
+            databaseKeyFailure: appState.databaseKeyFailure,
             needsOnboarding: appState.needsOnboarding
         ) {
         case .splash:
             SplashView(compaction: appState.databaseCompaction)
+        case .databaseKey:
+            if let model = appState.databaseKeyScreenModel {
+                DatabaseKeyView(
+                    model: model,
+                    isWorking: appState.isDatabaseKeyActionRunning,
+                    startFreshError: appState.startFreshError
+                ) { action in
+                    switch action {
+                    case .enterRecoveryPhrase: appState.openRecoveryUnlock()
+                    case .startFresh: Task { await appState.startFreshFromKeyScreen() }
+                    case .checkAgain, .tryAgain: Task { await appState.retryDatabaseKeyOpen() }
+                    case .reportProblem: appState.reportProblem()
+                    case .quit: NSApp.terminate(nil)
+                    }
+                }
+                .sheet(isPresented: recoveryUnlockShown) {
+                    if let unlock = appState.databaseKeyRecovery.unlock {
+                        RecoveryUnlockSheet(model: unlock)
+                    }
+                }
+            }
         case .ambiguousWorkspace:
             AmbiguousWorkspaceView(candidates: appState.ambiguousWorkspaces) {
                 appState.reinitializeAfterOnboarding()

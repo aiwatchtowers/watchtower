@@ -151,7 +151,7 @@ jobs:
               - 'docs/guide/reference/keyboard-shortcuts.md'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
-              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,ideas,inbox,inboxfeed,instructions,jira,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
+              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/tower/api/testdata/**'
               - 'internal/db/schema.sql'
@@ -178,6 +178,10 @@ jobs:
               # the only PR-time compile of the darwin-only files.
               - '**/*_darwin.go'
               - 'internal/{codeindex,codesearch,codewalk,gitbin,sqlcipher}/**'
+              # The interop helper GoInteropHelper builds for the Swift
+              # interop tests (internal/sqlcipher/cmd/interop) and the
+              # packages it links.
+              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,pricing,slack}/**'
 
       # Only the gate scripts: the job stays a few seconds long.
       - uses: actions/checkout@v4
@@ -505,6 +509,11 @@ jobs:
 
       - name: Test (hub, session host)
         run: go test ./internal/hub/... ./internal/sessionhost/... ./internal/sessionstart/...
+
+      # The off-darwin database-key tests (spec §5.6): the one job always on
+      # Linux, where internal/dbkey has no Keychain.
+      - name: Test (database key off darwin)
+        run: go test ./internal/dbfile ./internal/db ./internal/dbkey/... -run 'OffDarwin|TestClassify|TestAttrs_|TestECIESFixture_ItemNames|TestReadSidecar|TestForNew_NoKeychain|TestExisting_MacSidecarWithoutKeychain'
 
       # The headless hub smoke test, live mode on linux/arm64.
       - name: Hub smoke test

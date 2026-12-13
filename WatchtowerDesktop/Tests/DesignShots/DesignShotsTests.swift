@@ -221,6 +221,20 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(ReviewQuestionsShotFixtures.shots)
     }
 
+    func testDatabaseKeyShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
+    }
+
+    /// Settings → System → Database and the Prepare to move sheet (Task 15).
+    func testDatabaseSettingsShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("settings-database-") })
+    }
+
+    /// Home's one-time recovery phrase card (Task 15b).
+    func testRecoveryPhraseHomeCardShotRenders() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name == "home-recovery-phrase-card" })
+    }
+
     func testReportProblemShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("report-problem-") })
     }

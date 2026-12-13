@@ -12,9 +12,15 @@ final class DatabaseManager: Sendable {
         self.dbPool = pool
     }
 
-    init(path: String) throws {
+    /// Opens the database at `path`. An encrypted file is keyed through
+    /// `keyStore` (spec §5.1): its failures throw as `DatabaseKeyFailure`,
+    /// and a key that does not open the file is `.wrongKey`.
+    init(path: String, keyStore: DatabaseKeyStore = .shared) throws {
         var config = Configuration()
         config.label = "watchtower"
+        // The key goes first: every later statement on a connection reads
+        // the encrypted file.
+        let keyed = try Self.installKey(keyStore.key(forDatabaseAt: path), on: &config)
         config.prepareDatabase { db in
             // M15: match Go CLI pragmas
             try db.execute(sql: "PRAGMA journal_mode = WAL")
@@ -24,9 +30,34 @@ final class DatabaseManager: Sendable {
         // The 5 s busy wait (formerly `PRAGMA busy_timeout = 5000`) plus the
         // write-lock metrics in dblock.jsonl (#527).
         DBLockInstrumentation.install(on: &config, sink: DBLockSink(dbPath: path))
-        dbPool = try DatabasePool(path: path, configuration: config)
+        do {
+            dbPool = try DatabasePool(path: path, configuration: config)
+            try Self.validateSchema(dbPool)
+        } catch let error as DatabaseError where keyed && error.resultCode == .SQLITE_NOTADB {
+            // The first read of a keyed file: the key does not open it.
+            throw DatabaseKeyFailure.wrongKey
+        }
+    }
 
-        // H6 + M16: validate schema version and required tables
+    /// Keys every connection of the pool, writer and readers alike, when
+    /// `key` is set: `PRAGMA key` with the raw key, the SQLCipher 4 format
+    /// Go writes, and the Desktop's page cache (spec §5.5). The hex form is
+    /// built once here; the closure holds it for the pool's new connections.
+    /// Returns whether the pool is keyed.
+    private static func installKey(_ key: Data?, on config: inout Configuration) -> Bool {
+        guard let key else { return false }
+        let keyPragma = "PRAGMA key = \"x'\(key.map { String(format: "%02x", $0) }.joined())'\""
+        let cachePragma = "PRAGMA cache_size = -\(DatabaseCacheSize.desktopKiB)"
+        config.prepareDatabase { db in
+            try db.execute(sql: keyPragma)
+            try db.execute(sql: "PRAGMA cipher_compatibility = 4")
+            try db.execute(sql: cachePragma)
+        }
+        return true
+    }
+
+    /// H6 + M16: validate schema version and required tables.
+    private static func validateSchema(_ dbPool: DatabasePool) throws {
         try dbPool.read { db in
             let version = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
             guard version >= 3 else {

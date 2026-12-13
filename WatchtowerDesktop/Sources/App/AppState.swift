@@ -512,6 +512,17 @@ final class AppState {
     /// every daemon start is refused (`shutdownChat(forGood:)`).
     @ObservationIgnored var stoppingForGood = false
 
+    /// The key screen (spec §8; AppState+DatabaseKey.swift): the failure (it
+    /// blocks onboarding and every daemon start), the open it came from, a
+    /// running action, Start fresh's refusal, the recovery file and sheet (and Settings → System → Database's center); the CLI and Sync Now are seams.
+    var databaseKeyFailure: DatabaseKeyFailure?
+    var databaseKeyRecovery = DatabaseKeyRecovery()
+    @ObservationIgnored var databaseKeyFailureSource = DatabaseKeyFailureSource.launch
+    var isDatabaseKeyActionRunning = false
+    var startFreshError: String?
+    @ObservationIgnored var startFreshRunner: @MainActor () -> (any CLIRunnerProtocol)? = { ProcessCLIRunner.makeDefault() }
+    @ObservationIgnored lazy var traySyncNow: @MainActor () async -> Void = { [daemonManager] in await daemonManager.syncNow() }
+
     /// Test seams for the two steps of finishing onboarding that spawn CLI
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
@@ -635,50 +646,6 @@ final class AppState {
     /// tries at once.
     func startChatDaemon() {
         chatClient?.startDaemonNow()
-    }
-
-    /// The editor panel's chat for one automation: its engine comes from
-    /// `embeddedChatCenter`, so a turn outlives the panel. Nil while the
-    /// database is not open or the automation is gone.
-    func automationEditorChat(automationID: Int64) async throws -> AutomationEditorChat? {
-        guard let pool = databaseManager?.dbPool,
-              let automation = try await pool.read({ db in try AutomationQueries.fetchAutomation(db, id: automationID) })
-        else { return nil }
-        let provider = Constants.aiProviderID()
-        let conversationID = try await AutomationEditorChatSurface.conversationID(for: automation, dbPool: pool, writes: chatWrites)
-        let box = PanelDraftBox()
-        let prompts = await builtinDefaultPrompts(automation)
-        return makeAutomationEditorChat(
-            conversationID: conversationID, pool: pool, provider: provider, panelDraftBox: box,
-            onSaved: { [weak self] _ in self?.automationsViewModel?.refresh() },
-            makeSpec: { outcomes in
-                AutomationEditorChatSurface.spec(automation: automation, defaultPrompts: prompts, provider: provider,
-                                                 conversationID: conversationID, dbPool: pool, outcomes: outcomes,
-                                                 panelDraft: box.read)
-            }
-        )
-    }
-
-    /// Starts a new draft and returns its conversation key for `scope`.
-    func draftContextID(for scope: AutomationScopeChoice) -> String {
-        AutomationEditorChatSurface.draftContextID(draftID: UUID().uuidString, workbenchID: scope.workbenchID)
-    }
-
-    /// Internal, not private: `newAutomationEditorChat` lives in AppState+Automations.swift.
-    func makeAutomationEditorChat(
-        conversationID: Int64,
-        pool: DatabasePool,
-        provider: String,
-        panelDraftBox: PanelDraftBox,
-        onSaved: @escaping (Int64?) -> Void,
-        makeSpec: @escaping (@escaping @MainActor (Date?) -> String?) -> ChatSurfaceSpec
-    ) -> AutomationEditorChat {
-        AutomationEditorChat(
-            conversationID: conversationID, dbPool: pool,
-            toolsAvailable: AutomationEditorChatSurface.toolsAvailable(provider: provider),
-            decideTools: { AutomationEditorChatSurface.toolsAvailable(provider: provider) },
-            center: embeddedChatCenter, panelDraftBox: panelDraftBox, onSaved: onSaved, makeSpec: makeSpec
-        )
     }
 
     private var isInitializing = false
@@ -905,10 +872,10 @@ final class AppState {
     /// migrations, the daemon, and OAuth logins all run from the store,
     /// never from the (rebuild-overwritten) bundle binary.
     private func syncCLIBinaryStore() async {
-        guard let bundled = Constants.bundledCLIPath() else { return }
+        guard let bundled = Constants.bundledCLIBundlePath() else { return }
         // Bounded stop: this runs before the splash gives way to the UI, so an
         // unresponsive `sync stop` must not hang the launch forever.
-        let outcome = await CLIBinaryStore.sync(bundleBinary: bundled) {
+        let outcome = await CLIBinaryStore.sync(bundle: bundled) {
             await DaemonManager.stopDaemonBounded()
         }
         if case .failed(let reason) = outcome {
@@ -926,15 +893,15 @@ final class AppState {
             NSLog("CLIBinaryStore: OCR helper sync failed (%@); attachment OCR is unavailable to the store CLI", reason)
         }
         // Prime the resolver's verdict off the main actor: the first resolution
-        // hashes the 35 MB CLI twice and checks its signature, and the next
-        // callers (DaemonManager, onboarding, view models) run on the main actor.
+        // digests both CLI bundles (35 MB executables each) and checks a
+        // signature, and the next callers (DaemonManager, onboarding, view models) run on the main actor.
         let resolved = await Task.detached(priority: .userInitiated) { CLIBinaryStore.resolvedInstalledPath() }.value
         if resolved == nil, cliStoreError == nil {
             NSLog("CLIBinaryStore: the store copy did not verify (hash, signature, or a build without a Team ID); the CLI runs from the app bundle")
         }
     }
 
-    @ObservationIgnored var onboardingDatabaseOpen: Task<String?, Never>?
+    @ObservationIgnored var onboardingDatabaseOpen: Task<OnboardingDatabaseOpenFailure?, Never>?
 
     /// The completion sequence is running: every step's Continue is off, so
     /// a second click cannot run it (or Goals' writes) again.
@@ -945,6 +912,11 @@ final class AppState {
 
     func clearOnboardingStepError() {
         onboardingStepError = nil
+    }
+
+    /// An onboarding open's failure on the step; none for a key failure.
+    func showOnboardingOpenFailure(_ failure: OnboardingDatabaseOpenFailure) {
+        onboardingStepError = failure.stepError
     }
 
     /// Moves past `step`: to the next step `route` runs — opening the
@@ -961,7 +933,7 @@ final class AppState {
         onboardingStepError = nil
         let next = route.step(after: step)
         if next == .connect, let failure = await openDatabaseForOnboarding() {
-            onboardingStepError = "Could not open the database: \(failure)"
+            showOnboardingOpenFailure(failure)
             return
         }
         guard next == .complete else {
@@ -974,7 +946,7 @@ final class AppState {
         await OnboardingCompletion.finish(
             markOnboardingDone: {
                 if let failure = await openDatabaseForOnboarding() {
-                    onboardingStepError = "Could not open the database: \(failure)"
+                    showOnboardingOpenFailure(failure)
                     return false
                 }
                 guard let manager = databaseManager else { return false }
@@ -1318,6 +1290,7 @@ final class AppState {
         connectedSourcesRefresh = Task { await refreshConnectedSources() }
         // A re-run may have just added the Meetings goal.
         autoDownloadTranscriptionModel()
+        recordRecoveryPhraseCardKey() // the key this onboarding minted (O7 (b))
     }
 
     /// Re-runs the full launch bootstrap after onboarding completes or is skipped,
@@ -1525,23 +1498,6 @@ final class AppState {
             }
         }
         ensureDaemonTask = Task { _ = await item.value }
-    }
-
-    /// What onboarding's steps need once the database is open: the database
-    /// itself, the owner, the connected sources and the account view models
-    /// behind the Connect sheets. Nothing here asks macOS for anything.
-    func wireOnboardingDatabase(_ manager: DatabaseManager) async {
-        databaseManager = manager
-        errorMessage = nil
-        await refreshOwner()
-        await refreshConnectedSources()
-        guard slackAccountsViewModel == nil else { return }
-        initEmailAccounts(dbPool: manager.dbPool)
-        initCalendarAccounts(dbPool: manager.dbPool)
-        initGoogleAccounts(dbPool: manager.dbPool)
-        initSlackAccountsAndConnectFlow(dbPool: manager.dbPool)
-        initJiraAccounts(dbPool: manager.dbPool)
-        linearAccountsViewModel = .started { [weak self] in await self?.accountsChanged() }
     }
 
     @ObservationIgnored private var appDatabaseWired = false
@@ -2028,7 +1984,7 @@ final class AppState {
 
     /// A Slack/Google/Jira/email account-list reload: re-resolves the owner
     /// (OWNER-02) and the connected sources the sidebar gates on.
-    private func accountsChanged() async {
+    func accountsChanged() async {
         await refreshOwner()
         await refreshConnectedSources()
     }

@@ -2,7 +2,7 @@
 
 Relay isn't in the current version of Watchtower for iPhone, and a headless host links a phone only over Relay.
 
-A headless host runs your workbenches on a Linux box or on a Mac without the Watchtower app, and you drive them from your iPhone. It is for a small always-on machine, like a Raspberry Pi on a shelf, that has no screen and no Watchtower window.
+A headless host runs your workbenches on a Linux box or on a Mac without the Watchtower app, and you drive them from your iPhone. It suits a small always-on machine with no screen, like a Raspberry Pi on a shelf.
 
 ## Why use it
 <!-- learn: none -->
@@ -12,15 +12,16 @@ You start a Claude Code session on the Pi's workbench from your phone before you
 ## How it works
 <!-- learn: none -->
 
-The host runs the Watchtower daemon as a user service. The daemon holds the workbenches and the link to your phone. Your sessions keep running when the daemon restarts, for example after an update.
+The host runs the Watchtower daemon as a user service, which holds the workbenches and the link to your phone. Your sessions keep running when the daemon restarts, for example after an update.
 
-The host talks to your phone only through the relay. It makes outbound connections only and listens on no port. Everything it sends is end-to-end encrypted, as on the Mac. There is no iCloud path, so only a phone with a Relay subscription can link it, and the host takes one of that subscription's relay slots.
+The host reaches your phone only through the relay: outbound connections only, no listening port. Everything it sends is end-to-end encrypted, as on the Mac. There is no iCloud path, so only a phone with a Relay subscription can link it, and the host takes one of that subscription's relay slots.
 
 A headless host does less than the Mac app:
 
 - **No recordings.** It cannot transcribe, so your recordings stay on the phone.
 - **No clipboard fallback.** A line the session cannot take right now fails with a message instead of going to a clipboard.
 - **Only the workbenches.** Slack, Gmail, Jira and the other sources, digests and briefings are off.
+- **Unencrypted on Linux.** A Linux box's database is not encrypted: keep its disk to yourself.
 - **Always away on Linux.** Work alerts always go to the phone. A Mac without the app sends them only while you are away from it.
 
 ## Using it
@@ -28,7 +29,7 @@ A headless host does less than the Mac app:
 
 ### Set up a Linux box
 
-You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. Ubuntu 20.04, Debian 11 and 32-bit systems do not work.
+You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`.
 
 1. Download `watchtower-<version>-linux-arm64.tar.gz` (or `-linux-amd64`) and its `.sha256` file from the release. Run `sha256sum -c watchtower-<version>-linux-arm64.tar.gz.sha256`, unpack it and put `watchtower` on your `PATH`, for example `install -m 0755 watchtower ~/.local/bin/`.
 2. Install Claude Code or Codex and sign in. With no browser on the box, `claude` prints a URL: open it on another device and finish the login there.
@@ -36,7 +37,7 @@ You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Ras
 4. If it prints **Run `sudo loginctl enable-linger <user>` so Watchtower starts at boot and keeps running after you log out.**, run that command once. Watchtower never runs `sudo` itself.
 5. Only if you were told to use another relay: `watchtower config set hub.relay_origin <origin>`, then `systemctl --user restart watchtower.service`.
 6. Make a workbench: `watchtower workbench create --folder ~/code/acme`, then `watchtower integrate claude-code` (or `codex`).
-7. Run `watchtower ai background allow` if you want Watchtower to run AI on its own (digests, inbox, briefings). Until then background AI stays paused; sessions you start still run. `watchtower status` shows a **Background AI:** line.
+7. Run `watchtower ai background allow` to let Watchtower run AI on its own (digests, inbox, briefings). Until then background AI is paused; your sessions still run. `watchtower status` shows a **Background AI:** line.
 
 ### Link your phone
 
@@ -50,7 +51,7 @@ You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Ras
 
 ### On a Mac without the app
 
-Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), put `watchtower` on your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only when you log in: a Mac that restarts to the login window runs no hub until you log in.
+Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), unzip it, link `Watchtower CLI.app/Contents/MacOS/watchtower` onto your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only at login: a Mac that restarts to the login window runs no hub until you log in. If the daemon stops because it can't unlock its database, fix the key, then run `launchctl kickstart gui/$(id -u)/com.watchtower.daemon`.
 
 ### Remove it
 

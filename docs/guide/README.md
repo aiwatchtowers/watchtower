@@ -36,6 +36,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [The iPhone is not syncing](troubleshooting/iphone-not-syncing.md) — "<tower> · offline", pairing across builds, codes and iCloud
 - [Plan limits and high cost](troubleshooting/plan-limits-or-high-cost.md) — subscription warnings, rate limits and how to spend fewer tokens
 - [An automation run stopped at a limit](troubleshooting/automation-run-limits.md) — what the per-run call, output and session limits mean and what to do when a run cannot finish
+- [Watchtower can't unlock its database](troubleshooting/database-cannot-be-unlocked.md) — after a move to a new Mac or a lost key: the recovery phrase, Check Again, and what Start fresh keeps
 - [Known issues](troubleshooting/known-issues.md) — where the app does something other than its screen says, with workarounds
 
 ## Focus

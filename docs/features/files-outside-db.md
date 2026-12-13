@@ -49,4 +49,4 @@
 
 ## Not in Stage A
 
-Stage B (spec §4; needs #603 Stage 2, the key): the sealed-file primitive and FILES-02, new recordings (S1, S2) and chat attachments (S8) sealed, `hubstate.db` keyed (S11), the memory vault in the database for new installs (G1, S10), and tokens and credentials into the encrypted database. Stage C (needs #603 Stage 3): the one-time step (spec §3) for existing installs, which also deletes the pre-redaction `watchtower.log*`/`daemon.log*` copies.
+Stage B (spec §4; needs #603 Stage 2, the key, whose source now exists: Go `dbkey.Store.Existing(dir)` and Swift `DatabaseKeyStore.key(forDatabaseAt:)` return the workspace's raw key for FILES-02's derivation, see [db-encryption.md](db-encryption.md)): the sealed-file primitive and FILES-02, new recordings (S1, S2) and chat attachments (S8) sealed, `hubstate.db` keyed (S11), the memory vault in the database for new installs (G1, S10), and tokens and credentials into the encrypted database. Stage C (needs #603 Stage 3): the one-time step (spec §3) for existing installs, which also deletes the pre-redaction `watchtower.log*`/`daemon.log*` copies.
