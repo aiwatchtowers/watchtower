@@ -158,8 +158,12 @@ public struct ComposerFieldState: Equatable {
 
     /// The largest live text chip while the expanded text is past `ChatLimits` (G4): the one the attach link turns
     /// into a file. nil within the limit.
-    public var overLimitChip: Int? {
-        guard !ChatLimits.textFits(expandedText()) else { return nil }
+    public var overLimitChip: Int? { overLimitChip(hostOverLimit: false) }
+
+    /// `overLimitChip` under the host's verdict on the message it sends (`ChatComposerFieldConfig.overLimit`: the
+    /// quotes and all, as Send checks it), or the field's own text past the limit.
+    public func overLimitChip(hostOverLimit: Bool) -> Int? {
+        guard hostOverLimit || !ChatLimits.textFits(expandedText()) else { return nil }
         return live.compactMap { item -> (number: Int, length: Int)? in
             guard case .text(let text)? = chips.payloads[item.number] else { return nil }
             return (item.number, ChatLimits.textLength(text))
@@ -193,6 +197,20 @@ public struct ComposerFieldState: Equatable {
         guard let trigger = MentionTokenizer.activeSkill(text: text, cursor: cursor)
             ?? MentionTokenizer.activeMention(text: text, cursor: cursor) else { return nil }
         return payloadRanges.contains { $0.location < cursor && NSMaxRange($0) > trigger.start } ? trigger : nil
+    }
+
+    /// Display range `range` with each whole live chip in it as its payload: what Copy and Cut put on the
+    /// pasteboard. nil when it holds no whole chip.
+    public func expandedText(of range: NSRange) -> String? {
+        let inside = live.filter { NSIntersectionRange($0.range, range).length == $0.range.length && $0.range.length > 0 }
+        guard !inside.isEmpty, NSMaxRange(range) <= (display as NSString).length else { return nil }
+        let result = NSMutableString(string: (display as NSString).substring(with: range))
+        for item in inside.reversed() {
+            guard let payload = chips.payloads[item.number]?.payload else { continue }
+            result.replaceCharacters(in: NSRange(location: item.range.location - range.location, length: item.range.length),
+                                     with: payload)
+        }
+        return result as String
     }
 
     /// Each live chip's payload range in the expanded text (UTF-16).

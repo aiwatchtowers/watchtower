@@ -159,6 +159,43 @@ final class ComposerChipHostedTests: XCTestCase {
         XCTAssertNotNil(ComposerChipsCache.shared.chips(for: key), "the last draft keeps its chips under its key")
     }
 
+    /// #2833 I1: the main chat's one composer over two saved chats. Switching to a chat with an empty draft is a
+    /// draft switch, not a send: ⌘Z there brings nothing of the last chat's text, and that chat keeps its chip.
+    func testMainChatSwitchToAnEmptyDraftLeavesNothingToUndo() throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let chatVM = ChatViewModel(client: RecordingChatClient(), dbPool: pool)
+        defer { chatVM.conversation.stop() }
+        addTeardownBlock {
+            for draft in ["4", "5"] { ComposerChipsCache.shared.remove("chat.workspace.\(draft)") }
+        }
+        chatVM.select(conversationID: 4)
+        let root = { AnyView(MainChatComposer(chatVM: chatVM, maxHeight: 120)) }
+        let (window, host) = host(root())
+        defer { window.close() }
+        let textView = try XCTUnwrap(textView(in: host))
+        textView.insertText("hi ", replacementRange: textView.selectedRange())
+        spin()
+        pasteLong(into: textView)
+        XCTAssertEqual(chatVM.composer.draft, "hi " + Self.longText)
+
+        chatVM.select(conversationID: 5)
+        refresh(host, root())
+        XCTAssertEqual(textView.string, "")
+        let undo = try XCTUnwrap(textView.undoManager)
+        XCTAssertFalse(undo.canUndo, "chat 4's steps are not chat 5's")
+        undo.undo()
+        spin()
+        XCTAssertEqual(textView.string, "")
+        XCTAssertEqual(chatVM.composer.draft, "", "chat 5's message never carries chat 4's draft")
+
+        chatVM.select(conversationID: 4)
+        refresh(host, root())
+        XCTAssertEqual(textView.string, "hi " + Self.longLabel, "chat 4 shows its chip again")
+        XCTAssertEqual(chatVM.composer.draft, "hi " + Self.longText)
+        XCTAssertFalse(undo.canUndo, "nor are chat 5's steps chat 4's")
+    }
+
     /// Fix round 1 item 2: a chip removed before the send comes back live through the send's ⌘Z and then its own.
     func testUndoAfterSendThenUndoRemovalRestoresALiveChip() throws {
         let box = Box()

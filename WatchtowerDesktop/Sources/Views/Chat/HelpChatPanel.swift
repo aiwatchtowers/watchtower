@@ -35,7 +35,9 @@ struct HelpChatPanel: View {
                     // Sent while the assistant answers, a message queues behind the turn (`ChatComposerModel`).
                     sendBlocked: !chatVM.composer.canSend,
                     sendWhileStreaming: true,
-                    chipsKey: "chat.help"
+                    // The main chat's composer, its draft on screen: New (the landing) is another draft (#2833 I1).
+                    chipsKey: "chat.help.\(chatVM.composerDraftKey)",
+                    overLimit: !chatVM.composer.fits
                 ),
                 onSend: send,
                 onStop: chatVM.conversation.canStop ? { chatVM.stop() } : nil,

@@ -63,7 +63,7 @@ struct ChatComposerTextInput: View {
     static func canAttach(_ number: Int, wiring: ComposerFieldWiring?, onPasteData: ((Data, String) async -> Bool)?)
         -> Bool {
         guard let wiring, onPasteData != nil, wiring.canAttach, !wiring.attaching.wrappedValue else { return false }
-        return wiring.state.wrappedValue.overLimitChip == number
+        return wiring.state.wrappedValue.overLimitChip(hostOverLimit: wiring.hostOverLimit) == number
     }
 
     private func perform(_ action: ComposerChipSheet.Action, on number: Int) {
@@ -98,6 +98,21 @@ final class PhoneComposerUITextView: PastingUITextView {
     var chipDeletion: ((Int) -> NSRange?)?
     /// Return on a list line: the list's edit (`ComposerLists.newline`), applied as one undoable step.
     var onListEdit: ((ComposerTextEdit) -> Void)?
+    /// A selection with each whole live chip as its payload; nil when it holds none (UIKit's own copy then).
+    var expandedSelection: ((NSRange) -> String?)?
+
+    /// Copy puts a chip's text on the pasteboard, not its label (the Mac's `writeSelection`).
+    override func copy(_ sender: Any?) {
+        guard let expanded = expandedSelection?(selectedRange) else { return super.copy(sender) }
+        pasteboard.string = expanded
+    }
+
+    /// Cut: the expanded copy, then the selection goes as one Backspace (one undo step).
+    override func cut(_ sender: Any?) {
+        guard isEditable, let expanded = expandedSelection?(selectedRange) else { return super.cut(sender) }
+        pasteboard.string = expanded
+        deleteBackward()
+    }
 
     override func insertPastedText(_ text: String) {
         super.insertText(routePaste?(text) ?? text)
@@ -157,6 +172,10 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
             guard let self, let view = self.view, let chips = state?.chips else { return nil }
             return chips.deletionRange(backwardFrom: offset, in: view.text ?? "")
         }
+        view.expandedSelection = { [weak self] range in
+            guard let self, let view = self.view, let state, state.display == view.text else { return nil }
+            return state.expandedText(of: range)
+        }
         view.onListEdit = { [weak self] edit in
             self?.replace(with: edit.text, selection: edit.selection, report: true)
         }
@@ -175,6 +194,7 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         view?.pasteDelegate = nil
         view?.chipDeletion = nil
         view?.onListEdit = nil
+        view?.expandedSelection = nil
         view = nil
         text = nil
         wiring = nil

@@ -49,6 +49,10 @@ public struct ChatComposerFieldConfig {
     /// The Workchat only: ⌘Z of a Remove or Expand on one of its text tokens hands back the token's number and text,
     /// which the model dropped when the label left its draft (#2833 §4.6).
     public var restorePaste: ((Int, String) -> Void)?
+    /// The host's verdict on the message Send would carry (the AI chat's quotes count): whether it is past the
+    /// limit, which then also offers the over-limit attach (G4). false: the field's own text decides alone (the
+    /// message holds that text, so a host's "fits" never hides a field that is over).
+    public var overLimit = false
 
     /// The key the field's chips live under: `chipsKey`, else the dictation target; nil keeps none.
     var effectiveChipsKey: String? { chipsKey ?? dictationTargetID }
@@ -69,7 +73,8 @@ public struct ChatComposerFieldConfig {
         pasteMenu: Bool = false,
         chipsKey: String? = nil,
         livePasteTexts: [Int: String] = [:],
-        restorePaste: ((Int, String) -> Void)? = nil
+        restorePaste: ((Int, String) -> Void)? = nil,
+        overLimit: Bool = false
     ) {
         self.placeholder = placeholder
         self.maxHeight = maxHeight
@@ -87,6 +92,7 @@ public struct ChatComposerFieldConfig {
         self.chipsKey = chipsKey
         self.livePasteTexts = livePasteTexts
         self.restorePaste = restorePaste
+        self.overLimit = overLimit
     }
 }
 
@@ -101,6 +107,8 @@ struct ComposerFieldWiring {
     let inlinePastes: Bool
     let canAttach: Bool
     var attaching: Binding<Bool> = .constant(false)
+    /// `ChatComposerFieldConfig.overLimit`.
+    var hostOverLimit = false
     /// Counts the binding changes `outside` came from: a text view applies one write once (a later change of the
     /// display under the same count is the field's own write, not that outside write again).
     var outsideSerial = 0
@@ -236,7 +244,8 @@ public struct ChatComposerField: View {
                                     progress: attachmentProgress)
                     .padding(.horizontal, ComposerMetrics.chipsInset)
             }
-            if let chip = fieldState.overLimitChip, let pastableData, !attachingOverLimit {
+            if let chip = fieldState.overLimitChip(hostOverLimit: config.overLimit), let pastableData,
+               !attachingOverLimit {
                 Button("Attach Pasted text #\(chip) as a file") {
                     attachOverLimit(chip, using: pastableData)
                 }
@@ -335,12 +344,14 @@ public struct ChatComposerField: View {
                 { chip in attachOverLimit(chip, using: attach) }
             },
             onRestorePaste: config.restorePaste,
-            outsideEdit: outsideEdit
+            outsideEdit: outsideEdit,
+            hostOverLimit: config.overLimit
         )
         #else
         input.wiring = ComposerFieldWiring(state: $fieldState, bound: $text, outside: outsideWrite,
                                            inlinePastes: config.inlinePastes, canAttach: pastableData != nil,
-                                           attaching: $attachingOverLimit, outsideSerial: outsideSerial)
+                                           attaching: $attachingOverLimit, hostOverLimit: config.overLimit,
+                                           outsideSerial: outsideSerial)
         #endif
         return input
     }
@@ -410,10 +421,11 @@ public struct ChatComposerField: View {
         state: Binding<ComposerFieldState>,
         bound: Binding<String>,
         number chip: Int? = nil,
+        hostOverLimit: Bool = false,
         using onPasteData: (Data, String) async -> Bool,
         onRemoved: (() -> Void)? = nil
     ) async {
-        guard let number = chip ?? state.wrappedValue.overLimitChip,
+        guard let number = chip ?? state.wrappedValue.overLimitChip(hostOverLimit: hostOverLimit),
               let payload = state.wrappedValue.chipText(number) else { return }
         let key = state.wrappedValue.key
         guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName),

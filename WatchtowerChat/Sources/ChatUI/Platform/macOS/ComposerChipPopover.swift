@@ -17,6 +17,8 @@ struct ComposerChipPopoverContent {
     let number: Int
     let payload: String
     var expand: () -> Void
+    /// false: Expand would change what is sent (a Workchat text holding another token's label), so none is offered.
+    var canExpand = true
     var remove: () -> Void
     /// Text only.
     var copy: (() -> Void)?
@@ -115,7 +117,7 @@ struct ComposerChipPopover: View {
             if content.kind == .link, let open = content.open {
                 style.secondaryButton("Open", action: open)
                 style.secondaryButton("Expand to text", action: content.expand)
-            } else {
+            } else if content.canExpand {
                 style.primaryButton("Expand to text", action: content.expand)
             }
             if let copy = content.copy {
@@ -137,6 +139,12 @@ final class ComposerChipPopoverHost: NSObject, NSPopoverDelegate {
     var onClose: (() -> Void)?
 
     var isShown: Bool { popover?.isShown == true }
+
+    /// Whether screen point `point` is on the popover up (its window, arrow included).
+    func contains(screenPoint point: NSPoint) -> Bool {
+        guard let window = popover?.contentViewController?.view.window, popover?.isShown == true else { return false }
+        return window.frame.insetBy(dx: -2, dy: -2).contains(point)
+    }
 
     func show(_ content: ComposerChipPopoverContent, at rect: NSRect, of view: NSView, style: any ChatUIStyle) {
         dismiss()

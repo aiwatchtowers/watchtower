@@ -142,6 +142,25 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "a " + Self.longText)
     }
 
+    /// Codex P2: a disjoint selection whose first range holds a whole chip puts every range on the pasteboard, each
+    /// chip as its text, in AppKit's multi-range form (the ranges joined, their line counts alongside), so a ⌘X that
+    /// takes every range keeps every range's text.
+    func testMultiRangeCopyKeepsEveryRange() throws {
+        let view = makeView()
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.longText, into: view)
+        let label = try XCTUnwrap(view.tokenRanges.first)
+        grouped { view.insertText(" cd", replacementRange: NSRange(location: NSMaxRange(label), length: 0)) }
+        view.selectedRanges = [NSValue(range: label), NSValue(range: NSRange(location: NSMaxRange(label) + 1, length: 2))]
+        let board = NSPasteboard(name: NSPasteboard.Name("wt-test-copy-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: board, types: view.writablePasteboardTypes))
+        XCTAssertEqual(board.string(forType: .string), Self.longText + "cd")
+        let lines = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
+        XCTAssertEqual(board.propertyList(forType: lines) as? [Int], [20, 1])
+    }
+
     func testCopyOfPartOfALabelStaysText() {
         let view = makeView()
         paste(Self.longText, into: view)
@@ -388,6 +407,25 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertEqual(view.string, Self.longText)
     }
 
+    /// Codex P2: a Workchat text whose own text holds another live token's label (`[Image #1]`) is not expanded:
+    /// the label would then be in the draft twice, neither copy a token, and the model would drop the image the
+    /// message carries. No Expand is offered, and an expand asked anyway changes nothing.
+    func testWorkchatExpandNeverDoublesAnotherTokensLabel() throws {
+        let view = makeView()
+        view.onInlinePaste = { _ in nil }
+        view.livePastes = [1: .image, 2: .text]
+        let text = "look at [Image #1]\n" + Self.longText
+        view.livePasteTexts = [2: text]
+        let draft = "[Image #1] [Pasted text #2 +21 lines]"
+        view.string = draft
+        let hit = try XCTUnwrap(view.chipHits().first { $0.number == 2 })
+        let content = view.popoverContent(for: hit)
+        XCTAssertFalse(content.canExpand, "no Expand that would change what is sent")
+        grouped { view.expandChip(2, inField: false) }
+        XCTAssertEqual(view.string, draft)
+        XCTAssertEqual(PasteTokens.liveNumbers(in: view.string, kinds: view.livePastes), [1, 2])
+    }
+
     func testLinkChipHoverShowsAddress() throws {
         let view = makeView()
         paste(Self.link, into: view)
@@ -421,6 +459,39 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertEqual(popovers.count, 2, "back on the chip: open again")
         view.showPopover(for: try XCTUnwrap(view.chipHits().first))
         XCTAssertNil(popovers[2].pointerLeft, "a clicked one stays until closed")
+    }
+
+    /// Codex P3: the pointer leaving the field straight off a hovered link closes its popover, unless it went into
+    /// the popover (whose own hover then closes it on the way out); a clicked one stays.
+    func testLinkChipHoverClosesWhenThePointerLeavesTheField() throws {
+        let view = makeView()
+        var dismissed = 0
+        view.dismissChipPopover = { dismissed += 1 }
+        var intoPopover = false
+        view.pointerInChipPopover = { _ in intoPopover }
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.link, into: view)
+        let point = try center(of: view.tokenRanges[0], in: view)
+        let outside = NSPoint(x: point.x, y: view.bounds.maxY + 40)
+        func exit() throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: view.convert(outside, to: nil),
+                                                 modifierFlags: [], timestamp: 0,
+                                                 windowNumber: view.window?.windowNumber ?? 0, context: nil,
+                                                 eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        view.mouseMoved(with: try mouse(.mouseMoved, at: point, in: view))
+        XCTAssertEqual(popovers.count, 1)
+        intoPopover = true
+        view.mouseExited(with: try exit())
+        XCTAssertEqual(dismissed, 0, "into the popover: it stays")
+        intoPopover = false
+        view.mouseExited(with: try exit())
+        XCTAssertEqual(dismissed, 1, "out of the field: closed")
+        XCTAssertNil(view.hoveredLink)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: point, in: view))
+        view.mouseExited(with: try exit())
+        XCTAssertEqual(dismissed, 1, "a clicked popover stays")
     }
 
     /// Fix round 2 item 2: a clicked link chip's popover stays while the pointer moves, on the chip or off it.
@@ -463,6 +534,36 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertFalse(accepted)
         XCTAssertEqual(view.string, before)
         XCTAssertEqual(box.state.chips.expand(view.string), "ab cd " + Self.longText)
+    }
+
+    /// #2833 M1: with no pill in the draft a multi-range move stays AppKit's drop (only pills make it unsafe).
+    func testMultiRangeSelfDropWithoutChipsIsAppKits() throws {
+        let view = makeView()
+        view.string = "ab cd ef"
+        view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)),
+                               NSValue(range: NSRange(location: 3, length: 1))]
+        let end = try center(of: NSRange(location: 7, length: 1), in: view)
+        let move = FakeDrop(pasteboard: dropBoard("a\nc"), location: view.convert(end, to: nil), source: view,
+                            mask: [.copy, .move])
+        XCTAssertNotEqual(view.draggingUpdated(move), [], "the drop is offered")
+        var accepted = false
+        grouped { accepted = view.performDragOperation(move) }
+        XCTAssertTrue(accepted, "AppKit's drop, not a refusal")
+        XCTAssertNotEqual(view.string, "ab cd ef")
+    }
+
+    /// #2833 M1: the multi-range move a draft with pills refuses shows no drop cursor either.
+    func testMultiRangeSelfDropOverChipsShowsNoDropCursor() throws {
+        let view = makeView()
+        view.string = "ab cd "
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        paste(Self.longText, into: view)
+        view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)),
+                               NSValue(range: NSRange(location: 3, length: 1))]
+        let into = try center(of: view.tokenRanges[0], in: view)
+        let move = FakeDrop(pasteboard: dropBoard("a\nc"), location: view.convert(into, to: nil), source: view,
+                            mask: [.copy, .move])
+        XCTAssertEqual(view.draggingUpdated(move), [])
     }
 
     /// Fix round 3 item 2: a click whose popover does not show (it was refused) leaves hover working.
@@ -605,6 +706,20 @@ final class ComposerChipMacTests: XCTestCase {
         paste(String(repeating: "x", count: ChatLimits.maxTextScalars + 10), into: view)
         view.showPopover(for: try XCTUnwrap(view.chipHits().first))
         try XCTUnwrap(popovers.first?.attach)()
+        XCTAssertEqual(attached, [1])
+    }
+
+    /// The host says the message Send carries (a quote with it) is over: a chip that fits alone offers Attach.
+    func testHostOverLimitOffersAttachOnAChipThatFitsAlone() throws {
+        let view = makeView()
+        var attached: [Int] = []
+        view.onAttachChip = { attached.append($0) }
+        paste(String(repeating: "x", count: ChatLimits.maxTextScalars - 10), into: view)
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        XCTAssertNil(popovers.last?.attach, "no host verdict: the field text fits")
+        view.hostOverLimit = true
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        try XCTUnwrap(popovers.last?.attach)()
         XCTAssertEqual(attached, [1])
     }
 
