@@ -66,7 +66,7 @@ D8 and `cd`: the consumed `cd` part writes nothing and runs before every later p
 
 ### 3. Read rules for read-only programs (D4, D6)
 
-`readOnlyPrograms = ls cat head tail wc grep stat file du diff`, plus the git subcommands `log show diff status blame grep` (D6). A git word that writes a file (`--output`, `-o` …) is still path-checked, so it must land in the chat's folders. `git log/show/diff --output` (any abbreviation down to `--o`) writes a file: T1 already counts such a part as a writer for D8, and T3 must refuse it for a rule outright. `git grep -O<cmd>` / `--open-files-in-pager[=<cmd>]` runs a program the line names: T1 counts such a part as a writer for D8, and it is on §4's list of code-running options and refuses the rule everywhere, not only in Read-ruled folders. D6 accepts the repository's `.git/config`, never a program named by the model's line.
+`readOnlyPrograms = ls cat head tail wc grep stat file du diff`, plus the git subcommands `log show diff status blame grep` (D6). A git word that writes a file (`--output`, `-o` …) is still path-checked, so it must land in the chat's folders. `git log/show/diff --output` (any abbreviation down to `--o`) writes a file: T1 counted such a part as a writer for D8; T3 refuses it for a rule outright (for every git subcommand), so the part never reaches D8 and `canWrite` lost its git special case. `git grep -O<cmd>` / `--open-files-in-pager[=<cmd>]` runs a program the line names: T3 refuses it for a rule (`refusesOption`), so T1's writer special case is gone; it is on §4's list of code-running options and refuses the rule everywhere, not only in Read-ruled folders. D6 accepts the repository's `.git/config`, never a program named by the model's line.
 
 For these programs, a path word is in scope when it is inside the chat's folders (today's rule) **or** `ruleCovers("Read", resolved)` holds and, as `decideRead` requires for a Read rule, the word has no `..` and the file has a single name (a hard link may be a secret's other name). Every other program keeps today's rule: chat's folders only. A read-only git part given `--output` or `-O` loses the Read-rule reach for all its words. The secret and protected-folder checks run as today.
 
@@ -93,6 +93,9 @@ ugrep, which Claude Code's shell may run as `grep`, loads options from a file wi
   - `fd -x`, `fd -X`, `fd --exec`, `fd --exec-batch`;
   - `sort --compress-program`.
   - `git grep -O[<cmd>]`, `git grep --open-files-in-pager[=<cmd>]`. Because git clusters short options (`-nO<cmd>`), any `git grep` word that starts with a single `-` and holds an `O` refuses the rule.
+  - `git <any subcommand> --output[=<file>]` (git log/show/diff write the file it names; T3 decision: refused for every git subcommand, not only those three).
+  - `rg --hostname-bin` (rg 14 runs the program it names) (T3 decision).
+  - grep, which Claude Code runs as ugrep: `--filter` (runs a program per file), `--pager`, `--view`, `-Q`/`--query` (an interactive viewer that can open an editor or the `--view` program) (T3 decision; `--config`, `---FILE`, `--save-config` were refused in T2). GNU and BSD grep have none of these, so nothing they need is lost.
 
   A word equal to the option, or starting with `<option>=`, refuses the rule.
 
@@ -101,13 +104,13 @@ ugrep, which Claude Code's shell may run as `grep`, loads options from a file wi
   Abbreviated long options. GNU `getopt_long` (`sort`, `wget`) and git's parse-options take any unambiguous prefix of a long option (`--compress-prog=sh`, `--recursiv`, `--span-host`, `--input=f`, `git grep --open-files`). `rg` and `fd` (clap) and `curl` do not. So for `sort`, `wget` and the git subcommands, a word `--<name>` or `--<name>=…` refuses the rule when `<name>` is a prefix of any refused long option of that program. The shortest prefix any of them accepts is still caught, because the check runs on every prefix, not on known spellings.
 - git global options never match a rule. The subcommand must be the second word, so `git -c core.pager=sh log`, `git -C dir log`, `git --exec-path=… log`, `git --git-dir=… log` and `git --config-env=… log` get a card. A leading `VAR=value` assignment (`GIT_PAGER=sh git log`) is not a plain command and gets no rule either.
 - `curl` leaves `plainPrograms` and gets its own matcher. The rule pattern is `curl <host>`, the label `Allow “curl” to <host> always`.
-  - The command must carry exactly one word that parses as an `http`/`https` URL. Its host goes through `idna` and `localHost` exactly as `decideFetch` does: default port only, no IP literal, no local name.
+  - The command must carry exactly one word that parses as an `http`/`https` URL. T3 decision: curl and wget read every word that is neither an option nor an option's value as a URL, a bare `example.org` included, so the matcher counts every such word: a word after an option known to take a value (`-o`, `-H`, `--header` …, `hostRule`'s lists) is that value; any other non-option word is a URL, and exactly one is allowed. An option missing from the value lists only makes its value look like a second URL, which costs a card. Its host goes through `idna` and `localHost` exactly as `decideFetch` does: default port only, no IP literal, no local name.
   - That word is skipped by the path check; every other word is path-checked.
-  - These options refuse a rule: `-K`, `--config`, `-L`, `--location`, `--location-trusted`, `-x`, `--proxy`, `--preproxy`, `--resolve`, `--connect-to`, `--url`, `-:`, `--next`.
+  - These options refuse a rule: `-K`, `--config`, `-L`, `--location`, `--location-trusted`, `-x`, `--proxy`, `--preproxy`, `--resolve`, `--connect-to`, `--url`, `-:`, `--next`. T3 decision, options that send the request or a DNS query to another host than the URL's: `--proxy1.0`, `--socks4`, `--socks4a`, `--socks5`, `--socks5-hostname`, `--doh-url`, `--dns-servers`, `--unix-socket`, `--abstract-unix-socket`, `--alt-svc`. Long options count in any abbreviation (older curl releases accept an unambiguous prefix; T3 decision, stricter than the plan's abbrev=false).
 - `wget` leaves `plainPrograms` and gets the same matcher as `curl` (D5a).
   - Pattern `wget <host>`, label `Allow “wget” to <host> always`.
   - The command must carry the word `--max-redirect=0`. No other word may be `--max-redirect…` or a prefix of it (`--max-r=5`), since the last one given wins.
-  - These options refuse a rule: `-i`, `--input-file`, `-e`, `--execute`, `--config`, `-B`, `--base`, `-r`, `--recursive`, `-m`, `--mirror`, `-H`, `--span-hosts`, `-e robots=…`, `--use-askpass`.
+  - These options refuse a rule: `-i`, `--input-file`, `-e`, `--execute`, `--config`, `-B`, `--base`, `-r`, `--recursive`, `-m`, `--mirror`, `-H`, `--span-hosts`, `-e robots=…`, `--use-askpass`. T3 decision: also `-p`/`--page-requisites` (page requisites may come from other hosts), `--input-metalink` and `--metalink-over-http` (a metalink names mirrors on other hosts).
 - Rules already stored for these programs (`Bash` + `rm`, `curl`, `tar` …) would match nothing and only confuse Settings. A goose migration deletes the `chat_tool_rules` rows with `tool = 'Bash'` whose pattern is exactly one of the removed program names (`curl` and `wget` as whole-program patterns, which the host rules replace). The guide's "Allowed without asking" section says these rules were removed and why.
 
 ### 5. Saving several rules (D1)
@@ -136,11 +139,13 @@ Writers:
 - `ApproveAgentActionWithRule`, reached from the Mac CLI `actions approve --always`, the hub `chat_action_answer` (phone) and `inbox.act`;
 - `AddChatToolRule` (tests and tooling);
 - `RemoveChatToolRule` (Settings).
+- migration `00230_drop_stale_bash_rules` (T3), once, at `db.Open` under the migrate flock: one `DELETE` in goose's transaction, so a crash or kill mid-migration rolls it back and the next open runs it again whole.
 
 | Race | Winner |
 |---|---|
 | Two Allow always presses on cards with overlapping keys | Both commit. `ON CONFLICT(tool, pattern) DO NOTHING` keeps one row per key. Test: T4 `TestApproveWithRules_OverlappingPressesOneRowEach`. |
 | A remove in Settings and a press that saves the same key | The later commit wins. A remove after the save deletes it; a save after the remove re-adds it. This is the same as today. |
+| The migration and a press (another process still on the old binary) | The migration's `DELETE` and the press are separate write transactions under `BEGIN IMMEDIATE`; whichever commits later wins. A whole-program key saved after the migration stays, as a dead row (Limits). |
 | A decision that reads the rules while a press commits | WAL snapshot: the decision sees the rules before or after the press, never half of them, because one transaction writes them all. |
 
 ## Promises, tasks, tests
@@ -225,7 +230,8 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 - Pipes feed only the pipe filters (`cat head tail wc grep jq`), so `cat a | curl -T - https://<ruled host>` cards every run. A curl part before a pipe still sends what its own words name, as a host rule does today.
 - D8 is coarse: any part that is not read-only (or `echo pwd which date df`) counts as a writer, and next to one any argument word of another part cards, a bare option too; only head/tail counts are exempt (`make build && git log --oneline`, `make build && head -n 5 x` and `ls -la && make x` card).
 - Refused options are looked for in every word, so an operand that looks like one loses the rule: `file -- -fixture` and `jq --r` card every run.
-- Until T3 lands, `git log/show/diff --output=<file>` and `git grep -O<cmd>` as a single command still get a rule (a path is scope-checked); T3 adds them to the refused options. A writer that touches nothing the path reaches still cards; that only costs Allow always.
+- A word whose glued value holds a refused short letter loses the rule: `curl -oout.txt` (the `x` of `txt`), `wget -Oout.html` (the `m`), `git grep -e -O`. Spelled as two words (`-o out.txt`) they keep it.
+- A pending card offering a whole-program key (`Bash curl`, `Bash rm` …) made before the upgrade still saves that rule when the owner presses Allow always after the migration ran; so does an older binary (an older Mac app or CLI sharing the database) that offers one. The row matches nothing in this build (curl, wget and the destructive programs no longer reach `hasRule` under a whole-program pattern) and only shows in Settings until removed; an older binary keeps honouring it, as it did before. The migration runs once and does not delete such a later row.
 - Time-of-check on paths, as today.
 - Two refusals give a card that does not say it touches credentials (no `TouchesCredentials` mark) when the line has no secret name: a line over the candidate budget (`overCandidateBudget`) and a line whose leading `cd` fails (`cdPlacedSecret` returns early; `bashRules` then refuses it). Both still card every run; only the credentials wording is missing.
 - A Read-placed `diff` takes only its allowlisted options (§3), so `diff -x pat` or `diff -L name` there cards every run.
@@ -235,5 +241,4 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 - A repository's own config may set `submodule.recurse`, `submodule.*`, `status.submoduleSummary` or `diff.submodule` (git then reads submodules' repositories with no option on the line), as it may set `core.worktree`: trusted with the Read rule (D6).
 - `git status` (and other git read subcommands) no longer refresh `.git/index` in a Read-ruled repository from the gated child (`GIT_OPTIONAL_LOCKS=0`); an alias or wrapper the shell snapshot brings back may still set it otherwise.
 - git in a Read-ruled repository honours that repository's own config: `core.worktree` can point the work tree elsewhere and `objects/info/alternates` can add another object store. The gate does not read the config; a Read rule trusts the repository's config with D6.
-- ugrep's `--filter` runs commands and is not refused here; it belongs with §4's code-running options (T3).
 - The `unplainChars` belt stays on every part, quotes or not. A curl/wget URL with `?`, `&` or `#`, or any part with a quoted `|`, `;` or `$` (`grep "a|b"`), still gets a card every time. The guide says so.

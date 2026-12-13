@@ -126,7 +126,7 @@ func TestBashRule_LabelsAndPatterns(t *testing.T) {
 	for line, want := range map[string][2]string{
 		"git log --oneline -5":         {"git log", "Allow always “git log”"},
 		"go test ./internal/db":        {"go test", "Allow always “go test”"},
-		"curl https://example.com/x":   {"curl", "Allow any “curl” command always"},
+		"curl https://example.com/x":   {"curl example.com", "Allow “curl” to example.com always"},
 		"ls -la internal/chatsandbox/": {"ls", "Allow any “ls” command always"},
 	} {
 		d := p.Decide(bash(line))
@@ -134,10 +134,14 @@ func TestBashRule_LabelsAndPatterns(t *testing.T) {
 			t.Errorf("%q = %+v; want key %q label %q", line, d, want[0], want[1])
 		}
 	}
-	// A rule for curl covers any simple curl, not a curl at another path.
-	p = h.policy(h.repo, rule("Bash", "curl"))
+	// A curl host rule covers that host only, not a curl at another path
+	// (#2874 T3).
+	p = h.policy(h.repo, rule("Bash", "curl example.com"))
 	if d := p.Decide(bash("curl -s https://example.com")); d.Verdict != Allow {
 		t.Errorf("curl under its rule = %+v", d)
+	}
+	if d := p.Decide(bash("curl -s https://other.example.org")); d.Verdict == Allow {
+		t.Errorf("the example.com rule must not cover another host: %+v", d)
 	}
 	if d := p.Decide(bash("/tmp/x/curl https://example.com")); d.Verdict == Allow {
 		t.Errorf("/tmp/x/curl must not match the curl rule: %+v", d)

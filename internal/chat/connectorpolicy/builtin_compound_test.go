@@ -154,7 +154,7 @@ func TestBashRules_QuotedSeparatorNotSplit(t *testing.T) {
 // Allow always, even with every part ruled.
 func TestBashRules_PipeOnlyIntoFilters(t *testing.T) {
 	h := newBuiltinHome(t)
-	p := h.policy(h.repo, rule("Bash", "curl"), rule("Bash", "cat"), rule("Bash", "git apply"),
+	p := h.policy(h.repo, rule("Bash", "curl example.com"), rule("Bash", "cat"), rule("Bash", "git apply"),
 		rule("Bash", "make"), rule("Bash", "kubectl apply"), rule("Bash", "git log"), rule("Bash", "head"),
 		rule("Bash", "zip"), rule("Bash", "tar"), rule("Bash", "wget"), rule("Bash", "sort"))
 	for _, line := range []string{
@@ -351,20 +351,27 @@ func TestBashRules_WriterThenPathBranches(t *testing.T) {
 		"git checkout evil && grep -f --",
 		"git checkout evil && grep -5", // only head and tail get the count exemption
 		"git checkout evil && grep -n 5",
-		"git checkout evil && head -n5 x",   // the count is exempt, the operand is not
-		"make build && git log --oneline",   // a bare option counts too
-		"git log --output=out.txt && cat a", // git --output writes a file
-		"git log --outp out.txt && cat a",   // any abbreviation of it
+		"git checkout evil && head -n5 x", // the count is exempt, the operand is not
+		"make build && git log --oneline", // a bare option counts too
+	} {
+		d := p.Decide(bash(line))
+		if d.Verdict != Ask || d.AlwaysKeys != nil || !strings.Contains(d.Reason, "may change what a later path points to") {
+			t.Errorf("%q = %+v; want the D8 card", line, d)
+		}
+	}
+	// git --output writes a file and git grep -O runs a program: since T3
+	// such a part gets no rule at all (refusesOption), so the line never
+	// reaches D8 and gets the shape card, still with no Allow always.
+	for _, line := range []string{
+		"git log --output=out.txt && cat a",
+		"git log --outp out.txt && cat a", // any abbreviation of it
 		"git diff --o=out.txt | head -3 && cat a",
 		"git grep -Oecho foo && head a",  // git grep -O runs a program
 		"git grep -nOecho foo && head a", // in a short cluster
 		"git grep --open-files-in-pager=vi foo && head a",
 		"git grep --op foo && head a",
 	} {
-		d := p.Decide(bash(line))
-		if d.Verdict != Ask || d.AlwaysKeys != nil || !strings.Contains(d.Reason, "may change what a later path points to") {
-			t.Errorf("%q = %+v; want the D8 card", line, d)
-		}
+		wantCardNoAlways(t, line, p.Decide(bash(line)))
 	}
 	for _, line := range []string{
 		"go test ./... 2>&1 | tail -5",
@@ -425,7 +432,7 @@ func TestBashRules_DashDashValueNotTerminator(t *testing.T) {
 // jq --run-tests reads jq programs from its input.
 func TestBashRules_JqRunTestsRefused(t *testing.T) {
 	h := newBuiltinHome(t)
-	p := h.policy(h.repo, rule("Bash", "jq"), rule("Bash", "cat"), rule("Bash", "curl"))
+	p := h.policy(h.repo, rule("Bash", "jq"), rule("Bash", "cat"), rule("Bash", "curl example.com"))
 	for _, line := range []string{"cat x | jq --run-tests", "jq --ru", "jq --run-tests=t.txt", "curl https://example.com | jq --run"} {
 		if d := p.Decide(bash(line)); d.Verdict == Allow || d.AlwaysKeys != nil {
 			t.Errorf("%q = %+v; want a card with no Allow always", line, d)
@@ -1478,5 +1485,182 @@ func TestBashRules_ReadRuledGitIgnoreSubmodulesRefused(t *testing.T) {
 	}
 	if d := p.Decide(bash("cd " + c.r + " && git status")); d.Verdict != Allow {
 		t.Errorf("git status = %+v; want Allow", d)
+	}
+}
+
+// D5: curl is ruled per host, as WebFetch is: one http(s) URL on a default
+// port, no local host, and none of the options that send it elsewhere,
+// follow a redirect or read a config (#2874 T3).
+func TestBashRules_CurlPerHost(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo)
+	key := AlwaysKey("Bash", "curl example.com")
+	d := p.Decide(bash("curl https://example.com/a"))
+	if d.Verdict != Ask || d.AlwaysKey != key || !slices.Equal(d.AlwaysKeys, []string{key}) ||
+		d.AlwaysLabel != "Allow “curl” to example.com always" {
+		t.Errorf("curl https://example.com/a = %+v; want key %q", d, key)
+	}
+	for _, line := range []string{
+		"curl -s -o out.txt -H 'Accept: text/plain' https://example.com/a",
+		"curl -sSo out.txt https://example.com/a",
+		"curl --header 'Accept: text/plain' https://EXAMPLE.COM/a",
+		"curl https://example.com:443/a",
+	} {
+		if d := p.Decide(bash(line)); d.AlwaysKey != key {
+			t.Errorf("%q = %+v; want key %q", line, d, key)
+		}
+	}
+	ruled := h.policy(h.repo, rule("Bash", "curl example.com"))
+	if d := ruled.Decide(bash("curl -s https://example.com/b")); d.Verdict != Allow {
+		t.Errorf("curl under its host rule = %+v; want Allow", d)
+	}
+	if d := ruled.Decide(bash("curl https://other.example.org")); d.Verdict != Ask ||
+		d.AlwaysKey != AlwaysKey("Bash", "curl other.example.org") {
+		t.Errorf("curl to another host = %+v; want Ask with its own key", d)
+	}
+	// The old whole-program rule covers nothing now.
+	if d := h.policy(h.repo, rule("Bash", "curl")).Decide(bash("curl https://example.com/a")); d.Verdict == Allow {
+		t.Errorf("a stale curl rule = %+v; want the card", d)
+	}
+	for _, line := range []string{
+		"curl 'https://example.com/a?q=1'",
+		"curl https://example.com/a#x",
+		"curl https://example.com/a https://example.com/b",
+		"curl https://example.com/a other.example.org", // a bare word is a second URL to curl
+		"curl -L https://example.com/a",
+		"curl -sL https://example.com/a",
+		"curl --location https://example.com/a",
+		"curl --loc https://example.com/a",
+		"curl --location-trusted https://example.com/a",
+		"curl -K f https://example.com/a",
+		"curl -sKf https://example.com/a",
+		"curl --config f https://example.com/a",
+		"curl -x p https://example.com/a",
+		"curl --proxy p https://example.com/a",
+		"curl --preproxy p https://example.com/a",
+		"curl --proxy1.0 p https://example.com/a",
+		"curl --socks5 p https://example.com/a",
+		"curl --socks5-hostname p https://example.com/a",
+		"curl --resolve example.com:443:127.0.0.1 https://example.com/a",
+		"curl --connect-to example.com:443:other.example.org:443 https://example.com/a",
+		"curl --doh-url https://dns.example.org/q https://example.com/a",
+		"curl --dns-servers 192.0.2.1 https://example.com/a",
+		"curl --unix-socket s https://example.com/a",
+		"curl --abstract-unix-socket s https://example.com/a",
+		"curl --alt-svc a.txt https://example.com/a",
+		"curl --url https://example.com/a",
+		"curl -: https://example.com/a",
+		"curl https://example.com/a --next https://example.com/b",
+		"curl -o out.txt --unknown-option example.com https://example.com/a",
+		"curl http://localhost/a",
+		"curl http://127.1/a",
+		"curl https://example.com:8443/a",
+		"curl ftp://example.com/a",
+		"curl example.com/a",
+		"curl",
+		"curl -s",
+		"ls && curl -L https://example.com/a",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+}
+
+// D5a: wget is ruled per host only with --max-redirect=0 on the line, and
+// none of the options that read a URL list, run a command, recurse or span
+// hosts (#2874 T3).
+func TestBashRules_WgetPerHost(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo)
+	key := AlwaysKey("Bash", "wget example.com")
+	d := p.Decide(bash("wget --max-redirect=0 https://example.com/a"))
+	if d.Verdict != Ask || d.AlwaysKey != key || d.AlwaysLabel != "Allow “wget” to example.com always" {
+		t.Errorf("wget --max-redirect=0 = %+v; want key %q", d, key)
+	}
+	if d := p.Decide(bash("wget -q -O out.html --max-redirect=0 https://example.com/a")); d.AlwaysKey != key {
+		t.Errorf("wget -q -O out.html = %+v; want key %q", d, key)
+	}
+	if d := h.policy(h.repo, rule("Bash", "wget example.com")).Decide(bash("wget -q --max-redirect=0 https://example.com/b")); d.Verdict != Allow {
+		t.Errorf("wget under its host rule = %+v; want Allow", d)
+	}
+	for _, line := range []string{
+		"wget https://example.com/a",
+		"wget --max-redirect=0 --max-r=5 https://example.com/a",
+		"wget --max-redirect 0 https://example.com/a",
+		"wget --max-redirect=00 https://example.com/a",
+		"wget --max-redirect=0 https://example.com/a other.example.org",
+		"wget --max-redirect=0 -i f https://example.com/a",
+		"wget --max-redirect=0 -qif https://example.com/a",
+		"wget --max-redirect=0 -e x https://example.com/a",
+		"wget --max-redirect=0 -euse_askpass=sh https://example.com/a",
+		"wget --max-redirect=0 -r https://example.com/a",
+		"wget --max-redirect=0 -qr https://example.com/a",
+		"wget --max-redirect=0 --recursiv https://example.com/a",
+		"wget --max-redirect=0 -H https://example.com/a",
+		"wget --max-redirect=0 --span-host https://example.com/a",
+		"wget --max-redirect=0 --input=f https://example.com/a",
+		"wget --max-redirect=0 -m https://example.com/a",
+		"wget --max-redirect=0 -B u https://example.com/a",
+		"wget --max-redirect=0 --use-askpass https://example.com/a",
+		"wget --max-redirect=0 -p https://example.com/a",
+		"wget --max-redirect=0 --page-requisites https://example.com/a",
+		"wget --max-redirect=0 --input-metalink=f https://example.com/a",
+		"wget --max-redirect=0 --metalink-over-http https://example.com/a",
+		"wget --max-redirect=0 http://localhost/a",
+		"ls && wget --max-redirect=0 -r https://example.com/a",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+}
+
+// D5: programs that delete, overwrite or run code get the card every time,
+// even under a rule stored by an older binary (#2874 T3).
+func TestBashRules_DestructiveNeverRuled(t *testing.T) {
+	h := newBuiltinHome(t)
+	lines := []string{"rm a", "rmdir d", "mv a b", "cp a b", "chmod 644 a", "ln a b", "tar xf a.tar", "zip a.zip a", "unzip a.zip"}
+	var stale []db.ChatToolRule
+	for _, line := range lines {
+		stale = append(stale, rule("Bash", strings.Fields(line)[0]))
+	}
+	for _, p := range []Policy{h.policy(h.repo), h.policy(h.repo, stale...)} {
+		for _, line := range lines {
+			wantNoKeys(t, line, p.Decide(bash(line)))
+		}
+	}
+	for _, line := range []string{"gzip a", "mkdir d", "touch a"} {
+		prog := strings.Fields(line)[0]
+		if d := h.policy(h.repo).Decide(bash(line)); d.AlwaysKey != AlwaysKey("Bash", prog) {
+			t.Errorf("%q = %+v; want key %q", line, d, prog)
+		}
+	}
+}
+
+// D5: an option that runs a program, writes a file through git or makes
+// git take its repository or config from elsewhere keeps the line off a
+// rule, alone or as a later part, whatever the spelling (#2874 T3).
+func TestBashRules_CodeRunningOptionsRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "rg"), rule("Bash", "fd"), rule("Bash", "sort"), rule("Bash", "grep"),
+		rule("Bash", "git grep"), rule("Bash", "git log"), rule("Bash", "git show"), rule("Bash", "git diff"),
+		rule("Bash", "ls"))
+	for _, line := range []string{
+		"rg --pre sh x", "rg --pre=sh x", "rg --pre-glob '*' x", "rg --hostname-bin=sh x",
+		"fd -x sh", "fd -lx sh", "fd -X sh", "fd --exec sh", "fd --exec-batch sh",
+		"sort --compress-program=sh a", "sort --compress-prog=sh a", "sort -- --compress-program=sh a",
+		"git grep -Osh x", "git grep -nOsh x", "git grep --open-files-in-pager=sh x", "git grep --open-files x",
+		"git grep -e -- -Osh x",
+		"git log --output=out.txt", "git show --outp=out.txt", "git diff --output out.txt",
+		"grep --filter=sh x a.txt", "grep --filt=sh x a.txt", "grep --pager=sh x a.txt", "grep --view x a.txt",
+		"grep -Q x a.txt", "grep -nQ x a.txt", "grep --query x a.txt",
+		"git -c core.pager=sh log", "git -C d log", "git --exec-path=d log", "git --git-dir=d log",
+		"git --config-env=a=b log", "GIT_PAGER=sh git log",
+	} {
+		for _, l := range []string{line, "ls && " + line} {
+			wantNoKeys(t, l, p.Decide(bash(l)))
+		}
+	}
+	for _, line := range []string{"rg -l x", "fd -l x", "git log --oneline", "sort -o out.txt a.txt"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow under its rule", line, d)
+		}
 	}
 }
