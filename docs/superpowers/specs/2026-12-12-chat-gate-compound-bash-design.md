@@ -101,7 +101,7 @@ For these programs, a path word is in scope when it is inside the chat's folders
 
 - `connectorpolicy.Decision` gains `AlwaysKeys []string`. `AlwaysKey` stays and is `AlwaysKeys[0]`, so every non-Bash caller is unchanged.
 - The gate (`internal/chat/gate.go`, `cmd/ai_session_gate.go`) copies `AlwaysKeys` into the proposal.
-- `StoredBuiltinCall` gains `always_keys`. `alwaysRuleOf` returns every key: `always_keys` when present, else `always_key`.
+- `StoredBuiltinCall` gains `always_keys`. `alwaysRulesOf` (was `alwaysRuleOf`) returns every key: `always_keys` when present, else `always_key`. `always_key` stays written (the first key) for older readers.
 - `db.ApproveAgentActionWithRule` takes `[]ChatToolRule` and writes them all inside one savepoint. If any insert fails, none is kept, the approve stands alone, and `rule_error` goes on the row, as today. The approve, the rules and the outcome stay one transaction.
 - An older binary reading a new row sees only `always_key` and saves only the first rule. The next run of the line then cards again, offering the missing keys. That is degraded, not unsafe.
 - Swift: no new code. The label comes from Go, and `isCompound` is already false when a label is present. The phone gets the label through the hub unchanged.
@@ -152,7 +152,8 @@ Writers:
 | `rg --pre`, `fd -x`/`-lx`, `curl -sL`/`-sKf`, `wget -qr`/`-qif`/`-euse_askpass=sh`, `sort --compress-program`/`--compress-prog`, `git grep -O…`/`--open-files…`, wget `--recursiv`/`--span-host`/`--input=f`/`--max-r=5`, `git -c … log`, `GIT_PAGER=sh git log` → no rule, single or compound | T3 | `TestBashRules_CodeRunningOptionsRefused` |
 | Stale whole-program rules are deleted at migration; other rules are kept | T3 | `TestMigration_DropsStaleBashRules` |
 | Allow always saves every key of the card in one transaction | T4 | `TestApproveWithRules_SavesAll`, `TestApproveWithRules_OneFailsNoneKept`, `TestApproveWithRules_OverlappingPressesOneRowEach` |
-| The phone and Inbox Allow always save every key | T4 | `TestChatActionAnswer_AlwaysSavesEveryKey`, `TestInboxAct_AlwaysSavesEveryKey` |
+| The phone, Inbox and Mac CLI Allow always save every key | T4 | `TestChatActionAnswer_AlwaysSavesEveryKey`, `TestInboxAct_AlwaysSavesEveryKey`, `TestActionsApproveAlways_SavesEveryKey`, `TestApproveSeenAlways_SavesEveryKey` |
+| A row of an older binary (only `always_key`) still saves its one rule | T4 | `TestApproveSeenAlways_LegacyRowSavesOneRule` |
 | The guide and the feature note say what ships | T5 | `go test ./docs/guide` |
 
 ## Tasks

@@ -49,6 +49,7 @@ func TestBuiltinGate_AsksWithABuiltinCard(t *testing.T) {
 		require.NotNil(t, row.builtin, "a built-in card, not a connector call")
 		assert.Equal(t, BuiltinCall{TurnID: "t1", Tool: "Bash", Input: json.RawMessage(curlInput),
 			Cwd: fx.opts.WorkDir, AlwaysKey: connectorpolicy.AlwaysKey("Bash", "curl"),
+			AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Bash", "curl")},
 			AlwaysLabel: "Allow any “curl” command always", Reason: "runs a command"}, *row.builtin)
 
 		require.True(t, fx.sink.approve(1, ""))
@@ -60,6 +61,29 @@ func TestBuiltinGate_AsksWithABuiltinCard(t *testing.T) {
 		assert.Equal(t, "allow", behavior(t, answers[0]))
 		assert.JSONEq(t, curlInput, string(answers[0]["updatedInput"]))
 		assert.Equal(t, "applied", fx.sink.row(1).status)
+	})
+}
+
+// A compound line's card carries every missing part's rule key, so one
+// Allow always press can save them all (#2874 T4).
+func TestBuiltinGate_CompoundCardCarriesEveryKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in := `{"command":"git log | head -5"}`
+		fx := builtinGateFake(t, nil, canUseTool("r1", "tu1", "Bash", "", in))
+		h := startSession(t, NewClaudeBackend(fx.opts), nil)
+		h.next(EventSessionReady)
+		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "look"})
+		h.until(EventToolWait)
+		row := fx.sink.row(1)
+		require.NotNil(t, row.builtin)
+		want := []string{connectorpolicy.AlwaysKey("Bash", "git log"), connectorpolicy.AlwaysKey("Bash", "head")}
+		assert.Equal(t, want, row.builtin.AlwaysKeys)
+		assert.Equal(t, want[0], row.builtin.AlwaysKey)
+		assert.Equal(t, "Allow always “git log”, “head”", row.builtin.AlwaysLabel)
+		require.True(t, fx.sink.approve(1, ""))
+		h.next(EventToolEnd)
+		h.next(EventTurnDone)
+		require.NoError(t, h.finish())
 	})
 }
 
@@ -314,6 +338,7 @@ func TestBuiltinGate_SkillGetsACard(t *testing.T) {
 		require.NotNil(t, row.builtin)
 		assert.Equal(t, BuiltinCall{TurnID: "t1", Tool: "Skill", Input: json.RawMessage(skill),
 			Cwd: fx.opts.WorkDir, AlwaysKey: connectorpolicy.AlwaysKey("Skill", "keybindings-help"),
+			AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Skill", "keybindings-help")},
 			AlwaysLabel: "Allow skill “keybindings-help” always",
 			Reason:      "runs the skill “keybindings-help”. " + connectorpolicy.SkillCardWarning}, *row.builtin)
 		require.True(t, fx.sink.approve(1, ""))

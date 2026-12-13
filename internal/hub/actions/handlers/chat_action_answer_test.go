@@ -271,6 +271,33 @@ func TestChatActionAnswer_AlwaysWritesRuleThenApproves(t *testing.T) {
 	}
 }
 
+// Allow always on a compound card saves every rule it offers (#2874 T4).
+func TestChatActionAnswer_AlwaysSavesEveryKey(t *testing.T) {
+	c := newChatEnv(t, false)
+	if err := c.reg.Register(tools.NewBuiltinToolCall()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(tools.StoredBuiltinCall{Tool: "Bash", Input: json.RawMessage(`{"command":"git log | head"}`),
+		Cwd: "/work/acme", TurnID: "T", AlwaysKey: "Bash\x00git log", AlwaysKeys: []string{"Bash\x00git log", "Bash\x00head"},
+		AlwaysLabel: "Allow always “git log”, “head”", Reason: "runs a command"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.db.InsertAgentAction(db.AgentAction{Tool: tools.BuiltinToolCallTool, ArgsJSON: string(b), Surface: "chat",
+		ConversationID: c.conversation(), TurnID: "T", Status: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, c.allowAlways(id, tools.ArgsSHA256(string(b))), wire.StatusApplied, "")
+	c.h.WaitChat()
+	if got := c.scalar(`SELECT group_concat(tool || ' ' || pattern, ',') FROM (SELECT tool, pattern FROM chat_tool_rules ORDER BY id)`); got != "Bash git log,Bash head" {
+		t.Fatalf("rules %q", got)
+	}
+	if got := c.scalar(`SELECT result_json FROM agent_actions WHERE id = ?`, id); got != `{"rule":"saved"}` {
+		t.Fatalf("result_json %q", got)
+	}
+}
+
 // A rule that cannot be saved still allows the call once; the error is on
 // the row (the card's "Allowed once — the rule was not saved: …") and in
 // the answer.

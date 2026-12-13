@@ -315,13 +315,15 @@ var ErrMalformedRule = errors.New("the card's rule is malformed")
 
 // ApproveAgentActionWithRule is ApproveAgentActionWithArgs for an Allow
 // always press (#2595): in one transaction the row is approved (still
-// pending, still holding oldArgs) and only then is the rule (ruleTool,
-// rulePattern) added to chat_tool_rules and its outcome — outcome(nil) or
-// outcome(the rule's error) — stored in the row's result_json. A refused
-// approve (the row moved on, an edit landed) writes no rule. A rule that
-// cannot be saved still approves: its error is returned as ruleErr and kept
-// on the row; nothing else is undone. ok false means nothing was written.
-func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs, ruleTool, rulePattern string,
+// pending, still holding oldArgs) and only then are the card's rules — one,
+// or one per part of a compound Bash line (#2874) — added to
+// chat_tool_rules and their outcome — outcome(nil) or outcome(the rules'
+// error) — stored in the row's result_json. A refused approve (the row moved
+// on, an edit landed) writes no rule. The rules are all or none: one that
+// cannot be saved undoes the others; the call is still approved once, the
+// error is returned as ruleErr and kept on the row. ok false means nothing
+// was written.
+func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs string, rules []ChatToolRule,
 	outcome func(error) string) (ok bool, ruleErr error, err error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -337,7 +339,7 @@ func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs, ruleTool, r
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, nil, err
 	}
-	ruleErr = addChatToolRuleTx(tx, ruleTool, rulePattern)
+	ruleErr = addChatToolRulesTx(tx, rules)
 	if _, err := tx.Exec(`UPDATE agent_actions SET result_json = ? WHERE id = ?`, outcome(ruleErr), id); err != nil {
 		return false, nil, fmt.Errorf("recording agent action %d's rule outcome: %w", id, err)
 	}
@@ -348,21 +350,33 @@ func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs, ruleTool, r
 	return true, ruleErr, nil
 }
 
-// addChatToolRuleTx is AddChatToolRule inside tx, behind a savepoint: a
-// refused rule (an unknown tool) is undone alone and returned, the
-// transaction goes on.
-func addChatToolRuleTx(tx *sql.Tx, tool, pattern string) error {
-	if strings.TrimSpace(tool) == "" || strings.TrimSpace(pattern) == "" {
+// addChatToolRulesTx is AddChatToolRule for every rule inside tx, behind one
+// savepoint: no rules, or any rule naming no tool or no pattern, is
+// ErrMalformedRule with nothing inserted; a refused insert (an unknown tool)
+// undoes the rules inserted before it and is returned; the transaction goes
+// on either way. A rule already saved (the same key twice, another card's
+// press) is a no-op.
+func addChatToolRulesTx(tx *sql.Tx, rules []ChatToolRule) error {
+	if len(rules) == 0 {
 		return ErrMalformedRule
+	}
+	for _, r := range rules {
+		if strings.TrimSpace(r.Tool) == "" || strings.TrimSpace(r.Pattern) == "" {
+			return ErrMalformedRule
+		}
 	}
 	if _, err := tx.Exec(`SAVEPOINT chat_tool_rule`); err != nil {
 		return fmt.Errorf("adding chat tool rule: %w", err)
 	}
-	_, err := tx.Exec(`INSERT INTO chat_tool_rules (tool, pattern, created_at) VALUES (?, ?, ?)
-		ON CONFLICT(tool, pattern) DO NOTHING`, tool, pattern, time.Now().UTC().Format(time.RFC3339))
-	if err != nil {
-		_, _ = tx.Exec(`ROLLBACK TO chat_tool_rule`)
-		err = fmt.Errorf("adding chat tool rule: %w", err)
+	created := time.Now().UTC().Format(time.RFC3339)
+	var err error
+	for _, r := range rules {
+		if _, err = tx.Exec(`INSERT INTO chat_tool_rules (tool, pattern, created_at) VALUES (?, ?, ?)
+			ON CONFLICT(tool, pattern) DO NOTHING`, r.Tool, r.Pattern, created); err != nil {
+			_, _ = tx.Exec(`ROLLBACK TO chat_tool_rule`)
+			err = fmt.Errorf("adding chat tool rule %s %q: %w", r.Tool, r.Pattern, err)
+			break
+		}
 	}
 	if _, relErr := tx.Exec(`RELEASE chat_tool_rule`); relErr != nil && err == nil {
 		err = fmt.Errorf("adding chat tool rule: %w", relErr)

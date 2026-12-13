@@ -790,3 +790,31 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no action #999999")
 }
+
+// `actions approve --always` on a compound card (the Mac's Allow always)
+// saves every rule the card offers, all in the approve's transaction
+// (#2874 T4).
+func TestActionsApproveAlways_SavesEveryKey(t *testing.T) {
+	database := writeActionsConfig(t)
+	b, err := json.Marshal(tools.StoredBuiltinCall{Tool: "Bash", Input: json.RawMessage(`{"command":"git log | head"}`),
+		Cwd: "/work/acme", TurnID: "t1", AlwaysKey: "Bash\x00git log", AlwaysKeys: []string{"Bash\x00git log", "Bash\x00head"},
+		AlwaysLabel: "Allow always “git log”, “head”", Reason: "runs a command"})
+	require.NoError(t, err)
+	id, err := database.InsertAgentAction(db.AgentAction{Tool: tools.BuiltinToolCallTool, ArgsJSON: string(b),
+		Reason: "runs a command", Surface: "main", ConversationID: 7, TurnID: "t1", SessionToken: "dead-process",
+		External: true, TrustAtCreate: "ask"})
+	require.NoError(t, err)
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "rule not saved")
+	row := actionRow(t, database, id)
+	assert.Equal(t, "approved", row.Status)
+	assert.JSONEq(t, `{"rule":"saved"}`, row.ResultJSON)
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	var got []string
+	for _, r := range rules {
+		got = append(got, r.Tool+" "+r.Pattern)
+	}
+	assert.Equal(t, []string{"Bash git log", "Bash head"}, got)
+}
