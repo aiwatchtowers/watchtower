@@ -52,6 +52,7 @@ func (module) Caps() harness.Caps {
 		LLM:                 llm,
 		AssistantConnectors: true,
 		Quota:               llm.Quota,
+		Unsupported:         unsupported,
 	}
 }
 

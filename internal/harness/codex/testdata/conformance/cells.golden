@@ -1,0 +1,154 @@
+# Conformance row of harness codex (internal/harness/conformance).
+# Regenerate with: go test ./internal/harness/conformance -update
+# The transport suite's matrix rows of this harness, byte for byte
+# (internal/transporttest/testdata/matrix.golden):
+codex/batch fail-auth pass
+codex/batch fail-model pass
+codex/batch fail-overload pass
+codex/batch fail-quota pass
+codex/batch fail-rate-limit pass
+codex/batch no-completion pass
+codex/batch oversized-line pass
+codex/batch plain-answer pass
+codex/batch timeout-kill pass
+codex/batch usage-cache pass
+codex/chat fail-auth pass
+codex/chat fail-model pass
+codex/chat fail-overload pass
+codex/chat fail-quota pass
+codex/chat fail-rate-limit pass
+codex/chat image pass
+codex/chat interrupt-text pass
+codex/chat interrupt-tool pass
+codex/chat multi-turn-replay pass
+codex/chat no-completion pass
+codex/chat oversized-line pass
+codex/chat pdf unsupported
+codex/chat plain-answer pass
+codex/chat quick-connection-tool pass
+codex/chat timeout-kill pass
+codex/chat tool-failed pass
+codex/chat tool-ok pass
+codex/chat two-messages pass
+codex/chat usage-cache pass
+codex/chat web-search pass
+codex/session session-analytics pass
+codex/session session-compressed-transcript pass
+codex/session session-failure pass
+codex/session session-foreign-id pass
+codex/session session-idle-notice unsupported
+codex/session session-interrupt pass
+codex/session session-midturn-line unsupported
+codex/session session-not-watched pass
+codex/session session-older-event pass
+codex/session session-permission unsupported
+codex/session session-phone-refusals unsupported
+codex/session session-prompt pass
+codex/session session-start-sources pass
+codex/session session-stop pass
+codex/session session-subagent-feed pass
+codex/session session-subagents pass
+codex/session session-tool pass
+codex/session session-transcript pass
+codex/session session-unreadable-rollout pass
+codex/stream fail-auth pass
+codex/stream fail-model pass
+codex/stream fail-overload pass
+codex/stream fail-quota pass
+codex/stream fail-rate-limit pass
+codex/stream no-completion pass
+codex/stream oversized-line pass
+codex/stream plain-answer pass
+codex/stream quick-connection-tool pass
+codex/stream read-folder pass
+codex/stream timeout-kill pass
+codex/stream tool-failed pass
+codex/stream tool-ok pass
+codex/stream turn-cap-parallel pass
+codex/stream turn-cap-sequential pass
+codex/stream turn-cap-text pass
+codex/stream two-messages pass
+codex/stream usage-cache pass
+# Cells: pass, or unsupported with the module's reason.
+failure/auth pass
+failure/overload pass
+failure/quota pass
+failure/rate-limit pass
+feed/format-version unsupported: the session feed checks no rollout format version; adding one changes the feed (out of D7)
+feed/transcript pass
+feed/truncated-last-line pass
+feed/unknown-record pass
+llm/batch/fail-auth pass
+llm/batch/fail-model pass
+llm/batch/fail-overload pass
+llm/batch/fail-quota pass
+llm/batch/fail-rate-limit pass
+llm/batch/no-completion pass
+llm/batch/oversized-line pass
+llm/batch/plain-answer pass
+llm/batch/timeout-kill pass
+llm/batch/usage-cache pass
+llm/chat/fail-auth pass
+llm/chat/fail-model pass
+llm/chat/fail-overload pass
+llm/chat/fail-quota pass
+llm/chat/fail-rate-limit pass
+llm/chat/image pass
+llm/chat/interrupt-text pass
+llm/chat/interrupt-tool pass
+llm/chat/multi-turn-replay pass
+llm/chat/no-completion pass
+llm/chat/oversized-line pass
+llm/chat/pdf unsupported: the Codex chat takes no PDF attachment (capability pdfs off)
+llm/chat/plain-answer pass
+llm/chat/quick-connection-tool pass
+llm/chat/timeout-kill pass
+llm/chat/tool-failed pass
+llm/chat/tool-ok pass
+llm/chat/two-messages pass
+llm/chat/usage-cache pass
+llm/chat/web-search pass
+llm/stream/fail-auth pass
+llm/stream/fail-model pass
+llm/stream/fail-overload pass
+llm/stream/fail-quota pass
+llm/stream/fail-rate-limit pass
+llm/stream/no-completion pass
+llm/stream/oversized-line pass
+llm/stream/plain-answer pass
+llm/stream/quick-connection-tool pass
+llm/stream/read-folder pass
+llm/stream/timeout-kill pass
+llm/stream/tool-failed pass
+llm/stream/tool-ok pass
+llm/stream/turn-cap-parallel pass
+llm/stream/turn-cap-sequential pass
+llm/stream/turn-cap-text pass
+llm/stream/two-messages pass
+llm/stream/usage-cache pass
+planusage/buckets pass
+session/session-analytics pass
+session/session-compressed-transcript pass
+session/session-failure pass
+session/session-foreign-id pass
+session/session-idle-notice unsupported: Codex gives no idle signal (no idle_signal capability)
+session/session-interrupt pass
+session/session-midturn-line unsupported: Codex takes no input mid-turn (no midturn_input capability)
+session/session-not-watched pass
+session/session-older-event pass
+session/session-permission unsupported: Codex sessions have no permission wait (no permission_wait capability)
+session/session-phone-refusals unsupported: Codex sessions have no permission wait for the phone to refuse (no permission_wait capability)
+session/session-prompt pass
+session/session-start-sources pass
+session/session-stop pass
+session/session-subagent-feed pass
+session/session-subagents pass
+session/session-tool pass
+session/session-transcript pass
+session/session-unreadable-rollout pass
+setup/auth/not-installed pass
+setup/auth/signed_in pass
+setup/auth/signed_out pass
+setup/auth/unknown pass
+setup/install-recipe pass
+setup/login pass

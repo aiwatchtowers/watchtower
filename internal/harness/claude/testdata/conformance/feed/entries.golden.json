@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "kind": "owner",
+      "at": "2026-11-05T12:00:00Z",
+      "text": "Watchtower workbench #7 brief: start here",
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "kind": "owner",
+      "at": "2026-11-05T12:00:01Z",
+      "text": "please add a flag",
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000003",
+      "kind": "agent",
+      "at": "2026-11-05T12:00:02Z",
+      "text": "reading the flags file",
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000005",
+      "kind": "agent",
+      "at": "2026-11-05T12:00:04Z",
+      "text": "done, flag added",
+      "conversation": "conformance"
+    }
+  ]
+}

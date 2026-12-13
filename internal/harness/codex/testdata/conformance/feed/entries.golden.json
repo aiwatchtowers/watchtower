@@ -1,0 +1,47 @@
+{
+  "entries": [
+    {
+      "id": "u1",
+      "kind": "brief",
+      "at": "2026-10-12T12:00:02Z",
+      "text": "Watchtower workbench #7 brief: start here",
+      "conversation": "conformance"
+    },
+    {
+      "id": "u2",
+      "kind": "owner",
+      "at": "2026-10-12T12:00:03Z",
+      "text": "please add a flag",
+      "conversation": "conformance"
+    },
+    {
+      "id": "m1",
+      "kind": "agent",
+      "at": "2026-10-12T12:00:04Z",
+      "text": "done, flag added",
+      "conversation": "conformance"
+    },
+    {
+      "id": "u3",
+      "kind": "ask_answer",
+      "at": "2026-10-12T12:00:05Z",
+      "text": "Ask #12 answered from the owner: yes",
+      "ask_id": 12,
+      "conversation": "conformance"
+    },
+    {
+      "id": "L1143",
+      "kind": "owner",
+      "at": "2026-10-12T12:00:06Z",
+      "text": "legacy owner line",
+      "conversation": "conformance"
+    },
+    {
+      "id": "L1275",
+      "kind": "agent",
+      "at": "2026-10-12T12:00:07Z",
+      "text": "legacy agent line",
+      "conversation": "conformance"
+    }
+  ]
+}

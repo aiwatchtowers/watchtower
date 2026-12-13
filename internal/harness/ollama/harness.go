@@ -46,7 +46,7 @@ func (Module) Caps() harness.Caps {
 	if !ok {
 		panic("ollama: no capability row in internal/providers/caps")
 	}
-	return harness.Caps{LLM: c}
+	return harness.Caps{LLM: c, Unsupported: unsupported}
 }
 
 // Setup implements harness.Harness.
