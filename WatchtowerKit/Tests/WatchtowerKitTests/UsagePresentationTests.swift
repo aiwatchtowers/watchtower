@@ -17,7 +17,8 @@ final class UsagePresentationTests: XCTestCase {
 
     /// 12 Dec 2026 at hh:mm UTC (`day` shifts the date).
     private func at(_ hour: Int, _ minute: Int, day: Int = 12) -> Date {
-        Date(timeIntervalSince1970: 1_797_033_600 + Double((day - 12) * 86_400 + hour * 3_600 + minute * 60))
+        let seconds: Int = (day - 12) * 86_400 + hour * 3_600 + minute * 60
+        return Date(timeIntervalSince1970: 1_797_033_600 + TimeInterval(seconds))
     }
 
     private func context(now: Date? = nil, away: Bool = false, policyOff: Bool = false) -> UsageContext {
