@@ -115,7 +115,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - **Availability badges** live in the same table; moving Linux, Windows or Nightwatch to *Available* is a one-line change made in the release that ships it.
 - **Open <module>** and opening a module from a console row go through existing `AppState` entry points (`openNavLink`); the tour writes nothing but its dismissed flag.
 - No Go side, no Go↔Swift dual path, no migration.
-- **The page can fail.** The toolbar is native, so **Close**, Esc, **Don't show again** and **Start using Watchtower** work whatever the map does. If the map has not reported ready within 3 s, or reports an error, the content area shows a short native fallback (the three beats in one line each) with **Start using Watchtower**; auto-show never leaves a blank window. (*Builder's call* on the 3 s.)
+- **The page can fail.** The toolbar is native, so Esc, **Don't show again** and **Start using Watchtower** work whatever the map does. If the map has not reported ready within 3 s, or reports an error, the content area shows a short native fallback (the three beats in one line each) with **Start using Watchtower**; auto-show never leaves a blank window. (*Builder's call* on the 3 s.)
 - **Colours.** The tour is always dark and uses the brand palette in hex inside the map: a deliberate exception to the style guide's semantic-colours rule, limited to the map. The native toolbar and frame follow the style guide.
 - User-facing change: a guide page for the tour and the Help menu item, per `docs/guide/WRITING.md`; a Learn card points at **Help → Welcome to Watchtower**.
 
@@ -170,6 +170,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - The spec was approved without comments on its open points, so each takes the option the spec recommends, except how to build the screen, which is being discussed with the owner and recorded separately: database encryption badged **Planned** until it ships, and the privacy page's Relay line corrected first; existing installs follow the new-install rule; hidden modules stay dimmed; the **Open** targets as listed; the catalog's stories stay below the role stories. — ask #1246
 - How to build it: option 2, the mockup as a bundled local page in a `WKWebView`, embedded in the main window's content area (not a separate window), with a native toolbar. — conversation
 - **Open** routes beyond the spec's four, approved with the plan: Watchman and Agent insights → Workbench, Meetings → Calendar. — ask #1255
+- No separate Close button in the embedded overlay: Esc and Start using Watchtower close it. — conversation (plan execution ruling)
 - The eight catalog stories are retold like the role stories, each with something at stake (a promise forgotten, a duplicate fix, a debate already decided), times, Mac/iPhone, source chips and a saved scoreboard; approved one by one: asks #1240, #1243, #1245, #1247, #1248, #1249, #1250, #1251. Their text lives in `docs/design/mockups/welcome-tour/stories/`.
 
 ### Builder's calls (the owner confirms or overturns them in review)

@@ -21,6 +21,7 @@
       "id": "relay-iphone",
       "status": "available",
       "source": "docs/guide/concepts/privacy.md",
+      "phrase": "Relay is the paid alternative to iCloud",
       "trigger": "(?i)relay.{0,40}(available|isn.t in|not in|coming|ships)"
     }
   ],
