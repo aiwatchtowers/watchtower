@@ -173,4 +173,62 @@ final class PairingSheetGrantsTests: XCTestCase {
         XCTAssertEqual(model.notice, error, "the Settings row's error")
         XCTAssertTrue(try texts(sheet).contains(error), "and the sheet's")
     }
+
+    // MARK: - Fix round 1
+
+    func testDismissClearsPendingAllows() async throws {
+        let (model, _) = try await settings(phone(typing: false, permissions: false, startGranted: false, chat: true))
+        let row = try XCTUnwrap(model.phoneRow(id: "AAAA0001"))
+        model.requestAllow(row)
+        model.requestStartSessionsAllow(row)
+        model.requestPermissionsAllow(row)
+        model.pairingDismissed()
+        XCTAssertNil(model.pendingAllow, "the tab does not ask after the sheet is gone")
+        XCTAssertNil(model.pendingStartSessionsAllow)
+        XCTAssertNil(model.pendingPermissionsAllow)
+    }
+
+    func testStaleNoticeIsNotShownInTheSheet() async throws {
+        cli.status(MobileHubFixture.running)
+        cli.phones(MobileHubFixture.list(phone(typing: false, permissions: false, startGranted: false, chat: true)))
+        let model = MobileSettingsModel(cli: cli, pairStreamer: FakePairStreamer(), defaults: defaults, now: { Date() }, sleep: Self.stopCountdown)
+        await model.load()
+        cli.fail(MobileHubCLI.allowArgs("AAAA0001", MobileSettingsModel.typingGrant, true), stderr: "Error: no such phone")
+        await model.confirmAllow(try XCTUnwrap(model.phoneRow(id: "AAAA0001")))
+        let stale = try XCTUnwrap(model.notice, "a write failed before the sheet opened")
+
+        model.linkPhone()
+        let pairing = try XCTUnwrap(model.pairing)
+        XCTAssertNil(model.notice, "opening the sheet clears it")
+        pairing.receive(sas)
+        pairing.receive(linked)
+        await pairing.linkedRefresh?.value
+        XCTAssertFalse(try texts(MobilePairingSheet(model: pairing, settings: model) {}).contains(stale))
+    }
+
+    func testNoticeShowsWhileTheRowIsLoading() async throws {
+        let row = try await storedRow(typing: false, permissions: false, startGranted: false, chat: true)
+        let (model, pairing) = try await settings()
+        pairing.receive(sas)
+        pairing.receive(linked)
+        await pairing.linkedRefresh?.value
+        cli.fail(MobileHubCLI.allowArgs("AAAA0001", MobileSettingsModel.typingGrant, true), stderr: "Error: no such phone")
+        await model.confirmAllow(row)
+        XCTAssertNil(pairing.linkedPhone, "the phone is not in the list")
+
+        let error = try XCTUnwrap(model.notice, "the write failed")
+        let texts = try texts(MobilePairingSheet(model: pairing, settings: model) {})
+        XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
+        XCTAssertTrue(texts.contains(error), "\(texts)")
+    }
+
+    func testFailedReadKeepsStoredGrantsInThePreview() async throws {
+        let (model, pairing) = try await settings(phone(typing: true, permissions: true, startGranted: true, chat: false))
+        model.present(failure: "Error: hub not answering")
+        XCTAssertNil(model.phoneRow(id: "AAAA0001"), "the tab shows the error")
+        pairing.receive(sas)
+        let stored = Preview(chat: false, typing: true, startSessions: true, permissions: true, typingRequested: false, relink: true)
+        XCTAssertEqual(pairing.grantsPreview, stored)
+        withExtendedLifetime(model) {}
+    }
 }

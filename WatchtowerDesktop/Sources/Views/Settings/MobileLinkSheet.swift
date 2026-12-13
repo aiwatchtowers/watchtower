@@ -124,17 +124,18 @@ struct MobilePairingSheet: View {
                         MobileIndicatorLines(lines: row.pairingLines)
                     }
                 }
-                if let notice = settings.notice {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             } else {
                 HStack(spacing: Spacing.regular) {
                     ProgressView().controlSize(.small)
                     Text(MobileSettingsModel.loadingText).font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            // Shown with or without the row: a write may fail as the row goes away.
+            if let notice = settings.notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
