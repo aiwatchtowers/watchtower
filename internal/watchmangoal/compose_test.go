@@ -37,7 +37,7 @@ func item(t *testing.T, d *db.DB, wb, session int64, n int, question string) {
 // composed runs Compose and returns the prompts and the decoded data block.
 func composed(t *testing.T, d *db.DB, conv int64, turn, text string, withTools bool) (system, prompt string, data goalData) {
 	t.Helper()
-	system, prompt, err := Compose(context.Background(), d, conv, turn, text, withTools, nil, t.Logf)
+	system, prompt, _, err := Compose(context.Background(), d, conv, turn, text, withTools, nil, t.Logf)
 	require.NoError(t, err)
 	return system, prompt, dataOf(t, prompt)
 }
@@ -182,7 +182,7 @@ func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
 			conv := goalChat(t, d, target)
 			composed(t, d, conv, "t1", "Hi", true)
 			exec(t, d, `DROP TABLE `+table)
-			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", true, nil, t.Logf)
+			system, prompt, _, err := Compose(context.Background(), d, conv, "t1", "Hi", true, nil, t.Logf)
 			require.ErrorContains(t, err, "no such table")
 			require.NotErrorIs(t, err, ErrNotAGoalChat, "a failed read is not a missing chat")
 			assert.Empty(t, system+prompt)
@@ -212,9 +212,27 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (91, '', 1, 1)`)
 	require.NoError(t, d.DeleteTarget(int(target))) // its chat goes too
 	for _, c := range []int64{conv, 90, 91, 999} {
-		_, _, err := Compose(context.Background(), d, c, "t1", "Hi", true, nil, nil)
+		_, _, _, err := Compose(context.Background(), d, c, "t1", "Hi", true, nil, nil)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 		_, err = ContextID(context.Background(), d, c)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 	}
+}
+
+// TestCompose_ReturnsTheSnapshotsWorkbench: Compose answers the target's
+// workbench as read with the prompt's data, and 0 for a target without one,
+// so the turn's tools pin the workbench its prompt shows.
+func TestCompose_ReturnsTheSnapshotsWorkbench(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	_, prompt, workbench, err := Compose(context.Background(), d, goalChat(t, d, target), "t1", "Hi", true, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, wb, workbench)
+	assert.Contains(t, prompt, "board item")
+
+	_, err = d.Exec(`UPDATE targets SET project_id = NULL WHERE id = ?`, target)
+	require.NoError(t, err)
+	_, _, workbench, err = Compose(context.Background(), d, goalChat(t, d, target), "t2", "Hi", true, nil, nil)
+	require.NoError(t, err)
+	assert.Zero(t, workbench)
 }

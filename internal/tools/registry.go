@@ -111,6 +111,11 @@ type Binding struct {
 	// (a failed read) fails the call: a bound chat never runs unbound, where
 	// it could name another workbench.
 	WorkbenchIDFunc func() (int64, error)
+	// GoalTargetID is the target T of a Watchman goal chat (context
+	// watchman_goal/T), 0 on every other binding: set by live and bindingOf
+	// from the context, never from a flag. The chat's workbench is T's
+	// (ResolveChatWorkbench).
+	GoalTargetID int64
 	// TerminalSessionID is the terminal_sessions row of the Desktop session
 	// the MCP server runs in (WATCHTOWER_TERMINAL_SESSION_ID); 0 = none. Filled
 	// only by `mcp --workbench`; a tuning proposal cites it as evidence.
@@ -146,6 +151,7 @@ type Binding struct {
 // live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
 // registry call runs under. Its error fails that call.
 func (b Binding) live() (Binding, error) {
+	b.GoalTargetID = goalTargetOf(b.ContextType, b.ContextID)
 	if b.WorkbenchIDFunc == nil {
 		return b, nil
 	}
@@ -824,7 +830,7 @@ func (r *Registry) approveSeen(ctx context.Context, id int64, patch json.RawMess
 	if row.Status != "pending" {
 		return false, nil
 	}
-	if _, err := r.automationWorkbench(bindingOf(row)); err != nil {
+	if _, err := r.automationWorkbench(bindingOf(r.db, row)); err != nil {
 		return false, err
 	}
 	if seenArgsSHA256 != "" && !strings.EqualFold(seenArgsSHA256, ArgsSHA256(row.ArgsJSON)) {
@@ -964,9 +970,11 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 		if err := b.TurnGate(t.Name, args); err != nil {
 			return nil, b, &ValidationError{Msg: err.Error()}
 		}
-	} else if b.Surface == SurfaceOrchestrator {
+	} else if b.Surface == SurfaceOrchestrator || (b.Surface == SurfaceWatchman && !WatchmanCardTool(t.Name)) {
 		// The console chat writes only inside an owner's turn whose origin
-		// was read (cmd's checkOrchestratorBinding sets the gate).
+		// was read (cmd's checkOrchestratorBinding sets the gate); the goal
+		// chat likewise, except for its three card tools (cmd's
+		// checkedChatBinding sets its gate).
 		return nil, b, &ValidationError{Msg: "this turn's origin is unknown, so it only reads"}
 	}
 	if t.ValidateBinding != nil {
@@ -1208,13 +1216,31 @@ func newProposalRow(t *Tool, args json.RawMessage, trust Trust, b Binding) db.Ag
 	return row
 }
 
-// bindingOf rebuilds the binding a stored row was proposed under.
-func bindingOf(row *db.AgentAction) Binding {
+// goalTargetOf is Binding.GoalTargetID of a binding with this context: T
+// of watchman_goal/T, else 0 (an id that does not parse included).
+func goalTargetOf(contextType, contextID string) int64 {
+	if contextType != db.WatchmanGoalContextType {
+		return 0
+	}
+	id, _ := parseRowID(contextID)
+	return id
+}
+
+// bindingOf rebuilds the binding a stored row was proposed under. A
+// Watchman goal chat's row (context watchman_goal/T) gets its goal and reads
+// its workbench through T when the binding goes live, as the chat's own
+// binding does (ResolveChatWorkbench, no hint: the target's workbench now).
+func bindingOf(d *db.DB, row *db.AgentAction) Binding {
 	b := Binding{
 		Surface: row.Surface, ConversationID: row.ConversationID,
 		ContextType: row.ContextType, ContextID: row.ContextID, TurnID: row.TurnID,
 	}
 	switch row.ContextType {
+	case db.WatchmanGoalContextType:
+		b.GoalTargetID = goalTargetOf(row.ContextType, row.ContextID)
+		b.WorkbenchIDFunc = func() (int64, error) {
+			return ResolveChatWorkbench(context.Background(), d, row.ContextType, row.ContextID, 0)
+		}
 	case WorkbenchContextType:
 		// A malformed id leaves WorkbenchID 0, which every workbench tool refuses.
 		b.WorkbenchID, _ = strconv.ParseInt(row.ContextID, 10, 64)
@@ -1440,7 +1466,11 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	if !ok {
 		return r.finishTransition(id, from, "failed", "", "unknown tool "+row.Tool)
 	}
-	call := Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: bindingOf(row), Retry: row.Status == "failed"}
+	call := Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: bindingOf(r.db, row), Retry: row.Status == "failed"}
+	// A goal chat's row reads its workbench through its target now.
+	if call.Binding, err = call.Binding.live(); err != nil {
+		return r.recordFailure(id, from, err)
+	}
 	call.Binding.Agent = live.Agent
 	call.Binding.TerminalSessionID = live.TerminalSessionID
 	// Re-scope against the stored binding: a retried or late-applied workbench

@@ -142,6 +142,33 @@ func TestOrchestratorRetention_DeletesOlder(t *testing.T) {
 	assert.Equal(t, 1, actions, "agent_actions is the audit")
 }
 
+// TestOrchestratorRetention_GoalChatKeysStayWithTheirChat: the sweep takes
+// only console turn keys; a Watchman goal chat's old key stays until its
+// conversation is deleted, which takes the key with it.
+func TestOrchestratorRetention_GoalChatKeysStayWithTheirChat(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-30 * 24 * time.Hour)
+	console := insertChatConversation(t, d, OrchestratorContextType, "1")
+	goal := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	consoleMsg := insertChatMessage(t, d, console, "user", "console", float64(old.UnixNano())/1e9)
+	goalMsg := insertChatMessage(t, d, goal, "user", "goal", float64(old.UnixNano())/1e9)
+	tx, err := d.Begin()
+	require.NoError(t, err)
+	require.NoError(t, InsertOrchestratorTurnTx(tx, "console-old", console, consoleMsg, OrchestratorTurnAccess{}, old))
+	require.NoError(t, InsertOrchestratorTurnTx(tx, "goal-old", goal, goalMsg, OrchestratorTurnAccess{}, old))
+	require.NoError(t, tx.Commit())
+
+	_, err = d.DeleteOrchestratorHistoryBefore(context.Background(), now.Add(-14*24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"goal-old"}, column(t, d, `SELECT turn_id FROM orchestrator_turns ORDER BY turn_id`))
+	assert.Equal(t, []string{"goal"}, column(t, d, `SELECT text FROM chat_messages ORDER BY id`), "a goal chat's messages stay too")
+
+	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, goal)
+	require.NoError(t, err)
+	assert.Empty(t, column(t, d, `SELECT turn_id FROM orchestrator_turns`), "the conversation's delete takes its keys")
+}
+
 // TestOrchestratorRetention_FractionalKeyAtCutoffStays: a turn key stored
 // with a fraction half a second after a whole-second cutoff is not older than
 // the cutoff, and neither is its message, so both stay ("…:00.5Z" sorts before

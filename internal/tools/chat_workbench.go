@@ -21,7 +21,9 @@ const (
 )
 
 // ResolveChatWorkbench is the workbench a chat works on, from its context:
-// a target chat → the target's workbench; the automation editor → the
+// a target chat → the target's workbench; a Watchman goal chat → its
+// target's, while it is still the hint the turn was composed with (0 = no
+// hint: the target's now); the automation editor → the
 // automation's (0 = a personal one); a spec review thread and a "Not clear?"
 // chat → their ask's workbench; the Reviewer → the workbench its context
 // names; the "New automation" chat (no context, or its draft context) →
@@ -46,18 +48,18 @@ func ResolveChatWorkbench(ctx context.Context, d *db.DB, contextType, contextID 
 func chatContextWorkbench(d *db.DB, contextType, contextID string, hint int64) (int64, error) {
 	switch contextType {
 	case chatContextTarget:
-		id, ok := parseRowID(contextID)
-		if !ok {
-			return 0, nil
+		return targetWorkbench(d, contextID)
+	case db.WatchmanGoalContextType:
+		// A goal chat works on its target's workbench. The turn pins the
+		// one it was composed with (`--chat-workbench`): a target moved to
+		// another workbench since leaves this turn with none, so it never
+		// acts on a workbench its prompt did not show; the next turn
+		// follows the target.
+		id, err := targetWorkbench(d, contextID)
+		if err != nil || (hint != 0 && id != hint) {
+			return 0, err
 		}
-		t, err := d.GetTargetByID(int(id))
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
-		}
-		if err != nil {
-			return 0, fmt.Errorf("reading the chat's target %d: %w", id, err)
-		}
-		return t.WorkbenchID.Int64, nil
+		return id, nil
 	case chatContextAutomation:
 		id, ok := parseRowID(contextID)
 		if !ok {
@@ -87,6 +89,23 @@ func chatContextWorkbench(d *db.DB, contextType, contextID string, hint int64) (
 		return hint, nil
 	}
 	return 0, nil
+}
+
+// targetWorkbench is the workbench of the target whose id is raw; 0 for an
+// id that does not parse, a target that no longer exists or one with none.
+func targetWorkbench(d *db.DB, raw string) (int64, error) {
+	id, ok := parseRowID(raw)
+	if !ok {
+		return 0, nil
+	}
+	t, err := d.GetTargetByID(int(id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading the chat's target %d: %w", id, err)
+	}
+	return t.WorkbenchID.Int64, nil
 }
 
 // askWorkbench is the workbench of the ask whose id is raw; 0 for an id that
