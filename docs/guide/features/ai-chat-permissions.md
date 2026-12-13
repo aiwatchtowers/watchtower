@@ -40,11 +40,11 @@ Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `g
 
 A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. Every rule applies in every chat, not only the one where you pressed it. A command rule is not tied to a folder. A rule for an edit or a read covers one folder, from any chat. Add a rule only for programs and folders you trust. Edits to `.git`, `.claude` and similar folders always ask.
 
-A command with several parts (`a && b`, `a; b`, `a || b`, a pipe) gets one **Allow always**, and its label names each program that has no rule yet (**Allow always “git log”, “grep”**); all of them are saved together. A leading `cd` into the chat's folder, `~/` paths and `2>/dev/null` are fine, but after that `cd` only `&&` or a pipe may follow (`cd sub; git status` asks). After a pipe only simple filters such as `grep` or `head` are covered, so `ls | sort` always asks.
+A command with several parts (`a && b`, `a; b`, `a || b`, a pipe) gets one **Allow always**, and its label names each program that has no rule yet (**Allow always “git log”, “grep”**); all of them are saved together. A leading `cd` into the chat's folder, `~/` paths and `2>/dev/null` are fine, but `&&` must follow that `cd` and later only `&&` or a pipe (`cd sub; git status` asks). After a pipe only simple filters such as `grep` or `head` are covered, so `ls | sort` always asks.
 
 The card offers **Allow always** only when every part can get a rule.
 
-A `curl` or `wget` rule covers one site (**Allow “curl” to example.com always**), including sending data to it and saving its reply to a file in the chat's folder. Only common options count: `curl -L` asks every time, and `wget` needs `--max-redirect=0` first.
+A `curl` or `wget` rule covers one site (**Allow “curl” to example.com always**), including sending data to it and saving its reply to a file in the chat's folder. Only common options count: `curl -L` asks every time, and `wget` needs `--max-redirect=0` first and asks again once its file exists unless `-O` names it.
 
 Commands that read files, such as `cat` and `grep`, can also look into folders where you already allowed reads. If such a folder is a git repository, `git` there runs under that repository's own settings, which can run programs, so allow reads only in repositories you trust.
 
