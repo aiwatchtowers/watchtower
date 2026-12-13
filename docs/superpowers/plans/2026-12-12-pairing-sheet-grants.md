@@ -4,7 +4,7 @@
 
 **Goal:** The pairing sheet shows every grant a phone will have after Link (read-only on the code step, live on the linked step), plus the phone's alerts, work alerts, last contact, model and app version; the last three are new hub facts also shown on each Settings → Mobile phone row.
 
-**Architecture:** The Go hub stores three new per-device columns (`model`, `app_version`, `last_contact_at`) and reports them, with `work_alerts_off`, in `hub status --json`; the `sas` pairing line gains `typing_requested`. Desktop decodes the fields, extracts the phone row's grant grid into a shared view, and puts it in `MobilePairingSheet`.
+**Architecture:** The Go hub stores three new per-device columns (`model`, `app_version`, `last_contact_at`) and reports them, with `work_alerts_off`, in `hub phones --json`; the `sas` pairing line gains `typing_requested`. Desktop decodes the fields, extracts the phone row's grant grid into a shared view, and puts it in `MobilePairingSheet`.
 
 **Tech Stack:** Go 1.26 (hub state SQLite, goose), SwiftUI macOS 14 (`WatchtowerDesktop`).
 
@@ -23,7 +23,7 @@
 ## Review Focus
 
 1. A phone re-linked while the Settings model has not read the phone list yet (sheet opened before the first `load()` finished): the box must show the new-phone column, never crash, and switch to stored grants only if the list arrives before `sas` — pinned by `testSASBeforePhonesLoadedShowsNewPhoneDefaults` (Task 3).
-2. A `linked` line whose `device_id` differs only in case from the `hub status` row — pinned by `testLinkedRowMatchesIdCaseInsensitively` (Task 3).
+2. A `linked` line whose `device_id` differs only in case from the `hub phones` row — pinned by `testLinkedRowMatchesIdCaseInsensitively` (Task 3).
 3. A phone whose clock is ahead sends a `seen_at` in the future — `minTime(at, Clock())` already clamps it; the per-device path must keep using the clamped time — pinned by `TestDeviceRecordContactUsesClampedTime` (Task 1).
 4. Two phones in touch in the same cycle, one unlinked meanwhile — one transaction, the unlinked row writes nothing, the other is saved — pinned by `TestSavePhoneContactsSkipsUnlinkedDevice` (Task 1).
 5. "In touch" with only some parts known (model but no version, version but never in touch) — each part left out, separators correct — pinned by `testInTouchLineParts` (Task 2).
@@ -46,7 +46,7 @@
 
 **Interfaces:**
 - Produces (consumed by Task 2/3 through JSON only):
-  - `hub status --json` / `hub phones --json` phone keys: `model` (string, omitted when empty), `app_version` (string, omitted when empty), `last_contact_at` (RFC 3339 UTC string, omitted when unknown), `work_alerts_off` (bool, always present).
+  - `hub phones --json` phone keys: `model` (string, omitted when empty), `app_version` (string, omitted when empty), `last_contact_at` (RFC 3339 UTC string, omitted when unknown), `work_alerts_off` (bool, always present).
   - `hub pair --json --stream` `sas` line key `typing_requested` (bool, always present).
 - Produces (Go):
   - `state.Device` fields `Model, AppVersion string`, `LastContactAt time.Time` (zero = unknown).
@@ -86,7 +86,7 @@
 
 - [ ] **Step 12: Run** `go test ./internal/hub/...` — expect PASS (`desktop_facts_test`, `away_watch_test` unchanged).
 
-- [ ] **Step 13: Write the failing CLI tests.** `internal/hub/link`: `TestSASEventCarriesTypingRequested` — a hello with `TypingRequested: true` that waits for the owner emits `PairEvent{Kind: EventSAS, TypingRequested: true}`; false for a hello without it. `internal/hub/control_test.go`: the pair stream's sas answer for that event has `"typing_requested": true`. In `cmd/hub_test.go` extend one `hubPhonesByID` case: a device with model, version, last contact, `work_alerts_off = 1` → the JSON phone has `"model"`, `"app_version"`, `"last_contact_at"` (RFC 3339 UTC), `"work_alerts_off": true`; a bare device has none of the three string keys and `"work_alerts_off": false`. In `cmd/hub_link_test.go` the `sas` line case asserts `"typing_requested": true` for a hello with `TypingRequested`; update whole-line comparisons in `hub_link_test.go` / `hub_pair_tty_test.go`. `cmd/hub_status_relay_test.go` (reads phones from `hub status --json`): run it unchanged; it must still pass, since the keys are additive.
+- [ ] **Step 13: Write the failing CLI tests.** `internal/hub/link`: `TestSASEventCarriesTypingRequested` — a hello with `TypingRequested: true` that waits for the owner emits `PairEvent{Kind: EventSAS, TypingRequested: true}`; false for a hello without it. `internal/hub/control_test.go`: the pair stream's sas answer for that event has `"typing_requested": true`. In `cmd/hub_test.go` extend one `hubPhonesByID` case: a device with model, version, last contact, `work_alerts_off = 1` → the JSON phone has `"model"`, `"app_version"`, `"last_contact_at"` (RFC 3339 UTC), `"work_alerts_off": true`; a bare device has none of the three string keys and `"work_alerts_off": false`. In `cmd/hub_link_test.go` the `sas` line case asserts `"typing_requested": true` for a hello with `TypingRequested`; update whole-line comparisons in `hub_link_test.go` / `hub_pair_tty_test.go`. `cmd/hub_status_relay_test.go` (reads the phone count from `hub status --json`): run it unchanged; it must still pass, since the keys are additive.
 
 - [ ] **Step 14: Run** `go test ./internal/hub/link ./internal/hub -run 'SASEvent|Pair' && go test ./cmd -run 'Hub'` — expect FAIL; then implement the `sas` path listed under Files (event → control response → `hubPairSAS.TypingRequested`, `json:"typing_requested"`, always present on the line) and `hubPhoneJSON`/`hubPhone()` (`omitempty` on the three strings); run again — expect PASS.
 
@@ -170,7 +170,7 @@
 **Depends on:** Tasks 1–3.
 
 **Files:**
-- Modify: the `docs/guide` page that covers linking a phone (grep `docs/guide` for "Link" / "Settings → Mobile"), `docs/features/go-hub.md` (migration 00021, `devices.model/app_version/last_contact_at`, `pending_devices.app_version`, `Config.Contact(device, at)`, `SavePhoneContacts`, `hub status` keys, `sas.typing_requested`), `docs/features/mobile-companion.md` (pairing sheet grants), `docs/features/README.md` (summary lines updated).
+- Modify: the `docs/guide` page that covers linking a phone (grep `docs/guide` for "Link" / "Settings → Mobile"), `docs/features/go-hub.md` (migration 00021, `devices.model/app_version/last_contact_at`, `pending_devices.app_version`, `Config.Contact(device, at)`, `SavePhoneContacts`, `hub phones` keys, `sas.typing_requested`), `docs/features/mobile-companion.md` (pairing sheet grants), `docs/features/README.md` (summary lines updated).
 
 - [ ] **Step 1:** Write the guide paragraph (per `docs/guide/WRITING.md`): what the code step and the linked step show, that a re-linked phone keeps its grants, where the lines come from.
 - [ ] **Step 2:** Update the feature notes and the README summaries.

@@ -122,7 +122,7 @@ func (c *Center) decideHello(opened openedHello, user string, slot bool) (Pendin
 	sas := secure.SAS(c.keys.HubID(), opened.linkNonce, c.keys.Signer().Public().(ed25519.PublicKey),
 		c.keys.Agreement().PublicKey(), opened.sigPub, opened.kxPub, confirm)
 	request := pendingDevice{
-		deviceID: opened.device, name: out.Name, model: payload.Model, appVersion: payload.AppVersion, scope: payload.Scope,
+		deviceID: opened.device, name: out.Name, model: phoneText(payload.Model), appVersion: phoneText(payload.AppVersion), scope: payload.Scope,
 		signingKey: opened.sigPub, agreementKey: opened.kxPub.Bytes(), linkNonce: opened.code.nonce,
 		sas: sas, confirmNonce: append([]byte(nil), confirm...), receivedAt: now,
 		typingRequested: payload.TypingRequested, startSessions: payload.StartSessions,
@@ -330,6 +330,18 @@ func errorClass(err error) string {
 // of whitespace one space, trimmed, at most wire.MaxMacNameLength grapheme
 // clusters (wire.ClipMacName), "iPhone" when nothing is left.
 func displayName(raw string) string {
+	if clean := phoneText(raw); clean != "" {
+		return clean
+	}
+	return "iPhone"
+}
+
+// phoneText is a phone-supplied label (its name, model, app version) made
+// safe to show on the Mac: line and paragraph separators and control
+// whitespace become spaces, other control and format characters (bidi
+// overrides) are dropped except the emoji joiner, runs of space collapse,
+// and it is clipped as a Mac name is. It may come back empty.
+func phoneText(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
 		switch {
@@ -348,11 +360,7 @@ func displayName(raw string) string {
 		}
 	}
 	words := strings.Join(strings.Fields(b.String()), " ")
-	clipped := strings.TrimSpace(wire.ClipMacName(words))
-	if clipped == "" {
-		return "iPhone"
-	}
-	return clipped
+	return strings.TrimSpace(wire.ClipMacName(words))
 }
 
 // pendingDevice is one pending_devices row.
