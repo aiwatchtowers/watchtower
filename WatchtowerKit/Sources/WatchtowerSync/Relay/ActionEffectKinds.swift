@@ -26,6 +26,7 @@ public enum ActionEffectKinds {
         "session_input_cancel": session,
         "session_start": session,
         "session_stop": session,
+        "session_close": session,
         "chat_new": ["chat_list"],
         "chat_turn": chat,
         "chat_cancel": chat,

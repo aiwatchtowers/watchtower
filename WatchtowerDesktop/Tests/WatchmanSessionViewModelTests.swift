@@ -232,6 +232,39 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.progress?.targetID, task, "the group's late answer is not shown under the task's goal")
     }
 
+    /// #2732 S5: a Progress read that answers after the goal on screen was edited (same target, a new revision) is
+    /// dropped and the edited goal read again.
+    func testProgressOfAnOlderGoalRevisionIsDropped() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (target, session) = try await pool.write { db -> (Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
+            try TestDatabase.armWatchman(db, "target", target)
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                claudeSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: target)
+            return (target, session)
+        }
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(now: "old goal", target: target)),
+                             .success(try progress(now: "edited goal", target: target))]
+        let model = model(pool, session: session, recorder)
+        recorder.during = {
+            try? await pool.write {
+                try $0.execute(sql: "UPDATE watchman_goals SET goal = 'Ship it faster', revision = revision + 1 WHERE target_id = ?",
+                               arguments: [target])
+            }
+            await model.load()
+        }
+        await model.watch()
+        XCTAssertEqual(model.panel?.revision, 2)
+        XCTAssertEqual(recorder.progressTargets, [target, target], "read again for the edited goal")
+        XCTAssertEqual(model.progress?.items.last?.now, "edited goal", "the older revision's answer is not shown")
+    }
+
     /// A decision line older than the panel's capped list still opens: it is read by its id, and stays open
     /// across the next reread.
     func testDecisionOutsideTheListOpensByItsID() async throws {

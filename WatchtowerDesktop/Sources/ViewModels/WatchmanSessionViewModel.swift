@@ -135,7 +135,8 @@ final class WatchmanSessionViewModel {
 
     /// One Progress read at a time, of the goal the panel shows; a failure
     /// keeps the last good one. A read that comes back after the panel moved
-    /// to another goal is dropped, and the shown goal read instead.
+    /// to another goal — another target, workbench or goal revision — is
+    /// dropped, and the shown goal read instead.
     func readProgress() async {
         guard !progressInFlight else { return }
         progressInFlight = true
@@ -145,9 +146,11 @@ final class WatchmanSessionViewModel {
         }
         while let panel, let workbench = panel.workbenchID {
             let target = panel.targetID
+            let revision = panel.revision
             progressLoading = progress == nil
             let result = await deps.progress(workbench, sessionID, target)
-            guard self.panel?.targetID == target else { continue }
+            guard let now = self.panel, now.targetID == target, now.workbenchID == workbench, now.revision == revision
+            else { continue }
             switch result {
             case let .success(read):
                 progress = read

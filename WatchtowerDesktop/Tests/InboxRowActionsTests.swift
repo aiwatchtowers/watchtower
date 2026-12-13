@@ -162,9 +162,10 @@ final class InboxRowActionsTests: XCTestCase {
     func testActionDrawsApproveOrRetryByStatus() async throws {
         let pending = try await actionButtons()
         XCTAssertEqual(pending, [.approve, .reject, .edit])
-        // A failed apply: Retry only, as the card (Go refuses `actions dismiss` on it).
+        // A failed apply: Retry, and Reject to close it without retrying (board #1237), as the card (Go refuses
+        // `actions dismiss` on it).
         let failed = try await actionButtons(.failed)
-        XCTAssertEqual(failed, [.retry])
+        XCTAssertEqual(failed, [.retry, .reject])
     }
 
     /// A target button's failed row with a newer row of the same button: no
@@ -178,7 +179,7 @@ final class InboxRowActionsTests: XCTestCase {
         let vm = try await listed("desktop_rows_superseded_button", runner, writing: false)
         let content = try XCTUnwrap(hooks(vm).content(InboxRef(kind: .action, id: older), .inbox))
         guard case let .action(_, buttons) = content.kind else { return XCTFail("\(content.kind)") }
-        XCTAssertEqual(buttons, [], "no Retry on the superseded row")
+        XCTAssertEqual(buttons, [.reject], "no Retry on the superseded row; Reject still closes it (board #1237)")
         await handler(vm).press(.retry, on: InboxRef(kind: .action, id: older))
         XCTAssertEqual(runner.invocations, [], "nothing run")
         XCTAssertNotNil(hooks(vm).content(InboxRef(kind: .action, id: newer), .inbox))
@@ -490,6 +491,26 @@ final class InboxRowActionsTests: XCTestCase {
         XCTAssertEqual(runner.invocations.map { Array($0.prefix(3)) },
                        [["actions", "approve", "\(id)"], ["actions", "reject", "\(id)"]])
         XCTAssertTrue(runner.invocations[0].contains(AgentActionFeed.argsSHA256(args)))
+    }
+
+    /// Reject on a failed proposal (board #1237) runs `actions reject <id>`, the CLI's owner-gated close of a
+    /// failed row, never `dismiss` or `apply`.
+    func testRejectOnAFailedProposalRunsActionsReject() async throws {
+        let id: Int64 = 1 // a pending proposal, failed below
+        let runner = FakeCLIRunner(stdout: Self.okEnvelope)
+        let vm = try await listed("desktop_strip_action_and_reminder", runner, writing: false)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE agent_actions SET status = 'failed', error = 'boom' WHERE id = ?",
+                           arguments: [id])
+        }
+        await vm.refresh()
+        let ref = InboxRef(kind: .action, id: id)
+        guard case let .action(_, buttons)? = hooks(vm).content(ref, .inbox)?.kind else {
+            return XCTFail("no action row")
+        }
+        XCTAssertEqual(buttons, [.retry, .reject])
+        await handler(vm).press(.reject, on: ref)
+        XCTAssertEqual(runner.invocations.map { Array($0.prefix(3)) }, [["actions", "reject", "\(id)"]])
     }
 
     func testEditOpensTheNativeEditor() async throws {

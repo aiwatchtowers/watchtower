@@ -71,6 +71,11 @@ extension WorkbenchesViewModel {
         /// runs (board #1716): it does not resume. Callers drop it
         /// silently, as `inProgress`; the phone is told why.
         case cleaningUp
+        /// The iPhone is closing this session (the hub marked its row and
+        /// has not decided): it does not resume.
+        case closingElsewhere
+        /// The row is gone: the iPhone closed it.
+        case closedElsewhere
     }
 
     /// The selected project's sessions, most recently active first (the
@@ -611,7 +616,20 @@ extension WorkbenchesViewModel {
         }
         let candidates = agent.map { picked in found.rows.filter { $0.kind.agent == picked } } ?? found.rows
         if mode == .openExisting, let existing = TerminalSessionPolicy.sessionForTarget(targetID, in: candidates) {
-            return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+            do {
+                return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+            } catch let error as TargetStartError {
+                // Unlike `open`, no caller reports these: the page says why the row did not open.
+                switch error {
+                case .cleaningUp, .closingElsewhere:
+                    reportStartError(error.localizedDescription, projectID: existing.projectID, ticket: ticket)
+                case .closedElsewhere where existing.projectID != nil:
+                    reportStartError(error.localizedDescription, projectID: existing.projectID, ticket: ticket)
+                default:
+                    break
+                }
+                throw error
+            }
         }
         let agent = agent ?? currentDefaultAgent()
         let text = (title ?? found.target.text).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -715,8 +733,21 @@ extension WorkbenchesViewModel {
     /// `ticket` is the switch's `beginSwitch` when the caller took it before
     /// an await of its own; otherwise it is taken here.
     func open(_ session: TerminalSession, placement: Placement = .show, ticket: Int? = nil) async {
-        // A failure is reported already (`reopen`).
-        _ = try? await resume(session, placement: placement, ticket: ticket)
+        // A failure is reported already (`reopen`), but for the phone's close:
+        // its refusals say why through the switch's own ticket.
+        let ticket = placement == .background ? nil : ticket ?? beginSwitch(projectID: session.projectID)
+        do {
+            _ = try await reopen(session, placement: placement, ticket: ticket, checkLaunch: placement == .background)
+        } catch let error as TargetStartError {
+            switch error {
+            case .closingElsewhere, .closedElsewhere:
+                // A standalone terminal keeps the page's own missing-row text.
+                if error == .closedElsewhere, session.projectID == nil { break }
+                reportStartError(error.localizedDescription, projectID: session.projectID, ticket: ticket)
+            default:
+                break
+            }
+        } catch {}
     }
 
     /// `open` that throws why the row did not resume (`TargetStartError`:
@@ -769,20 +800,32 @@ extension WorkbenchesViewModel {
             return session
         }
         if let ticket { clearSwitchError(projectID: session.projectID, ticket: ticket) }
-        let row: TerminalSession
+        let opened: TerminalSession?
+        // The phone may have marked the row after the Resume's first read: a
+        // mark that is none of this Desktop's own cleanup's refuses the open
+        // here (a row in the Undo window has none of its own).
+        let owned = ownsDeletingRow(session.id)
         do {
-            row = try await dbPool.write { db in
+            opened = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
+                if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
                 try TerminalSessionQueries.touch(db, id: session.id)
                 return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
             }
+        } catch TerminalSessionQueryError.notFound {
+            // Deleted elsewhere after the checks above (a phone's close
+            // among them): reported on the page, and the caller told why.
+            _ = await failed(session, "Could not open the session", TerminalSessionQueryError.notFound(session.id),
+                             ticket: ticket, background: ticket == nil)
+            throw TargetStartError.closedElsewhere
         } catch {
             throw TargetStartError.failed(
                 await failed(session, "Could not open the session", error, ticket: ticket, background: ticket == nil)
             )
         }
+        guard let row = opened else { throw TargetStartError.closingElsewhere }
         resumeFailed.remove(row.id)
         let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket)
         if checkLaunch {
@@ -822,12 +865,16 @@ extension WorkbenchesViewModel {
             return
         }
         let uuid = Self.newSessionID(for: agent)
-        let row: TerminalSession
+        let row: TerminalSession?
         do {
             row = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
+                // A marked row never starts fresh (the guard above); one the
+                // phone marked since the list read it is refused here, in the
+                // write that would reset it (codex P2-5), as reopen does.
+                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
                 if let uuid {
                     try TerminalSessionQueries.replaceClaudeSessionID(db, id: session.id, uuid: uuid)
                 } else {
@@ -838,6 +885,10 @@ extension WorkbenchesViewModel {
             }
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
+            return
+        }
+        guard let row else {
+            reportSwitchError(TargetStartError.closingElsewhere.errorDescription ?? "", projectID: session.projectID, ticket: ticket)
             return
         }
         resumeFailed.remove(row.id)
@@ -1864,6 +1915,8 @@ extension WorkbenchesViewModel.TargetStartError: LocalizedError {
         case let .agentNotFound(agent): AgentChoicePresentation.notInstalledHint(agent)
         case let .unsupportedAgent(raw): TerminalSession.Kind.unsupportedMessage(raw)
         case .cleaningUp: "The session is being cleaned up."
+        case .closingElsewhere: "This session is being closed from your iPhone."
+        case .closedElsewhere: "This session was closed."
         }
     }
 }

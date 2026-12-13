@@ -55,6 +55,7 @@ final class AppsTabHostedTests: XCTestCase {
             (AppsRoute.recordings, ScreenID.recordings),
             (AppsRoute.macs, ScreenID.macs),
             (AppsRoute.settings, ScreenID.settings),
+            (AppsRoute.usage, ScreenID.usage),
             (MacDetailRoute(hubID: DemoSeed.primary.hubID), ScreenID.macDetail),
             (CalendarRoute.recap(7), ScreenID.recap)
         ]

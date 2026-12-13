@@ -211,6 +211,8 @@ final class HubSession {
     @ObservationIgnored private let alertSweepCache = ReplicaDecodeCache()
     /// The calendar slices as the Apps tab's agenda and the Inbox's meeting row draw them.
     let calendarReplica = CalendarReplicaModel()
+    /// The tower's plan limits and AI spend as the usage line, the Apps tile and the Usage screen draw them.
+    let usageReplica = UsageReplicaModel()
     /// The ordered outbox as the phone shows it (relay client Phase 1): waiting and Not delivered counts, and
     /// whether the outbox's last flush stopped on a refusal. Always empty for a hub on today's path.
     private(set) var outboxBacklog = OutboxBacklog.empty

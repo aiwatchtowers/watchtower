@@ -284,6 +284,10 @@ package enum WatchmanJournalCopy {
     package static let grantsUnread = "this Mac could not read the iPhone's permissions"
     package static let sessionNotRunning = "its session is not running on this Mac"
     package static let noPaste = "its session cannot take a pasted line"
+    /// The courier's line was cut off mid-way (the session host lost): it may or may not be in the prompt.
+    package static func cutOff(_ sessionID: Int64) -> String {
+        "the line to session \(sessionID) was cut off and may be in its prompt"
+    }
     /// Correct… lost to another judgement of the same decision.
     package static let alreadyJudged = "This decision was already judged; your text is kept here."
     /// OK lost to another judgement of the same decision.

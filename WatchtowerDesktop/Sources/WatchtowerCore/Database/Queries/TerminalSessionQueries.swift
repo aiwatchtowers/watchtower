@@ -489,16 +489,33 @@ package enum TerminalSessionQueries {
     }
 
     /// Marks rows `ids` deleted when the Undo window ends (or at quit): they
-    /// leave every list and wait for their background cleanup. The Desktop
-    /// is the column's only writer. A row already marked keeps its moment.
-    package static func markDeleteRequested(_ db: Database, ids: [Int64], at: Date) throws {
+    /// leave every list and wait for their background cleanup. A row already
+    /// marked keeps its moment — the Desktop's earlier mark, or the hub's
+    /// (a phone close, `session_close`) — and is left out of the result:
+    /// whoever marked it owns its cleanup. Returns the ids this call marked.
+    @discardableResult
+    package static func markDeleteRequested(_ db: Database, ids: [Int64], at: Date) throws -> Set<Int64> {
         let stamp = ISO8601DateFormatter().string(from: at)
+        var marked: Set<Int64> = []
         for id in ids {
             try db.execute(
                 sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ? AND delete_requested_at IS NULL",
                 arguments: [stamp, id]
             )
+            if db.changesCount > 0 { marked.insert(id) }
         }
+        return marked
+    }
+
+    /// Row `id`'s `delete_requested_at` as stored, nil when unmarked.
+    /// `exists` is false when the row is gone. A by-id read: the row is
+    /// asked for by its id, deleting or not (PROJ-17).
+    package static func deleteRequestMark(_ db: Database, id: Int64) throws -> (exists: Bool, mark: String?) {
+        let rows = try Row.fetchAll(
+            db, sql: "SELECT delete_requested_at FROM terminal_sessions WHERE id = ?", arguments: [id]
+        )
+        guard let row = rows.first else { return (false, nil) }
+        return (true, row["delete_requested_at"] as String?)
     }
 
     /// Resume of a Not fully cleaned row: it is an ordinary finished session
@@ -508,5 +525,27 @@ package enum TerminalSessionQueries {
             sql: "UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at IS NOT NULL",
             arguments: [id]
         )
+    }
+
+    /// `clearDeleteRequested` only while the row still carries `mark` (the
+    /// value a Resume read): a mark the hub wrote since (a phone close) stays.
+    /// True when this call cleared it.
+    package static func clearDeleteRequested(_ db: Database, id: Int64, ifMark mark: String) throws -> Bool {
+        try db.execute(
+            sql: "UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at = ?",
+            arguments: [id, mark]
+        )
+        return db.changesCount > 0
+    }
+
+    /// Deletes row `id` only while it still carries `mark`: a re-queued
+    /// row's cleanup ends in it, and the hub may have kept or deleted the
+    /// row meanwhile. True when this call deleted it.
+    package static func delete(_ db: Database, id: Int64, ifMark mark: String) throws -> Bool {
+        try db.execute(
+            sql: "DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?",
+            arguments: [id, mark]
+        )
+        return db.changesCount > 0
     }
 }

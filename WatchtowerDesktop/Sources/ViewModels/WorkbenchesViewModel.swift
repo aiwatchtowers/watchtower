@@ -238,10 +238,32 @@ final class WorkbenchesViewModel {
     @ObservationIgnored lazy var deletingRowsRead: @Sendable () async throws -> [TerminalSession] = { [dbPool] in
         try await dbPool.read { try TerminalSessionQueries.fetchDeleting($0, projectID: nil) }
     }
-    /// Clears a row's delete request for a Resume. A seam for tests.
-    @ObservationIgnored lazy var clearDeleteRequestWrite: @Sendable (Int64) async throws -> Void = { [dbPool] id in
-        try await dbPool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+    /// A row's `delete_requested_at` read by id (`exists` false: the row is
+    /// gone). A seam for tests.
+    @ObservationIgnored lazy var deleteMarkRead: @Sendable (Int64) async throws -> (exists: Bool, mark: String?) = { [dbPool] id in
+        try await dbPool.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
     }
+    /// The `delete_requested_at` each re-queued row (launch or hub
+    /// reconnect) carried when it was queued: the hub may be deciding a
+    /// close of it, so the cleanup only goes on while the mark is still
+    /// this value (spec 2026-12-12-phone-session-close §5.2). Cleared when
+    /// the row's re-queued run ends.
+    @ObservationIgnored var requeuedMarks: [Int64: String] = [:]
+    /// Clears a row's delete request for a Resume, only while it still
+    /// carries the mark the Resume read; false when it does not (the hub
+    /// marked the row anew). A seam for tests.
+    @ObservationIgnored lazy var clearDeleteRequestWrite: @Sendable (Int64, String) async throws -> Bool = { [dbPool] id, mark in
+        try await dbPool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id, ifMark: mark) }
+    }
+    /// The DELETE of a re-queued row, only while it still carries the mark
+    /// it was queued with; false when it does not (the hub decided). A seam
+    /// for tests.
+    @ObservationIgnored lazy var commitMarkedDelete: @Sendable (Int64, String) async throws -> Bool = { [dbPool] id, mark in
+        try await dbPool.write { try TerminalSessionQueries.delete($0, id: id, ifMark: mark) }
+    }
+    /// Rows the hub closed (`session_closed`) while their background
+    /// cleanup ran: that run ends without a DELETE, a re-mark or a notice.
+    @ObservationIgnored var closedWhileCleaning: Set<Int64> = []
     /// A deleted session whose background cleanup could not remove
     /// everything: its "Not fully cleaned: …" line (`SessionAutoCleanupOutcome`).
     /// In memory: the next launch cleans the row up again.
@@ -562,7 +584,9 @@ final class WorkbenchesViewModel {
     /// or the app quits (`delete_requested_at`, board #1716): they leave
     /// every list and wait for their background cleanup. Off the main actor.
     /// A seam for tests.
-    @ObservationIgnored lazy var commitDeleteRequests: @Sendable ([Int64], Date) async throws -> Void = { [dbPool] ids, at in
+    /// Returns the ids it marked: a row already marked (by the hub, for a
+    /// phone close) is not its to clean up.
+    @ObservationIgnored lazy var commitDeleteRequests: @Sendable ([Int64], Date) async throws -> Set<Int64> = { [dbPool] ids, at in
         try await dbPool.write { db in try TerminalSessionQueries.markDeleteRequested(db, ids: ids, at: at) }
     }
 

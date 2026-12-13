@@ -14,6 +14,7 @@ struct AskRoute: Hashable {
 /// says to open it on the Mac.
 struct AskView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var close
     let replica: WorkbenchReplicaModel
     @State private var model: AskViewModel
 
@@ -41,7 +42,12 @@ struct AskView: View {
                let ask = replica.snapshot.asks.first(where: { $0.id == model.askID }) {
                 content(form, ask: ask)
                     .onChange(of: form.status) { model.followSuccessor(snapshot: replica.snapshot, now: context.date) }
-                    .onAppear { model.followSuccessor(snapshot: replica.snapshot, now: context.date) }
+                    .onAppear {
+                        model.followSuccessor(snapshot: replica.snapshot, now: context.date)
+                        model.adoptRefusedRounds(snapshot: replica.snapshot)
+                    }
+                    // An older round's refusal may land while this round is open.
+                    .onChange(of: adoptionKey) { model.adoptRefusedRounds(snapshot: replica.snapshot) }
             } else {
                 ContentUnavailableView("Ask not found", systemImage: "questionmark.bubble", description: Text("It is no longer on your tower."))
             }
@@ -56,6 +62,18 @@ struct AskView: View {
             model.stopObservingChat()
         }
         .onChange(of: chatSessionID) { model.observeChat(sessionID: chatSessionID, store: env.store) }
+        // Sent: back to the chat, Now or the list it was opened from.
+        .onChange(of: model.answerQueued) { if model.answerQueued { close() } }
+    }
+
+    /// The answers refused `ask_not_open` (a row flips to it in place, so
+    /// its count alone would miss one) and this round's own answer state:
+    /// the old text waits while that answer is on its way.
+    private var adoptionKey: [String] {
+        let refused = replica.snapshot.pending.filter { $0.state == .failed && $0.reason == .askNotOpen }.map(\.id)
+        let own = replica.snapshot.answerRow(model.askID)?.state.rawValue
+            ?? (replica.snapshot.answerOverlay(model.askID) == nil ? "none" : "landing")
+        return refused + [own]
     }
 
     /// The session whose chat may carry the agent's message before the ask.

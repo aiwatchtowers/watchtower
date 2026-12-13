@@ -323,6 +323,9 @@ func (h *Handlers) watchmanInstructionEdit(_ context.Context, r actions.Request,
 	if !ok || !okText || isNull(r, "instruction") {
 		return failed(reasonInvalidParams, "watchman_instruction_edit needs a session id and an instruction")
 	}
+	if err := watchmangoal.ValidInstruction(text); err != nil {
+		return failed(reasonInvalidParams, sentence(err))
+	}
 	if err := watchmangoal.SetSessionInstruction(deps, sessionID, text); err != nil {
 		return watchmanFailure("watchman_instruction_edit", err, sessionGoneMessage, "Your tower could not save the instruction — try again")
 	}
