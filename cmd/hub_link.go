@@ -63,6 +63,11 @@ type hubPhoneJSON struct {
 	// Paying is whether the relay lists the phone as paying; null unless
 	// the hub runs on the relay and knows the account state.
 	Paying *bool `json:"paying"`
+	// ApnsFailure and ApnsFailureAt: why APNs refuses alerts to the phone and
+	// since when (RFC 3339, to the minute), "" when it does not or the status
+	// does not know (the status file's apns_failures).
+	ApnsFailure   *string `json:"apns_failure"`
+	ApnsFailureAt *string `json:"apns_failure_at"`
 	// Undelivered is what this Mac's side holds of the phone's actions: the
 	// held ones, plus one for an open gap (a resend asked for).
 	Undelivered *int `json:"undelivered"`
@@ -391,6 +396,8 @@ func hubPhoneRows(cmd *cobra.Command, st *state.Store, dir string, devices []sta
 			p.Paying = &paying
 		}
 		if serr == nil {
+			f := status.ApnsFailures[d.ID] // nil map (unknown) reads as none
+			p.ApnsFailure, p.ApnsFailureAt = &f.Reason, &f.At
 			full := slices.Contains(status.MailboxFullPhones, d.ID)
 			p.MailboxFull = &full
 		}

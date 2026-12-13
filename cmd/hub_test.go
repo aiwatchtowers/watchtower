@@ -164,8 +164,9 @@ func TestHubStatusJSONKeys(t *testing.T) {
 	// Off, relay is absent (no runtime facts) and the lists are empty.
 	assert.ElementsMatch(t, []string{"state", "reason", "hub_id", "relay_device_id", "transport", "impl", "dir", "phones", "recordings", "host", "mode",
 		"adoption", "bridge", "identity", "switched_at", "switched_by", "name", "cloudkit", "off_delete", "transcriber",
-		"paying_phones", "mailbox_full_phones", "epoch", "epoch_age_days"}, hubKeysOf(m))
+		"paying_phones", "mailbox_full_phones", "apns_failures", "epoch", "epoch_age_days"}, hubKeysOf(m))
 	assert.Nil(t, m["paying_phones"], "no hub runs: who pays is unknown")
+	assert.Nil(t, m["apns_failures"], "no hub runs: refusals are unknown")
 	assert.Equal(t, []any{}, m["mailbox_full_phones"])
 	od, ok := m["off_delete"].(map[string]any)
 	require.True(t, ok, "off_delete is an object")
@@ -425,7 +426,8 @@ func TestHubPhonesJSONKeys(t *testing.T) {
 	require.Len(t, list, 1)
 	assert.ElementsMatch(t, []string{"device_id", "name", "scope", "linked_at", "typing_allowed", "typing_requested",
 		"permissions_allowed", "permissions_requested", "start_sessions_allowed", "start_sessions_granted", "chat_allowed",
-		"ordered", "last_applied_action_seq", "transport", "paying", "undelivered", "mailbox_full", "alerts", "keys", "notifications_off"},
+		"ordered", "last_applied_action_seq", "transport", "paying", "undelivered", "mailbox_full", "alerts", "keys", "notifications_off",
+		"apns_failure", "apns_failure_at"},
 		hubKeysOf(list[0]))
 	assert.Equal(t, true, list[0]["chat_allowed"], "the chat grant is on by default")
 	assert.Equal(t, id, list[0]["device_id"])
@@ -589,6 +591,36 @@ func TestHubPhonesPayingMailboxAndAlerts(t *testing.T) {
 	}
 	assert.Equal(t, false, payingOf(false), "known, not paying")
 	assert.Equal(t, true, payingOf(true), "known, paying")
+}
+
+// TestHubPhonesApnsFailure: the APNs refusal of a phone goes from the
+// account state through the status file to `hub phones`; "" for a phone
+// with none or while the status does not know.
+func TestHubPhonesApnsFailure(t *testing.T) {
+	dir := hubShortDir(t)
+	setHubMeta(t, dir, state.MetaEnabled, "1")
+	id := linkTestPhone(t, dir)
+	st, err := state.Open(dir)
+	require.NoError(t, err)
+	devices, err := st.Devices()
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	assert.Equal(t, "", hubPhonesByID(t)[id]["apns_failure"], "no hub runs")
+
+	fake := &accountFake{Fake: memfake.New(transport.KindRelay, nil)}
+	startTestHubOn(t, dir, fake)
+	waitHubState(t, dir, hub.StateRunning)
+	assert.Equal(t, "", hubPhonesByID(t)[id]["apns_failure"], "unknown")
+	at := time.Date(2026, 12, 1, 14, 5, 37, 0, time.UTC)
+	fake.set(&relayv1.AccountState{Phones: []*relayv1.SlotHolder{{
+		PhoneDeviceId: devices[0].RelayDeviceID, Paying: true, PushFailure: "BadTopic", PushFailureAt: at.UnixMilli()}}})
+	waitFor(t, "the refusal in the status", func() bool {
+		s, err := hub.ReadStatus(dir)
+		return err == nil && s.ApnsFailures[id].Reason == "BadTopic"
+	})
+	p := hubPhonesByID(t)[id]
+	assert.Equal(t, "BadTopic", p["apns_failure"])
+	assert.Equal(t, "2026-12-01T14:05:00Z", p["apns_failure_at"])
 }
 
 // TestHubPhonesListedWhenTheStatusIsUnreadable: a status file that does not
