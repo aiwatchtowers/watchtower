@@ -313,6 +313,8 @@ func controlOf(c *relayv1.Control) (transport.Control, bool) {
 		k = transport.SessionExpired
 	case relayv1.ControlKind_CONTROL_KIND_SLOT_ADDED:
 		k = transport.SlotAdded
+	case relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED:
+		k = transport.PushHealthChanged
 	default:
 		return transport.Control{}, false
 	}

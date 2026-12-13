@@ -1094,3 +1094,17 @@ func TestResendable(t *testing.T) {
 		}
 	}
 }
+
+func TestControlOfPushHealthChanged(t *testing.T) {
+	c, ok := controlOf(&relayv1.Control{Kind: relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED, Detail: "phone-a"})
+	if !ok || c.Kind != transport.PushHealthChanged || c.Detail != "phone-a" {
+		t.Fatalf("controlOf = %+v, %v", c, ok)
+	}
+}
+
+// An unknown kind (a newer relay) is skipped, never mapped to a zero kind.
+func TestControlOfSkipsUnknownKind(t *testing.T) {
+	if c, ok := controlOf(&relayv1.Control{Kind: relayv1.ControlKind(99), Detail: "x"}); ok {
+		t.Fatalf("an unknown kind mapped to %+v", c)
+	}
+}
