@@ -316,25 +316,26 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 	t := time.NewTicker(s.o.Timing.Wake)
 	defer t.Stop()
 	for {
+		var gap <-chan time.Time
+		var gt *time.Timer
 		if s.o.Active() {
 			s.RunDue(ctx)
-			// A run that became takeable during the pass (its floor ended
-			// while other feeds were read, or its full payload was just
-			// stored under a kick) gets a pass at once: the wake that
-			// started this pass was consumed.
-			if s.passAgain() {
+			// One clock read decides both: a run that became takeable
+			// during the pass (its floor ended while other feeds were read,
+			// or its full payload was stored under a kick) gets a pass at
+			// once, since the wake that started this one was consumed; a
+			// run held back only by its floor is read when the floor ends,
+			// not on the next tick.
+			again, d, timed := s.nextPass()
+			if again {
 				notify(s.wake)
+			}
+			if timed {
+				gt = time.NewTimer(d)
+				gap = gt.C
 			}
 		} else {
 			s.dropAll()
-		}
-		// A run held back only by its MinGap floor — kicked, or due by
-		// Every — is read when the floor ends, not on the next tick.
-		var gap <-chan time.Time
-		var gt *time.Timer
-		if d, ok := s.kickWait(); ok {
-			gt = time.NewTimer(d)
-			gap = gt.C
 		}
 		select {
 		case <-ctx.Done():
@@ -355,7 +356,7 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 // not yet synced reads on its open anyway. Safe from any goroutine; it
 // takes only s.mu, which no holder keeps across a read. Only a run newly
 // kicked wakes the loop: a run already kicked has its gap timer armed
-// (kickWait) or its read pending.
+// (nextPass) or its read pending.
 func (s *SessionChatSource) Kick(sessionID int64) {
 	s.mu.Lock()
 	woke := false
@@ -368,32 +369,6 @@ func (s *SessionChatSource) Kick(sessionID int64) {
 	if woke {
 		notify(s.wake)
 	}
-}
-
-// kickWait is how long until the earliest run held back only by the MinGap
-// floor — kicked, or due by Every — may read; false when none waits on it.
-// Only a floor still running counts, so the wait is never zero for a run
-// takeDue would not take; a run already takeable gets its pass through
-// passAgain. A run holding a full payload waits for its release (takeDue),
-// which a save or the tick brings.
-func (s *SessionChatSource) kickWait() (time.Duration, bool) {
-	now := s.o.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var wait time.Duration
-	found := false
-	for _, r := range s.runs {
-		floor := s.o.Timing.MinGap - now.Sub(r.readStart)
-		due := r.kicked || !r.last.IsZero() && now.Sub(r.last) >= s.o.Timing.Every
-		if r.full != nil || floor <= 0 || !due {
-			continue
-		}
-		d := floor
-		if !found || d < wait {
-			wait, found = d, true
-		}
-	}
-	return wait, found
 }
 
 // RequestWatches is the watches the session_chat_request handler opens:
@@ -460,7 +435,9 @@ func (s *SessionChatSource) prune(active map[chatKey]handlers.ChatWatch) []strin
 	var ended []string
 	for k, r := range s.runs {
 		w, ok := active[k]
-		if ok && (w.ReceivedAt.IsZero() || r.watchAt.IsZero() || r.watchAt.Equal(w.ReceivedAt)) {
+		// The same rule as store's: a run whose watchAt is not the open
+		// watch's ReceivedAt could never store again, so it goes.
+		if ok && r.watchAt.Equal(w.ReceivedAt) {
 			continue
 		}
 		if r.open != nil {
@@ -595,14 +572,21 @@ func (s *SessionChatSource) takeable(r *chatRun, now time.Time, isLive bool) boo
 	return r.last.IsZero() || r.kicked || now.Sub(r.last) >= s.o.Timing.Every && (isLive || r.payload == nil || r.storedLive)
 }
 
-// passAgain reports whether the next takeDue would take a run now, after a
-// pass: one whose floor ended or whose full payload became storable while
-// the pass read other feeds. It syncs with the registry first, as takeDue
-// does, so an ended watch is pruned rather than counted. It cannot spin:
-// takeDue takes every run it counts, and a taken run is held again — by
-// the floor from its read's start, by last for Every, by the stored full
-// payload being gone.
-func (s *SessionChatSource) passAgain() bool {
+// nextPass is what the loop does after a pass, decided from one clock
+// read: again when the next takeDue would take a run now (its floor ended
+// or its full payload became storable while the pass read other feeds),
+// and otherwise the wait until the earliest run held back only by its
+// MinGap floor — one that will be takeable the moment the floor ends — may
+// be read (timed false when none). It syncs with the registry first, as
+// takeDue does, so an ended watch is pruned rather than counted.
+//
+// again cannot spin while MinGap > 0: takeDue takes every run it counts,
+// and a taken run is held again — a read run by its floor from the read's
+// start, a released full payload by being gone. With MinGap <= 0 nothing
+// holds a just-read run (Every may be zero too), so again stays false and
+// the loop keeps its once-per-wake cadence; the wait is positive only, so
+// the timer never fires at once either.
+func (s *SessionChatSource) nextPass() (again bool, wait time.Duration, timed bool) {
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
 	var ended []string
@@ -612,12 +596,21 @@ func (s *SessionChatSource) passAgain() bool {
 	var active map[chatKey]handlers.ChatWatch
 	active, ended = s.syncLocked()
 	for k := range active {
+		r := s.runs[k]
 		_, isLive := live[k.session]
-		if s.takeable(s.runs[k], now, isLive) {
-			return true
+		if s.takeable(r, now, isLive) {
+			again = true
+			continue
+		}
+		floor := s.o.Timing.MinGap - now.Sub(r.readStart)
+		if r.full != nil || floor <= 0 || !s.takeable(r, now.Add(floor), isLive) {
+			continue
+		}
+		if !timed || floor < wait {
+			wait, timed = floor, true
 		}
 	}
-	return false
+	return again && s.o.Timing.MinGap > 0, wait, timed
 }
 
 // run reads one feed and stores its payload, unless the watch expired, the

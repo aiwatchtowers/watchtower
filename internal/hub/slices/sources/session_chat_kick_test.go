@@ -511,3 +511,91 @@ func TestSessionChatKickReadsRightAfterTheFullRelease(t *testing.T) {
 		}
 	})
 }
+
+// kickWait is nextPass's floor timer, for tests that pin it.
+func (s *SessionChatSource) kickWait() (time.Duration, bool) {
+	_, d, ok := s.nextPass()
+	return d, ok
+}
+
+// A floor that ends exactly when the pass ends counts as ended: the run is
+// read by the next pass at once, not left between "still held" and "no
+// timer to arm" until the tick.
+func TestSessionChatKickFloorEndingWithThePassReadsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newChatRig(t)
+		r.live[7], r.live[8] = time.Now(), time.Now()
+		var slow atomic.Bool
+		s := r.source(func(_ context.Context, id int64, _ string) ([]sessionfeed.Entry, error) {
+			if id == 8 && slow.Load() {
+				r.clock.advance(650 * time.Millisecond) // to feed 7's floor end
+			}
+			return []sessionfeed.Entry{feedEntry(1, "read")}, nil
+		}, kickTiming)
+		r.watch(7, "", "")
+		s.RunDue(context.Background()) // feed 7 read at t0
+		r.clock.advance(100 * time.Millisecond)
+		r.watch(8, "", "")
+		slow.Store(true)
+		s.Kick(7)
+		takeWake(t, s)
+
+		if n := loopPasses(t, s); n != 2 {
+			t.Fatalf("the loop made %d passes, want 2", n)
+		}
+		if got := r.callCount(); got != 3 || r.calls[2] != "7/" {
+			t.Fatalf("calls %v, want feed 7 read again at its floor's end", r.calls)
+		}
+	})
+}
+
+// With no floor and no cadence (MinGap and Every zero) nothing holds a
+// just-read live run, so the loop does not pass again on its own: one pass
+// per wake, not a spin.
+func TestSessionChatZeroTimingDoesNotSpin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newChatRig(t)
+		r.live[7] = time.Now()
+		s := r.source(nil, ChatTiming{Timeout: 30 * time.Second, Wake: 2 * time.Second})
+		r.watch(7, "", "")
+
+		if n := loopPasses(t, s); n != 1 {
+			t.Fatalf("the loop made %d passes with zero timings, want 1", n)
+		}
+		if r.callCount() != 1 {
+			t.Fatalf("calls %v, want the one open read", r.calls)
+		}
+	})
+}
+
+// A run whose watchAt is not its key's open watch's ReceivedAt (a watch
+// without one, replaced by a new request after it ended) could never store
+// again; prune drops it, so the new watch reads as an open instead of
+// re-passing a held full payload that store keeps refusing.
+func TestSessionChatPruneDropsARunOfAnotherWatch(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	r.live[7] = time.Now()
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return longFeed(100), nil
+	}, kickTiming)
+	r.watches.Watch(handlers.ChatWatch{SessionID: 7, Expires: r.clock.Now().Add(handlers.ChatWatchLength)})
+	s.RunDue(ctx) // the tail, the full payload held, watchAt zero
+	if r.callCount() != 1 {
+		t.Fatalf("the open read %d times, want 1", r.callCount())
+	}
+	r.clock.advance(handlers.ChatWatchLength)
+	now := r.clock.Now()
+	r.watches.Watch(handlers.ChatWatch{SessionID: 7, Expires: now.Add(handlers.ChatWatchLength), ReceivedAt: now})
+
+	s.RunDue(ctx)
+	if r.callCount() != 2 {
+		t.Fatalf("calls %v, want the new watch read as an open", r.calls)
+	}
+	if run := s.runs[chatKey{session: 7}]; run == nil || !run.watchAt.Equal(now) {
+		t.Fatal("the run is not the new watch's")
+	}
+	if again, _, _ := s.nextPass(); again {
+		t.Fatal("a pass is still owed right after the new watch's open")
+	}
+}
