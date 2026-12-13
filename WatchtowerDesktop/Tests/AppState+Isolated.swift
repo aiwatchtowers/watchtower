@@ -51,6 +51,9 @@ extension AppState {
         appState.readinessEnvironmentOverride = FakeReadinessEnvironment()
         appState.homeDefaultsOverride = defaults
         appState.compactionDBPathOverride = { "/isolated/watchtower.db" }
+        // Never reads this Mac's recovery file nor runs its CLI.
+        appState.databaseKeyRecovery.readFile = { .absent }
+        appState.databaseKeyRecovery.cli = { nil }
         // The banner Start's wait for the daemon runs on a clock that moves
         // only when slept on: its bound is a count of polls, not real time.
         let startClock = SleptOnClock()

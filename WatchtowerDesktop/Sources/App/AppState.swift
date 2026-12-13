@@ -514,8 +514,9 @@ final class AppState {
 
     /// The key screen (spec §8; AppState+DatabaseKey.swift): the failure (it
     /// blocks onboarding and every daemon start), the open it came from, a
-    /// running action, Start fresh's refusal; the CLI and Sync Now are seams.
+    /// running action, Start fresh's refusal, the recovery file and sheet; the CLI and Sync Now are seams.
     var databaseKeyFailure: DatabaseKeyFailure?
+    var databaseKeyRecovery = DatabaseKeyRecovery()
     @ObservationIgnored var databaseKeyFailureSource = DatabaseKeyFailureSource.launch
     var isDatabaseKeyActionRunning = false
     var startFreshError: String?
