@@ -147,7 +147,7 @@ Migration `00230_agent_bus.sql` (number taken at implementation time), mirrored 
 - `session_claims(workbench_id FK projects ON DELETE CASCADE, key TEXT NOT NULL, session_id FK terminal_sessions ON DELETE CASCADE, note TEXT, created_at, PRIMARY KEY(workbench_id, key))`.
 - `session_wakes(id INTEGER PK, session_id FK terminal_sessions ON DELETE CASCADE, workbench_id, state TEXT CHECK (state IN ('waking','resumed','failed')), reason TEXT, created_at, finished_at)`; partial unique index on `session_id WHERE state = 'waking'`; index `(workbench_id, created_at)` for the daily count.
 - `workbench_bus_settings(workbench_id PK FK projects ON DELETE CASCADE, agent_wakes TEXT NOT NULL CHECK (agent_wakes IN ('on','off')), updated_at)`; a workbench merge keeps the stricter (`off` wins).
-- `session_messages`: no schema change (`queued` now also means "waiting for a run").
+- `session_messages`: `queued` now also means "waiting for a run"; one new column `notice INTEGER NOT NULL DEFAULT 0` marks the deliverer's notices to a sender (kind `failure` like a child's start failure), so a notice never wakes and expires with no run after 7 days while a finish line wakes and never expires (found in the plan review, ask #2513).
 - A workbench merge (`workbench merge`) moves the new tables' `workbench_id` rows; `TestMergeCoversEveryWorkbenchKeyedTable` makes this mandatory. Claims of B whose key A already holds are dropped (A's wins).
 
 ## 6. Writers and races
