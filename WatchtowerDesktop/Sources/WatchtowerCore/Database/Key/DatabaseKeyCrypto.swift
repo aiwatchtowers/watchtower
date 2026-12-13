@@ -22,9 +22,8 @@ package enum DatabaseKeyCrypto {
     /// fixture pins the pair.
     static let algorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
 
-    /// Decrypts `blob` with `privateKey`. A blob the key refuses is
-    /// `.keyMissing` (Go's `ErrUnwrapRejected`); a locked Keychain or a
-    /// missing entitlement keep their own failure; an empty blob is
+    /// Decrypts `blob` with `privateKey`. Its failure is classified by
+    /// `unwrapFailure(domain:code:)`; an empty blob is
     /// `.keychain(errSecDecode)`, as in Go.
     package static func unwrap(blob: Data, privateKey: SecKey) throws -> Data {
         guard !blob.isEmpty else {
@@ -32,14 +31,32 @@ package enum DatabaseKeyCrypto {
         }
         var error: Unmanaged<CFError>?
         guard let plain = SecKeyCreateDecryptedData(privateKey, algorithm, blob as CFData, &error) else {
-            let status = error.map { OSStatus(truncatingIfNeeded: CFErrorGetCode($0.takeRetainedValue())) }
-                ?? errSecInternalError
-            switch DatabaseKeyFailure(keychainStatus: status) {
-            case .locked: throw DatabaseKeyFailure.locked
-            case .notThisBuild: throw DatabaseKeyFailure.notThisBuild
-            default: throw DatabaseKeyFailure.keyMissing
-            }
+            let cfError = error?.takeRetainedValue()
+            throw unwrapFailure(domain: cfError.map { CFErrorGetDomain($0) as String },
+                                code: cfError.map { CFErrorGetCode($0) })
         }
         return plain as Data
+    }
+
+    /// Go's `unwrapErr` (`internal/dbkey/keychain_darwin.go`): only
+    /// (`NSOSStatusErrorDomain`, -50), what Security reports when the key
+    /// refuses the blob (a wrong key, a flipped tag, a short blob), is
+    /// `.keyMissing`. No error at all is `.keychain(errSecInternalError)`; a
+    /// locked Keychain or a missing entitlement keep their own failure; every
+    /// other code, in any domain, is a Keychain error, never key loss.
+    package static func unwrapFailure(domain: String?, code: Int?) -> DatabaseKeyFailure {
+        guard let domain, let code else {
+            return .keychain(status: errSecInternalError)
+        }
+        let status = OSStatus(truncatingIfNeeded: code)
+        guard domain == NSOSStatusErrorDomain else {
+            return .keychain(status: status)
+        }
+        switch status {
+        case errSecParam: return .keyMissing
+        case errSecInteractionNotAllowed: return .locked
+        case errSecMissingEntitlement: return .notThisBuild
+        default: return .keychain(status: status)
+        }
     }
 }
