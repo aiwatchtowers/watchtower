@@ -328,6 +328,7 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
             if let expectReply = persist.expectReply { args += ["--expect-reply", String(expectReply)] }
             args += persist.composeArgs
         }
+        for id in persist.attachmentIDs { args += ["--attachment", String(id)] }
         return args
     }
 

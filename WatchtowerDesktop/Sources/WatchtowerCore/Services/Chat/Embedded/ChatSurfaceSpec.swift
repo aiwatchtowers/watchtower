@@ -395,6 +395,10 @@ package struct ChatSurfaceSpec {
     /// A row another process wrote into the chat that is no reply (Watchman's notes, Go's `NotWatchmanNoteSQL`):
     /// the newest reply — its Retry, `--expect-reply`, the feed's latest-reply actions — skips it.
     package let isNote: @Sendable (ChatMessageRecord) -> Bool
+    /// The composer takes files (paperclip, drop, paste) and the owner turn
+    /// carries them as `--attachment` ids (#3001): only the Watchman goal
+    /// chat, a database chat whose `ai query` links them; false everywhere else.
+    package let attachments: Bool
 
     package init(
         key: EmbeddedChatKey,
@@ -418,7 +422,8 @@ package struct ChatSurfaceSpec {
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
         proposedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
-        isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false }
+        isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
+        attachments: Bool = false
     ) {
         self.key = key
         self.persistence = persistence
@@ -442,5 +447,6 @@ package struct ChatSurfaceSpec {
         self.proposedProvider = proposedProvider
         self.extraEnvironment = extraEnvironment
         self.isNote = isNote
+        self.attachments = attachments
     }
 }
