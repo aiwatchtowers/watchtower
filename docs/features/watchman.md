@@ -406,6 +406,16 @@ Spec `docs/superpowers/specs/2026-12-10-watchman-checkpoints-design.md`, WATCHMA
 - **Failures.** When the progress cannot be read, the block has no `progress`, no tasks and no events, and the turn goes on; the log has ids only (FILES-01). A done context ends the turn and starts no further read.
 - **One conversation per goal.** Taking a goal away (`watchmangoal.ClearTx`, the orchestrator's undo of a first goal) deletes its chat and its queued drafts in the same transaction, as trigger `targets_watchman_chat_ad` does for a deleted target; a later goal starts a new chat.
 
+## Files in the goal's chat (#3001)
+
+The goal's chat takes images, PDFs and text files the main chat's way, with no path of its own (spec `docs/superpowers/specs/2026-12-13-watchman-chat-attachments-design.md`). Only `watchman_goal` is opened; every other embedded chat, the project console included, still refuses files (`TestConversationOps_MainChatsOnly`).
+
+- **Store.** `chatstore.SaveAttachment` (`attachableConversation`: a main chat or `watchman_goal`) stores a pending `chat_attachments` row, from the Mac's engine `attach` or the hub's sealed `chat_attachment` upload (`ConversationAttachable`).
+- **Turn.** `ai query --persist --compose watchman_goal --attachment <id>` (repeatable; ids only on argv, CHAT-04; refused without `--persist` and on the console). `BeginEmbeddedWithFiles` checks every id is a pending file of this chat before any insert and links them to the owner row in the turn's one transaction; a missing or already-linked id ends the run `attachment_missing` with nothing written. A Retry resends the newest owner message's files, read by message id. The phone's `tune_turn` carries `attachment_ids` (≤ 32, positive, `watchman_goal` only) and `TuneArgv` turns them into `--attachment`.
+- **Provider.** `handTurnFiles` (`cmd/ai_query_files.go`): claude gets `chat.BuildContentBlocks` through `ai.Client.SetUserBlocks`, sent as one stream-json input line (only the input format changes; a turn without files keeps its argv byte for byte); codex gets text inlined and images as 0600 temp copies through `SetImages`, removed after the run; a provider that cannot take a file ends the turn `attachment_unsupported`. A routed query hands the files to each attempt's leaf and never falls back on that refusal.
+- **Stale drafts.** A Watchman turn deletes the chat's pending files attached more than 7 days ago (`stalePendingAge`) in its start transaction, and after the commit removes each file no row points at any more; a crash in between leaves the file until the chat is deleted.
+- **Who wins.** Discard, the sweep and a turn all touch only `message_id IS NULL` rows under `BEGIN IMMEDIATE`: the first commit wins. A turn that loses gets `attachment_missing`; the composer (Mac and phone) keeps the text, drops every pill and says "Attached files expired — attach them again". Any other refusal keeps text and pills.
+
 ## The orchestrator (project console, #2731)
 
 The console itself (the Watchman tab, its chat and tools, Now, the feed, Project setup, the phone segment) is [watchman-orchestrator.md](watchman-orchestrator.md). The Inbox no longer holds the twin's journal: it moved into that tab, and every "Journal ›" opens it (`AppState.openWatchmanConsole`). How it touches the twin:
