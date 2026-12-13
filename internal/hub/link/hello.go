@@ -122,7 +122,7 @@ func (c *Center) decideHello(opened openedHello, user string, slot bool) (Pendin
 	sas := secure.SAS(c.keys.HubID(), opened.linkNonce, c.keys.Signer().Public().(ed25519.PublicKey),
 		c.keys.Agreement().PublicKey(), opened.sigPub, opened.kxPub, confirm)
 	request := pendingDevice{
-		deviceID: opened.device, name: out.Name, model: payload.Model, scope: payload.Scope,
+		deviceID: opened.device, name: out.Name, model: payload.Model, appVersion: payload.AppVersion, scope: payload.Scope,
 		signingKey: opened.sigPub, agreementKey: opened.kxPub.Bytes(), linkNonce: opened.code.nonce,
 		sas: sas, confirmNonce: append([]byte(nil), confirm...), receivedAt: now,
 		typingRequested: payload.TypingRequested, startSessions: payload.StartSessions,
@@ -179,7 +179,7 @@ func (c *Center) decideHello(opened openedHello, user string, slot bool) (Pendin
 			log.Printf("hub link: slot request of %s proves no relay id (%s): not a Relay link", out.DeviceID, unproven)
 		}
 		c.emit(PairEvent{Kind: EventSAS, DeviceID: out.DeviceID, Name: out.Name, Code: out.Code, Request: out.Request,
-			OverRelay: proven, Nonce: opened.code.nonce})
+			OverRelay: proven, Nonce: opened.code.nonce, TypingRequested: request.typingRequested})
 		c.changed()
 	case out.Refused != "" && out.Unanswered:
 		log.Printf("hub link: hello from phone %s refused (%s), unanswered", out.DeviceID, out.Refused)
@@ -358,6 +358,7 @@ func displayName(raw string) string {
 // pendingDevice is one pending_devices row.
 type pendingDevice struct {
 	deviceID, name, model, scope string
+	appVersion                   string
 	signingKey, agreementKey     []byte
 	linkNonce, sas               string
 	confirmNonce                 []byte
@@ -374,7 +375,7 @@ type pendingDevice struct {
 }
 
 const pendingColumns = `device_id, name, model, scope, signing_key, agreement_key, link_nonce, sas,
-	confirm_nonce, received_at, typing_requested, start_sessions, relay_device_id, user_record_name`
+	confirm_nonce, received_at, typing_requested, start_sessions, relay_device_id, user_record_name, app_version`
 
 // scanPending reads a row; ok is false for a row missing a key column or the
 // confirm nonce (a request from before SAS v2 is never offered for a link).
@@ -384,16 +385,17 @@ func scanPending(r interface{ Scan(...any) error }) (pendingDevice, bool, error)
 		name, model, scope sql.NullString
 		nonce, sas         sql.NullString
 		relayID, user      sql.NullString
+		version            sql.NullString
 		received           sql.NullFloat64
 	)
 	if err := r.Scan(&p.deviceID, &name, &model, &scope, &p.signingKey, &p.agreementKey, &nonce, &sas,
-		&p.confirmNonce, &received, &p.typingRequested, &p.startSessions, &relayID, &user); err != nil {
+		&p.confirmNonce, &received, &p.typingRequested, &p.startSessions, &relayID, &user, &version); err != nil {
 		return pendingDevice{}, false, err
 	}
 	if p.signingKey == nil || p.agreementKey == nil || !nonce.Valid || !sas.Valid || p.confirmNonce == nil || !received.Valid {
 		return pendingDevice{}, false, nil
 	}
-	p.name, p.model, p.scope = name.String, model.String, scope.String
+	p.name, p.model, p.scope, p.appVersion = name.String, model.String, scope.String, version.String
 	if p.scope == "" {
 		p.scope = wire.ScopePrivate
 	}
@@ -508,9 +510,9 @@ func savePending(tx *sql.Tx, p pendingDevice, slot, proven bool) (pendingSave, e
 	if _, err := tx.Exec(`DELETE FROM pending_devices WHERE device_id = ? COLLATE NOCASE`, p.deviceID); err != nil {
 		return 0, err
 	}
-	_, err = tx.Exec(`INSERT INTO pending_devices (`+pendingColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.Exec(`INSERT INTO pending_devices (`+pendingColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		strings.ToUpper(p.deviceID), p.name, p.model, p.scope, p.signingKey, p.agreementKey, p.linkNonce, p.sas,
-		p.confirmNonce, secs(p.receivedAt), p.typingRequested, p.startSessions, nullText(p.relayDeviceID), p.userRecordName)
+		p.confirmNonce, secs(p.receivedAt), p.typingRequested, p.startSessions, nullText(p.relayDeviceID), p.userRecordName, nullText(p.appVersion))
 	return pendingSaved, err
 }
 

@@ -54,7 +54,7 @@ type Config struct {
 	// that passed the gates (now) and a linked phone's device record (its
 	// seen_at, else updated_at, never later than now). A refused action, an
 	// unlink and a record nobody here holds a key for are no contact.
-	Contact func(at time.Time)
+	Contact func(device string, at time.Time)
 	// Latency takes the hub-side timing stamps (internal/hub/measure); nil
 	// records none. It is called after the deciding transaction committed,
 	// never inside one.
@@ -630,10 +630,10 @@ func (p *Processor) passError(b mailbox, err error, errs []error) []error {
 	return append(errs, err)
 }
 
-// contact tells Config.Contact of a phone contact at at.
-func (p *Processor) contact(at time.Time) {
+// contact tells Config.Contact of device's contact at at.
+func (p *Processor) contact(device string, at time.Time) {
 	if p.cfg.Contact != nil {
-		p.cfg.Contact(at)
+		p.cfg.Contact(device, at)
 	}
 }
 

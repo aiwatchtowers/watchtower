@@ -82,6 +82,8 @@ var sidecarColumns = map[string]string{
 	"devices.link_nonce":       classLinkSecret,
 	"devices.relay_device_id":  classID,
 	"devices.kx_offer":         classPublicKey, // the phone's offered ephemeral X25519 key (00016)
+	"devices.model":            classLabel,     // the phone's model (00021)
+	"devices.app_version":      classLabel,     // the phone's Watchtower version (00021)
 	// devices.relay_admitted_at is REAL, a timestamp (not text, so not
 	// listed; TestRelayAdmittedAtIsATimestamp pins its type).
 
@@ -107,6 +109,7 @@ var sidecarColumns = map[string]string{
 	"pending_devices.device_id":        classID,
 	"pending_devices.name":             classLabel,
 	"pending_devices.model":            classLabel,
+	"pending_devices.app_version":      classLabel,
 	"pending_devices.scope":            classEnum,
 	"pending_devices.user_record_name": classID,
 	"pending_devices.signing_key":      classPublicKey,
