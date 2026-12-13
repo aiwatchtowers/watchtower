@@ -204,14 +204,18 @@ func (s *TuneFeedSource) held(conv int64) (bool, error) {
 }
 
 // encodeTuneFeed encodes p within MaxTuneFeedBytes, the whole record: the
-// oldest messages go first (more then true; the newest one always stays),
-// then chat_feed's last resort on what is left — the largest text cut,
-// then the largest steps cleared — then the title clipped, by graphemes and
-// at last by bytes, then the proposals' cards dropped, oldest first. An envelope that still does not fit is an error, never
-// a record over the budget.
+// proposals' cards go first, oldest first (the Inbox's own record brings
+// them too), then the oldest messages (more then true; the newest one
+// always stays), then chat_feed's last resort on what is left — the largest
+// text cut, then the largest steps cleared — then the title clipped, by
+// graphemes and at last by bytes. An envelope that still does not fit is an
+// error, never a record over the budget.
 func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 	p.Proposals = append([]TuneProposal(nil), p.Proposals...)
 	b, err := wire.Marshal(p)
+	for err == nil && len(b) > MaxTuneFeedBytes && dropOldestCard(p.Proposals) {
+		b, err = wire.Marshal(p)
+	}
 	if err != nil || len(b) <= MaxTuneFeedBytes {
 		return b, err
 	}
@@ -240,7 +244,6 @@ func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 			p.Feed.Conversation.Title, _ = clipText(p.Feed.Conversation.Title, maxChatLabel)
 		case p.Feed.Conversation.Title != "":
 			p.Feed.Conversation.Title = chatengine.ClipBytes(p.Feed.Conversation.Title, max(len(p.Feed.Conversation.Title)-over, 0))
-		case dropOldestCard(p.Proposals):
 		default:
 			return nil, fmt.Errorf("the tune_feed record of chat %d is %d bytes with nothing left to cut", p.Feed.Conversation.ID, len(b))
 		}

@@ -1,5 +1,6 @@
 import ChatWire
 import Foundation
+import os
 import WatchtowerKit
 import WatchtowerSync
 
@@ -72,6 +73,8 @@ struct TuneFeedRequestParams: ActionParams {
 /// `sources.TuneFeedPayload`). `feed` is ChatWire's `ChatFeed` with full parts on every message; an owner message's
 /// `remember_mark` carries the outcome its turn recorded.
 struct TuneFeed: SliceMirror {
+    fileprivate static let logger = Logger(subsystem: "WatchtowerMobile", category: "TuneFeed")
+
     /// One `agent_actions` proposal of the conversation, oldest first.
     struct Proposal: Decodable, Hashable, Sendable {
         let actionID: Int64
@@ -85,9 +88,16 @@ struct TuneFeed: SliceMirror {
         /// newest ten, or dropped for the record's budget.
         var card: String? = nil
 
-        /// The carried card, decoded with the interface's own snake_case keys (not the relay decoder).
+        /// The carried card, decoded with the interface's own snake_case keys (not the relay decoder). One that does
+        /// not decode is logged (a Go/Swift drift would bring back the bare status line) and reads as none.
         var carriedCard: InboxCard? {
-            card.flatMap { try? JSONDecoder().decode(InboxCard.self, from: Data($0.utf8)) }
+            guard let card else { return nil }
+            do {
+                return try JSONDecoder().decode(InboxCard.self, from: Data(card.utf8))
+            } catch {
+                TuneFeed.logger.error("proposal \(actionID, privacy: .public): its card does not decode: \(error, privacy: .public)")
+                return nil
+            }
         }
 
         enum CodingKeys: String, CodingKey {

@@ -337,12 +337,14 @@ func TestTuneFeed_PendingProposalCarriesItsCard(t *testing.T) {
 	}
 }
 
-// Past the budget the proposals' cards go last, oldest first: the record
-// never fails while a card is left to drop.
-func TestTuneFeed_CardsDropBeforeTheRecordFails(t *testing.T) {
+// Past the budget the proposals' cards go first, oldest first, before any
+// of the chat's own text: the Inbox's record brings them too.
+func TestTuneFeed_CardsDropBeforeTheChat(t *testing.T) {
 	card := strings.Repeat("c", MaxTuneFeedBytes/3)
-	p := TuneFeedPayload{Feed: chatengine.Feed{Messages: []chatengine.FeedMessage{{ID: 1, Role: "assistant", Text: "ok"}}}}
-	for i := range 4 {
+	reply := strings.Repeat("r", MaxTuneFeedBytes/3)
+	p := TuneFeedPayload{Feed: chatengine.Feed{Messages: []chatengine.FeedMessage{
+		{ID: 1, Role: "user", Text: "hi"}, {ID: 2, Role: "assistant", Text: reply}}}}
+	for i := range 3 {
 		p.Proposals = append(p.Proposals, TuneProposal{TuneProposal: chatengine.TuneProposal{ActionID: int64(i + 1)}, Card: card})
 	}
 	b, err := encodeTuneFeed(p)
@@ -353,8 +355,11 @@ func TestTuneFeed_CardsDropBeforeTheRecordFails(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil || len(b) > MaxTuneFeedBytes {
 		t.Fatalf("%d bytes, %v", len(b), err)
 	}
-	if len(got.Proposals) != 4 || got.Proposals[0].Card != "" || got.Proposals[3].Card == "" {
+	if len(got.Proposals) != 3 || got.Proposals[0].Card != "" || got.Proposals[2].Card == "" {
 		t.Fatal("the oldest cards go first, the newest stays")
+	}
+	if got.More || len(got.Feed.Messages) != 2 || got.Feed.Messages[1].Text != reply {
+		t.Fatal("the chat lost text while a card was left to drop")
 	}
 	if p.Proposals[0].Card == "" {
 		t.Fatal("the caller's payload was changed")
@@ -529,7 +534,19 @@ func TestTuneFeed_PayloadMatchesTheKitFixture(t *testing.T) {
 		t.Fatalf("%d items, %v", len(items), err)
 	}
 	fixture := kitFixture(t, "chat/tune.json")["tune_feed"].(map[string]any)
-	assertWireShape(t, decode(t, items[0].Payload), fixture)
+	payload := decode(t, items[0].Payload)
+	assertWireShape(t, payload, fixture)
+	// The carried card is a string on the wire; the phone decodes its inside
+	// as the interface's Card, so that shape is pinned too.
+	card := func(m map[string]any) map[string]any {
+		s := m["proposals"].([]any)[0].(map[string]any)["card"].(string)
+		var c map[string]any
+		if err := json.Unmarshal([]byte(s), &c); err != nil {
+			t.Fatalf("card %q: %v", s, err)
+		}
+		return c
+	}
+	assertWireShape(t, card(payload), card(fixture))
 }
 
 // TestTuneFeed_MultiByteTitleStillFits: a title within the grapheme cap can

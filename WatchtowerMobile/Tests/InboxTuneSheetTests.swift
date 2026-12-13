@@ -270,6 +270,16 @@ final class InboxTuneSheetTests: XCTestCase {
         try await pollBounded({ hub.requests.count == 1 }, "inbox.act sent")
         XCTAssertEqual(hub.requests.first?.target, "a101")
         XCTAssertEqual(hub.requests.first?.params.approvalVerb, .approve)
+        XCTAssertEqual(hub.requests.first?.params.argsSHA256, carried.approval?.argsSHA256, "pinned by the args the owner saw")
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        try await pollBounded({ inbox.decidedHere.contains("a101") }, "the ok lands")
+        hub.publish(feed)
+        inbox.cardsPublished()
+        await inbox.reload()
+        XCTAssertFalse(inbox.hidden.isHidden("a101"), "the Inbox's hide forgot the row its feed leaves out")
+        XCTAssertEqual(InboxTuneProposals.rows([proposal], inbox: inbox),
+                       [.status("Change the instruction · Awaiting your approval")],
+                       "decided here: the stale card never comes back while the chat's record still says pending")
 
         var decided = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "applied", messageID: 2)
         decided.card = json

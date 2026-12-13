@@ -1229,8 +1229,9 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **The chat's cards.** `tune_feed` lists the conversation's proposals, and the card itself is the Inbox's
   (`a<action id>`). Each of the newest 10 pending proposals also carries that card (`card`, the Go `inbox.Card` JSON
   as a string, `folder_id` 0; `inboxfeed.ProposalCards`), so the phone can answer it before its `inbox_card` record
-  arrives: `tune_feed` publishes ahead of the Inbox kinds (#2985). Past the budget the cards are dropped first, oldest
-  first (`TestTuneFeed_PendingProposalCarriesItsCard`, `_CardsDropBeforeTheRecordFails`). The phone answers it with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant,
+  arrives: `tune_feed` publishes ahead of the Inbox kinds (#2985). Only a row Needs approval shows
+  (`db.AwaitingOwnerClause`), clipped as the phone's Inbox clips it. Past the budget the cards are dropped first, oldest
+  first, before any of the chat (`TestTuneFeed_PendingProposalCarriesItsCard`, `_CardsDropBeforeTheChat`). The phone answers it with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant,
   the digest of the args the owner saw, and for `watchman_agent_line` the daemon that can type it. While its Watchman
   worker does not run, the approve is refused with that sentence and the card stays
   (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatApproveNeedsItsOwnDigest`,

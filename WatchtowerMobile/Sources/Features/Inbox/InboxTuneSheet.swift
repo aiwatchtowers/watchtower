@@ -92,10 +92,11 @@ enum InboxTuneProposals {
         }
     }
 
-    /// The proposal's own card while it is pending and this phone has not just decided it.
+    /// The proposal's own card while it is pending and this phone has not decided it.
     @MainActor
     private static func carried(_ proposal: TuneFeed.Proposal, inbox: InboxCenter) -> InboxCard? {
-        guard proposal.status == "pending", let card = proposal.carriedCard, !inbox.hidden.isHidden(card: card) else {
+        guard proposal.status == "pending", let card = proposal.carriedCard, !inbox.hidden.isHidden(card: card),
+              !inbox.decidedHere.contains("a\(proposal.actionID)") else {
             return nil
         }
         return card
