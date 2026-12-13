@@ -213,20 +213,38 @@ extension PastingTextView {
     /// Each range of the selection, in order, with every whole chip and Workchat text token in it as its text; nil
     /// when no range holds one (AppKit's own copy then).
     func expandedSelectionPieces() -> [String]? {
+        expandedSelectionDocument().map { document in
+            document.ranges.map { (document.text as NSString).substring(with: $0) }
+        }
+    }
+
+    /// The field's text from its first selected range to its last, with every whole chip and Workchat text token in
+    /// a selected range as its text and the gaps between ranges as they are, plus where each range sits in it. A
+    /// multi-range copy selects those ranges in a plain text view and lets AppKit write them its own way. nil when no
+    /// range holds a whole chip.
+    func expandedSelectionDocument() -> (text: String, ranges: [NSRange])? {
         let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        guard let first = ranges.first else { return nil }
+        let source = string as NSString
         let hits = chipHits()
         var found = false
-        let pieces = ranges.map { selection -> String in
+        let text = NSMutableString()
+        var mapped: [NSRange] = []
+        var cursor = first.location
+        for selection in ranges {
+            text.append(source.substring(with: NSRange(location: cursor, length: max(selection.location - cursor, 0))))
             let inside = hits.filter { NSIntersectionRange($0.range, selection).length == $0.range.length }
             found = found || !inside.isEmpty
-            let result = NSMutableString(string: (string as NSString).substring(with: selection))
+            let piece = NSMutableString(string: source.substring(with: selection))
             for hit in inside.sorted(by: { $0.range.location > $1.range.location }) {
                 let local = NSRange(location: hit.range.location - selection.location, length: hit.range.length)
-                result.replaceCharacters(in: local, with: hit.chip.payload)
+                piece.replaceCharacters(in: local, with: hit.chip.payload)
             }
-            return result as String
+            mapped.append(NSRange(location: text.length, length: piece.length))
+            text.append(piece as String)
+            cursor = max(cursor, NSMaxRange(selection))
         }
-        return found ? pieces : nil
+        return found ? (text as String, mapped) : nil
     }
 
     // MARK: - Edits

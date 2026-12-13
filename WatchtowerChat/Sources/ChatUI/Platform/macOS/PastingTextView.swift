@@ -221,20 +221,21 @@ public final class PastingTextView: NSTextView {
     }
 
     /// ⌘C, ⌘X and a drag out of the field of a selection holding whole chips or Workchat text tokens put their full
-    /// text on the pasteboard (a move inside the field moves the labels, `performDragOperation`). Several ranges go
-    /// as AppKit writes them: joined, with each range's line count under the multi-range type.
+    /// text on the pasteboard (a move inside the field moves the labels, `performDragOperation`). Several ranges are
+    /// written by AppKit itself, from a plain text view holding the expanded text with the same ranges selected: how
+    /// it joins them differs between macOS versions, so the composer never picks a separator of its own.
     override public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
-        guard let pieces = expandedSelectionPieces() else { return super.writeSelection(to: pboard, types: types) }
-        pboard.clearContents()
-        guard pboard.setString(pieces.joined(), forType: .string) else { return false }
-        if pieces.count > 1 {
-            pboard.setPropertyList(pieces.map { max(PasteTokens.lineCount($0), 1) }, forType: Self.multipleTextSelection)
+        guard let document = expandedSelectionDocument() else { return super.writeSelection(to: pboard, types: types) }
+        guard document.ranges.count > 1 else {
+            pboard.clearContents()
+            return pboard.setString((document.text as NSString).substring(with: document.ranges[0]), forType: .string)
         }
-        return true
+        let scratch = NSTextView(frame: .zero)
+        scratch.isRichText = false
+        scratch.string = document.text
+        scratch.selectedRanges = document.ranges.map { NSValue(range: $0) }
+        return scratch.writeSelection(to: pboard, types: types.filter(scratch.writablePasteboardTypes.contains))
     }
-
-    /// AppKit's multi-range selection type: one line count per range of the joined string.
-    static let multipleTextSelection = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
 
     /// Hands the paste to the owner and puts the token it returns where the paste was made: over the selection
     /// then, when the field has not changed meanwhile, otherwise at the caret, on a line of its own when it would
