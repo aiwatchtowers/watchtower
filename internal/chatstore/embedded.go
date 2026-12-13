@@ -57,7 +57,9 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 // its own access: retryReply is the reply it retries (`--expect-reply`,
 // checked to be the newest under the turn lock; 0 = not given), see
 // copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
-// and its tools do not mount.
+// and its tools do not mount. A Watchman goal chat's turn is keyed the same
+// way (its tools' write gate reads the key); BeginEmbedded still starts one
+// with no key, whose session tools then only read.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply})
@@ -84,7 +86,8 @@ func (s *Store) orchestratorTurnTime() time.Time {
 // would be replayed as the owner's words.
 var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
 
-// ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
+// ErrNotConsole refuses BeginOrchestratorTurn on a chat other than a
+// project console or a Watchman goal chat.
 var ErrNotConsole = errors.New("not a project console chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
@@ -101,16 +104,20 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := requireEmbeddedTx(tx, conv); err != nil {
 		return nil, err
 	}
-	console, err := isConsoleTx(tx, conv)
+	console, contextType, err := isConsoleTx(tx, conv)
 	if err != nil {
 		return nil, err
 	}
 	switch {
 	case console && ct == nil:
 		return nil, ErrConsoleNeedsCompose
-	case !console && ct != nil:
+	case ct != nil && !console && contextType != db.WatchmanGoalContextType:
 		return nil, ErrNotConsole
 	}
+	// A keyed turn records its key with its access: the console's, and a
+	// Watchman goal chat's (spec 2026-12-13-watchman-chat-session-control
+	// §4), whose session tools read it the same way.
+	keyed := ct != nil
 	if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
@@ -120,12 +127,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
 			return nil, err
 		}
-		if console {
+		if keyed {
 			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
 				return nil, err
 			}
 		}
-	} else if console {
+	} else if keyed {
 		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
 			return nil, err
 		}
@@ -144,13 +151,14 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	return et, nil
 }
 
-// isConsoleTx reports whether conv is a project console chat.
-func isConsoleTx(tx *sql.Tx, conv int64) (bool, error) {
+// isConsoleTx reports whether conv is a project console chat, and its
+// context type ("" = none).
+func isConsoleTx(tx *sql.Tx, conv int64) (bool, string, error) {
 	var contextType sql.NullString
 	if err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, conv).Scan(&contextType); err != nil {
-		return false, fmt.Errorf("reading chat conversation %d: %w", conv, err)
+		return false, "", fmt.Errorf("reading chat conversation %d: %w", conv, err)
 	}
-	return contextType.String == db.OrchestratorContextType, nil
+	return contextType.String == db.OrchestratorContextType, contextType.String, nil
 }
 
 // copyRetriedTurnTx records a console Retry's turn key. A Retry that names

@@ -504,10 +504,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
-	if aiFlagCompose == db.OrchestratorContextType && aiFlagTools == "chat" {
-		// The console chat's MCP child checks this turn and reads its
-		// access from the turn's row (checkOrchestratorBinding); only the
-		// turn id rides the environment.
+	if ownerTurnCompose(aiFlagCompose) && aiFlagTools == "chat" {
+		// The console's or goal chat's MCP child checks this turn and reads
+		// its access from the turn's row (checkOrchestratorBinding); only
+		// the turn id rides the environment.
 		if err := os.Setenv(orchestrator.TurnEnv, aiFlagTurn); err != nil {
 			emitError(enc, fmt.Sprintf("setting %s: %v", orchestrator.TurnEnv, err))
 			return nil

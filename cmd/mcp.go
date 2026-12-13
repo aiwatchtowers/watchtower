@@ -294,29 +294,46 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 	if err := checkNarrowContext(database, binding.Surface, binding.ConversationID, binding.ContextID); err != nil {
 		return tools.Binding{}, err
 	}
-	if binding.Surface == tools.SurfaceOrchestrator {
+	switch binding.Surface {
+	case tools.SurfaceOrchestrator:
 		access, err := checkOrchestratorBinding(database, binding.ConversationID, turn, os.Getenv)
 		if err != nil {
 			return tools.Binding{}, err
 		}
-		// What this turn may write: the access stored with its key (a phone
-		// turn's grants; a phone turn sent over ten minutes before its turn
-		// was composed reads only — the clock its prompt's stale note was
-		// decided on), never the environment. An unreadable time reads only,
-		// with one diagnostic line.
-		origin := ""
-		switch at, found, err := db.OrchestratorTurnRecordedAt(database, binding.ConversationID, turn); {
-		case err != nil:
-			fmt.Fprintf(mcpStderr, "watchtower: reading when turn %s was composed: %v; this turn only reads\n", turn, err)
-		case !found:
-			fmt.Fprintf(mcpStderr, "watchtower: turn %s has no recorded compose time; this turn only reads\n", turn)
-		default:
-			origin = orchestrator.TurnOrigin(access.Origin, access.SentAt, at)
+		binding.TurnGate = orchestrator.ParseAccess(ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants).Allows
+	case tools.SurfaceWatchman:
+		// A goal chat's session tools write as the console's do, inside the
+		// owner's running turn and by its access (spec
+		// 2026-12-13-watchman-chat-session-control §4); its card tools pass
+		// on any turn (orchestrator.WatchmanTurnGate). A turn that fails
+		// the checks still mounts its cards: its session tools only read.
+		origin, grants := "", ""
+		if access, err := checkTurnBinding(database, binding.Surface, binding.ConversationID, turn, os.Getenv); err != nil {
+			fmt.Fprintf(mcpStderr, "watchtower: %v; this turn's session tools only read\n", err)
+		} else {
+			origin, grants = ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants
 		}
-		binding.TurnGate = orchestrator.ParseAccess(origin, access.Grants).Allows
+		binding.TurnGate = orchestrator.WatchmanTurnGate(orchestrator.ParseAccess(origin, grants))
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil
+}
+
+// ownerTurnOrigin is the origin a checked owner turn writes with: the
+// access stored with its key (a phone turn's grants; a phone turn sent over
+// ten minutes before its turn was composed reads only — the clock its
+// prompt was composed on), never the environment. An unreadable time reads
+// only, with one diagnostic line.
+func ownerTurnOrigin(database *db.DB, conversation int64, turn string, access db.OrchestratorTurnAccess) string {
+	switch at, found, err := db.OrchestratorTurnRecordedAt(database, conversation, turn); {
+	case err != nil:
+		fmt.Fprintf(mcpStderr, "watchtower: reading when turn %s was composed: %v; this turn only reads\n", turn, err)
+	case !found:
+		fmt.Fprintf(mcpStderr, "watchtower: turn %s has no recorded compose time; this turn only reads\n", turn)
+	default:
+		return orchestrator.TurnOrigin(access.Origin, access.SentAt, at)
+	}
+	return ""
 }
 
 // chatWorkbenchFlag is the chat workbench hint's flag on `mcp --chat`, `ai
@@ -401,15 +418,25 @@ func checkComposedBinding(surface string, conversation int64, contextType string
 // and `ai query` refused to start the turn under any of them. It answers the
 // turn's stored access.
 func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, env func(string) string) (db.OrchestratorTurnAccess, error) {
+	if conversation > 0 {
+		if _, err := orchestrator.ContextID(context.Background(), database, conversation); err != nil {
+			return db.OrchestratorTurnAccess{}, fmt.Errorf("--surface %s: %w", tools.SurfaceOrchestrator, err)
+		}
+	}
+	return checkTurnBinding(database, tools.SurfaceOrchestrator, conversation, turn, env)
+}
+
+// checkTurnBinding is checkOrchestratorBinding but for the chat's kind
+// (checkNarrowContext checks a Watchman goal chat's): the owner's newest
+// running turn of conversation, served to its own child only and never
+// under an agent. It answers the turn's stored access.
+func checkTurnBinding(database *db.DB, surface string, conversation int64, turn string, env func(string) string) (db.OrchestratorTurnAccess, error) {
 	refuse := func(format string, a ...any) (db.OrchestratorTurnAccess, error) {
-		return db.OrchestratorTurnAccess{}, fmt.Errorf("--surface %s: "+format, append([]any{tools.SurfaceOrchestrator}, a...)...)
+		return db.OrchestratorTurnAccess{}, fmt.Errorf("--surface %s: "+format, append([]any{surface}, a...)...)
 	}
 	ctx := context.Background()
 	if conversation <= 0 {
 		return refuse("needs --conversation N")
-	}
-	if _, err := orchestrator.ContextID(ctx, database, conversation); err != nil {
-		return refuse("%w", err)
 	}
 	if turn == "" || env(orchestrator.TurnEnv) != turn {
 		return refuse("serves only the child of its own turn (%s=<--turn>)", orchestrator.TurnEnv)

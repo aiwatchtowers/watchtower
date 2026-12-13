@@ -80,7 +80,8 @@ type deviceReader interface {
 	Device(id string) (state.Device, bool, error)
 }
 
-// turnGrants are the grants a phone turn of the orchestrator chat carries,
+// turnGrants are the grants a phone turn of the orchestrator or a Watchman
+// goal chat carries,
 // as orchestrator.ParseAccess names, read from the device record at the
 // spawn (a grant revoked while the turn waited is gone): "none" for a
 // device that holds none, "" when the record cannot be read (no
@@ -193,7 +194,8 @@ type composedChat struct{ purpose, surface string }
 // composedChats are the hub's side of cmd's composeKinds, by context type. A
 // Watchman turn mounts the surface's three tools (watchmangoal.ChatTools) and
 // nothing else, as the Mac's does; the phone answers their cards through
-// inbox_act.
+// inbox_act. Its turn says it is the phone's, as a console turn does
+// (ownerTurnChat).
 var composedChats = map[string]composedChat{
 	chatstore.TuneContextType:  {purpose: inboxtune.ChatPurpose, surface: tools.SurfaceInboxTuning},
 	db.WatchmanGoalContextType: {surface: tools.SurfaceWatchman},
@@ -202,12 +204,21 @@ var composedChats = map[string]composedChat{
 	db.OrchestratorContextType: {purpose: orchestrator.ChatPurpose, surface: tools.SurfaceOrchestrator},
 }
 
+// ownerTurnChat reports whether a turn of contextType carries the phone's
+// access (--turn-origin phone, its grants and send time): the console's, and
+// the Watchman goal chat's, whose session tools write only what the grants
+// allow (spec 2026-12-13-watchman-chat-session-control §4).
+func ownerTurnChat(contextType string) bool {
+	return contextType == db.OrchestratorContextType || contextType == db.WatchmanGoalContextType
+}
+
 // TuneArgv is a Tune turn's `watchtower` arguments: the composed turn of
 // conversation t.ConversationID with turn id t.TurnID on the hub's
 // workspace, database and config, with its chat's tools (composedChats) bound
 // to the conversation's context when withTools is true. The text is never on it: it goes on stdin (CHAT-04).
-// An orchestrator turn is always the phone's (--turn-origin phone, never the
-// Mac's) with its send time and, when they were read, its grants.
+// An orchestrator or Watchman goal turn is always the phone's (--turn-origin
+// phone, never the Mac's) with its send time and, when they were read, its
+// grants.
 func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools bool) []string {
 	kind := composedChats[t.ContextType]
 	args := []string{"ai", "query", "--prompt-stdin", "--events", "v2", "--persist",
@@ -224,7 +235,7 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 		args = append(args, "--tools", "chat", "--surface", kind.surface,
 			"--context-type", t.ContextType, "--context-id", t.ContextID)
 	}
-	if t.ContextType == db.OrchestratorContextType {
+	if ownerTurnChat(t.ContextType) {
 		args = append(args, "--turn-origin", orchestrator.OriginPhone)
 		if t.Grants != "" {
 			args = append(args, "--turn-grants", t.Grants)
@@ -244,7 +255,7 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
 	withTools := r.c.Provider != nil && providers.RunsChild(r.c.Provider())
 	var err error
-	if t.ContextType == db.OrchestratorContextType {
+	if ownerTurnChat(t.ContextType) {
 		if t.Grants, err = turnGrants(r.c.Devices, t.Device); err != nil {
 			return nil, nil, err
 		}

@@ -105,6 +105,23 @@ var ToolGrants = map[string]Grant{
 	"undo":                  {Grants: Grants{Permissions: true}},
 }
 
+// GoalToolGrants is what a phone turn needs for each write tool of the goal
+// chat only (GoalTools, spec 2026-12-13-watchman-chat-session-control §3):
+// kept apart from ToolGrants, whose set is the console's write tools.
+var GoalToolGrants = map[string]Grant{
+	"close_session": {Grants: Grants{Typing: true}},
+}
+
+// toolGrant is the grant write tool `tool` needs: ToolGrants, then
+// GoalToolGrants.
+func toolGrant(tool string) (Grant, bool) {
+	if g, ok := ToolGrants[tool]; ok {
+		return g, true
+	}
+	g, ok := GoalToolGrants[tool]
+	return g, ok
+}
+
 // Access is what one turn may do: its origin and, for a phone, its grants.
 type Access struct {
 	Origin string
@@ -170,7 +187,7 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 	default:
 		return errors.New("this turn's origin is unknown, so it only reads")
 	}
-	need, ok := ToolGrants[tool]
+	need, ok := toolGrant(tool)
 	if !ok {
 		return ErrPhoneNotAllowed
 	}
@@ -183,6 +200,20 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 		return ErrPhoneNotAllowed
 	}
 	return nil
+}
+
+// WatchmanTurnGate is the goal chat's Binding.TurnGate (spec
+// 2026-12-13-watchman-chat-session-control §4): a session tool (ToolGrants or
+// GoalToolGrants) passes a.Allows; any other tool — the three watchman_*
+// card tools — passes, as before the gate existed, so a phone, stale or
+// unknown-origin turn keeps proposing cards the owner approves.
+func WatchmanTurnGate(a Access) func(tool string, args json.RawMessage) error {
+	return func(tool string, args json.RawMessage) error {
+		if _, gated := toolGrant(tool); !gated {
+			return nil
+		}
+		return a.Allows(tool, args)
+	}
 }
 
 // hasArg reports whether args is an object with a non-null key; anything
