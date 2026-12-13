@@ -4,9 +4,10 @@ import WatchtowerCore
 
 /// The recovery phrase's text field: an `NSTextField` with every system text
 /// service off, so the phrase is not completed, predicted, spell-checked,
-/// replaced, detected, offered to Writing Tools or AutoFill, or kept in the
-/// undo stack (spec §5.8: the phrase is written nowhere but the screen).
-/// Monospace; the binding's setter regroups it as it is typed.
+/// replaced, detected, offered to Writing Tools, or kept in the undo stack
+/// (spec §5.8: the phrase is written nowhere but the screen). Monospace; the
+/// binding's setter regroups it as it is typed. Only Return submits: the
+/// field has no action, so ending editing (Tab, a click away) never unlocks.
 struct RecoveryPhraseField: NSViewRepresentable {
     @Binding var text: String
     let isEnabled: Bool
@@ -15,8 +16,6 @@ struct RecoveryPhraseField: NSViewRepresentable {
     func makeNSView(context: Context) -> RecoveryPhraseTextField {
         let field = RecoveryPhraseTextField()
         field.delegate = context.coordinator
-        field.target = context.coordinator
-        field.action = #selector(Coordinator.submit)
         field.setAccessibilityLabel(DatabaseKeyCopy.recoverySheetTitle)
         return field
     }
@@ -46,7 +45,13 @@ struct RecoveryPhraseField: NSViewRepresentable {
             if field.stringValue != parent.text { field.stringValue = parent.text }
         }
 
-        @objc func submit() { parent.onSubmit() }
+        /// Return submits; every other command (Tab, Escape, arrows) takes
+        /// AppKit's own path.
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            parent.onSubmit()
+            return true
+        }
     }
 }
 
@@ -70,7 +75,6 @@ final class RecoveryPhraseTextField: NSTextField {
         cell?.wraps = false
         cell?.isScrollable = true
         isAutomaticTextCompletionEnabled = false
-        contentType = nil   // never a contact, password or one-time code: no AutoFill
         if #available(macOS 15.2, *) { allowsWritingTools = false }
     }
 

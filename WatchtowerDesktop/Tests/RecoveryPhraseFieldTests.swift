@@ -11,7 +11,6 @@ final class RecoveryPhraseFieldTests: XCTestCase {
     func testTheFieldTurnsItsServicesOff() {
         let field = RecoveryPhraseTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         XCTAssertFalse(field.isAutomaticTextCompletionEnabled)
-        XCTAssertNil(field.contentType)
         if #available(macOS 15.2, *) { XCTAssertFalse(field.allowsWritingTools) }
         XCTAssertTrue(field.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) ?? false, "monospace")
     }
@@ -39,6 +38,43 @@ final class RecoveryPhraseFieldTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         assertQuiet(editor)
+    }
+
+    /// Only Return submits: Tab away with a valid phrase, or the field
+    /// losing focus, never starts Unlock.
+    func testOnlyReturnSubmits() throws {
+        var submits = 0
+        let (window, field) = focusedField()
+        defer { window.close() }
+        let coordinator = RecoveryPhraseField.Coordinator(parent: RecoveryPhraseField(
+            text: .constant("AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"), isEnabled: true, onSubmit: { submits += 1 }
+        ))
+        field.delegate = coordinator
+        field.stringValue = "AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(submits, 0, "Tab")
+        _ = window.makeFirstResponder(nil)
+        XCTAssertEqual(submits, 0, "end editing")
+        XCTAssertNil(field.action)
+
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let again = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        again.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(submits, 1, "Return")
+    }
+
+    /// A window that is never ordered in, with the field focused in it.
+    private func focusedField() -> (NSWindow, RecoveryPhraseTextField) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 60), styleMask: [.titled], backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        let field = RecoveryPhraseTextField(frame: NSRect(x: 10, y: 10, width: 300, height: 24))
+        window.contentView?.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        return (window, field)
     }
 
     private func assertQuiet(_ editor: NSTextView, file: StaticString = #filePath, line: UInt = #line) {
