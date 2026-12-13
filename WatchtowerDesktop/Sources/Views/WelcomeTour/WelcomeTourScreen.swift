@@ -128,6 +128,9 @@ struct WelcomeTourToolbar: View {
                 .buttonStyle(.kitSecondary)
             Button("Start using Watchtower", action: onStart)
                 .buttonStyle(.kitPrimary)
+                // The way out must not hide in the corner: a full-size
+                // button in the small-control header.
+                .controlSize(.large)
                 // Esc closes wherever the focus is outside the page.
                 .keyboardShortcut(.cancelAction)
         }

@@ -83,6 +83,15 @@ final class WelcomeTourPageTests: XCTestCase {
         XCTAssertEqual(recorder.messages.last, ["type": "close"])
     }
 
+    func testInPageStartPostsClose() async throws {
+        let (webView, recorder) = try await readyPage()
+        let closed = recorder.expectation { $0["type"] == "close" }
+        // The home inspector carries its own Start using Watchtower.
+        try await run(webView, "document.querySelector('#side [data-start]').click()")
+        await fulfillment(of: [closed], timeout: Self.pageWait)
+        XCTAssertEqual(recorder.messages.last, ["type": "close"])
+    }
+
     func testEveryModuleIsAnAccessibleButton() async throws {
         let (webView, _) = try await readyPage()
         let catalog = try WelcomeTourData.load(from: Self.folder().appendingPathComponent("data")).modules.map(\.id)
