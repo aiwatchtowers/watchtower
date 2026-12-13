@@ -46,6 +46,21 @@ Follow a service restriction message even when a quota's forecast stays below it
 5. The status line at the bottom of the main window shows the same counters. Click them to open Plans.
 6. Use **Show limits in the menu bar** to show or hide both counters next to the menu bar icon. **Subscription plan limits** in **Settings → Features** switches both readers on or off.
 
+### On the iPhone
+<!-- learn
+id: iphone-usage
+title: Plan limits and AI spend on your phone
+text: Open **Usage** in **Apps** to see your Claude and Codex plan limits and AI spend, read-only.
+area: iphone
+level: next
+kind: feature
+since: next
+-->
+
+The line at the top of **Inbox** usually shows your plan limits and today's AI spend, and the **Usage** tile in **Apps** shows the limits, read-only. Open either for the **Usage** screen for a card per plan and **AI spend on this tower** (**Today**, **7 days**, **30 days**).
+
+Your Mac publishes a change within about 90 seconds, and the phone shows it on its next sync, which can take longer: the phone polls less for a tower you haven't selected, and pauses while the app is inactive or in the background. Plan limits older than 15 minutes show "as of" a time in gray. Pulling down on the phone only redraws what it already has, so refresh on the Mac. If your organization limits the phone to workbenches, the line is gone and **Usage** says so.
+
 ## When it's empty or wrong
 <!-- learn: none -->
 
