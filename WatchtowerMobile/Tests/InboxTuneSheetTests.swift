@@ -285,6 +285,26 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(composer.draft, "")
     }
 
+    /// The applied `tune_turn` names the owner's message: the bubble waits for that row, so an older identical row
+    /// (the echo came before the feed) does not take it, and Stop stays the record's.
+    func testTheTuneBubbleWaitsForTheOwnerMessageTheEchoNamed() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let (_, conversation, composer) = try await openedScreen(center)
+        let send = try await sendTurn(center, composer, "Hi")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, [
+            "conversation_id": .integer(3), "turn_id": .string("hub-k"), "owner_message_id": .integer(7), "already": .bool(false)
+        ]))
+        let sent = try await finished(send)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(composer.provisional?.userMessageID, 7)
+        XCTAssertNil(conversation.runningTurnID, "the echo's turn id is not kept: Stop comes from the record")
+        publish(center, 3, Self.tune(messages: [ChatFixture.message(3, "user", "Hi")]))
+        try await pollBounded({ conversation.messages.count == 1 }, "the older row is in the feed")
+        XCTAssertNotNil(composer.provisional, "an older row of the same words is not this send's")
+        publish(center, 3, Self.tune(messages: [ChatFixture.message(3, "user", "Hi"), ChatFixture.message(7, "user", "Hi")]))
+        try await pollBounded({ composer.provisional == nil }, "its own row takes the bubble")
+    }
+
     func testOfflineHoldsSendAndKeepsTheText() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let made = try await openedSession(center)

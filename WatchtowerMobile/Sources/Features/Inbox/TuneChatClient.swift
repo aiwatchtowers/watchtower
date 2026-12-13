@@ -80,6 +80,14 @@ final class TuneChatClient: ChatClient {
     /// The center's snapshot now (empty once the center is gone).
     private var snapshot: ChatsSnapshot { center?.snapshot ?? ChatsSnapshot() }
 
+    /// The provisional bubble's stage: a Tune send waits in the same outbox (`ChatsCenter.stage(clientKey:)`).
+    func sendStage(clientKey: String) -> ChatSendStage { center?.stage(clientKey: clientKey) ?? .sending }
+
+    /// "Waiting for your Mac…" under a stalled send's bubble.
+    var waitingForHostLine: String? { ChatText.waitingForHub(host) }
+    /// The relay's echo takes a round trip: the bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
+
     /// The record of `conversation` the hub published last.
     func tuneFeed(_ conversation: Int64) -> TuneFeed? { snapshot.tuneFeeds[conversation] }
 
@@ -280,6 +288,8 @@ final class TuneChatClient: ChatClient {
 
     /// `tune_turn`, kept in `chat_outgoing` until applied. The applied answer carries no turn id for the model to
     /// keep: Stop comes from the record alone (`chatFeed`), so a stale id never offers Stop on someone else's turn.
+    /// Its `owner_message_id` goes on as the started turn's message (empty turn id, no reply id): the provisional
+    /// bubble then waits for that row, never an older one with the same text.
     private func turn(_ request: ChatTurnRequest) async throws -> ChatEcho {
         // One turn at a time: a fixed answer while a send of this chat is still on its way waits (the hold says so).
         guard !sender.isSending(request.conversationID) else {
@@ -293,7 +303,9 @@ final class TuneChatClient: ChatClient {
             queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
-        case .applied: return .applied(.none)
+        case let .applied(_, result):
+            guard case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
+            return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))
         case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
