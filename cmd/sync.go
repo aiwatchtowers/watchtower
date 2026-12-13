@@ -1070,10 +1070,13 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	d.SetPIDPath(pidFilePath(cfg))
 	// Agent messages (spec 2026-11-18 §6.6): this daemon, the sync lock's
 	// single instance, is their one deliverer. The port dials the session
-	// host only once its list shows the receiving session running.
+	// host only once its list shows the receiving session running, or to
+	// wake a stopped receiver (Resume, spec 2026-12-13 §4.4), which starts
+	// a host as the Desktop's open does.
 	messagePort := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
 	defer func() { _ = messagePort.Close() }()
-	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf})
+	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf,
+		Maintain: agentBusUpkeep()})
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
@@ -2603,5 +2606,21 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
+	}
+}
+
+// agentBusUpkeep is the agent bus's upkeep on the deliverer's tick (spec
+// 2026-12-13 §4.3, §6): a per-minute step and an hourly one.
+func agentBusUpkeep() func(ctx context.Context, now time.Time) {
+	var minute, hour time.Time
+	return func(_ context.Context, now time.Time) {
+		if now.Sub(minute) >= time.Minute {
+			minute = now
+			// TODO(#2965 T4): agentbus.SweepStaleClaims here once that lane merges.
+		}
+		if now.Sub(hour) >= time.Hour {
+			hour = now
+			// TODO(#2965 T3): agentbus.PruneChannels here once that lane merges.
+		}
 	}
 }

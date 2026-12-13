@@ -29,13 +29,12 @@ func (w *messageWorld) startDaemon(*testing.T) { w.running = true }
 
 func (w *messageWorld) deps(live ...int64) SessionDeps {
 	return SessionDeps{
-		Live: func(_ context.Context, id int64) (bool, error) {
+		Runs: func(context.Context) (map[int64]bool, error) {
+			out := map[int64]bool{}
 			for _, l := range live {
-				if l == id {
-					return true, nil
-				}
+				out[l] = true
 			}
-			return false, nil
+			return out, nil
 		},
 		DaemonRunning: func() (bool, error) { return w.running, nil },
 		Wake:          func() { w.wakes++ },
@@ -66,7 +65,7 @@ func TestSendWithoutTheDaemonQueuesAndWarns(t *testing.T) {
 	args := fmt.Sprintf(`{"session_id":%d,"text":"run the tests","reason":"r"}`, to)
 
 	out := mustApply(t, reg, fx.a, "send_to_session", args)
-	assert.Equal(t, "queued", out["state"])
+	assert.Equal(t, sessionmsg.StateDelivering, out["state"])
 	warning, _ := out["warning"].(string)
 	assert.True(t, strings.HasPrefix(warning, "daemon_not_running: "), "warning %q", warning)
 	assert.Equal(t, sessionmsg.DaemonNotRunningWarning, warning)
@@ -125,7 +124,6 @@ func TestSendToSession_RefusalsQueueNothing(t *testing.T) {
 
 	for _, c := range []struct{ args, want string }{
 		{fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, from), "self: "},
-		{fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, stopped), "not_running: "},
 		{fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, elsewhere), "not_same_workbench: "},
 		{fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, elsewhere+100), "not_found: "},
 		{fmt.Sprintf(`{"session_id":%d,"text":%q,"reason":"r"}`, stopped, strings.Repeat("x", 4001)), "too_long: "},
@@ -138,4 +136,10 @@ func TestSendToSession_RefusalsQueueNothing(t *testing.T) {
 	_, err := proposeIn(t, outside, fx.a, "send_to_session", fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, stopped))
 	assert.Equal(t, "send_to_session needs a Watchtower terminal session", refusal(t, err))
 	assert.Empty(t, queuedMessages(t, fx.d))
+
+	// A stopped peer is no refusal (spec 2026-12-13 §4.4): it is queued, and
+	// the result names its path.
+	out := mustApply(t, reg, fx.a, "send_to_session", fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, stopped))
+	assert.Contains(t, []any{sessionmsg.StateWaking, sessionmsg.StateWaitingForNextRun}, out["state"])
+	assert.Len(t, queuedMessages(t, fx.d), 1)
 }

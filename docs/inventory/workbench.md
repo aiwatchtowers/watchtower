@@ -2817,12 +2817,14 @@ owner never saw.
 **Why locked:** an agent's words typed into another session are an injection path: into a permission prompt they would approve a tool call, over the owner's draft they would corrupt it, into another workbench they would act on another board, and a doubled or silent message makes agents act twice or wait forever. The header and the skill rule keep it a colleague's request, never the owner's.
 
 **Test guards:**
-- `internal/sessionmsg/send_test.go::TestProj23_OnlyALiveSessionOfTheSameWorkbench`
-- `internal/sessionmsg/delivery/deliver_test.go` — `TestProj23_MarkedAsAnotherAgentsWords`, `TestProj23_NeverIntoAPermissionPromptOrADraft`, `TestProj23_AtMostOnce`, `TestProj23_InFlightAtRestartFails`, `TestProj23_NeverLaunchesASession`, `TestProj23_FailureReachesTheSender`
+- `internal/sessionmsg/send_test.go::TestProj23_OnlyASessionOfTheSameWorkbench`
+- `internal/sessionmsg/delivery/deliver_test.go` — `TestProj23_MarkedAsAnotherAgentsWords`, `TestProj23_NeverIntoAPermissionPromptOrADraft`, `TestProj23_AtMostOnce`, `TestProj23_InFlightAtRestartFails`, `TestProj23_WakesOnlyAWakeableSessionWithinLimits`, `TestProj23_FailureReachesTheSender`
 - `internal/sessionmsg/delivery/deliver_guard_test.go::TestProj23_ReleasedPromptDeliversOnNextTry`
 - supporting: `internal/sessionmsg/send_test.go` (`TestSendRefusesEveryNonPeerTarget`, `TestSendQuotesForgedHeaders`, `TestSendStripsControlsAndCaps4000`), `internal/sessionmsg/delivery/deliver_guard_test.go` (`TestNeverDeliveredToANonPeer`, `TestHeldAtADialogIsRequeued`, `TestRunLostAfterThePasteIsFinal`), `internal/sessionmsg/delivery/deliver_test.go` (`TestTypedIsFinal`, `TestQueuedRowsResumeAfterRestart`, `TestFinishMessageWaitsForTheParentsNextRun`, `TestFinishToADeletedParentIsDropped`), `internal/sessionhost/deliver_dialog_test.go::TestDeliverHoldsAtAPermissionDialogBeforeAnyByte`, `internal/sessionhost/prompt_state_test.go` (`TestPromptStateReadsWithoutWriting`, `TestPromptStateTimeoutIsUnknown`, `TestPromptStateNeverSentWithoutTheFeature`), `internal/devpack/workbench_test.go::TestWorkbenchSkill_TeachesTheMultiFolderBench`
 
 **Locked since:** 2026-11-18
+
+**Amended 2026-12-13 (agent bus, ask #2498, spec `docs/superpowers/specs/2026-12-13-agent-bus-design.md` §4.4, §8):** a stopped peer is no longer refused `not_running`: its row is queued and the send names its path (`delivering`, `waking`, `waiting_for_next_run` with the reason); the deliverer wakes a stopped Claude session through `sessionstart.(*Port).Resume` only when `agentbus.Wakeable` allows (switch, folder, finished → parent only, target, armed subtree, limits, cooldown), else the row waits and its sender is told once. The owner chat path is unchanged. Guards renamed: `TestProj23_OnlyALiveSessionOfTheSameWorkbench` → `TestProj23_OnlyASessionOfTheSameWorkbench`, `TestProj23_NeverLaunchesASession` → `TestProj23_WakesOnlyAWakeableSessionWithinLimits`; `TestFinishMessageWaitsForTheParentsNextRun` keeps a parent that is not wakeable. The full amended text is Task 6's.
 
 ## PROJ-24 — a folder belongs to at most one workbench, and removing it from the bench touches nothing but Watchtower's install
 

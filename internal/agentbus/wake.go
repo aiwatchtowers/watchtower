@@ -1,0 +1,310 @@
+// Package agentbus holds the agent bus's rules between the sessions of one
+// workbench (spec 2026-12-13-agent-bus-design). wake.go is the wake rule: a
+// queued message to a stopped session resumes it when Wakeable says so,
+// within limits, and every wake is a session_wakes row.
+package agentbus
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+)
+
+// Wake limits (spec §4.4): every session_wakes row in the window counts,
+// whatever its state, so a broken receiver is not retried endlessly.
+const (
+	WakesPerReceiverPerHour = 3
+	WakesPerWorkbenchPerDay = 30
+	// WakeCooldown is how long a receiver is not woken after a failed wake.
+	WakeCooldown = time.Hour
+)
+
+// session_wakes states.
+const (
+	WakeWaking  = "waking"
+	WakeResumed = "resumed"
+	WakeFailed  = "failed"
+)
+
+// ReasonUnknownAfterRestart is a waking row's reason when the daemon found
+// it at start with no live run.
+const ReasonUnknownAfterRestart = "unknown_after_restart"
+
+// stampLayout is the session_wakes timestamps' format (the column default's).
+const stampLayout = "2006-01-02T15:04:05Z"
+
+func stamp(t time.Time) string { return t.UTC().Format(stampLayout) }
+
+// WakeDecision is Wakeable's answer. OK: wake it. FolderGone: never
+// wakeable, the message fails at once (Path is the missing folder). Else
+// Reason says, in a few words, why the message waits for the next run.
+type WakeDecision struct {
+	OK         bool
+	Reason     string
+	FolderGone bool
+	Path       string
+}
+
+func wait(reason string) WakeDecision { return WakeDecision{Reason: reason} }
+
+// receiverRow is what Wakeable reads of the receiving session.
+type receiverRow struct {
+	workbench, parent, target sql.NullInt64
+	kind                      string
+	agentCwd, folder          string
+	finished                  bool
+}
+
+// Wakeable says whether a queued message from sender to the stopped session
+// receiver may resume it now (spec §4.4): the workbench's switch is on; the
+// receiver is a Claude session (its row always stores its conversation; a Codex run
+// reports its first hook only with its first prompt, so a resumed Codex run
+// never reaches the line gate: it waits for its next run); its folder is on
+// disk (agent_cwd and the launch folder, else FolderGone); a finished one
+// only for its parent; not being deleted; its target not closed; no other
+// session of its armed Watchman subtree in live; within the limits and the
+// cooldown after a failed wake. live is the sessions with a run.
+func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live map[int64]bool, now time.Time) (WakeDecision, error) {
+	r, ok, err := loadReceiver(ctx, q, receiver)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	if !ok {
+		return wait("it is gone or being deleted"), nil
+	}
+	if gone := missingFolder(r); gone != "" {
+		return WakeDecision{FolderGone: true, Path: gone, Reason: "its folder is gone (" + gone + ")"}, nil
+	}
+	if !r.workbench.Valid {
+		return wait("it belongs to no workbench"), nil
+	}
+	on, err := WakesOn(ctx, q, r.workbench.Int64)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	if !on {
+		return wait("agent wakes are off for this workbench"), nil
+	}
+	if r.kind != string(agentkind.Claude) {
+		return wait("a " + r.kind + " session is not woken by a message"), nil
+	}
+	if r.finished && (!r.parent.Valid || r.parent.Int64 != sender) {
+		return wait("it finished; only its parent may wake it"), nil
+	}
+	if d, err := targetRule(ctx, q, r, receiver, live); err != nil || !d.OK {
+		return d, err
+	}
+	return limits(ctx, q, receiver, r.workbench.Int64, now)
+}
+
+func loadReceiver(ctx context.Context, q db.Querier, id int64) (receiverRow, bool, error) {
+	var r receiverRow
+	var finished sql.NullString
+	// A row being deleted (#1716) reads as gone: it is never woken.
+	err := q.QueryRowContext(ctx, `SELECT project_id, parent_session_id, target_id, kind,
+			COALESCE(agent_cwd, ''), COALESCE(folder_path, ''), finished_at
+		FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, id).Scan(&r.workbench, &r.parent, &r.target, &r.kind,
+		&r.agentCwd, &r.folder, &finished)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, fmt.Errorf("reading session %d: %w", id, err)
+	}
+	r.finished = finished.Valid && finished.String != ""
+	return r, true, nil
+}
+
+// missingFolder is the first of the receiver's working directory and its
+// launch folder (where a resume runs: its worktree, else its bench folder)
+// that is not on disk; "" when both are (or are not recorded).
+func missingFolder(r receiverRow) string {
+	for _, p := range []string{r.agentCwd, r.folder} {
+		if p == "" {
+			continue
+		}
+		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+			return p
+		}
+	}
+	return ""
+}
+
+// targetRule: the receiver's target is not closed, and when it sits under
+// an armed Watchman target no other session of that armed subtree runs
+// (Watchman's one-live-session rule).
+func targetRule(ctx context.Context, q db.Querier, r receiverRow, receiver int64, live map[int64]bool) (WakeDecision, error) {
+	if !r.target.Valid {
+		return WakeDecision{OK: true}, nil
+	}
+	var status string
+	err := q.QueryRowContext(ctx, `SELECT status FROM targets WHERE id = ?`, r.target.Int64).Scan(&status)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return WakeDecision{}, fmt.Errorf("reading target %d: %w", r.target.Int64, err)
+	}
+	if status == "done" || status == "dismissed" {
+		return wait("its target is " + status), nil
+	}
+	root, err := db.WatchmanArmedAncestorIn(ctx, q, r.target.Int64)
+	if err != nil || root == 0 {
+		return WakeDecision{OK: err == nil}, err
+	}
+	ids, err := db.WatchmanTargetSessionsIn(ctx, q, root)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	for _, id := range ids {
+		if id != receiver && live[id] {
+			return wait("another session of its Watchman target runs (#" + strconv.FormatInt(id, 10) + ")"), nil
+		}
+	}
+	return WakeDecision{OK: true}, nil
+}
+
+// limits: the cooldown after a failed wake, then 3 per receiver per hour
+// and 30 per workbench per day, counting every wake row.
+func limits(ctx context.Context, q db.Querier, receiver, wb int64, now time.Time) (WakeDecision, error) {
+	var failed, perReceiver, perBench int
+	err := q.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM session_wakes WHERE session_id = ?1 AND state = 'failed'
+				AND COALESCE(finished_at, created_at) > ?3),
+			(SELECT COUNT(*) FROM session_wakes WHERE session_id = ?1 AND created_at > ?3),
+			(SELECT COUNT(*) FROM session_wakes WHERE workbench_id = ?2 AND created_at > ?4)`,
+		receiver, wb, stamp(now.Add(-time.Hour)), stamp(now.Add(-24*time.Hour))).Scan(&failed, &perReceiver, &perBench)
+	if err != nil {
+		return WakeDecision{}, fmt.Errorf("counting the wakes of session %d: %w", receiver, err)
+	}
+	switch {
+	case failed > 0:
+		return wait("a wake of it failed less than an hour ago"), nil
+	case perReceiver >= WakesPerReceiverPerHour:
+		return wait("it was woken " + strconv.Itoa(WakesPerReceiverPerHour) + " times in the last hour"), nil
+	case perBench >= WakesPerWorkbenchPerDay:
+		return wait("this workbench used its " + strconv.Itoa(WakesPerWorkbenchPerDay) + " wakes of the day"), nil
+	}
+	return WakeDecision{OK: true}, nil
+}
+
+// OpenWake records a wake of sessionID as waking and returns its id; a
+// session has at most one open wake (the partial unique index), so a second
+// call while one is open returns that one's id.
+func OpenWake(ctx context.Context, d *db.DB, sessionID, workbenchID int64, now time.Time) (int64, error) {
+	if _, err := d.ExecContext(ctx, `INSERT OR IGNORE INTO session_wakes (session_id, workbench_id, state, created_at)
+		VALUES (?, ?, 'waking', ?)`, sessionID, workbenchID, stamp(now)); err != nil {
+		return 0, fmt.Errorf("opening a wake of session %d: %w", sessionID, err)
+	}
+	var id int64
+	if err := d.QueryRowContext(ctx, `SELECT id FROM session_wakes WHERE session_id = ? AND state = 'waking'`,
+		sessionID).Scan(&id); err != nil {
+		return 0, fmt.Errorf("reading the open wake of session %d: %w", sessionID, err)
+	}
+	return id, nil
+}
+
+// FinishWake settles open wake id as state (resumed or failed) with reason;
+// a wake already settled (by ResolveOrphanWakes) is left as it is.
+func FinishWake(ctx context.Context, d *db.DB, id int64, state, reason string, now time.Time) error {
+	if state != WakeResumed && state != WakeFailed {
+		return fmt.Errorf("finishing wake %d: unknown state %q", id, state)
+	}
+	if _, err := d.ExecContext(ctx, `UPDATE session_wakes SET state = ?, reason = NULLIF(?, ''), finished_at = ?
+		WHERE id = ? AND state = 'waking'`, state, reason, stamp(now), id); err != nil {
+		return fmt.Errorf("finishing wake %d: %w", id, err)
+	}
+	return nil
+}
+
+// ResolveOrphanWakes settles every wake an earlier daemon left waking: one
+// whose session has a run now resumed, any other failed
+// unknown_after_restart.
+func ResolveOrphanWakes(ctx context.Context, d *db.DB, live map[int64]bool, now time.Time) error {
+	rows, err := d.QueryContext(ctx, `SELECT id, session_id FROM session_wakes WHERE state = 'waking'`)
+	if err != nil {
+		return fmt.Errorf("reading open wakes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	type open struct{ id, session int64 }
+	var all []open
+	for rows.Next() {
+		var o open
+		if err := rows.Scan(&o.id, &o.session); err != nil {
+			return fmt.Errorf("reading open wakes: %w", err)
+		}
+		all = append(all, o)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading open wakes: %w", err)
+	}
+	// The rows are read: close them before the writes on a single-writer pool.
+	_ = rows.Close()
+	var errs []error
+	for _, o := range all {
+		state, reason := WakeFailed, ReasonUnknownAfterRestart
+		if live[o.session] {
+			state, reason = WakeResumed, ""
+		}
+		errs = append(errs, FinishWake(ctx, d, o.id, state, reason, now))
+	}
+	return errors.Join(errs...)
+}
+
+// SetWakes turns workbench workbenchID's agent wakes on or off (last write
+// wins; the deliverer reads it per decision).
+func SetWakes(ctx context.Context, d *db.DB, workbenchID int64, on bool, now time.Time) error {
+	v := "off"
+	if on {
+		v = "on"
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO workbench_bus_settings (workbench_id, agent_wakes, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(workbench_id) DO UPDATE SET agent_wakes = excluded.agent_wakes, updated_at = excluded.updated_at`,
+		workbenchID, v, stamp(now)); err != nil {
+		return fmt.Errorf("setting the agent wakes of workbench %d: %w", workbenchID, err)
+	}
+	return nil
+}
+
+// WakesOn says whether workbench workbenchID's agent wakes are on (no row:
+// on).
+func WakesOn(ctx context.Context, q db.Querier, workbenchID int64) (bool, error) {
+	var v string
+	err := q.QueryRowContext(ctx, `SELECT agent_wakes FROM workbench_bus_settings WHERE workbench_id = ?`,
+		workbenchID).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the agent wakes of workbench %d: %w", workbenchID, err)
+	}
+	return v == "on", nil
+}
+
+// WokeAt is when session sessionID was last woken for a message queued at
+// queuedAt into the run that started at runStarted: the latest resumed wake
+// opened at or after queuedAt and finished at or after the run's start
+// (second precision, the columns'). ok is false when no wake brought that
+// run up for that message.
+func WokeAt(ctx context.Context, q db.Querier, sessionID int64, queuedAt, runStarted time.Time) (at time.Time, ok bool, err error) {
+	var s string
+	err = q.QueryRowContext(ctx, `SELECT created_at FROM session_wakes
+		WHERE session_id = ? AND state = 'resumed' AND created_at >= ? AND finished_at >= ?
+		ORDER BY id DESC LIMIT 1`, sessionID, stamp(queuedAt), stamp(runStarted.Truncate(time.Second))).Scan(&s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("reading the wakes of session %d: %w", sessionID, err)
+	}
+	at, err = time.Parse(stampLayout, s)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("reading the wakes of session %d: %w", sessionID, err)
+	}
+	return at, true, nil
+}

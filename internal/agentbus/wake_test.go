@@ -1,0 +1,278 @@
+package agentbus
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+)
+
+const conv = "00000000-0000-4000-8000-0000000000a1"
+
+type bench struct {
+	t      *testing.T
+	d      *db.DB
+	wb     int64
+	folder string
+	now    time.Time
+}
+
+func newBench(t *testing.T) *bench {
+	t.Helper()
+	d := db.OpenTestDB(t)
+	folder := t.TempDir()
+	wb, err := d.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	return &bench{t: t, d: d, wb: wb, folder: folder, now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+}
+
+// session inserts a stopped Claude session in the bench folder.
+func (b *bench) session(kind string, parent int64, target int64) int64 {
+	b.t.Helper()
+	var p, tg any
+	if parent > 0 {
+		p = parent
+	}
+	if target > 0 {
+		tg = target
+	}
+	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id, target_id)
+		VALUES (?, ?, 's', ?, ?, ?, ?)`, b.wb, kind, b.folder, conv, p, tg)
+	require.NoError(b.t, err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+func (b *bench) target(status string, parent int64) int64 {
+	b.t.Helper()
+	var p any
+	if parent > 0 {
+		p = parent
+	}
+	res, err := b.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id, parent_id, status)
+		VALUES ('ship', '2026-12-01', '2026-12-31', ?, ?, ?)`, b.wb, p, status)
+	require.NoError(b.t, err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+func (b *bench) wake(session int64, state string, at time.Time) {
+	b.t.Helper()
+	_, err := b.d.Exec(`INSERT INTO session_wakes (session_id, workbench_id, state, created_at, finished_at)
+		VALUES (?, ?, ?, ?, ?)`, session, b.wb, state, stamp(at), stamp(at))
+	require.NoError(b.t, err)
+}
+
+func (b *bench) decide(receiver, sender int64, live map[int64]bool) WakeDecision {
+	b.t.Helper()
+	d, err := Wakeable(context.Background(), b.d, receiver, sender, live, b.now)
+	require.NoError(b.t, err)
+	return d
+}
+
+func TestWake_WakeableClaudeSession(t *testing.T) {
+	b := newBench(t)
+	got := b.decide(b.session("claude", 0, 0), 0, nil)
+	assert.True(t, got.OK, got.Reason)
+}
+
+func TestWake_LimitPerReceiverAndPerDay(t *testing.T) {
+	b := newBench(t)
+	r := b.session("claude", 0, 0)
+	b.wake(r, WakeResumed, b.now.Add(-50*time.Minute))
+	b.wake(r, WakeResumed, b.now.Add(-20*time.Minute))
+	assert.True(t, b.decide(r, 0, nil).OK, "two wakes in the hour: a third goes")
+	b.wake(r, WakeResumed, b.now.Add(-10*time.Minute))
+	got := b.decide(r, 0, nil)
+	assert.False(t, got.OK, "the 4th in an hour is refused")
+	assert.Contains(t, got.Reason, "3 times in the last hour")
+
+	// An hour later the receiver may go again; the workbench's day counts
+	// every row, failed ones included.
+	day := newBench(t)
+	other := day.session("claude", 0, 0)
+	for i := range 30 {
+		state := WakeResumed
+		if i%2 == 0 {
+			state = WakeFailed
+		}
+		day.wake(other, state, day.now.Add(-time.Duration(2+i%20)*time.Hour))
+	}
+	got = day.decide(day.session("claude", 0, 0), 0, nil)
+	assert.False(t, got.OK, "the 31st in a day is refused")
+	assert.Contains(t, got.Reason, "30 wakes of the day")
+}
+
+func TestWake_FailedWakesCountTowardTheLimit(t *testing.T) {
+	b := newBench(t)
+	r := b.session("claude", 0, 0)
+	for _, ago := range []time.Duration{50 * time.Minute, 40 * time.Minute, 30 * time.Minute} {
+		b.wake(r, WakeResumed, b.now.Add(-ago))
+	}
+	_, err := b.d.Exec(`UPDATE session_wakes SET state = 'failed', finished_at = ? WHERE session_id = ?`,
+		stamp(b.now.Add(-2*time.Hour)), r)
+	require.NoError(t, err)
+	got := b.decide(r, 0, nil)
+	assert.False(t, got.OK)
+	assert.Contains(t, got.Reason, "3 times in the last hour", "failed rows count by their start")
+}
+
+func TestWake_CooldownAfterFailure(t *testing.T) {
+	b := newBench(t)
+	r := b.session("claude", 0, 0)
+	b.wake(r, WakeFailed, b.now.Add(-59*time.Minute))
+	got := b.decide(r, 0, nil)
+	assert.False(t, got.OK)
+	assert.Contains(t, got.Reason, "failed less than an hour ago")
+
+	b.now = b.now.Add(2 * time.Minute)
+	assert.True(t, b.decide(r, 0, nil).OK, "an hour after the failure it may go")
+}
+
+func TestWake_ArmedSubtreeWithLiveSessionWaits(t *testing.T) {
+	b := newBench(t)
+	root := b.target("in_progress", 0)
+	leafA := b.target("in_progress", root)
+	leafB := b.target("todo", root)
+	_, err := b.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
+		root, b.now.Format(time.RFC3339))
+	require.NoError(t, err)
+	receiver := b.session("claude", 0, leafA)
+	sibling := b.session("claude", 0, leafB)
+
+	got := b.decide(receiver, 0, map[int64]bool{sibling: true})
+	assert.False(t, got.OK)
+	assert.Contains(t, got.Reason, "Watchman target")
+	assert.True(t, b.decide(receiver, 0, map[int64]bool{}).OK, "no live sibling: it may go")
+
+	// Not armed: a live session of the same subtree does not hold it.
+	_, err = b.d.Exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, err)
+	assert.True(t, b.decide(receiver, 0, map[int64]bool{sibling: true}).OK)
+}
+
+func TestWake_FinishedSessionWakesOnlyForItsParent(t *testing.T) {
+	b := newBench(t)
+	parent := b.session("claude", 0, 0)
+	peer := b.session("claude", 0, 0)
+	child := b.session("claude", parent, 0)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), child)
+	require.NoError(t, err)
+
+	assert.True(t, b.decide(child, parent, nil).OK)
+	got := b.decide(child, peer, nil)
+	assert.False(t, got.OK)
+	assert.Contains(t, got.Reason, "only its parent")
+}
+
+func TestWake_FolderGoneFailsAtOnce(t *testing.T) {
+	b := newBench(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	require.NoError(t, os.Mkdir(wt, 0o700))
+	r := b.session("claude", 0, 0)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET folder_path = ?, worktree_branch = 'feature/x' WHERE id = ?`, wt, r)
+	require.NoError(t, err)
+	assert.True(t, b.decide(r, 0, nil).OK)
+
+	require.NoError(t, os.Remove(wt))
+	got := b.decide(r, 0, nil)
+	assert.False(t, got.OK)
+	assert.True(t, got.FolderGone)
+	assert.Equal(t, wt, got.Path)
+
+	// The agent's own working directory counts too.
+	other := b.session("claude", 0, 0)
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_cwd = ? WHERE id = ?`, wt, other)
+	require.NoError(t, err)
+	got = b.decide(other, 0, nil)
+	assert.True(t, got.FolderGone)
+	assert.Equal(t, wt, got.Path)
+}
+
+func TestWake_SwitchOffWaitsForNextRun(t *testing.T) {
+	b := newBench(t)
+	r := b.session("claude", 0, 0)
+	ctx := context.Background()
+	on, err := WakesOn(ctx, b.d, b.wb)
+	require.NoError(t, err)
+	assert.True(t, on, "no row: on")
+
+	require.NoError(t, SetWakes(ctx, b.d, b.wb, false, b.now))
+	got := b.decide(r, 0, nil)
+	assert.False(t, got.OK)
+	assert.False(t, got.FolderGone)
+	assert.Contains(t, got.Reason, "wakes are off")
+
+	require.NoError(t, SetWakes(ctx, b.d, b.wb, true, b.now), "last write wins")
+	assert.True(t, b.decide(r, 0, nil).OK)
+}
+
+func TestWake_ClosedTargetRefused(t *testing.T) {
+	for _, status := range []string{"done", "dismissed"} {
+		t.Run(status, func(t *testing.T) {
+			b := newBench(t)
+			got := b.decide(b.session("claude", 0, b.target(status, 0)), 0, nil)
+			assert.False(t, got.OK)
+			assert.Contains(t, got.Reason, "its target is "+status)
+		})
+	}
+	// An archived target is a closed one (archive hides only done and
+	// dismissed work): the status rule covers it.
+}
+
+func TestWake_OnlyClaudeWithAConversation(t *testing.T) {
+	b := newBench(t)
+	for _, kind := range []string{"codex", "shell"} {
+		got := b.decide(b.session(kind, 0, 0), 0, nil)
+		assert.False(t, got.OK, kind)
+		assert.Contains(t, got.Reason, "not woken by a message", kind)
+	}
+	// A claude row always stores its conversation (the table's CHECK).
+}
+
+func TestWake_DeletingOrGoneNotWakeable(t *testing.T) {
+	b := newBench(t)
+	r := b.session("claude", 0, 0)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, stamp(b.now), r)
+	require.NoError(t, err)
+	assert.False(t, b.decide(r, 0, nil).OK)
+	assert.False(t, b.decide(9999, 0, nil).OK)
+}
+
+func TestWake_OpenFinishAndOrphans(t *testing.T) {
+	b := newBench(t)
+	ctx := context.Background()
+	r := b.session("claude", 0, 0)
+	other := b.session("claude", 0, 0)
+
+	id, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	require.NoError(t, err)
+	again, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	require.NoError(t, err)
+	assert.Equal(t, id, again, "one open wake per session")
+
+	require.NoError(t, FinishWake(ctx, b.d, id, WakeResumed, "", b.now))
+	require.NoError(t, FinishWake(ctx, b.d, id, WakeFailed, "late", b.now), "a settled wake stays")
+	var state string
+	require.NoError(t, b.d.QueryRow(`SELECT state FROM session_wakes WHERE id = ?`, id).Scan(&state))
+	assert.Equal(t, WakeResumed, state)
+
+	liveID, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	require.NoError(t, err)
+	deadID, err := OpenWake(ctx, b.d, other, b.wb, b.now)
+	require.NoError(t, err)
+	require.NoError(t, ResolveOrphanWakes(ctx, b.d, map[int64]bool{r: true}, b.now))
+	var reason *string
+	require.NoError(t, b.d.QueryRow(`SELECT state, reason FROM session_wakes WHERE id = ?`, liveID).Scan(&state, &reason))
+	assert.Equal(t, WakeResumed, state)
+	require.NoError(t, b.d.QueryRow(`SELECT state, reason FROM session_wakes WHERE id = ?`, deadID).Scan(&state, &reason))
+	assert.Equal(t, WakeFailed, state)
+	require.NotNil(t, reason)
+	assert.Equal(t, ReasonUnknownAfterRestart, *reason)
+}

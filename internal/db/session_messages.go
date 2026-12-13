@@ -109,6 +109,30 @@ func (db *DB) FailQueuedSessionMessage(ctx context.Context, id int64, reason str
 	return requireMessageMoved(res, err, id, "failing")
 }
 
+// SessionMessageWaitingPrefix starts the reason of a queued message whose
+// stopped receiver may not be woken (agent bus, spec 2026-12-13 §4.4): its
+// sender was told once.
+const SessionMessageWaitingPrefix = "waiting:"
+
+// MarkSessionMessageWaiting stores on queued message id that its sender was
+// told why it waits (SessionMessageWaitingPrefix + reason). One guarded
+// statement: only a queued row with no reason yet changes, so the line goes
+// to the sender once, across ticks and daemon restarts. changed is false
+// when the row was already marked, settled or gone.
+func (db *DB) MarkSessionMessageWaiting(ctx context.Context, id int64, reason string) (changed bool, err error) {
+	res, err := db.ExecContext(ctx, `UPDATE session_messages SET reason = ?
+		WHERE id = ? AND state = 'queued' AND (reason IS NULL OR reason = '')`,
+		SessionMessageWaitingPrefix+reason, id)
+	if err != nil {
+		return false, fmt.Errorf("marking session message %d waiting: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("marking session message %d waiting: %w", id, err)
+	}
+	return n == 1, nil
+}
+
 // RequeueSessionMessage puts claimed message id back in the queue: the
 // session host held it (nothing was pasted). A row not delivering is
 // ErrSessionMessageNotPending.
