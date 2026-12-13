@@ -97,7 +97,7 @@ extension AppState {
         setWelcomeTourShown(true)
     }
 
-    /// Close, Esc, Start using Watchtower: closed for this launch;
+    /// Esc, Start using Watchtower: closed for this launch;
     /// `dontShowAgain` also stops auto-show on later launches. The prompts
     /// that waited for the tour come up now.
     func closeWelcomeTour(dontShowAgain: Bool) {
