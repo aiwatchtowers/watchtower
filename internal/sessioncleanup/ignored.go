@@ -53,6 +53,12 @@ type ignoredJudge struct {
 	// entry): a DerivedData folder by content counts as a cache only there
 	// or below, never a tracked source folder above it (fix round 1, F4).
 	ignoredFrom int
+	// caches is the worktree's cache set; the zero value is the default
+	// (every kind on, nothing added).
+	caches CacheSet
+	// addedClean caches, per added path, whether it holds no protected
+	// name (addedIsCache).
+	addedClean map[string]bool
 }
 
 // ignoredWork is the first git-ignored path in the worktree at root that a
@@ -62,13 +68,15 @@ type ignoredJudge struct {
 // 64 KiB compared and every nestedClockEvery walked entries); over it, or on
 // any git or read failure, the result is an error, so the catch keeps the
 // worktree (check_failed).
-func (b *builder) ignoredWork(ctx context.Context, root string, budget time.Duration) (string, error) {
+func (b *builder) ignoredWork(ctx context.Context, w worktree, budget time.Duration) (string, error) {
+	root := w.Root
 	out, err := b.repo.git.output(ctx, root, "status", "--porcelain", "-z", "--ignored=matching",
 		"--untracked-files=all", "--ignore-submodules=all")
 	if err != nil {
 		return "", fmt.Errorf("listing the ignored files of %s: %w", root, err)
 	}
 	j := b.newIgnoredJudge(ctx, root, budget)
+	j.caches = b.cacheSet(w)
 	for _, rec := range bytes.Split(out, []byte{0}) {
 		entry, ok := bytes.CutPrefix(rec, []byte("!! "))
 		if !ok || len(entry) == 0 {
@@ -233,19 +241,33 @@ var errStopWalk = errors.New("stop")
 
 func (j *ignoredJudge) abs(rel string) string { return filepath.Join(j.root, filepath.FromSlash(rel)) }
 
-// cacheAt reports whether parts[i] names a cache: one of W9's at any depth,
-// a DerivedData folder of any name by its content within derivedDataDepth
-// of the root (#2402 §4) that git ignores as a whole (ignoredFrom), or
-// `build` directly at a root.
+// cacheAt reports whether parts[i] names a cache of the judge's set
+// (spec §3.2): an added path, exactly there, that holds no protected name
+// (addedIsCache); one of W9's names at any depth (the silent built-ins:
+// .build, node_modules, DerivedData by name, Pods, .swiftpm) unless its
+// kind is switched off; a kind of cacheKinds the set leaves on beside its
+// marker (cacheKindProven: target beside Cargo.toml); a DerivedData folder
+// of any name by its content within derivedDataDepth of the root (#2402 §4)
+// that git ignores as a whole (ignoredFrom), unless DerivedData is off; or
+// `build` directly at a root (silent, never switched off).
 func (j *ignoredJudge) cacheAt(parts []string, i int) bool {
-	if regenerableCaches[parts[i]] {
+	name := parts[i]
+	if rel := strings.Join(parts[:i+1], "/"); j.caches.isAdded(rel) && j.addedIsCache(rel) {
 		return true
 	}
-	if i < derivedDataDepth && j.ignoredFrom >= 0 && i >= j.ignoredFrom &&
+	if regenerableCaches[name] && j.caches.kindOn(name) {
+		return true
+	}
+	if !regenerableCaches[name] && j.caches.kindOn(name) {
+		if _, ok := cacheKindProven(j.abs(strings.Join(parts[:i], "/")), name); ok {
+			return true
+		}
+	}
+	if i < derivedDataDepth && j.ignoredFrom >= 0 && i >= j.ignoredFrom && j.caches.kindOn(derivedDataKind.Name) &&
 		derivedDataAt(j.abs(strings.Join(parts[:i+1], "/"))) {
 		return true
 	}
-	if parts[i] != topLevelBuild {
+	if name != topLevelBuild {
 		return false
 	}
 	parent := strings.Join(parts[:i], "/")
@@ -255,6 +277,26 @@ func (j *ignoredJudge) cacheAt(parts []string, i int) bool {
 		}
 	}
 	return false
+}
+
+// addedIsCache: the added folder at rel holds no protected name (.git,
+// .superpowers, .env*, …) anywhere inside, so it is a cache; one that
+// does, or that cannot be walked, is not, and what it holds is judged file
+// by file (a ledger in it keeps the worktree). Walked once per judge,
+// without following symlinks.
+func (j *ignoredJudge) addedIsCache(rel string) bool {
+	if ok, seen := j.addedClean[rel]; seen {
+		return ok
+	}
+	if j.addedClean == nil {
+		j.addedClean = map[string]bool{}
+	}
+	dir := j.abs(rel)
+	f := foundBuild{path: dir, name: filepath.Base(dir), kind: addedKind}
+	foreign, err := holdsForeignGit(j.ctx, f, time.Until(j.deadline))
+	ok := err == nil && foreign == ""
+	j.addedClean[rel] = ok
+	return ok
 }
 
 // cacheName: some component of rel names a cache (the walk only meets real

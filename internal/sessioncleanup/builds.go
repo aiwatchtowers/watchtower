@@ -17,40 +17,12 @@ import (
 // decision in ask #1695): a worktree the cleanup must keep — unpushed or
 // uncommitted work — still loses its build folders, which hold 7–15 GB each
 // and are rebuilt by the next build. Only folders that are certainly build
-// output go (buildKinds): a real, untracked directory that is not a nested
+// output go (the CacheSet's kinds and added paths): a real, untracked directory that is not a nested
 // repository and holds its tool's marker. Sources, untracked files and every
 // other ignored file stay.
 
-// buildKind is one kind of build folder: its name and the entries that
-// prove it is that tool's output.
-type buildKind struct {
-	name string
-	// files must be regular files and dirs real directories inside it.
-	files, dirs []string
-	// managed are the folders (relative to the build folder) whose every
-	// child is the tool's own git clone or mirror of a package — SwiftPM's
-	// checkouts (a clone, with its submodules' gitfiles) and repositories
-	// (bare mirrors). SwiftPM resets them on the next resolve, and an
-	// edited package lives in Packages/ (`swift package edit`), outside the
-	// build folder, so they are build output. A `.git` anywhere else in the
-	// folder keeps it (holdsForeignGit).
-	managed []string
-}
-
-// buildKinds are the build folders a prune deletes: SwiftPM's .build (its
-// workspace-state.json) and an Xcode DerivedData folder a build was pointed
-// at inside the worktree with -derivedDataPath (its info.plist and Build).
-var buildKinds = []buildKind{
-	{name: ".build", files: []string{"workspace-state.json"}, managed: []string{"checkouts", "repositories"}},
-	derivedDataKind,
-}
-
-// derivedDataKind is Xcode's DerivedData. A folder of another name a build
-// was pointed at (-derivedDataPath .derived, .build-mobile-dd, …) is one by
-// its content (derivedDataByContent, #2402 §4), at the worktree's root or
-// one level below (derivedDataDepth).
-var derivedDataKind = buildKind{name: "DerivedData", files: []string{"info.plist"}, dirs: []string{"Build"},
-	managed: []string{filepath.Join("SourcePackages", "checkouts"), filepath.Join("SourcePackages", "repositories")}}
+// The kinds a prune deletes are cacheKinds (cachefolders.go) that the
+// worktree's CacheSet leaves on, and the paths it adds (addedKind).
 
 // derivedDataLogs are the folders, one of which a DerivedData folder of any
 // name holds besides its kind's info.plist and Build.
@@ -122,7 +94,7 @@ func catchPruneIdle(ctx context.Context, b *builder, w worktree) (string, string
 	if !st.locked && !st.marked && !b.req.Sweep {
 		return "", "", nil
 	}
-	if admin == "" || !isIdle(ctx, b.deps, w.Root, admin) {
+	if admin == "" || !isIdle(ctx, b.deps, b.cacheSet(w), w.Root, admin) {
 		return reasonNotIdle, "", nil
 	}
 	return "", "", nil
@@ -251,7 +223,7 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 	if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
 		return // a prunable worktree: its directory, and any build, is gone
 	}
-	all, err := findBuildDirs(ctx, root, nestedScanBudget)
+	all, err := findBuildDirs(ctx, a.cacheSet(it), root, nestedScanBudget)
 	if err != nil {
 		it.BuildError = err.Error()
 		return
@@ -285,6 +257,9 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 		}
 		if holder := b.worktreeInside(f.path); holder != "" {
 			continue // a linked worktree lives in it: its work is not build output
+		}
+		if w, _ := b.listedWorktree(root); !f.inSet(b.cacheSet(w), root) {
+			continue // the list changed since the walk: no longer a cache (F10)
 		}
 		outcome, err := b.pruneBuildDir(ctx, root, f, func(ctx context.Context) (bool, error) {
 			if ok, err := a.quietStillStands(ctx); err != nil || !ok {
@@ -337,9 +312,10 @@ func (a *applier) haltOnLiveUnreadable(err error) {
 // holdsForeignGit walks a find without following symlinks for the first `.git`
 // entry of any kind (a directory, a gitfile of a linked worktree or
 // submodule checkout, anything of that name) outside its kind's managed
-// folders, whose children it does not enter: true keeps the find, whose
-// .git could be anyone's work. Over budget, or on an unreadable entry, it
-// fails, and the find is kept.
+// folders, whose children it does not enter — in an added folder, for the
+// first protected name (.superpowers, .env*, .watchtower, …; spec §3.2): a
+// path found keeps the find, whose .git or ledger could be anyone's work.
+// Over budget, or on an unreadable entry, it fails, and the find is kept.
 func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (string, error) {
 	deadline := time.Now().Add(budget)
 	n := 0
@@ -363,7 +339,7 @@ func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (s
 		if d.IsDir() && f.managedChild(path) {
 			return filepath.SkipDir // the tool's own clone or mirror of a package
 		}
-		if d.Name() == ".git" {
+		if d.Name() == ".git" || f.kind.proof == proofAdded && protectedName(d.Name()) {
 			found = path
 			return errFound
 		}
@@ -390,6 +366,32 @@ func (f foundBuild) managedChild(path string) bool {
 		return false
 	}
 	return slices.Contains(f.kind.managed, filepath.Dir(rel))
+}
+
+// inSet: the find is still a cache folder of cs, read afresh — an added
+// path cs still lists, or a kind cs leaves on that still passes its proof.
+// A marked trash leftover always is: the marker proves it is ours, and it
+// is finished whatever the list says now (F9).
+func (f foundBuild) inSet(cs CacheSet, root string) bool {
+	switch {
+	case f.trash:
+		return true
+	case f.kind.proof == proofAdded:
+		rel, err := filepath.Rel(root, f.path)
+		return err == nil && cs.isAdded(filepath.ToSlash(rel))
+	case !cs.kindOn(f.name):
+		return false
+	}
+	if _, ok, _ := buildDirKind(cs, f.path, f.name, false); ok {
+		return true
+	}
+	return f.kind.Name == derivedDataKind.Name && cs.kindOn(derivedDataKind.Name) && derivedDataAt(f.path)
+}
+
+// cacheSet is the cache set the item's worktree follows, as the apply's
+// evaluation read it (a fresh re-check reads it again, mayPrune).
+func (a *applier) cacheSet(it *Item) CacheSet {
+	return a.caches(worktree{Root: strings.TrimPrefix(it.Key, "worktree:")})
 }
 
 // mayPrune re-reads every fact (a fresh evaluation) and says whether root's
@@ -457,7 +459,7 @@ type foundBuild struct {
 	path  string
 	name  string
 	trash bool
-	kind  buildKind
+	kind  CacheKind
 }
 
 // pruneOutcome is what pruneBuildDir did with one find.
@@ -478,6 +480,9 @@ const (
 // git tracks a file in (its path matched literally) stays (it is the repository's, not build output); a
 // build folder is moved aside and deleted (removeBuildDir), a marked trash
 // leftover deleted as it is; a session lastCheck no longer lets go stops it.
+// Right before the move, every element of the find's path from root is
+// looked at again (realPathFrom): one that turned into a symlink, or a
+// protected name, keeps the find.
 func (b *builder) pruneBuildDir(ctx context.Context, root string, f foundBuild,
 	lastCheck func(context.Context) (bool, error)) (pruneOutcome, error) {
 	rel, err := filepath.Rel(root, f.path)
@@ -513,6 +518,9 @@ func (b *builder) pruneBuildDir(ctx context.Context, root string, f foundBuild,
 	case !ok:
 		return pruneStopped, nil
 	}
+	if !realPathFrom(root, rel) {
+		return pruneKept, nil
+	}
 	if f.trash {
 		return pruneRemoved, finishTrash(f.path, f.name, os.RemoveAll)
 	}
@@ -526,7 +534,7 @@ func (b *builder) pruneBuildDir(ctx context.Context, root string, f foundBuild,
 // after the mark leaves a marked trash folder a later prune finishes; one
 // before it leaves an empty folder at worst, and the build folder
 // untouched.
-func removeBuildDir(dir string, kind buildKind, rm func(string) error) error {
+func removeBuildDir(dir string, kind CacheKind, rm func(string) error) error {
 	trash, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+trashInfix)
 	if err != nil {
 		return fmt.Errorf("making room to move %s aside: %w", dir, err)
@@ -565,6 +573,23 @@ func finishTrash(trash, name string, rm func(string) error) error {
 	return nil
 }
 
+// realPathFrom: every element of rel below root is a real directory (no
+// symlink: nothing outside the worktree is reached) and none is a
+// protected name. A lookup that fails is "no".
+func realPathFrom(root, rel string) bool {
+	dir := root
+	for _, el := range strings.Split(rel, string(filepath.Separator)) {
+		if protectedName(el) || !movedName(el) {
+			return false
+		}
+		dir = filepath.Join(dir, el)
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
 // movedName: name can be a build folder's own name — one path element,
 // not "." or "..".
 func movedName(name string) bool {
@@ -576,13 +601,14 @@ func movedName(name string) bool {
 var errBuildScanBudget = errors.New("looking for build folders took too long")
 
 // findBuildDirs walks root without following symlinks and returns every
-// build folder (isBuildDir) and every trash leftover of an interrupted
-// prune (isTrashLeftover). It never descends into .git, a nested worktree
-// or repository (a directory holding a .git entry), or a cache W9 skips
-// (regenerableCaches), and never into what it found. Over budget it fails,
-// and nothing is deleted.
-func findBuildDirs(ctx context.Context, root string, budget time.Duration) ([]foundBuild, error) {
-	return findBuilds(ctx, root, budget, false)
+// cache folder of cs — an added path at its exact place, a kind of cs's
+// beside its marker or holding its tool's files (buildDirKind) — and every
+// trash leftover of an interrupted prune (isTrashLeftover). It never
+// descends into .git, a nested worktree or repository (a directory holding
+// a .git entry), or a cache W9 skips (regenerableCaches), and never into
+// what it found. Over budget it fails, and nothing is deleted.
+func findBuildDirs(ctx context.Context, cs CacheSet, root string, budget time.Duration) ([]foundBuild, error) {
+	return findBuilds(ctx, cs, root, budget, false)
 }
 
 // findBuilds is findBuildDirs; strict makes a directory whose .git entry
@@ -590,7 +616,7 @@ func findBuildDirs(ctx context.Context, root string, budget time.Duration) ([]fo
 // to leave alone. The prune wants the lenient reading (what it cannot see
 // it does not delete); the activity measure wants the strict one (what it
 // cannot see it cannot call quiet).
-func findBuilds(ctx context.Context, root string, budget time.Duration, strict bool) ([]foundBuild, error) {
+func findBuilds(ctx context.Context, cs CacheSet, root string, budget time.Duration, strict bool) ([]foundBuild, error) {
 	deadline := time.Now().Add(budget)
 	var found []foundBuild
 	n := 0
@@ -613,16 +639,27 @@ func findBuilds(ctx context.Context, root string, budget time.Duration, strict b
 		if name == ".git" {
 			return filepath.SkipDir
 		}
-		k, ok, err := buildDirKind(path, name, strict)
+		// An added path, reached through real directories (the walk follows
+		// no symlink), is a cache unless it is a repository.
+		if rel, err := filepath.Rel(root, path); err == nil && cs.isAdded(filepath.ToSlash(rel)) {
+			if isRepo, err := gitEntryIn(path, strict); err != nil {
+				return err
+			} else if !isRepo {
+				found = append(found, foundBuild{path: path, name: name, kind: addedKind})
+				return filepath.SkipDir
+			}
+		}
+		k, ok, err := buildDirKind(cs, path, name, strict)
 		if err != nil {
 			return err
 		}
 		// A cache W9 skips is never probed for content near the root (it
-		// may be unreadable); a folder of a build kind's name that is not
+		// may be unreadable); a folder of a content kind's name that is not
 		// that kind — a .build an Xcode build was pointed at — is, at any
-		// depth (fix round 1, F8).
+		// depth (fix round 1, F8). A folder of a kind switched off is never
+		// probed, nor is anything when DerivedData is off.
 		shallow := withinDerivedDataDepth(root, path) && !regenerableCaches[name]
-		if !ok && (shallow || buildKindName(name)) {
+		if !ok && cs.kindOn(derivedDataKind.Name) && cs.kindOn(name) && (shallow || contentKindName(name)) {
 			if ok, err = derivedDataByContent(path, strict); err != nil {
 				return err
 			}
@@ -660,56 +697,89 @@ func findBuilds(ctx context.Context, root string, budget time.Duration, strict b
 	return found, nil
 }
 
-// buildDirKind: dir (named name, a real directory) is one of buildKinds,
-// returned — it holds no .git entry (a repository or worktree of that name
-// is never build output) and every marker of its kind. Lenient (the
-// prune's reading), a lookup that fails for any reason is "not a build
-// folder"; strict (the activity measure's), only an absent or wrongly
-// typed entry is, and any other failure is an error: a build folder that
-// cannot be recognised must not be taken for a plain directory.
-func buildDirKind(dir, name string, strict bool) (buildKind, bool, error) {
-	for _, k := range buildKinds {
-		if k.name != name {
-			continue
+// buildDirKind: dir (named name, a real directory) is the kind of
+// cacheKinds called name, returned, when cs leaves it on — it holds no .git
+// entry (a repository or worktree of that name is never build output) and
+// passes its kind's proof: every file and dir of a proofContent kind
+// inside, or a marker of a proofSibling kind as a regular file beside it.
+// Lenient (the prune's reading), a lookup that fails for any reason is "not
+// a build folder"; strict (the activity measure's), only an absent or
+// wrongly typed entry is, and any other failure is an error: a build folder
+// that cannot be recognised must not be taken for a plain directory.
+func buildDirKind(cs CacheSet, dir, name string, strict bool) (CacheKind, bool, error) {
+	k, known := cacheKindNamed(name)
+	if !known || !cs.kindOn(name) {
+		return CacheKind{}, false, nil
+	}
+	ok := true
+	check := func(at string, want func(fs.FileInfo) bool) error {
+		fi, err := os.Lstat(at)
+		if strict && err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
-		if strict {
-			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-				continue
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return buildKind{}, false, err
-			}
-		} else if hasGitEntry(dir) {
-			continue
-		}
-		ok := true
-		check := func(sub string, want func(fs.FileInfo) bool) error {
-			fi, err := os.Lstat(filepath.Join(dir, sub))
-			if strict && err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			ok = ok && err == nil && want(fi)
-			return nil
-		}
+		ok = ok && err == nil && want(fi)
+		return nil
+	}
+	regular := func(fi fs.FileInfo) bool { return fi.Mode().IsRegular() }
+	switch k.proof {
+	case proofContent:
 		for _, f := range k.files {
-			if err := check(f, func(fi fs.FileInfo) bool { return fi.Mode().IsRegular() }); err != nil {
-				return buildKind{}, false, err
+			if err := check(filepath.Join(dir, f), regular); err != nil {
+				return CacheKind{}, false, err
 			}
 		}
 		for _, sub := range k.dirs {
-			if err := check(sub, fs.FileInfo.IsDir); err != nil {
-				return buildKind{}, false, err
+			if err := check(filepath.Join(dir, sub), fs.FileInfo.IsDir); err != nil {
+				return CacheKind{}, false, err
 			}
 		}
-		if ok {
-			return k, true, nil
+	case proofSibling:
+		ok = false
+		for _, m := range k.Markers {
+			fi, err := os.Lstat(filepath.Join(filepath.Dir(dir), m))
+			if strict && err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return CacheKind{}, false, err
+			}
+			if err == nil && regular(fi) {
+				ok = true
+				break
+			}
 		}
+	default:
+		ok = false
 	}
-	return buildKind{}, false, nil
+	if !ok {
+		return CacheKind{}, false, nil
+	}
+	// The repository check comes last: a folder of a kind's name that its
+	// proof already rules out is not entered at all (an unreadable
+	// node_modules with no package.json beside it is no error).
+	if isRepo, err := gitEntryIn(dir, strict); err != nil || isRepo {
+		return CacheKind{}, false, err
+	}
+	return k, true, nil
 }
 
-// buildKindName: name is one of buildKinds' names.
-func buildKindName(name string) bool {
-	return slices.ContainsFunc(buildKinds, func(k buildKind) bool { return k.name == name })
+// gitEntryIn: dir holds a .git entry. Lenient, a lookup that fails counts
+// as one (fail closed: hasGitEntry); strict, it is an error.
+func gitEntryIn(dir string, strict bool) (bool, error) {
+	if !strict {
+		return hasGitEntry(dir), nil
+	}
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	}
+	return false, err
+}
+
+// contentKindName: name is a proofContent kind's (.build, DerivedData).
+func contentKindName(name string) bool {
+	k, ok := cacheKindNamed(name)
+	return ok && k.proof == proofContent
 }
 
 // withinDerivedDataDepth: dir is at root's top level or one level below
@@ -769,41 +839,44 @@ func derivedDataAt(dir string) bool {
 }
 
 // isTrashLeftover: dir is a folder an interrupted prune moved aside —
-// named <build folder><trashInfix>…, with no .git entry, and carrying
+// named <cache folder><trashInfix>…, with no .git entry, and carrying
 // trashMarker as a regular file (trashMarkerOf, whose kind it is
 // recovered as; the bare trashMarkerBody of an older prune gives the
-// name's kind); moved is the build folder's name. That name is a build
-// kind's or — shallow, within
-// derivedDataDepth of the root — any name (a DerivedData folder recognised
-// by its content, which a half-finished delete may have taken). A folder
-// of such a name without the marker is someone else's and stays.
-func isTrashLeftover(dir, name string, shallow bool) (kind buildKind, moved string, ok bool) {
+// name's kind); moved is the cache folder's name. That name is a kind's
+// or — shallow, within derivedDataDepth of the root — any name (a
+// DerivedData folder recognised by its content, which a half-finished
+// delete may have taken). A marker of kind `added` is taken at any name and
+// depth: the marker alone proves the folder is ours, so it is finished
+// whatever the workbench's list says now (spec §3.2, F9). A folder of such
+// a name without the marker is someone else's and stays.
+func isTrashLeftover(dir, name string, shallow bool) (kind CacheKind, moved string, ok bool) {
 	moved, _, found := strings.Cut(name, trashInfix)
-	if !found || !movedName(moved) {
-		return buildKind{}, "", false
-	}
-	kind, named := derivedDataKind, false
-	for _, k := range buildKinds {
-		if moved == k.name {
-			kind, named = k, true
-		}
-	}
-	if (!named && !shallow) || hasGitEntry(dir) {
-		return buildKind{}, "", false
+	if !found || !movedName(moved) || hasGitEntry(dir) {
+		return CacheKind{}, "", false
 	}
 	body, _, err := readSmallFile(filepath.Join(dir, trashMarker), trashMarkerMax)
 	if err != nil {
-		return buildKind{}, "", false
+		return CacheKind{}, "", false
+	}
+	if bytes.Equal(body, []byte(trashMarkerOf(addedKind))) {
+		return addedKind, moved, true
+	}
+	kind, named := cacheKindNamed(moved)
+	if !named {
+		if !shallow {
+			return CacheKind{}, "", false
+		}
+		kind = derivedDataKind
 	}
 	if bytes.Equal(body, []byte(trashMarkerBody)) {
 		return kind, moved, true // a marker from before the kind was written: the name's
 	}
-	for _, k := range buildKinds {
+	for _, k := range cacheKinds {
 		if bytes.Equal(body, []byte(trashMarkerOf(k))) {
 			return k, moved, true
 		}
 	}
-	return buildKind{}, "", false
+	return CacheKind{}, "", false
 }
 
 // trashMarkerMax bounds a marker the prune reads: its body and a kind line.
@@ -813,8 +886,8 @@ const trashMarkerMax = 256
 // body, then the kind the build folder was found as (fix round 2, R2-5), so
 // a leftover is recovered as that kind — a .build found as DerivedData by
 // its content keeps its package clones managed.
-func trashMarkerOf(k buildKind) string {
-	return trashMarkerBody + "kind: " + k.name + "\n"
+func trashMarkerOf(k CacheKind) string {
+	return trashMarkerBody + "kind: " + k.Name + "\n"
 }
 
 // hasGitEntry: dir holds a .git file or directory (or anything of that

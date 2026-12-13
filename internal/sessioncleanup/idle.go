@@ -29,24 +29,27 @@ var fetchedPackageDirs = map[string]bool{
 // lastActivity is the newest of: the mtimes of the worktree's admin
 // HEAD, index and logs/HEAD (a missing index or logs/HEAD is no activity,
 // a missing HEAD is an error), the newest ledger sighting of root in any
-// session, and the directory mtimes of every build folder in root down to
-// buildActivityDepth. Any failure — a stat, the database, a walk over
+// session, and the directory mtimes of every cache folder of cs in root
+// down to buildActivityDepth. Any failure — a stat, the database, a walk over
 // W9's budget — returns now with the error: fail closed, the worktree is
 // not idle (spec §2).
-func lastActivity(ctx context.Context, d Deps, root, adminDir string) (time.Time, error) {
-	return lastActivityWithin(ctx, d, root, adminDir, nestedScanBudget)
+func lastActivity(ctx context.Context, d Deps, cs CacheSet, root, adminDir string) (time.Time, error) {
+	return lastActivityWithin(ctx, d, cs, root, adminDir, nestedScanBudget)
 }
 
-func lastActivityWithin(ctx context.Context, d Deps, root, adminDir string, budget time.Duration) (time.Time, error) {
+func lastActivityWithin(ctx context.Context, d Deps, cs CacheSet, root, adminDir string, budget time.Duration) (time.Time, error) {
 	now := clockNow(d)
-	newest, err := activityNewest(ctx, d, root, adminDir, budget)
+	newest, err := activityNewest(ctx, d, cs, root, adminDir, budget)
 	if err != nil {
 		return now, fmt.Errorf("last activity of %s: %w", root, err)
 	}
 	return newest, nil
 }
 
-func activityNewest(ctx context.Context, d Deps, root, adminDir string, budget time.Duration) (time.Time, error) {
+// activityNewest is lastActivity's reading without the fallback to now.
+// The build folders are the cache folders of cs (findBuilds), so a busy
+// node_modules or target counts as activity once its kind is on (P22).
+func activityNewest(ctx context.Context, d Deps, cs CacheSet, root, adminDir string, budget time.Duration) (time.Time, error) {
 	newest, err := adminActivity(ctx, d, root, adminDir)
 	if err != nil {
 		return time.Time{}, err
@@ -57,7 +60,7 @@ func activityNewest(ctx context.Context, d Deps, root, adminDir string, budget t
 		}
 	}
 	start := time.Now()
-	builds, err := findBuilds(ctx, root, budget, true)
+	builds, err := findBuilds(ctx, cs, root, budget, true)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -175,8 +178,8 @@ func relDepth(rel string) int {
 
 // isIdle reports whether root has shown no activity for idleFor by the
 // deps clock. Any failure measuring it is "not idle".
-func isIdle(ctx context.Context, d Deps, root, adminDir string) bool {
-	at, err := lastActivity(ctx, d, root, adminDir)
+func isIdle(ctx context.Context, d Deps, cs CacheSet, root, adminDir string) bool {
+	at, err := lastActivity(ctx, d, cs, root, adminDir)
 	if err != nil {
 		return false
 	}

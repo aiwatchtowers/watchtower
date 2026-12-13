@@ -541,7 +541,7 @@ func TestProj18_IgnoredListingOverTheBudgetKeepsTheWorktree(t *testing.T) {
 	writeFile(t, filepath.Join(root, ".DS_Store"), "x")
 	bin, _ := gitbin.Locate()
 	b := &builder{repo: &repoState{git: gitCmd{run: SystemGit{}, bin: bin}, folder: f.repo}}
-	if _, err := b.ignoredWork(context.Background(), root, -time.Second); err == nil || !strings.Contains(err.Error(), "budget") {
+	if _, err := b.ignoredWork(context.Background(), worktree{Root: root}, -time.Second); err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("err = %v, want the budget", err)
 	}
 }

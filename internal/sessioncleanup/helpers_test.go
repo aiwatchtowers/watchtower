@@ -233,6 +233,26 @@ type fakeStore struct {
 	// afterSessionRead, when set, runs once after the first CleanupSession
 	// read: the database changing between two reads.
 	afterSessionRead func(*fakeStore)
+	// cleanupRows are the workbench's cache folder rows (WorktreeCleanup,
+	// default mode); cleanupErr fails the read; onCleanupRead runs before
+	// every read with its 1-based number (the list changing between an
+	// evaluation and a re-check).
+	cleanupRows   []db.CacheFolderRow
+	cleanupErr    error
+	cleanupReads  int
+	onCleanupRead func(n int, s *fakeStore)
+}
+
+func (s *fakeStore) WorktreeCleanup(context.Context, int64) (db.WorktreeCleanupSettings, error) {
+	s.cleanupReads++
+	if s.onCleanupRead != nil {
+		s.onCleanupRead(s.cleanupReads, s)
+	}
+	if s.cleanupErr != nil {
+		return db.WorktreeCleanupSettings{}, s.cleanupErr
+	}
+	return db.WorktreeCleanupSettings{Mode: db.CleanupRemoveMerged, ModeIsDefault: true,
+		Rows: slices.Clone(s.cleanupRows)}, nil
 }
 
 func (s *fakeStore) CleanupSession(_ context.Context, id int64) (SessionInfo, error) {

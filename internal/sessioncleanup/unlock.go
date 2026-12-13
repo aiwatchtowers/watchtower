@@ -218,7 +218,7 @@ var errLockChanged = errors.New("locked again since the check; that lock is not 
 // idleFor. Any doubt — no admin dir, a detached HEAD, a failed check — is
 // "no".
 func (b *builder) lockedMayGo(ctx context.Context, w worktree, admin string) bool {
-	return admin != "" && b.mergedWithOwnWork(ctx, w.Branch) && isIdle(ctx, b.deps, w.Root, admin)
+	return admin != "" && b.mergedWithOwnWork(ctx, w.Branch) && isIdle(ctx, b.deps, b.cacheSet(w), w.Root, admin)
 }
 
 // mergedWithOwnWork: branch is merged into the default branch by the drift
