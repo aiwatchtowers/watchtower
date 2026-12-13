@@ -49,8 +49,29 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     func testNoActivityFallsBackToHookState() throws {
         let line = try XCTUnwrap(make(stateAt: t0, activity: nil))
         XCTAssertEqual(line, WorkchatLiveLineModel(kind: .thinking, since: t0, stale: false, asOf: nil))
-        // The transcript has not shown the turn yet: the hook still says the agent works.
-        XCTAssertEqual(make(stateAt: t0, activity: .init(turnActive: false))?.kind, .thinking)
+    }
+
+    /// The hub's Working for background work or live sub-sessions after the turn: the main agent is at its prompt,
+    /// so no "Thinking…" (fix round 2; replaces "the hook's Working wins over turn_active == false").
+    func testBackgroundWorkWithoutTurnHidesRow() {
+        XCTAssertNil(make(stateAt: t0, activity: .init(turnActive: false)))
+        XCTAssertFalse(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: false)))
+    }
+
+    func testGateShowsActiveTurnAndUnknownActivity() {
+        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: true)))
+        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: nil))
+    }
+
+    /// A tool still running with the turn flag off (a read between the two): the tool shows.
+    func testRunningToolWithoutTurnShowsTool() throws {
+        let activity = SessionChat.Activity(
+            turnActive: false, turnAt: t0, current: .init(tool: "Bash", summary: "make", startedAt: t0.addingTimeInterval(4))
+        )
+        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: activity))
+        let line = try XCTUnwrap(make(stateAt: t0, activity: activity))
+        XCTAssertEqual(line.kind, .tool("Bash", "make"))
+        XCTAssertEqual(line.since, t0.addingTimeInterval(4))
     }
 
     func testBetweenToolsShowsLast() throws {
@@ -112,7 +133,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     }
 
     private func shows(_ session: TerminalSessionState) -> Bool {
-        WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind)
+        WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind, activity: nil)
     }
 
     /// Spec §v1 limits: a Codex session gets the line but no composer (an older Mac's record, no `phone` key).

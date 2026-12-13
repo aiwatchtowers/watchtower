@@ -93,4 +93,30 @@ final class WorkchatLineProgressTests: XCTestCase {
         sender.receiveApplied(echo, arrived: delivered)
         XCTAssertEqual(sender.lineDeliveredAt["line-2"], delivered)
     }
+
+    // MARK: - When the caption re-reads reachability
+
+    private func heartbeat(at updatedAt: Date) -> HeartbeatPayload {
+        HeartbeatPayload(
+            updatedAt: updatedAt, appVersion: "1.0", hubID: "hub", macName: "Acme Mac", flavor: .default,
+            lastPublishAt: updatedAt, lastRelayAt: updatedAt, relayBacklog: 0, accounts: [], enabledAt: updatedAt,
+            ownerUser: "owner", sharing: .none
+        )
+    }
+
+    /// The heartbeat's time plus the stale window, matching `MacStatus.isOnline` on both sides of it.
+    func testAwayAtIsTheHeartbeatExpiry() throws {
+        let beat = heartbeat(at: delivered)
+        let awayAt = try XCTUnwrap(MacReachability.awayAt(heartbeat: beat, linked: true, now: delivered))
+        XCTAssertEqual(awayAt, delivered.addingTimeInterval(2100))
+        XCTAssertTrue(MacReachability.of(heartbeat: beat, linked: true, now: awayAt.addingTimeInterval(-1)).isOnline)
+        XCTAssertFalse(MacReachability.of(heartbeat: beat, linked: true, now: awayAt).isOnline)
+    }
+
+    func testAwayAtIsNilWhenNotOnline() {
+        let beat = heartbeat(at: delivered)
+        XCTAssertNil(MacReachability.awayAt(heartbeat: beat, linked: true, now: delivered.addingTimeInterval(2100)))
+        XCTAssertNil(MacReachability.awayAt(heartbeat: beat, linked: false, now: delivered))
+        XCTAssertNil(MacReachability.awayAt(heartbeat: nil, linked: true, now: delivered))
+    }
 }

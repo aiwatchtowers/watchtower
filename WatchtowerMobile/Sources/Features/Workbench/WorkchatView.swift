@@ -275,7 +275,11 @@ struct WorkchatView: View {
                 ForEach(chat.sentLines) { line in
                     VStack(alignment: .trailing, spacing: Spacing.small) {
                         SentImagesRow(images: draft.sentImages[line.id] ?? [])
-                        ChatBubble(role: .owner, text: line.text, caption: lineCaption(line.id, session))
+                        // Re-read once when the heartbeat expires, so "Agent took it" steps back to "Sent" on time;
+                        // a new heartbeat redraws the view and moves the date. No tick.
+                        TimelineView(.explicit(env.macAwayAt(now: .now).map { [$0] } ?? [])) { _ in
+                            ChatBubble(role: .owner, text: line.text, caption: lineCaption(line.id, session))
+                        }
                     }
                     .onAppear { chat.localRowAppeared(.sent(line.id)) }
                     .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
@@ -407,11 +411,12 @@ struct WorkchatView: View {
     }
 
     /// The agent's live line at the foot of the screen, over the composer or its hint (#2936): while a live session
-    /// works, with or without a composer (a Codex session gets the line too), so the second's tick runs only then.
+    /// works, with or without a composer (a Codex session gets the line too), and not for background work alone
+    /// (`WorkchatLiveLineModel.agentWorks`), so the second's tick runs only then.
     /// A kept copy (FEED-06) or an away Mac makes it stale.
     @ViewBuilder
     private func liveLine(_ session: TerminalSessionState) -> some View {
-        if WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind) {
+        if WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind, activity: chat.chat?.activity) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let mac = env.macReachability(now: context.date)
                 if let line = WorkchatLiveLineModel.make(

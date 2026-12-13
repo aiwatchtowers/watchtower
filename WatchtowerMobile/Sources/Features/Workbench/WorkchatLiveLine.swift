@@ -25,8 +25,19 @@ struct WorkchatLiveLineModel: Equatable {
 
     /// Whether the row shows at all; the view's gate, so its second's tick runs only then. The composer plays no
     /// part: a session the phone cannot type to still shows what its agent does.
-    static func shows(live: Bool, stateKind: TerminalSessionState.Kind) -> Bool {
-        live && stateKind == .working
+    static func shows(live: Bool, stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?) -> Bool {
+        live && agentWorks(stateKind: stateKind, activity: activity)
+    }
+
+    /// The hub sends background work (agents or shells after the turn) and live sub-sessions after the turn as
+    /// Working too; the chat's `activity` tells them apart: no turn and no tool running means the main agent sits at
+    /// its prompt. Without `activity` (an older hub, no chat read yet) the state decides. The first read of a new
+    /// turn can lag the hook's Working by one read: the row then waits for it (the bubble's "Agent took it" covers
+    /// that moment).
+    static func agentWorks(stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?) -> Bool {
+        guard stateKind == .working else { return false }
+        guard let activity else { return true }
+        return activity.turnActive || activity.current != nil
     }
 
     /// nil hides the row. `dataAt` is the stale data's own time (the heartbeat's data time while the Mac is
@@ -39,24 +50,20 @@ struct WorkchatLiveLineModel: Equatable {
         fromKeptCopy: Bool,
         dataAt: Date? = nil
     ) -> Self? {
-        guard stateKind == .working else { return nil }
+        guard agentWorks(stateKind: stateKind, activity: activity) else { return nil }
         let kind: Kind
         let since: Date?
-        if let activity, activity.turnActive {
-            let turnStart = activity.turnAt ?? stateAt
-            if let current = activity.current {
-                kind = .tool(current.tool, current.summary)
-                since = current.startedAt ?? turnStart
-            } else if let latest = activity.latest {
-                // The hub drops `latest` when a new turn starts (`sessionfeed.LiveOf`), so it is this turn's.
-                kind = .last(latest.tool, latest.summary)
-                since = turnStart
-            } else {
-                kind = .thinking
-                since = turnStart
-            }
+        let turnStart = activity?.turnAt ?? stateAt
+        if let current = activity?.current {
+            kind = .tool(current.tool, current.summary)
+            since = current.startedAt ?? turnStart
+        } else if let activity {
+            // `agentWorks` passed with no tool running, so a turn runs. The hub drops `latest` when a new turn
+            // starts (`sessionfeed.LiveOf`), so it is this turn's.
+            kind = activity.latest.map { .last($0.tool, $0.summary) } ?? .thinking
+            since = turnStart
         } else {
-            // No live line, or the transcript has not shown the turn yet: the hook says the agent works.
+            // No live line (an older hub, no chat read yet): the hook says the agent works.
             kind = .thinking
             since = stateAt
         }
@@ -96,7 +103,7 @@ struct WorkchatLiveLineModel: Equatable {
 
 /// One line of a fixed (Dynamic Type scaled) height, cut at the tail. The workchat redraws it each second in a
 /// `TimelineView` while the session works; once stale it neither counts nor pulses and reads "as of" when the time
-/// is known. The dot pulses while live, still under Reduce Motion (`SessionDot`).
+/// is known. The dot pulses while live; under Reduce Motion it does not pulse (`SessionDot`).
 struct WorkchatLiveLineRow: View {
     let model: WorkchatLiveLineModel
     let now: Date
