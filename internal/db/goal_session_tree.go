@@ -20,10 +20,12 @@ type GoalTreeSession struct {
 	LastTurnAt                                 sql.NullTime // agent_state_at: the last hook report
 }
 
-// goalSessionTreeCTE is the tree (rows being deleted neither seed nor carry it) of one goal (?1 = its target id): sessions
-// carrying a target in the goal's subtree (armed by session scope or not,
-// finished or not), plus every descendant over parent_session_id. UNION, not
-// UNION ALL, so a parent cycle ends.
+// goalSessionTreeCTE is the session tree of one goal (?1 = its target id):
+// agent sessions carrying a target in the goal's subtree, finished or not,
+// plus every agent descendant over parent_session_id. A shell never seeds or
+// carries the tree. Rows being deleted stay in it, so the children of a
+// parent being closed are still reached; the final selects drop the marked
+// rows. UNION, not UNION ALL, so a cycle (of targets or of sessions) ends.
 var goalSessionTreeCTE = `
 	WITH RECURSIVE subtree(id) AS (
 		SELECT ?1
@@ -31,9 +33,9 @@ var goalSessionTreeCTE = `
 		SELECT t.id FROM targets t JOIN subtree ON t.parent_id = subtree.id
 	),
 	tree(id) AS (
-		SELECT ts.id FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM subtree) AND ts.` + NotDeletingSQL + `
+		SELECT ts.id FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM subtree) AND ts.kind <> 'shell'
 		UNION
-		SELECT c.id FROM terminal_sessions c JOIN tree ON c.parent_session_id = tree.id WHERE c.` + NotDeletingSQL + `
+		SELECT c.id FROM terminal_sessions c JOIN tree ON c.parent_session_id = tree.id WHERE c.kind <> 'shell'
 	)`
 
 // GoalSessionTreeTx lists the agent sessions of goal targetID's tree: live
@@ -60,7 +62,7 @@ func GoalSessionTreeTx(tx *sql.Tx, targetID int64) ([]GoalTreeSession, error) {
 		if err := rows.Scan(&s.ID, &s.WorkbenchID, &s.ParentSessionID, &s.TargetID, &s.Title, &s.State, &at); err != nil {
 			return nil, fmt.Errorf("listing the session tree of target %d: %w", targetID, err)
 		}
-		if at.Valid {
+		if at.Valid { // a malformed agent_state_at leaves LastTurnAt invalid on purpose
 			if t, perr := time.Parse(time.RFC3339Nano, at.String); perr == nil {
 				s.LastTurnAt = sql.NullTime{Time: t, Valid: true}
 			}
