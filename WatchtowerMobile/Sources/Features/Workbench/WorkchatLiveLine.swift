@@ -25,18 +25,22 @@ struct WorkchatLiveLineModel: Equatable {
 
     /// Whether the row shows at all; the view's gate, so its second's tick runs only then. The composer plays no
     /// part: a session the phone cannot type to still shows what its agent does.
-    static func shows(live: Bool, stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?) -> Bool {
-        live && agentWorks(stateKind: stateKind, activity: activity)
+    static func shows(
+        live: Bool, stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?, fromKeptCopy: Bool
+    ) -> Bool {
+        live && agentWorks(stateKind: stateKind, activity: activity, fromKeptCopy: fromKeptCopy)
     }
 
     /// The hub sends background work (agents or shells after the turn) and live sub-sessions after the turn as
     /// Working too; the chat's `activity` tells them apart: no turn and no tool running means the main agent sits at
-    /// its prompt. Without `activity` (an older hub, no chat read yet) the state decides. The first read of a new
-    /// turn can lag the hook's Working by one read: the row then waits for it (the bubble's "Agent took it" covers
-    /// that moment).
-    static func agentWorks(stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?) -> Bool {
+    /// its prompt. Without `activity` (an older hub, no chat read yet) the state decides, and so it does from a kept
+    /// copy: that copy's "no turn" may predate a turn started since, on the Mac with no phone bubble to cover it. The
+    /// payload carries no read time to compare with `state_at`, so a fresh record's "no turn" is trusted; its first
+    /// read of a new turn can lag the hook's Working by one read (T2 kicks that read on the state change). A tool
+    /// running counts as work either way.
+    static func agentWorks(stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?, fromKeptCopy: Bool) -> Bool {
         guard stateKind == .working else { return false }
-        guard let activity else { return true }
+        guard let activity, !fromKeptCopy else { return true }
         return activity.turnActive || activity.current != nil
     }
 
@@ -50,20 +54,20 @@ struct WorkchatLiveLineModel: Equatable {
         fromKeptCopy: Bool,
         dataAt: Date? = nil
     ) -> Self? {
-        guard agentWorks(stateKind: stateKind, activity: activity) else { return nil }
+        guard agentWorks(stateKind: stateKind, activity: activity, fromKeptCopy: fromKeptCopy) else { return nil }
         let kind: Kind
         let since: Date?
         let turnStart = activity?.turnAt ?? stateAt
         if let current = activity?.current {
             kind = .tool(current.tool, current.summary)
             since = current.startedAt ?? turnStart
-        } else if let activity {
-            // `agentWorks` passed with no tool running, so a turn runs. The hub drops `latest` when a new turn
-            // starts (`sessionfeed.LiveOf`), so it is this turn's.
+        } else if let activity, activity.turnActive {
+            // The hub drops `latest` when a new turn starts (`sessionfeed.LiveOf`), so it is this turn's.
             kind = activity.latest.map { .last($0.tool, $0.summary) } ?? .thinking
             since = turnStart
         } else {
-            // No live line (an older hub, no chat read yet): the hook says the agent works.
+            // No live line (an older hub, no chat read yet), or a kept copy's "no turn" the hook has overtaken: the
+            // hook says the agent works.
             kind = .thinking
             since = stateAt
         }

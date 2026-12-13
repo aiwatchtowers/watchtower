@@ -54,13 +54,41 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     /// The hub's Working for background work or live sub-sessions after the turn: the main agent is at its prompt,
     /// so no "Thinking…" (fix round 2; replaces "the hook's Working wins over turn_active == false").
     func testBackgroundWorkWithoutTurnHidesRow() {
-        XCTAssertNil(make(stateAt: t0, activity: .init(turnActive: false)))
-        XCTAssertFalse(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: false)))
+        XCTAssertNil(make(stateAt: t0, activity: .init(turnActive: false), fromKeptCopy: false))
+        XCTAssertFalse(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: false), fromKeptCopy: false))
+    }
+
+    /// A kept copy's "no turn" may predate a turn the owner started on the Mac since: the hook's Working wins.
+    func testKeptCopyNoTurnStillShowsThinking() throws {
+        let stale = SessionChat.Activity(
+            turnActive: false, turnAt: t0, latest: .init(tool: "Read", summary: "a.go", startedAt: t0, completedAt: t0)
+        )
+        let stateAt = t0.addingTimeInterval(600)
+        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: stale, fromKeptCopy: true))
+        let line = try XCTUnwrap(make(stateAt: stateAt, activity: stale, fromKeptCopy: true, dataAt: t0))
+        XCTAssertEqual(line.kind, .thinking)
+        XCTAssertEqual(line.text, "Thinking…")
+        XCTAssertEqual(line.since, stateAt)
+        XCTAssertTrue(line.stale)
+    }
+
+    /// The record itself (not a kept copy) saying "no turn": background work, hidden. The payload carries no read
+    /// time, so the record is trusted (fix round 3).
+    func testFreshRecordNoTurnHidesRow() {
+        let fresh = SessionChat.Activity(turnActive: false, turnAt: t0)
+        XCTAssertFalse(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: fresh, fromKeptCopy: false))
+        XCTAssertNil(make(stateAt: t0.addingTimeInterval(5), activity: fresh))
+    }
+
+    /// A kept copy with a tool running still shows that tool.
+    func testKeptCopyRunningToolShowsTool() throws {
+        let line = try XCTUnwrap(make(stateAt: t0, activity: working, fromKeptCopy: true, dataAt: t0))
+        XCTAssertEqual(line.kind, .tool("Bash", "go test"))
     }
 
     func testGateShowsActiveTurnAndUnknownActivity() {
-        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: true)))
-        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: nil))
+        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: true), fromKeptCopy: false))
+        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: nil, fromKeptCopy: false))
     }
 
     /// A tool still running with the turn flag off (a read between the two): the tool shows.
@@ -68,7 +96,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
         let activity = SessionChat.Activity(
             turnActive: false, turnAt: t0, current: .init(tool: "Bash", summary: "make", startedAt: t0.addingTimeInterval(4))
         )
-        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: activity))
+        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: activity, fromKeptCopy: false))
         let line = try XCTUnwrap(make(stateAt: t0, activity: activity))
         XCTAssertEqual(line.kind, .tool("Bash", "make"))
         XCTAssertEqual(line.since, t0.addingTimeInterval(4))
@@ -133,7 +161,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     }
 
     private func shows(_ session: TerminalSessionState) -> Bool {
-        WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind, activity: nil)
+        WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind, activity: nil, fromKeptCopy: false)
     }
 
     /// Spec §v1 limits: a Codex session gets the line but no composer (an older Mac's record, no `phone` key).

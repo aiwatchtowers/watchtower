@@ -416,7 +416,9 @@ struct WorkchatView: View {
     /// A kept copy (FEED-06) or an away Mac makes it stale.
     @ViewBuilder
     private func liveLine(_ session: TerminalSessionState) -> some View {
-        if WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind, activity: chat.chat?.activity) {
+        if WorkchatLiveLineModel.shows(
+            live: session.live, stateKind: session.stateKind, activity: chat.chat?.activity, fromKeptCopy: chat.keptAt != nil
+        ) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let mac = env.macReachability(now: context.date)
                 if let line = WorkchatLiveLineModel.make(
