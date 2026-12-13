@@ -13,18 +13,19 @@ import (
 // are handed down here instead of imported there.
 func init() {
 	agentkind.SetView(func() []agentkind.Descriptor { return global.sessionKinds() })
-	providers.SetCapsView(global.llmCaps)
+	providers.SetCapsView(func(id string) (caps.Capabilities, bool) { return global.llmCaps(id) })
 }
 
 // sessionKinds is every registered module with the SessionAgent facet as an
 // agent kind, in registration order.
 func (r *registry) sessionKinds() []agentkind.Descriptor {
 	var out []agentkind.Descriptor
-	for _, h := range with[SessionAgent](r) {
-		info := h.Info()
-		out = append(out, agentkind.Descriptor{
-			Kind: agentkind.Kind(h.ID()), Label: info.Label, DisplayName: info.DisplayName,
-		})
+	for _, e := range r.entries() {
+		if _, ok := As[SessionAgent](e.h); ok {
+			out = append(out, agentkind.Descriptor{
+				Kind: agentkind.Kind(e.h.ID()), Label: e.info.Label, DisplayName: e.info.DisplayName,
+			})
+		}
 	}
 	return out
 }
@@ -32,12 +33,13 @@ func (r *registry) sessionKinds() []agentkind.Descriptor {
 // llmCaps is the transport row of the registered module id, false when no
 // module with the LLM facet has that id.
 func (r *registry) llmCaps(id string) (caps.Capabilities, bool) {
-	h, err := r.lookup(ID(id))
-	if err != nil {
-		return caps.Capabilities{}, false
+	for _, e := range r.entries() {
+		if e.h.ID() == ID(id) {
+			if _, ok := As[LLM](e.h); ok {
+				return e.caps.LLM, true
+			}
+			return caps.Capabilities{}, false
+		}
 	}
-	if _, ok := As[LLM](h); !ok {
-		return caps.Capabilities{}, false
-	}
-	return h.Caps().LLM, true
+	return caps.Capabilities{}, false
 }

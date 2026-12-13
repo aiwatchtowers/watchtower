@@ -17,7 +17,11 @@ import (
 // an import cycle (this package sits below sessionagent, sessionfeed, chat,
 // ai and slacklive); the Codex, Claude and Ollama tasks add the methods
 // whose types move with them (today's sessionagent.Adapter, transportWiring
-// and slackLiveWiring), with Env replacing Finders and Homes.
+// and slackLiveWiring), with Env replacing Finders and Homes. The one
+// method each of Feed, PlanUsage, Analytics, Coach, WorkbenchSetup and
+// SlackLive declares is provisional: a facet with no method would match
+// every module, so each names the reader it stands for, and the task that
+// moves that reader sets the real signature.
 
 // SessionAgent is a workbench session's agent: today's sessionagent.Adapter
 // minus what moved to the base (Kind→ID, Caps, WireAgent→Info, Binary and

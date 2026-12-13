@@ -44,3 +44,25 @@ func TestViews_NoModuleKeepsTables(t *testing.T) {
 		}
 	}
 }
+
+// The views init installs read the program's registry: a module registered
+// there shows up in agentkind's kinds and in its provider's caps row, with
+// the rows it declared at Register.
+func TestViews_InitInstallsViewsOverTheGlobalRegistry(t *testing.T) {
+	saved := global
+	global = newRegistry()
+	t.Cleanup(func() { global = saved })
+
+	first := providers.IDs()[0]
+	row, _ := caps.For(first)
+	row.Images = !row.Images
+	global.register(fakeLLM{fake{id: ID(first), caps: Caps{LLM: row, Quota: row.Quota}}})
+	global.register(fakeSession{fake{id: "newagent", caps: Caps{Session: SessionCaps{IdleSignal: true}}}})
+
+	if !agentkind.IsAgent("newagent") {
+		t.Fatalf("agentkind.Names() = %v, want the registered session module", agentkind.Names())
+	}
+	if c, _ := providers.CapsFor(first); c != row {
+		t.Fatalf("providers.CapsFor(%s) = %+v, want the module's row", first, c)
+	}
+}

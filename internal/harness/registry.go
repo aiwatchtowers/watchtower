@@ -14,11 +14,25 @@ import (
 // characters.
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 
+// reserved are ids the pattern allows that name something other than a
+// harness: "shell" is the workbench's plain terminal kind.
+var reserved = map[ID]bool{"shell": true}
+
 // registry is the set of registered modules, in registration order (the
 // display order).
 type registry struct {
 	mu   sync.RWMutex
-	list []Harness
+	list []entry
+}
+
+// entry is a registered module with the rows it declared at Register. The
+// views (views.go) serve these copies, never call back into the module: a
+// module may build its rows from agentkind's or providers' tables, and a
+// view calling Info or Caps on every read would then recurse into itself.
+type entry struct {
+	h    Harness
+	info Info
+	caps Caps
 }
 
 func newRegistry() *registry { return &registry{} }
@@ -70,25 +84,36 @@ func (r *registry) register(h Harness) {
 	if !idPattern.MatchString(string(id)) {
 		panic(fmt.Sprintf("harness: bad id %q (want %s)", string(id), idPattern))
 	}
-	if err := checkFacets(h); err != nil {
+	if reserved[id] {
+		panic(fmt.Sprintf("harness: bad id %q (reserved)", string(id)))
+	}
+	e := entry{h: h, info: h.Info(), caps: h.Caps()}
+	if err := checkFacets(h, e.caps); err != nil {
 		panic(fmt.Sprintf("harness %q: %v", string(id), err))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, have := range r.list {
-		if have.ID() == id {
+		if have.h.ID() == id {
 			panic(fmt.Sprintf("harness: duplicate id %q", string(id)))
 		}
 	}
-	r.list = append(r.list, h)
+	r.list = append(r.list, e)
+}
+
+// entries is a copy of the registered entries, in registration order.
+func (r *registry) entries() []entry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]entry(nil), r.list...)
 }
 
 func (r *registry) lookup(id ID) (Harness, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for _, h := range r.list {
-		if h.ID() == id {
-			return h, nil
+	for _, e := range r.list {
+		if e.h.ID() == id {
+			return e.h, nil
 		}
 	}
 	return nil, unknown(id)
@@ -107,15 +132,18 @@ func (r *registry) resolve(id ID, cfg *config.Config) (Harness, error) {
 func (r *registry) all() []Harness {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return append([]Harness(nil), r.list...)
+	out := make([]Harness, len(r.list))
+	for i, e := range r.list {
+		out[i] = e.h
+	}
+	return out
 }
 
 // checkFacets holds a module's Caps to the facets it implements: a cap row
 // or flag that only a facet can serve needs that facet, and a facet needs
 // its row, so no consumer reading the caps reaches a module that cannot
 // answer, and no facet hides behind a zero row.
-func checkFacets(h Harness) error {
-	c := h.Caps()
+func checkFacets(h Harness, c Caps) error {
 	_, llm := As[LLM](h)
 	_, session := As[SessionAgent](h)
 	hasLLM := c.LLM != (caps.Capabilities{})
@@ -133,6 +161,8 @@ func checkFacets(h Harness) error {
 		return fmt.Errorf("the module implements SessionAgent but Caps.Session is zero")
 	case c.LaunchViaCLI && !session:
 		return fmt.Errorf("Caps.LaunchViaCLI is set but the module does not implement SessionAgent")
+	case c.Quota != c.LLM.Quota:
+		return fmt.Errorf("Caps.Quota disagrees with Caps.LLM.Quota (the fallback reads one, the quota status the other)")
 	}
 	return nil
 }

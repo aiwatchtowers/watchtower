@@ -175,15 +175,20 @@ func TestRegistry_SubscriptionRowsComplete(t *testing.T) {
 }
 
 // The harness registry's caps view replaces a provider's row when it
-// answers for that id, everywhere a row is read; an unset view or a false
-// answer leaves the caps table.
+// answers for that id, in CapsFor, CapsOf, ByID and All; an unset view or a
+// false answer leaves the caps table. Pairs reads the table only (see its
+// comment).
 func TestSetCapsView_OverlaysRows(t *testing.T) {
 	t.Cleanup(func() { SetCapsView(nil) })
 	first := IDs()[0]
 	table, _ := CapsFor(first)
 	module := table
 	module.Images = !table.Images
-	SetCapsView(func(id string) (Capabilities, bool) { return module, id == first })
+	SetCapsView(func(id string) (Capabilities, bool) {
+		c := module
+		c.ReservePeer = "not-a-peer" // the table's peer must win
+		return c, id == first
+	})
 	if c, _ := CapsFor(first); c != module {
 		t.Fatalf("CapsFor(%s) = %+v, want the module's row", first, c)
 	}

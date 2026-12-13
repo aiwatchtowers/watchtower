@@ -35,7 +35,10 @@ func RunsChild(id string) bool {
 }
 
 // Pairs reports whether preferred and reserve form a fallback pair; ""
-// is the default provider.
+// is the default provider. It reads the caps table, not the harness view:
+// ReservePeer leaves the module rows for the routing config's ai.fallback
+// list (plan 2026-12-13-harness-modules-phase0), so a module's row never
+// changes a pair.
 func Pairs(preferred, reserve string) bool {
 	if preferred == "" {
 		preferred = rows()[0].ID

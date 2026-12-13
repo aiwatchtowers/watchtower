@@ -152,6 +152,9 @@ func rows() []Provider {
 	}
 	for i := range out {
 		if c, ok := (*f)(out[i].ID); ok {
+			// ReservePeer stays the table's, as Pairs reads it: it leaves
+			// the rows for the routing config's fallback list.
+			c.ReservePeer = out[i].Caps.ReservePeer
 			out[i].Caps = c
 		}
 	}

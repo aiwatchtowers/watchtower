@@ -65,7 +65,7 @@ func TestHARNESS01_RegisterRejectsDuplicate(t *testing.T) {
 }
 
 func TestHARNESS01_RegisterRejectsBadID(t *testing.T) {
-	for _, id := range []ID{"", "Claude", "a", ID(strings.Repeat("a", 33)), "9lives", "has_underscore", "has space"} {
+	for _, id := range []ID{"", "Claude", "a", ID(strings.Repeat("a", 33)), "9lives", "has_underscore", "has space", "shell"} {
 		t.Run(string(id), func(t *testing.T) {
 			r := newRegistry()
 			mustPanic(t, "bad id", func() { r.register(fake{id: id}) })
@@ -84,14 +84,16 @@ func TestHARNESS01_RegisterRejectsCapsFacetMismatch(t *testing.T) {
 		h    Harness
 		want string
 	}{
-		{"llm caps without the LLM facet", fake{id: "alpha", caps: llmCaps}, "LLM"},
-		{"LLM facet without llm caps", fakeLLM{fake{id: "alpha"}}, "LLM"},
+		{"llm caps without the LLM facet", fake{id: "alpha", caps: llmCaps}, "Caps.LLM is set"},
+		{"LLM facet without llm caps", fakeLLM{fake{id: "alpha"}}, "implements LLM but Caps.LLM is zero"},
 		{"session caps without the SessionAgent facet",
-			fake{id: "alpha", caps: Caps{Session: SessionCaps{IdleSignal: true}}}, "SessionAgent"},
-		{"SessionAgent facet without session caps", fakeSession{fake{id: "alpha"}}, "SessionAgent"},
+			fake{id: "alpha", caps: Caps{Session: SessionCaps{IdleSignal: true}}}, "Caps.Session is set"},
+		{"SessionAgent facet without session caps", fakeSession{fake{id: "alpha"}}, "implements SessionAgent but Caps.Session is zero"},
 		{"launch via CLI without the SessionAgent facet",
-			fake{id: "alpha", caps: Caps{LaunchViaCLI: true}}, "SessionAgent"},
-		{"quota without the LLM facet", fake{id: "alpha", caps: Caps{Quota: true}}, "LLM"},
+			fake{id: "alpha", caps: Caps{LaunchViaCLI: true}}, "Caps.LaunchViaCLI is set but the module does not implement SessionAgent"},
+		{"quota without the LLM facet", fake{id: "alpha", caps: Caps{Quota: true}}, "Caps.Quota is set but the module does not implement LLM"},
+		{"quota that disagrees with the LLM row", fakeLLM{fake{id: "alpha", caps: Caps{LLM: llmCaps.LLM, Quota: true}}},
+			"Caps.Quota disagrees with Caps.LLM.Quota"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -101,7 +103,9 @@ func TestHARNESS01_RegisterRejectsCapsFacetMismatch(t *testing.T) {
 	}
 	// Matching caps and facets register.
 	r := newRegistry()
-	r.register(fakeLLM{fake{id: "alpha", caps: Caps{LLM: llmCaps.LLM, Quota: true}}})
+	quota := llmCaps.LLM
+	quota.Quota = true
+	r.register(fakeLLM{fake{id: "alpha", caps: Caps{LLM: quota, Quota: true}}})
 	r.register(fakeSession{fake{id: "beta", caps: Caps{Session: SessionCaps{IdleSignal: true}, LaunchViaCLI: true}}})
 	r.register(fake{id: "gamma"})
 }

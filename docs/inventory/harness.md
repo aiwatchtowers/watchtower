@@ -16,7 +16,7 @@
 
 **Status:** Enforced
 
-**Observable:** `harness.Register` panics — so the binary fails at start and the module's own unit test fails — when the id is already registered, when the id is outside `^[a-z][a-z0-9-]{1,31}$`, or when the module's `Caps` and its facets disagree: `Caps.LLM` set without the `LLM` facet or the facet with a zero row, `Caps.Session` set without the `SessionAgent` facet or the facet with a zero row, `Caps.Quota` without `LLM`, `Caps.LaunchViaCLI` without `SessionAgent`. `All` and `With[T]` list modules in registration order (the display order).
+**Observable:** `harness.Register` panics — so the binary fails at start and the module's own unit test fails — when the id is already registered, when the id is outside `^[a-z][a-z0-9-]{1,31}$` or reserved (`shell`, the plain terminal kind), or when the module's `Caps` and its facets disagree: `Caps.LLM` set without the `LLM` facet or the facet with a zero row, `Caps.Session` set without the `SessionAgent` facet or the facet with a zero row, `Caps.Quota` without `LLM`, `Caps.LaunchViaCLI` without `SessionAgent`, `Caps.Quota` unequal to `Caps.LLM.Quota`. `All` and `With[T]` list modules in registration order (the display order).
 
 **Why locked:** A consumer reads the caps and then asks for the facet; a cap without its facet would be a silent no-op or a nil call deep in a session, and a duplicate id would make one harness shadow another.
 
