@@ -967,3 +967,125 @@ func TestBashRules_ReadRuledGrepDepthOptions(t *testing.T) {
 		}
 	}
 }
+
+// Review round 3, fix 1: git skips a ".git" whose HEAD is not a ref or an
+// object id, or whose objects/refs are no folders, and takes the
+// repository higher up; such a ".git" refuses.
+func TestBashRules_ReadRuledGitValidatesHEAD(t *testing.T) {
+	c := newCdHome(t)
+	parent := filepath.Join(c.home, "Projects", "parent")
+	mkGitRepo(t, filepath.Join(parent, ".git"))
+	cases := map[string]func(gitDir string){
+		"garbage": func(g string) { writeFile(t, filepath.Join(g, "HEAD"), "garbage\n") },
+		"objects file": func(g string) {
+			if err := os.RemoveAll(filepath.Join(g, "objects")); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(g, "objects"), "x")
+		},
+		"ref outside refs": func(g string) { writeFile(t, filepath.Join(g, "HEAD"), "ref: heads/main\n") },
+	}
+	for name, spoil := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := filepath.Join(parent, strings.ReplaceAll(name, " ", "-"))
+			mkGitRepo(t, filepath.Join(r, ".git"))
+			spoil(filepath.Join(r, ".git"))
+			line := "cd " + r + " && git log"
+			wantNoKeys(t, line, c.policy(c.w, rule("Bash", "git log"), rule("Read", r)).Decide(bash(line)))
+		})
+	}
+	for name, head := range map[string]string{"ref": "ref: refs/heads/main\n", "sha1": strings.Repeat("a", 40) + "\n",
+		"sha256": strings.Repeat("b", 64)} {
+		t.Run("valid "+name, func(t *testing.T) {
+			r := filepath.Join(c.home, "Projects", "ok-"+name)
+			mkGitRepo(t, filepath.Join(r, ".git"))
+			writeFile(t, filepath.Join(r, ".git", "HEAD"), head)
+			line := "cd " + r + " && git log"
+			if d := c.policy(c.w, rule("Bash", "git log"), rule("Read", r)).Decide(bash(line)); d.Verdict != Allow {
+				t.Errorf("%q = %+v; want Allow", line, d)
+			}
+		})
+	}
+}
+
+func writeFile(t *testing.T, p, content string) {
+	t.Helper()
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review round 3, fix 2: after "--" every word is an operand, a folder
+// named "-d" included; a Read-placed diff refuses "--".
+func TestBashRules_ReadRuledDiffRefusesDoubleDash(t *testing.T) {
+	c := newCdHome(t)
+	if err := os.MkdirAll(filepath.Join(c.r, "-d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "diff"))
+	for _, line := range []string{"cd " + c.r + " && diff -- -d a.txt", "diff -- " + filepath.Join(c.r, "a.txt") + " a.txt"} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+}
+
+// Review round 3, fix 3: git diff runs as --no-index when a path lies
+// outside the repository it runs in, so a Read-placed path operand of a
+// git part must lie inside that repository.
+func TestBashRules_ReadRuledGitOperandInsideRepo(t *testing.T) {
+	c := newCdHome(t)
+	other := filepath.Join(c.home, "Projects", "second")
+	mkGitRepo(t, filepath.Join(other, ".git"))
+	writeFile(t, filepath.Join(other, "x"), "x")
+	writeFile(t, filepath.Join(c.r, "b.txt"), "y")
+	p := c.cdPolicy(rule("Bash", "git diff"), rule("Read", other))
+	ra, rb := filepath.Join(c.r, "a.txt"), filepath.Join(c.r, "b.txt")
+	for _, line := range []string{
+		"git diff " + ra + " " + rb,
+		"git diff " + c.r + " sub",
+		"cd " + c.r + " && git diff a.txt " + filepath.Join(other, "x"),
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	t.Run("chat folder repo", func(t *testing.T) {
+		mkGitRepo(t, filepath.Join(c.w, ".git"))
+		line := "git diff " + ra + " " + rb
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	})
+	for _, line := range []string{"cd " + c.r + " && git diff a.txt b.txt", "cd " + c.r + " && git diff --stat " + ra} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// Review round 3, fix 4: ugrep's --config and ---FILE load options from a
+// file and --save-config writes one; no grep rule covers them anywhere.
+func TestBashRules_GrepConfigOptionsNeverRuled(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "grep"))
+	for _, line := range []string{
+		"grep --config=cfg x a.txt",
+		"grep --config x a.txt",
+		"grep --conf x a.txt",
+		"grep ---cfg x a.txt",
+		"grep --save-config x a.txt",
+		"grep --save x a.txt",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("grep --context=2 x a.txt")); d.Verdict != Allow {
+		t.Errorf("grep --context = %+v; want Allow", d)
+	}
+}
+
+// Review round 3, fix 5: every tail of a short-option cluster is a path
+// candidate, quadratic in its length, so a single-dash word past
+// maxOptionWord gets the card before any candidate is built.
+func TestBashRules_LongOptionWordCards(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "grep"))
+	for _, n := range []int{2 << 10, 1 << 20} {
+		line := "grep -e" + strings.Repeat("a", n) + " a.txt"
+		wantNoKeys(t, line[:40], p.Decide(bash(line)))
+	}
+}

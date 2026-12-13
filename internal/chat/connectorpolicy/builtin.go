@@ -3,6 +3,7 @@ package connectorpolicy
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/url"
@@ -219,6 +220,10 @@ func unruledOption(prog, w string) bool {
 			longOptionPrefix(w, "--compile") || shortCluster(w, 'C')
 	case "jq":
 		return longOptionPrefix(w, "--run-tests")
+	case "grep":
+		// ugrep (Claude Code's grep): --config[=FILE] and ---FILE load
+		// options from a file, --save-config writes one.
+		return longOptionPrefix(w, "--config") || longOptionPrefix(w, "--save-config") || strings.HasPrefix(w, "---")
 	}
 	return false
 }
@@ -847,6 +852,12 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	if err != nil || !ok || strings.TrimSpace(line) == "" {
 		return deny("Bash has no command")
 	}
+	if longOptionWord(line) {
+		if b.mentionsSecret(line) {
+			return credentialsReason("the command")
+		}
+		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: each run needs the owner's OK"}
+	}
 	if b.bashTouchesSecrets(line) {
 		return credentialsReason("the command")
 	}
@@ -896,6 +907,26 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 		label = "Allow always " + quotedList(missing)
 	}
 	return Decision{Verdict: Ask, Reason: "runs a command", AlwaysKey: keys[0], AlwaysKeys: keys, AlwaysLabel: label}
+}
+
+// maxOptionWord is the longest single-dash word a ruled line may carry:
+// pathCandidates gives every tail of such a word, quadratic in its length.
+const maxOptionWord = 1024
+
+// longOptionWord reports a single-dash word longer than maxOptionWord in
+// line, as the shell reads it or split on blanks. Such a line gets the
+// card before any path candidate is built (a long "-m" message as its own
+// word is no single-dash word and is unaffected).
+func longOptionWord(line string) bool {
+	words := strings.Fields(line)
+	if parts, ok := shellread.Split(line); ok {
+		for _, part := range parts {
+			words = append(words, part.Words...)
+		}
+	}
+	return slices.ContainsFunc(words, func(w string) bool {
+		return len(w) > maxOptionWord && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--")
+	})
 }
 
 // quotedList is “a”, “b”: the patterns a Bash card or reason names.
@@ -1142,18 +1173,15 @@ var gitRepoEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJ
 
 // gitPastRule reports a git part a Read rule placed (bashPathsInScope's
 // viaRead) that may read past that rule. --no-index diffs what it is given
-// as given, folders included, so it refuses. Run in a folder only a Read
-// rule reaches, git reads the whole repository from its root: the nearest
-// folder up holding ".git", which must be a plain repository (HEAD,
-// objects, refs, no commondir) in the chat's folders or under a Read rule.
-// A ".git" file names a repository elsewhere, an invalid ".git" is one git
-// skips for one higher up, and a ".git" that cannot be checked is taken as
-// either: all refuse. A folder on the way up that looks like a bare
-// repository (HEAD, objects, refs) is one git would take: refuse. No
-// repository up to "/" refuses too (git diff there runs as --no-index),
-// and so does a gitRepoEnv variable set in the environment the chat's CLI
-// inherits. core.worktree and alternates in a repository's config stay a
-// limit.
+// as given, folders included, so it refuses, and so does a gitRepoEnv
+// variable set in the environment the chat's CLI inherits. Run in a folder
+// only a Read rule reaches, git reads the whole repository gitRoot finds
+// from there (none refuses), so its root must be in the chat's folders or
+// under a Read rule. git diff given a path outside the repository it runs
+// in (from the cd folder, else the chat's folder) runs as --no-index, so
+// every path a git diff word names must lie inside that repository. Other
+// git subcommands stop on such a path ("outside repository").
+// core.worktree and alternates in a repository's config stay a limit.
 func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 	if p.words[0] != "git" {
 		return false
@@ -1161,35 +1189,116 @@ func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 	if slices.ContainsFunc(p.words[1:], func(w string) bool { return longOptionPrefix(w, "--no-index") }) {
 		return true
 	}
-	if p.dir == "" || b.inScope(p.dir) {
-		return false
-	}
 	if slices.ContainsFunc(gitRepoEnv, func(v string) bool { return os.Getenv(v) != "" }) {
 		return true
 	}
-	for d := p.dir; ; d = filepath.Dir(d) {
-		if gitRepoDir(d) {
-			return true // a bare repository
+	outside := p.dir != "" && !b.inScope(p.dir)
+	if !outside && p.pattern != "git diff" {
+		return false
+	}
+	run := p.dir
+	if run == "" {
+		run = b.resolveDir(b.Cwd)
+	}
+	root, ok := gitRoot(run)
+	if !ok || outside && !b.inScope(root) && !b.ruleCovers("Read", root) {
+		return true
+	}
+	if p.pattern != "git diff" {
+		return false
+	}
+	for _, w := range p.words[1:] {
+		for _, cand := range pathCandidates(w) {
+			if s := b.locateIn(cand, p.dir); s.err != nil || !b.within(s.resolved, root) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// gitRoot is the work tree of the repository git finds from run: the
+// nearest folder up holding ".git", which must be a valid repository
+// folder (validGitDir) with no commondir. ok is false when git might take
+// another: a folder on the way up that may be a bare repository
+// (looksLikeRepo), a ".git" file (a repository elsewhere), an invalid
+// ".git" (git skips it for one higher up), one that cannot be checked, or
+// no repository up to "/".
+func gitRoot(run string) (root string, ok bool) {
+	for d := run; ; d = filepath.Dir(d) {
+		if looksLikeRepo(d) {
+			return "", false
 		}
 		gitDir := filepath.Join(d, ".git")
 		info, err := os.Lstat(gitDir)
 		switch {
 		case err == nil && info.IsDir():
-			return !gitRepoDir(gitDir) || exists(filepath.Join(gitDir, "commondir")) ||
-				!b.inScope(d) && !b.ruleCovers("Read", d)
+			return d, validGitDir(gitDir) && !exists(filepath.Join(gitDir, "commondir"))
 		case err == nil || !errors.Is(err, fs.ErrNotExist):
-			return true
+			return "", false
 		}
 		if d == filepath.Dir(d) {
-			return true
+			return "", false
 		}
 	}
 }
 
-// gitRepoDir reports a folder git would take as a repository: it holds
-// HEAD, objects and refs. One that cannot be checked counts as one.
-func gitRepoDir(d string) bool {
+// looksLikeRepo reports a folder git may take as a bare repository: HEAD,
+// objects and refs are there, or cannot be checked. Loose on purpose: a
+// false hit costs a card.
+func looksLikeRepo(d string) bool {
 	return exists(filepath.Join(d, "HEAD")) && exists(filepath.Join(d, "objects")) && exists(filepath.Join(d, "refs"))
+}
+
+// validGitDir reports a ".git" folder git takes as a repository: HEAD is a
+// symlink into refs/ or a file holding "ref: refs/…" or a 40/64-hex object
+// id, and objects and refs are folders. Strict on purpose: any doubt (a
+// lookup error included) makes it invalid, which refuses.
+func validGitDir(d string) bool {
+	head := filepath.Join(d, "HEAD")
+	info, err := os.Lstat(head)
+	if err != nil {
+		return false
+	}
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(head)
+		if err != nil || !strings.HasPrefix(target, "refs/") {
+			return false
+		}
+	case info.Mode().IsRegular():
+		if !validHead(head) {
+			return false
+		}
+	default:
+		return false
+	}
+	for _, sub := range []string{"objects", "refs"} {
+		if info, err := os.Stat(filepath.Join(d, sub)); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// validHead reports a HEAD file as git reads one: "ref: refs/…" or a
+// 40- or 64-hex object id, trailing white space ignored.
+func validHead(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return false
+	}
+	text := strings.TrimRight(string(buf[:n]), " \t\r\n")
+	if ref, ok := strings.CutPrefix(text, "ref:"); ok {
+		return strings.HasPrefix(strings.TrimLeft(ref, " \t"), "refs/")
+	}
+	return (len(text) == 40 || len(text) == 64) && strings.Trim(text, "0123456789abcdef") == ""
 }
 
 // exists reports a path that is there or cannot be checked.
@@ -1204,13 +1313,17 @@ func exists(p string) bool {
 // R/<name>, so where a Read rule placed it (viaRead) diff reads past the
 // rule. Every word that is not a flag cluster (a long option's "=" value
 // too, --from-file=R) must stat as a regular file; an option's separate
-// value (-x pat) fails that and costs a card.
+// value (-x pat) fails that and costs a card. "--" refuses: after it a
+// word starting with "-" (a folder named "-d") is an operand too.
 func (b *BuiltinContext) diffNotFiles(p bashPart) bool {
 	if p.words[0] != "diff" {
 		return false
 	}
 	for _, w := range p.words[1:] {
-		if w == "--" || w == "-" {
+		if w == "--" {
+			return true // later words are operands even when they start with "-"
+		}
+		if w == "-" {
 			continue
 		}
 		if strings.HasPrefix(w, "-") {
