@@ -17,6 +17,9 @@ final class DatabaseRecoveryCenter: ObservableObject {
     static let pasteboardLifetime = Duration.seconds(120)
 
     @Published private(set) var state = PrepareMoveModel.State.closed
+    /// Bumped when a create or a forget finishes: the recovery file may have
+    /// changed, so Settings reads its lines again. Never carries the phrase.
+    @Published private(set) var revision = 0
 
     /// The running create, kept so tests can await it.
     private(set) var creating: Task<Void, Never>?
@@ -65,6 +68,7 @@ final class DatabaseRecoveryCenter: ObservableObject {
                 result = .failure(.launch(error.localizedDescription))
             }
             self.state.finish(result)
+            self.revision += 1
         }
     }
 
@@ -77,6 +81,7 @@ final class DatabaseRecoveryCenter: ObservableObject {
     /// Forget Recovery Phrase, after its confirm: `db key recovery forget`.
     /// Throws `RecoveryCLIError`, whose message the alert shows.
     func forget() async throws {
+        defer { revision += 1 }
         _ = try await cli.forget()
     }
 

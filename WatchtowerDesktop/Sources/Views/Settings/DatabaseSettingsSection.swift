@@ -6,7 +6,8 @@ import WatchtowerCore
 /// recovery phrase's, with Forget Recovery Phrase… and Prepare to move to a
 /// new Mac…. The sheet's state lives in `AppState.databaseRecoveryCenter`,
 /// so a phrase on screen survives closing Settings; this view reads the key
-/// status and the recovery file again whenever that state changes.
+/// status and the recovery file again when a create or a forget finishes
+/// (`revision`).
 struct DatabaseSettingsSection: View {
     @ObservedObject var center: DatabaseRecoveryCenter
     @State private var model: DatabaseSettingsModel?
@@ -14,8 +15,6 @@ struct DatabaseSettingsSection: View {
     /// Forget's refusal, shown in the confirm in place of its message.
     @State private var forgetError: String?
     @State private var isForgetting = false
-    /// Bumped after Forget so the lines are read again.
-    @State private var reloads = 0
 
     var body: some View {
         Group {
@@ -30,7 +29,7 @@ struct DatabaseSettingsSection: View {
                 )
             }
         }
-        .task(id: Reload(state: center.state, count: reloads)) { model = await Self.load() }
+        .task(id: center.revision) { model = await Self.load() }
         .sheet(isPresented: Binding(get: { center.state.isPresented }, set: { if !$0 { center.close() } })) {
             PrepareMoveSheet(center: center)
         }
@@ -45,18 +44,11 @@ struct DatabaseSettingsSection: View {
         }
     }
 
-    /// What `.task` reruns on: the sheet's state and Forget's count.
-    private struct Reload: Equatable {
-        let state: PrepareMoveModel.State
-        let count: Int
-    }
-
     private func forget() async {
         isForgetting = true
         defer { isForgetting = false }
         do {
             try await center.forget()
-            reloads += 1
         } catch {
             NSLog("[Watchtower] forget recovery phrase did not go through")
             forgetError = (error as? RecoveryCLIError)?.message ?? error.localizedDescription

@@ -129,6 +129,25 @@ final class DatabaseRecoveryCenterTests: XCTestCase {
         XCTAssertEqual(pasteboard.clears, 1)
     }
 
+    /// Settings re-reads its lines when a create or a forget finishes, on a
+    /// counter: the working and phrase steps alone do not bump it.
+    func testRevisionBumpsWhenACreateOrForgetFinishes() async {
+        let center = makeCenter()
+        center.open(replacing: false)
+        XCTAssertEqual(center.revision, 0)
+        center.create()
+        XCTAssertEqual(center.revision, 0, "working")
+        await center.creating?.value
+        XCTAssertEqual(center.revision, 1, "the file was written")
+        center.acknowledge()
+        XCTAssertEqual(center.revision, 1)
+        try? await center.forget()
+        XCTAssertEqual(center.revision, 2)
+        cli.forgetAnswer = .failure(.launch("no"))
+        try? await center.forget()
+        XCTAssertEqual(center.revision, 3, "a refused forget re-reads too")
+    }
+
     /// Quitting clears a copy still on the pasteboard, once.
     func testQuitClearsAnUnchangedCopy() async {
         let center = await createdCenter()
