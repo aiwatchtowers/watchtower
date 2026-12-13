@@ -635,6 +635,41 @@ func TestForNew_StaleSidecarWithDatabaseRefuses(t *testing.T) {
 	}
 }
 
+// An encrypted watchtower.db with no sidecar and no pending file lost its
+// key: ForNew must not mint a new one beside it (B2).
+func TestForNew_EncryptedDatabaseWithoutSidecarRefuses(t *testing.T) {
+	dir := t.TempDir()
+	s, f := newMacStore(t)
+	writeFile(t, dir, "watchtower.db", encryptedPage)
+	before := dirNames(t, dir)
+	if _, err := s.ForNew(dir); !errors.Is(err, dbkey.ErrKeyMissing) {
+		t.Fatalf("ForNew = %v, want ErrKeyMissing", err)
+	}
+	// dbkey.lock is the lock ForNew takes, not key material.
+	if after := dirNames(t, dir); !slices.Equal(before, after) {
+		t.Fatalf("dir changed: %v -> %v", before, after)
+	}
+	requireNoChanges(t, f, 0)
+	if names, err := f.ListWrapped(group); err != nil || len(names) != 0 {
+		t.Fatalf("Keychain items %v, %v; want none", names, err)
+	}
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Name() != dbkey.LockFile {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
 func TestForNew_StaleSidecarOtherErrorsLeaveIt(t *testing.T) {
 	cases := []struct {
 		name  string
