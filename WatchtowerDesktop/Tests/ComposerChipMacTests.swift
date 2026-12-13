@@ -161,6 +161,44 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertEqual(board.propertyList(forType: lines) as? [Int], [20, 1])
     }
 
+    /// Re-review P2: the ranges join the way a plain NSTextView joins them for the same text (no separator, line
+    /// counts alongside), and a paste of the copy gives what a paste of AppKit's own copy gives, with a chip payload
+    /// that ends without a line break.
+    func testMultiRangeCopyMatchesAppKitsOwnCopy() throws {
+        let view = makeView()
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.longText, into: view)
+        let label = try XCTUnwrap(view.tokenRanges.first)
+        grouped { view.insertText(" cd", replacementRange: NSRange(location: NSMaxRange(label), length: 0)) }
+        view.selectedRanges = [NSValue(range: NSRange(location: 1, length: NSMaxRange(label) - 1)),
+                               NSValue(range: NSRange(location: NSMaxRange(label) + 1, length: 2))]
+        let ours = NSPasteboard(name: NSPasteboard.Name("wt-test-copy-\(UUID().uuidString)"))
+        let appKits = NSPasteboard(name: NSPasteboard.Name("wt-test-copy-\(UUID().uuidString)"))
+        defer { ours.releaseGlobally(); appKits.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: ours, types: view.writablePasteboardTypes))
+
+        let plain = NSTextView(frame: view.frame)
+        plain.string = "ab " + Self.longText + " cd"
+        let payloadEnd = 3 + (Self.longText as NSString).length
+        plain.selectedRanges = [NSValue(range: NSRange(location: 1, length: payloadEnd - 1)),
+                                NSValue(range: NSRange(location: payloadEnd + 1, length: 2))]
+        XCTAssertTrue(plain.writeSelection(to: appKits, types: plain.writablePasteboardTypes))
+
+        XCTAssertEqual(ours.string(forType: .string), appKits.string(forType: .string))
+        XCTAssertEqual(ours.string(forType: .string), "b " + Self.longText + "cd")
+        let lines = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
+        XCTAssertEqual(ours.propertyList(forType: lines) as? [Int], appKits.propertyList(forType: lines) as? [Int])
+        func pasted(from board: NSPasteboard) -> String {
+            let target = NSTextView(frame: view.frame)
+            target.string = "> "
+            target.setSelectedRange(NSRange(location: 2, length: 0))
+            _ = target.readSelection(from: board, type: .string)
+            return target.string
+        }
+        XCTAssertEqual(pasted(from: ours), pasted(from: appKits), "the round trip is AppKit's")
+    }
+
     func testCopyOfPartOfALabelStaysText() {
         let view = makeView()
         paste(Self.longText, into: view)
