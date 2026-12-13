@@ -38,8 +38,7 @@ func (c Conversation) Rollout() bool { return c.Harness != "" && c.Harness != cl
 // Claude transcript and the Codex rollout only, so any other harness fails
 // instead of being parsed as a rollout.
 func (c Conversation) known() error {
-	switch c.Harness {
-	case "", claudeID, codexID:
+	if c.Harness == "" || c.Harness == claudeID || c.Harness == codexID {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrNoDialect, c.Harness)
