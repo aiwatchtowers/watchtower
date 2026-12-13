@@ -62,6 +62,10 @@ type Layer struct {
 	// holdScratch tells the session which scratch file a read is in
 	// flight on ("" once removed), so its stop sweep spares it.
 	holdScratch func(name string)
+	// verified tells the session the current tab's URL once the grant
+	// check passed on it: the page a crash recovery returns to (never one
+	// a result's text named).
+	verified func(url string)
 	// allowed is the grant's URL check (urlAllowed over its domains); nil
 	// checks nothing (the layer on its own, in tests). See enforceGrant.
 	allowed func(raw string) bool
@@ -119,6 +123,7 @@ func checkedBefore(name string) bool {
 func NewLayer(s *Session) *Layer {
 	l := newLayer(s, s.opts.OutputDir, s.opts.Logger)
 	l.holdScratch = s.holdScratch
+	l.verified = s.setLastURL
 	return l
 }
 
@@ -126,7 +131,7 @@ func newLayer(c caller, dir string, logger *log.Logger) *Layer {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}, current: -1}
+	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}, verified: func(string) {}, current: -1}
 }
 
 // PageURL is the current tab's URL, as the browser itself reports it

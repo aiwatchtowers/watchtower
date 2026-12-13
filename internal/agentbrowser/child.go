@@ -148,7 +148,7 @@ type Session struct {
 	child     *child
 	closed    bool
 	state     []byte    // the state at open, replaced by each export
-	lastURL   string    // the page of the latest successful result
+	lastURL   string    // the page a crash recovery returns to: the tool layer's last verified URL (setLastURL)
 	lastCrash time.Time // zero until the first crash
 	// exporting is the export file a call is reading: set under callMu
 	// once the reply arrived, cleared before the call removes it. A
@@ -349,22 +349,20 @@ func (s *Session) call(ctx context.Context, tool string, args map[string]any) (*
 		}
 		return nil, s.recoverCrash(ctx, c, tool)
 	}
-	if res.IsError {
-		if browserClosed(res) {
-			return nil, s.recoverCrash(ctx, c, tool)
-		}
-		return res, nil
-	}
-	u := pageURL(res)
-	if u == "" && tool == NavigateTool {
-		u, _ = args["url"].(string)
-	}
-	if u != "" {
-		s.mu.Lock()
-		s.lastURL = u
-		s.mu.Unlock()
+	if res.IsError && browserClosed(res) {
+		return nil, s.recoverCrash(ctx, c, tool)
 	}
 	return res, nil
+}
+
+// setLastURL is the page a crash recovery returns to: the tool layer
+// passes the current tab's URL once the grant check passed on it. A
+// result's text (which a page can forge) or a navigate's argument (which
+// a redirect can leave) never sets it.
+func (s *Session) setLastURL(u string) {
+	s.mu.Lock()
+	s.lastURL = u
+	s.mu.Unlock()
 }
 
 // connectionDied reports whether a CallTool error is the connection
@@ -395,32 +393,6 @@ func browserClosed(res *mcp.CallToolResult) bool {
 		}
 	}
 	return false
-}
-
-// pageURL is the page of a result's tab section. @playwright/mcp builds a
-// result from sections in a fixed order (Error, Result, Ran Playwright
-// code, Open tabs, Page, Modal state, WebMCP tools, Snapshot); the tab
-// section is a line exactly "### Page" whose next line is
-// "- Page URL: <url>". Result, before it, can carry page text, and the
-// snapshot, after it, sits in a ``` fence: so only unfenced "### Page"
-// sections count, and the last one wins. "" when the result has none.
-func pageURL(res *mcp.CallToolResult) string {
-	u := ""
-	fenced := false
-	lines := strings.Split(resultText(res), "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "```") {
-			fenced = !fenced
-			continue
-		}
-		if fenced || line != "### Page" || i+1 >= len(lines) {
-			continue
-		}
-		if rest, ok := strings.CutPrefix(lines[i+1], "- Page URL: "); ok {
-			u = strings.TrimSpace(rest)
-		}
-	}
-	return u
 }
 
 func resultText(res *mcp.CallToolResult) string {

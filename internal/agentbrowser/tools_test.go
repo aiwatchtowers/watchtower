@@ -1365,6 +1365,34 @@ func TestGrantCheckBlanksEveryOffGrantTab(t *testing.T) {
 	}
 }
 
+// BROWSER-02 / final review F9: the layer hands the session the current
+// tab's URL only once the grant check passed on it; a call that left the
+// grant hands nothing, so a crash recovery cannot return there.
+func TestBROWSER02_LayerVerifiesThePageRecoveryReturnsTo(t *testing.T) {
+	f := &fakeChild{live: true, html: "<html><body>x</body></html>", tabs: []fakeTab{
+		{title: "Docs", url: "https://example.com/docs", current: true},
+	}}
+	l, _ := newTestLayer(t, f)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	var verified []string
+	l.verified = func(u string) { verified = append(verified, u) }
+
+	res := callTool(t, l, "browser_click", map[string]any{"selector": "#stay"})
+	require.False(t, res.IsError, resultText(res))
+	require.NotEmpty(t, verified)
+	n := len(verified)
+
+	f.mu.Lock()
+	f.tabs[0].url = "https://evil.example.net/landing"
+	f.mu.Unlock()
+	res = callTool(t, l, "browser_click", map[string]any{"selector": "#leave"})
+	require.True(t, res.IsError, resultText(res))
+	assert.Len(t, verified, n, "an off-grant page is never handed on")
+	for _, u := range verified {
+		assert.Equal(t, "https://example.com/docs", u)
+	}
+}
+
 // A tab whose URL cannot be read ("") counts as off the grant; a tab that
 // will not leave it is a session error (the server stops the browser).
 func TestGrantCheckFailsClosed(t *testing.T) {

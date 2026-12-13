@@ -222,13 +222,17 @@ func (l *Layer) offGrant() []int {
 // result names where it was (its host only, never the path or query); the
 // audit records the call as failed. A tab that is still outside after
 // that is errOffGrant. nil, nil when every tab is inside or there is no
-// grant check. Runs under l.mu, after the probe.
+// grant check; with every tab inside, the current tab's URL is the one a
+// crash recovery returns to (l.verified). Runs under l.mu, after the probe.
 func (l *Layer) enforceGrant(ctx context.Context) (*mcp.CallToolResult, error) {
 	if l.allowed == nil {
 		return nil, nil
 	}
 	off := l.offGrant()
 	if off == nil {
+		if l.url != "" {
+			l.verified(l.url)
+		}
 		return nil, nil
 	}
 	where := "an unknown page"
