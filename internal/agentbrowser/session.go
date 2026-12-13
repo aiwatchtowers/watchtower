@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +33,11 @@ type Config struct {
 	// session browser_open refuses: a grant ask is always bound to one.
 	WorkbenchID int64
 	SessionID   int64
-	// OutputDir is the browser's output dir (required): the tool layer's
-	// result files and scratch, the storage-state exports. The server
-	// clears its result files when the browser closes.
+	// OutputDir is the browser's output dir (required). Each grant gets
+	// its own dir under it (grantDir): the child's downloads and files,
+	// the tool layer's result files and scratch, the storage-state
+	// exports, the sign-in window's. The grant's dir goes when the grant
+	// ends.
 	OutputDir string
 	// Home is the owner's home directory, where Chrome's and Firefox's
 	// profiles are read for a cookie import; "" is os.UserHomeDir.
@@ -366,7 +371,7 @@ func (s *Server) requestGrant(args map[string]any) (*mcp.CallToolResult, int64) 
 // the headless browser on it.
 func (s *Server) startGrant(ctx context.Context, askID int64, d decision) *mcp.CallToolResult {
 	state, loaded, notes := s.grantState(ctx, d)
-	b, l, err := s.start(ctx, d.domains, state, false)
+	b, l, err := s.start(ctx, askID, d.domains, state, false)
 	if err != nil {
 		s.logf("grant ask #%d: the browser did not start", askID)
 		return toolError("the browser did not start: " + err.Error())
@@ -388,25 +393,26 @@ func (s *Server) startGrant(ctx context.Context, askID int64, d decision) *mcp.C
 	return textResult(text+" Start with browser_navigate.", false)
 }
 
-// start launches a browser limited to domains on state: the headless one,
-// or the owner's visible sign-in window (headed: no restart, its own
-// output dir so neither session's sweep takes the other's files).
-func (s *Server) start(ctx context.Context, domains []string, state StorageState, headed bool) (browser, *Layer, error) {
+// start launches a browser of grant askID limited to domains on state: the
+// headless one, or the owner's visible sign-in window (headed: no restart,
+// its own output dir so neither session's sweep takes the other's files).
+// Both write under the grant's dir only.
+func (s *Server) start(ctx context.Context, askID int64, domains []string, state StorageState, headed bool) (browser, *Layer, error) {
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return nil, nil, err
 	}
 	opts := s.base
 	opts.AllowedOrigins = allowedOrigins(domains)
-	opts.OutputDir = s.cfg.OutputDir
+	opts.OutputDir = s.grantDir(askID)
 	opts.StorageState = raw
 	opts.Logger = s.logger
 	if headed {
 		opts.headed, opts.noRestart = true, true
-		opts.OutputDir = signinDir(s.cfg.OutputDir)
-		if err := os.MkdirAll(opts.OutputDir, 0o700); err != nil {
-			return nil, nil, withoutPath(err)
-		}
+		opts.OutputDir = signinDir(opts.OutputDir)
+	}
+	if err := os.MkdirAll(opts.OutputDir, 0o700); err != nil {
+		return nil, nil, withoutPath(err)
 	}
 	b, l, err := s.launch(ctx, opts)
 	if err != nil {
@@ -495,16 +501,50 @@ func (s *Server) shutGrant(g *activeGrant) {
 		s.withdrawSignin(w)
 	}
 	g.b.Stop()
-	s.clearOutput()
+	s.clearGrantDir(g.askID)
 	s.endGrant(g.askID)
 }
 
-// clearOutput removes the tool layer's result files: they hold page
-// content of a grant that ended. Scratch and export files are the
-// session's own sweep's (it spares a read in flight).
+// grantDirPrefix starts the name of a grant's output dir.
+const grantDirPrefix = "grant-"
+
+// grantDir is grant askID's output dir, under the server's.
+func (s *Server) grantDir(askID int64) string {
+	return filepath.Join(s.cfg.OutputDir, grantDirPrefix+strconv.FormatInt(askID, 10))
+}
+
+// clearGrantDir removes grant askID's dir with everything in it, once its
+// browsers stopped: result files, downloads and anything else the child
+// wrote hold page content of a grant that ended.
+func (s *Server) clearGrantDir(askID int64) {
+	if err := os.RemoveAll(s.grantDir(askID)); err != nil {
+		s.logf("clearing the output of grant ask #%d: %v", askID, withoutPath(err)) // errno only
+	}
+}
+
+// clearOutput removes every grant's dir (Close, after the browsers
+// stopped), and a result file left directly in the output dir.
 func (s *Server) clearOutput() {
+	entries, err := os.ReadDir(s.cfg.OutputDir)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.logf("listing the output dir: %v", withoutPath(err))
+		}
+		return
+	}
+	failed := 0
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), grantDirPrefix) {
+			if os.RemoveAll(filepath.Join(s.cfg.OutputDir, e.Name())) != nil {
+				failed++
+			}
+		}
+	}
 	if err := removeLeftovers(s.cfg.OutputDir, outputFilePrefix, ""); err != nil {
 		s.logf("clearing result files: %v", err) // counts and errno only
+	}
+	if failed > 0 {
+		s.logf("clearing the output: %d grant dir(s) not removed", failed)
 	}
 }
 
@@ -524,10 +564,7 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 			return toolError(joinNotes(note, "the pending grant could not be read, so it may still be open: call browser_close again")), 0
 		}
 		if ok {
-			s.endGrant(p.AskID)
-			if err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, p.AskID, db.WithdrawnByAgent); err != nil {
-				s.logf("withdrawing grant ask #%d: %v", p.AskID, err)
-			}
+			s.endPendingGrant(p.AskID)
 			return textResult(joinNotes(note, fmt.Sprintf("no browser was open; grant ask #%d withdrawn", p.AskID)), false), p.AskID
 		}
 		return textResult(joinNotes(note, "no browser was open"), false), 0
@@ -647,9 +684,10 @@ func (s *Server) loginRow(domain string, st StorageState, source string) (db.Bro
 // window and the browser stop, so a child call returns ErrClosed) and
 // waited for; then the sign-in ask is withdrawn, the result files go and
 // every grant this server filed ends, so nothing it leaves can start a
-// browser later. No call files an ask or writes a result after it. A call
-// refused after Close still writes its audit row, so the host closes the
-// database only after the server has exited.
+// browser later; a grant ask still unanswered is withdrawn. No call files
+// an ask or writes a result after it. A call refused after Close still
+// writes its audit row, so the host closes the database only after the
+// server has exited.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -686,7 +724,18 @@ func (s *Server) Close() {
 		if !ok {
 			return
 		}
-		s.endGrant(p.AskID)
+		s.endPendingGrant(p.AskID)
+	}
+}
+
+// endPendingGrant ends a grant no browser runs on and withdraws its ask
+// while the owner has not answered it: an unanswered ask of an ended grant
+// would wait for nothing. An answered ask keeps its answer.
+func (s *Server) endPendingGrant(askID int64) {
+	s.endGrant(askID)
+	err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, askID, db.WithdrawnByAgent)
+	if err != nil && !errors.Is(err, db.ErrAskNotOpen) {
+		s.logf("withdrawing grant ask #%d: %s", askID, errKind(err))
 	}
 }
 

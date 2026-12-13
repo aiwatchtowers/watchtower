@@ -37,7 +37,7 @@ type signinWindow struct {
 	b      browser
 }
 
-// signinDir is the sign-in window's output dir, under the server's.
+// signinDir is the sign-in window's output dir, under its grant's.
 func signinDir(out string) string { return filepath.Join(out, "signin") }
 
 // login is browser_login. The window may go anywhere in the grant (a
@@ -62,7 +62,7 @@ func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolR
 	if w != nil {
 		return toolError(fmt.Sprintf("the sign-in window for %s still waits for the owner, ask #%d; end your turn", w.domain, w.askID)), g.askID
 	}
-	b, _, err := s.start(ctx, g.domains, emptyState(), true)
+	b, _, err := s.start(ctx, g.askID, g.domains, emptyState(), true)
 	if err != nil {
 		s.logf("grant ask #%d: the sign-in window did not start", g.askID)
 		return toolError("the sign-in window did not open: " + err.Error()), g.askID
@@ -303,7 +303,7 @@ func (s *Server) reloadWith(ctx context.Context, domain string, signin StorageSt
 		s.logf("grant ask #%d: exporting before the reload failed (%s)", g.askID, sessionErrorKind(err))
 	}
 	st = stateFor(mergeState(st, signin), g.domains)
-	b, l, err := s.start(ctx, g.domains, st, false)
+	b, l, err := s.start(ctx, g.askID, g.domains, st, false)
 	if err != nil {
 		s.logf("grant ask #%d: the browser did not restart after the sign-in", g.askID)
 		s.shutGrant(g)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -426,7 +427,7 @@ func TestBROWSER01_GrantEndsWithTheBrowser(t *testing.T) {
 		ts := newTestServer(t, nil)
 		running := ts.grant(t, optNone, "example.com")
 		// A result file of the running browser: Close removes it.
-		require.NoError(t, os.WriteFile(filepath.Join(ts.cfg.OutputDir, outputFilePrefix+"page.md"), []byte("x"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(ts.grantDir(running), outputFilePrefix+"page.md"), []byte("x"), 0o600))
 		ts.Close()
 		ts.st.waitAllGone(t)
 		assert.True(t, ts.ended(t, running))
@@ -446,16 +447,31 @@ func TestBROWSER01_GrantEndsWithTheBrowser(t *testing.T) {
 		ts.Close()
 		assert.True(t, ts.ended(t, id))
 		assert.Empty(t, ts.st.starts(t))
+		var answer string
+		require.NoError(t, ts.d.QueryRow(`SELECT answer FROM owner_asks WHERE id = ?`, id).Scan(&answer))
+		assert.Equal(t, "answered", ts.askStatus(t, id), "the owner's answer stays")
+		assert.Equal(t, grantAnswer(optNone, ""), answer)
+	})
+	t.Run("server exit with the grant ask unanswered", func(t *testing.T) {
+		ts := newTestServer(t, nil)
+		ts.call(t, toolOpen, openArgs("example.com"))
+		id := ts.lastAsk(t)
+		ts.Close()
+		assert.True(t, ts.ended(t, id))
+		assert.Equal(t, "withdrawn", ts.askStatus(t, id), "the owner is not left an ask that waits for nothing")
+		assert.Empty(t, ts.st.starts(t))
 	})
 }
 
 // assertNoOutputFiles fails when dir still holds a result file.
+// A grant's dir is gone with all it held (downloads included).
 func assertNoOutputFiles(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	for _, e := range entries {
 		assert.False(t, strings.HasPrefix(e.Name(), outputFilePrefix), e.Name())
+		assert.False(t, strings.HasPrefix(e.Name(), grantDirPrefix), e.Name())
 	}
 }
 
@@ -766,17 +782,29 @@ func TestCloseWithdrawsAPendingGrant(t *testing.T) {
 	assert.Equal(t, "withdrawn", status)
 }
 
-// Carry 4: result files go at browser_close.
+// Carry 4: result files go at browser_close, and so does everything else
+// the child wrote in the grant's dir: a download (named by the page) and
+// the sign-in window's files. Files outside the grant dirs stay.
 func TestCloseClearsResultFiles(t *testing.T) {
 	ts := newTestServer(t, nil)
-	ts.grant(t, optNone, "example.com")
+	id := ts.grant(t, optNone, "example.com")
 	res := ts.call(t, NavigateTool, map[string]any{"url": "https://example.com/docs"})
 	require.False(t, res.IsError, resultText(res))
 	res = ts.call(t, "browser_read", nil)
 	require.False(t, res.IsError, resultText(res))
-	require.NoError(t, os.WriteFile(filepath.Join(ts.cfg.OutputDir, outputFilePrefix+"x.md"), []byte("page"), 0o600))
+	dir := ts.grantDir(id)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, outputFilePrefix+"x.md"), []byte("page"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "invoice-2026-12.pdf"), []byte("%PDF"), 0o600))
+	require.NoError(t, os.MkdirAll(signinDir(dir), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(signinDir(dir), "download-1.bin"), []byte("x"), 0o600))
+	hold := filepath.Join(ts.cfg.OutputDir, ".wt-hold")
+	require.NoError(t, os.WriteFile(hold, nil, 0o600))
 	ts.call(t, toolClose, map[string]any{"save_logins": false})
+	ts.st.waitAllGone(t)
 	assertNoOutputFiles(t, ts.cfg.OutputDir)
+	_, err := os.Stat(dir)
+	assert.ErrorIs(t, err, fs.ErrNotExist, "the grant's dir is gone with its download")
+	assert.FileExists(t, hold, "the host's own file stays")
 }
 
 // Sign-in: Done exports the window's state, writes the signin row, closes
