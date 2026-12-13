@@ -392,19 +392,59 @@ func failingRig(t *testing.T, feed []sessionfeed.Entry) (*chatRig, *SessionChatS
 	}
 }
 
+// byteCapFeed is a feed whose full payload keeps every entry without the
+// activity of liveSnapshot(true) and drops its oldest one with it: the byte
+// cap, not the entry cap, decides.
+func byteCapFeed(t *testing.T) []sessionfeed.Entry {
+	t.Helper()
+	encode := func(feed []sessionfeed.Entry) []byte {
+		b, err := encodeChatPayload(feed, 7, "", true, nil, MaxChatEntries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var feed []sessionfeed.Entry
+	for len(encode(feed)) <= MaxChatBytes-4000 {
+		feed = append(feed, feedEntry(len(feed), strings.Repeat("x", 3000)))
+	}
+	pad := MaxChatBytes - 5 - len(encode(append(feed, feedEntry(len(feed), ""))))
+	if pad < 0 || pad > MaxChatText {
+		t.Fatalf("pad %d", pad)
+	}
+	return append(feed, feedEntry(len(feed), strings.Repeat("x", pad)))
+}
+
 // A failed entry read keeps the dialog byte for byte (FEED-05: entries and
-// entries_more of a cut chat) but drops the activity it can no longer vouch
-// for, publishing once for a run of failures.
+// entries_more) but drops the activity it can no longer vouch for,
+// publishing once for a run of failures. The chat sits at the byte cap, so
+// re-rendering it without the activity would let its oldest entry back in.
 func TestSessionChatActivityDroppedWhenEntryReadFails(t *testing.T) {
 	ctx := context.Background()
-	r, s, fail := failingRig(t, longFeed(MaxChatEntries+20))
+	feed := byteCapFeed(t)
+	if len(feed) >= MaxChatEntries {
+		t.Fatalf("%d entries: the entry cap would decide", len(feed))
+	}
+	withAct, err := encodeChatPayload(feed, 7, "", true, activityOf(liveSnapshot(true)), MaxChatEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := encodeChatPayload(feed, 7, "", true, nil, MaxChatEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(rawFields(t, withAct)["entries_more"], rawFields(t, without)["entries_more"]) {
+		t.Fatal("the fixture does not sit at the byte cap: a re-render would keep the same entries")
+	}
+
+	r, s, fail := failingRig(t, feed)
 	r.watch(7, "", "")
 	s.RunDue(ctx) // the tail
 	r.clock.advance(StandardChatTiming.Wake)
 	s.RunDue(ctx) // the held full, with activity
 	before := rawFields(t, mustPayload(t, s, "7"))
-	if before["activity"] == nil || before["entries_more"] == nil || before["partial"] != nil {
-		t.Fatalf("want a cut full payload with activity, got keys %v", rawKeys(before))
+	if before["activity"] == nil || string(before["entries_more"]) != "1" || before["partial"] != nil {
+		t.Fatalf("want a full payload with activity that cut one entry, got entries_more=%s keys %v", before["entries_more"], rawKeys(before))
 	}
 	nudges := r.nudgeCount()
 
@@ -428,6 +468,33 @@ func TestSessionChatActivityDroppedWhenEntryReadFails(t *testing.T) {
 	}
 	if got := r.nudgeCount() - nudges; got != 1 {
 		t.Fatalf("three failed reads nudged %d times, want once", got)
+	}
+}
+
+// A failed read of a chat whose payload has no activity (the session is not
+// live) stores nothing and nudges nobody.
+func TestSessionChatActivityFailedReadWithoutActivityStoresNothing(t *testing.T) {
+	ctx := context.Background()
+	r, s, fail := failingRig(t, []sessionfeed.Entry{feedEntry(1, "Hello")})
+	delete(r.live, 7)
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	before := mustPayload(t, s, "7")
+	if rawFields(t, before)["activity"] != nil {
+		t.Fatal("a session that is not live got activity")
+	}
+	nudges := r.nudgeCount()
+	r.mu.Lock()
+	r.live[7] = time.Unix(1_800_000_000, 0) // live again, so it is read
+	r.mu.Unlock()
+	fail()
+	r.clock.advance(StandardChatTiming.Every)
+	s.RunDue(ctx)
+	if r.callCount() != 2 {
+		t.Fatalf("%d reads, want the failed one too", r.callCount())
+	}
+	if !bytes.Equal(before, mustPayload(t, s, "7")) || r.nudgeCount() != nudges {
+		t.Fatal("a failed read re-stored a payload that had no activity")
 	}
 }
 

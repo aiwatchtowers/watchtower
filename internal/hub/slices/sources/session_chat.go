@@ -573,25 +573,20 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 }
 
 // dropActivity, after a failed read, takes the activity out of d's stored
-// payload and its held full one: the entries stay byte for byte (FEED-05),
-// an activity the hub can no longer read goes. Only the activity key is
-// removed from the encoded bytes (the run keeps no parsed entries); a
-// payload without one is left, so a run of failures publishes once.
+// payload: the entries stay byte for byte (FEED-05), an activity the hub can
+// no longer read goes. Only the activity key is removed from the encoded
+// bytes (the run keeps no parsed entries); a payload without one is left, so
+// a run of failures publishes once. A held full payload never meets a failed
+// read: a run holding one is not read until it stores it (takeDue), and
+// passes run one at a time.
 func (s *SessionChatSource) dropActivity(d dueRun, gen int) {
 	s.mu.Lock()
-	var payload, full []byte
+	var payload []byte
 	live := false
 	if r, ok := s.runs[d.key]; ok && s.generation == gen && r.watchAt.Equal(d.watchAt) {
-		payload, full, live = r.payload, r.full, r.storedLive
+		payload, live = r.payload, r.storedLive
 	}
 	s.mu.Unlock()
-	if stripped, ok := withoutActivity(full); ok {
-		s.mu.Lock()
-		if r, ok := s.runs[d.key]; ok && s.generation == gen && r.watchAt.Equal(d.watchAt) && bytes.Equal(r.full, full) {
-			r.full = stripped
-		}
-		s.mu.Unlock()
-	}
 	if stripped, ok := withoutActivity(payload); ok {
 		s.store(d, gen, chatStore{payload: stripped, live: live, replaces: payload})
 	}
@@ -599,9 +594,11 @@ func (s *SessionChatSource) dropActivity(d dueRun, gen int) {
 
 // withoutActivity is payload without its activity key, re-encoded as
 // wire.Marshal did (sorted keys, numbers verbatim, so every other byte
-// stays); false when payload has none or does not decode.
+// stays); false when payload has none or does not decode. The raw match
+// skips the decode for a payload with no activity: inside a JSON string a
+// quote is escaped, so `"activity":` unescaped can only be a key.
 func withoutActivity(payload []byte) ([]byte, bool) {
-	if payload == nil {
+	if !bytes.Contains(payload, []byte(`"activity":`)) {
 		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(payload))
