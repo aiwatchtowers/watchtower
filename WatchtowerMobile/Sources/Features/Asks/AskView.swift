@@ -47,7 +47,7 @@ struct AskView: View {
                         model.adoptRefusedRounds(snapshot: replica.snapshot)
                     }
                     // An older round's refusal may land while this round is open.
-                    .onChange(of: refusedRowIDs) { model.adoptRefusedRounds(snapshot: replica.snapshot) }
+                    .onChange(of: adoptionKey) { model.adoptRefusedRounds(snapshot: replica.snapshot) }
             } else {
                 ContentUnavailableView("Ask not found", systemImage: "questionmark.bubble", description: Text("It is no longer on your tower."))
             }
@@ -66,9 +66,12 @@ struct AskView: View {
         .onChange(of: model.answerQueued) { if model.answerQueued { close() } }
     }
 
-    /// The answers refused `ask_not_open`: a row flips to it in place, so its count alone would miss one.
-    private var refusedRowIDs: [String] {
-        replica.snapshot.pending.filter { $0.state == .failed && $0.reason == .askNotOpen }.map(\.id)
+    /// The answers refused `ask_not_open` (a row flips to it in place, so
+    /// its count alone would miss one) and this round's own answer state:
+    /// the old text waits while that answer is on its way.
+    private var adoptionKey: [String] {
+        let refused = replica.snapshot.pending.filter { $0.state == .failed && $0.reason == .askNotOpen }.map(\.id)
+        return refused + [replica.snapshot.answerRow(model.askID)?.state.rawValue ?? "none"]
     }
 
     /// The session whose chat may carry the agent's message before the ask.

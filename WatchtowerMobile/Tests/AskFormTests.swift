@@ -1113,6 +1113,15 @@ final class AskFormTests: XCTestCase {
         let reopened = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
         reopened.adoptRefusedRounds(snapshot: try replica([withdrawn, newest], store: fixture.store))
         XCTAssertEqual(fixture.drafts.draft(for: 170).note, "Looks fine otherwise", "a form opened again sees the answer on its way")
+
+        // That answer fails and can be sent again: now the old text comes in.
+        var failed = try XCTUnwrap(fixture.store.pendingActions().first { $0.state == .pending }).action
+        failed.status = .failed
+        failed.reason = .expired
+        try await fixture.outbox.applyEcho(failed)
+        reopened.adoptRefusedRounds(snapshot: try replica([withdrawn, newest], store: fixture.store))
+        XCTAssertTrue(fixture.drafts.draft(for: 172).note.contains("Looks fine otherwise"))
+        XCTAssertTrue(fixture.drafts.draft(for: 170).note.isEmpty)
     }
 
     func testAskNotOpenWithoutANewerRoundStaysAndShowsTheStatus() async throws {
