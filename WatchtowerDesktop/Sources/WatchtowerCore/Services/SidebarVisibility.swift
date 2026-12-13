@@ -131,20 +131,31 @@ package enum SidebarHiddenReason: Equatable, Sendable {
         case .policy: "Turned off by your organization."
         case .settings: "Turned off in Settings → Features."
         case let .notConnected(sources):
-            "Shows up once you connect \(sources.map(\.connectName).joined(separator: " or "))."
+            "Shows up once you connect \(Self.connectList(sources))."
         }
+    }
+
+    /// "A", "A or B", "A, B or C"; more than three names (Catch-Up takes
+    /// every source) read as any source. Slack Live beside Slack adds
+    /// nothing, so it is left out there.
+    private static func connectList(_ sources: [SidebarSource]) -> String {
+        let named = sources.contains(.messages) ? sources.filter { $0 != .slackLive } : sources
+        let names = named.flatMap(\.connectNames)
+        guard let last = names.last else { return "a source" }
+        guard names.count <= 3 else { return "any source" }
+        return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " or " + last
     }
 }
 
 extension SidebarSource {
     /// The source as the hidden reason names it.
-    fileprivate var connectName: String {
+    fileprivate var connectNames: [String] {
         switch self {
-        case .messages: "Slack or mail"
-        case .calendar: "a calendar"
-        case .jira: "Jira"
-        case .linear: "Linear"
-        case .slackLive: "Slack Live"
+        case .messages: ["Slack", "mail"]
+        case .calendar: ["a calendar"]
+        case .jira: ["Jira"]
+        case .linear: ["Linear"]
+        case .slackLive: ["Slack Live"]
         }
     }
 }

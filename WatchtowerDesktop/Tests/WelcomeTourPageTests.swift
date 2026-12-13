@@ -20,10 +20,16 @@ final class WelcomeTourPageTests: XCTestCase {
         window = nil
     }
 
-    func testPagePostsReadyWithin3Seconds() async throws {
+    /// How long a test waits for the page to answer. Far past the product's
+    /// 3 s ready deadline (`WelcomeTourModel`'s tests pin that): the suite
+    /// runs under load at the gate, where a cold WebKit start can take
+    /// longer, and only a missing answer should fail here.
+    private static let pageWait: TimeInterval = 20
+
+    func testPagePostsReadyFirst() async throws {
         let (_, recorder) = try makePage()
         let first = recorder.expectation { _ in true }
-        await fulfillment(of: [first], timeout: 3)
+        await fulfillment(of: [first], timeout: Self.pageWait)
         XCTAssertEqual(recorder.messages.first, ["type": "ready"])
     }
 
@@ -31,7 +37,7 @@ final class WelcomeTourPageTests: XCTestCase {
         let (webView, recorder) = try await readyPage()
         let opened = recorder.expectation { $0["type"] == "open" }
         try await run(webView, "WT_test.click('inbox')")
-        await fulfillment(of: [opened], timeout: 3)
+        await fulfillment(of: [opened], timeout: Self.pageWait)
         XCTAssertEqual(recorder.messages.last, ["type": "open", "module": "inbox"])
     }
 
@@ -73,7 +79,7 @@ final class WelcomeTourPageTests: XCTestCase {
         let (webView, recorder) = try await readyPage()
         let closed = recorder.expectation { $0["type"] == "close" }
         try await run(webView, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
-        await fulfillment(of: [closed], timeout: 3)
+        await fulfillment(of: [closed], timeout: Self.pageWait)
         XCTAssertEqual(recorder.messages.last, ["type": "close"])
     }
 
@@ -129,13 +135,13 @@ final class WelcomeTourPageTests: XCTestCase {
         let switched = recorder.expectation { $0["type"] == "mode" }
         // The home inspector's "See it work together →".
         try await run(webView, "document.getElementById('goFlows').click()")
-        await fulfillment(of: [switched], timeout: 3)
+        await fulfillment(of: [switched], timeout: Self.pageWait)
         XCTAssertEqual(recorder.messages.last, ["type": "mode", "mode": "flows"])
 
         // A module picked from a story's map goes back to Explore.
         let back = recorder.expectation { $0["type"] == "mode" }
         try await run(webView, "document.querySelector('#map .node[data-id=\"inbox\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
-        await fulfillment(of: [back], timeout: 3)
+        await fulfillment(of: [back], timeout: Self.pageWait)
         XCTAssertEqual(recorder.messages.last, ["type": "mode", "mode": "explore"])
     }
 
@@ -190,7 +196,7 @@ final class WelcomeTourPageTests: XCTestCase {
     private func readyPage(hidden: [(id: String, reason: String)] = []) async throws -> (WKWebView, MessageRecorder) {
         let (webView, recorder) = try makePage(hidden: hidden)
         let ready = recorder.expectation { $0["type"] == "ready" }
-        await fulfillment(of: [ready], timeout: 3)
+        await fulfillment(of: [ready], timeout: Self.pageWait)
         return (webView, recorder)
     }
 

@@ -1510,6 +1510,20 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(appState.showsFeatureSuggestion)
     }
 
+    /// The offer is up: the tour neither covers it nor pulls it away —
+    /// not from Help, not on its own.
+    func testTourWaitsWhileTheFeatureSuggestionIsUp() async throws {
+        let appState = try await appStateOffering(LiveFeaturesRunner(disabled: ["stream-digests", "next-step"]))
+        XCTAssertTrue(appState.showsFeatureSuggestion)
+        XCTAssertFalse(appState.canOpenWelcomeTour)
+        XCTAssertTrue(appState.welcomeTourAutoShowInputs.featureSuggestionDue)
+        appState.openWelcomeTour()
+        XCTAssertFalse(appState.isWelcomeTourShown)
+        appState.evaluateWelcomeTourAutoShow()
+        XCTAssertFalse(appState.isWelcomeTourShown)
+        XCTAssertTrue(appState.showsFeatureSuggestion, "the offer closes only through its own buttons")
+    }
+
     /// The restart fails after the enables: the offer stays with the error;
     /// a retry finds everything on, only restarts, and closes the offer.
     func testRetryAfterAFailedRestartOnlyRestarts() async throws {

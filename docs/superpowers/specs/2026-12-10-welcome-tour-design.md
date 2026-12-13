@@ -38,7 +38,7 @@ It is skippable, carries "a bit of technical stuff" to earn a developer's trust,
 
 Unchanged from the first draft, already settled:
 
-- **Auto-show:** after onboarding finishes, the tour opens on landing, and then at every launch until the customer chooses **Don't show again**. Close, Esc, **Start using Watchtower** and opening a module close it for this launch only (ask #1153).
+- **Auto-show:** after onboarding finishes, the tour opens on landing, and then at every launch until the customer chooses **Don't show again**. Esc, **Start using Watchtower** and opening a module close it for this launch only (ask #1153).
 - **Existing installs** follow the same rule from their first launch of the version that ships it. (*Builder's call.*)
 - **Manual:** **Help → Welcome to Watchtower** opens it whatever the flag.
 - **Dismissed flag:** one app-wide `UserDefaults` key, `welcomeTour.dismissed` (Bool); no Go side, no dual path. (*Builder's call.*)
@@ -158,7 +158,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - *Where it runs* in the console style of the module view, layered, not a cloud picture; the Mac app shown beside the tower; "runs on your computer". — conversation
 - iCloud and the Relay are two channels, described side by side with the Relay's benefits; the Relay is live, not "coming". — conversation
 - The iPhone app is shown as its own panel. — conversation
-- Database encryption is shown in the tour, as the owner is building it ("Шифрование делаю"); until it ships it carries a **Planned** badge everywhere it appears (proposed in review, **open for the owner**). — conversation
+- Database encryption is shown in the tour, as the owner is building it (the owner: "I'm building encryption"); until it ships it carries a **Planned** badge everywhere it appears (proposed in review, **open for the owner**). — conversation
 - Navigation in *Where it runs*: a scrolling article that drives the console, plus a chapter rail and arrow keys. — ask #1219
 - Linux and Windows apps in chapter 01, badged Planned; availability badges per chapter. — conversation
 - A headless tower runs on any Mac or Linux box. — conversation

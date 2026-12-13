@@ -34,7 +34,19 @@ final class SidebarHiddenReasonTests: XCTestCase {
         XCTAssertEqual(got?.text, "Shows up once you connect a calendar.")
         XCTAssertEqual(
             SidebarHiddenReason.notConnected([.messages, .jira]).text,
-            "Shows up once you connect Slack or mail or Jira."
+            "Shows up once you connect Slack, mail or Jira."
+        )
+    }
+
+    /// Short copy: one "or", Slack named once, and a long list (Catch-Up's)
+    /// read as any source.
+    func testConnectCopyStaysShort() {
+        XCTAssertEqual(SidebarHiddenReason.notConnected([.messages, .slackLive]).text, "Shows up once you connect Slack or mail.")
+        XCTAssertEqual(SidebarHiddenReason.notConnected([.slackLive]).text, "Shows up once you connect Slack Live.")
+        XCTAssertEqual(SidebarHiddenReason.notConnected([.jira, .linear]).text, "Shows up once you connect Jira or Linear.")
+        XCTAssertEqual(
+            SidebarHiddenReason.notConnected([.messages, .calendar, .jira, .linear, .slackLive]).text,
+            "Shows up once you connect any source."
         )
     }
 

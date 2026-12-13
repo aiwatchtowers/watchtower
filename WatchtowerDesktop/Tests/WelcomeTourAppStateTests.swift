@@ -159,6 +159,25 @@ final class WelcomeTourAppStateTests: XCTestCase {
         XCTAssertFalse(state.isWelcomeTourShown)
     }
 
+    /// A sheet or alert from inside the main screen (attached to the main
+    /// window) holds both Help and auto-show; once it is gone the tour
+    /// can open.
+    func testTourWaitsForASheetOnTheMainWindow() async throws {
+        let state = try appState()
+        await settleWhatsNew(state)
+        var sheet = true
+        state.mainWindowHasSheet = { sheet }
+        XCTAssertFalse(state.canOpenWelcomeTour)
+        state.openWelcomeTour()
+        XCTAssertFalse(state.isWelcomeTourShown, "Help does not cover the sheet")
+        state.evaluateWelcomeTourAutoShow()
+        XCTAssertFalse(state.isWelcomeTourShown, "nor does auto-show")
+
+        sheet = false
+        state.evaluateWelcomeTourAutoShow() // the sheet's end re-runs it
+        XCTAssertTrue(state.isWelcomeTourShown)
+    }
+
     /// A revoked, unanswered Google auth makes the calendar reconnect popup
     /// due; the view model reads it from the database on its own load.
     private func calendarReconnectDue(_ state: AppState) async throws {
@@ -169,7 +188,8 @@ final class WelcomeTourAppStateTests: XCTestCase {
                 db, email: "owner@example.com", calendarEnabled: true, status: "revoked",
                 createdAt: ISO8601DateFormatter().string(from: Date()))
         }
-        state.initCalendar(dbPool: manager.dbPool)
+        // Never this Mac's answered-revocation key.
+        state.initCalendar(dbPool: manager.dbPool, defaults: state.welcomeTourDefaults)
         let calendar = try XCTUnwrap(state.calendarViewModel)
         addTeardownBlock { await calendar.stopObserving() }
         let deadline = Date().addingTimeInterval(60)
@@ -184,6 +204,26 @@ final class WelcomeTourAppStateTests: XCTestCase {
         XCTAssertFalse(state.showsCalendarReconnect, "never over the tour")
         state.closeWelcomeTour(dontShowAgain: false)
         XCTAssertTrue(state.showsCalendarReconnect)
+    }
+
+    /// Later or Reconnect answers this revocation: the popup goes, the
+    /// tour may open, and a later launch does not ask again.
+    func testAnsweringTheReconnectPopupLetsTheTourOpen() async throws {
+        let state = try appState()
+        await settleWhatsNew(state)
+        try await calendarReconnectDue(state)
+        let calendar = try XCTUnwrap(state.calendarViewModel)
+        calendar.dismissReconnect()
+        XCTAssertFalse(calendar.reconnectDue)
+        XCTAssertFalse(state.showsCalendarReconnect)
+        XCTAssertTrue(state.canOpenWelcomeTour)
+        state.evaluateWelcomeTourAutoShow()
+        XCTAssertTrue(state.isWelcomeTourShown)
+        XCTAssertEqual(
+            state.welcomeTourDefaults.string(forKey: "dismissedCalendarAuthAt"),
+            calendar.authState?.updatedAt,
+            "kept for later launches"
+        )
     }
 
     func testTourDoesNotAutoShowOverCalendarReconnect() async throws {

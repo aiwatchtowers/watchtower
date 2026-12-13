@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import WatchtowerCore
 
@@ -26,6 +27,9 @@ extension AppState {
         let consentPending: Bool
         /// The calendar reconnect popup is up or due.
         let calendarReconnectDue: Bool
+        /// The feature-suggestion offer is waiting (the tour would pull it
+        /// away: it shows only while no tour is up).
+        let featureSuggestionDue: Bool
     }
 
     var welcomeTourAutoShowInputs: WelcomeTourAutoShowInputs {
@@ -34,7 +38,8 @@ extension AppState {
             whatsNewSettled: updateService.isWhatsNewSettled && updateService.installedRelease == nil,
             consentPending: isBackgroundAIConsentPresented || upgradeSheetDue()
                 || backgroundAIConsentSheet.showsConfigError || backgroundAIConsentSheet.showsCatalogRetry,
-            calendarReconnectDue: calendarViewModel?.reconnectDue == true
+            calendarReconnectDue: calendarViewModel?.reconnectDue == true,
+            featureSuggestionDue: !featureSuggestion.isEmpty
         )
     }
 
@@ -48,15 +53,28 @@ extension AppState {
 
     /// Help → Welcome to Watchtower is off while another prompt is up (the
     /// consent sheet or its alerts, What's New, the calendar reconnect
-    /// popup): the tour never covers a prompt on screen.
+    /// popup, the feature-suggestion offer, any sheet or alert on the main
+    /// window): the tour never covers a prompt on screen or pulls one away.
+    /// The attached sheet is read when asked, not observed: the menu item
+    /// may stay on under one, and then does nothing.
     var canOpenWelcomeTour: Bool {
         !isBackgroundAIConsentPresented && !backgroundAIConsentSheet.showsConfigError
             && !backgroundAIConsentSheet.showsCatalogRetry && updateService.installedRelease == nil
-            && calendarViewModel?.reconnectDue != true
+            && calendarViewModel?.reconnectDue != true && featureSuggestion.isEmpty
+            && !mainWindowHasSheet()
+    }
+
+    /// Whether a sheet or alert is attached to the main window: one from
+    /// inside the main screen would sit over the tour with its presenter
+    /// disabled. A seam for tests.
+    var mainWindowHasSheet: @MainActor () -> Bool {
+        get { welcomeTour.mainWindowHasSheet }
+        set { welcomeTour.mainWindowHasSheet = newValue }
     }
 
     /// Opens the tour when the rule says so; called on reaching the main
-    /// screen and whenever an input changes.
+    /// screen, whenever an input changes and when a sheet closes (an
+    /// attached sheet is not an observed input).
     func evaluateWelcomeTourAutoShow() {
         guard !isWelcomeTourShown else { return }
         let inputs = welcomeTourAutoShowInputs
@@ -66,7 +84,7 @@ extension AppState {
             whatsNewSettled: inputs.whatsNewSettled,
             consentPending: inputs.consentPending,
             closedThisLaunch: welcomeTour.closedThisLaunch,
-            otherPromptShown: inputs.calendarReconnectDue
+            otherPromptShown: inputs.calendarReconnectDue || inputs.featureSuggestionDue || mainWindowHasSheet()
         ) else { return }
         setWelcomeTourShown(true)
     }
@@ -79,7 +97,7 @@ extension AppState {
         setWelcomeTourShown(true)
     }
 
-    /// Close, Esc, Start using Watchtower: closed for this launch;
+    /// Esc, Start using Watchtower: closed for this launch;
     /// `dontShowAgain` also stops auto-show on later launches. The prompts
     /// that waited for the tour come up now.
     func closeWelcomeTour(dontShowAgain: Bool) {
@@ -150,4 +168,7 @@ struct WelcomeTourState {
     /// only, never in defaults.
     var closedThisLaunch = false
     var defaults: UserDefaults = .standard
+    var mainWindowHasSheet: @MainActor () -> Bool = {
+        NSApp?.windows.contains { TrayAppDelegate.isMainWindow($0) && $0.attachedSheet != nil } ?? false
+    }
 }
