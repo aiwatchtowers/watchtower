@@ -1878,9 +1878,10 @@ func TestBashRules_HostWordsPathChecked(t *testing.T) {
 // so a value word spelled exactly as the URL is still checked.
 func TestBashRules_CurlAtValueSpelledAsURL(t *testing.T) {
 	h := newBuiltinHome(t)
+	abs, rel := "https://example.com/@/abs/file", "https://example.com/@a.txt"
 	hostRuleRefused(t, hostRulesPolicy(h),
-		"curl --data-urlencode https://example.com/@/abs/file https://example.com/@/abs/file",
-		"curl -d https://example.com/@a.txt https://example.com/@a.txt",
+		"curl --data-urlencode "+abs+" "+abs,
+		"curl -d "+rel+" "+rel,
 	)
 }
 
@@ -2095,5 +2096,24 @@ func TestBashRules_HostConfigDotDotRefused(t *testing.T) {
 			t.Setenv(v, filepath.Join(d1, "sym")+"/..")
 			hostRuleRefused(t, hostRulesPolicy(h), "curl https://example.com/a")
 		})
+	}
+}
+
+// T3 review round 4: wget names the file it saves from the URL as written,
+// not from its decoded path (https://example.com/a%2Fb saves a%2Fb, the
+// decoded path ends in b), so a part without an -O read as an option whose
+// URL holds "%" gets no key.
+func TestBashRules_WgetPercentURLNeedsOutput(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := hostRulesPolicy(h)
+	hostRuleRefused(t, p,
+		"wget --max-redirect=0 https://example.com/a%2Fb",
+		"wget --max-redirect=0 https://example.com/%2e%2e",
+		"wget --max-redirect=0 https://example.com/x%2F",
+		"wget --max-redirect=0 https://example.com/%41",
+		"wget --max-redirect=0 --header -O https://example.com/a%2Fb",
+	)
+	if d := p.Decide(bash("wget --max-redirect=0 -O out.html https://example.com/a%2Fb")); d.Verdict != Allow {
+		t.Errorf("wget -O with a %% URL = %+v; want Allow under its rule", d)
 	}
 }

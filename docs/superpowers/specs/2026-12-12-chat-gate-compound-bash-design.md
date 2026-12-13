@@ -116,6 +116,7 @@ ugrep, which Claude Code's shell may run as `grep`, loads options from a file wi
   - `-w`/`--write-out` is left out: its useful formats need braces, which no plain word carries, and `%output{file}` (curl 8.3) writes a file no word places.
   - wget: the leading `--max-redirect=0` (required) and `--no-config`; flags `-q`/`--quiet`, `-nv` (whole word)/`--no-verbose`, `-S`/`--server-response`, `--spider`; options with a value `-O`/`--output-document` (path-checked), `-T`/`--timeout`, `--header` (no Host/:authority), `-U`/`--user-agent`, `-t`/`--tries`, as `--name=value` or the next word, short ones glued or the next word.
   - A cluster may join flags and end in one value letter (`-sSo out`, `-qO out`, `-XPOST`); the word after a value option is its value whatever it looks like. wget's `named` (no default save name) is set only by an `-O`/`--output-document` read as an option. Everything else (`-L`, `-k`, `-u`, `-b`, `-c`, `-N`, `-E`/`--adjust-extension`, `--default-page`, `--warc-*`, `--ciphers`, `--cert-type` …) gets the card every run.
+  - T3 review round 4: a wget part without an option-read `-O` whose URL holds `%` gets no rule: wget names the file from the URL as written (`https://example.com/a%2Fb` saves `a%2Fb`), the decoded path the gate would check ends elsewhere.
   - A `CURL_HOME` or `XDG_CONFIG_HOME` with a `..` component counts as a curlrc found: curl follows a link before the `..`, which a lexical join folds away.
 - `wget` leaves `plainPrograms` and gets the same matcher as `curl` (D5a).
   - Pattern `wget <host>`, label `Allow “wget” to <host> always`.
@@ -205,6 +206,7 @@ Writers:
 | Config candidates go through the protected-aware walk; a link into a protected folder or a relative dir → card | T3 | `TestBashRules_HostConfigWalkProtected` |
 | curl/wget get a rule only with every option in the allowlist, exactly spelled; an unknown value option cannot shift words | T3 | `TestBashRules_HostOptionAllowlist` |
 | A `..` in `CURL_HOME`/`XDG_CONFIG_HOME` → card | T3 | `TestBashRules_HostConfigDotDotRefused` |
+| wget without an option-read `-O` and a `%` in the URL → no rule | T3 | `TestBashRules_WgetPercentURLNeedsOutput` |
 | `wget` is ruled per host only with `--max-redirect=0`; `-i`, `-e`, `-r`, `-H` → no rule | T3 | `TestBashRules_WgetPerHost` |
 | `rm mv cp chmod ln rmdir tar zip unzip` → card, no Allow always | T3 | `TestBashRules_DestructiveNeverRuled` |
 | `rg --pre`, `fd -x`/`-lx`, `curl -sL`/`-sKf`, `wget -qr`/`-qif`/`-euse_askpass=sh`, `sort --compress-program`/`--compress-prog`, `git grep -O…`/`--open-files…`, wget `--recursiv`/`--span-host`/`--input=f`/`--max-r=5`, `git -c … log`, `GIT_PAGER=sh git log` → no rule, single or compound | T3 | `TestBashRules_CodeRunningOptionsRefused` |

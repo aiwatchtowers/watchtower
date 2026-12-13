@@ -368,6 +368,12 @@ func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
 		return !slices.ContainsFunc(files, b.mayExist)
 	case "wget":
 		if !p.named {
+			// wget names the file from the URL as written, not decoded
+			// (a%2Fb saves a%2Fb): a "%" leaves the name unknown (T3 review
+			// round 4).
+			if strings.Contains(p.words[p.url], "%") {
+				return false
+			}
 			name := "index.html"
 			if u, err := url.Parse(p.words[p.url]); err == nil && u.Path != "" && !strings.HasSuffix(u.Path, "/") {
 				name = u.Path[strings.LastIndex(u.Path, "/")+1:]
