@@ -51,7 +51,7 @@ a second MCP server, registered per folder as `watchtower-browser` only by
 `InstallWorkbench` never register it). It mounts only the `browser_*` tools
 of `internal/agentbrowser`, none of the data or workbench tools, refuses
 every other `mcp` flag, and writes only its own tables (`browser_grants`,
-`browser_logins`, `browser_audit`) plus the grant and sign-in asks. Its
+`browser_logins`, `browser_audit`, `browser_sign_ins`) plus the grant and sign-in asks. Its
 contracts are BROWSER-01..04 (`agent-browser.md`); plain `watchtower mcp`
 and `--workbench` are unchanged.
 

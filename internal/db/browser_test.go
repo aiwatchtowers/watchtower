@@ -224,17 +224,22 @@ func TestIsBrowserGrantAsk(t *testing.T) {
 	plain := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Plain"})
 	insertTestGrant(t, d, BrowserGrant{AskID: grant, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com"}, CreatedAt: time.Now()})
 
-	for id, want := range map[int64]bool{grant: true, plain: false, plain + 100: false} {
+	signin := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Sign in"})
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.InsertBrowserSigninTx(tx, signin, time.Now()) }))
+
+	for id, want := range map[int64]bool{grant: true, signin: true, plain: false, plain + 100: false} {
 		got, err := d.IsBrowserGrantAsk(ctx, id)
 		require.NoError(t, err)
 		assert.Equal(t, want, got, "ask %d", id)
 	}
 
-	_, err := d.Exec(`DELETE FROM owner_asks WHERE id = ?`, grant)
+	_, err := d.Exec(`DELETE FROM owner_asks WHERE id IN (?, ?)`, grant, signin)
 	require.NoError(t, err)
 	var n int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM browser_grants`).Scan(&n))
 	assert.Zero(t, n, "the grant row cascades with its ask")
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM browser_sign_ins`).Scan(&n))
+	assert.Zero(t, n, "the sign-in row cascades with its ask")
 }
 
 // Another connection holds the write lock past busy_timeout (1 ms): every

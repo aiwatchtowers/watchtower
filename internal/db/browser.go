@@ -268,19 +268,28 @@ func (db *DB) EndBrowserGrant(ctx context.Context, askID int64, at time.Time) er
 	return nil
 }
 
-// IsBrowserGrantAsk reports whether askID asks for a browser grant (has a
-// browser_grants row). Callers that refuse such an ask treat an error as a
-// refusal, never as "not a grant".
-func (db *DB) IsBrowserGrantAsk(ctx context.Context, askID int64) (bool, error) {
-	var one int
-	err := db.QueryRowContext(ctx, `SELECT 1 FROM browser_grants WHERE ask_id = ?`, askID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+// InsertBrowserSigninTx records askID, a browser_login sign-in ask, inside
+// tx, the transaction that inserts it: the ask is never visible without its
+// row, so it is owner-only from the start (IsBrowserGrantAsk).
+func (db *DB) InsertBrowserSigninTx(tx *sql.Tx, askID int64, at time.Time) error {
+	if _, err := tx.Exec(`INSERT INTO browser_sign_ins (ask_id, created_at) VALUES (?, ?)`, askID, browserStamp(at)); err != nil {
+		return fmt.Errorf("inserting browser sign-in for ask #%d: %w", askID, err)
 	}
+	return nil
+}
+
+// IsBrowserGrantAsk reports whether askID is an agent browser ask only the
+// owner answers: a grant (a browser_grants row) or a sign-in window's ask
+// (a browser_sign_ins row). Callers that refuse such an ask treat an error
+// as a refusal, never as "not a grant".
+func (db *DB) IsBrowserGrantAsk(ctx context.Context, askID int64) (bool, error) {
+	var yes bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM browser_grants WHERE ask_id = ?)
+		OR EXISTS (SELECT 1 FROM browser_sign_ins WHERE ask_id = ?)`, askID, askID).Scan(&yes)
 	if err != nil {
 		return false, fmt.Errorf("checking ask #%d for a browser grant: %w", askID, err)
 	}
-	return true, nil
+	return yes, nil
 }
 
 // BrowserDomain is d keyed the way browser_logins and browser_grants store

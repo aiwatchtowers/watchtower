@@ -823,6 +823,9 @@ func TestSigninDoneSavesAndReloads(t *testing.T) {
 	require.NoError(t, ts.d.QueryRow(`SELECT kind FROM owner_asks WHERE id = ?`, ts.lastAsk(t)).Scan(&askKind))
 	assert.Equal(t, "question", askKind)
 	assert.Equal(t, 1, ts.count(t, "browser_grants"), "a sign-in ask is no grant")
+	ownerOnly, err := ts.d.IsBrowserGrantAsk(context.Background(), ts.lastAsk(t))
+	require.NoError(t, err)
+	assert.True(t, ownerOnly, "BROWSER-04: the sign-in ask is owner-only like a grant ask")
 
 	// Still waiting: a second window is refused.
 	res = ts.call(t, toolLogin, map[string]any{"domain": "example.com"})

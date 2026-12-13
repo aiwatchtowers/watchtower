@@ -23,6 +23,15 @@ func (fx *toolFx) grantAsk(s int64) int64 {
 	return ask
 }
 
+// signinAsk files an open ask of session s and records it as a
+// browser_login sign-in ask.
+func (fx *toolFx) signinAsk(s int64) int64 {
+	fx.t.Helper()
+	ask := newAsk(fx.t, fx.d, fx.wb, s, "Sign in to example.com in the window, then press Done", "pick")
+	require.NoError(fx.t, fx.d.WithTx(func(tx *sql.Tx) error { return fx.d.InsertBrowserSigninTx(tx, ask, time.Now()) }))
+	return ask
+}
+
 // wantNothingWritten: the ask is still open with no answer, and no action,
 // provenance, queued line or delivery happened.
 func (fx *toolFx) wantNothingWritten(ask int64) {
@@ -63,5 +72,27 @@ func TestBROWSER04_CheckErrorFailsClosed(t *testing.T) {
 	var verr *tools.ValidationError
 	assert.NotErrorAs(t, err, &verr, "a database error, not a refusal sentence")
 	assert.Contains(t, err.Error(), "browser grant")
+	fx.wantNothingWritten(ask)
+}
+
+// BROWSER-04 / final review F6: the sign-in window's ask is owner-only like
+// a grant ask (its Done saves a login): the Watchman chat refuses it, and a
+// check that fails is a refusal too.
+func TestBROWSER04_WatchmanChatRefusesSignin(t *testing.T) {
+	fx := newToolFx(t)
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	fx.running(s, 1)
+	ask := fx.signinAsk(s)
+
+	_, err := fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "Done"}})
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Equal(t, "Answer this browser grant yourself, on the Mac or the phone.", verr.Msg)
+	fx.wantNothingWritten(ask)
+
+	exec(t, fx.d, `ALTER TABLE browser_sign_ins RENAME TO browser_sign_ins_gone`)
+	_, err = fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "Done"}})
+	require.Error(t, err)
+	assert.NotErrorAs(t, err, &verr, "a database error, not a refusal sentence")
 	fx.wantNothingWritten(ask)
 }
